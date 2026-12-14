@@ -1,0 +1,24 @@
+{
+  "name": "@kunkodo/client",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kunkodo/protocol": "workspace:*",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.1",
+    "@effect/vitest": "4.2.1",
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
