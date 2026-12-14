@@ -1,0 +1,26 @@
+{
+  "name": "@kunkodo/agent-manager",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build --config vite.browser.config.ts && vite build --config vite.server.config.ts",
+    "start": "node dist/server/main.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-sqlite-node": "4.2.1",
+    "@kunkodo/protocol": "workspace:*",
+    "@kunkodo/ui": "workspace:*",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.1",
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

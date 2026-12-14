@@ -1,0 +1,23 @@
+{
+  "name": "@kunkodo/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "build": "electron-vite build",
+    "dev": "electron-vite dev",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kunkodo/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "electron": "45.7.0",
+    "electron-vite": "6.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}
