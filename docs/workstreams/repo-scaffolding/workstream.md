@@ -37,13 +37,19 @@ Settled so far:
   data-defined workflows: 0023. 0020–0023 were approved in 0024.
 - **Toolchain.** Package layout, TypeScript, builds, lint and format,
   tests, versions, CI and licenses: 0025, approved in 0026.
+- **Effect documentation,** as 0017 requires:
+  `docs/effect/reading-effect-code.md` is the operator's guide to reading
+  and reviewing Effect code, `.agents/rules/effect.md` holds the rules
+  agents follow, and `docs/effect/agents-template.md` is the per-package
+  AGENTS.md.
+- **No UI spike in epic 0:** 0027, approved in 0028.
 
 Still open:
 
-- **Effect house-style doc and agent scaffolding,** as 0017 requires.
-- **Spike:** the UI stress test and phone approvals. The Hermes and Metro
-  checks named in 0021 and 0022 are deferred until the phone app is built:
-  the operator judged that neither could change the stack.
+- **Next: scaffold the repository** to match 0025, including the script
+  that clones Effect's source into `.reference/effect/`.
+- **Deferred to the phone app:** the Hermes and Metro checks named in 0021
+  and 0022. The operator judged that neither could change the stack.
 - **Handed to epic 1:**
   - check whether the Agent SDK starts the CLI in bare mode (see 0012);
   - check Claude Code and Codex against Effect's MCP server (see 0021).
