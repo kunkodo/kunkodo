@@ -1,0 +1,23 @@
+{
+  "name": "@kunkodo/data-directory",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/DataDirectory.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsc --noEmit"
+  },
+  "dependencies": {
+    "effect": "4.2.1",
+    "env-paths": "4.0.0"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.1",
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

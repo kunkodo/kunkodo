@@ -5,15 +5,13 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./DataDirectory": "./src/DataDirectory.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
-    "effect": "4.2.1",
-    "env-paths": "4.0.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",

@@ -10,8 +10,8 @@ over WebSocket, its SQLite store, and the browser UI.
 
 - **Data:** its SQLite file is in the `agent-manager` folder of the Kunkodo data
   root: the OS app-data location, or `KUNKODO_DATA_DIR` (decision 0031,
-  `@kunkodo/protocol/DataDirectory`). `SqliteMigrator` migrates it on startup
-  from `src/migrations.ts`, which is empty so far.
+  `@kunkodo/data-directory`). `SqliteMigrator` migrates it on startup from
+  `src/migrations.ts`, which is empty so far.
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
   `dist/server/main.js`, every dependency bundled). The server serves the UI

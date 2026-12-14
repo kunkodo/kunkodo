@@ -4,11 +4,10 @@ import { dirname, join } from "node:path"
 import { platform } from "node:process"
 
 /**
- * Where Kunkodo's services keep their data (decision 0031). Node-only, so
- * it is a separate entry point (`@kunkodo/protocol/DataDirectory`) that
- * browser bundles never load. It lives here because both services already
- * depend on this package and the on-disk layout is a contract between them,
- * like the wire contract.
+ * Where Kunkodo's services keep their data (decision 0031). Node-only. It is
+ * its own package because every process that touches the data directory
+ * (the Agent Manager, the Coordinator and, later, the desktop app that starts
+ * them) must agree on the same layout.
  */
 
 /** Each service's folder under the Kunkodo data root. */

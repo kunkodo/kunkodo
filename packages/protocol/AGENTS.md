@@ -10,8 +10,5 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 (Agent Manager ↔ Coordinator). Each group is in a file of the same name.
 
 - **Boundary:** definitions only: no handlers, no transports. The main entry
-  (`src/index.ts`) runs in browsers, so it must not import Node.
-- **`DataDirectory`:** the services' data directory (decision 0031), a separate
-  Node-only entry, `@kunkodo/protocol/DataDirectory`. Keep it out of
-  `src/index.ts`.
+  (`src/index.ts`) runs in browsers, so nothing in it may import Node.
 - **Tests:** each schema round-trips through JSON.

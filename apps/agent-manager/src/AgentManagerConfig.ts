@@ -1,4 +1,4 @@
-import { dataDirectory } from "@kunkodo/protocol/DataDirectory"
+import { dataDirectory } from "@kunkodo/data-directory"
 import { Config, Context, Effect, Layer } from "effect"
 
 /**
@@ -7,7 +7,7 @@ import { Config, Context, Effect, Layer } from "effect"
  * - `KUNKODO_AGENT_MANAGER_PORT`: HTTP port (default 7420).
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
  *   `agent-manager` folder. Defaults to the OS app-data location
- *   (decision 0031, see `@kunkodo/protocol/DataDirectory`).
+ *   (decision 0031, see `@kunkodo/data-directory`).
  */
 export class AgentManagerConfig extends Context.Service<
   AgentManagerConfig,

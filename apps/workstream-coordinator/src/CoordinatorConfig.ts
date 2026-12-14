@@ -1,4 +1,4 @@
-import { dataDirectory } from "@kunkodo/protocol/DataDirectory"
+import { dataDirectory } from "@kunkodo/data-directory"
 import { Config, Context, Effect, Layer } from "effect"
 
 /**
@@ -7,7 +7,7 @@ import { Config, Context, Effect, Layer } from "effect"
  * - `KUNKODO_COORDINATOR_PORT`: HTTP port (default 7430).
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
  *   `workstream-coordinator` folder. Defaults to the OS app-data location
- *   (decision 0031, see `@kunkodo/protocol/DataDirectory`).
+ *   (decision 0031, see `@kunkodo/data-directory`).
  */
 export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,

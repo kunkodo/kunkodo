@@ -17,8 +17,9 @@ A pnpm workspace (decision 0025):
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
   bundle of `packages/ui`.
 - `apps/mobile`: the Expo phone app.
-- `packages/protocol`: Effect Schemas, the RPC groups and the services' data
-  directory.
+- `packages/protocol`: Effect Schemas and the RPC groups.
+- `packages/data-directory`: where the services keep their data (decision 0031).
+  Node-only.
 - `packages/client`: RPC clients (and, later, the TanStack DB adapter).
 - `packages/workflow`: the workflow engine wiring and interpreter.
 - `packages/ui`: the shared React application.

@@ -10,7 +10,7 @@ service holding workstreams. Licensed **FSL-1.1-ALv2**, not Apache-2.0 (see
 
 - **Data:** its SQLite file is in the `workstream-coordinator` folder of the
   Kunkodo data root: the OS app-data location, or `KUNKODO_DATA_DIR` (decision
-  0031, `@kunkodo/protocol/DataDirectory`).
+  0031, `@kunkodo/data-directory`).
 - **Two dialects:** its store is SQLite now and Postgres for teams (decision
   0020), so migrations (`src/migrations.ts`, empty so far) must stay
   dialect-portable: TEXT ids and JSON, and the generic `Migrator.make`.
