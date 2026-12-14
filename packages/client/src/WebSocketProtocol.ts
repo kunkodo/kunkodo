@@ -11,7 +11,8 @@ import { Socket } from "effect/socket"
  * renderer and Node 22+ all have, so this package has no Node dependency.
  *
  * Reconnecting does not resume in-flight streams: Effect's client fails
- * them. Cursor feeds are resumed by their callers with the last cursor.
+ * them. A cursor feed (decision 0021) must be resumed by its caller, with
+ * the last cursor it saw.
  */
 export const layerWebSocketProtocol = (url: string): Layer.Layer<RpcClient.Protocol> =>
   RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(

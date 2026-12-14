@@ -3,7 +3,8 @@
 The client side of Kunkodo's RPC (decisions 0021 and 0022):
 
 - `AgentManagerClient.layer(url)` and `CoordinatorClient.layer(url)`: typed
-  Effect RPC clients for the two client-facing groups in `@kunkodo/protocol`.
+  Effect RPC clients for the two client-facing groups in `@kunkodo/protocol`,
+  `ClientManagerRpcs` and `ClientCoordinatorRpcs`.
 - `layerWebSocketProtocol(url)`: the transport they share. It uses the global
   `WebSocket` and JSON serialization, and reconnects with backoff.
 
@@ -16,11 +17,10 @@ interrupts the stream on cleanup.
 
 It is not written yet, on purpose. Two things it depends on don't exist:
 
-- **When a collection is ready.** The feed's envelopes (`{ cursor, event }`)
-  have no "caught up" marker yet, so the adapter can't know when to call
+- **The feed itself.** No RPC group declares a cursor feed yet, so there is no
+  stream to run and no "caught up" marker telling the adapter when to call
   `markReady`.
-- **How events become rows.** There are no real events or collections yet, only
-  the `Placeholder` event in `@kunkodo/protocol`.
+- **How events become rows.** There are no real events or collections yet.
 
-Write it together with the Coordinator's real feed. Pin `@tanstack/db` and
+Write it together with the Coordinator's feed. Pin `@tanstack/db` and
 `@tanstack/react-db` exactly when adding them (0022 names `1.0.0-rc.1.8`).

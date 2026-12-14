@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { Cursor, FeedEnvelope, HealthStatus } from "../src/index.ts"
+import { HealthStatus } from "./Health.ts"
 
 // Each wire schema must survive a trip through JSON text, which is what the
 // RPC layer's JSON serialization does to it.
@@ -11,27 +11,20 @@ const roundTrip = <S extends Schema.Codec<unknown, unknown>>(schema: S, value: S
     return yield* Schema.decodeEffect(codec)(json)
   })
 
-describe("protocol schemas", () => {
-  it.effect("round-trips HealthStatus", () =>
+describe("HealthStatus", () => {
+  it.effect("round-trips through JSON", () =>
     Effect.gen(function* () {
       const health: HealthStatus = { status: "ok", version: "1.2.3" }
       assert.deepStrictEqual(yield* roundTrip(HealthStatus, health), health)
     })
   )
 
-  it.effect("round-trips a FeedEnvelope", () =>
+  it.effect("rejects a status other than ok", () =>
     Effect.gen(function* () {
-      const envelope: FeedEnvelope = {
-        cursor: yield* Cursor.makeEffect(42),
-        event: { _tag: "Placeholder" }
-      }
-      assert.deepStrictEqual(yield* roundTrip(FeedEnvelope, envelope), envelope)
-    })
-  )
-
-  it.effect("rejects a cursor that is not an integer", () =>
-    Effect.gen(function* () {
-      const error = yield* Schema.decodeEffect(Cursor)(1.5).pipe(Effect.flip)
+      const error = yield* Schema.decodeUnknownEffect(HealthStatus)({
+        status: "down",
+        version: "1.2.3"
+      }).pipe(Effect.flip)
       assert.strictEqual(error._tag, "SchemaError")
     })
   )

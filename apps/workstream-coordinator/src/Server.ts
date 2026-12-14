@@ -1,20 +1,23 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { AgentManagerCoordinatorRpcs, CoordinatorRpcs } from "@kunkodo/protocol"
+import { ClientCoordinatorRpcs, ManagerCoordinatorRpcs } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { createServer } from "node:http"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { DatabaseLive } from "./Database.ts"
-import { AgentManagerRpcHandlersLive, ClientRpcHandlersLive } from "./RpcHandlers.ts"
+import { ClientRpcHandlersLive, ManagerRpcHandlersLive } from "./RpcHandlers.ts"
 
-/** One WebSocket endpoint per RPC group (decision 0021). */
+/**
+ * One WebSocket endpoint per RPC group (decision 0021), each named after
+ * the peer on the other side: `/rpc/client` and `/rpc/manager`.
+ */
 const RpcRoutes = Layer.mergeAll(
-  RpcServer.layerHttp({ group: CoordinatorRpcs, path: "/rpc/client" }).pipe(
+  RpcServer.layerHttp({ group: ClientCoordinatorRpcs, path: "/rpc/client" }).pipe(
     Layer.provide(ClientRpcHandlersLive)
   ),
-  RpcServer.layerHttp({ group: AgentManagerCoordinatorRpcs, path: "/rpc/agent-manager" }).pipe(
-    Layer.provide(AgentManagerRpcHandlersLive)
+  RpcServer.layerHttp({ group: ManagerCoordinatorRpcs, path: "/rpc/manager" }).pipe(
+    Layer.provide(ManagerRpcHandlersLive)
   )
 ).pipe(Layer.provide(RpcSerialization.layerJson))
 
