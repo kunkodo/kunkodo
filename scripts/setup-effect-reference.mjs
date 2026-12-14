@@ -58,7 +58,22 @@ if (existsSync(target)) {
 
 const tag = `effect@${version}`
 console.log(`Cloning ${repository} at ${tag} into .reference/effect ...`)
-execFileSync("git", ["clone", "--quiet", "--depth", "1", "--branch", tag, repository, target], {
-  stdio: "inherit"
-})
+execFileSync(
+  "git",
+  [
+    "-c",
+    "advice.detachedHead=false",
+    "clone",
+    "--quiet",
+    "--depth",
+    "1",
+    "--branch",
+    tag,
+    repository,
+    target
+  ],
+  {
+    stdio: "inherit"
+  }
+)
 console.log(`.reference/effect is at ${tag}.`)
