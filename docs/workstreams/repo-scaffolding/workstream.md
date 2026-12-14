@@ -1,7 +1,7 @@
 ---
 id: 01a2718d-00b2-7bb9-a482-104b4c7948ff
 title: Repository structure and tech choices
-stage: active
+stage: done
 epic: 0 # temporary convention; epics are not part of the Kunkodo model
 links: []
 sessions:
