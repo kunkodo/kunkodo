@@ -1,18 +1,53 @@
 # Kunkodo
 
 Kunkodo is an app where software engineers, their coding agents, and each
-other's agents build software together, keeping a record of how it got
-built. The name is Esperanto for "co-code".
+other's agents build software together, keeping a record of how it got built.
+The name is Esperanto for "co-code".
 
 It has three parts:
 
-- **Agent Manager.** Runs on each engineer's machine and manages their own
-  agent sessions, using the coding-agent CLIs they already have installed.
+- **Agent Manager.** Runs on each engineer's machine and manages their own agent
+  sessions, using the coding-agent CLIs they already have installed.
 - **Workstream Coordinator.** Holds workstreams (shared threads of work), the
   decisions agents made for people to review, and the events and workflows
   around them.
 - **Clients.** A chat-first app for desktop and web, and a phone app for
   approvals and reading.
 
-Nothing is built yet. The design is in
-[docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
+The repository is a scaffold: every part exists, with no product features yet.
+The design is in [docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
+
+## Development
+
+Requirements:
+
+- Node `>=24.23` (`.node-version` says 24). Install it however you like.
+- pnpm `12.29.0`, the version in `packageManager`.
+
+Commands, from the repository root:
+
+```sh
+pnpm install
+pnpm setup:effect-reference  # Effect's source, for checking APIs
+pnpm typecheck
+pnpm lint
+pnpm format:check            # or `pnpm format` to fix
+pnpm test
+pnpm build
+```
+
+Run the services after building:
+
+```sh
+pnpm --filter @kunkodo/agent-manager start           # http://localhost:7420
+pnpm --filter @kunkodo/workstream-coordinator start  # port 7430
+```
+
+Both keep their data in the OS app-data location, one folder per service
+(`~/Library/Application Support/Kunkodo` on macOS, `$XDG_DATA_HOME/kunkodo` on
+Linux, `%APPDATA%\Kunkodo` on Windows). Set `KUNKODO_DATA_DIR` to use another
+root, e.g. for a second instance.
+
+Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` to install without Electron's binary, as
+CI does. [`AGENTS.md`](AGENTS.md) describes the layout, and
+[`CONTRIBUTING.md`](CONTRIBUTING.md) the sign-off every commit needs.

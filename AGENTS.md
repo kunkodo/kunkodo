@@ -1,0 +1,110 @@
+# AGENTS.md
+
+Kunkodo is an app where engineers and coding agents build software together,
+keeping a record of how it got built. The design is in
+[`docs/ideas/kunkodo.md`](docs/ideas/kunkodo.md); the tech decisions are the
+entries in
+[`docs/workstreams/repo-scaffolding/entries/`](docs/workstreams/repo-scaffolding/entries/).
+
+## Layout
+
+A pnpm workspace (decision 0025):
+
+- `apps/agent-manager`: the per-machine service. Also serves its own browser
+  bundle of `packages/ui`.
+- `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
+  the rest of the repository (Apache-2.0).
+- `apps/desktop`: the Electron shell (electron-vite), with its own renderer
+  bundle of `packages/ui`.
+- `apps/mobile`: the Expo phone app.
+- `packages/protocol`: Effect Schemas and the RPC groups.
+- `packages/data-directory`: where the services keep their data (decision 0031).
+  Node-only.
+- `packages/client`: RPC clients (and, later, the TanStack DB adapter).
+- `packages/workflow`: the workflow engine wiring and interpreter.
+- `packages/ui`: the shared React application.
+
+Shared packages are TypeScript source with no build step; each app's Vite build
+compiles them. A new package needs a reason.
+
+## Commands
+
+Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
+
+- `pnpm install`
+- `pnpm setup:effect-reference`: clone Effect's source for the pinned version
+  into `.reference/effect/`
+- `pnpm typecheck`: `effect-tsgo tsc --noEmit` in every package: TypeScript 7,
+  patched by `@effect/tsgo` to add Effect's diagnostics. Effect warnings fail
+  the typecheck; suggestions are reported only.
+- `pnpm lint`: oxlint
+- `pnpm format` / `pnpm format:check`: oxfmt
+- `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`)
+- `pnpm build`: every app's build
+
+For Effect diagnostics in your editor, point its TypeScript server at
+`effect-tsgo tsc --lsp --stdio` (see `pnpm exec effect-tsgo setup --help`).
+Don't run `effect-tsgo patch`: it rewrites files in `node_modules`, which pnpm
+hard-links from a store shared with other projects.
+
+Run one package's script with `pnpm --filter <name> <script>`.
+
+## Rules
+
+These apply to every package. A package's own `AGENTS.md`, where there is one,
+adds only what is specific to it.
+
+- **Versions:** every dependency is pinned exactly. Every `@effect/*` package
+  uses the same version as `effect`. Don't change versions as part of other
+  work.
+- **Commits:** sign off every commit (`git commit -s`); see
+  [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Effect
+
+The Effect packages are written in **Effect 4**, at the version pinned in
+`package.json`. Before writing or changing Effect code, read
+[`.agents/rules/effect.md`](.agents/rules/effect.md): the idiom set, per-idiom
+rules, the surprises and the Effect 3 to 4 name table.
+
+### Effect 4 is not Effect 3
+
+Most training data is Effect 3, and many APIs were renamed, moved or removed
+in 4. **Do not trust your memory of an API name or signature.** Check every
+import and signature against the local source of the pinned version, at
+`.reference/effect/`:
+
+1. `LLMS.md`: the recommended patterns.
+2. `ai-docs/src/`: worked, compiling examples by topic.
+3. `MIGRATION.md` and `migration/`: what changed from 3, including the full
+   rename map in `migration/v3-to-v4.md`.
+4. `packages/effect/src/`: the source and JSDoc. Check the `@stability` tag of
+   any module you use.
+
+`.reference/effect/` is a checkout of Effect-TS/effect at the pinned version's
+tag, created by `pnpm setup:effect-reference`. It is not committed. If it is
+missing, run the script; don't fall back to memory or to documentation online.
+The installed types in `node_modules/effect` are a second check.
+
+If you catch yourself using an Effect 3 name (`Context.Tag`, `Effect.catchAll`,
+`Effect.fork`, `Layer.scoped`, `Schema.decodeUnknown`, `it.scoped` …), look up
+its replacement in the name table in `.agents/rules/effect.md` or in
+`migration/v3-to-v4.md`.
+
+### Stay inside the idiom set
+
+Use only the idioms listed in `.agents/rules/effect.md`: `Effect.gen`/
+`Effect.fn`, typed errors with `Schema.TaggedError`, services and layers, scoped
+resources, fibers with `FiberMap`/`FiberSet`/`FiberHandle`, `Stream`, `Schema`,
+`Config`, and running at the edge.
+
+Any Effect API outside that set must be justified in the PR description: what it
+is, why the idiom set doesn't cover the case, and a link to where you checked it
+in `.reference/effect/`.
+
+### Tests
+
+Each test file sits next to the file it tests: `src/Foo.ts` and
+`src/Foo.test.ts`. Test Effect code with Vitest and `@effect/vitest`
+(`it.effect`, `layer`), providing fake layers for services instead of real
+processes, databases or network. Use `TestClock` rather than real waits.

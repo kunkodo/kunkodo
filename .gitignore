@@ -1,0 +1,19 @@
+node_modules/
+dist/
+out/
+coverage/
+*.tsbuildinfo
+.DS_Store
+
+# Effect source checkout, created by `pnpm setup:effect-reference`
+.reference/
+
+# SQLite files, should a test or a KUNKODO_DATA_DIR point inside the repo
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Expo
+apps/mobile/.expo/
+apps/mobile/ios/
+apps/mobile/android/
