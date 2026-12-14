@@ -1,0 +1,20 @@
+node_modules/
+dist/
+out/
+coverage/
+*.tsbuildinfo
+.DS_Store
+
+# Effect source checkout, created by `pnpm setup:effect-reference`
+.reference/
+
+# Local service data (SQLite files and the like)
+.kunkodo-data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Expo
+apps/mobile/.expo/
+apps/mobile/ios/
+apps/mobile/android/
