@@ -43,11 +43,20 @@ Settled so far:
   agents follow, and `docs/effect/agents-template.md` is the per-package
   AGENTS.md.
 - **No UI spike in epic 0:** 0027, approved in 0028.
+- **Effect diagnostics** through `@effect/tsgo`, replacing 0025's
+  language-service line: 0029, approved in 0030.
+- **Scaffold.** The repository matches 0025: every app and package
+  typechecks, lints, tests and builds, and CI runs on Node 24 and 26.
 
 Still open:
 
-- **Next: scaffold the repository** to match 0025, including the script
-  that clones Effect's source into `.reference/effect/`.
+- **Scaffold follow-ups,** left as TODOs in the code:
+  - the Coordinator's feed handler;
+  - the TanStack DB adapter in `packages/client`;
+  - starting the workflow engine inside the Agent Manager, and a custom
+    table prefix for its tables;
+  - desktop spawning the services;
+  - the browser bootstrap's `?coordinator=` stopgap.
 - **Deferred to the phone app:** the Hermes and Metro checks named in 0021
   and 0022. The operator judged that neither could change the stack.
 - **Handed to epic 1:**

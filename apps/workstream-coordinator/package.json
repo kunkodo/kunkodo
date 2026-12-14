@@ -7,7 +7,7 @@
   "scripts": {
     "build": "vite build",
     "start": "node dist/main.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
     "@effect/platform-node": "4.2.1",

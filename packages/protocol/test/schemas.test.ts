@@ -8,7 +8,7 @@ const roundTrip = <S extends Schema.Codec<unknown, unknown>>(schema: S, value: S
   Effect.gen(function* () {
     const codec = Schema.fromJsonString(schema)
     const json = yield* Schema.encodeEffect(codec)(value)
-    return yield* Schema.decodeUnknownEffect(codec)(json)
+    return yield* Schema.decodeEffect(codec)(json)
   })
 
 describe("protocol schemas", () => {
@@ -31,7 +31,7 @@ describe("protocol schemas", () => {
 
   it.effect("rejects a cursor that is not an integer", () =>
     Effect.gen(function* () {
-      const error = yield* Schema.decodeUnknownEffect(Cursor)(1.5).pipe(Effect.flip)
+      const error = yield* Schema.decodeEffect(Cursor)(1.5).pipe(Effect.flip)
       assert.strictEqual(error._tag, "SchemaError")
     })
   )

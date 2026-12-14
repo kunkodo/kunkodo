@@ -14,7 +14,7 @@
     "typecheck": "pnpm --recursive --if-present run typecheck"
   },
   "devDependencies": {
-    "@effect/language-service": "0.87.5",
+    "@effect/tsgo": "0.78.0",
     "@types/node": "24.19.5",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",

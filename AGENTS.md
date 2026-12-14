@@ -32,11 +32,18 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
 - `pnpm install`
 - `pnpm setup:effect-reference`: clone Effect's source for the pinned
   version into `.reference/effect/`
-- `pnpm typecheck`: `tsc --noEmit` in every package (TypeScript 7)
+- `pnpm typecheck`: `effect-tsgo tsc --noEmit` in every package:
+  TypeScript 7, patched by `@effect/tsgo` to add Effect's diagnostics.
+  Effect warnings fail the typecheck; suggestions are reported only.
 - `pnpm lint`: oxlint
 - `pnpm format` / `pnpm format:check`: oxfmt
 - `pnpm test`: Vitest, one project per package
 - `pnpm build`: every app's build
+
+For Effect diagnostics in your editor, point its TypeScript server at
+`effect-tsgo tsc --lsp --stdio` (see `pnpm exec effect-tsgo setup --help`).
+Don't run `effect-tsgo patch`: it rewrites files in `node_modules`, which
+pnpm hard-links from a store shared with other projects.
 
 Run one package's script with `pnpm --filter <name> <script>`.
 

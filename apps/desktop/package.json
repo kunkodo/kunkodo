@@ -8,7 +8,7 @@
   "scripts": {
     "build": "electron-vite build",
     "dev": "electron-vite dev",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
     "@kunkodo/ui": "workspace:*"
