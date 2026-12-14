@@ -3,5 +3,11 @@
   "printWidth": 100,
   "semi": false,
   "trailingComma": "none",
-  "ignorePatterns": ["**/*.md", "pnpm-lock.yaml"]
+  "ignorePatterns": ["pnpm-lock.yaml"],
+  "overrides": [
+    {
+      "files": ["**/*.md"],
+      "options": { "printWidth": 80, "proseWrap": "always" }
+    }
+  ]
 }

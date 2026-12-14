@@ -3,10 +3,9 @@
 ## Developer Certificate of Origin
 
 Contributions are accepted under the
-[Developer Certificate of Origin](https://developercertificate.org/)
-(DCO). By signing off a commit, you certify that you wrote it, or
-otherwise have the right to submit it under the license of the files it
-changes.
+[Developer Certificate of Origin](https://developercertificate.org/) (DCO). By
+signing off a commit, you certify that you wrote it, or otherwise have the right
+to submit it under the license of the files it changes.
 
 Sign off every commit with `-s`:
 
@@ -26,8 +25,8 @@ To sign off commits you have already made on a branch, run
 ## Licenses
 
 - `apps/workstream-coordinator` is under the Functional Source License,
-  FSL-1.1-ALv2 (see its `LICENSE`). Each version becomes Apache-2.0 two
-  years after its release.
+  FSL-1.1-ALv2 (see its `LICENSE`). Each version becomes Apache-2.0 two years
+  after its release.
 - Everything else is under Apache-2.0 (see `LICENSE`).
 
 Your contribution is licensed under the license of the files it changes.
