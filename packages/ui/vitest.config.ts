@@ -3,6 +3,6 @@ import { defineProject } from "vitest/config"
 export default defineProject({
   test: {
     name: "ui",
-    include: ["test/**/*.test.tsx"]
+    include: ["src/**/*.test.tsx"]
   }
 })

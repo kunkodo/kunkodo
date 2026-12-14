@@ -1,7 +1,7 @@
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
-import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "../src/index.ts"
+import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "./index.ts"
 
 // The real engine on a real (in-memory) SQLite database. `it.live`, not
 // `it.effect`: the engine polls its storage on the clock, which a
