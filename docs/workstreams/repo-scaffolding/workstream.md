@@ -35,15 +35,15 @@ Settled so far:
   collections: 0022.
 - **Workflow engine.** Effect's engine, with a generic interpreter for
   data-defined workflows: 0023. 0020–0023 were approved in 0024.
+- **Toolchain.** Package layout, TypeScript, builds, lint and format,
+  tests, versions, CI and licenses: 0025, approved in 0026.
 
 Still open:
 
 - **Effect house-style doc and agent scaffolding,** as 0017 requires.
-- **Spike:** the UI stress test and phone approvals. It now also checks
-  that the Effect RPC client runs on Hermes, and that `crypto.randomUUID`
-  and Metro's resolution of `effect` subpaths work (0021, 0022).
-- **Toolchain:** package layout, TypeScript config, lint and format, test
-  runner, build, Electron tooling, CI on GitHub Actions, and license.
+- **Spike:** the UI stress test and phone approvals. The Hermes and Metro
+  checks named in 0021 and 0022 are deferred until the phone app is built:
+  the operator judged that neither could change the stack.
 - **Handed to epic 1:**
   - check whether the Agent SDK starts the CLI in bare mode (see 0012);
   - check Claude Code and Codex against Effect's MCP server (see 0021).
