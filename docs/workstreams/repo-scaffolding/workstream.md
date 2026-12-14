@@ -49,7 +49,8 @@ Settled so far:
 Still open:
 
 - **Scaffold follow-ups,** left as TODOs in the code:
-  - the Coordinator's feed handler;
+  - the Coordinator's cursor event feed, not yet declared in
+    `packages/protocol`;
   - the TanStack DB adapter in `packages/client`;
   - starting the workflow engine inside the Agent Manager, and a custom table
     prefix for its tables;

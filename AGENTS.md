@@ -17,7 +17,8 @@ A pnpm workspace (decision 0025):
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
   bundle of `packages/ui`.
 - `apps/mobile`: the Expo phone app.
-- `packages/protocol`: Effect Schemas and the RPC groups.
+- `packages/protocol`: Effect Schemas, the RPC groups and the services' data
+  directory.
 - `packages/client`: RPC clients (and, later, the TanStack DB adapter).
 - `packages/workflow`: the workflow engine wiring and interpreter.
 - `packages/ui`: the shared React application.
@@ -37,7 +38,7 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
   the typecheck; suggestions are reported only.
 - `pnpm lint`: oxlint
 - `pnpm format` / `pnpm format:check`: oxfmt
-- `pnpm test`: Vitest, one project per package
+- `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`)
 - `pnpm build`: every app's build
 
 For Effect diagnostics in your editor, point its TypeScript server at
@@ -49,11 +50,60 @@ Run one package's script with `pnpm --filter <name> <script>`.
 
 ## Rules
 
-- **Effect:** [`.agents/rules/effect.md`](.agents/rules/effect.md). Run
-  `pnpm setup:effect-reference` before writing Effect code, and check every
-  Effect API against `.reference/effect/`, never memory. Each Effect package has
-  its own `AGENTS.md`.
-- **Versions:** every dependency is pinned exactly. Don't change versions as
-  part of other work.
+These apply to every package. A package's own `AGENTS.md`, where there is one,
+adds only what is specific to it.
+
+- **Versions:** every dependency is pinned exactly. Every `@effect/*` package
+  uses the same version as `effect`. Don't change versions as part of other
+  work.
 - **Commits:** sign off every commit (`git commit -s`); see
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Effect
+
+The Effect packages are written in **Effect 4**, at the version pinned in
+`package.json`. Before writing or changing Effect code, read
+[`.agents/rules/effect.md`](.agents/rules/effect.md): the idiom set, per-idiom
+rules, the surprises and the Effect 3 to 4 name table.
+
+### Effect 4 is not Effect 3
+
+Most training data is Effect 3, and many APIs were renamed, moved or removed
+in 4. **Do not trust your memory of an API name or signature.** Check every
+import and signature against the local source of the pinned version, at
+`.reference/effect/`:
+
+1. `LLMS.md`: the recommended patterns.
+2. `ai-docs/src/`: worked, compiling examples by topic.
+3. `MIGRATION.md` and `migration/`: what changed from 3, including the full
+   rename map in `migration/v3-to-v4.md`.
+4. `packages/effect/src/`: the source and JSDoc. Check the `@stability` tag of
+   any module you use.
+
+`.reference/effect/` is a checkout of Effect-TS/effect at the pinned version's
+tag, created by `pnpm setup:effect-reference`. It is not committed. If it is
+missing, run the script; don't fall back to memory or to documentation online.
+The installed types in `node_modules/effect` are a second check.
+
+If you catch yourself using an Effect 3 name (`Context.Tag`, `Effect.catchAll`,
+`Effect.fork`, `Layer.scoped`, `Schema.decodeUnknown`, `it.scoped` …), look up
+its replacement in the name table in `.agents/rules/effect.md` or in
+`migration/v3-to-v4.md`.
+
+### Stay inside the idiom set
+
+Use only the idioms listed in `.agents/rules/effect.md`: `Effect.gen`/
+`Effect.fn`, typed errors with `Schema.TaggedError`, services and layers, scoped
+resources, fibers with `FiberMap`/`FiberSet`/`FiberHandle`, `Stream`, `Schema`,
+`Config`, and running at the edge.
+
+Any Effect API outside that set must be justified in the PR description: what it
+is, why the idiom set doesn't cover the case, and a link to where you checked it
+in `.reference/effect/`.
+
+### Tests
+
+Each test file sits next to the file it tests: `src/Foo.ts` and
+`src/Foo.test.ts`. Test Effect code with Vitest and `@effect/vitest`
+(`it.effect`, `layer`), providing fake layers for services instead of real
+processes, databases or network. Use `TestClock` rather than real waits.

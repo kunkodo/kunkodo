@@ -9,14 +9,15 @@ does at runtime, and what to watch for in review.
 
 Most Effect code here is written by coding agents. They work to the rules in
 [`.agents/rules/effect.md`](../../.agents/rules/effect.md): a fixed set of
-idioms (the ones this guide explains), `effect` pinned exactly at 4.2.1, every
-API name checked against the local source in `.reference/effect/` rather than
-recalled, and a one-line reason in the PR for any Effect API outside the set.
-When a PR gives such a reason, it is yours to accept or push back on.
+idioms (the ones this guide explains), `effect` pinned exactly at the version in
+`package.json`, every API name checked against the local source in
+`.reference/effect/` rather than recalled, and a one-line reason in the PR for
+any Effect API outside the set. When a PR gives such a reason, it is yours to
+accept or push back on.
 
-Every code sample in this guide type-checks against `effect@4.2.1` with the
-repo's strict compiler settings. Runtime claims (ordering, interruption) were
-checked by running them; see
+Every code sample in this guide type-checks against the `effect` version pinned
+in `package.json` with the repo's strict compiler settings. Runtime claims
+(ordering, interruption) were checked by running them; see
 [How this guide was verified](#how-this-guide-was-verified).
 
 ## 2. The mental model
@@ -1258,7 +1259,7 @@ above. The idiom sections say why.
 
 ## 5. Domain modules
 
-These are where Kunkodo's domain pieces live in 4.2.1. They are pointers, not
+These are where Kunkodo's domain pieces live in Effect 4. They are pointers, not
 tutorials: each has worked examples in `.reference/effect/ai-docs/` and full
 docs in the source. **All of them are tagged `@stability unstable`**: they may
 gain features in patch releases and break in minor releases. That is why
@@ -1286,8 +1287,8 @@ so an upgrade touches one place, and never query the workflow engine's internal
 ## How this guide was verified
 
 Every `ts` code block in this guide was extracted into its own file and
-type-checked with `tsc --noEmit` (TypeScript 7.0.2) against `effect@4.2.1` and
-`@effect/vitest@4.2.1`, with `strict`, `exactOptionalPropertyTypes`,
+type-checked with `tsc --noEmit` (TypeScript 7.0.2) against the pinned `effect`
+and `@effect/vitest` versions, with `strict`, `exactOptionalPropertyTypes`,
 `noUncheckedIndexedAccess` and `verbatimModuleSyntax`. The type annotations in
 comments were checked with type-level assertions. The test sample was run with
 Vitest.
@@ -1297,7 +1298,7 @@ interruption and `Fiber.interrupt` waiting, uninterruptible acquire and release,
 fork ownership and start timing, `FiberMap` semantics, stream laziness and
 iterator cleanup, `AbortSignal` bridging, layer sharing and release order,
 `ManagedRuntime` lifetime, and the nested `runPromise` escape) were each checked
-by a Node script run against 4.2.1.
+by a Node script run against the pinned version.
 
 If a claim here turns out to be wrong for the pinned version, fix the guide in
 the same PR as the code that found it.

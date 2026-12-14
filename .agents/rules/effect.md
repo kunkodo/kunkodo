@@ -1,8 +1,6 @@
 # Effect rules
 
-Rules for writing Effect code in this repo. The operator's guide to what these
-idioms do at runtime is
-[`docs/effect/reading-effect-code.md`](../../docs/effect/reading-effect-code.md).
+Rules for writing Effect code in this repo.
 
 ## The rule
 
@@ -25,15 +23,16 @@ idioms do at runtime is
 
 ## Version
 
-- `effect` is pinned exactly at **`4.2.1`**. Every `@effect/*` package uses the
-  same version.
+- `effect` is pinned exactly, at the version in `package.json`. Every
+  `@effect/*` package uses the same version.
 - Don't change versions as part of other work.
 
 ## Looking up APIs
 
 Never recall an Effect API name or signature from memory. Most training data is
 Effect 3, and 4 renamed, moved or removed much of it. Check in
-`.reference/effect/` (Effect-TS/effect at tag `effect@4.2.1`), in this order:
+`.reference/effect/` (Effect-TS/effect at the tag of the version pinned in
+`package.json`), in this order:
 
 1. `LLMS.md`
 2. `ai-docs/src/` (compiling examples by topic)
@@ -155,6 +154,14 @@ export class Store extends Context.Service<
 - Don't: `JSON.parse(…) as T`, casts or hand-written type guards.
 - Don't: `decodeUnknownSync` inside Effect code.
 
+### SQL
+
+- Do: query through `SqlSchema` (from `effect/sql`): `findAll`, `findOne`,
+  `findOneOption`, `findNonEmpty` or `void`, with a `Request` and a `Result`
+  schema, so every row is decoded.
+- Don't: type rows with a type parameter (`` sql<{ id: string }>`…` ``). It
+  asserts a shape without checking it.
+
 ### `Config`
 
 - Do: read configuration with `Config.*`, usually while building a layer.
@@ -181,9 +188,9 @@ export class Store extends Context.Service<
 - Don't: `Effect.runPromise` inside a plain `it(…)`.
 - Don't: compare `Exit` values with `deepStrictEqual`.
 
-## 4.2.1 surprises
+## Effect 4 surprises
 
-Verified against 4.2.1:
+Verified against the version pinned in `package.json`:
 
 - `FiberMap.run` starts its fiber immediately by default. `forkChild`,
   `forkScoped`, `forkIn` and `forkDetach` defer the start. Pass
@@ -200,10 +207,10 @@ Verified against 4.2.1:
 
 ## Effect 3 to 4 names
 
-Wrong in 4.2.1; most fail to compile. The full map is
+Wrong in Effect 4; most fail to compile. The full map is
 `.reference/effect/migration/v3-to-v4.md`.
 
-| Effect 3                                                            | Effect 4.2.1                                                             |
+| Effect 3                                                            | Effect 4                                                                 |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `Context.Tag`, `Context.GenericTag`, `Effect.Tag`, `Effect.Service` | `Context.Service`                                                        |
 | `Layer.scoped`, `Layer.scopedDiscard`                               | `Layer.effect`, `Layer.effectDiscard`                                    |
