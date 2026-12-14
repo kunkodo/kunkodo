@@ -25,22 +25,28 @@ Settled so far:
 - **Driving Claude Code.** Through the Agent SDK, on the engineer's own
   login: 0012–0013.
 - **Foundation.** Effect 4, with Effect Schema. Decided by the comparison
-  spike: plan in 0014–0015, results in 0016, decision in 0017–0018.
+  spike: plan in 0014–0015, results in 0016, decision in 0017–0019.
+- **Storage topology.** Every process owns its own database. SQLite for
+  the Agent Manager and the solo Coordinator, Postgres for the team
+  Coordinator: 0020.
+- **RPC.** Effect RPC over WebSocket, in three groups, with cursor feeds
+  we build. Agents use Effect's MCP server over HTTP: 0021.
+- **Client state.** Effect handles the transport and TanStack DB the
+  collections: 0022.
+- **Workflow engine.** Effect's engine, with a generic interpreter for
+  data-defined workflows: 0023. 0020–0023 were approved in 0024.
 
 Still open:
 
 - **Effect house-style doc and agent scaffolding,** as 0017 requires.
-- **Research decisions:**
-  - the durable workflow engine (Effect's workflow module is the starting
-    candidate);
-  - storage topology;
-  - the RPC layer;
-  - the client state layer (TanStack DB or Effect Atom).
-- **Spike:** the UI stress test and phone approvals.
+- **Spike:** the UI stress test and phone approvals. It now also checks
+  that the Effect RPC client runs on Hermes, and that `crypto.randomUUID`
+  and Metro's resolution of `effect` subpaths work (0021, 0022).
 - **Toolchain:** package layout, TypeScript config, lint and format, test
   runner, build, Electron tooling, CI on GitHub Actions, and license.
-- **Handed to epic 1:** check whether the Agent SDK starts the CLI in bare
-  mode (see 0012).
+- **Handed to epic 1:**
+  - check whether the Agent SDK starts the CLI in bare mode (see 0012);
+  - check Claude Code and Codex against Effect's MCP server (see 0021).
 - **Notes for the real Agent Manager,** from 0016:
   - when killing a process tree, check each pid against its start time
     before sending SIGKILL;
