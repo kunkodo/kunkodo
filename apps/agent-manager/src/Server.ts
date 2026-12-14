@@ -1,25 +1,27 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
+import { ClientManagerRpcs } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpStaticServer } from "effect/http"
-import { AgentManagerRpcs } from "@kunkodo/protocol"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { createServer } from "node:http"
+import { fileURLToPath } from "node:url"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { DatabaseLive } from "./Database.ts"
 import { RpcHandlersLive } from "./RpcHandlers.ts"
 
 /** The client ↔ Agent Manager RPC group, over WebSocket at `/rpc`. */
-const RpcRoutes = RpcServer.layerHttp({ group: AgentManagerRpcs, path: "/rpc" }).pipe(
+const RpcRoutes = RpcServer.layerHttp({ group: ClientManagerRpcs, path: "/rpc" }).pipe(
   Layer.provide([RpcHandlersLive, RpcSerialization.layerJson])
 )
 
-/** The Agent Manager's browser bundle of `packages/ui`, as a single-page app. */
-const UiRoutes = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* AgentManagerConfig
-    return HttpStaticServer.layer({ root: config.uiDir, spa: true })
-  })
-)
+/**
+ * The Agent Manager's browser bundle of `packages/ui`, as a single-page app.
+ * The build puts it in `dist/public`, next to the server's `dist/server`.
+ */
+const UiRoutes = HttpStaticServer.layer({
+  root: fileURLToPath(new URL("../public", import.meta.url)),
+  spa: true
+})
 
 const HttpLive = Layer.unwrap(
   Effect.gen(function* () {

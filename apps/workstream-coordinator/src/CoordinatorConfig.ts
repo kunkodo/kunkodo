@@ -1,11 +1,13 @@
+import { dataDirectory } from "@kunkodo/protocol/DataDirectory"
 import { Config, Context, Effect, Layer } from "effect"
 
 /**
  * The Coordinator's settings, read from the environment:
  *
  * - `KUNKODO_COORDINATOR_PORT`: HTTP port (default 7430).
- * - `KUNKODO_COORDINATOR_DATA_DIR`: where its SQLite file lives (default
- *   `.kunkodo-data/workstream-coordinator` under the working directory).
+ * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
+ *   `workstream-coordinator` folder. Defaults to the OS app-data location
+ *   (decision 0031, see `@kunkodo/protocol/DataDirectory`).
  */
 export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,
@@ -18,9 +20,7 @@ export class CoordinatorConfig extends Context.Service<
     CoordinatorConfig,
     Effect.gen(function* () {
       const port = yield* Config.Port("KUNKODO_COORDINATOR_PORT").pipe(Config.withDefault(7430))
-      const dataDir = yield* Config.String("KUNKODO_COORDINATOR_DATA_DIR").pipe(
-        Config.withDefault(".kunkodo-data/workstream-coordinator")
-      )
+      const dataDir = yield* dataDirectory("workstream-coordinator")
       return CoordinatorConfig.of({ port, dataDir })
     })
   )
