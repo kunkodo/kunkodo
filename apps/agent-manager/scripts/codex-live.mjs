@@ -26,6 +26,7 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { CodexDriver } from "../dist/live/CodexDriver.js"
 
+const sessionId = randomUUID().replace(/-4(...)-.(...)-/, "-7$1-8$2-")
 const runtime = ManagedRuntime.make(CodexDriver.layer)
 // Not in /tmp or TMPDIR: Codex's sandbox lets commands write there.
 const root = realpathSync(mkdtempSync("/var/tmp/kunkodo-codex-"))
@@ -334,7 +335,7 @@ function expects(step, { kind, title, content }) {
 
 const run = Effect.fn("live")(function* (cases) {
   const driver = yield* CodexDriver
-  const session = yield* driver.open({ cwd, config, nativeSessionId })
+  const session = yield* driver.open({ sessionId, cwd, config, nativeSessionId })
   for (const step of cases) {
     stage = step.name
     step.before?.()
@@ -465,7 +466,7 @@ try {
   const driver = await runtime.runPromise(CodexDriver)
   const missing = "019bad50-1234-7000-8000-000000000000"
   const error = await runtime.runPromise(
-    Effect.flip(Effect.scoped(driver.open({ cwd, config, nativeSessionId: missing })))
+    Effect.flip(Effect.scoped(driver.open({ sessionId, cwd, config, nativeSessionId: missing })))
   )
   check(error._tag === "AgentSessionLost", `failed with ${error._tag}`)
   pass(`${stage} (${error._tag})`)
@@ -477,9 +478,12 @@ try {
     opening.abort()
   }, 300)
   await runtime
-    .runPromise(Effect.scoped(Effect.andThen(driver.open({ cwd, config }), Effect.never)), {
-      signal: opening.signal
-    })
+    .runPromise(
+      Effect.scoped(Effect.andThen(driver.open({ sessionId, cwd, config }), Effect.never)),
+      {
+        signal: opening.signal
+      }
+    )
     .catch(() => {})
   checkClosed()
 

@@ -29,8 +29,11 @@ over WebSocket, its SQLite store, and the browser UI.
 - **Server** (`src/Server.ts`): it takes the port, then opens the database, then
   recovers what the last run left, and answers 503 until that is done. The port
   comes first so that a second start by mistake fails before it ends the turns
-  of the first. Two servers on one data directory and different ports are not
-  prevented: don't. It stops in the reverse order, on SIGINT and SIGTERM.
+  of the first. The database is opened in SQLite's exclusive mode
+  (`Database.ts`), so a second server on the same data directory fails too, and
+  so does any other program that opens the file meanwhile. The lock goes with
+  the process, however that ends. The server stops in the reverse order, on
+  SIGINT, SIGTERM and SIGHUP.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.
@@ -100,9 +103,17 @@ over WebSocket, its SQLite store, and the browser UI.
     and MCP servers load as in the CLI. Permission modes are `default`,
     `acceptEdits`, `plan` and `dontAsk`. "Allow always" lasts as long as the CLI
     process.
-  - `open` fails with `AgentSessionLost` only when the CLI has no conversation
-    for the id and its transcripts can be read. Anything that may pass is an
-    `AgentError`, which keeps the id.
+  - `open` fails with `AgentSessionLost` only when the CLI finds no conversation
+    for the id, its transcript folders can be read, and none holds a transcript.
+    Anything else is an `AgentError`, which keeps the id.
+  - `ClaudeDriver` takes everything the CLI sends through one inbox, in order,
+    permission requests and hooks included (`inOrder`). A change of mode or
+    model counts once the CLI has confirmed it. When it does not, the process is
+    given up. A mode that is not offered is set back, with a notice.
+  - The CLI also runs turns of its own. Only what it says is about the user's
+    message goes into the user's turn (`isOurs`).
+  - What the CLI writes about a failed login or request never gets out, since it
+    can name the account: `failures` in `ClaudeMessages.ts` has our texts.
   - `ClaudeDriver` turns off what epic 1 cannot show: questions to the user,
     background commands and scheduled work. A plan is reported as a
     `plan_update` and never approved. The user leaves plan mode through
@@ -154,6 +165,12 @@ over WebSocket, its SQLite store, and the browser UI.
     passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
     Nothing else may signal a process. `NativeIds` keeps the CLI's session ids
     out of updates, streamed text included.
+  - `endProcesses` signals only what is proven to be the agent's at that moment:
+    by the mark in its environment, or by descent. A process group is no proof,
+    and what has a hook's variable is never signalled. The session's mark stays
+    the same over a restart, so `endLeftovers` finds what a killed Agent Manager
+    left. `SessionActors` calls it before every `open`, and at startup for the
+    sessions that were in a turn.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
@@ -161,10 +178,11 @@ over WebSocket, its SQLite store, and the browser UI.
     fake app-server.
   - Run `pnpm --filter @kunkodo/agent-manager live:claude` after changing the
     Claude driver. It bundles the driver with `vite.live.config.ts`, then uses
-    the installed CLI and login in a temporary folder. It spends model capacity
-    and runs the engineer's hooks, so it takes minutes. Keep it out of CI and
-    `pnpm test`. `live:codex` is the same for the Codex driver. Run both after
-    changing what they share.
+    the installed CLI and login in a temporary folder. It approves only the
+    exact call a step expects: keep it so. It spends model capacity and runs the
+    engineer's hooks, so it takes minutes. Keep it out of CI and `pnpm test`.
+    `live:codex` is the same for the Codex driver. Run both after changing what
+    they share.
 - **Git:** three services over the installed `git`, with errors of their own.
   `SessionCheckouts` and the RPC handlers turn those into the protocol's, with
   messages that say what to do. What git and hooks write is logged and not sent
@@ -232,5 +250,6 @@ over WebSocket, its SQLite store, and the browser UI.
   itself.
 - **Live check:** run `pnpm --filter @kunkodo/agent-manager live:server [agent]`
   by hand. It takes a real agent through a session on the built server, in
-  temporary folders, kills the server mid-turn and starts it again. It uses the
-  installed CLI and login, and spends model capacity.
+  temporary folders, kills the server mid-turn and starts it again, and starts a
+  second one on the same data. It uses the installed CLI and login, and spends
+  model capacity.

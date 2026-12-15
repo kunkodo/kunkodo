@@ -89,7 +89,7 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
 
       yield* Deferred.succeed(open, undefined)
       const agent = yield* driver.nextSession
-      assert.deepStrictEqual(agent.options, { cwd: checkout.path, config })
+      assert.deepStrictEqual(agent.options, { sessionId: id, cwd: checkout.path, config })
       assert.deepStrictEqual(yield* agent.nextTurn, { messageId, prompt: text("hello") })
       agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
       agent.emit(says("hi"))
@@ -1719,6 +1719,89 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
         assert.isUndefined((yield* resumed.nextTurn).context)
         assert.isNull((yield* sessions.resumeState(cutOff.id)).interruptedAt)
       }).pipe(Effect.provide(managerAt(dataDir)))
+    })
+  )
+
+  it.effect("ends what a killed one left running before it recovers or starts anything", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const cutOff = yield* Effect.gen(function* () {
+        const { id } = yield* newSession()
+        yield* startTurn(id)
+        // Idle when it stops, so nothing of it was cut off.
+        const other = yield* newSession()
+        const agent = yield* startTurn(other.id)
+        agent.emit(ended)
+        yield* logged(other.id, "idle: end_turn")
+        return id
+      }).pipe(Effect.provide(managerAt(dataDir)))
+
+      const release = yield* Deferred.make<void>()
+      const asked = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      const starting = yield* Layer.buildWithScope(
+        managerAt(
+          dataDir,
+          Effect.gen(function* () {
+            const driver = yield* FakeDriver
+            driver.holdEndLeftovers = Deferred.succeed(asked, undefined).pipe(
+              Effect.andThen(Deferred.await(release))
+            )
+          })
+        ),
+        scope
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(asked)
+      yield* quiet
+      assert.isUndefined(starting.pollUnsafe())
+      yield* Deferred.succeed(release, undefined)
+      const context = yield* Fiber.join(starting)
+
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        assert.deepStrictEqual(driver.leftovers, [{ sessionId: cutOff, opens: 0 }])
+        assert.strictEqual((yield* manager.get(cutOff)).state, "idle")
+        yield* startTurn(cutOff)
+        assert.deepStrictEqual(driver.leftovers.slice(1), [{ sessionId: cutOff, opens: 0 }])
+      }).pipe(Effect.provide(context))
+      yield* Scope.close(scope, Exit.void)
+    })
+  )
+
+  it.effect("starts no second agent while the first may still be running", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const id = yield* Effect.gen(function* () {
+        const session = yield* newSession()
+        yield* startTurn(session.id)
+        return session.id
+      }).pipe(Effect.provide(managerAt(dataDir)))
+      const failure = new AgentError({ agent: "claude", message: "It will not end." })
+
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        // The session is settled all the same.
+        assert.strictEqual((yield* manager.get(id)).state, "idle")
+        driver.failEndLeftovers = failure
+        yield* manager.prompt(id, text("go on"))
+        yield* logged(id, "error: Claude could not start")
+        assert.lengthOf(driver.opens, 0)
+        yield* manager.prompt(id, text("again"))
+        yield* driver.nextSession
+        assert.lengthOf(driver.leftovers, 3)
+      }).pipe(
+        Effect.provide(
+          managerAt(
+            dataDir,
+            Effect.gen(function* () {
+              const driver = yield* FakeDriver
+              driver.failEndLeftovers = failure
+            })
+          )
+        )
+      )
     })
   )
 

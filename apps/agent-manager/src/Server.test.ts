@@ -354,6 +354,33 @@ describe("the whole server", () => {
     }).pipe(Effect.provide(NodeServices.layer))
   )
 
+  it.live(
+    "does not start on the data of one that runs on another port",
+    () =>
+      Effect.gen(function* () {
+        const dataDir = yield* tempDataDir
+        yield* Effect.gen(function* () {
+          const driver = yield* FakeDriver
+          const client = yield* connect()
+          const project = yield* client.RegisterProject({ name: "p", path: yield* seedRepository })
+          const { id: sessionId } = yield* client.CreateSession({
+            projectId: project.id,
+            agent: "claude"
+          })
+          yield* client.PromptSession({ sessionId, prompt: text("go") })
+          yield* (yield* driver.nextSession).nextTurn
+
+          const error = yield* Effect.void.pipe(
+            Effect.provide(serverAt(dataDir), { local: true }),
+            Effect.flip
+          )
+          assert.strictEqual(error._tag, "DataDirectoryInUse")
+          assert.strictEqual((yield* client.GetSession({ sessionId })).state, "running")
+        }).pipe(Effect.scoped, Effect.provide(serverAt(dataDir)))
+      }).pipe(Effect.provide(NodeServices.layer)),
+    20000
+  )
+
   it.live("carries on after a restart on the same data directory", () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir

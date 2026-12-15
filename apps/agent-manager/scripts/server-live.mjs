@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   realpathSync,
   rmSync
 } from "node:fs"
@@ -64,52 +65,68 @@ function alive() {
   } while (known.size !== size)
   return ours()
 }
+/** Processes with a text in their arguments. */
+const named = (text) =>
+  execFileSync("/bin/ps", ["-axo", "command="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(text)).length
 const agents = () => alive().filter((row) => row.pid !== server?.pid)
 const watch = setInterval(alive, 250)
 
-async function gone(list, seconds) {
-  const started = Date.now()
-  while (list().length > 0) {
-    if (Date.now() - started > seconds * 1000) return undefined
-    await delay(50)
-  }
-  return ((Date.now() - started) / 1000).toFixed(1)
-}
-
 // ── The server ──────────────────────────────────────────────────────────────
 
-const free = createServer().listen(0, "127.0.0.1")
-await once(free, "listening")
-const { port } = free.address()
-free.close()
+async function freePort() {
+  const free = createServer().listen(0, "127.0.0.1")
+  await once(free, "listening")
+  const found = free.address().port
+  free.close()
+  return found
+}
+const port = await freePort()
 
 let server
 async function start() {
-  const log = openSync(logFile, "a")
-  server = spawn(
-    process.execPath,
-    [fileURLToPath(new URL("../dist/server/main.js", import.meta.url))],
-    {
-      env: {
-        ...process.env,
-        KUNKODO_DATA_DIR: join(root, "data"),
-        KUNKODO_AGENT_MANAGER_PORT: String(port)
-      },
-      stdio: ["ignore", log, log]
-    }
-  )
-  closeSync(log)
+  server = launch(port)
   known.set(server.pid, rows().find((row) => row.pid === server.pid).started)
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     if ((await status({}, "/").catch(() => 503)) === 200) return
     check(server.exitCode === null, "the server exited at startup")
     await delay(100)
   }
   throw new Error("the server did not start")
 }
+function launch(onPort) {
+  const log = openSync(logFile, "a")
+  const launched = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../dist/server/main.js", import.meta.url))],
+    {
+      env: {
+        ...process.env,
+        KUNKODO_DATA_DIR: join(root, "data"),
+        KUNKODO_AGENT_MANAGER_PORT: String(onPort)
+      },
+      stdio: ["ignore", log, log]
+    }
+  )
+  closeSync(log)
+  return launched
+}
 
-/** The status of a request with these headers. 101 is an open WebSocket. */
-const status = (headers, path = "/rpc") =>
+/**
+ * The status of a request with these headers. 101 is an open WebSocket. The
+ * server can close a refused upgrade before its answer is read: ask again.
+ */
+async function status(headers, path) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await statusOnce(headers, path)
+    } catch (error) {
+      if (error.code !== "ECONNRESET" || tries === 10) throw error
+    }
+  }
+}
+const statusOnce = (headers, path = "/rpc") =>
   new Promise((resolve, reject) => {
     httpRequest({ host: "127.0.0.1", port, path, headers })
       .on("response", (response) => resolve(response.resume().statusCode))
@@ -251,7 +268,36 @@ try {
   )
   pass("running turn cancelled")
 
-  stage = "kill -9 during a turn"
+  stage = "a command that detaches itself"
+  const nonce = randomUUID()
+  const detached = `nohup node -e "setTimeout(() => {}, 600000)" ${nonce} >/dev/null 2>&1 & echo started`
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      const { headCursor } = yield* client.GetSession({ sessionId })
+      yield* prompt(
+        client,
+        sessionId,
+        `Run Bash once with exactly this command: ${detached}\nThen reply with just ok. No other tools.`
+      )
+      const until = (item) => item.update.sessionUpdate === "permission_request" || isEnd(item)
+      const last = (yield* follow(client, sessionId, headCursor, until)).at(-1)
+      const wanted = last.update.request
+      // Approve this command and nothing else: it runs on the engineer's machine.
+      check(wanted?.subject.toolCall.rawInput?.command === detached, "expected one request")
+      yield* client.AnswerPermissionRequest({
+        requestId: wanted.id,
+        outcome: {
+          outcome: "selected",
+          optionId: wanted.options.find(({ kind }) => kind === "allow_once").optionId
+        }
+      })
+      yield* follow(client, sessionId, last.cursor, isEnd)
+    })
+  )
+  check(named(nonce) === 1, "it is not running")
+  pass("the agent left a detached command running")
+
+  stage = "a second server on the same data"
   const cut = await connected(
     Effect.fnUntraced(function* (client) {
       const { headCursor } = yield* client.GetSession({ sessionId })
@@ -259,18 +305,30 @@ try {
       return (yield* follow(client, sessionId, headCursor, says)).at(-1).cursor
     })
   )
-  check(agents().length > 0, "an agent process is running")
+  const before = agents().length
+  check(before > 0, "an agent process is running")
+  const second = launch(await freePort())
+  const [exitCode] = await once(second, "exit")
+  check(exitCode !== 0, "it started")
+  check(readFileSync(logFile, "utf8").includes("KUNKODO_DATA_DIR"), "it does not say what to do")
+  check(agents().length >= before && named(nonce) === 1, "it ended the agents of the first")
+  pass(`refused with exit code ${exitCode}, and the running agent was left alone`)
+
+  stage = "kill -9 during a turn"
   server.kill("SIGKILL")
   await once(server, "exit")
-  // Nothing is left to end them: they stop when they next notice.
-  const orphans = agents().length
-  const seconds = await gone(agents, 60)
-  console.log(
-    seconds === undefined
-      ? `NOTE ${agents().length} of ${orphans} agent processes still run 60 s after kill -9`
-      : `PASS server killed; its ${orphans} agent processes ended by themselves in ${seconds} s`
-  )
+  // Nothing is left to end them. Some stop when they next notice.
+  await delay(2000)
+  const left = agents().length
+  check(named(nonce) === 1, "the detached command ended by itself, so this proves nothing")
+  const starting = Date.now()
   await start()
+  const took = ((Date.now() - starting) / 1000).toFixed(1)
+  // Nobody has sent a prompt yet, so no new agent has been started.
+  check(named(nonce) === 0 && agents().length === 0, `${agents().length} agent processes are left`)
+  pass(
+    `2 s after kill -9, ${left} agent processes were left; started again in ${took} s, and all had been ended before any new agent`
+  )
   await connected(
     Effect.fnUntraced(function* (client) {
       const recovered = yield* follow(client, sessionId, cut, isEnd)
@@ -305,6 +363,26 @@ try {
   pass(
     `SIGTERM: ${running} agent processes ended, exit code ${code}, in ${((Date.now() - stopping) / 1000).toFixed(1)} s`
   )
+
+  stage = "SIGHUP during a turn"
+  await start()
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      const { headCursor } = yield* client.GetSession({ sessionId })
+      yield* prompt(client, sessionId, count)
+      yield* follow(
+        client,
+        sessionId,
+        headCursor,
+        (item) => item.cursor > headCursor + 2 && says(item)
+      )
+    })
+  )
+  check(agents().length > 0, "an agent process is running")
+  server.kill("SIGHUP")
+  const [hungUp] = await once(server, "exit")
+  check(agents().length === 0, "the server left agent processes")
+  pass(`SIGHUP: agent processes ended, exit code ${hungUp}`)
 
   stage = "close and remove"
   await start()

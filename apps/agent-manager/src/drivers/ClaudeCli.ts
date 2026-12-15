@@ -45,22 +45,25 @@ export const status: Effect.Effect<AgentStatus, AgentError> = Effect.gen(functio
 })
 
 /**
- * Whether everything the CLI keeps about past conversations can be read. It
- * says "not found" for one that is only out of reach for now: in a home folder
- * that is not mounted yet, or in a folder it may not read. Such a conversation
- * is not lost.
+ * How many transcripts of a conversation the CLI has, or undefined when they
+ * cannot all be read. It says "not found" also for one that is only out of
+ * reach for now, in a home folder that is not mounted yet or a folder it may
+ * not read, and for one it has twice. Such a conversation is not lost.
  */
-export const transcriptsReadable = (
+export const findTranscripts = (
   nativeSessionId: string,
   configFolder = agentEnvironment().CLAUDE_CONFIG_DIR || join(homedir(), ".claude")
 ) =>
   Effect.tryPromise(async () => {
     const projects = join(configFolder, "projects")
     const name = nativeSessionId + ".jsonl"
+    let count = 0
     for (const entry of await readdir(projects, { withFileTypes: true })) {
       if (entry.isFile()) continue
       const folder = join(projects, entry.name)
-      if ((await readdir(folder)).includes(name)) await access(join(folder, name), constants.R_OK)
+      if (!(await readdir(folder)).includes(name)) continue
+      await access(join(folder, name), constants.R_OK)
+      count++
     }
-    return true
-  }).pipe(Effect.orElseSucceed(() => false))
+    return count
+  }).pipe(Effect.orElseSucceed(() => undefined))

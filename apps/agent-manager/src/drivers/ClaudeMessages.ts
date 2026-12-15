@@ -67,20 +67,42 @@ const end = (stopReason: Exclude<TurnEnded["stopReason"], "error">): TurnEnded =
   type: "turn_ended",
   stopReason
 })
-export function resultEnd(m: Schema.JsonObject, cause?: string): TurnEnded {
+
+// The CLI's texts for these can name the account, the organization or a
+// request, so it is never its own text that gets out, only one of these.
+const failures: Record<string, string> = {
+  authentication_failed:
+    "Claude Code's login does not work any more. Run `claude` in a terminal and log in again.",
+  oauth_org_not_allowed: "Your organization does not allow Claude Code with this login.",
+  account_on_hold: "Your Claude account is on hold. Claude Code in a terminal says why.",
+  verification_required:
+    "Your Claude account has to be verified. Claude Code in a terminal says how.",
+  billing_error: "There is a billing problem with your Claude account.",
+  rate_limit: "Claude Code reached a usage limit of your plan.",
+  overloaded: "Claude is overloaded just now. Try again later.",
+  invalid_request: "Claude refused the request as invalid.",
+  model_not_found: "Claude does not know this model, or your plan does not include it.",
+  server_error: "Claude's service failed. Try again later.",
+  max_output_tokens: "The answer reached the limit for its length.",
+  cloud_credential_error: "The credentials for your cloud provider do not work."
+}
+const failed = "Claude Code failed to complete the turn."
+
+/** `failure` says why the last request to the model failed, if it did. */
+export function resultEnd(m: Schema.JsonObject, failure?: string): TurnEnded {
   if (m.terminal_reason === "aborted_streaming" || m.terminal_reason === "aborted_tools")
     return end("cancelled")
   if (m.subtype === "error_max_turns") return end("max_turn_requests")
   if (m.stop_reason === "max_tokens" || m.stop_reason === "model_context_window_exceeded")
     return end("max_tokens")
   if (m.stop_reason === "refusal") return end("refusal")
-  if (m.subtype === "success" && m.is_error === false) return end("end_turn")
+  if (m.subtype === "success" && m.is_error === false && !failure) return end("end_turn")
   const message =
     m.subtype === "error_max_budget_usd"
       ? "Claude reached its budget limit."
       : m.subtype === "error_max_structured_output_retries"
         ? "Claude could not produce structured output."
-        : "Claude Code failed to complete the turn" + (cause ? " (" + cause + ")." : ".")
+        : (failure ?? failed)
   return {
     type: "turn_ended",
     stopReason: "error",
@@ -99,28 +121,33 @@ interface Task {
   status: string
   priority: "medium"
 }
-/** A block of the current message whose text arrived in pieces. */
+/** A block of a message whose text arrived in pieces: what has arrived of it. */
 interface Streamed {
-  index: number
-  thought: boolean
-  sent: string
-  held: string
+  readonly index: number
+  readonly thought: boolean
+  text: string
 }
 
-/**
- * Turns the CLI's messages into updates. Their native ids are already hidden,
- * except where the pieces of a streamed text only join up here.
- */
+/** Turns the CLI's messages into updates, without its native ids. */
 export class ClaudeMessages {
   private readonly cwd: string
   private readonly ids: NativeIds
   private readonly update: (update: DriverUpdate) => void
   private readonly tools = new Map<string, Tool>()
   private readonly tasks = new Map<string, Task>()
+  /** The message that pieces belong to. */
   private streaming = ""
+  /** By message: its streamed blocks that have not arrived whole. */
   private readonly streamed = new Map<string, Streamed[]>()
+  /** By message: how many blocks have arrived whole. */
+  private readonly arrived = new Map<string, number>()
+  /**
+   * The message being told, with the end of its text and of its thoughts that
+   * could be the start of an id. Clients join the blocks of a message, so an
+   * id can also be split between two of them.
+   */
+  private telling = { id: "", text: "", thoughts: "" }
   private lastUsage: number | undefined
-  /** Why the last model request failed, as one of the CLI's error codes. */
   private failure: string | undefined
 
   constructor(cwd: string, ids: NativeIds, update: (update: DriverUpdate) => void) {
@@ -129,17 +156,40 @@ export class ClaudeMessages {
     this.update = update
   }
 
-  private chunk(id: string, thought: boolean, value: string) {
-    if (!value || !id) return
+  private send(thought: boolean, value: string) {
+    if (!value) return
     this.update({
       sessionUpdate: thought ? "agent_thought_chunk" : "agent_message_chunk",
-      messageId: MessageId.make(id),
+      messageId: MessageId.make(this.telling.id),
       content: { type: "text", text: value }
     })
   }
 
+  private tell(id: string, thought: boolean, value: string) {
+    if (id !== this.telling.id) {
+      this.flush()
+      this.telling = { id, text: "", thoughts: "" }
+    }
+    const kind = thought ? "thoughts" : "text"
+    const [safe, held] = this.ids.stream(this.telling[kind] + value)
+    this.telling[kind] = held
+    this.send(thought, safe)
+  }
+
+  /** Nothing joins on to what was held back. */
+  private flush() {
+    this.send(true, this.ids.rest(this.telling.thoughts))
+    this.send(false, this.ids.rest(this.telling.text))
+    this.telling.thoughts = this.telling.text = ""
+  }
+
+  /** Text of the CLI's own, which can name the account in passing. */
   notice(title: string, warning: boolean) {
-    this.update({ sessionUpdate: "notice", title, severity: warning ? "warning" : "info" })
+    this.update({
+      sessionUpdate: "notice",
+      title: this.ids.text(title).replaceAll(/[^\s@]+@[^\s@]+\.[^\s@]*[^\s@.,;:!?)]/g, "[email]"),
+      severity: warning ? "warning" : "info"
+    })
   }
 
   partial(m: Schema.JsonObject) {
@@ -149,6 +199,7 @@ export class ClaudeMessages {
       this.streaming = event.message.id
       return
     }
+    if (event.type === "message_stop") return this.flush()
     if (event.type !== "content_block_delta" || !object(event.delta) || !natural(event.index))
       return
     const { delta, index } = event
@@ -158,11 +209,27 @@ export class ClaudeMessages {
     const blocks = this.streamed.get(this.streaming) ?? []
     this.streamed.set(this.streaming, blocks)
     let block = blocks.find((candidate) => candidate.index === index)
-    if (!block) blocks.push((block = { index, thought, sent: "", held: "" }))
-    const [safe, held] = this.ids.stream(block.held + value)
-    block.held = held
-    block.sent += safe
-    this.chunk(this.streaming, thought, safe)
+    if (!block) blocks.push((block = { index, thought, text: "" }))
+    block.text += value
+    this.tell(this.streaming, thought, value)
+  }
+
+  /**
+   * What is new in a block that arrives whole. The CLI repeats each streamed
+   * block, usually alone in a message and in order, and can tidy its end. It can
+   * leave blocks out, so the position is a good sign and no proof.
+   */
+  private unsent(id: string, index: number, thought: boolean, value: string) {
+    const blocks = this.streamed.get(id) ?? []
+    const here = blocks.findIndex((block) => block.index === index && block.thought === thought)
+    const goesOn = value.startsWith(blocks[here]?.text ?? "\0")
+    const same = blocks.findIndex(
+      (block) => block.thought === thought && block.text.trimEnd() === value.trimEnd()
+    )
+    const at = goesOn || same < 0 ? here : same
+    const [block] = at < 0 ? [] : blocks.splice(at, 1)
+    if (!block) return value
+    return value.startsWith(block.text) ? value.slice(block.text.length) : ""
   }
 
   assistant(m: Schema.JsonObject) {
@@ -170,39 +237,43 @@ export class ClaudeMessages {
     if (!object(msg) || !text(msg.id) || !array(msg.content)) return
     const nested = text(m.parent_tool_use_id)
     for (const b of msg.content) {
+      const index = this.arrived.get(msg.id) ?? 0
+      this.arrived.set(msg.id, index + 1)
       if (!object(b)) continue
-      if (b.type === "tool_use" && text(b.id) && text(b.name) && object(b.input)) {
-        this.tools.set(b.id, { name: b.name, input: b.input, nested })
+      if (b.type === "tool_use") {
+        const call = this.ids.json(b)
+        if (!object(call) || !text(call.id) || !text(call.name) || !object(call.input)) continue
+        this.flush()
+        this.tools.set(call.id, { name: call.name, input: call.input, nested })
         this.update({
           sessionUpdate: "tool_call_update",
-          ...toolCall(ToolCallId.make(b.id), b.name, b.input),
+          ...toolCall(ToolCallId.make(call.id), call.name, call.input),
           status: "in_progress"
         })
         continue
       }
-      // A subagent's words are for the agent that called it, not the user.
       const thought = b.type === "thinking"
       const value = thought ? b.thinking : b.type === "text" ? b.text : undefined
-      if (nested || typeof value !== "string") continue
-      // The CLI repeats each streamed block whole, usually alone in a message,
-      // so its position there says nothing. Blocks of one kind keep their
-      // order. Send only what streaming has not, and nothing if they differ.
-      const blocks = this.streamed.get(msg.id) ?? []
-      const at = blocks.findIndex((candidate) => candidate.thought === thought)
-      const [block] = at < 0 ? [] : blocks.splice(at, 1)
-      if (!block) this.chunk(msg.id, thought, value)
-      else if (value.startsWith(block.sent))
-        this.chunk(msg.id, thought, value.slice(block.sent.length))
+      // A subagent's words are for the agent that called it, not the user, and
+      // the CLI's about an error are replaced.
+      if (nested || m.error || typeof value !== "string") continue
+      this.tell(msg.id, thought, this.unsent(msg.id, index, thought, value))
     }
     if (nested) return
-    this.lastUsage = tokenCount(msg.usage) ?? this.lastUsage
-    this.failure = text(m.error) ? m.error : undefined
+    this.failure = m.error
+      ? text(m.error) && Object.hasOwn(failures, m.error)
+        ? failures[m.error]
+        : failed
+      : undefined
+    if (!m.error) this.lastUsage = tokenCount(msg.usage) ?? this.lastUsage
   }
 
-  user(m: Schema.JsonObject) {
-    if (m.isReplay || !object(m.message) || !array(m.message.content)) return
+  user(raw: Schema.JsonObject) {
+    const m = this.ids.json(raw)
+    if (!object(m) || m.isReplay || !object(m.message) || !array(m.message.content)) return
     for (const block of m.message.content) {
       if (!object(block) || block.type !== "tool_result" || !text(block.tool_use_id)) continue
+      this.flush()
       const id = ToolCallId.make(block.tool_use_id)
       const tool = this.tools.get(id)
       this.tools.delete(id)
@@ -322,6 +393,7 @@ export class ClaudeMessages {
 
   /** Called once as each turn ends, whatever ended it. */
   endTurn(cancelled: boolean) {
+    this.flush()
     for (const id of this.tools.keys())
       this.update({
         sessionUpdate: "tool_call_update",
@@ -330,6 +402,7 @@ export class ClaudeMessages {
       })
     this.tools.clear()
     this.streamed.clear()
+    this.arrived.clear()
     this.streaming = ""
     this.lastUsage = undefined
     this.failure = undefined

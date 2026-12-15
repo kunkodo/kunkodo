@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { it } from "@effect/vitest"
-import { UserMessageId } from "@kunkodo/protocol"
+import { SessionId, UserMessageId } from "@kunkodo/protocol"
 import { Effect, Fiber, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
@@ -17,7 +17,8 @@ const turn: DriverTurn = {
     { type: "resource_link", name: "a", uri: "file:///a" }
   ]
 }
-const openOptions = { cwd: "/repo", config: { mode: "workspace" } }
+const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
+const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" } }
 const resume = { ...openOptions, nativeSessionId: thread }
 
 const Message = Schema.fromJsonString(
@@ -48,6 +49,9 @@ class TestCodex implements CodexCli {
   find = Effect.sync(() => this.found)
   readable = true
   threadsReadable = () => Effect.succeed(this.readable)
+  endLeftovers = () => Effect.void
+  /** The session each process was started for. */
+  sessions: Array<SessionId | undefined> = []
   received: Message[] = []
   calls: string[] = []
   turns = 0
@@ -85,7 +89,8 @@ class TestCodex implements CodexCli {
   output!: ReadableStreamDefaultController<Uint8Array>
   /** Of every process so far, oldest first. */
   outputs: ReadableStreamDefaultController<Uint8Array>[] = []
-  start: CodexCli["start"] = (path, cwd) => {
+  start: CodexCli["start"] = (path, cwd, session) => {
+    this.sessions.push(session)
     this.calls.push(`start ${path} ${cwd}`)
     let output!: ReadableStreamDefaultController<Uint8Array>
     const printed = new ReadableStream<Uint8Array>({
@@ -268,6 +273,9 @@ test("the status has the plan and nothing else about the account", (codex, drive
     const info = { found: true, path: "/codex", version: "0.177.4", requiredVersion: "0.177.4" }
     assert.deepEqual(yield* driver.status, { ...info, loggedIn: true, plan: "plus" })
     assert.equal(codex.calls.at(-1), "end")
+    // Only a session's own process carries its mark.
+    yield* driver.open(openOptions)
+    assert.deepEqual(codex.sessions, [undefined, sessionId])
     // A model provider of one's own needs no OpenAI login.
     codex.replies["account/read"] = () => ({ result: { account: null, requiresOpenaiAuth: false } })
     assert.deepEqual(yield* driver.status, { ...info, loggedIn: true })

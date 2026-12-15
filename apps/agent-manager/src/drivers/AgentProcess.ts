@@ -1,7 +1,13 @@
+import type { SessionId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { ProcessTableError, systemProcesses, type ProcessTable } from "./ProcessTable.ts"
+import {
+  type ProcessRow,
+  type ProcessTable,
+  ProcessTableError,
+  systemProcesses
+} from "./ProcessTable.ts"
 
 export interface AgentCommand {
   readonly command: string
@@ -13,9 +19,8 @@ export interface AgentCommand {
 export interface AgentProcessOptions {
   /**
    * Environment variables the CLI gives only to the engineer's own extensions,
-   * such as hooks. A process that has one, outside the CLI's process group, is
-   * left running: a daemon that a hook starts also serves the engineer's other
-   * sessions.
+   * such as hooks. A process that has one is never signalled: a daemon that a
+   * hook starts also serves the engineer's other sessions.
    */
   readonly keep?: ReadonlyArray<string>
   readonly table?: ProcessTable
@@ -28,96 +33,130 @@ interface Root {
   readonly signalCode: NodeJS.Signals | null
 }
 
-const markName = "KUNKODO_AGENT_PROCESS"
+// Both are in the environment of an agent CLI, which everything it starts
+// inherits. The first is the same for every process of a session, so the next
+// Agent Manager can find what one that was killed left behind. The second is
+// this process's alone, so that ending it late cannot hit the next one.
+const sessionMark = "KUNKODO_SESSION"
+const processMark = "KUNKODO_AGENT_PROCESS"
+
+const pids = (rows: ReadonlyArray<ProcessRow>) => rows.map((row) => row.pid).join(", ")
 
 /**
- * Ends an agent CLI and everything it started: asks the CLI to exit, gives it
- * time to clean up after itself, then signals what is left. Fails if something
- * survives even that.
+ * Ends every process that is proven to be the agent's: asks the CLI to exit,
+ * gives it time to clean up after itself, then signals what is left. Fails if
+ * something survives even that.
  *
- * Parents and the process group lead to most of it. A command that detached
- * itself (`nohup server &`) has neither link left, so the CLI has a mark in its
- * environment, which everything it starts inherits.
+ * What counts as proof, checked again for each process right before each
+ * signal, together with its start time:
+ *
+ * - It has the mark in its environment. That also finds a command that detached
+ *   itself (`nohup server &`).
+ * - Its parent is one of these processes.
+ * - It was one of them in an earlier reading, at a time from which on its pid
+ *   and start time cannot name another process. Its parent may be gone since.
+ *
+ * A process group is no proof, since another program can get its id. Whatever
+ * is not proven is left running, and logged if it once was.
  */
-export const endProcessTree = Effect.fn("endProcessTree")(function* (
-  root: Root,
+export const endProcesses = Effect.fn("endProcesses")(function* (
   mark: string,
-  askToExit: Effect.Effect<void>,
-  { keep = [], table = systemProcesses }: AgentProcessOptions = {}
+  { keep = [], table = systemProcesses }: AgentProcessOptions = {},
+  root?: Root,
+  askToExit: Effect.Effect<void> = Effect.void
 ) {
-  // Every process found so far, with the start time that identifies it.
-  const known = new Map<number, string>()
-  let ownGroup = true
-  const running = () => root.exitCode === null && root.signalCode === null
+  const names = [mark.slice(0, mark.indexOf("=")), ...keep]
+  // By pid, the start time. `proven` has those that cannot be confused.
+  const seen = new Map<number, string>()
+  const proven = new Map<number, string>()
 
+  const running = () =>
+    root?.pid !== undefined && root.exitCode === null && root.signalCode === null
+  // Until Node has seen it exit, the pid cannot belong to anyone else.
+  const isRoot = (row: ProcessRow) => row.pid === root?.pid && running()
+  const kept = (row: ProcessRow) =>
+    !isRoot(row) && row.environment.some((entry) => keep.some((k) => entry.startsWith(k + "=")))
+  const isOurs = (row: ProcessRow, live: ReadonlyMap<number, ProcessRow>) =>
+    row.pid !== process.pid &&
+    !kept(row) &&
+    (isRoot(row) ||
+      row.environment.includes(mark) ||
+      proven.get(row.pid) === row.started ||
+      live.has(row.parent))
+
+  let rows: ReadonlyArray<ProcessRow> = []
   const find = Effect.gen(function* () {
-    const environments = yield* table.environments
-    const has = (pid: number, entry: string) => environments.get(pid)?.includes(` ${entry}`)
-    const rows = (yield* table.rows).filter(
-      (row) =>
-        row.pid !== process.pid &&
-        (row.group === root.pid || !keep.some((name) => has(row.pid, `${name}=`)))
-    )
-    const leader = rows.find((row) => row.pid === root.pid)
-    // Until Node has seen it exit, the pid cannot belong to anyone else.
-    if (leader && running()) known.set(leader.pid, leader.started)
-    // A group can outlive its leader, and its id is not reused before it is
-    // empty. So the group is ours until another process has the pid.
-    if (leader && known.get(leader.pid) !== leader.started) ownGroup = false
-    const live = new Map<number, string>()
-    for (const row of rows) {
-      if (
-        known.get(row.pid) === row.started ||
-        (ownGroup && row.group === root.pid) ||
-        has(row.pid, `${markName}=${mark}`)
-      )
-        live.set(row.pid, row.started)
-    }
+    rows = yield* table.read(names)
+    const live = new Map<number, ProcessRow>()
     for (let size = -1; size !== live.size;) {
       size = live.size
-      for (const row of rows) if (live.has(row.parent)) live.set(row.pid, row.started)
+      for (const row of rows) if (isOurs(row, live)) live.set(row.pid, row)
     }
-    for (const [pid, started] of live) known.set(pid, started)
+    for (const { pid, started, recent } of live.values()) {
+      seen.set(pid, started)
+      if (!recent) proven.set(pid, started)
+    }
     return live
   })
 
   // Look first. Once the CLI is gone, its children have lost their parent.
-  yield* find.pipe(Effect.ensuring(askToExit))
+  if (root) yield* find.pipe(Effect.ensuring(askToExit))
   for (let waited = 0; running() && waited < 3000; waited += 50) yield* Effect.sleep(50)
+  let live = yield* find
   for (const [signal, grace] of [
     ["SIGTERM", 2000],
     ["SIGKILL", 1000]
   ] as const) {
-    const live = yield* find
-    if (!live.size) return
-    // Compare the start times once more right before signalling, so that a pid
-    // reused in the meantime is not hit.
-    for (const row of yield* table.rows)
-      if (live.get(row.pid) === row.started) yield* table.signal(row.pid, signal)
-    for (let waited = 0; waited < grace; waited += 100) {
-      if (!(yield* table.rows).some((row) => live.get(row.pid) === row.started)) break
-      yield* Effect.sleep(100)
+    if (!live.size) break
+    // Children before their parents, which are the proof for some of them.
+    for (const { pid, started } of [...live.values()].toReversed()) {
+      const [now] = yield* table.read(names, pid)
+      if (now?.started === started && isOurs(now, live)) yield* table.signal(pid, signal)
+    }
+    for (let waited = 0; live.size && waited < grace; waited += 200) {
+      yield* Effect.sleep(200)
+      live = yield* find
     }
   }
-  if ((yield* find).size)
+
+  const hooks = rows.filter((row) => row.environment.includes(mark) && kept(row))
+  if (hooks.length) yield* Effect.logInfo(`Left the engineer's hooks running: ${pids(hooks)}`)
+  const unproven = rows.filter(
+    (row) => seen.get(row.pid) === row.started && !live.has(row.pid) && !kept(row)
+  )
+  if (unproven.length)
+    yield* Effect.logWarning(
+      `Left processes running that may be an agent's, without proof: ${pids(unproven)}`
+    )
+  if (live.size) {
+    yield* Effect.logError(`Agent processes do not end: ${pids([...live.values()])}`)
     return yield* new ProcessTableError({ message: "Some agent processes are still running." })
+  }
 })
 
+/** Ends what earlier processes of a session left running, before the next one starts. */
+export const endLeftovers = (sessionId: SessionId, options?: AgentProcessOptions) =>
+  endProcesses(`${sessionMark}=${sessionId}`, options)
+
 /**
- * Starts an agent CLI as the leader of its own process group. The caller owns
- * it: run `end` from a scope finalizer, and let nothing else signal it.
+ * Starts an agent CLI. The caller owns it: run `end` from a scope finalizer,
+ * and let nothing else signal it.
  *
- * `mark` is the variable that identifies what the CLI starts. Give it to a CLI
- * that can be set not to pass its own environment on.
+ * `marks` are the variables that identify what the CLI starts. Give them to a
+ * CLI that can be set not to pass its own environment on.
  */
 export function startAgentProcess(
   { command, args, cwd, env }: AgentCommand,
+  sessionId?: SessionId,
   options?: AgentProcessOptions
 ) {
   const mark = randomUUID()
+  const marks = { ...(sessionId ? { [sessionMark]: sessionId } : {}), [processMark]: mark }
   const child = spawn(command, args, {
     cwd,
-    env: { ...env, [markName]: mark },
+    env: { ...env, ...marks },
+    // In a process group of its own, so that Ctrl-C in the Agent Manager's
+    // terminal does not reach it.
     detached: true,
     // stderr can quote prompts and file contents, so it is not captured.
     stdio: ["pipe", "pipe", "ignore"]
@@ -135,11 +174,11 @@ export function startAgentProcess(
       })
     )
     if (child.pid === undefined) return ask
-    return endProcessTree(child, mark, ask, options).pipe(
+    return endProcesses(`${processMark}=${mark}`, options, child, ask).pipe(
       // With no process table, only the CLI itself can be ended safely: Node
       // signals it by its handle, which a reused pid cannot have.
       Effect.tapError(() => Effect.sync(() => child.kill("SIGKILL")))
     )
   }
-  return { child, end, mark: { [markName]: mark } }
+  return { child, end, marks }
 }

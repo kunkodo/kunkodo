@@ -519,6 +519,14 @@ export const makeSessionActors = Effect.gen(function* () {
     { process, calls }: ProcessScopes
   ) {
     const { kind } = driver
+    // Also what the last process of this run may have left, so that no two
+    // agents ever work in the folder at once.
+    yield* call(
+      { kind, calls },
+      driver.endLeftovers(actor.id),
+      settings.endTimeout,
+      "What an earlier agent process left running did not end in time."
+    )
     const open = (options: OpenOptions) =>
       call(
         { kind, calls },
@@ -526,7 +534,7 @@ export const makeSessionActors = Effect.gen(function* () {
         settings.startTimeout,
         "The agent did not start in time."
       )
-    const options = { cwd: session.checkout.path, config: session.config }
+    const options = { sessionId: actor.id, cwd: session.checkout.path, config: session.config }
     const { nativeSessionId } = yield* sessions.resumeState(actor.id)
     const opened = yield* nativeSessionId === null
       ? open(options)
@@ -925,14 +933,31 @@ export const makeSessionActors = Effect.gen(function* () {
               ),
               Effect.exit
             ),
-          { discard: true }
+          // Together, because ending what an agent left takes seconds.
+          { discard: true, concurrency: "unbounded" }
         )
       ),
       // Each session is also recovered when it is next used.
       Effect.ignore({ log: true })
     )
 
-  yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
+  /**
+   * Ends the agent that a killed Agent Manager left in the middle of a turn. If
+   * that fails, the session's next agent is not started before it succeeds.
+   */
+  const endLeftovers = Effect.fnUntraced(function* (actor: Actor) {
+    const { agent } = yield* sessions.get(actor.id)
+    const driver = yield* drivers.get(agent)
+    yield* driver.endLeftovers(actor.id)
+  })
+
+  yield* eachOf(sessions.listUnfinished, (actor) =>
+    endLeftovers(actor).pipe(
+      Effect.timeout(settings.endTimeout),
+      Effect.ignore({ log: true }),
+      Effect.andThen(locked(actor)(recoverIfCutOff(actor)))
+    )
+  )
   yield* eachOf(sessions.listWithUndispatched, kick)
 
   return { prompt, cancel, close, setConfig, answer, removeWorktree }

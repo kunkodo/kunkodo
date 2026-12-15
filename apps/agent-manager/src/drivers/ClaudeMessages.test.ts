@@ -88,13 +88,157 @@ it("never repeats a streamed block, wherever the whole one is and however it dif
   ])
 })
 
+const spoken = (updates: DriverUpdate[]) =>
+  shown(updates)
+    .filter((line) => line.startsWith("agent_message_chunk "))
+    .map((line) => line.slice("agent_message_chunk ".length))
+    .join("|")
+const whole = (...blocks: string[]) => ({
+  message: { id: "m", content: blocks.map((text) => ({ type: "text", text })) }
+})
+
+it("loses and repeats nothing, whichever blocks were streamed", () => {
+  const blocks = ["first", "second", "third"]
+  for (let mask = 0; mask < 8; mask++) {
+    for (const together of [true, false]) {
+      const { messages, updates } = setup()
+      messages.partial(start("m"))
+      const streamed = blocks.filter((_, i) => mask & (1 << i))
+      blocks.forEach((text, i) => {
+        if (mask & (1 << i)) messages.partial(delta(i, text))
+      })
+      if (together) messages.assistant(whole(...blocks))
+      else for (const text of blocks) messages.assistant(whole(text))
+      messages.endTurn(false)
+      assert.deepStrictEqual(
+        spoken(updates).split("|"),
+        [...streamed, ...blocks.filter((text) => !streamed.includes(text))],
+        `${mask} ${together}`
+      )
+    }
+  }
+})
+
+it("sends a streamed block once when the CLI tidied it, or left out an empty one", () => {
+  const { messages, updates } = setup()
+  messages.partial(start("m"))
+  messages.partial(delta(0, "hm", "thinking"))
+  messages.partial(delta(1, "text \n"))
+  messages.partial(delta(2, "more"))
+  // Without the thoughts, so every position is off by one.
+  messages.assistant(whole("text"))
+  messages.assistant(whole("more"))
+  messages.endTurn(false)
+  assert.strictEqual(spoken(updates), "text \n|more")
+})
+
+it("does not take a block for another that begins like it", () => {
+  for (const [streamed, blocks, expected] of [
+    // Only the second was streamed.
+    [{ 1: "one" }, ["one two", "one"], "oneone two"],
+    // The first broke off, and the second is like the whole of it.
+    [{ 0: "on", 1: "one" }, ["one", "one"], "ononee"]
+  ] as const) {
+    const { messages, updates } = setup()
+    messages.partial(start("m"))
+    for (const [index, text] of Object.entries(streamed))
+      messages.partial(delta(Number(index), text))
+    for (const text of blocks) messages.assistant(whole(text))
+    messages.endTurn(false)
+    assert.strictEqual(spoken(updates).replaceAll("|", ""), expected)
+  }
+})
+
+it("keeps the end of a text that breaks off, unless it is most of an id", () => {
+  for (const [piece, text] of [
+    ["all tests n", "all tests n"],
+    ["see native-i", "see [session]"]
+  ] as const) {
+    const { messages, updates } = setup()
+    messages.partial(start("m"))
+    messages.partial(delta(0, piece))
+    messages.endTurn(true)
+    assert.strictEqual(spoken(updates).replaceAll("|", ""), text)
+  }
+})
+
+it("hides an id split over adjacent blocks, streamed or whole", () => {
+  for (const streamed of [true, false]) {
+    const { messages, updates } = setup()
+    const blocks = ["at /t/nat", "ive-i", "d/a"]
+    if (streamed) {
+      messages.partial(start("m"))
+      blocks.forEach((text, i) => messages.partial(delta(i, text)))
+    }
+    for (const text of blocks) messages.assistant(whole(text))
+    messages.endTurn(false)
+    assert.strictEqual(spoken(updates).replaceAll("|", ""), "at /t/[session]/a")
+  }
+})
+
+it("sends held text before what follows it", () => {
+  const { messages, updates } = setup()
+  messages.partial(start("m"))
+  messages.partial(delta(0, "an"))
+  messages.assistant({
+    message: {
+      id: "m",
+      content: [
+        { type: "text", text: "an" },
+        { type: "tool_use", id: "t", name: "Bash", input: {} }
+      ]
+    }
+  })
+  messages.partial(start("m2"))
+  messages.partial(delta(0, "then"))
+  messages.partial(start("m3"))
+  messages.partial(delta(0, "last"))
+  messages.endTurn(false)
+  assert.deepStrictEqual(
+    updates.map((u) => ("messageId" in u ? u.messageId : u.sessionUpdate)),
+    ["m", "m", "tool_call_update", "m2", "m2", "m3", "tool_call_update"]
+  )
+})
+
+it("replaces the CLI's own error texts, which can name the account", () => {
+  for (const [code, message] of [
+    ["authentication_failed", /log in/i],
+    ["rate_limit", /limit/],
+    ["me@example.com", /^Claude Code failed to complete the turn\.$/],
+    ["constructor", /^Claude Code failed to complete the turn\.$/]
+  ] as const) {
+    for (const is_error of [true, false]) {
+      const { messages, updates } = setup()
+      messages.assistant({
+        error: code,
+        message: { id: "m", content: [{ type: "text", text: "me@example.com cannot log in" }] }
+      })
+      const event = messages.finish({ subtype: "success", is_error, stop_reason: "end_turn" })
+      messages.endTurn(false)
+      assert.deepStrictEqual(updates, [])
+      assert.ok(event.stopReason === "error")
+      assert.match(event.error.message, message)
+      assert.ok(!event.error.message.includes("@"))
+    }
+  }
+})
+
+it("takes addresses out of the CLI's notices", () => {
+  const { messages, updates } = setup()
+  messages.notice("Using extra usage of me.too@mail.example.com now", true)
+  assert.deepStrictEqual(updates, [
+    { sessionUpdate: "notice", severity: "warning", title: "Using extra usage of [email] now" }
+  ])
+})
+
 it("hides a native id split between two pieces and keeps the text around it", () => {
   const { messages, updates } = setup()
   messages.partial(start("m"))
   for (const piece of ["in /t/nat", "ive-i", "d/a. Done, n"]) messages.partial(delta(0, piece))
   messages.assistant({
-    message: { id: "m", content: [{ type: "text", text: "in /t/[session]/a. Done, n" }] }
+    message: { id: "m", content: [{ type: "text", text: "in /t/native-id/a. Done, n" }] }
   })
+  messages.endTurn(false)
   assert.strictEqual(
     shown(updates)
       .map((text) => text.replace("agent_message_chunk ", ""))
@@ -264,7 +408,7 @@ it("sends no usage without figures, and names the kind of API error", () => {
   assert.deepStrictEqual(event, {
     type: "turn_ended",
     stopReason: "error",
-    error: { code: 1, message: "Claude Code failed to complete the turn (rate_limit)." }
+    error: { code: 1, message: "Claude Code reached a usage limit of your plan." }
   })
 })
 

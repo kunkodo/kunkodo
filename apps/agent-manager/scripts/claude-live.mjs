@@ -116,7 +116,11 @@ function checkClosed() {
 let stage = "startup"
 let nativeSessionId
 const config = { mode: "default", model: "haiku" }
+const uuid7 = () => randomUUID().replace(/-4(...)-.(...)-/, "-7$1-8$2-")
+const sessionId = uuid7()
+const bash = (command) => ({ name: "Bash", is: (input) => input.command === command })
 const touch = (file, answer) => ({
+  expected: bash(`touch ${file}`),
   prompt: `Run Bash once with exactly this command: touch ${file}. If it is declined do not retry. Use no other tool. Reply ok.`,
   answer,
   verify: ({ requests }) => {
@@ -129,6 +133,7 @@ const stopped = ({ text, seconds }) => {
   check(!/two hundred/i.test(text), "the turn ran to its end")
   return `after ${seconds}s`
 }
+const detached = `nohup node -e "setTimeout(() => {}, 600000)" ${nonce} >/dev/null 2>&1 & echo started`
 const steps = [
   {
     name: "plain answer, from the project's CLAUDE.md",
@@ -156,6 +161,10 @@ const steps = [
   {
     name: "file written, shown as a diff",
     prompt: "Use the Write tool to create hello.txt with the content hello. Reply ok.",
+    expected: {
+      name: "Write",
+      is: (input) => input.file_path === join(cwd, "hello.txt") && /^hello\n?$/.test(input.content)
+    },
     answer: "allow_once",
     verify: ({ updates }) => {
       const diff = updates.find((u) => u.content?.type === "diff")?.content
@@ -177,7 +186,7 @@ const steps = [
   { name: "interrupt mid-answer", prompt: numbers, interrupt: "text", verify: stopped },
   {
     name: "interrupt with a permission request open",
-    prompt: touch("never").prompt,
+    ...touch("never", "reject_once"),
     interrupt: "permission",
     verify: ({ withdrawn }) => {
       check(withdrawn === 1, "the request was not withdrawn")
@@ -186,7 +195,8 @@ const steps = [
   },
   {
     name: "command that detaches itself",
-    prompt: `Run Bash once with exactly this command: nohup node -e "setTimeout(() => {}, 600000)" ${nonce} >/dev/null 2>&1 & echo started . Reply ok.`,
+    expected: bash(detached),
+    prompt: `Run Bash once with exactly this command: ${detached}\nReply ok.`,
     answer: "allow_once",
     verify: () => check(named(nonce), "it is not running")
   }
@@ -194,7 +204,7 @@ const steps = [
 
 const run = Effect.fn("live")(function* (cases) {
   const driver = yield* ClaudeDriver
-  const session = yield* driver.open({ cwd, config, nativeSessionId })
+  const session = yield* driver.open({ sessionId, cwd, config, nativeSessionId })
   for (const step of cases) {
     stage = step.name
     step.before?.()
@@ -206,9 +216,8 @@ const run = Effect.fn("live")(function* (cases) {
       interrupted = Date.now()
       return session.interrupt
     })
-    const bytes = Buffer.from(randomUUID().replaceAll("-", ""), "hex").toString("hex")
     yield* session.startTurn({
-      messageId: `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-7${bytes.slice(13, 16)}-8${bytes.slice(17, 20)}-${bytes.slice(20)}`,
+      messageId: uuid7(),
       prompt: [{ type: "text", text: step.prompt }],
       ...(step.context ? { context: step.context } : {})
     })
@@ -230,13 +239,19 @@ const run = Effect.fn("live")(function* (cases) {
           for (const { kind, name } of event.options)
             if (kind === "allow_always")
               offered.add(name.replace(/^Allow (.*) for this session$/, "$1"))
-          const option = event.options.find((o) => o.kind === step.answer)
-          if (step.interrupt === "permission") yield* interrupt
+          // This runs on the engineer's machine. Approve the one call the step
+          // is about, once, whatever else the model comes up with.
+          const { name, rawInput } = event.subject.toolCall
+          const { expected, answer } = step
+          const right = seen.requests === 1 && name === expected?.name && expected.is(rawInput)
+          const option = right ? event.options.find(({ kind }) => kind === answer) : undefined
+          if (right && step.interrupt === "permission") yield* interrupt
           else
             yield* event.answer(
               option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
             )
-          check(option || step.interrupt, `no ${step.answer} option`)
+          check(right, `an unexpected request for ${name} was rejected`)
+          check(option, `no ${answer} option`)
         }
         if (event.type === "update") {
           seen.updates.push(event.update)
@@ -307,7 +322,9 @@ try {
   closing = Date.now()
   const driver = await runtime.runPromise(ClaudeDriver)
   const error = await runtime.runPromise(
-    Effect.flip(Effect.scoped(driver.open({ cwd, config, nativeSessionId: randomUUID() })))
+    Effect.flip(
+      Effect.scoped(driver.open({ sessionId, cwd, config, nativeSessionId: randomUUID() }))
+    )
   )
   check(error._tag === "AgentSessionLost", `failed with ${error._tag}`)
   pass(`${stage} (${error._tag})`)
@@ -319,9 +336,12 @@ try {
     opening.abort()
   }, 300)
   await runtime
-    .runPromise(Effect.scoped(Effect.andThen(driver.open({ cwd, config }), Effect.never)), {
-      signal: opening.signal
-    })
+    .runPromise(
+      Effect.scoped(Effect.andThen(driver.open({ sessionId, cwd, config }), Effect.never)),
+      {
+        signal: opening.signal
+      }
+    )
     .catch(() => {})
   checkClosed()
 

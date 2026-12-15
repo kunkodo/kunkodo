@@ -10,6 +10,7 @@ import type {
   PermissionRequest,
   Prompt,
   SessionConfig,
+  SessionId,
   SessionUpdate,
   ToolCallId,
   UserMessageId
@@ -17,6 +18,8 @@ import type {
 import { type Effect, Schema, type Scope, type Stream } from "effect"
 
 export interface OpenOptions {
+  /** Kunkodo's own id. It marks every process the agent starts. */
+  readonly sessionId: SessionId
   readonly cwd: string
   readonly config: SessionConfig
   readonly nativeSessionId?: string
@@ -110,6 +113,12 @@ export interface AgentDriver {
   readonly defaultConfig: SessionConfig
   readonly validateConfig: (config: SessionConfig) => Effect.Effect<void, InvalidConfigOption>
   readonly status: Effect.Effect<AgentStatus, AgentError>
+  /**
+   * Ends what earlier processes of a session left running, as when the Agent
+   * Manager was killed. Fails when something does not end. Call it before
+   * `open`, and never while the session has a process: it would end that too.
+   */
+  readonly endLeftovers: (sessionId: SessionId) => Effect.Effect<void, AgentError>
   /** Pass a validated config. The caller owns one scope per process. */
   readonly open: (options: OpenOptions) => Effect.Effect<DriverSession, OpenError, Scope.Scope>
 }

@@ -1,4 +1,4 @@
-import { AgentError, type AgentKind } from "@kunkodo/protocol"
+import { AgentError, type AgentKind, type SessionId } from "@kunkodo/protocol"
 import { Config, Effect, Schema } from "effect"
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
@@ -7,6 +7,7 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join } from "node:path"
 import { promisify } from "node:util"
 import { agentEnvironment } from "./AgentEnvironment.ts"
+import { type AgentProcessOptions, endLeftovers } from "./AgentProcess.ts"
 
 export interface CliSpec {
   readonly agent: AgentKind
@@ -43,6 +44,20 @@ export const runCli = (spec: CliSpec, path: string, args: ReadonlyArray<string>)
     },
     catch: () => new AgentError({ agent: spec.agent, message: `Could not check ${spec.name}.` })
   })
+
+/** `AgentDriver.endLeftovers` for a CLI. */
+export const endLeftoversOf =
+  ({ agent, name }: CliSpec, options?: AgentProcessOptions) =>
+  (sessionId: SessionId) =>
+    endLeftovers(sessionId, options).pipe(
+      Effect.mapError(
+        () =>
+          new AgentError({
+            agent,
+            message: `Processes that ${name} left behind in this session could not be ended. The Agent Manager's log has their ids.`
+          })
+      )
+    )
 
 /** Compares dotted version numbers. One that is not all numbers never passes. */
 export function atLeast(version: string, required: string) {

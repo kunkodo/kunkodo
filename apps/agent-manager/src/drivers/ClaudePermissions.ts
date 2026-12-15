@@ -24,6 +24,13 @@ const rules = (updates: PermissionUpdate[]) =>
     .flatMap((update) => ("rules" in update ? update.rules : []))
     .map((rule) => rule.toolName + (rule.ruleContent ? `(${rule.ruleContent})` : ""))
     .join(", ")
+// The SDK passes these on without saying so in its types.
+const inPersonOnly = Schema.is(Schema.Struct({ requiresUserInteraction: Schema.Literal(true) }))
+const askOnly = ["serverPolicyAskOnly", "planFloorAskOnly", "checkedCallAskOnly"]
+const grantsMayAnswer = (options: Parameters<CanUseTool>[2]) =>
+  !options.suppressAlwaysAllowRule &&
+  !options.autoModeUnchecked &&
+  !Object.entries(options).some(([name, value]) => askOnly.includes(name) && value === true)
 const deny = (message: string): PermissionResult => ({ behavior: "deny", message })
 
 export class ClaudePermissions {
@@ -46,6 +53,7 @@ export class ClaudePermissions {
     // Only what is shown changes. The call itself runs with its own input.
     const input = this.ids.json(raw)
     if (!object(input)) return deny("Request cancelled.")
+    const shown = this.ids.text(name)
     if (name === "ExitPlanMode") {
       if (typeof input.plan === "string" && input.plan)
         this.emit({
@@ -62,11 +70,29 @@ export class ClaudePermissions {
     }
     if (name === "AskUserQuestion")
       return deny("Kunkodo cannot show questions here. Ask the user in your reply instead.")
-    const id = ToolCallId.make(toolUseID)
+    // The CLI says this when its own window is the only place to answer: the
+    // request needs an answer, or shows a disclosure, that has no place here.
+    if (inPersonOnly(options)) {
+      this.emit({
+        type: "update",
+        update: {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: `A request to use ${shown} was refused`,
+          description:
+            "Claude Code accepts an answer to this one only in its own window, from you in person. To allow it, do this step in Claude Code in a terminal."
+        }
+      })
+      return deny(
+        "Only the user in person can allow this, in Claude Code's own window, and this session " +
+          "has none. Do not try again. Tell the user what you wanted to do."
+      )
+    }
+    const id = ToolCallId.make(this.ids.text(toolUseID))
     // The CLI may mix a specific allow rule with a directory grant and a
     // mode switch. Only the allow rule authorizes this particular tool.
     const updates: PermissionUpdate[] = []
-    if (!options.suppressAlwaysAllowRule && !options.autoModeUnchecked) {
+    if (grantsMayAnswer(options)) {
       for (const s of suggestions ?? []) {
         if (
           s.type === "addRules" &&
@@ -108,14 +134,14 @@ export class ClaudePermissions {
       this.pending.set(id, cancel)
       signal.addEventListener("abort", cancel, { once: true })
       const description = options.description ?? options.decisionReason
-      const title = options.title || "Allow " + name + "?"
+      const title = options.title || "Allow " + shown + "?"
       this.emit({
         type: "permission_requested",
         title: this.ids.text(title),
         ...(description ? { description: this.ids.text(description) } : {}),
         subject: {
           type: "tool_call",
-          toolCall: { ...toolCall(id, name, input), status: "paused" }
+          toolCall: { ...toolCall(id, shown, input), status: "paused" }
         },
         options: choices,
         answer: (outcome: PermissionOutcome) =>

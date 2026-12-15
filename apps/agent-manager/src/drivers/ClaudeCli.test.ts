@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { candidates } from "./AgentCli.ts"
-import { claudeCli, status, supported, transcriptsReadable } from "./ClaudeCli.ts"
+import { claudeCli, status, supported, findTranscripts } from "./ClaudeCli.ts"
 
 it("honours the explicit path, prefers PATH, and handles a minimal desktop PATH", () => {
   assert.deepStrictEqual(candidates(claudeCli, "/bin/custom", "/first", "/home/me"), [
@@ -80,25 +80,31 @@ it.effect("tells logged out from failed, and does not ask an old version", () =>
   })
 )
 
-it.effect("tells conversations that are gone from ones that are out of reach", () =>
+it.effect("counts a conversation's transcripts, or says that it cannot", () =>
   Effect.gen(function* () {
     const home = yield* Effect.acquireRelease(
       Effect.sync(() => mkdtempSync(join(tmpdir(), "kunkodo-home-"))),
       (path) => Effect.sync(() => rmSync(path, { recursive: true }))
     )
-    const readable = transcriptsReadable("id", home)
-    assert.isFalse(yield* readable)
+    const transcripts = findTranscripts("id", home)
+    assert.isUndefined(yield* transcripts)
     const project = join(home, "projects/repo")
-    mkdirSync(project, { recursive: true })
-    assert.isTrue(yield* readable)
+    // What the conversation's subagents keep is no transcript of it.
+    mkdirSync(join(project, "id"), { recursive: true })
+    writeFileSync(join(project, "another.jsonl"), "")
+    assert.strictEqual(yield* transcripts, 0)
     const transcript = join(project, "id.jsonl")
     writeFileSync(transcript, "")
-    assert.isTrue(yield* readable)
+    assert.strictEqual(yield* transcripts, 1)
+    const copy = join(home, "projects/copy")
+    mkdirSync(copy)
+    writeFileSync(join(copy, "id.jsonl"), "")
+    assert.strictEqual(yield* transcripts, 2)
     // Root can read everything, whatever the mode says.
     if (process.getuid?.() === 0) return
     for (const path of [transcript, project]) {
       chmodSync(path, 0)
-      assert.isFalse(yield* readable)
+      assert.isUndefined(yield* transcripts)
       chmodSync(path, 0o700)
     }
   })

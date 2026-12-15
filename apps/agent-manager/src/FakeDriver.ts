@@ -3,7 +3,8 @@ import {
   type AgentKind,
   type AgentStatus,
   type InvalidConfigOption,
-  type SessionConfig
+  type SessionConfig,
+  type SessionId
 } from "@kunkodo/protocol"
 import { type Cause, Context, Effect, Layer, Queue, Stream } from "effect"
 import type { AgentDriver, DriverEvent, DriverTurn, OpenError, OpenOptions } from "./AgentDriver.ts"
@@ -30,15 +31,19 @@ interface Controls {
   readonly opens: ReadonlyArray<OpenOptions>
   /** Whether a process was ever opened on a folder where another still ran. */
   readonly overlapped: boolean
+  /** The sessions whose leftovers were ended, each with the opens before it. */
+  readonly leftovers: ReadonlyArray<{ readonly sessionId: SessionId; readonly opens: number }>
   agentStatus: AgentStatus
   failOpen?: OpenError
   failStartTurn?: AgentError
+  failEndLeftovers?: AgentError
   failValidateConfig?: InvalidConfigOption
   failSetConfig?: InvalidConfigOption | AgentError
   /** Every process exits as soon as it has started. */
   exitOnOpen: boolean
   /** The agent takes the interrupt and goes on with its turn. */
   ignoreInterrupt: boolean
+  holdEndLeftovers?: Effect.Effect<void>
   holdOpen?: Effect.Effect<void>
   holdStartTurn?: Effect.Effect<void>
   /** Keeps `interrupt` from returning, after the agent has stopped. */
@@ -63,6 +68,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
         const opened = yield* Queue.unbounded<FakeSession>()
         const opening = yield* Queue.unbounded<OpenOptions>()
         const opens: OpenOptions[] = []
+        const leftovers: Array<{ readonly sessionId: SessionId; readonly opens: number }> = []
         let overlapped = false
         const driver: AgentDriver & Controls = FakeDriver.of({
           kind,
@@ -70,6 +76,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
           nextSession: Queue.take(opened),
           nextOpen: Queue.take(opening),
           opens,
+          leftovers,
           get overlapped() {
             return overlapped
           },
@@ -90,6 +97,15 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
               return error === undefined ? Effect.void : Effect.fail(error)
             }),
           status: Effect.sync(() => driver.agentStatus),
+          endLeftovers: Effect.fn("FakeDriver.endLeftovers")(function* (sessionId: SessionId) {
+            leftovers.push({ sessionId, opens: opens.length })
+            if (driver.holdEndLeftovers) yield* driver.holdEndLeftovers
+            if (driver.failEndLeftovers) {
+              const error = driver.failEndLeftovers
+              delete driver.failEndLeftovers
+              return yield* error
+            }
+          }),
           open: Effect.fn("FakeDriver.open")(function* (options: OpenOptions) {
             opens.push(options)
             Queue.offerUnsafe(opening, options)

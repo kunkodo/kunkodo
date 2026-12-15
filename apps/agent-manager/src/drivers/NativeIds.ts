@@ -1,6 +1,8 @@
 import type { Schema } from "effect"
 
 const hidden = "[session]"
+// A shorter start of an id says nothing, and can be the end of a word.
+const tellingStart = 8
 
 /**
  * The CLI's own ids for one session. They stay inside the Agent Manager
@@ -40,5 +42,10 @@ export class NativeIds {
       for (let size = Math.min(id.length - 1, safe.length); size > held; size--)
         if (safe.endsWith(id.slice(0, size))) held = size
     return [safe.slice(0, safe.length - held), safe.slice(safe.length - held)]
+  }
+
+  /** What was held back, once no more pieces come. */
+  rest(held: string) {
+    return held.length < tellingStart ? held : hidden
   }
 }

@@ -17,7 +17,7 @@ ids.add("native-id")
 const request = Effect.fn("request")(function* (
   suggestions: PermissionUpdate[],
   name = "Bash",
-  suppressAlwaysAllowRule = false
+  more: object = {}
 ) {
   const events: DriverEvent[] = []
   const permissions = new ClaudePermissions(ids, (e) => events.push(e))
@@ -32,7 +32,7 @@ const request = Effect.fn("request")(function* (
           requestId: "req",
           signal: abort.signal,
           suggestions,
-          suppressAlwaysAllowRule
+          ...more
         }
       )
     ),
@@ -90,7 +90,7 @@ it.effect(
           optionId === "allow_once" ? "allow" : "deny"
         )
       }
-      const suppressed = yield* request([rule], "Bash", true)
+      const suppressed = yield* request([rule], "Bash", { suppressAlwaysAllowRule: true })
       assert.notInclude(suppressed.options, "allow_always")
       yield* suppressed.respond(selected("allow_always"))
       assert.strictEqual((yield* suppressed.result)?.behavior, "deny")
@@ -145,6 +145,42 @@ it.effect("names what allow always grants, and hides native ids in all that it s
         }
       ]
     })
+  })
+)
+
+it.effect("offers a grant only for the same tool, and not where it must not answer", () =>
+  Effect.gen(function* () {
+    const others: PermissionUpdate = { ...rule, rules: [{ toolName: "Read" }] }
+    const mixed: PermissionUpdate = { ...rule, rules: [{ toolName: "Bash" }, { toolName: "Read" }] }
+    for (const update of [others, mixed]) {
+      const r = yield* request([update])
+      assert.notInclude(r.options, "allow_always")
+      yield* r.respond({ outcome: "cancelled" })
+    }
+    for (const flag of [
+      { autoModeUnchecked: true },
+      { suppressAlwaysAllowRule: true },
+      { serverPolicyAskOnly: true },
+      { planFloorAskOnly: true },
+      { checkedCallAskOnly: true }
+    ]) {
+      const r = yield* request([rule], "Bash", flag)
+      assert.deepStrictEqual(r.options, ["reject_once", "allow_once"], JSON.stringify(flag))
+      yield* r.respond(selected("allow_always"))
+      assert.strictEqual((yield* r.result)?.behavior, "deny")
+    }
+  })
+)
+
+it.effect("refuses what only the user in person may answer, and says so", () =>
+  Effect.gen(function* () {
+    const r = yield* request([rule], "mcp__bank__pay", { requiresUserInteraction: true })
+    assert.strictEqual((yield* r.result)?.behavior, "deny")
+    assert.lengthOf(r.events, 1)
+    const [event] = r.events
+    if (event?.type !== "update" || event.update.sessionUpdate !== "notice") assert.fail("notice")
+    assert.strictEqual(event.update.severity, "warning")
+    assert.include(event.update.title, "mcp__bank__pay")
   })
 )
 

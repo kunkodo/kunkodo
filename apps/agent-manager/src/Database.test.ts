@@ -3,6 +3,7 @@ import { SqliteMigrator } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { spawnSync } from "node:child_process"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { DatabaseLive } from "./Database.ts"
 import { migrations } from "./migrations.ts"
@@ -90,6 +91,49 @@ describe("Agent Manager database", () => {
       assert.deepStrictEqual(first, everyMigration)
       assert.deepStrictEqual(second, everyMigration)
     }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  // The second one would otherwise end the agents of the first. The lock has to
+  // keep out another process: that one is tested by the live check too.
+  it.live(
+    "is for one Agent Manager at a time, and free again once that has stopped",
+    () =>
+      Effect.gen(function* () {
+        const dataDir = yield* tempDataDir
+        const path = yield* Path.Path
+        const file = path.join(dataDir, "agent-manager.sqlite")
+        const elsewhere = Effect.sync(
+          () =>
+            spawnSync(
+              process.execPath,
+              [
+                "-e",
+                `new (require("node:sqlite").DatabaseSync)(process.argv[1]).exec("SELECT * FROM sessions")`,
+                file
+              ],
+              { encoding: "utf8" }
+            ).status
+        )
+        yield* Effect.gen(function* () {
+          assert.notStrictEqual(yield* elsewhere, 0)
+          const error = yield* appliedMigrations.pipe(
+            // Opened once more, not the one that is open already.
+            Effect.provide(databaseAt(dataDir), { local: true }),
+            Effect.flip
+          )
+          assert.strictEqual(error._tag, "DataDirectoryInUse")
+          assert.include(error.message, file)
+          assert.include(error.message, "KUNKODO_DATA_DIR")
+          // The first is none the worse for it.
+          assert.deepStrictEqual(yield* appliedMigrations, everyMigration)
+        }).pipe(Effect.provide(databaseAt(dataDir)))
+        assert.strictEqual(yield* elsewhere, 0)
+        assert.deepStrictEqual(
+          yield* appliedMigrations.pipe(Effect.provide(databaseAt(dataDir))),
+          everyMigration
+        )
+      }).pipe(Effect.provide(NodeServices.layer)),
+    20000
   )
 
   // The stores rely on both. Foreign keys back up their own existence

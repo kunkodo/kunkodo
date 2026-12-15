@@ -5,7 +5,8 @@ import {
   AgentNotLoggedIn,
   type AgentStatus,
   InvalidConfigOption,
-  type SessionConfig
+  type SessionConfig,
+  type SessionId
 } from "@kunkodo/protocol"
 import {
   type Cause,
@@ -174,12 +175,13 @@ const connect = Effect.fnUntraced(function* (
   path: string,
   cwd: string,
   handlers: CodexHandlers,
-  onGone: (error: AgentError) => Effect.Effect<void>
+  onGone: (error: AgentError) => Effect.Effect<void>,
+  sessionId?: SessionId
 ) {
   const scope = yield* Effect.scope
   const { started, end } = yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      const starting = cli.start(path, cwd)
+      const starting = cli.start(path, cwd, sessionId)
       const ended = yield* Deferred.make<void>()
       let ending = false
       // Everyone who ends it waits until it has ended, and nobody can be
@@ -463,7 +465,8 @@ const open = (cli: CodexCli) =>
         // engineer's settings. That is for the engineer to decide, in Codex.
         options.cwd,
         opening,
-        (error) => Effect.suspend(() => (current === self ? fail(error) : Effect.void))
+        (error) => Effect.suspend(() => (current === self ? fail(error) : Effect.void)),
+        options.sessionId
       ).pipe(
         Effect.catchTag("CodexRefused", () => Effect.fail(codexError("Could not start Codex.")))
       )
@@ -790,6 +793,7 @@ export class CodexDriver extends Context.Service<CodexDriver, AgentDriver>()(
         defaultConfig: { mode: "workspace" },
         validateConfig: (config) => Effect.asVoid(validateConfig(config)),
         status: status(cli),
+        endLeftovers: cli.endLeftovers,
         open: open(cli)
       })
     )

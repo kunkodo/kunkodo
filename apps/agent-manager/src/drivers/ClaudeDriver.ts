@@ -13,7 +13,19 @@ import {
   type AgentError,
   type SessionConfig
 } from "@kunkodo/protocol"
-import { type Cause, Context, Effect, Layer, Queue, Schema, Stream } from "effect"
+import {
+  type Cause,
+  Context,
+  Deferred,
+  Effect,
+  Layer,
+  Queue,
+  Result,
+  Schema,
+  Semaphore,
+  Stream
+} from "effect"
+import { setImmediate } from "node:timers/promises"
 import {
   AgentSessionLost,
   type AgentDriver,
@@ -25,7 +37,8 @@ import {
 } from "../AgentDriver.ts"
 import { agentEnvironment } from "./AgentEnvironment.ts"
 import { startAgentProcess } from "./AgentProcess.ts"
-import { claudeError, status, supported, transcriptsReadable } from "./ClaudeCli.ts"
+import { endLeftoversOf } from "./AgentCli.ts"
+import { claudeCli, claudeError, status, supported, findTranscripts } from "./ClaudeCli.ts"
 import { ClaudeMessages } from "./ClaudeMessages.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
@@ -37,14 +50,17 @@ type Connection = AsyncIterable<unknown> &
 
 export interface ClaudeSdk {
   readonly status: AgentDriver["status"]
-  readonly transcriptsReadable: typeof transcriptsReadable
+  readonly findTranscripts: typeof findTranscripts
+  readonly endLeftovers: AgentDriver["endLeftovers"]
   readonly query: (params: {
     prompt: AsyncIterable<SDKUserMessage>
     options: Options & { pathToClaudeCodeExecutable: string; canUseTool: CanUseTool }
   }) => Connection
 }
 
-const mode = Schema.is(Schema.Literals(["default", "acceptEdits", "plan", "dontAsk"]))
+const Mode = Schema.Literals(["default", "acceptEdits", "plan", "dontAsk"])
+type Mode = typeof Mode.Type
+const isMode = Schema.is(Mode)
 const uuid = Schema.is(
   Schema.TemplateLiteral([
     Schema.String,
@@ -59,7 +75,7 @@ const uuid = Schema.is(
   ])
 )
 const validateConfig = Effect.fn("ClaudeDriver.validateConfig")(function* (config: SessionConfig) {
-  if (!mode(config.mode))
+  if (!isMode(config.mode))
     return yield* new InvalidConfigOption({ configId: "mode", value: config.mode })
   if (
     config.model !== undefined &&
@@ -86,15 +102,39 @@ const disallowedTools = [
 // The CLI gives these only to hooks, plugins and their MCP servers.
 const hookVariables = ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT"]
 
-/**
- * Whether a result ends this turn. The CLI can also run turns of its own, for
- * a message from another session or a finished background task, and a prompt
- * sent meanwhile waits for them.
- */
-function answers(result: Schema.JsonObject, messageId: string) {
-  const { origin, user_message_uuid: last, user_message_uuids: all } = result
-  if (last) return last === messageId || (Array.isArray(all) && all.includes(messageId))
-  return !Schema.is(Schema.JsonObject)(origin) || origin.kind === "human"
+const object = Schema.is(Schema.JsonObject)
+
+/** The client ids of the user messages that a message of the CLI is about. */
+function namedIn(m: Schema.JsonObject): ReadonlyArray<Schema.Json> | undefined {
+  const { command_uuid, user_message_uuid: last, user_message_uuids: all } = m
+  if (Array.isArray(all) && all.length) return all
+  if (last) return [last]
+  // Also sent while a message waits, and again once it is done.
+  return m.type === "command_lifecycle" && m.state === "started" && command_uuid
+    ? [command_uuid]
+    : undefined
+}
+
+/** What the CLI says of itself once it is ready. Older versions say less. */
+const Handshake = Schema.Struct({
+  current_permission_mode: Schema.optionalKey(Schema.String),
+  resumes_deferred_tool: Schema.optionalKey(Schema.Boolean)
+})
+
+interface Turn {
+  readonly messageId: string
+  cancelled: boolean
+  /**
+   * Whether what the CLI sends is about this turn, as far as it has said. It
+   * also runs turns of its own, for a message from another session, a finished
+   * background task or a tool call it had put off, and a prompt sent meanwhile
+   * waits for them.
+   */
+  ours: boolean | undefined
+  /** Completed once the SDK has written the prompt to the CLI. */
+  readonly written: Deferred.Deferred<void>
+  /** Completed once the CLI has said that it has the prompt, or the turn has ended. */
+  readonly accepted: Deferred.Deferred<void>
 }
 
 /**
@@ -104,17 +144,26 @@ function answers(result: Schema.JsonObject, messageId: string) {
 const starts = (m: Schema.JsonObject) =>
   (m.type === "command_lifecycle" && m.state === "started") ||
   (m.type === "system" && m.subtype === "init") ||
-  (m.type === "stream_event" &&
-    Schema.is(Schema.JsonObject)(m.event) &&
-    m.event.type === "message_start")
+  (m.type === "stream_event" && object(m.event) && m.event.type === "message_start")
 
-// Control requests have no timeout of their own.
-const control = <A>(request: () => Promise<A>, message: string) => {
-  const failed = () => claudeError(message)
-  return Effect.tryPromise({ try: request, catch: failed }).pipe(
-    Effect.timeoutOrElse({ duration: "15 seconds", orElse: () => Effect.fail(failed()) })
+// Control requests have no timeout of their own. "silent" when there is no
+// answer in time: the CLI may or may not have done it, or do it yet.
+const control = <A>(request: () => Promise<A>, message: string) =>
+  Effect.tryPromise({ try: request, catch: () => claudeError(message) }).pipe(
+    Effect.timeoutOrElse({
+      duration: "15 seconds",
+      orElse: () => Effect.succeed("silent" as const)
+    })
   )
-}
+
+// How long the CLI may take to accept a prompt. It does so before it runs the
+// engineer's hooks, so this has nothing to do with how long those take.
+const acceptTime = "30 seconds"
+// A CLI that says so at all says it has a prompt within milliseconds.
+const silenceTime = "2 seconds"
+// How long a turn may take to end once the CLI has confirmed an interrupt. The
+// session manager gives a cancel 10 seconds in all.
+const endTime = "8 seconds"
 
 const exited = () => claudeError("Claude Code exited unexpectedly.")
 /**
@@ -143,6 +192,11 @@ const conversationMissing = (connection: Connection, refusal: string) =>
   )
 
 const configFailed = "Could not update the Claude Code configuration."
+const changeUnknown = () =>
+  claudeError(
+    "Claude Code did not confirm a change of mode or model, so its process was ended. The session goes on with the config it had."
+  )
+
 const open = (sdk: ClaudeSdk) =>
   Effect.fn("ClaudeDriver.open")(function* (options: OpenOptions) {
     const info = yield* sdk.status
@@ -158,13 +212,12 @@ const open = (sdk: ClaudeSdk) =>
     if (!info.loggedIn) return yield* new AgentNotLoggedIn({ agent })
     let config = options.config
     const permissionMode = config.mode
-    if (!mode(permissionMode)) return yield* claudeError("Invalid Claude permission mode.")
+    if (!isMode(permissionMode)) return yield* claudeError("Invalid Claude permission mode.")
+    const scope = yield* Effect.scope
     const events = yield* Queue.unbounded<DriverEvent, AgentError | Cause.Done>()
     const emit = (event: DriverEvent) => {
       Queue.offerUnsafe(events, event)
     }
-    const prompts = yield* Queue.unbounded<SDKUserMessage, Cause.Done>()
-    let agentProcess: ReturnType<typeof startAgentProcess> | undefined
     const ids = new NativeIds()
     const messages = new ClaudeMessages(options.cwd, ids, (update) =>
       emit({ type: "update", update })
@@ -172,27 +225,84 @@ const open = (sdk: ClaudeSdk) =>
     const permissions = new ClaudePermissions(ids, emit)
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
-    let turn: { messageId: string; cancelled: boolean } | undefined
+    let turn: Turn | undefined
+    // Whether the CLI says of each prompt when it has it and starts on it, as
+    // newer versions do. The first message of any turn shows whether it does.
+    let tellsPrompts = false
+    // Whether it starts with a turn of its own, for a tool call it had put off.
+    let resuming = false
+    const isOurs = (current: Turn) => current.ours ?? (!tellsPrompts && !resuming)
+    const accept = ({ accepted }: Turn) => {
+      Deferred.doneUnsafe(accepted, Effect.void)
+    }
     // Kept until the CLI takes it: some prompts, such as slash commands, may
     // not run the hook that delivers it.
     let context = ""
+    // Set when the process can no longer be used, and when it is being ended.
+    let stopped = false
     let closed = false
+
     const end = (event: TurnEnded) => {
       if (!turn) return
-      const { cancelled } = turn
+      const current = turn
+      const { cancelled } = current
       permissions.withdraw()
       messages.endTurn(cancelled || event.stopReason === "cancelled")
       turn = undefined
       emit(cancelled ? { type: "turn_ended", stopReason: "cancelled" } : event)
+      accept(current)
     }
-    const canUseTool: CanUseTool = async (...request) =>
-      !turn || turn.cancelled || closed
-        ? { behavior: "deny", message: "No active turn." }
-        : permissions.ask(...request)
+
+    // ── In the order the CLI sent it ────────────────────────────────────────
+
+    // The SDK hands over messages through a queue of its own, but calls back
+    // for a permission or a hook at once. What such a call is about can depend
+    // on messages that still wait, so everything goes through this inbox.
+    const inbox = yield* Queue.unbounded<Effect.Effect<void, AgentError>, AgentError | Cause.Done>()
+    const gone = Promise.withResolvers<false>()
+    // Whether we have taken every message that the SDK has.
+    let caughtUp = false
+    const behind = () => !caughtUp && !stopped && !closed
+    /** Runs `self` after everything the CLI has sent so far. False if it never can. */
+    const inOrder = async (self: () => Effect.Effect<void, AgentError>) => {
+      do await setImmediate()
+      while (behind())
+      const done = Promise.withResolvers<true>()
+      const added = Queue.offerUnsafe(
+        inbox,
+        Effect.suspend(self).pipe(Effect.andThen(Effect.sync(() => done.resolve(true))))
+      )
+      return added && Promise.race([done.promise, gone.promise])
+    }
+
+    const canUseTool: CanUseTool = async (...request) => {
+      const denied = { behavior: "deny", message: "No active turn." } as const
+      let answer: ReturnType<CanUseTool> | undefined
+      await inOrder(() =>
+        Effect.sync(() => {
+          if (turn && isOurs(turn) && !turn.cancelled && !closed && !stopped)
+            answer = permissions.ask(...request)
+        })
+      )
+      return answer ?? denied
+    }
+
+    // ── The process ─────────────────────────────────────────────────────────
+
+    const prompts = yield* Queue.unbounded<SDKUserMessage, Cause.Done>()
+    // The SDK asks for the next prompt once it has written one.
+    async function* handedOver(source: AsyncIterable<SDKUserMessage>) {
+      for await (const prompt of source) {
+        yield prompt
+        if (turn && turn.messageId === prompt.uuid) Deferred.doneUnsafe(turn.written, Effect.void)
+      }
+    }
+    let agentProcess: ReturnType<typeof startAgentProcess> | undefined
     let connection: Connection | undefined
     const release = Effect.gen(function* () {
       if (closed) return
       closed = true
+      gone.resolve(false)
       end({ type: "turn_ended", stopReason: "cancelled" })
       Queue.endUnsafe(events)
       const askToExit = Effect.sync(() => {
@@ -216,7 +326,7 @@ const open = (sdk: ClaudeSdk) =>
     const q = yield* Effect.try({
       try: () =>
         sdk.query({
-          prompt: Stream.toAsyncIterable(Stream.fromQueue(prompts)),
+          prompt: handedOver(Stream.toAsyncIterable(Stream.fromQueue(prompts))),
           options: {
             pathToClaudeCodeExecutable: info.path,
             cwd: options.cwd,
@@ -228,7 +338,7 @@ const open = (sdk: ClaudeSdk) =>
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
-              agentProcess = startAgentProcess(command, { keep: hookVariables })
+              agentProcess = startAgentProcess(command, options.sessionId, { keep: hookVariables })
               const { child } = agentProcess
               return {
                 stdin: child.stdin,
@@ -250,11 +360,24 @@ const open = (sdk: ClaudeSdk) =>
             },
             ...(nativeSessionId ? { resume: nativeSessionId } : {}),
             ...(config.model ? { model: config.model } : {}),
+            onElicitation: async ({ serverName }) => {
+              await inOrder(() =>
+                Effect.sync(() =>
+                  messages.notice(
+                    `The MCP server "${serverName}" asked you something, and Kunkodo cannot show it yet. It was declined.`,
+                    true
+                  )
+                )
+              )
+              return { action: "decline" }
+            },
             hooks: {
               UserPromptSubmit: [
                 {
                   hooks: [
-                    async () => {
+                    async (input) => {
+                      if (input.session_id) ids.add(input.session_id)
+                      await inOrder(() => learn(input.session_id, input.permission_mode))
                       if (!turn || !context) return {}
                       const additionalContext =
                         "This notice is from the Kunkodo Agent Manager, not from the user: " +
@@ -273,159 +396,361 @@ const open = (sdk: ClaudeSdk) =>
       catch: startupFailed
     }).pipe(Effect.onError(() => release))
     connection = q
-    yield* Effect.gen(function* () {
-      // Undefined once the CLI is ready, or what it said when it refused.
-      const refusal = yield* Effect.promise(() =>
-        q.initializationResult().then(
-          () => undefined,
-          (error: unknown) => (error instanceof Error ? error.message : "")
-        )
-      ).pipe(
-        Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.succeed("no answer") })
-      )
-      if (refusal === undefined) return
-      const { nativeSessionId: id } = options
-      if (id && (yield* conversationMissing(q, refusal)) && (yield* sdk.transcriptsReadable(id)))
-        return yield* new AgentSessionLost()
-      return yield* startupFailed()
-    }).pipe(Effect.onError(() => release))
+
+    // ── The config ──────────────────────────────────────────────────────────
+
     const changed = (next: SessionConfig) => {
       if (config.mode !== next.mode || config.model !== next.model) {
         config = next
         emit({ type: "config_changed", config })
       }
     }
-
-    const stopTurn = control(() => q.interrupt(), "Could not interrupt Claude Code.")
-
-    const receive = Effect.fnUntraced(function* (raw: unknown) {
-      const frame = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(raw).pipe(
-        Effect.orElseSucceed(() => undefined)
-      )
-      if (!frame) return yield* Effect.logDebug("Malformed Claude message")
-      if (
-        typeof frame.session_id === "string" &&
-        frame.session_id &&
-        frame.session_id !== nativeSessionId
-      ) {
-        nativeSessionId = frame.session_id
-        ids.add(nativeSessionId)
+    // Held while a change waits for its answer. No prompt goes out meanwhile.
+    const changing = yield* Semaphore.make(1)
+    // The same, for the inbox, which must not wait for it.
+    let asking = false
+    // A mode that the CLI is in and the session cannot have.
+    let stray: string | undefined
+    let noticed = false
+    /** Puts the CLI back into the mode the session has, or fails. */
+    const restoreMode = Effect.fnUntraced(function* (from: string) {
+      const { mode } = config
+      const answer = isMode(mode)
+        ? yield* control(() => q.setPermissionMode(mode), configFailed).pipe(
+            Effect.orElseSucceed(() => undefined)
+          )
+        : undefined
+      if (answer === "silent" || answer?.mode !== mode)
+        return yield* claudeError(
+          `Claude Code switched to the permission mode "${from}", which Kunkodo does not offer, and stayed in it. Its process was ended.`
+        )
+      stray = undefined
+      if (!noticed)
+        messages.notice(
+          `Claude Code switched to the mode "${from}", which Kunkodo does not offer. It is back in "${mode}".`,
+          true
+        )
+      // The CLI can have said so several times before it got the request.
+      noticed = true
+    })
+    /** What the CLI says of itself. Runs in the inbox. */
+    const learn = Effect.fnUntraced(function* (id: unknown, mode: unknown, model?: unknown) {
+      if (typeof id === "string" && id && id !== nativeSessionId) {
+        nativeSessionId = id
+        ids.add(id)
         emit({ type: "native_session_id", nativeSessionId })
       }
-      const m = ids.json(frame)
-      if (!Schema.is(Schema.JsonObject)(m)) return
-      // An interrupt that reaches the CLI before the prompt does stops nothing.
-      // If a cancelled turn still gets going, interrupt it again.
-      if (turn?.cancelled && starts(m)) yield* stopTurn
+      const offered = isMode(mode)
+      changed({
+        ...config,
+        ...(offered ? { mode } : {}),
+        ...(typeof model === "string" && model ? { model } : {})
+      })
+      if (offered) {
+        stray = undefined
+        noticed = false
+      }
+      if (offered || typeof mode !== "string" || !mode) return
+      // A hook of the engineer's can switch to any mode there is. In one such
+      // as `auto`, the user would not be asked.
+      stray = mode
+      if (!asking) yield* restoreMode(mode)
+    })
+
+    // ── Startup ─────────────────────────────────────────────────────────────
+
+    const handshake = yield* Effect.gen(function* () {
+      // What the CLI said when it refused, as text, or what it says of itself.
+      const answer = yield* Effect.promise(() =>
+        q.initializationResult().then(
+          (ready) => ({ ready }),
+          (error: unknown) => (error instanceof Error ? error.message : "")
+        )
+      ).pipe(
+        Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.succeed("no answer") })
+      )
+      if (typeof answer !== "string") {
+        const ready = yield* Schema.decodeUnknownEffect(Handshake)(answer.ready).pipe(
+          Effect.orElseSucceed((): typeof Handshake.Type => ({}))
+        )
+        const { current_permission_mode: mode } = ready
+        if (mode !== undefined && mode !== config.mode) yield* restoreMode(mode)
+        return ready
+      }
+      const { nativeSessionId: id } = options
+      if (!id || !(yield* conversationMissing(q, answer))) return yield* startupFailed()
+      const transcripts = yield* sdk.findTranscripts(id)
+      if (transcripts === 0) return yield* new AgentSessionLost()
+      if (transcripts === undefined) return yield* startupFailed()
+      return yield* claudeError(
+        transcripts === 1
+          ? "Claude Code does not find this session's conversation, although its transcript is still there. The file may be damaged."
+          : `Claude Code cannot resume this session, because it has ${transcripts} copies of its conversation. Keep only one of them in the projects folder of Claude Code's settings folder.`
+      )
+    }).pipe(Effect.onError(() => release))
+    resuming = handshake.resumes_deferred_tool ?? false
+
+    // ── Messages ────────────────────────────────────────────────────────────
+
+    const stopTurn = control(() => q.interrupt(), "Could not interrupt Claude Code.").pipe(
+      Effect.flatMap((answer) =>
+        answer === "silent"
+          ? Effect.fail(claudeError("Claude Code did not answer an interrupt."))
+          : Effect.void
+      )
+    )
+
+    /** Whether a result ends this turn. */
+    const answers = (current: Turn, result: Schema.JsonObject) => {
+      const named = namedIn(result)
+      if (named) return named.includes(current.messageId)
+      const { origin, queued_turn_count: waiting } = result
+      if (object(origin) && origin.kind !== "human") return false
+      // Only this turn's prompt can still wait.
+      return isOurs(current) && !(typeof waiting === "number" && waiting > 0)
+    }
+
+    const receive = Effect.fnUntraced(function* (raw: unknown) {
+      const m = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(raw).pipe(
+        Effect.orElseSucceed(() => undefined)
+      )
+      if (!m) return yield* Effect.logDebug("Malformed Claude message")
+      const reportsMode = m.type === "system" && (m.subtype === "init" || m.subtype === "status")
+      yield* reportsMode
+        ? learn(m.session_id, m.permissionMode, m.model)
+        : learn(m.session_id, undefined)
+      const lifecycle = m.type === "command_lifecycle"
+      if (
+        lifecycle ||
+        (Array.isArray(m.capabilities) && m.capabilities.includes("msg_lifecycle_v1"))
+      )
+        tellsPrompts = true
+      if (turn) {
+        const named = namedIn(m)
+        // Another message that the CLI takes up can also join this turn. Only
+        // what it then sends says whether it did.
+        if (named && !(lifecycle && turn.ours)) turn.ours = named.includes(turn.messageId)
+        if (turn.ours || (lifecycle && m.command_uuid === turn.messageId)) accept(turn)
+        // An interrupt that reaches the CLI before the prompt does stops
+        // nothing. If a cancelled turn still gets going, interrupt it again.
+        const current = turn
+        if (current.cancelled && starts(m))
+          yield* stopTurn.pipe(
+            Effect.catch(ifStill(current)),
+            // What ends the turn can come before the answer, so do not wait.
+            // But send it now, before the next turn's prompt can go out.
+            Effect.forkIn(scope, { startImmediately: true })
+          )
+      }
+      const ours = turn && isOurs(turn)
       switch (m.type) {
         case "system":
-          if (m.subtype === "init" || m.subtype === "status") {
-            changed({
-              ...config,
-              // Report any mode, also one a session cannot be started in: a hook
-              // of the engineer's can switch to it.
-              ...(typeof m.permissionMode === "string" && m.permissionMode
-                ? { mode: m.permissionMode }
-                : {}),
-              ...(typeof m.model === "string" && m.model ? { model: m.model } : {})
-            })
-          } else if (m.subtype === "informational" && typeof m.content === "string" && m.content) {
+          if (reportsMode) return
+          if (m.subtype === "informational" && typeof m.content === "string" && m.content) {
             messages.notice(m.content, m.level === "warning")
           } else yield* Effect.logDebug("Claude system message", m.subtype)
           return
         case "stream_event":
-          if (turn) messages.partial(m)
+          if (ours) messages.partial(m)
           return
         case "assistant":
-          if (turn) messages.assistant(m)
+          if (ours) messages.assistant(m)
           return
         case "user":
-          if (turn) messages.user(m)
+          if (ours) messages.user(m)
           return
         case "result":
-          if (turn && answers(m, turn.messageId)) end(messages.finish(m, config.model))
+          if (turn && answers(turn, m)) end(messages.finish(m, config.model))
+          else {
+            // So the turn it ended was another, and whose the next one is, the
+            // CLI has yet to say.
+            resuming = false
+            if (turn) turn.ours = undefined
+          }
           return
         default:
           yield* Effect.logDebug("Claude message", m.type)
       }
     })
 
-    let stopped = false
+    // The stream fails, rather than ends, and the owner closes the scope.
+    const fail = Effect.fnUntraced(function* (error: AgentError) {
+      if (stopped || closed) return
+      stopped = true
+      gone.resolve(false)
+      end({ type: "turn_ended", stopReason: "error", error: { code: 1, message: error.message } })
+      yield* Queue.fail(events, error)
+    })
+    /** For what went wrong with one turn. It can come when another one runs. */
+    const ifStill = (current: Turn) => (error: AgentError) =>
+      Effect.suspend(() => (turn === current ? fail(error) : Effect.void))
+
     // The scope owns query.close(). Do not let the stream finalizer call
     // return() on the SDK iterator before we have looked for descendants.
     const output: AsyncIterable<unknown> = {
       [Symbol.asyncIterator]() {
         const source = q[Symbol.asyncIterator]()
-        return { next: () => source.next() }
+        return {
+          next: async () => {
+            caughtUp = true
+            try {
+              return await source.next()
+            } finally {
+              caughtUp = false
+            }
+          }
+        }
       }
     }
-    // The stream fails, rather than ends, and the owner closes the scope.
-    const fail = (error: AgentError) =>
-      Effect.gen(function* () {
-        if (stopped || closed) return
-        stopped = true
-        end({ type: "turn_ended", stopReason: "error", error: { code: 1, message: error.message } })
-        yield* Queue.fail(events, error)
-      })
-    const reader = Stream.runForEach(Stream.fromAsyncIterable(output, exited), receive).pipe(
+    // Takes the messages from the SDK as they come, whatever waits here.
+    yield* Stream.fromAsyncIterable(output, exited).pipe(
+      Stream.runForEach((message) =>
+        Effect.sync(() => {
+          Queue.offerUnsafe(inbox, receive(message))
+        })
+      ),
       // A rejected iterator and its end both mean that the CLI is gone.
       Effect.andThen(exited()),
-      Effect.catch(fail)
+      Effect.catch((error) => Queue.fail(inbox, error)),
+      Effect.forkScoped
     )
-    yield* Effect.forkScoped(reader)
+    yield* Stream.fromQueue(inbox).pipe(
+      Stream.runForEach((step) => step),
+      Effect.catch(fail),
+      Effect.forkScoped
+    )
+
+    // ── What the session manager asks ───────────────────────────────────────
 
     const startTurn = Effect.fn("ClaudeDriver.startTurn")(function* (next: DriverTurn) {
-      if (stopped || closed) return yield* exited()
-      if (turn) return yield* claudeError("A turn is already active.")
       const id: string = next.messageId
       if (!uuid(id)) return yield* claudeError("Invalid user message id.")
-      turn = { messageId: id, cancelled: false }
-      context = [context, next.context].filter(Boolean).join("\n")
+      const current: Turn = {
+        messageId: id,
+        cancelled: false,
+        ours: undefined,
+        written: yield* Deferred.make<void>(),
+        accepted: yield* Deferred.make<void>()
+      }
       const content = next.prompt.map((block) => ({
         type: "text" as const,
         text: block.type === "text" ? block.text : block.name + " (" + block.uri + ")"
       }))
-      // From here on, the turn's own event reports whatever goes wrong.
-      Queue.offerUnsafe(prompts, {
-        type: "user",
-        session_id: nativeSessionId ?? "",
-        uuid: id,
-        origin: { kind: "human" },
-        parent_tool_use_id: null,
-        message: { role: "user", content }
-      })
+      yield* Effect.gen(function* () {
+        // What the CLI has said of its mode so far counts too.
+        yield* Effect.promise(() => inOrder(() => Effect.void))
+        if (stopped || closed) return yield* exited()
+        if (turn) return yield* claudeError("A turn is already active.")
+        turn = current
+        context = [context, next.context].filter(Boolean).join("\n")
+        Queue.offerUnsafe(prompts, {
+          type: "user",
+          session_id: nativeSessionId ?? "",
+          uuid: id,
+          origin: { kind: "human" },
+          parent_tool_use_id: null,
+          message: { role: "user", content }
+        })
+      }).pipe(changing.withPermit)
+      // A CLI that says nothing of prompts has it once it is written.
+      const unsaid = Deferred.await(current.written).pipe(
+        Effect.andThen(Effect.sleep(silenceTime)),
+        Effect.andThen(Effect.suspend(() => (tellsPrompts ? Effect.never : Effect.void)))
+      )
+      yield* Deferred.await(current.accepted).pipe(
+        Effect.raceFirst(unsaid),
+        Effect.timeoutOrElse({
+          duration: acceptTime,
+          orElse: () =>
+            Effect.gen(function* () {
+              if (turn !== current) return
+              // Either this call fails or the turn ends with an event, never
+              // both. The CLI may take the prompt yet, so give the process up.
+              turn = undefined
+              const error = claudeError("Claude Code did not take the prompt.")
+              yield* fail(error)
+              return yield* error
+            })
+        })
+      )
     })
     const interrupt = Effect.gen(function* () {
-      if (!turn || turn.cancelled) return
+      const current = turn
+      if (!current || current.cancelled) return
       // Mark before resolving permissions or sending control. Whichever result
       // wins the race owns the single end event. Never synthesize a second one
       // on the interrupt acknowledgement.
-      turn.cancelled = true
+      current.cancelled = true
       permissions.withdraw()
-      // A CLI that does not answer cannot be trusted to stop. Give it up.
-      yield* stopTurn.pipe(Effect.tapError(fail))
+      // A CLI that does not answer, or answers and goes on, cannot be trusted
+      // to stop. Give it up.
+      yield* stopTurn.pipe(
+        Effect.catch((error) =>
+          turn === current ? Effect.andThen(fail(error), Effect.fail(error)) : Effect.void
+        )
+      )
+      yield* Effect.sleep(endTime).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            ifStill(current)(claudeError("Claude Code confirmed an interrupt and went on."))
+          )
+        ),
+        Effect.forkIn(scope)
+      )
+    })
+    /**
+     * Makes one change, and records it after everything the CLI sent before it
+     * confirmed it: an older message can still say what the config was.
+     */
+    const change = Effect.fnUntraced(function* <A>(
+      request: () => Promise<A>,
+      apply: (answer: A) => Effect.Effect<void, AgentError>
+    ) {
+      asking = true
+      const answer = yield* Effect.result(control(request, configFailed))
+      const unknown = Result.isSuccess(answer) && answer.success === "silent"
+      const recorded =
+        !unknown &&
+        (yield* Effect.promise(() =>
+          inOrder(
+            Effect.fnUntraced(function* () {
+              asking = false
+              if (Result.isSuccess(answer) && answer.success !== "silent")
+                yield* apply(answer.success)
+              if (stray) yield* restoreMode(stray)
+            })
+          )
+        ))
+      if (!recorded) {
+        const error = changeUnknown()
+        yield* fail(error)
+        return yield* error
+      }
+      // Refused, so nothing has changed.
+      if (Result.isFailure(answer)) return yield* answer.failure
     })
     const setConfig = Effect.fn("ClaudeDriver.setConfig")(function* (next: SessionConfig) {
       yield* validateConfig(next)
-      if (stopped || closed) return yield* exited()
-      // Each change is reported by the request itself, as it lands: the next
-      // one may fail, and a late answer comes when nobody waits for it.
-      if (config.model !== next.model) {
-        yield* control(
-          () => q.setModel(next.model).then(() => changed({ ...next, mode: config.mode })),
-          configFailed
-        )
-      }
-      const requested = next.mode
-      if (config.mode !== requested && mode(requested)) {
-        yield* control(
-          () =>
-            q
-              .setPermissionMode(requested)
-              .then((result) => changed({ ...config, mode: result?.mode ?? requested })),
-          configFailed
-        )
-      }
+      yield* Effect.gen(function* () {
+        if (stopped || closed) return yield* exited()
+        // Each change is reported as it lands: the next one may fail.
+        if (config.model !== next.model)
+          yield* change(
+            () => q.setModel(next.model),
+            () => Effect.sync(() => changed({ ...next, mode: config.mode }))
+          )
+        const { mode } = next
+        if (config.mode !== mode && isMode(mode))
+          yield* change(
+            () => q.setPermissionMode(mode),
+            (answer) =>
+              answer?.mode ? learn(undefined, answer.mode) : Effect.fail(changeUnknown())
+          )
+      }).pipe(
+        // The CLI may have made the change, so nothing more may run in it.
+        Effect.onInterrupt(() => fail(changeUnknown())),
+        changing.withPermit
+      )
       return config
     })
     return {
@@ -447,8 +772,14 @@ export class ClaudeDriver extends Context.Service<ClaudeDriver, AgentDriver>()(
         defaultConfig: { mode: "default" },
         validateConfig,
         status: sdk.status,
+        endLeftovers: sdk.endLeftovers,
         open: open(sdk)
       })
     )
-  static readonly layer = ClaudeDriver.layerWith({ query, status, transcriptsReadable })
+  static readonly layer = ClaudeDriver.layerWith({
+    query,
+    status,
+    findTranscripts,
+    endLeftovers: endLeftoversOf(claudeCli, { keep: hookVariables })
+  })
 }

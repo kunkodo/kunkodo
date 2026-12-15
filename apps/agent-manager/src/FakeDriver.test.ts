@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { it } from "@effect/vitest"
-import { AgentError, AgentNotLoggedIn, UserMessageId } from "@kunkodo/protocol"
+import { AgentError, AgentNotLoggedIn, SessionId, UserMessageId } from "@kunkodo/protocol"
 import { Effect, Stream } from "effect"
 import type { DriverTurn } from "./AgentDriver.ts"
 import { FakeDriver } from "./FakeDriver.ts"
@@ -9,7 +9,8 @@ const turn: DriverTurn = {
   messageId: UserMessageId.make("019bad50-1234-7000-8000-000000000000"),
   prompt: [{ type: "text", text: "hello" }]
 }
-const options = { cwd: "/tmp", config: { mode: "default" } }
+const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
+const options = { sessionId, cwd: "/tmp", config: { mode: "default" } }
 
 it.effect("scripts ordered output and cancels once, closing with the scope", () =>
   Effect.gen(function* () {
