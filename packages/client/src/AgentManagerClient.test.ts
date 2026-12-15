@@ -1,18 +1,24 @@
 import { NodeHttpServer } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { ClientManagerHealthRpcs } from "@kunkodo/protocol"
-import { Effect, Layer } from "effect"
+import { HealthStatus } from "@kunkodo/protocol"
+import { Effect, Layer, Schema } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import type * as NetAddress from "effect/net/NetAddress"
-import { RpcSerialization, RpcServer } from "effect/rpc"
+import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import { AgentManagerClient } from "./AgentManagerClient.ts"
+
+// One call of `ClientManagerRpcs` is enough to test the transport. The Agent
+// Manager's own tests run this client against the whole server.
+const HealthRpcs = RpcGroup.make(
+  Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never })
+)
 
 // A real HTTP server on a random port, serving the group over WebSocket, so
 // the round trip goes through the same transport the apps use.
 const ServerLive = HttpRouter.serve(
-  RpcServer.layerHttp({ group: ClientManagerHealthRpcs, path: "/rpc" }).pipe(
+  RpcServer.layerHttp({ group: HealthRpcs, path: "/rpc" }).pipe(
     Layer.provide(
-      ClientManagerHealthRpcs.toLayer({
+      HealthRpcs.toLayer({
         Health: () => Effect.succeed({ status: "ok", version: "am" })
       })
     )

@@ -183,6 +183,9 @@ export class Worktrees extends Context.Service<
      * Removes a session's worktree, which the session must no longer be
      * using. Can be repeated: what is already gone, such as a folder deleted
      * by hand, is not an error.
+     *
+     * Fails with `NotGitRepository` when the project's checkout is gone and
+     * the worktree does not lead to its repository either.
      */
     remove(options: {
       readonly sessionId: SessionId
@@ -231,6 +234,29 @@ export class Worktrees extends Context.Service<
         }
         return repository
       })
+
+      /**
+       * The repository to remove a worktree from. It can outlive the project's
+       * own checkout, when that is a linked worktree or a submodule. The
+       * session's worktree then still leads to it.
+       */
+      const resolveForRemoval = (projectPath: string, path: string) =>
+        resolveProject(projectPath).pipe(
+          Effect.catchTag("NotGitRepository", (gone) =>
+            repositories.resolve(path).pipe(
+              Effect.catchTag("NotGitRepository", () => Effect.fail(gone)),
+              Effect.flatMap((worktree) =>
+                worktree.path === path
+                  ? Effect.succeed<Repository>({
+                      // Not the worktree: git runs here after it is deleted.
+                      path: worktree.commonDir,
+                      commonDir: worktree.commonDir
+                    })
+                  : Effect.fail(gone)
+              )
+            )
+          )
+        )
 
       const exists = (path: string) => fs.exists(path).pipe(Effect.mapError(folderError))
 
@@ -282,7 +308,8 @@ export class Worktrees extends Context.Service<
 
       /**
        * Deletes whatever there is of a worktree that `create` made, however
-       * far it got. Each step runs even if the one before it failed.
+       * far it got. Each step runs even if the one before it failed or hung:
+       * this cannot be interrupted, and it holds the repository's lock.
        */
       const undoCreate = Effect.fn("Worktrees.undoCreate")(function* (
         repository: Repository,
@@ -290,6 +317,7 @@ export class Worktrees extends Context.Service<
       ) {
         const logged = <A, E>(step: Effect.Effect<A, E>) =>
           step.pipe(
+            Effect.timeout("30 seconds"),
             Effect.catch((error) => Effect.logWarning(`Could not clean up ${path}`, error)),
             Effect.asVoid
           )
@@ -445,7 +473,7 @@ export class Worktrees extends Context.Service<
         readonly projectPath: string
         readonly checkout: WorktreeCheckout
       }) {
-        const repository = yield* resolveProject(projectPath)
+        const repository = yield* resolveForRemoval(projectPath, path)
         return yield* Effect.gen(function* () {
           const folderExists = yield* exists(path)
           const entry = yield* findEntry(repository, path)

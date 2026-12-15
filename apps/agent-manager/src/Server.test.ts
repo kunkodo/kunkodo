@@ -1,0 +1,364 @@
+import { assert, describe, it } from "@effect/vitest"
+import { NodeServices } from "@effect/platform-node"
+import type { PermissionOutcome, SessionId } from "@kunkodo/protocol"
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Stream } from "effect"
+import { connect as connectTo } from "node:net"
+import { networkInterfaces } from "node:os"
+import { FakeDriver } from "./FakeDriver.ts"
+import { Git } from "./Git.ts"
+import { seedRepository, writeFile } from "./TestGit.ts"
+import { asks, brief, ended, says, text } from "./TestManager.ts"
+import { connect, serverAddress, serverAt, statusOf } from "./TestServer.ts"
+import { tempDataDir } from "./TestStores.ts"
+
+type Client = Effect.Success<ReturnType<typeof connect>>
+
+/** Runs a test against a server of its own. Real sockets and git need real time. */
+const serverTest = <E>(
+  name: string,
+  test: Effect.Effect<
+    void,
+    E,
+    Effect.Services<ReturnType<typeof statusOf>> | FakeDriver | Git | NodeServices.NodeServices
+  >,
+  allowedOrigins: ReadonlyArray<string> = []
+) =>
+  it.live(name, () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      yield* test.pipe(Effect.provide(serverAt(dataDir, { allowedOrigins })))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+/** Follows a session from a cursor to a line of its log, with each cursor. */
+const follow = (client: Client, sessionId: SessionId, afterCursor: number, until: string) =>
+  client.SessionUpdates({ sessionId, afterCursor }).pipe(
+    Stream.map(({ cursor, update }) => `${cursor} ${brief(update)}`),
+    Stream.takeUntil((line) => line.endsWith(` ${until}`)),
+    Stream.runCollect
+  )
+
+const foreignHosts = (port: number) => [
+  `evil.example:${port}`,
+  "evil.example",
+  // Right name, wrong port, and the other way round.
+  "127.0.0.1",
+  `127.0.0.1:${port + 1}`,
+  `localhost.evil.example:${port}`,
+  `0.0.0.0:${port}`
+]
+const foreignOrigins = (port: number) => [
+  "https://evil.example",
+  "null",
+  "file://",
+  "",
+  // Another server on this machine.
+  "http://localhost:3000",
+  "http://127.0.0.1",
+  `https://localhost:${port}`,
+  `http://localhost:${port}.evil.example`,
+  `http://evil.example:${port}`,
+  `http://localhost:${port}, https://evil.example`
+]
+
+describe("who may connect", () => {
+  serverTest(
+    "lets in clients that are not a web page, by either name of this machine",
+    Effect.gen(function* () {
+      for (const host of ["127.0.0.1", "localhost"]) {
+        const client = yield* connect(host)
+        assert.strictEqual((yield* client.Health()).status, "ok", host)
+      }
+    }).pipe(Effect.scoped)
+  )
+
+  serverTest(
+    "lets in its own pages",
+    Effect.gen(function* () {
+      const { port } = yield* serverAddress
+      for (const origin of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) {
+        assert.strictEqual(yield* statusOf({ headers: { origin } }), 101, origin)
+      }
+    })
+  )
+
+  serverTest(
+    "refuses every other origin, null included",
+    Effect.gen(function* () {
+      const { port } = yield* serverAddress
+      for (const origin of foreignOrigins(port)) {
+        assert.strictEqual(yield* statusOf({ headers: { origin } }), 403, origin)
+      }
+    })
+  )
+
+  serverTest(
+    "refuses a foreign host, even with the origin to match",
+    Effect.gen(function* () {
+      const { port } = yield* serverAddress
+      for (const host of foreignHosts(port)) {
+        assert.strictEqual(yield* statusOf({ headers: { host } }), 403, host)
+        const origin = `http://${host}`
+        assert.strictEqual(yield* statusOf({ headers: { host, origin } }), 403, host)
+      }
+    })
+  )
+
+  serverTest(
+    "guards every route, not only the WebSocket",
+    Effect.gen(function* () {
+      for (const path of ["/", "/rpc", "/anything"]) {
+        for (const headers of [{ host: "evil.example" }, { origin: "https://evil.example" }]) {
+          assert.strictEqual(yield* statusOf({ path, headers, webSocket: false }), 403, path)
+        }
+      }
+      assert.strictEqual(yield* statusOf({ path: "/nothing", webSocket: false }), 404)
+    })
+  )
+
+  serverTest(
+    "lets in an origin from the settings, and only that one",
+    Effect.gen(function* () {
+      for (const [origin, status] of [
+        ["http://localhost:5173", 101],
+        ["kunkodo://app", 101],
+        ["http://localhost:5174", 403],
+        ["kunkodo://other", 403]
+      ] as const) {
+        assert.strictEqual(yield* statusOf({ headers: { origin } }), status, origin)
+      }
+    }),
+    ["http://localhost:5173", "kunkodo://app"]
+  )
+
+  serverTest(
+    "listens on loopback only",
+    Effect.gen(function* () {
+      const { ip, port } = yield* serverAddress
+      assert.strictEqual(ip, "127.0.0.1")
+      // This machine's other addresses, if it has any just now.
+      const others = Object.values(networkInterfaces())
+        .flatMap((addresses) => addresses ?? [])
+        .filter(({ family, internal }) => family === "IPv4" && !internal)
+      for (const { address } of others) {
+        const opened = yield* Effect.promise(
+          () =>
+            new Promise<boolean>((resolve) => {
+              const socket = connectTo({ host: address, port, timeout: 1000 })
+              const end = (result: boolean) => () => {
+                socket.destroy()
+                resolve(result)
+              }
+              socket.on("connect", end(true)).on("error", end(false)).on("timeout", end(false))
+            })
+        )
+        assert.strictEqual(opened, false, "reachable on another address")
+      }
+    })
+  )
+})
+
+describe("the whole server", () => {
+  serverTest(
+    "takes a session from its project to the removal of its worktree",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const git = yield* Git
+      const driver = yield* FakeDriver
+      const path = yield* seedRepository
+
+      // The first connection: it goes away in the middle of the turn.
+      const answers: PermissionOutcome[] = []
+      const first = yield* Effect.gen(function* () {
+        const client = yield* connect()
+        const project = yield* client.RegisterProject({ name: "project", path })
+        const session = yield* client.CreateSession({ projectId: project.id, agent: "claude" })
+        assert(session.checkout.type === "worktree")
+        assert.strictEqual(yield* fs.exists(`${session.checkout.path}/README.md`), true)
+        assert.strictEqual(
+          yield* git.run(session.checkout.path, ["symbolic-ref", "--short", "HEAD"]),
+          `kunkodo/${session.id}\n`
+        )
+
+        const watching = yield* follow(client, session.id, 0, "requires_action").pipe(
+          Effect.forkChild
+        )
+        yield* client.PromptSession({ sessionId: session.id, prompt: text("hello") })
+        const agent = yield* driver.nextSession
+        yield* agent.nextTurn
+        assert.strictEqual(agent.options.cwd, session.checkout.path)
+        agent.emit(says("one"))
+        agent.emit(says("two"))
+        agent.emit(asks("touch", answers))
+        assert.deepStrictEqual(yield* Fiber.join(watching), [
+          "1 user: hello",
+          "2 running",
+          "3 agent: one",
+          "4 agent: two",
+          "5 asked: Run touch?",
+          "6 requires_action"
+        ])
+        return { session, project, agent }
+      }).pipe(Effect.scoped)
+      const { session, project, agent } = first
+      const sessionId = session.id
+      // The turn goes on without anyone watching.
+      agent.emit(says("three"))
+
+      yield* Effect.gen(function* () {
+        const client = yield* connect("localhost")
+        const [request] = yield* client.ListPendingPermissionRequests({ sessionId })
+        assert.isDefined(request)
+        yield* client.AnswerPermissionRequest({
+          requestId: request.id,
+          outcome: { outcome: "selected", optionId: "yes" }
+        })
+        assert.deepStrictEqual(answers, [{ outcome: "selected", optionId: "yes" }])
+        // From where the first connection was cut: nothing twice, nothing lost.
+        assert.deepStrictEqual(yield* follow(client, sessionId, 4, "running"), [
+          "5 asked: Run touch?",
+          "6 requires_action",
+          "7 agent: three",
+          "8 answered: yes",
+          "9 running"
+        ])
+
+        yield* client.CancelSession({ sessionId })
+        assert.deepStrictEqual(yield* follow(client, sessionId, 9, "idle: cancelled"), [
+          "10 idle: cancelled"
+        ])
+
+        yield* client.CloseSession({ sessionId })
+        assert.strictEqual(agent.closed, true)
+        const work = yield* writeFile(session.checkout.path, "work.md")
+        const refused = yield* client.RemoveSessionWorktree({ sessionId }).pipe(Effect.flip)
+        assert.strictEqual(refused._tag, "WorktreeHasUncommittedChanges")
+        yield* fs.remove(work)
+        yield* client.RemoveSessionWorktree({ sessionId })
+        assert.strictEqual(yield* fs.exists(session.checkout.path), false)
+        assert.strictEqual(
+          yield* git.run(path, ["for-each-ref", "--format=%(refname:short)"]),
+          "main\n"
+        )
+        yield* client.RemoveProject({ projectId: project.id })
+      }).pipe(Effect.scoped)
+    }).pipe(Effect.scoped)
+  )
+
+  serverTest(
+    "a defect fails one call, and nothing else on its connection",
+    Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const client = yield* connect()
+      const project = yield* client.RegisterProject({ name: "p", path: yield* seedRepository })
+      const { id: sessionId } = yield* client.CreateSession({
+        projectId: project.id,
+        agent: "claude"
+      })
+      const started = yield* Deferred.make<void>()
+      const watching = yield* client.SessionUpdates({ sessionId }).pipe(
+        Stream.tap(() => Deferred.succeed(started, undefined)),
+        Stream.map(({ update }) => brief(update)),
+        Stream.takeUntil((line) => line === "idle: end_turn"),
+        Stream.runCollect,
+        Effect.forkChild
+      )
+      yield* client.PromptSession({ sessionId, prompt: text("go") })
+      yield* Deferred.await(started)
+
+      const { agentStatus } = driver
+      Object.defineProperty(driver, "agentStatus", {
+        configurable: true,
+        get() {
+          throw new Error("secret")
+        }
+      })
+      const exit = yield* client.GetAgentStatus({ agent: "claude" }).pipe(Effect.exit)
+      assert(Exit.isFailure(exit))
+      assert.strictEqual(Cause.hasDies(exit.cause), true)
+      assert.notMatch(Cause.pretty(exit.cause), /secret/)
+      Object.defineProperty(driver, "agentStatus", { value: agentStatus })
+
+      const agent = yield* driver.nextSession
+      yield* agent.nextTurn
+      agent.emit(ended)
+      assert.deepStrictEqual(yield* Fiber.join(watching), ["user: go", "running", "idle: end_turn"])
+    }).pipe(Effect.scoped)
+  )
+
+  it.live("does not touch the data of a server that is already running", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const { port } = yield* serverAddress
+        const client = yield* connect()
+        const project = yield* client.RegisterProject({ name: "p", path: yield* seedRepository })
+        const { id: sessionId } = yield* client.CreateSession({
+          projectId: project.id,
+          agent: "claude"
+        })
+        yield* client.PromptSession({ sessionId, prompt: text("go") })
+        yield* (yield* driver.nextSession).nextTurn
+
+        // `local`: a server of its own, with nothing shared with the first.
+        const error = yield* Effect.void.pipe(
+          Effect.provide(serverAt(dataDir, { port }), { local: true }),
+          Effect.flip
+        )
+        assert.strictEqual(error._tag, "ServeError")
+        // A server that starts ends the turns it finds running.
+        assert.strictEqual((yield* client.GetSession({ sessionId })).state, "running")
+      }).pipe(Effect.scoped, Effect.provide(serverAt(dataDir)))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.live("carries on after a restart on the same data directory", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const stopped = yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const client = yield* connect()
+        const project = yield* client.RegisterProject({ name: "p", path: yield* seedRepository })
+        const session = yield* client.CreateSession({ projectId: project.id, agent: "claude" })
+        yield* client.PromptSession({ sessionId: session.id, prompt: text("first") })
+        const agent = yield* driver.nextSession
+        yield* agent.nextTurn
+        agent.emit({ type: "native_session_id", nativeSessionId: "native" })
+        agent.emit(says("half"))
+        yield* follow(client, session.id, 0, "agent: half")
+        // Waits behind the running turn.
+        yield* client.PromptSession({ sessionId: session.id, prompt: text("second") })
+        return { project, session, agent }
+        // In the test's scope: the repository outlives this server, and the
+        // client is still connected when it stops.
+      }).pipe(Effect.provide(serverAt(dataDir)))
+      assert.strictEqual(stopped.agent.closed, true)
+
+      yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const client = yield* connect()
+        const sessionId = stopped.session.id
+        assert.deepStrictEqual(yield* client.ListProjects({}), [stopped.project])
+        // The agent is resumed for the waiting prompt, and told what happened.
+        const agent = yield* driver.nextSession
+        assert.strictEqual(agent.options.nativeSessionId, "native")
+        const turn = yield* agent.nextTurn
+        assert.deepStrictEqual(turn.prompt, text("second"))
+        assert.match(turn.context ?? "", /restarted while your last turn was running/)
+        agent.emit(ended)
+        assert.deepStrictEqual(yield* follow(client, sessionId, 2, "idle: end_turn"), [
+          "3 agent: half",
+          "4 user: second",
+          "5 idle: error",
+          "6 running",
+          "7 idle: end_turn"
+        ])
+        // No trace of the agent's own id in anything a client can read.
+        const log = yield* client.ReadSessionUpdates({ sessionId, limit: 1000 })
+        const session = yield* client.GetSession({ sessionId })
+        assert.notInclude(JSON.stringify([log, session]), "native")
+      }).pipe(Effect.scoped, Effect.provide(serverAt(dataDir)))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+})

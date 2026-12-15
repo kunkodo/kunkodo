@@ -15,7 +15,12 @@ const TestLive = DatabaseLive.pipe(
 
 const databaseAt = (dataDir: string) =>
   DatabaseLive.pipe(
-    Layer.provide(Layer.succeed(AgentManagerConfig, AgentManagerConfig.of({ port: 0, dataDir }))),
+    Layer.provide(
+      Layer.succeed(
+        AgentManagerConfig,
+        AgentManagerConfig.of({ port: 0, allowedOrigins: [], dataDir })
+      )
+    ),
     Layer.provide(NodeServices.layer)
   )
 

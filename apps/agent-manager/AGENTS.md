@@ -8,6 +8,32 @@ over WebSocket, its SQLite store, and the browser UI.
 `packages/ui` (`src/browser/`). Settings come from `Config`
 (`AgentManagerConfig`).
 
+- **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
+  commands as the user, and no client has to say who it is.
+  - It listens on `127.0.0.1` only, with no setting to widen that. Clients can
+    use `127.0.0.1` or `localhost`. Remote access needs a design of its own.
+  - Every request and WebSocket upgrade passes the guard before any route, so
+    before any RPC is decoded. It refuses a `Host` other than the server's own
+    (DNS rebinding), and an `Origin` other than the server's own or one in
+    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A WebSocket with no `Origin` is not
+    from a web page, and passes. A plain request without one can be, so never
+    let a plain route change anything. Our pages cannot be put in a frame.
+  - `null` and `file://` are refused, and cannot be allowed: they do not say
+    which page is asking. The packaged desktop app loads its renderer with
+    `loadFile`, which sends `file://`, so it has to move to a scheme of its own
+    (such as `kunkodo://app`, which is sent as is) before it can connect. Its
+    development server needs its origin, such as `http://localhost:5173`, in the
+    list.
+  - It does **not** protect against other programs or other users on the same
+    machine. They can connect and send any header.
+- **Server** (`src/Server.ts`): it takes the port, then opens the database, then
+  recovers what the last run left, and answers 503 until that is done. The port
+  comes first so that a second start by mistake fails before it ends the turns
+  of the first. Two servers on one data directory and different ports are not
+  prevented: don't. It stops in the reverse order, on SIGINT and SIGTERM.
+- **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
+  defect fails its own call, with a message that says nothing of what happened;
+  the log has that.
 - **Data:** its SQLite file is in the `agent-manager` folder of the Kunkodo data
   root: the OS app-data location, or `KUNKODO_DATA_DIR` (decision 0031,
   `@kunkodo/data-directory`). `SqliteMigrator` migrates it on startup from
@@ -60,10 +86,12 @@ over WebSocket, its SQLite store, and the browser UI.
   - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
     `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
 
-- **Drivers** implement `src/AgentDriver.ts`. The session manager owns prompt
-  ordering, persistence, permission ids and session state. Give each open
-  process its own scope and consume its events once. Match a withdrawn
-  permission by tool call id. Keep native session ids inside the manager.
+- **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
+  (`src/Server.ts`). Anything asked of an agent that is not there fails with an
+  `AgentError`. The session manager owns prompt ordering, persistence,
+  permission ids and session state. Give each open process its own scope and
+  consume its events once. Match a withdrawn permission by tool call id. Keep
+  native session ids inside the manager.
   - When `events` fails, the process is gone or given up: close its scope, which
     also ends what it left behind.
   - `ClaudeDriver.layer` runs the installed Claude Code, 2.1.326 or newer. Set
@@ -91,8 +119,10 @@ over WebSocket, its SQLite store, and the browser UI.
     the installed CLI and login in a temporary folder. It spends model capacity
     and runs the engineer's hooks, so it takes minutes. Keep it out of CI and
     `pnpm test`.
-- **Git:** three services over the installed `git`, with errors of their own
-  that the RPC handlers map to the protocol's.
+- **Git:** three services over the installed `git`, with errors of their own.
+  `SessionCheckouts` and the RPC handlers turn those into the protocol's, with
+  messages that say what to do. What git and hooks write is logged and not sent
+  (`src/GitFailure.ts`), except for what a failed `post-checkout` hook wrote.
   - `Git`: runs one command. Nothing else starts `git`. Read only plumbing or
     `--porcelain` output.
   - `Repositories`: finds the checkout a path belongs to. Store the path it
@@ -103,8 +133,7 @@ over WebSocket, its SQLite store, and the browser UI.
     ignores. Never run `git worktree prune`: it also drops the user's own
     worktrees whose folders are away.
 - **Sessions:** `SessionManager` has the session and permission operations of
-  `ClientManagerRpcs`, with their success and error types. It is not wired to
-  the RPC handlers yet.
+  `ClientManagerRpcs`, with their success and error types.
   - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
     lock, and, once it has a prompt to run, one runner fiber, which alone opens
     the agent process, starts turns and ends the process. Write to a session
@@ -113,7 +142,8 @@ over WebSocket, its SQLite store, and the browser UI.
   - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
     only woken, so nothing is queued for them.
   - A driver is found by agent kind in `AgentDrivers`. Git work goes through
-    `SessionCheckouts`, whose real layer is still to be written.
+    `SessionCheckouts`, which stops any of it after 2 minutes, so that a hook
+    that hangs does not block its repository.
   - An agent that cannot start leaves its prompts waiting, with a notice. The
     next prompt, config change or restart tries again; no timer does.
   - Stopping the Agent Manager ends every process and writes nothing. A running
@@ -135,4 +165,11 @@ over WebSocket, its SQLite store, and the browser UI.
   repositories, without the user's git config (`src/TestGit.ts`). The session
   manager runs on those stores with `FakeDriver` and `FakeCheckouts`
   (`src/TestManager.ts`), and its races are swept over every step of the
-  operation they race with.
+  operation they race with. The whole server runs on a free port with a fake
+  agent and the real client (`src/TestServer.ts`). Effect builds a layer once
+  per reference, so a test that replaces a service under another must build both
+  itself.
+- **Live check:** run `pnpm --filter @kunkodo/agent-manager live:server [agent]`
+  by hand. It takes a real agent through a session on the built server, in
+  temporary folders, kills the server mid-turn and starts it again. It uses the
+  installed CLI and login, and spends model capacity.

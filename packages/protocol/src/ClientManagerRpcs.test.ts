@@ -3,7 +3,6 @@ import { Effect, Schema } from "effect"
 import { RpcSchema } from "effect/rpc"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
 import {
-  ClientManagerHealthRpcs,
   ClientManagerRpcs,
   ProjectId,
   Session,
@@ -71,8 +70,7 @@ const expectedErrors = {
 const requests = [...ClientManagerRpcs.requests.values()]
 
 describe("ClientManagerRpcs", () => {
-  it("defines the complete group and keeps the temporary server subset explicit", () => {
-    assert.deepStrictEqual([...ClientManagerHealthRpcs.requests.keys()], ["Health"])
+  it("defines the complete group", () => {
     assert.deepStrictEqual(
       [...ClientManagerRpcs.requests.keys()].toSorted(),
       Object.keys(expectedErrors).toSorted()

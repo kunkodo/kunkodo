@@ -13,6 +13,21 @@ import {
 } from "./TestGit.ts"
 
 layer(testGit())("Repositories.resolve", (it) => {
+  it.effect("finds no repository in a worktree whose repository was moved", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const git = yield* Git
+      const repositories = yield* Repositories
+      const repository = yield* seedRepository
+      const worktree = `${yield* tempFolder}/worktree`
+      yield* git.run(repository, ["worktree", "add", "--quiet", "--detach", worktree])
+      yield* fs.rename(repository, `${repository} moved`)
+      const error = yield* repositories.resolve(worktree).pipe(Effect.flip)
+      assert.instanceOf(error, NotGitRepository)
+      assert.strictEqual(error.path, worktree)
+    })
+  )
+
   it.effect("gives one path for a repository, its subfolders and symlinks to them", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

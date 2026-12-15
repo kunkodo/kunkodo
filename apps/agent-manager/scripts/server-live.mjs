@@ -1,0 +1,345 @@
+// Manual only. Run pnpm --filter @kunkodo/agent-manager live:server [agent].
+//
+// Starts the built server on a temporary data directory and repository, and
+// takes a real agent (default claude) through a session over the real client.
+// It uses the installed CLI and login, and spends model capacity. It prints
+// what happened, never what the agent said beyond the expected answers.
+import { AgentManagerClient } from "@kunkodo/client"
+import { Effect, Layer, Stream } from "effect"
+import { execFileSync, spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { once } from "node:events"
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync
+} from "node:fs"
+import { request as httpRequest } from "node:http"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
+
+const agent = process.argv[2] ?? "claude"
+const root = realpathSync(mkdtempSync(join(tmpdir(), "kunkodo-server-")))
+const repository = join(root, "project")
+const logFile = join(root, "server.log")
+const word = randomUUID().slice(0, 8)
+
+let stage = "startup"
+const pass = (message) => console.log("PASS", message)
+function check(ok, what) {
+  if (!ok) throw new Error(what)
+}
+
+// ── Processes ───────────────────────────────────────────────────────────────
+
+// Every process the server started, and what those started, by start time, so
+// that a reused pid is not taken for one of them.
+const known = new Map()
+function rows() {
+  return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [pid, parent, group, ...started] = line.trim().split(/\s+/)
+      return { pid: +pid, parent: +parent, group: +group, started: started.join(" ") }
+    })
+}
+function alive() {
+  const all = rows()
+  const ours = () => all.filter((row) => known.get(row.pid) === row.started)
+  let size
+  do {
+    size = known.size
+    const pids = new Set(ours().map((row) => row.pid))
+    for (const row of all)
+      if (!known.has(row.pid) && (pids.has(row.parent) || pids.has(row.group)))
+        known.set(row.pid, row.started)
+  } while (known.size !== size)
+  return ours()
+}
+const agents = () => alive().filter((row) => row.pid !== server?.pid)
+const watch = setInterval(alive, 250)
+
+async function gone(list, seconds) {
+  const started = Date.now()
+  while (list().length > 0) {
+    if (Date.now() - started > seconds * 1000) return undefined
+    await delay(50)
+  }
+  return ((Date.now() - started) / 1000).toFixed(1)
+}
+
+// ── The server ──────────────────────────────────────────────────────────────
+
+const free = createServer().listen(0, "127.0.0.1")
+await once(free, "listening")
+const { port } = free.address()
+free.close()
+
+let server
+async function start() {
+  const log = openSync(logFile, "a")
+  server = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../dist/server/main.js", import.meta.url))],
+    {
+      env: {
+        ...process.env,
+        KUNKODO_DATA_DIR: join(root, "data"),
+        KUNKODO_AGENT_MANAGER_PORT: String(port)
+      },
+      stdio: ["ignore", log, log]
+    }
+  )
+  closeSync(log)
+  known.set(server.pid, rows().find((row) => row.pid === server.pid).started)
+  for (let i = 0; i < 100; i++) {
+    if ((await status({}, "/").catch(() => 503)) === 200) return
+    check(server.exitCode === null, "the server exited at startup")
+    await delay(100)
+  }
+  throw new Error("the server did not start")
+}
+
+/** The status of a request with these headers. 101 is an open WebSocket. */
+const status = (headers, path = "/rpc") =>
+  new Promise((resolve, reject) => {
+    httpRequest({ host: "127.0.0.1", port, path, headers })
+      .on("response", (response) => resolve(response.resume().statusCode))
+      .on("upgrade", (response, socket) => resolve(socket.destroy() && response.statusCode))
+      .on("error", reject)
+      .end()
+  })
+const upgrade = {
+  connection: "Upgrade",
+  upgrade: "websocket",
+  "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+  "sec-websocket-version": "13"
+}
+
+/** Runs an effect with a client on a connection of its own, then disconnects. */
+const connected = (use) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(AgentManagerClient.layer(`ws://127.0.0.1:${port}/rpc`))
+      return yield* use(yield* AgentManagerClient.pipe(Effect.provide(context)))
+    }).pipe(Effect.scoped, Effect.timeout("3 minutes"))
+  )
+
+const prompt = (client, sessionId, text) =>
+  client.PromptSession({ sessionId, prompt: [{ type: "text", text }] })
+
+/** Follows a session from a cursor until `until` accepts an update. */
+const follow = (client, sessionId, afterCursor, until) =>
+  client.SessionUpdates({ sessionId, afterCursor }).pipe(Stream.takeUntil(until), Stream.runCollect)
+
+const isEnd = ({ update }) => update.sessionUpdate === "state_update" && update.state === "idle"
+const says = ({ update }) => update.sessionUpdate === "agent_message_chunk"
+const answerOf = (updates) =>
+  updates
+    .filter(says)
+    .map(({ update }) => update.content.text ?? "")
+    .join("")
+const count = "Write out the numbers 1 to 300 in words, one per line. Use no tools."
+
+// ── The journey ─────────────────────────────────────────────────────────────
+
+const git = (...args) =>
+  execFileSync("git", ["-C", repository, ...args], { encoding: "utf8", stdio: "pipe" })
+
+try {
+  mkdirSync(join(repository, "src"), { recursive: true })
+  git("init", "--quiet", "--template=", "--initial-branch=main")
+  const author = ["-c", "user.name=Live", "-c", "user.email=live@example.com"]
+  const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", "Start"]
+  git(...author, "-c", "commit.gpgsign=false", ...commit)
+
+  await start()
+  pass(`server started on 127.0.0.1:${port}, page served`)
+
+  stage = "who may connect"
+  check((await status(upgrade)) === 101, "no origin")
+  check((await status({ ...upgrade, origin: `http://localhost:${port}` })) === 101, "own origin")
+  for (const headers of [
+    { origin: "https://evil.example" },
+    { origin: "null" },
+    { origin: "file://" },
+    { host: `evil.example:${port}` }
+  ])
+    check((await status({ ...upgrade, ...headers })) === 403, JSON.stringify(headers))
+  pass("foreign origin, null, file:// and foreign host refused with 403")
+
+  stage = "create"
+  const session = await connected(
+    Effect.fnUntraced(function* (client) {
+      const health = yield* client.Health()
+      const { found, version, loggedIn } = yield* client.GetAgentStatus({ agent })
+      pass(`health ${health.status}; ${agent} found ${found} ${version}, logged in ${loggedIn}`)
+      const project = yield* client.RegisterProject({ name: "live", path: join(repository, "src") })
+      check(project.path === repository, "canonical path")
+      return yield* client.CreateSession({ projectId: project.id, agent })
+    })
+  )
+  const { id: sessionId, projectId, checkout } = session
+  check(existsSync(checkout.path) && checkout.branch === `kunkodo/${sessionId}`, "worktree")
+  pass("project registered, session created in its worktree")
+
+  stage = "prompt, stream, permission"
+  const proof = join(checkout.path, "live-proof")
+  const asked = await connected(
+    Effect.fnUntraced(function* (client) {
+      yield* prompt(
+        client,
+        sessionId,
+        `Remember the code ${word}. Then run Bash once with exactly this command: touch live-proof. No other tools. Then reply with just ok.`
+      )
+      return yield* follow(
+        client,
+        sessionId,
+        0,
+        (item) => item.update.sessionUpdate === "permission_request" || isEnd(item)
+      )
+    })
+  )
+  const request = asked.at(-1).update.request
+  check(request?.subject.toolCall.rawInput?.command === "touch live-proof", "expected one request")
+  check(!existsSync(proof), "the command ran before it was allowed")
+  pass(`permission requested at cursor ${asked.at(-1).cursor}; then disconnected`)
+
+  stage = "resume from a cursor"
+  const rest = await connected(
+    Effect.fnUntraced(function* (client) {
+      const [pending] = yield* client.ListPendingPermissionRequests({ sessionId })
+      check(pending.id === request.id, "still pending")
+      const option = pending.options.find(({ kind }) => kind === "allow_once")
+      yield* client.AnswerPermissionRequest({
+        requestId: pending.id,
+        outcome: { outcome: "selected", optionId: option.optionId }
+      })
+      const updates = yield* follow(client, sessionId, asked.at(-1).cursor, isEnd)
+      const { updates: log } = yield* client.ReadSessionUpdates({ sessionId, limit: 1000 })
+      const cursors = [...asked, ...updates].map(({ cursor }) => cursor)
+      check(
+        cursors.every((cursor, i) => cursor === i + 1 && log[i].cursor === cursor),
+        "no gap and no duplicate"
+      )
+      return updates
+    })
+  )
+  check(rest.at(-1).update.stopReason === "end_turn", "turn ended")
+  check(existsSync(proof) && !existsSync(join(repository, "live-proof")), "ran in the worktree")
+  pass(
+    `answered and resumed on a new connection: cursors 1 to ${rest.at(-1).cursor}, no gap, ended end_turn`
+  )
+
+  stage = "cancel"
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      yield* prompt(client, sessionId, count)
+      const running = yield* follow(client, sessionId, rest.at(-1).cursor, says)
+      yield* client.CancelSession({ sessionId })
+      const end = yield* follow(client, sessionId, running.at(-1).cursor, isEnd)
+      check(end.at(-1).update.stopReason === "cancelled", "cancelled")
+    })
+  )
+  pass("running turn cancelled")
+
+  stage = "kill -9 during a turn"
+  const cut = await connected(
+    Effect.fnUntraced(function* (client) {
+      const { headCursor } = yield* client.GetSession({ sessionId })
+      yield* prompt(client, sessionId, count)
+      return (yield* follow(client, sessionId, headCursor, says)).at(-1).cursor
+    })
+  )
+  check(agents().length > 0, "an agent process is running")
+  server.kill("SIGKILL")
+  await once(server, "exit")
+  // Nothing is left to end them: they stop when they next notice.
+  const orphans = agents().length
+  const seconds = await gone(agents, 60)
+  console.log(
+    seconds === undefined
+      ? `NOTE ${agents().length} of ${orphans} agent processes still run 60 s after kill -9`
+      : `PASS server killed; its ${orphans} agent processes ended by themselves in ${seconds} s`
+  )
+  await start()
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      const recovered = yield* follow(client, sessionId, cut, isEnd)
+      const { stopReason, error } = recovered.at(-1).update
+      check(stopReason === "error", "ended with an error")
+      console.log(`PASS started again: the turn ended "${stopReason}": ${error.message}`)
+      yield* prompt(
+        client,
+        sessionId,
+        "Use no tools. Which code did I ask you to remember? And were you told that the Agent Manager restarted? Reply with just the code, then yes or no."
+      )
+      const answer = answerOf(yield* follow(client, sessionId, recovered.at(-1).cursor, isEnd))
+      check(answer.includes(word) && /yes/i.test(answer), "the agent was resumed and told")
+    })
+  )
+  pass("the agent was resumed, still knew the code, and had been told of the restart")
+
+  stage = "SIGTERM during a turn"
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      const { headCursor } = yield* client.GetSession({ sessionId })
+      yield* prompt(client, sessionId, count)
+      yield* follow(client, sessionId, headCursor, says)
+    })
+  )
+  const running = agents().length
+  check(running > 0, "an agent process is running")
+  const stopping = Date.now()
+  server.kill("SIGTERM")
+  const [code] = await once(server, "exit")
+  check(agents().length === 0, "the server left agent processes")
+  pass(
+    `SIGTERM: ${running} agent processes ended, exit code ${code}, in ${((Date.now() - stopping) / 1000).toFixed(1)} s`
+  )
+
+  stage = "close and remove"
+  await start()
+  await connected(
+    Effect.fnUntraced(function* (client) {
+      const closed = yield* client.CloseSession({ sessionId })
+      check(closed.closedAt !== undefined, "closed")
+      const refused = yield* client.RemoveSessionWorktree({ sessionId }).pipe(Effect.flip)
+      check(refused._tag === "WorktreeHasUncommittedChanges", "protects uncommitted work")
+      rmSync(proof)
+      yield* client.RemoveSessionWorktree({ sessionId })
+      yield* client.RemoveProject({ projectId })
+    })
+  )
+  check(!existsSync(checkout.path) && git("branch", "--list", "kunkodo/*") === "", "removed")
+  pass("session closed; worktree kept while it had a new file, then removed with its branch")
+
+  stage = "no leftover processes"
+  server.kill("SIGINT")
+  await once(server, "exit")
+  check(alive().length === 0, "processes left")
+  pass(stage)
+  rmSync(root, { recursive: true, force: true })
+} catch (error) {
+  console.error(`FAIL ${stage}: ${error instanceof Error ? error.message : "unknown"}`)
+  console.error(`The server's log and data are in ${root}`)
+  process.exitCode = 1
+} finally {
+  clearInterval(watch)
+  // Only what this script started, checked by start time.
+  for (const { pid } of alive()) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      /* It has just ended. */
+    }
+  }
+}

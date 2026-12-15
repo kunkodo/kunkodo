@@ -22,7 +22,7 @@ export const TestConfig = Layer.effect(
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const tmp = yield* fs.makeTempDirectoryScoped()
-    return AgentManagerConfig.of({ port: 0, dataDir: path.join(tmp, "data") })
+    return AgentManagerConfig.of({ port: 0, allowedOrigins: [], dataDir: path.join(tmp, "data") })
   })
 )
 
@@ -41,7 +41,10 @@ export const TestStores = Stores.pipe(
 export const storesAt = (dataDir: string) =>
   Stores.pipe(
     Layer.provideMerge(
-      Layer.succeed(AgentManagerConfig, AgentManagerConfig.of({ port: 0, dataDir }))
+      Layer.succeed(
+        AgentManagerConfig,
+        AgentManagerConfig.of({ port: 0, allowedOrigins: [], dataDir })
+      )
     ),
     Layer.provideMerge(NodeServices.layer)
   )

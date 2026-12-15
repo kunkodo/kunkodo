@@ -7,6 +7,7 @@
   "scripts": {
     "build": "vite build",
     "live:claude": "vite build --config vite.live.config.ts --logLevel warn && node scripts/claude-live.mjs",
+    "live:server": "vite build && node scripts/server-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "typecheck": "effect-tsgo tsc --noEmit"
@@ -25,6 +26,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",
+    "@kunkodo/client": "workspace:*",
     "@types/node": "24.19.5",
     "typescript": "7.0.2",
     "vite": "8.4.2",

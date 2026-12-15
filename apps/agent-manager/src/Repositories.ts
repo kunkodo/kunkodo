@@ -32,8 +32,9 @@ const line = (output: string) => output.replace(/\n$/, "")
 // Git's exit code is 128 for every fatal error, so its message has to tell
 // these apart from the ones the user should read, such as "dubious ownership".
 // `Git` fixes the language.
+// "gitfile": a linked worktree whose repository was moved or deleted.
 const notARepository =
-  /not a git repository|cannot change to .*: (?:No such file or directory|Not a directory)/
+  /not a git repository|gitfile does not point to a valid repository|cannot change to .*: (?:No such file or directory|Not a directory)/
 
 /** Finds the git repository a path belongs to (decision 0010). */
 export class Repositories extends Context.Service<

@@ -29,8 +29,7 @@ import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
 import { AbsolutePath, AgentKind, AgentStatus, ConfigId, Project, Session } from "./Session.ts"
 import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
 
-/** The server serves only this subset until the session handlers are installed. */
-export const ClientManagerHealthRpcs = RpcGroup.make(
+const HealthRpcs = RpcGroup.make(
   Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never })
 )
 
@@ -172,4 +171,4 @@ const SessionRpcs = RpcGroup.make(
 )
 
 /** Client ↔ Agent Manager over WebSocket (decision 0021). */
-export const ClientManagerRpcs = ClientManagerHealthRpcs.merge(ProjectRpcs, SessionRpcs)
+export const ClientManagerRpcs = HealthRpcs.merge(ProjectRpcs, SessionRpcs)

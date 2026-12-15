@@ -23,13 +23,17 @@ export const isolatedGit = {
 }
 
 /** A data directory with a space in its path, as it has on macOS. */
-const TestConfig = Layer.effect(
+export const TestConfig = Layer.effect(
   AgentManagerConfig,
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const tmp = yield* fs.makeTempDirectoryScoped()
-    return AgentManagerConfig.of({ port: 0, dataDir: path.join(tmp, "app data") })
+    return AgentManagerConfig.of({
+      port: 0,
+      allowedOrigins: [],
+      dataDir: path.join(tmp, "app data")
+    })
   })
 )
 
