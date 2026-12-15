@@ -26,7 +26,10 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { CodexDriver } from "../dist/live/CodexDriver.js"
 
-const sessionId = randomUUID().replace(/-4(...)-.(...)-/, "-7$1-8$2-")
+const sessionId = randomUUID().replace(
+  /^(.{14})4(....)./,
+  (_, start, middle) => `${start}7${middle}8`
+)
 const runtime = ManagedRuntime.make(CodexDriver.layer)
 // Not in /tmp or TMPDIR: Codex's sandbox lets commands write there.
 const root = realpathSync(mkdtempSync("/var/tmp/kunkodo-codex-"))
