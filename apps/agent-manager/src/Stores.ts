@@ -1,0 +1,13 @@
+import { Layer } from "effect"
+import { PermissionStore } from "./PermissionStore.ts"
+import { ProjectStore } from "./ProjectStore.ts"
+import { SessionStore } from "./SessionStore.ts"
+import { UpdateLog } from "./UpdateLog.ts"
+
+/** Every store over the Agent Manager's database. Needs a migrated `SqlClient`. */
+export const StoresLive = Layer.mergeAll(
+  ProjectStore.layer,
+  SessionStore.layer,
+  UpdateLog.layer,
+  PermissionStore.layer
+)
