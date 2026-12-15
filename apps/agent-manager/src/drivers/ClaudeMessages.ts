@@ -8,6 +8,7 @@ import {
 import { Schema } from "effect"
 import { resolve } from "node:path"
 import type { DriverUpdate, TurnEnded } from "../AgentDriver.ts"
+import { diffContent, wholeFile } from "./GitPatch.ts"
 import type { NativeIds } from "./NativeIds.ts"
 
 // Validate just the fields consumed here. The installed CLI can be newer
@@ -104,39 +105,6 @@ interface Streamed {
   thought: boolean
   sent: string
   held: string
-}
-
-// Paths in a git_patch are absolute and have no a/ or b/ prefix (ACP v2).
-// Git quotes the ones with unusual characters, byte by byte.
-function quote(path: string) {
-  if (/^[ !#-[\]-~]*$/.test(path)) return path
-  const bytes = [...Buffer.from(path)].map((byte) =>
-    byte < 32 || byte > 126 || byte === 34 || byte === 92
-      ? "\\" + byte.toString(8).padStart(3, "0")
-      : String.fromCharCode(byte)
-  )
-  return '"' + bytes.join("") + '"'
-}
-
-function gitPatch(path: string, created: boolean, hunks: string) {
-  const name = quote(path)
-  return (
-    `diff --git ${name} ${name}\n` +
-    (created ? "new file mode 100644\n--- /dev/null\n" : `--- ${name}\n`) +
-    `+++ ${name}\n${hunks}`
-  )
-}
-
-function createdHunk(content: string) {
-  const lines = content.split("\n")
-  const complete = lines.at(-1) === ""
-  if (complete) lines.pop()
-  if (!lines.length) return ""
-  return (
-    `@@ -0,0 +1,${lines.length} @@\n` +
-    lines.map((line) => `+${line}\n`).join("") +
-    (complete ? "" : "\\ No newline at end of file\n")
-  )
 }
 
 /**
@@ -274,7 +242,7 @@ export class ClaudeMessages {
       const content = out.content ?? input.content
       const hunks =
         created && typeof content === "string"
-          ? createdHunk(content)
+          ? wholeFile("+", content)
           : (patch(out.structuredPatch) ? out.structuredPatch : [])
               .map(
                 (h) =>
@@ -284,13 +252,12 @@ export class ClaudeMessages {
       this.update({
         sessionUpdate: "tool_call_content_chunk",
         toolCallId,
-        content: {
-          type: "diff",
-          changes: [{ path, operation: created ? "add" : "modify" }],
-          ...(hunks || created
-            ? { patch: { format: "git_patch", text: gitPatch(path, created, hunks) } }
-            : {})
-        }
+        content: diffContent([
+          {
+            change: { path, operation: created ? "add" : "modify" },
+            ...(hunks || created ? { hunks } : {})
+          }
+        ])
       })
     } else if (nested) return
     else if (name === "TodoWrite" && todos(input.todos)) {

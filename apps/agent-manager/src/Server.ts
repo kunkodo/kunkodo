@@ -10,6 +10,7 @@ import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { ConnectionGuard, listenAddress } from "./ConnectionGuard.ts"
 import { DatabaseLive } from "./Database.ts"
 import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
+import { CodexDriver } from "./drivers/CodexDriver.ts"
 import { Git } from "./Git.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { Repositories } from "./Repositories.ts"
@@ -79,8 +80,8 @@ const driver = <Id>(service: Context.Key<Id, AgentDriver>, layer: Layer.Layer<Id
 /** One line for each agent this Agent Manager can run. */
 const DriversLive = Layer.unwrap(
   Effect.all([
-    // Until Codex has one here, anything asked of it fails with an `AgentError`.
-    driver(ClaudeDriver, ClaudeDriver.layer)
+    driver(ClaudeDriver, ClaudeDriver.layer),
+    driver(CodexDriver, CodexDriver.layer)
   ]).pipe(Effect.map(AgentDrivers.layer))
 )
 

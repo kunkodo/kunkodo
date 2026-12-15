@@ -7,6 +7,7 @@
   "scripts": {
     "build": "vite build",
     "live:claude": "vite build --config vite.live.config.ts --logLevel warn && node scripts/claude-live.mjs",
+    "live:codex": "vite build --config vite.live.config.ts --logLevel warn && node scripts/codex-live.mjs",
     "live:server": "vite build && node scripts/server-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",

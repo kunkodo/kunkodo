@@ -103,9 +103,32 @@ over WebSocket, its SQLite store, and the browser UI.
   - `open` fails with `AgentSessionLost` only when the CLI has no conversation
     for the id and its transcripts can be read. Anything that may pass is an
     `AgentError`, which keeps the id.
-  - It turns off what epic 1 cannot show: questions to the user, background
-    commands and scheduled work. A plan is reported as a `plan_update` and never
-    approved. The user leaves plan mode through `setConfig`.
+  - `ClaudeDriver` turns off what epic 1 cannot show: questions to the user,
+    background commands and scheduled work. A plan is reported as a
+    `plan_update` and never approved. The user leaves plan mode through
+    `setConfig`.
+  - `CodexDriver.layer` runs `codex app-server` from the installed Codex,
+    0.177.4 or newer, one process per session. `KUNKODO_CODEX_PATH` overrides
+    the search. `CodexRpc` speaks the protocol, `CodexMessages` maps what Codex
+    reports, and `CodexApprovals` its requests. Print the installed version's
+    protocol with `codex app-server generate-ts --out <dir>`. Decode only what
+    is used, and ignore what is unknown.
+  - Codex modes: `workspace` (the default: works in the session's folder, asks
+    to go beyond it), `read-only` (asks before any change) and
+    `workspace-never-ask` (what the sandbox stops fails). Every one has a
+    sandbox and the user as reviewer. The driver checks what Codex reports back,
+    and does not run a session that has another reviewer.
+  - Never send `cwd` to `thread/start`: Codex would add the project to the
+    trusted ones in the engineer's `config.toml`. It uses the process's folder.
+    So a project's own `.codex` settings load only once the engineer trusts the
+    project in Codex.
+  - Codex's sandbox keeps git's own folder read-only, so a commit asks for
+    approval, and fails in `workspace-never-ask`. Do not make that folder
+    writable: git runs what its configuration and hooks say, outside the
+    sandbox.
+  - `CodexDriver` turns off goals, subagents and questions, and declines what no
+    client can answer yet, with a notice: MCP servers' requests, which include
+    approval of their tools that change something, and extra permissions.
   - Every driver starts its CLI with `startAgentProcess` (`AgentProcess.ts`),
     passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
     Nothing else may signal a process. `NativeIds` keeps the CLI's session ids
@@ -113,12 +136,14 @@ over WebSocket, its SQLite store, and the browser UI.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
-    `ClaudeDriver.layerWith` and a fake SDK.
+    `ClaudeDriver.layerWith` and a fake SDK, or `CodexDriver.layerWith` and a
+    fake app-server.
   - Run `pnpm --filter @kunkodo/agent-manager live:claude` after changing the
     Claude driver. It bundles the driver with `vite.live.config.ts`, then uses
     the installed CLI and login in a temporary folder. It spends model capacity
     and runs the engineer's hooks, so it takes minutes. Keep it out of CI and
-    `pnpm test`.
+    `pnpm test`. `live:codex` is the same for the Codex driver. Run both after
+    changing what they share.
 - **Git:** three services over the installed `git`, with errors of their own.
   `SessionCheckouts` and the RPC handlers turn those into the protocol's, with
   messages that say what to do. What git and hooks write is logged and not sent

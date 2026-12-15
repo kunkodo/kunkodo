@@ -106,6 +106,9 @@ export const endProcessTree = Effect.fn("endProcessTree")(function* (
 /**
  * Starts an agent CLI as the leader of its own process group. The caller owns
  * it: run `end` from a scope finalizer, and let nothing else signal it.
+ *
+ * `mark` is the variable that identifies what the CLI starts. Give it to a CLI
+ * that can be set not to pass its own environment on.
  */
 export function startAgentProcess(
   { command, args, cwd, env }: AgentCommand,
@@ -138,5 +141,5 @@ export function startAgentProcess(
       Effect.tapError(() => Effect.sync(() => child.kill("SIGKILL")))
     )
   }
-  return { child, end }
+  return { child, end, mark: { [markName]: mark } }
 }

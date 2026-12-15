@@ -3,11 +3,14 @@ import { ConfigProvider, Effect } from "effect"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { candidates, status, supported, transcriptsReadable } from "./ClaudeCli.ts"
+import { candidates } from "./AgentCli.ts"
+import { claudeCli, status, supported, transcriptsReadable } from "./ClaudeCli.ts"
 
 it("honours the explicit path, prefers PATH, and handles a minimal desktop PATH", () => {
-  assert.deepStrictEqual(candidates("/bin/custom", "/first", "/home/me"), ["/bin/custom"])
-  const minimal = candidates("", "/first:.:/usr/bin::/first", "/home/me")
+  assert.deepStrictEqual(candidates(claudeCli, "/bin/custom", "/first", "/home/me"), [
+    "/bin/custom"
+  ])
+  const minimal = candidates(claudeCli, "", "/first:.:/usr/bin::/first", "/home/me")
   assert.deepStrictEqual(minimal.slice(0, 3), [
     "/first/claude",
     "/usr/bin/claude",
