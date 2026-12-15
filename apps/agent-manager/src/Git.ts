@@ -60,16 +60,18 @@ const gitEnvironment: Record<string, string | undefined> = {
   GIT_CONFIG_COUNT: undefined,
   GIT_CONFIG_PARAMETERS: undefined,
   GIT_DIR: undefined,
-  GIT_GRAFT_FILE: undefined,
   GIT_IMPLICIT_WORK_TREE: undefined,
   GIT_INDEX_FILE: undefined,
   GIT_NAMESPACE: undefined,
-  GIT_NO_REPLACE_OBJECTS: undefined,
   GIT_OBJECT_DIRECTORY: undefined,
   GIT_PREFIX: undefined,
   GIT_REPLACE_REF_BASE: undefined,
   GIT_SHALLOW_FILE: undefined,
   GIT_WORK_TREE: undefined,
+  // The history as it is. Replacements and grafts only make it look otherwise,
+  // and a commit that seems to be on another branch may be nowhere else.
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "",
   // Messages in English, whatever the machine's language, and still UTF-8 for
   // the hooks git runs.
   LC_ALL: "C.UTF-8",

@@ -198,6 +198,10 @@ over WebSocket, its SQLite store, and the browser UI.
     - The session id decides the path and the branch. `create` marks the
       worktree, in the folder git keeps for it, and only a worktree with that
       mark is removed.
+    - `git status` is not enough to say that nothing would be lost. `remove`
+      also compares every file with a new index, and looks through the folders
+      for other repositories. The first reads all the files: about 8 s for
+      50,000 files of 10 kB.
     - Git removes it and is never forced to. Never use `--force`, a recursive
       delete or `git worktree prune`, which also drops the user's own worktrees
       whose folders are away.

@@ -60,15 +60,33 @@ export class WorktreeHasDetachedCommits extends Schema.TaggedError<
 }
 
 /**
- * Submodules were cloned into the worktree. Their repositories are removed
- * with it, and may hold commits that are nowhere else.
+ * There is something inside the worktree that its own repository does not keep:
+ * a submodule, another repository, or files in a submodule's empty folder.
  */
 export class WorktreeHasSubmodules extends Schema.TaggedError<
   WorktreeHasSubmodules,
   { readonly brand: unique symbol }
->()("WorktreeHasSubmodules", { sessionId: SessionId, path: Schema.String }) {
+>()("WorktreeHasSubmodules", {
+  sessionId: SessionId,
+  path: Schema.String,
+  /** The folder it is in. */
+  nested: Schema.String
+}) {
   override get message() {
-    return `The worktree ${this.path} has submodules with repositories of their own. Once nothing in them is needed, remove it with: git worktree remove --force '${this.path}'`
+    return `The worktree ${this.path} has a submodule or another git repository in ${this.nested}. What is in there goes with the worktree, and may be nowhere else. Once nothing in it is needed, remove the worktree with: git worktree remove --force '${this.path}'`
+  }
+}
+
+/**
+ * A `post-checkout` hook moved or replaced the new worktree, or took it off the
+ * session's branch. Nothing was deleted: what the hook made may be work.
+ */
+export class WorktreeChangedByHook extends Schema.TaggedError<
+  WorktreeChangedByHook,
+  { readonly brand: unique symbol }
+>()("WorktreeChangedByHook", { path: Schema.String, branch: Schema.String }) {
+  override get message() {
+    return `The repository's post-checkout hook changed the new worktree: ${this.path} is no longer what git made there, on the branch ${this.branch}. Everything was left as it is, and "git worktree list" shows it. Change the hook, or start the session on the shared checkout.`
   }
 }
 
@@ -147,6 +165,9 @@ const records = (output: string) => output.split("\0").filter((record) => record
  */
 const markName = "kunkodo-session"
 
+/** Some file systems ignore case, and git tracks neither name. */
+const isGit = (name: string) => name.toLowerCase() === ".git"
+
 /** Operations that git keeps in a ref of the worktree's own while they last. */
 const operationRefs = [
   ["MERGE_AUTOSTASH", "merge, with changes that git has set aside,"],
@@ -155,8 +176,9 @@ const operationRefs = [
   ["REVERT_HEAD", "revert"]
 ] as const
 
-/** Operations that git keeps in a file or folder of the worktree's own. */
+/** What git has in its own folder for a worktree while an operation lasts. */
 const operationFiles = [
+  ...operationRefs,
   ["rebase-merge", "rebase"],
   ["rebase-apply", "rebase or git am"],
   ["sequencer", "cherry-pick or revert"],
@@ -232,6 +254,9 @@ export class Worktrees extends Context.Service<
      * checkout, and must run `discard` if the session does not come to exist
      * after all.
      *
+     * Fails with `WorktreeChangedByHook`, and leaves everything, when a hook
+     * moved or replaced the worktree or took it off the session's branch.
+     *
      * `projectPath` is the project's registered path. It must still be the
      * top of a repository's checkout.
      */
@@ -246,6 +271,7 @@ export class Worktrees extends Context.Service<
       | RepositoryHasNoWorkingTree
       | RepositoryHasNoCommits
       | WorktreeAlreadyExists
+      | WorktreeChangedByHook
       | WorktreeFolderError
       | GitError
     >
@@ -359,6 +385,13 @@ export class Worktrees extends Context.Service<
           }))
         )
 
+      /** Git's own folders for the worktrees of a repository. */
+      const adminFolders = Effect.fnUntraced(function* (repository: Repository) {
+        const folder = paths.join(repository.commonDir, "worktrees")
+        const names = yield* orMissing(fs.readDirectory(folder))
+        return (names ?? []).map((name) => paths.join(folder, name))
+      })
+
       /** The folder that git's own folder for a worktree says the worktree is in. */
       const pointsTo = (adminFolder: string) =>
         orMissing(fs.readFileString(paths.join(adminFolder, "gitdir"))).pipe(
@@ -394,10 +427,8 @@ export class Worktrees extends Context.Service<
           `${path} is not, or is no longer, this session's worktree, so it was left alone. If nothing in it is needed, delete the folder by hand.`
         )
 
-        const folder = paths.join(repository.commonDir, "worktrees")
         let adminFolder: string | undefined
-        for (const name of (yield* orMissing(fs.readDirectory(folder))) ?? []) {
-          const candidate = paths.join(folder, name)
+        for (const candidate of yield* adminFolders(repository)) {
           const mark = yield* orMissing(fs.readFileString(paths.join(candidate, markName)))
           if (mark === sessionId) adminFolder = candidate
         }
@@ -416,19 +447,6 @@ export class Worktrees extends Context.Service<
         }
         const worktree: Worktree = { adminFolder, folderExists }
         return worktree
-      })
-
-      /** Marks the worktree that `create` has just made as the session's. */
-      const mark = Effect.fnUntraced(function* (
-        repository: Repository,
-        { sessionId, path }: Place
-      ) {
-        const adminFolder = yield* adminFolderAt(repository, path)
-        if (adminFolder === undefined) return false
-        yield* fs
-          .writeFileString(paths.join(adminFolder, markName), sessionId)
-          .pipe(Effect.mapError(folderError))
-        return true
       })
 
       /** Whether a branch other than `except`, a remote branch or a tag has `commit`. */
@@ -480,14 +498,18 @@ export class Worktrees extends Context.Service<
 
       /** Why the worktree cannot go yet, if an operation in it is unfinished. */
       const findOperation = Effect.fnUntraced(function* (
+        repository: Repository,
         inWorktree: InWorktree,
         { adminFolder }: Worktree
       ) {
         for (const [name, operation] of operationFiles) {
           if (yield* exists(paths.join(adminFolder, name))) return operation
         }
+        // A repository can keep its refs in tables instead of files. Git then
+        // looks the exact name up, never a tag or a branch with that name.
+        if (!(yield* exists(paths.join(repository.commonDir, "reftable")))) return undefined
         for (const [name, operation] of operationRefs) {
-          const found = yield* inWorktree(["rev-parse", "--verify", "--quiet", name]).pipe(
+          const found = yield* inWorktree(["show-ref", "--verify", "--quiet", name]).pipe(
             Effect.as(true),
             Effect.catchTag("GitCommandFailed", (error) =>
               error.exitCode === 1 ? Effect.succeed(false) : Effect.fail(error)
@@ -499,11 +521,53 @@ export class Worktrees extends Context.Service<
       })
 
       /**
+       * A folder in the worktree that has what its repository does not keep:
+       * one that is a repository itself, or one for a submodule with anything
+       * in it. `git status` can call both clean, so this looks at the folders.
+       * It passes over those in `ignored`, which end in a slash, as git has
+       * them.
+       */
+      const findNested = Effect.fnUntraced(function* (
+        path: string,
+        submodules: ReadonlyArray<string>,
+        ignored: ReadonlySet<string>
+      ) {
+        for (const submodule of submodules) {
+          const folder = paths.join(path, submodule)
+          const files = yield* orMissing(fs.readDirectory(folder))
+          if (files !== undefined && files.length > 0) return folder
+        }
+        let folders = [""]
+        while (folders.length > 0) {
+          const listed = yield* Effect.forEach(
+            folders,
+            (folder) =>
+              fs.readDirectoryEntries(paths.join(path, folder)).pipe(
+                Effect.mapError(folderError),
+                Effect.map((entries) => ({ folder, entries }))
+              ),
+            { concurrency: 16 }
+          )
+          const nested = listed.find(
+            ({ folder, entries }) => folder !== "" && entries.some(({ name }) => isGit(name))
+          )
+          if (nested !== undefined) return paths.join(path, nested.folder)
+          folders = listed.flatMap(({ folder, entries }) =>
+            entries
+              .filter(({ name, type }) => type === "Directory" && !isGit(name))
+              .map(({ name }) => `${folder}${name}/`)
+              .filter((inside) => !ignored.has(inside))
+          )
+        }
+        return undefined
+      })
+
+      /**
        * The first file that differs from what is committed, in a folder whose
-       * `git status` is clean. The user can have git not look at some files
-       * (`git update-index --assume-unchanged` or `--skip-worktree`, and
-       * `core.ignoreStat`). A new index has no such marks, so git compares
-       * every file that is there with it.
+       * `git status` is clean. That goes by the index, which can be told not
+       * to look at a file (`git update-index --assume-unchanged`), and which
+       * takes a file with the same size and time to be the same. A new index
+       * knows nothing yet, so git reads and compares every file.
        */
       const findHiddenChange = Effect.fnUntraced(function* (path: string) {
         const folder = yield* fs.makeTempDirectoryScoped().pipe(Effect.mapError(folderError))
@@ -515,9 +579,9 @@ export class Worktrees extends Context.Service<
             "status",
             "--porcelain",
             "-z",
-            "--untracked-files=no",
+            "--untracked-files=all",
             "--no-renames",
-            "--ignore-submodules=all"
+            "--ignore-submodules=none"
           ],
           options
         )
@@ -557,15 +621,25 @@ export class Worktrees extends Context.Service<
             error.exitCode === 1 ? Effect.undefined : Effect.fail(error)
           )
         )
+        const ignored = new Set<string>()
         if (folderExists) {
-          const changes = yield* inWorktree([
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=normal",
-            "--ignore-submodules=none"
-          ])
-          if (changes !== "") return yield* new WorktreeHasUncommittedChanges({ sessionId, path })
+          const entries = records(
+            yield* inWorktree([
+              "status",
+              "--porcelain",
+              "-z",
+              "--untracked-files=all",
+              "--ignored=matching",
+              "--no-renames",
+              "--ignore-submodules=none"
+            ])
+          )
+          for (const entry of entries) {
+            if (!entry.startsWith("!! ")) {
+              return yield* new WorktreeHasUncommittedChanges({ sessionId, path })
+            }
+            ignored.add(entry.slice(3))
+          }
         } else {
           const staged = yield* inWorktree(
             head === undefined
@@ -577,38 +651,50 @@ export class Worktrees extends Context.Service<
           }
         }
 
-        const operation = yield* findOperation(inWorktree, worktree)
+        const operation = yield* findOperation(repository, inWorktree, worktree)
         if (operation !== undefined) {
           return yield* hiddenWork(
             `A ${operation} is unfinished there. Finish or abort it, then try again.`
           )
         }
+        const ref = line(
+          yield* inWorktree([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/worktree",
+            "refs/bisect",
+            "refs/rewritten"
+          ])
+        )
+        if (ref !== "") {
+          return yield* hiddenWork(
+            `The ref ${ref} is this worktree's own, and what it points to may be nowhere else. If it is needed, give it a branch. Then delete it there with: git update-ref -d ${ref}`
+          )
+        }
         if (head !== undefined && !(yield* isHeld(repository, head))) {
           return yield* new WorktreeHasDetachedCommits({ sessionId, path, commit: head })
         }
-        if (yield* exists(paths.join(adminFolder, "modules"))) {
-          return yield* new WorktreeHasSubmodules({ sessionId, path })
+        const modules = paths.join(adminFolder, "modules")
+        if (yield* exists(modules)) {
+          return yield* new WorktreeHasSubmodules({ sessionId, path, nested: modules })
         }
         if (!folderExists) return
 
-        // `<tag> <mode> <object> <stage><tab><path>` for each file.
-        const files = records(yield* inWorktree(["ls-files", "--stage", "-v", "-z"]))
-        for (const file of files) {
-          // A submodule, or a repository that was added as one.
-          if (!file.startsWith("160000 ", 2)) continue
-          const nested = paths.join(path, file.slice(file.indexOf("\t") + 1))
-          if (yield* exists(paths.join(nested, ".git"))) {
-            return yield* new WorktreeHasSubmodules({ sessionId, path })
-          }
+        // `<mode> <object> <stage><tab><path>` for each file.
+        const submodules = records(yield* inWorktree(["ls-files", "--stage", "-z"]))
+          .filter((file) => file.startsWith("160000 "))
+          .map((file) => file.slice(file.indexOf("\t") + 1))
+        const nested = yield* findNested(path, submodules, ignored)
+        if (nested !== undefined) {
+          return yield* new WorktreeHasSubmodules({ sessionId, path, nested })
         }
-        // A small letter is assume-unchanged, and S is skip-worktree.
-        if (head !== undefined && files.some((file) => /^[a-zS]/.test(file))) {
-          const changed = yield* findHiddenChange(path)
-          if (changed !== undefined) {
-            return yield* hiddenWork(
-              `${changed} was changed, but git was told not to look at it. Undo the change, or have git look again with "git update-index --no-assume-unchanged --no-skip-worktree" and commit it.`
-            )
-          }
+        // Last, because git's own check, right after this, cannot see these.
+        const changed = head === undefined ? undefined : yield* findHiddenChange(path)
+        if (changed !== undefined) {
+          return yield* hiddenWork(
+            `${changed} differs from what is committed, but git status does not show it. Either git was told not to look at it, which "git update-index --no-assume-unchanged --no-skip-worktree" undoes, or its size and time did not change, and saving it again helps. Then commit or undo the change.`
+          )
         }
       })
 
@@ -631,7 +717,7 @@ export class Worktrees extends Context.Service<
                 /contains modified or untracked files/.test(error.stderr)
                   ? new WorktreeHasUncommittedChanges({ sessionId, path })
                   : /containing submodules/.test(error.stderr)
-                    ? new WorktreeHasSubmodules({ sessionId, path })
+                    ? new WorktreeHasSubmodules({ sessionId, path, nested: path })
                     : error
               )
             )
@@ -667,27 +753,64 @@ export class Worktrees extends Context.Service<
         )
       })
 
-      /** Undoes a `create` that failed or was interrupted, however far it got. */
-      const undoUnfinished = Effect.fnUntraced(function* (repository: Repository, place: Place) {
-        const { path, branch } = place
-        yield* Effect.gen(function* () {
-          // The folder that `create` made, which git had not used yet or has
-          // emptied. Only an empty one can be deleted this way.
-          const files = yield* orMissing(fs.readDirectory(path))
-          if (files?.length === 0) return yield* fs.remove(path)
-          // Git may have been stopped when the worktree was complete.
-          if (files !== undefined && (yield* isOnBranch(path, branch))) {
-            yield* mark(repository, place)
-          }
-        }).pipe(logged(`${path} could not be checked`))
-        yield* undo(repository, place)
-      })
-
       const isOnBranch = (path: string, branch: string) =>
         git.run(path, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
           Effect.map((output) => line(output) === `refs/heads/${branch}`),
           Effect.catchTag("GitCommandFailed", () => Effect.succeed(false))
         )
+
+      /**
+       * Git's own folder for the worktree that `git worktree add` made, if it
+       * is still what git made: in its place and on the session's branch. A
+       * hook can have changed that. Nothing if git made none, or removed it.
+       */
+      const findMade = Effect.fnUntraced(function* (
+        repository: Repository,
+        { sessionId, path, branch }: Place,
+        before: ReadonlyArray<string>
+      ) {
+        // Git names the folder after the last part of the path, with a number
+        // if that is taken. Nobody else's worktree is called after the session.
+        const made = (yield* adminFolders(repository)).filter(
+          (folder) => paths.basename(folder).startsWith(sessionId) && !before.includes(folder)
+        )
+        if (made.length === 0) return undefined
+        const intact =
+          made.length === 1 &&
+          (yield* adminFolderAt(repository, path)) === made[0] &&
+          (yield* isOnBranch(path, branch))
+        return intact ? made[0] : yield* new WorktreeChangedByHook({ path, branch })
+      })
+
+      /** Marks a worktree as the session's, from which on it can be removed. */
+      const mark = (adminFolder: string, sessionId: SessionId) =>
+        fs
+          .writeFileString(paths.join(adminFolder, markName), sessionId)
+          .pipe(Effect.mapError(folderError))
+
+      /** Undoes a `create` that failed or was interrupted, however far it got. */
+      const undoUnfinished = Effect.fnUntraced(function* (
+        repository: Repository,
+        place: Place,
+        before: ReadonlyArray<string>
+      ) {
+        const { path, sessionId } = place
+        yield* Effect.gen(function* () {
+          const made = yield* findMade(repository, place, before)
+          // Git may have been stopped when the worktree was complete.
+          if (made !== undefined) return yield* mark(made, sessionId)
+          // The folder that `create` made, which git had not used yet or has
+          // emptied. Only an empty one can be deleted this way.
+          const files = yield* orMissing(fs.readDirectory(path))
+          if (files?.length === 0) yield* fs.remove(path)
+        }).pipe(
+          Effect.timeout("30 seconds"),
+          Effect.matchEffect({
+            onSuccess: () => undo(repository, place),
+            onFailure: (error) => Effect.logWarning(`Whatever is at ${path} was left there`, error)
+          })
+        )
+      })
 
       const createWorktree = Effect.fnUntraced(function* (
         repository: Repository,
@@ -710,6 +833,7 @@ export class Worktrees extends Context.Service<
         ) {
           return yield* alreadyExists
         }
+        const before = yield* adminFolders(repository)
         // Git accepts an empty folder. Making it here, which fails if anything
         // is there, is what makes it the session's.
         yield* fs
@@ -735,31 +859,25 @@ export class Worktrees extends Context.Service<
           ])
           .pipe(
             Effect.as(undefined),
+            // Git exits with the `post-checkout` hook's exit code, after the
+            // worktree is complete. When git itself fails, it removes the
+            // worktree before it exits.
             Effect.catchTag("GitCommandFailed", (error) =>
+              error.exitCode === null ? Effect.fail(error) : Effect.succeed(error)
+            ),
+            Effect.tap((failure) =>
               Effect.gen(function* () {
-                // Git exits with the `post-checkout` hook's exit code, after
-                // the worktree is complete. When git itself fails, it removes
-                // the worktree before it exits.
-                const inHook = error.exitCode !== null && (yield* isOnBranch(path, branch))
-                if (!inHook) return yield* error
-                yield* Effect.logWarning("A post-checkout hook failed in a new worktree", error)
-                return error.stderr
+                const made = yield* findMade(repository, place, before)
+                if (made === undefined) {
+                  return yield* failure ?? new WorktreeChangedByHook({ path, branch })
+                }
+                yield* mark(made, sessionId)
+                if (failure === undefined) return
+                yield* Effect.logWarning("A post-checkout hook failed in a new worktree", failure)
               })
             ),
-            Effect.tap(() =>
-              mark(repository, place).pipe(
-                Effect.flatMap((marked) =>
-                  marked
-                    ? Effect.void
-                    : Effect.fail(
-                        new WorktreeFolderError({
-                          message: `${path} is not the worktree that git made there`
-                        })
-                      )
-                )
-              )
-            ),
-            Effect.onError(() => undoUnfinished(repository, place))
+            Effect.map((failure) => failure?.stderr),
+            Effect.onError(() => undoUnfinished(repository, place, before))
           )
 
         const created: CreatedCheckout = {

@@ -1,3 +1,4 @@
+import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import { SessionId, WorktreeHasUncommittedChanges } from "@kunkodo/protocol"
 import { Effect, FileSystem, Path, Result } from "effect"
@@ -16,6 +17,7 @@ import {
 import {
   type WorktreeCheckout,
   WorktreeAlreadyExists,
+  WorktreeChangedByHook,
   WorktreeHasHiddenWork,
   WorktreeHasSubmodules,
   WorktreeNotLinked,
@@ -599,7 +601,7 @@ layer(testGit())("Worktrees, the session's branch", (it) => {
 })
 
 layer(testGit())("Worktrees, a discarded session", (it) => {
-  it.effect("keeps what a hook made, and a commit of its own", () =>
+  it.effect("keeps what a hook made", () =>
     Effect.gen(function* () {
       const projectPath = yield* seedRepository
       yield* installHook(projectPath, "echo something > from-hook")
@@ -607,19 +609,6 @@ layer(testGit())("Worktrees, a discarded session", (it) => {
       yield* dirty.discard
       assert.isTrue(yield* exists(`${dirty.checkout.path}/from-hook`))
       assert.isTrue(yield* hasBranch(projectPath, dirty.checkout.branch))
-
-      yield* installHook(
-        projectPath,
-        `[ -z "$HOOKED" ] || exit 0
-export HOOKED=1
-git checkout --quiet --detach && git commit --quiet --allow-empty --message 'From the hook'`
-      )
-      const detached = yield* createWorktree(projectPath)
-      const commit = yield* head(detached.checkout.path)
-      assert.notStrictEqual(commit, yield* head(projectPath))
-      yield* detached.discard
-      assert.isTrue(yield* exists(detached.checkout.path))
-      assert.strictEqual(yield* head(detached.checkout.path), commit)
     })
   )
 })
@@ -636,6 +625,253 @@ layer(testGitWithLineBreak)("Worktrees, in a folder with a line break in its nam
       const gone = yield* createWorktree(projectPath)
       yield* fs.remove(gone.checkout.path, { recursive: true })
       assert.deepStrictEqual(yield* tryRemove(gone), { branch: "deleted" })
+    })
+  )
+})
+
+layer(testGit())("Worktrees, content that git's index vouches for", (it) => {
+  it.effect("finds a folder put in the place of a file that git does not look at", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const projectPath = yield* seedRepository
+      for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+        const session = yield* createWorktree(projectPath)
+        const { path } = session.checkout
+        yield* git(path, "update-index", flag, "README.md")
+        yield* fs.remove(`${path}/README.md`)
+        const draft = yield* writeFile(path, "README.md/draft")
+        const result = yield* tryRemove(session)
+        assert.isTrue(yield* exists(draft), flag)
+        assert.instanceOf(result, WorktreeHasUncommittedChanges)
+      }
+    })
+  )
+
+  it.effect("finds a change that left a file's size and time as they were", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const projectPath = yield* seedRepository
+      yield* git(projectPath, "config", "core.trustctime", "false")
+      const session = yield* createWorktree(projectPath)
+      const { path } = session.checkout
+      const file = `${path}/README.md`
+      const then = new Date("2020-01-01T00:00:00Z")
+      yield* fs.utimes(file, then, then)
+      yield* git(path, "update-index", "--refresh")
+      yield* fs.writeFileString(file, "readme.MD")
+      yield* fs.utimes(file, then, then)
+      assert.strictEqual(yield* git(path, "status", "--porcelain"), "")
+      const result = yield* tryRemove(session)
+      assert.strictEqual(yield* read(file), "readme.MD")
+      assert.instanceOf(result, WorktreeHasHiddenWork)
+      assert.include(result.message, "README.md")
+    })
+  )
+})
+
+layer(testGit())("Worktrees, refs of the worktree's own", (it) => {
+  it.effect("refuses while a ref that only the worktree has holds a commit", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const session = yield* createWorktree(yield* seedRepository)
+      const { path, branch } = session.checkout
+      yield* git(path, "checkout", "--quiet", "--detach")
+      const commit = yield* commitFile(path, "saved.md")
+      yield* git(path, "checkout", "--quiet", branch)
+      for (const ref of ["refs/worktree/saved", "refs/bisect/saved", "refs/rewritten/saved"]) {
+        yield* git(path, "update-ref", ref, commit)
+        const result = yield* tryRemove(session)
+        assert.isTrue(yield* exists(path), ref)
+        assert.strictEqual(yield* head(path, ref), commit)
+        assert.instanceOf(result, WorktreeHasHiddenWork)
+        assert.include(result.message, ref)
+        yield* git(path, "update-ref", "-d", ref)
+      }
+      yield* git(path, "update-ref", "refs/worktree/saved", commit)
+      yield* fs.remove(path, { recursive: true })
+      assert.instanceOf(yield* tryRemove(session), WorktreeHasHiddenWork)
+    })
+  )
+
+  it.effect("does not take a tag or a branch for an unfinished operation", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_AUTOSTASH"]) {
+        yield* git(projectPath, "tag", name)
+        yield* git(projectPath, "branch", name)
+      }
+      const session = yield* createWorktree(projectPath)
+      assert.deepStrictEqual(yield* tryRemove(session), { branch: "deleted" })
+    })
+  )
+
+  it.effect("does not believe a history that was rewritten only in appearance", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      yield* git(projectPath, "checkout", "--quiet", "-b", "other")
+      const other = yield* commitFile(projectPath, "other.md")
+      yield* git(projectPath, "checkout", "--quiet", "main")
+      const pretend: Record<string, (commit: string) => Effect.Effect<unknown, unknown, Git>> = {
+        replacement: (commit) => git(projectPath, "replace", "--graft", other, commit),
+        graft: (commit) =>
+          writeFile(projectPath, ".git/info/grafts", `${other} ${commit}\n`).pipe(
+            Effect.provide(NodeServices.layer)
+          )
+      }
+      for (const [name, start] of Object.entries(pretend)) {
+        const session = yield* createWorktree(projectPath)
+        const commit = yield* commitFile(session.checkout.path, `${name}.md`)
+        yield* start(commit)
+        const result = yield* tryRemove(session)
+        assert.isTrue(yield* hasBranch(projectPath, session.checkout.branch), name)
+        assert.deepStrictEqual(result, { branch: "kept" }, name)
+        if (name === "replacement") yield* git(projectPath, "replace", "--delete", other)
+      }
+    })
+  )
+})
+
+layer(testGit())("Worktrees, what is inside a folder that git passes over", (it) => {
+  it.effect("finds files in the folder of a submodule that was never cloned", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      const inner = yield* seedRepository
+      yield* git(projectPath, ...allowFile, "submodule", "--quiet", "add", inner, "inner")
+      yield* commitFile(projectPath, "after.md")
+      // With and without the file that makes it a submodule.
+      for (const declared of [true, false]) {
+        if (!declared) {
+          yield* git(projectPath, "rm", "--quiet", "--cached", ".gitmodules")
+          yield* git(projectPath, "commit", "--quiet", "--message", "Undeclared")
+        }
+        const session = yield* createWorktree(projectPath)
+        const { path } = session.checkout
+        const notes = yield* writeFile(path, "inner/notes.txt")
+        assert.strictEqual(yield* git(path, "status", "--porcelain", "--untracked-files=all"), "")
+        const result = yield* tryRemove(session)
+        assert.isTrue(yield* exists(notes))
+        assert.instanceOf(result, WorktreeHasSubmodules)
+        assert.include(result.message, "/inner")
+      }
+    })
+  )
+
+  it.effect("finds a repository made inside a folder that the project has", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      yield* commitFile(projectPath, "packages/one/index.ts")
+      const session = yield* createWorktree(projectPath)
+      const { path } = session.checkout
+      const nested = `${path}/packages/one`
+      yield* git(nested, "init", "--quiet", "--template=")
+      const commit = yield* commitFile(nested, "index.ts", "an earlier version")
+      yield* commitFile(nested, "index.ts", "packages/one/index.ts")
+      assert.strictEqual(yield* git(path, "status", "--porcelain"), "")
+      const result = yield* tryRemove(session)
+      assert.isTrue(yield* exists(`${nested}/.git`))
+      assert.strictEqual(yield* head(nested, "HEAD~1"), commit)
+      assert.instanceOf(result, WorktreeHasSubmodules)
+      assert.include(result.message, "/packages/one")
+    })
+  )
+})
+
+layer(testGit())("Worktrees, a hook that changes the new worktree", (it) => {
+  // Whatever the hook did is left as it is: it may be work.
+  const hooks = {
+    "commits on a detached HEAD":
+      "git checkout --quiet --detach && git commit --quiet --allow-empty --message Hook",
+    "switches to another branch": "git checkout --quiet -b from-hook",
+    "puts another worktree in its place": `here=$(pwd -P)
+git worktree move "$here" "$here-moved" && cd "$here-moved" &&
+git worktree add --quiet -b from-hook "$here"`,
+    "puts another worktree on the same branch in its place": `here=$(pwd -P); other="$(dirname "$here")/other-$$"
+branch=$(git symbolic-ref --short HEAD)
+git checkout --quiet --detach && git worktree move "$here" "$here-moved" && cd "$here-moved" &&
+git worktree add --quiet "$other" "$branch" && git worktree move "$other" "$here"`,
+    "puts a worktree with the same name elsewhere": `here=$(pwd -P)
+git worktree add --quiet --detach "$here-more/$(basename "$here")"`,
+    "moves it away": `here=$(pwd -P); git worktree move "$here" "$here-moved"`
+  }
+  for (const [name, script] of Object.entries(hooks)) {
+    for (const exitCode of [0, 3]) {
+      it.effect(`fails, and deletes nothing, when it ${name} and exits with ${exitCode}`, () =>
+        Effect.gen(function* () {
+          const worktrees = yield* Worktrees
+          const projectPath = yield* seedRepository
+          // The hook runs for the worktrees and checkouts it makes too.
+          yield* installHook(
+            projectPath,
+            `[ -z "$HOOKED" ] || exit 0\nexport HOOKED=1\n${script}\nexit ${exitCode}`
+          )
+          const sessionId = nextSessionId()
+          const result = Result.merge(
+            yield* worktrees.create({ sessionId, projectPath }).pipe(Effect.result)
+          )
+          const places = yield* git(projectPath, "worktree", "list", "--porcelain")
+          const made = [...places.matchAll(/^worktree (.*)$/gm)].slice(1).map((match) => match[1]!)
+          assert.strictEqual(made.length, name.startsWith("puts") ? 2 : 1)
+          for (const path of made) {
+            assert.isTrue(yield* exists(`${path}/README.md`))
+            const adminFolder = line(yield* git(path, "rev-parse", "--absolute-git-dir"))
+            assert.isFalse(yield* exists(`${adminFolder}/kunkodo-session`))
+          }
+          assert.isTrue(yield* hasBranch(projectPath, `kunkodo/${sessionId}`))
+          assert.instanceOf(result, WorktreeChangedByHook)
+        })
+      )
+    }
+  }
+})
+
+layer(testGit())("Worktrees, ordinary clean-up", (it) => {
+  it.effect("removes a worktree whose work was merged", () =>
+    Effect.gen(function* () {
+      const session = yield* createWorktree(yield* seedRepository)
+      yield* commitFile(session.checkout.path, "work.md")
+      yield* git(session.projectPath, "merge", "--quiet", session.checkout.branch)
+      assert.deepStrictEqual(yield* tryRemove(session), { branch: "deleted" })
+    })
+  )
+
+  it.effect("removes ignored folders, and the repositories in them", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      yield* commitFile(projectPath, ".gitignore", "node_modules/")
+      yield* commitFile(projectPath, "packages/one/index.ts")
+      const session = yield* createWorktree(projectPath)
+      const { path } = session.checkout
+      yield* writeFile(path, "node_modules/a/index.js")
+      yield* writeFile(path, "packages/one/node_modules/b/.git/HEAD")
+      assert.deepStrictEqual(yield* tryRemove(session), { branch: "deleted" })
+      assert.isFalse(yield* exists(path))
+    })
+  )
+
+  it.effect("removes the worktree of a project on a detached HEAD", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      yield* git(projectPath, "checkout", "--quiet", "--detach")
+      const session = yield* createWorktree(projectPath)
+      assert.deepStrictEqual(yield* tryRemove(session), { branch: "deleted" })
+    })
+  )
+
+  it.effect("removes whole and sparse checkouts with a submodule that was never cloned", () =>
+    Effect.gen(function* () {
+      const projectPath = yield* seedRepository
+      const inner = yield* seedRepository
+      yield* commitFile(projectPath, "big/file.md")
+      yield* git(projectPath, ...allowFile, "submodule", "--quiet", "add", inner, "inner")
+      yield* commitFile(projectPath, "after.md")
+      const whole = yield* createWorktree(projectPath)
+      assert.isTrue(yield* exists(`${whole.checkout.path}/inner`))
+      assert.deepStrictEqual(yield* tryRemove(whole), { branch: "deleted" })
+
+      const sparse = yield* createWorktree(projectPath)
+      yield* git(sparse.checkout.path, "sparse-checkout", "set", "small")
+      assert.isFalse(yield* exists(`${sparse.checkout.path}/big`))
+      assert.deepStrictEqual(yield* tryRemove(sparse), { branch: "deleted" })
     })
   )
 })

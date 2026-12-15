@@ -109,6 +109,7 @@ export class SessionCheckouts extends Context.Service<
                 `${message}. Make a first commit, or start the session on the shared checkout.`
               ),
             WorktreeAlreadyExists: ({ message }) => worktreeError(`${message}. Try again.`),
+            WorktreeChangedByHook: ({ message }) => worktreeError(message),
             WorktreeFolderError: folderFailed,
             GitNotInstalled: gitFailed(projectPath),
             GitCommandFailed: gitFailed(projectPath)
