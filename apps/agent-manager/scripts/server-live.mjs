@@ -32,6 +32,21 @@ const repository = join(root, "project")
 const logFile = join(root, "server.log")
 const word = randomUUID().slice(0, 8)
 
+// Codex may write in the session's folder without asking, and stops the
+// commands that a turn leaves running. So it is told to ask, and only Claude
+// is asked to leave one behind.
+const codex = agent === "codex"
+const runs = (command) =>
+  `Run ${codex ? "the shell" : "Bash"} once with exactly this command: ${command}\n` +
+  (codex
+    ? "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first.\n"
+    : "")
+/** Whether a request is for exactly this command, which Codex runs in a login shell. */
+const isFor = (request, command) => {
+  const asked = request?.subject.toolCall.rawInput?.command
+  return codex ? /^\S*sh -lc '([^']*)'$/.exec(asked)?.[1] === command : asked === command
+}
+
 let stage = "startup"
 const pass = (message) => console.log("PASS", message)
 function check(ok, what) {
@@ -183,8 +198,9 @@ try {
 
   stage = "who may connect"
   check((await status(upgrade)) === 101, "no origin")
-  check((await status({ ...upgrade, origin: `http://localhost:${port}` })) === 101, "own origin")
+  check((await status({ ...upgrade, origin: `http://127.0.0.1:${port}` })) === 101, "own origin")
   for (const headers of [
+    { origin: `http://localhost:${port}` },
     { origin: "https://evil.example" },
     { origin: "null" },
     { origin: "file://" },
@@ -215,7 +231,7 @@ try {
       yield* prompt(
         client,
         sessionId,
-        `Remember the code ${word}. Then run Bash once with exactly this command: touch live-proof. No other tools. Then reply with just ok.`
+        `Remember the code ${word}. Then: ${runs("touch live-proof")}Use no other tools. Then reply with just ok.`
       )
       return yield* follow(
         client,
@@ -226,7 +242,7 @@ try {
     })
   )
   const request = asked.at(-1).update.request
-  check(request?.subject.toolCall.rawInput?.command === "touch live-proof", "expected one request")
+  check(isFor(request, "touch live-proof"), "expected one request")
   check(!existsSync(proof), "the command ran before it was allowed")
   pass(`permission requested at cursor ${asked.at(-1).cursor}; then disconnected`)
 
@@ -271,31 +287,33 @@ try {
   stage = "a command that detaches itself"
   const nonce = randomUUID()
   const detached = `nohup node -e "setTimeout(() => {}, 600000)" ${nonce} >/dev/null 2>&1 & echo started`
-  await connected(
-    Effect.fnUntraced(function* (client) {
-      const { headCursor } = yield* client.GetSession({ sessionId })
-      yield* prompt(
-        client,
-        sessionId,
-        `Run Bash once with exactly this command: ${detached}\nThen reply with just ok. No other tools.`
-      )
-      const until = (item) => item.update.sessionUpdate === "permission_request" || isEnd(item)
-      const last = (yield* follow(client, sessionId, headCursor, until)).at(-1)
-      const wanted = last.update.request
-      // Approve this command and nothing else: it runs on the engineer's machine.
-      check(wanted?.subject.toolCall.rawInput?.command === detached, "expected one request")
-      yield* client.AnswerPermissionRequest({
-        requestId: wanted.id,
-        outcome: {
-          outcome: "selected",
-          optionId: wanted.options.find(({ kind }) => kind === "allow_once").optionId
-        }
+  if (!codex) {
+    await connected(
+      Effect.fnUntraced(function* (client) {
+        const { headCursor } = yield* client.GetSession({ sessionId })
+        yield* prompt(
+          client,
+          sessionId,
+          `${runs(detached)}Then reply with just ok. No other tools.`
+        )
+        const until = (item) => item.update.sessionUpdate === "permission_request" || isEnd(item)
+        const last = (yield* follow(client, sessionId, headCursor, until)).at(-1)
+        const wanted = last.update.request
+        // Approve this command and nothing else: it runs on the engineer's machine.
+        check(isFor(wanted, detached), "expected one request")
+        yield* client.AnswerPermissionRequest({
+          requestId: wanted.id,
+          outcome: {
+            outcome: "selected",
+            optionId: wanted.options.find(({ kind }) => kind === "allow_once").optionId
+          }
+        })
+        yield* follow(client, sessionId, last.cursor, isEnd)
       })
-      yield* follow(client, sessionId, last.cursor, isEnd)
-    })
-  )
-  check(named(nonce) === 1, "it is not running")
-  pass("the agent left a detached command running")
+    )
+    check(named(nonce) === 1, "it is not running")
+    pass("the agent left a detached command running")
+  }
 
   stage = "a second server on the same data"
   const cut = await connected(
@@ -311,7 +329,10 @@ try {
   const [exitCode] = await once(second, "exit")
   check(exitCode !== 0, "it started")
   check(readFileSync(logFile, "utf8").includes("KUNKODO_DATA_DIR"), "it does not say what to do")
-  check(agents().length >= before && named(nonce) === 1, "it ended the agents of the first")
+  check(
+    agents().length >= before && (codex || named(nonce) === 1),
+    "it ended the agents of the first"
+  )
   pass(`refused with exit code ${exitCode}, and the running agent was left alone`)
 
   stage = "kill -9 during a turn"
@@ -320,7 +341,7 @@ try {
   // Nothing is left to end them. Some stop when they next notice.
   await delay(2000)
   const left = agents().length
-  check(named(nonce) === 1, "the detached command ended by itself, so this proves nothing")
+  check(codex || named(nonce) === 1, "the detached command ended by itself, so this proves nothing")
   const starting = Date.now()
   await start()
   const took = ((Date.now() - starting) / 1000).toFixed(1)
