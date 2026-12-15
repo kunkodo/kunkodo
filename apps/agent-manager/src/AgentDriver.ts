@@ -1,0 +1,89 @@
+import type {
+  AgentCliMissing,
+  AgentCliTooOld,
+  AgentError,
+  AgentKind,
+  AgentNotLoggedIn,
+  AgentStatus,
+  InvalidConfigOption,
+  PermissionOutcome,
+  PermissionRequest,
+  Prompt,
+  SessionConfig,
+  SessionUpdate,
+  ToolCallId,
+  UserMessageId
+} from "@kunkodo/protocol"
+import type { Effect, Scope, Stream } from "effect"
+
+export interface OpenOptions {
+  readonly cwd: string
+  readonly config: SessionConfig
+  readonly nativeSessionId?: string
+}
+
+export interface DriverTurn {
+  readonly messageId: UserMessageId
+  readonly prompt: Prompt
+  /** Manager-supplied context, separate from the user's words. */
+  readonly context?: string
+}
+
+export type DriverUpdate = Extract<
+  SessionUpdate,
+  {
+    sessionUpdate:
+      | "agent_message_chunk"
+      | "agent_thought_chunk"
+      | "tool_call_update"
+      | "tool_call_content_chunk"
+      | "plan_update"
+      | "usage_update"
+      | "notice"
+  }
+>
+
+export type TurnEnded = { readonly type: "turn_ended" } & (
+  | {
+      readonly stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
+    }
+  | {
+      readonly stopReason: "error"
+      readonly error: { readonly code: number; readonly message: string }
+    }
+)
+
+// The manager assigns and persists permission ids. Until then the subject's
+// toolCallId identifies a pending request within this driver session.
+export type DriverEvent =
+  | { readonly type: "native_session_id"; readonly nativeSessionId: string }
+  | { readonly type: "update"; readonly update: DriverUpdate }
+  | (Omit<PermissionRequest, "id" | "sessionId"> & {
+      readonly type: "permission_requested"
+      readonly answer: (outcome: PermissionOutcome) => Effect.Effect<void>
+    })
+  | { readonly type: "permission_withdrawn"; readonly toolCallId: ToolCallId }
+  | TurnEnded
+  | { readonly type: "config_changed"; readonly config: SessionConfig }
+
+export interface DriverSession {
+  /** One consumer. Unexpected process exit fails the stream. */
+  readonly events: Stream.Stream<DriverEvent, AgentError>
+  /** The manager waits for turn_ended before submitting another prompt. */
+  readonly startTurn: (turn: DriverTurn) => Effect.Effect<void, AgentError>
+  readonly interrupt: Effect.Effect<void, AgentError>
+  readonly setConfig: (
+    config: SessionConfig
+  ) => Effect.Effect<void, InvalidConfigOption | AgentError>
+}
+
+export type OpenError = AgentCliMissing | AgentCliTooOld | AgentNotLoggedIn | AgentError
+
+export interface AgentDriver {
+  readonly kind: AgentKind
+  readonly defaultConfig: SessionConfig
+  readonly validateConfig: (config: SessionConfig) => Effect.Effect<void, InvalidConfigOption>
+  readonly status: Effect.Effect<AgentStatus, AgentError>
+  /** Pass a validated config. The caller owns one scope per process. */
+  readonly open: (options: OpenOptions) => Effect.Effect<DriverSession, OpenError, Scope.Scope>
+}
