@@ -22,29 +22,72 @@ export const isolatedGit = {
   GIT_COMMITTER_EMAIL: "test@example.com"
 }
 
-/** A data directory with a space in its path, as it has on macOS. */
-export const TestConfig = Layer.effect(
-  AgentManagerConfig,
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const tmp = yield* fs.makeTempDirectoryScoped()
-    return AgentManagerConfig.of({
-      port: 0,
-      allowedOrigins: [],
-      dataDir: path.join(tmp, "app data")
+/** A data directory called `name`, in a temporary folder. */
+const configWith = (name: string) =>
+  Layer.effect(
+    AgentManagerConfig,
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const tmp = yield* fs.makeTempDirectoryScoped()
+      return AgentManagerConfig.of({
+        port: 0,
+        allowedOrigins: [],
+        dataDir: path.join(tmp, name)
+      })
     })
-  })
-)
+  )
+
+/** A data directory with a space in its path, as it has on macOS. */
+export const TestConfig = configWith("app data")
+
+/**
+ * What else happens while a service is at work: `run` is run once, right
+ * before or after the next git command that starts with `command`.
+ */
+export const interference: {
+  next:
+    | {
+        readonly when: "before" | "after"
+        readonly command: string
+        readonly run: Effect.Effect<unknown, unknown>
+      }
+    | undefined
+} = { next: undefined }
+
+/** The real git, with `interference`. */
+const InterruptedGit = (env: Record<string, string>) =>
+  Layer.effect(
+    Git,
+    Effect.gen(function* () {
+      const git = yield* Git
+      return Git.of({
+        run: (directory, args, options) =>
+          Effect.suspend(() => {
+            const command = git.run(directory, args, options)
+            const { next } = interference
+            if (next === undefined || !args.join(" ").startsWith(next.command)) return command
+            interference.next = undefined
+            const run = Effect.orDie(next.run)
+            return next.when === "before"
+              ? Effect.andThen(run, command)
+              : Effect.tap(command, () => run)
+          })
+      })
+    })
+  ).pipe(Layer.provide(Git.layerWith({ ...isolatedGit, ...env })))
 
 /** The git services, with more environment variables if a test needs them. */
-export const testGit = (env: Record<string, string> = {}) =>
+export const testGit = (env: Record<string, string> = {}, Config: typeof TestConfig = TestConfig) =>
   Worktrees.layerNoDeps.pipe(
     Layer.provideMerge(Repositories.layerNoDeps),
-    Layer.provideMerge(Git.layerWith({ ...isolatedGit, ...env })),
-    Layer.provideMerge(TestConfig),
+    Layer.provideMerge(InterruptedGit(env)),
+    Layer.provideMerge(Config),
     Layer.provideMerge(NodeServices.layer)
   )
+
+/** The same, with a data directory whose name has a line break in it. */
+export const testGitWithLineBreak = testGit({}, configWith("app\ndata"))
 
 /** A temporary folder's real path, removed when the test ends. */
 export const tempFolder = Effect.gen(function* () {

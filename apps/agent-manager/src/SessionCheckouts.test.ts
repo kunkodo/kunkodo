@@ -37,9 +37,9 @@ const HangingGit = Layer.effect(
   Effect.gen(function* () {
     const git = yield* Git
     return Git.of({
-      run: (directory, args) =>
+      run: (directory, args, options) =>
         Effect.suspend(() => {
-          if (!args.join(" ").startsWith(hang.on)) return git.run(directory, args)
+          if (!args.join(" ").startsWith(hang.on)) return git.run(directory, args, options)
           hang.count++
           return Effect.never
         })
@@ -169,7 +169,7 @@ layer(TestCheckouts)("SessionCheckouts.create", (it) => {
       const checkouts = yield* SessionCheckouts
       const projectPath = yield* seedRepository
       const marker = `${yield* tempFolder}/started`
-      yield* installHook(projectPath, `touch from-hook '${marker}'; exec sleep 600`)
+      yield* installHook(projectPath, `touch '${marker}'; exec sleep 600`)
       // As the session manager runs it.
       const creating = yield* checkouts
         .create({ sessionId: nextSessionId(), projectPath, type: "worktree" })
@@ -203,7 +203,7 @@ layer(TestCheckouts)("SessionCheckouts.create", (it) => {
         .create({ sessionId, projectPath, type: "worktree" })
         .pipe(Effect.flip, Effect.uninterruptible, Effect.forkChild)
       yield* TestClock.withLive(waitForFile(marker))
-      hang.on = "worktree list"
+      hang.on = "worktree remove"
       const cleaningUp = yield* passLimit("30 seconds").pipe(Effect.forkChild)
       yield* TestClock.adjust("2 minutes")
       yield* Fiber.join(cleaningUp)

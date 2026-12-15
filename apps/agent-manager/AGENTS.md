@@ -153,10 +153,19 @@ over WebSocket, its SQLite store, and the browser UI.
   - `Repositories`: finds the checkout a path belongs to. Store the path it
     returns, not the one the client sent.
   - `Worktrees`: a session's checkout, its own worktree or the shared one. Run
-    the `discard` that `create` returns if the session does not come to exist.
-    `remove` never loses work without failing first, except files the repository
-    ignores. Never run `git worktree prune`: it also drops the user's own
-    worktrees whose folders are away.
+    the `discard` that `create` returns if the session does not come to exist. A
+    worktree or branch left behind is a nuisance; a deleted one is lost work.
+    So:
+    - The session id decides the path and the branch. `create` marks the
+      worktree, in the folder git keeps for it, and only a worktree with that
+      mark is removed.
+    - Git removes it and is never forced to. Never use `--force`, a recursive
+      delete or `git worktree prune`, which also drops the user's own worktrees
+      whose folders are away.
+    - `remove` fails and says why when work could be lost. Only files that the
+      repository ignores go without a word.
+    - A new way to lose work gets a test in `src/WorktreeSafety.test.ts`,
+      against real git.
 - **Sessions:** `SessionManager` has the session and permission operations of
   `ClientManagerRpcs`, with their success and error types.
   - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a

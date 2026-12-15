@@ -25,6 +25,9 @@ import {
   Worktrees
 } from "./Worktrees.ts"
 
+/** For tests that run a great many git commands, on a busy machine. */
+const slow = 30_000
+
 let count = 0
 /** A new session id. Only its form matters here. */
 const nextSessionId = () =>
@@ -129,8 +132,10 @@ layer(testGit())("Worktrees.create", (it) => {
       const commit = yield* commitFile(repository, "detached.md")
       const { checkout, discard } = yield* createWorktree(repository)
       assert.strictEqual(yield* head(checkout.path), commit)
+      // Nothing but the session's branch has the commit, so that stays.
       yield* discard
-      assert.deepStrictEqual(yield* branches(repository), ["main"])
+      assert.deepStrictEqual(yield* worktreePaths(repository), [repository])
+      assert.strictEqual(yield* head(repository, checkout.branch), commit)
     })
   )
 
@@ -198,28 +203,31 @@ layer(testGit())("Worktrees.create", (it) => {
     })
   )
 
-  it.effect("makes many worktrees of one repository at once", () =>
-    Effect.gen(function* () {
-      const worktrees = yield* Worktrees
-      const projectPath = yield* seedRepository
-      const linked = `${yield* tempFolder}/linked`
-      yield* (yield* Git).run(projectPath, ["worktree", "add", "--quiet", "--detach", linked])
-      const sessions = Array.from({ length: 12 }, nextSessionId)
-      const created = yield* interleaved(
-        sessions.map((sessionId, index) =>
-          worktrees.create({ sessionId, projectPath: index % 2 === 0 ? projectPath : linked })
+  it.effect(
+    "makes many worktrees of one repository at once",
+    () =>
+      Effect.gen(function* () {
+        const worktrees = yield* Worktrees
+        const projectPath = yield* seedRepository
+        const linked = `${yield* tempFolder}/linked`
+        yield* (yield* Git).run(projectPath, ["worktree", "add", "--quiet", "--detach", linked])
+        const sessions = Array.from({ length: 12 }, nextSessionId)
+        const created = yield* interleaved(
+          sessions.map((sessionId, index) =>
+            worktrees.create({ sessionId, projectPath: index % 2 === 0 ? projectPath : linked })
+          )
         )
-      )
-      assert.deepStrictEqual(
-        created.map(({ checkout }) => checkout),
-        yield* Effect.forEach(sessions, expectedCheckout)
-      )
-      const commit = yield* head(projectPath)
-      for (const { checkout } of created) {
-        assert.strictEqual(yield* head(checkout.path), commit)
-      }
-      assert.strictEqual((yield* worktreePaths(projectPath)).length, 14)
-    })
+        assert.deepStrictEqual(
+          created.map(({ checkout }) => checkout),
+          yield* Effect.forEach(sessions, expectedCheckout)
+        )
+        const commit = yield* head(projectPath)
+        for (const { checkout } of created) {
+          assert.strictEqual(yield* head(checkout.path), commit)
+        }
+        assert.strictEqual((yield* worktreePaths(projectPath)).length, 14)
+      }),
+    slow
   )
 
   it.effect("leaves nothing behind when the branch cannot be made", () =>
@@ -260,12 +268,13 @@ layer(testGit())("Worktrees.create", (it) => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const projectPath = yield* seedRepository
+      const commit = yield* head(projectPath)
       yield* installHook(projectPath, 'echo "$1 $2 $3" > from-hook')
       const { checkout, hookFailure } = yield* createWorktree(projectPath)
       assert.strictEqual(hookFailure, undefined)
       assert.strictEqual(
         yield* fs.readFileString(`${checkout.path}/from-hook`),
-        `${"0".repeat(40)} ${yield* head(projectPath)} 1\n`
+        `${"0".repeat(commit.length)} ${commit} 1\n`
       )
     })
   )
@@ -281,14 +290,13 @@ layer(testGit())("Worktrees.create", (it) => {
     })
   )
 
-  it.effect("discards a worktree whatever is in it, but not commits made on its branch", () =>
+  it.effect("discards a worktree, but not commits made on its branch", () =>
     Effect.gen(function* () {
       const projectPath = yield* seedRepository
-      yield* installHook(projectPath, "echo something > from-hook")
-      const dirty = yield* createWorktree(projectPath)
-      yield* dirty.discard
-      yield* assertNothingLeft(projectPath, dirty.sessionId)
-      yield* dirty.discard
+      const unused = yield* createWorktree(projectPath)
+      yield* unused.discard
+      yield* assertNothingLeft(projectPath, unused.sessionId)
+      yield* unused.discard
 
       const used = yield* createWorktree(projectPath)
       const commit = yield* commitFile(used.checkout.path, "work.md")
@@ -339,17 +347,28 @@ layer(testGit(), { excludeTestServices: true })("Worktrees.create, in real time"
     })
   )
 
-  it.effect("leaves nothing behind when interrupted while the hook runs", () =>
+  it.effect("when interrupted while the hook runs, leaves only what the hook made", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
       const worktrees = yield* Worktrees
       const projectPath = yield* seedRepository
-      const marker = `${yield* tempFolder}/started`
-      yield* installHook(projectPath, `touch from-hook '${marker}'; exec sleep 60`)
-      const sessionId = nextSessionId()
-      const creating = yield* worktrees.create({ sessionId, projectPath }).pipe(Effect.forkChild)
-      yield* waitForFile(marker)
-      yield* Fiber.interrupt(creating)
-      yield* assertNothingLeft(projectPath, sessionId)
+      const folder = yield* tempFolder
+      for (const hookMakesFile of [false, true]) {
+        const marker = `${folder}/started-${hookMakesFile}`
+        const file = hookMakesFile ? "touch from-hook; " : ""
+        yield* installHook(projectPath, `${file}touch '${marker}'; exec sleep 60`)
+        const sessionId = nextSessionId()
+        const creating = yield* worktrees.create({ sessionId, projectPath }).pipe(Effect.forkChild)
+        yield* waitForFile(marker)
+        yield* Fiber.interrupt(creating)
+        if (hookMakesFile) {
+          const { path, branch } = yield* expectedCheckout(sessionId)
+          assert.strictEqual(yield* fs.exists(`${path}/from-hook`), true)
+          assert.deepStrictEqual(yield* branches(projectPath), [branch, "main"])
+        } else {
+          yield* assertNothingLeft(projectPath, sessionId)
+        }
+      }
     })
   )
 
@@ -587,35 +606,38 @@ layer(testGit())("Worktrees.remove", (it) => {
     })
   )
 
-  it.effect("with submodules, removes the worktree unless they were cloned into it", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const git = yield* Git
-      const worktrees = yield* Worktrees
-      const projectPath = yield* seedRepository
-      const allowFile = ["-c", "protocol.file.allow=always"]
-      const inner = yield* seedRepository
-      yield* git.run(projectPath, [...allowFile, "submodule", "--quiet", "add", inner, "inner"])
-      yield* commitFile(projectPath, "after.md")
+  it.effect(
+    "with submodules, removes the worktree unless they were cloned into it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const git = yield* Git
+        const worktrees = yield* Worktrees
+        const projectPath = yield* seedRepository
+        const allowFile = ["-c", "protocol.file.allow=always"]
+        const inner = yield* seedRepository
+        yield* git.run(projectPath, [...allowFile, "submodule", "--quiet", "add", inner, "inner"])
+        yield* commitFile(projectPath, "after.md")
 
-      const unused = yield* createWorktree(projectPath)
-      assert.deepStrictEqual(yield* worktrees.remove(unused), { branch: "deleted" })
+        const unused = yield* createWorktree(projectPath)
+        assert.deepStrictEqual(yield* worktrees.remove(unused), { branch: "deleted" })
 
-      const used = yield* createWorktree(projectPath)
-      const { path } = used.checkout
-      yield* git.run(path, [...allowFile, "submodule", "--quiet", "update", "--init"])
-      // The outer repository has the submodule's new commit, and is clean, but
-      // the commit itself is only in the worktree's own clone.
-      yield* commitFile(`${path}/inner`, "work.md")
-      yield* commitFile(path, "outer.md")
-      const error = yield* worktrees.remove(used).pipe(Effect.flip)
-      assert.instanceOf(error, WorktreeHasSubmodules)
-      assert.strictEqual(yield* fs.exists(`${path}/inner/work.md`), true)
+        const used = yield* createWorktree(projectPath)
+        const { path } = used.checkout
+        yield* git.run(path, [...allowFile, "submodule", "--quiet", "update", "--init"])
+        // The outer repository has the submodule's new commit, and is clean, but
+        // the commit itself is only in the worktree's own clone.
+        yield* commitFile(`${path}/inner`, "work.md")
+        yield* commitFile(path, "outer.md")
+        const error = yield* worktrees.remove(used).pipe(Effect.flip)
+        assert.instanceOf(error, WorktreeHasSubmodules)
+        assert.strictEqual(yield* fs.exists(`${path}/inner/work.md`), true)
 
-      // What the error says to do works.
-      yield* git.run(projectPath, ["worktree", "remove", "--force", path])
-      assert.deepStrictEqual(yield* worktrees.remove(used), { branch: "kept" })
-    })
+        // What the error says to do works.
+        yield* git.run(projectPath, ["worktree", "remove", "--force", path])
+        assert.deepStrictEqual(yield* worktrees.remove(used), { branch: "kept" })
+      }),
+    slow
   )
 
   it.effect("works in a project that is a submodule", () =>
@@ -642,26 +664,31 @@ layer(testGit())("Worktrees.remove", (it) => {
     })
   )
 
-  it.effect("removes and creates worktrees of one repository at once", () =>
-    Effect.gen(function* () {
-      const worktrees = yield* Worktrees
-      const projectPath = yield* seedRepository
-      const old = yield* Effect.forEach(Array.from({ length: 6 }), () =>
-        createWorktree(projectPath)
-      )
-      const [removed] = yield* Effect.all(
-        [
-          interleaved(old.map((session) => worktrees.remove(session))),
-          interleaved(old.map(() => worktrees.create({ sessionId: nextSessionId(), projectPath })))
-        ],
-        { concurrency: "unbounded" }
-      )
-      assert.deepStrictEqual(
-        removed.map(({ branch }) => branch),
-        old.map(() => "deleted")
-      )
-      assert.strictEqual((yield* worktreePaths(projectPath)).length, 7)
-      assert.strictEqual((yield* branches(projectPath)).length, 7)
-    })
+  it.effect(
+    "removes and creates worktrees of one repository at once",
+    () =>
+      Effect.gen(function* () {
+        const worktrees = yield* Worktrees
+        const projectPath = yield* seedRepository
+        const old = yield* Effect.forEach(Array.from({ length: 6 }), () =>
+          createWorktree(projectPath)
+        )
+        const [removed] = yield* Effect.all(
+          [
+            interleaved(old.map((session) => worktrees.remove(session))),
+            interleaved(
+              old.map(() => worktrees.create({ sessionId: nextSessionId(), projectPath }))
+            )
+          ],
+          { concurrency: "unbounded" }
+        )
+        assert.deepStrictEqual(
+          removed.map(({ branch }) => branch),
+          old.map(() => "deleted")
+        )
+        assert.strictEqual((yield* worktreePaths(projectPath)).length, 7)
+        assert.strictEqual((yield* branches(projectPath)).length, 7)
+      }),
+    slow
   )
 })

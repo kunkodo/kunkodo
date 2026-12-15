@@ -19,9 +19,8 @@ export interface CreatedCheckout {
    */
   readonly hookFailure: string | undefined
   /**
-   * Undoes `create` for a session that does not come to exist: nothing has
-   * run in it, so the worktree and its branch go without any check. Logs what
-   * it cannot delete.
+   * Undoes `create` for a session that does not come to exist. A worktree that
+   * a hook left files in is kept. Logs what it does not delete.
    */
   readonly discard: Effect.Effect<void>
 }
@@ -60,7 +59,7 @@ export class SessionCheckouts extends Context.Service<
     /**
      * Gives a new session its working folder: a worktree of its own on the
      * branch `kunkodo/<session id>`, or the project's own folder. When it
-     * fails, it leaves nothing behind.
+     * fails, it leaves nothing behind but what a hook made.
      */
     create(options: {
       readonly sessionId: SessionId
@@ -100,7 +99,7 @@ export class SessionCheckouts extends Context.Service<
             duration: timeLimit,
             orElse: () =>
               worktreeError(
-                `Making the worktree took more than ${timeLimit}, so it was stopped and removed. If the repository has a post-checkout hook, check that it finishes. You can also start the session on the shared checkout.`
+                `Making the worktree took more than ${timeLimit}, so it was stopped. If the repository has a post-checkout hook, check that it finishes. What the hook had already made is kept, and the Agent Manager's log says where. You can also start the session on the shared checkout.`
               )
           }),
           Effect.catchTags({
@@ -147,6 +146,7 @@ export class SessionCheckouts extends Context.Service<
             RepositoryHasNoWorkingTree: ({ message }) => worktreeError(message),
             WorktreeHasDetachedCommits: ({ message }) => worktreeError(message),
             WorktreeHasSubmodules: ({ message }) => worktreeError(message),
+            WorktreeHasHiddenWork: ({ message }) => worktreeError(message),
             WorktreeNotLinked: ({ message }) => worktreeError(message),
             WorktreeFolderError: folderFailed,
             GitNotInstalled: gitFailed(projectPath),

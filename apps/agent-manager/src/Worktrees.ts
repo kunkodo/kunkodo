@@ -15,7 +15,7 @@ import {
   Semaphore
 } from "effect"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
-import { Git, type GitCommandFailed, type GitError } from "./Git.ts"
+import { Git, type GitError } from "./Git.ts"
 import { Repositories, type Repository, type RepositoryHasNoWorkingTree } from "./Repositories.ts"
 
 /** There is no commit to start a worktree from. A shared checkout still works. */
@@ -72,13 +72,31 @@ export class WorktreeHasSubmodules extends Schema.TaggedError<
   }
 }
 
-/** The folder is there, but git no longer knows it, so nothing can be checked. */
+/**
+ * What is at the worktree's path is not known to be this session's worktree,
+ * so it was left alone.
+ */
 export class WorktreeNotLinked extends Schema.TaggedError<
   WorktreeNotLinked,
   { readonly brand: unique symbol }
->()("WorktreeNotLinked", { sessionId: SessionId, path: Schema.String }) {
+>()("WorktreeNotLinked", {
+  sessionId: SessionId,
+  path: Schema.String,
+  message: Schema.String
+}) {}
+
+/** Removing the worktree would lose work that `git status` does not show. */
+export class WorktreeHasHiddenWork extends Schema.TaggedError<
+  WorktreeHasHiddenWork,
+  { readonly brand: unique symbol }
+>()("WorktreeHasHiddenWork", {
+  sessionId: SessionId,
+  path: Schema.String,
+  /** A sentence that says what would be lost and what to do about it. */
+  reason: Schema.String
+}) {
   override get message() {
-    return `${this.path} is no longer a worktree of its repository. Delete the folder by hand if nothing in it is needed.`
+    return `Removing the worktree ${this.path} could lose work. ${this.reason}`
   }
 }
 
@@ -100,40 +118,91 @@ export interface CreatedCheckout {
    */
   readonly hookFailure: string | undefined
   /**
-   * Undoes `create`, for a session that never started: deletes the worktree
-   * whatever is in it, and the branch unless it has moved. Does nothing for a
-   * shared checkout. Anything it cannot delete is logged.
+   * Undoes `create`, for a session that never started. It removes the worktree
+   * as `remove` does, so one that a hook left files in stays, and the log says
+   * where. Does nothing for a shared checkout.
    */
   readonly discard: Effect.Effect<void>
 }
 
 export interface RemovedWorktree {
   /**
-   * What became of the session's branch. `kept` when it holds commits that no
-   * other branch or tag has, or is checked out somewhere; `missing` when it
-   * was already gone, for instance because it was renamed.
+   * What became of the session's branch. `kept` when no other branch or tag
+   * has its commits, when a checkout uses it, or when anything about it is
+   * unexpected; `missing` when it was already gone, for instance because it
+   * was renamed.
    */
   readonly branch: "deleted" | "kept" | "missing"
 }
 
-/** One entry of `git worktree list --porcelain`. */
-interface Entry {
+/** Removes the newline that ends git's output, and no other white space. */
+const line = (output: string) => output.replace(/\n$/, "")
+
+/** The parts of output that git was asked to delimit with NUL. */
+const records = (output: string) => output.split("\0").filter((record) => record !== "")
+
+/**
+ * The file that marks a worktree as a session's, in the folder that git keeps
+ * for that worktree inside the repository. It holds the session's id.
+ */
+const markName = "kunkodo-session"
+
+/** Operations that git keeps in a ref of the worktree's own while they last. */
+const operationRefs = [
+  ["MERGE_AUTOSTASH", "merge, with changes that git has set aside,"],
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"]
+] as const
+
+/** Operations that git keeps in a file or folder of the worktree's own. */
+const operationFiles = [
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase or git am"],
+  ["sequencer", "cherry-pick or revert"],
+  ["BISECT_LOG", "bisect"]
+] as const
+
+/** Where a session's worktree is and what its branch is called. */
+interface Place {
+  readonly sessionId: SessionId
   readonly path: string
-  /** All zeros when the worktree's branch has no commits. */
-  readonly head: string | undefined
+  readonly branch: string
 }
 
-const parseEntries = (output: string): ReadonlyArray<Entry> =>
-  output.split("\n\n").flatMap((block) => {
-    const lines = block.split("\n")
-    const value = (key: string) =>
-      lines.find((line) => line.startsWith(`${key} `))?.slice(key.length + 1)
-    const path = value("worktree")
-    return path === undefined ? [] : [{ path, head: value("HEAD") }]
-  })
+/** A worktree that is known to be the session's. */
+interface Worktree {
+  /** The folder that git keeps for this worktree inside the repository. */
+  readonly adminFolder: string
+  readonly folderExists: boolean
+}
+
+/** Runs git for a worktree whose folder may be gone. */
+type InWorktree = (args: ReadonlyArray<string>) => Effect.Effect<string, GitError>
 
 const folderError = ({ message }: PlatformError.PlatformError) =>
   new WorktreeFolderError({ message })
+
+/** Nothing when there is no such file. */
+const orMissing = <A>(read: Effect.Effect<A, PlatformError.PlatformError>) =>
+  read.pipe(
+    Effect.catchTag("PlatformError", (error) =>
+      error.reason._tag === "NotFound" ? Effect.undefined : Effect.fail(folderError(error))
+    )
+  )
+
+/**
+ * A step of undoing `create`. The next one runs even if it failed or
+ * hung: this cannot be interrupted, and it holds the repository's lock.
+ */
+const logged =
+  (problem: string) =>
+  <A, E>(step: Effect.Effect<A, E>) =>
+    step.pipe(
+      Effect.timeout("30 seconds"),
+      Effect.catch((error) => Effect.logWarning(problem, error)),
+      Effect.asVoid
+    )
 
 /**
  * Sessions' checkouts (decisions 0001 and 0010). By default a session gets
@@ -141,10 +210,10 @@ const folderError = ({ message }: PlatformError.PlatformError) =>
  * branch `kunkodo/<session id>`. A session on the shared checkout works in the
  * project's own folder.
  *
- * Nothing here deletes work without saying so: `remove` refuses while the
- * worktree holds anything that is not committed and on a branch, and keeps the
- * session's branch while it has commits of its own. Files that the repository
- * ignores are deleted with the worktree.
+ * A worktree or branch left behind is a nuisance; a deleted one is lost work.
+ * So only what is provably the session's is touched, git removes it and is
+ * never forced to, and whatever is in doubt stays, with the reason. Files that
+ * the repository ignores are deleted with the worktree.
  *
  * Calls that change one repository run one at a time, for two reasons. Git
  * does not fully protect parallel `git worktree` commands from each other: one
@@ -158,9 +227,10 @@ export class Worktrees extends Context.Service<
      * Makes a session's checkout. A worktree starts from the commit the
      * project's checkout is on; uncommitted changes there are not copied.
      *
-     * If it fails or is interrupted, it leaves nothing behind. Once it has
-     * succeeded, the caller owns the checkout, and must run `discard` if the
-     * session does not come to exist after all.
+     * If it fails or is interrupted, it leaves nothing behind, except what
+     * `discard` would leave. Once it has succeeded, the caller owns the
+     * checkout, and must run `discard` if the session does not come to exist
+     * after all.
      *
      * `projectPath` is the project's registered path. It must still be the
      * top of a repository's checkout.
@@ -184,6 +254,9 @@ export class Worktrees extends Context.Service<
      * using. Can be repeated: what is already gone, such as a folder deleted
      * by hand, is not an error.
      *
+     * The session id says which worktree and branch those are. A `checkout`
+     * that disagrees is refused.
+     *
      * Fails with `NotGitRepository` when the project's checkout is gone and
      * the worktree does not lead to its repository either.
      */
@@ -198,6 +271,7 @@ export class Worktrees extends Context.Service<
       | WorktreeHasUncommittedChanges
       | WorktreeHasDetachedCommits
       | WorktreeHasSubmodules
+      | WorktreeHasHiddenWork
       | WorktreeNotLinked
       | WorktreeFolderError
       | GitError
@@ -260,40 +334,138 @@ export class Worktrees extends Context.Service<
 
       const exists = (path: string) => fs.exists(path).pipe(Effect.mapError(folderError))
 
-      const findEntry = (repository: Repository, path: string) =>
-        git
-          .run(repository.path, ["worktree", "list", "--porcelain"])
-          .pipe(Effect.map((output) => parseEntries(output).find((entry) => entry.path === path)))
+      /** The real path of something that may be gone, and its folders too. */
+      const realPath = (path: string): Effect.Effect<string, WorktreeFolderError> =>
+        orMissing(fs.realPath(path)).pipe(
+          Effect.flatMap((real) =>
+            real !== undefined || paths.dirname(path) === path
+              ? Effect.succeed(real ?? path)
+              : realPath(paths.dirname(path)).pipe(
+                  Effect.map((folder) => paths.join(folder, paths.basename(path)))
+                )
+          )
+        )
 
-      /** A branch's commit, and the worktree it is checked out in, if any. */
+      const worktreesFolder = paths.join(config.dataDir, "worktrees")
+
+      /** Where a session's worktree is, and its branch. Nothing else decides it. */
+      const placeOf = (sessionId: SessionId) =>
+        // Git gives worktrees by their real path.
+        realPath(worktreesFolder).pipe(
+          Effect.map((folder): Place => ({
+            sessionId,
+            path: paths.join(folder, sessionId),
+            branch: `kunkodo/${sessionId}`
+          }))
+        )
+
+      /** The folder that git's own folder for a worktree says the worktree is in. */
+      const pointsTo = (adminFolder: string) =>
+        orMissing(fs.readFileString(paths.join(adminFolder, "gitdir"))).pipe(
+          Effect.map((file) =>
+            file === undefined ? undefined : paths.dirname(paths.resolve(adminFolder, line(file)))
+          )
+        )
+
+      /** Git's own folder for the worktree at `path`, if it is one of `repository`. */
+      const adminFolderAt = Effect.fnUntraced(function* (repository: Repository, path: string) {
+        const worktree = yield* repositories.resolve(path).pipe(
+          Effect.catchTags({
+            NotGitRepository: () => Effect.undefined,
+            RepositoryHasNoWorkingTree: () => Effect.undefined
+          })
+        )
+        if (worktree?.path !== path || worktree.commonDir !== repository.commonDir) return undefined
+        const adminFolder = line(yield* git.run(path, ["rev-parse", "--absolute-git-dir"]))
+        return (yield* pointsTo(adminFolder)) === path ? adminFolder : undefined
+      })
+
+      /**
+       * Finds the session's worktree by its mark. Nothing if it is gone. Fails
+       * if the mark and the place do not agree, in either direction.
+       */
+      const findWorktree = Effect.fnUntraced(function* (
+        repository: Repository,
+        { sessionId, path }: Place
+      ) {
+        const notLinked = (message: string) =>
+          Effect.fail(new WorktreeNotLinked({ sessionId, path, message }))
+        const unknown = notLinked(
+          `${path} is not, or is no longer, this session's worktree, so it was left alone. If nothing in it is needed, delete the folder by hand.`
+        )
+
+        const folder = paths.join(repository.commonDir, "worktrees")
+        let adminFolder: string | undefined
+        for (const name of (yield* orMissing(fs.readDirectory(folder))) ?? []) {
+          const candidate = paths.join(folder, name)
+          const mark = yield* orMissing(fs.readFileString(paths.join(candidate, markName)))
+          if (mark === sessionId) adminFolder = candidate
+        }
+
+        const folderExists = yield* exists(path)
+        if (adminFolder === undefined) return folderExists ? yield* unknown : undefined
+        const actual = yield* pointsTo(adminFolder)
+        if (actual === undefined) return yield* unknown
+        if (actual !== path) {
+          return yield* notLinked(
+            `The session's worktree was moved to ${actual}, so it was left alone. To remove it, move it back with: git worktree move '${actual}' '${path}'`
+          )
+        }
+        if (folderExists && (yield* adminFolderAt(repository, path)) !== adminFolder) {
+          return yield* unknown
+        }
+        const worktree: Worktree = { adminFolder, folderExists }
+        return worktree
+      })
+
+      /** Marks the worktree that `create` has just made as the session's. */
+      const mark = Effect.fnUntraced(function* (
+        repository: Repository,
+        { sessionId, path }: Place
+      ) {
+        const adminFolder = yield* adminFolderAt(repository, path)
+        if (adminFolder === undefined) return false
+        yield* fs
+          .writeFileString(paths.join(adminFolder, markName), sessionId)
+          .pipe(Effect.mapError(folderError))
+        return true
+      })
+
+      /** Whether a branch other than `except`, a remote branch or a tag has `commit`. */
+      const isHeld = (repository: Repository, commit: string, except?: string) =>
+        git
+          .run(repository.path, [
+            "for-each-ref",
+            "--contains",
+            commit,
+            "--format=%(refname)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags"
+          ])
+          .pipe(
+            Effect.map((output) =>
+              output.split("\n").some((ref) => {
+                const [name, symbolic] = ref.split("\0")
+                // A symbolic ref holds nothing: it stands for another one,
+                // which may be `except`.
+                return name !== "" && symbolic === "" && name !== `refs/heads/${except}`
+              })
+            )
+          )
+
       const findBranch = Effect.fnUntraced(function* (repository: Repository, branch: string) {
         const output = yield* git.run(repository.path, [
           "for-each-ref",
-          "--format=%(objectname) %(worktreepath)",
+          "--format=%(refname)%00%(objectname)%00%(symref)",
           `refs/heads/${branch}`
         ])
-        const [, commit, worktree] = /^(\S+) (.*)\n$/s.exec(output) ?? []
-        return commit === undefined ? undefined : { commit, checkedOut: worktree !== "" }
+        // The pattern also matches `<branch>/<anything>`.
+        const [name, commit, symbolic] = line(output).split("\0")
+        return name === `refs/heads/${branch}` && commit !== undefined
+          ? { commit, isSymbolic: symbolic !== "" }
+          : undefined
       })
-
-      /** Deletes the branch only if it is still on `commit`. */
-      const deleteBranch = (repository: Repository, branch: string, commit: string) =>
-        git.run(repository.path, ["update-ref", "-d", `refs/heads/${branch}`, commit])
-
-      /** Whether `commit` is on no branch, remote branch or tag but `except`. */
-      const isOnlyHere = (repository: Repository, commit: string, except?: string) =>
-        git
-          .run(repository.path, [
-            "rev-list",
-            "--max-count=1",
-            commit,
-            "--not",
-            ...(except === undefined ? [] : [`--exclude=${except}`]),
-            "--branches",
-            "--tags",
-            "--remotes"
-          ])
-          .pipe(Effect.map((output) => output !== ""))
 
       const headCommit = (repository: Repository) =>
         git.run(repository.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).pipe(
@@ -306,77 +478,248 @@ export class Worktrees extends Context.Service<
           )
         )
 
-      /**
-       * Deletes whatever there is of a worktree that `create` made, however
-       * far it got. Each step runs even if the one before it failed or hung:
-       * this cannot be interrupted, and it holds the repository's lock.
-       */
-      const undoCreate = Effect.fn("Worktrees.undoCreate")(function* (
-        repository: Repository,
-        { path, branch, commit }: { path: string; branch: string; commit: string }
+      /** Why the worktree cannot go yet, if an operation in it is unfinished. */
+      const findOperation = Effect.fnUntraced(function* (
+        inWorktree: InWorktree,
+        { adminFolder }: Worktree
       ) {
-        const logged = <A, E>(step: Effect.Effect<A, E>) =>
-          step.pipe(
-            Effect.timeout("30 seconds"),
-            Effect.catch((error) => Effect.logWarning(`Could not clean up ${path}`, error)),
-            Effect.asVoid
+        for (const [name, operation] of operationFiles) {
+          if (yield* exists(paths.join(adminFolder, name))) return operation
+        }
+        for (const [name, operation] of operationRefs) {
+          const found = yield* inWorktree(["rev-parse", "--verify", "--quiet", name]).pipe(
+            Effect.as(true),
+            Effect.catchTag("GitCommandFailed", (error) =>
+              error.exitCode === 1 ? Effect.succeed(false) : Effect.fail(error)
+            )
           )
-        yield* logged(
-          Effect.gen(function* () {
-            if ((yield* findEntry(repository, path)) === undefined) return
-            // Twice, to also remove a worktree that git was still making and
-            // so has locked.
-            yield* git.run(repository.path, ["worktree", "remove", "--force", "--force", path])
-          })
-        )
-        yield* logged(fs.remove(path, { recursive: true, force: true }))
-        yield* logged(
-          Effect.gen(function* () {
-            if ((yield* findBranch(repository, branch)) === undefined) return
-            yield* deleteBranch(repository, branch, commit)
-          })
-        )
+          if (found) return operation
+        }
+        return undefined
       })
 
       /**
-       * Git exits with the `post-checkout` hook's exit code, after the
-       * worktree is complete. When git itself fails, it removes the worktree
-       * before it exits.
+       * The first file that differs from what is committed, in a folder whose
+       * `git status` is clean. The user can have git not look at some files
+       * (`git update-index --assume-unchanged` or `--skip-worktree`, and
+       * `core.ignoreStat`). A new index has no such marks, so git compares
+       * every file that is there with it.
        */
-      const failedInHook = (error: GitCommandFailed, path: string) =>
-        error.exitCode === null
-          ? Effect.succeed(false)
-          : repositories.resolve(path).pipe(
-              Effect.map((worktree) => worktree.path === path),
-              // Not a checkout, so the failure to report is git's own.
-              Effect.orElseSucceed(() => false)
+      const findHiddenChange = Effect.fnUntraced(function* (path: string) {
+        const folder = yield* fs.makeTempDirectoryScoped().pipe(Effect.mapError(folderError))
+        const options = { indexFile: paths.join(folder, "index") }
+        yield* git.run(path, ["read-tree", "HEAD"], options)
+        const changes = yield* git.run(
+          path,
+          [
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=no",
+            "--no-renames",
+            "--ignore-submodules=all"
+          ],
+          options
+        )
+        // Two letters, a space and the path. A file that is not there, as in
+        // a sparse checkout, is no loss.
+        return records(changes)
+          .find((change) => change[1] !== "D")
+          ?.slice(3)
+      }, Effect.scoped)
+
+      /** Fails if removing the worktree would lose work. */
+      const checkRemovable = Effect.fnUntraced(function* (
+        repository: Repository,
+        { sessionId, path }: Place,
+        worktree: Worktree
+      ) {
+        const { adminFolder, folderExists } = worktree
+        const inWorktree: InWorktree = (args) =>
+          folderExists
+            ? git.run(path, args)
+            : git.run(repository.commonDir, args, { gitDir: adminFolder })
+        const hiddenWork = (reason: string) =>
+          Effect.fail(
+            new WorktreeHasHiddenWork({
+              sessionId,
+              path,
+              reason: folderExists
+                ? reason
+                : `${reason} The folder itself is gone. Put it back, or, if none of this is needed, run in the repository: git worktree remove '${path}'`
+            })
+          )
+
+        const head = yield* inWorktree(["rev-parse", "--verify", "--quiet", "HEAD"]).pipe(
+          Effect.map(line),
+          // With `--quiet`, 1 means that HEAD is a branch with no commits.
+          Effect.catchTag("GitCommandFailed", (error) =>
+            error.exitCode === 1 ? Effect.undefined : Effect.fail(error)
+          )
+        )
+        if (folderExists) {
+          const changes = yield* inWorktree([
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none"
+          ])
+          if (changes !== "") return yield* new WorktreeHasUncommittedChanges({ sessionId, path })
+        } else {
+          const staged = yield* inWorktree(
+            head === undefined
+              ? ["ls-files", "-z"]
+              : ["diff-index", "--cached", "--name-only", "-z", "HEAD", "--"]
+          )
+          if (staged !== "") {
+            return yield* hiddenWork("Git still holds changes that were staged there.")
+          }
+        }
+
+        const operation = yield* findOperation(inWorktree, worktree)
+        if (operation !== undefined) {
+          return yield* hiddenWork(
+            `A ${operation} is unfinished there. Finish or abort it, then try again.`
+          )
+        }
+        if (head !== undefined && !(yield* isHeld(repository, head))) {
+          return yield* new WorktreeHasDetachedCommits({ sessionId, path, commit: head })
+        }
+        if (yield* exists(paths.join(adminFolder, "modules"))) {
+          return yield* new WorktreeHasSubmodules({ sessionId, path })
+        }
+        if (!folderExists) return
+
+        // `<tag> <mode> <object> <stage><tab><path>` for each file.
+        const files = records(yield* inWorktree(["ls-files", "--stage", "-v", "-z"]))
+        for (const file of files) {
+          // A submodule, or a repository that was added as one.
+          if (!file.startsWith("160000 ", 2)) continue
+          const nested = paths.join(path, file.slice(file.indexOf("\t") + 1))
+          if (yield* exists(paths.join(nested, ".git"))) {
+            return yield* new WorktreeHasSubmodules({ sessionId, path })
+          }
+        }
+        // A small letter is assume-unchanged, and S is skip-worktree.
+        if (head !== undefined && files.some((file) => /^[a-zS]/.test(file))) {
+          const changed = yield* findHiddenChange(path)
+          if (changed !== undefined) {
+            return yield* hiddenWork(
+              `${changed} was changed, but git was told not to look at it. Undo the change, or have git look again with "git update-index --no-assume-unchanged --no-skip-worktree" and commit it.`
             )
+          }
+        }
+      })
+
+      /**
+       * Removes the worktree, if there is one. Git checks for changes once more
+       * right before it deletes anything, and is never told not to. Never
+       * `git worktree prune`: it would also drop the user's own worktrees
+       * whose folders are away, on an unmounted disk say.
+       */
+      const removeWorktree = Effect.fnUntraced(function* (repository: Repository, place: Place) {
+        const { sessionId, path } = place
+        const worktree = yield* findWorktree(repository, place)
+        if (worktree === undefined) return
+        yield* checkRemovable(repository, place, worktree)
+        yield* git
+          .run(repository.path, ["worktree", "remove", path])
+          .pipe(
+            Effect.catchTag("GitCommandFailed", (error) =>
+              Effect.fail(
+                /contains modified or untracked files/.test(error.stderr)
+                  ? new WorktreeHasUncommittedChanges({ sessionId, path })
+                  : /containing submodules/.test(error.stderr)
+                    ? new WorktreeHasSubmodules({ sessionId, path })
+                    : error
+              )
+            )
+          )
+      })
+
+      /**
+       * Deletes the session's branch if its commits are also elsewhere. With
+       * `git branch`, which refuses one that any checkout uses, be it for a
+       * rebase.
+       */
+      const removeBranch = (repository: Repository, { branch }: Place) =>
+        Effect.gen(function* () {
+          const found = yield* findBranch(repository, branch)
+          if (found === undefined) return "missing"
+          if (found.isSymbolic || !(yield* isHeld(repository, found.commit, branch))) return "kept"
+          yield* git.run(repository.path, ["branch", "-D", branch])
+          return "deleted"
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(`The branch ${branch} was kept`, error).pipe(
+              Effect.as<RemovedWorktree["branch"]>("kept")
+            )
+          )
+        )
+
+      const undo = Effect.fn("Worktrees.undo")(function* (repository: Repository, place: Place) {
+        yield* removeWorktree(repository, place).pipe(
+          logged(`The worktree ${place.path} was not removed`)
+        )
+        yield* removeBranch(repository, place).pipe(
+          logged(`The branch ${place.branch} was not removed`)
+        )
+      })
+
+      /** Undoes a `create` that failed or was interrupted, however far it got. */
+      const undoUnfinished = Effect.fnUntraced(function* (repository: Repository, place: Place) {
+        const { path, branch } = place
+        yield* Effect.gen(function* () {
+          // The folder that `create` made, which git had not used yet or has
+          // emptied. Only an empty one can be deleted this way.
+          const files = yield* orMissing(fs.readDirectory(path))
+          if (files?.length === 0) return yield* fs.remove(path)
+          // Git may have been stopped when the worktree was complete.
+          if (files !== undefined && (yield* isOnBranch(path, branch))) {
+            yield* mark(repository, place)
+          }
+        }).pipe(logged(`${path} could not be checked`))
+        yield* undo(repository, place)
+      })
+
+      const isOnBranch = (path: string, branch: string) =>
+        git.run(path, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
+          Effect.map((output) => line(output) === `refs/heads/${branch}`),
+          Effect.catchTag("GitCommandFailed", () => Effect.succeed(false))
+        )
 
       const createWorktree = Effect.fnUntraced(function* (
         repository: Repository,
         sessionId: SessionId
       ) {
         const commit = yield* headCommit(repository)
-        const folder = paths.join(config.dataDir, "worktrees")
-        yield* fs.makeDirectory(folder, { recursive: true }).pipe(Effect.mapError(folderError))
-        // Git lists worktrees by their real path.
-        const path = paths.join(
-          yield* fs.realPath(folder).pipe(Effect.mapError(folderError)),
-          sessionId
-        )
-        const branch = `kunkodo/${sessionId}`
+        yield* fs
+          .makeDirectory(worktreesFolder, { recursive: true })
+          .pipe(Effect.mapError(folderError))
+        const place = yield* placeOf(sessionId)
+        const { path, branch } = place
+        const alreadyExists = new WorktreeAlreadyExists({ sessionId, path, branch })
 
-        // Checked first, because undoing a failed `git worktree add` would
-        // delete a worktree that was there before it.
+        const known = records(
+          yield* git.run(repository.path, ["worktree", "list", "--porcelain", "-z"])
+        )
         if (
-          (yield* exists(path)) ||
-          (yield* findEntry(repository, path)) !== undefined ||
+          known.includes(`worktree ${path}`) ||
           (yield* findBranch(repository, branch)) !== undefined
         ) {
-          return yield* new WorktreeAlreadyExists({ sessionId, path, branch })
+          return yield* alreadyExists
         }
+        // Git accepts an empty folder. Making it here, which fails if anything
+        // is there, is what makes it the session's.
+        yield* fs
+          .makeDirectory(path)
+          .pipe(
+            Effect.mapError((error) =>
+              error.reason._tag === "AlreadyExists" ? alreadyExists : folderError(error)
+            )
+          )
 
-        const undo = undoCreate(repository, { path, branch, commit })
         // `--no-track`: the user's config can make a new branch track the one
         // it starts from.
         const hookFailure = yield* git
@@ -394,18 +737,35 @@ export class Worktrees extends Context.Service<
             Effect.as(undefined),
             Effect.catchTag("GitCommandFailed", (error) =>
               Effect.gen(function* () {
-                if (!(yield* failedInHook(error, path))) return yield* error
+                // Git exits with the `post-checkout` hook's exit code, after
+                // the worktree is complete. When git itself fails, it removes
+                // the worktree before it exits.
+                const inHook = error.exitCode !== null && (yield* isOnBranch(path, branch))
+                if (!inHook) return yield* error
                 yield* Effect.logWarning("A post-checkout hook failed in a new worktree", error)
                 return error.stderr
               })
             ),
-            Effect.onError(() => undo)
+            Effect.tap(() =>
+              mark(repository, place).pipe(
+                Effect.flatMap((marked) =>
+                  marked
+                    ? Effect.void
+                    : Effect.fail(
+                        new WorktreeFolderError({
+                          message: `${path} is not the worktree that git made there`
+                        })
+                      )
+                )
+              )
+            ),
+            Effect.onError(() => undoUnfinished(repository, place))
           )
 
         const created: CreatedCheckout = {
           checkout: { type: "worktree", path, branch, removed: false },
           hookFailure,
-          discard: undo.pipe(exclusively(repository))
+          discard: undo(repository, place).pipe(exclusively(repository))
         }
         return created
       })
@@ -427,67 +787,27 @@ export class Worktrees extends Context.Service<
         return yield* createWorktree(repository, options.sessionId).pipe(exclusively(repository))
       })
 
-      /** Fails if removing the worktree would lose work. */
-      const checkRemovable = Effect.fnUntraced(function* (
-        repository: Repository,
-        sessionId: SessionId,
-        { path, head }: Entry,
-        folderExists: boolean
-      ) {
-        if (folderExists) {
-          const changes = yield* git.run(path, [
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--ignore-submodules=none"
-          ])
-          if (changes !== "") return yield* new WorktreeHasUncommittedChanges({ sessionId, path })
-        }
-        if (head !== undefined && !/^0+$/.test(head) && (yield* isOnlyHere(repository, head))) {
-          return yield* new WorktreeHasDetachedCommits({ sessionId, path, commit: head })
-        }
-        // Git names a worktree's own folder after the last part of its path.
-        const modules = paths.join(
-          repository.commonDir,
-          "worktrees",
-          paths.basename(path),
-          "modules"
-        )
-        if (yield* exists(modules)) return yield* new WorktreeHasSubmodules({ sessionId, path })
-      })
-
-      const removeBranch = Effect.fnUntraced(function* (repository: Repository, branch: string) {
-        const found = yield* findBranch(repository, branch)
-        if (found === undefined) return "missing"
-        if (found.checkedOut || (yield* isOnlyHere(repository, found.commit, branch))) return "kept"
-        yield* deleteBranch(repository, branch, found.commit)
-        return "deleted"
-      })
-
       const remove = Effect.fn("Worktrees.remove")(function* ({
         sessionId,
         projectPath,
-        checkout: { path, branch }
+        checkout
       }: {
         readonly sessionId: SessionId
         readonly projectPath: string
         readonly checkout: WorktreeCheckout
       }) {
-        const repository = yield* resolveForRemoval(projectPath, path)
+        const place = yield* placeOf(sessionId)
+        if (checkout.path !== place.path || checkout.branch !== place.branch) {
+          return yield* new WorktreeNotLinked({
+            sessionId,
+            path: checkout.path,
+            message: `The session's record has the worktree ${checkout.path} on the branch ${checkout.branch}, but its worktree should be ${place.path} on ${place.branch}. Nothing was removed. If the Agent Manager's data directory was moved or changed, move it back, then try again.`
+          })
+        }
+        const repository = yield* resolveForRemoval(projectPath, place.path)
         return yield* Effect.gen(function* () {
-          const folderExists = yield* exists(path)
-          const entry = yield* findEntry(repository, path)
-          if (entry !== undefined) {
-            yield* checkRemovable(repository, sessionId, entry, folderExists)
-            // `--force` because git otherwise refuses every worktree of a
-            // repository that has submodules. The checks are done above. Never
-            // `git worktree prune`: it would also drop the user's own
-            // worktrees whose folders are away, on an unmounted disk say.
-            yield* git.run(repository.path, ["worktree", "remove", "--force", path])
-          } else if (folderExists) {
-            return yield* new WorktreeNotLinked({ sessionId, path })
-          }
-          const removed: RemovedWorktree = { branch: yield* removeBranch(repository, branch) }
+          yield* removeWorktree(repository, place)
+          const removed: RemovedWorktree = { branch: yield* removeBranch(repository, place) }
           return removed
         }).pipe(exclusively(repository))
       })

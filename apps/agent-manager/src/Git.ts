@@ -93,8 +93,26 @@ const globalArgs = [
   "color.ui=false",
   // Ask the disk, not a file system monitor, and don't start one.
   "-c",
-  "core.fsmonitor=false"
+  "core.fsmonitor=false",
+  // Compare files with what is committed, not with the user's wish to have
+  // git assume that they did not change.
+  "-c",
+  "core.ignoreStat=false",
+  // Untracked files count. `git worktree remove` runs a `git status` of its
+  // own, which follows this setting.
+  "-c",
+  "status.showUntrackedFiles=normal",
+  // A temporary index must not leave a part of itself in the repository.
+  "-c",
+  "core.splitIndex=false"
 ]
+
+export interface GitOptions {
+  /** The git folder to use, instead of the one `directory` leads to. */
+  readonly gitDir?: string | undefined
+  /** The index to use, instead of the checkout's own. */
+  readonly indexFile?: string | undefined
+}
 
 /** How much of the end of stderr is kept. A hook can write any amount. */
 const stderrLimit = 4096
@@ -128,7 +146,11 @@ export class Git extends Context.Service<
      * stdout as written. The subcommand comes first, then its flags, then
      * their values. Interrupting it stops git and everything git started.
      */
-    run(directory: string, args: ReadonlyArray<string>): Effect.Effect<string, GitError>
+    run(
+      directory: string,
+      args: ReadonlyArray<string>,
+      options?: GitOptions
+    ): Effect.Effect<string, GitError>
   }
 >()("kunkodo/agent-manager/Git") {
   /** With more environment variables, as if the Agent Manager had them. */
@@ -140,7 +162,8 @@ export class Git extends Context.Service<
 
         const run = Effect.fn("Git.run")(function* (
           directory: string,
-          args: ReadonlyArray<string>
+          args: ReadonlyArray<string>,
+          options?: GitOptions
         ) {
           const operation = operationOf(args)
           yield* Effect.annotateCurrentSpan({ operation })
@@ -150,7 +173,12 @@ export class Git extends Context.Service<
                 // `-C` rather than the process's own cwd: a missing directory is
                 // then git's error, and NotFound only ever means a missing git.
                 ChildProcess.make("git", [...globalArgs, "-C", directory, ...args], {
-                  env: { ...env, ...gitEnvironment },
+                  env: {
+                    ...env,
+                    ...gitEnvironment,
+                    GIT_DIR: options?.gitDir,
+                    GIT_INDEX_FILE: options?.indexFile
+                  },
                   extendEnv: true,
                   stdin: "ignore",
                   // Time for git to remove what it was halfway through making,
