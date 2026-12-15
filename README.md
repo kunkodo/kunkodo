@@ -35,6 +35,7 @@ pnpm lint
 pnpm format:check            # or `pnpm format` to fix
 pnpm test
 pnpm build
+pnpm test:e2e                # the built server, with a fake agent
 ```
 
 Run the services after building:

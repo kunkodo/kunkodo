@@ -11,6 +11,7 @@
     "live:server": "vite build && node scripts/server-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",
+    "test:e2e": "vite build && vitest run --config vitest.e2e.config.ts",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
