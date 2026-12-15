@@ -5,6 +5,7 @@ stage: active
 epic: 1 # temporary convention; epics are not part of the Kunkodo model
 links:
   - ../repo-scaffolding/workstream.md
+  - https://github.com/kunkodo/kunkodo/pull/2
 sessions:
   - id: 7c8accb9-9123-41ae-bb1f-b0af7f4389c5
     thread: d355dc87-6201-4ad5-a4d3-eb062b49eaee
