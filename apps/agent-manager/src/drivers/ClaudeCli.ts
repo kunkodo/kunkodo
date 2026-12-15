@@ -2,10 +2,11 @@ import { AgentError, type AgentStatus } from "@kunkodo/protocol"
 import { Config, Effect, Schema } from "effect"
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
-import { access, stat } from "node:fs/promises"
+import { access, readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join } from "node:path"
 import { promisify } from "node:util"
+import { agentEnvironment } from "./AgentEnvironment.ts"
 
 export const requiredVersion = "2.1.326"
 const run = promisify(execFile)
@@ -19,24 +20,6 @@ export function supported(version: string) {
     if (actual !== min) return actual > min
   }
   return true
-}
-
-// Only configuration comes from Config. The child needs the complete login
-// environment, including any provider credentials and hook configuration.
-export function childEnvironment() {
-  const env = { ...process.env }
-  for (const name of [
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_PARENT_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CODEX_SESSION_ID",
-    "CODEX_TOOL_CALL_ID",
-    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
-  ])
-    delete env[name]
-  return env
 }
 
 export function candidates(override: string, path: string, home: string) {
@@ -61,6 +44,7 @@ export function candidates(override: string, path: string, home: string) {
   ]
 }
 
+// The answer also names the account. Decode only what AgentStatus reports.
 const Login = Schema.fromJsonString(
   Schema.Struct({
     loggedIn: Schema.Boolean,
@@ -74,7 +58,7 @@ const probe = Effect.fn("ClaudeCli.probe")(function* (path: string, args: string
       try {
         return (
           await run(path, args, {
-            env: childEnvironment(),
+            env: agentEnvironment(),
             signal,
             timeout: 10000,
             encoding: "utf8"
@@ -109,6 +93,7 @@ export const status: Effect.Effect<AgentStatus, AgentError> = Effect.gen(functio
   )
   if (override && !isAbsolute(override))
     return yield* claudeError("KUNKODO_CLAUDE_PATH must be absolute.")
+  let broken = false
   for (const path of candidates(override, search, homedir())) {
     const found = yield* Effect.tryPromise({
       try: async () => {
@@ -118,8 +103,14 @@ export const status: Effect.Effect<AgentStatus, AgentError> = Effect.gen(functio
       catch: () => claudeError("Claude Code is not executable.")
     }).pipe(Effect.orElseSucceed(() => false))
     if (!found) continue
-    const version = /^(\d+\.\d+\.\d+)(?:\s|$)/m.exec(yield* probe(path, ["--version"]))?.[1]
-    if (!version) return yield* claudeError("Could not determine the Claude Code version.")
+    const printed = yield* probe(path, ["--version"]).pipe(Effect.orElseSucceed(() => ""))
+    const version = /^(\d+\.\d+\.\d+)(?:\s|$)/m.exec(printed)?.[1]
+    if (!version) {
+      // A version manager leaves a shim on PATH even for a tool it has no
+      // version of. Claude Code can still be installed somewhere else.
+      broken = true
+      continue
+    }
     const info = { found: true as const, path, version, requiredVersion }
     if (!supported(version)) return { ...info, loggedIn: false }
     const login = yield* Schema.decodeEffect(Login)(
@@ -131,5 +122,27 @@ export const status: Effect.Effect<AgentStatus, AgentError> = Effect.gen(functio
       ...(login.loggedIn && login.subscriptionType ? { plan: login.subscriptionType } : {})
     }
   }
+  if (broken) return yield* claudeError("Claude Code was found but does not run.")
   return { found: false as const, loggedIn: false as const, requiredVersion }
 })
+
+/**
+ * Whether everything the CLI keeps about past conversations can be read. It
+ * says "not found" for one that is only out of reach for now: in a home folder
+ * that is not mounted yet, or in a folder it may not read. Such a conversation
+ * is not lost.
+ */
+export const transcriptsReadable = (
+  nativeSessionId: string,
+  configFolder = agentEnvironment().CLAUDE_CONFIG_DIR || join(homedir(), ".claude")
+) =>
+  Effect.tryPromise(async () => {
+    const projects = join(configFolder, "projects")
+    const name = nativeSessionId + ".jsonl"
+    for (const entry of await readdir(projects, { withFileTypes: true })) {
+      if (entry.isFile()) continue
+      const folder = join(projects, entry.name)
+      if ((await readdir(folder)).includes(name)) await access(join(folder, name), constants.R_OK)
+    }
+    return true
+  }).pipe(Effect.orElseSucceed(() => false))

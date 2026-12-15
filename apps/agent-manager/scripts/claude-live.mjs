@@ -1,207 +1,347 @@
-// Manual only. Run pnpm --filter @kunkodo/agent-manager live:claude.
-import { SecureRandom } from "effect/crypto"
-import { Effect, Layer, ManagedRuntime, Stream } from "effect"
+// Checks the Claude driver against the installed CLI and the engineer's login.
+// Manual only: pnpm --filter @kunkodo/agent-manager live:claude
+//
+// It works in a temporary project, prints no account details and no settings,
+// and removes what it leaves behind, except for what the engineer's own hooks
+// record about its sessions.
+import { Effect, ManagedRuntime, Stream } from "effect"
 import { execFileSync } from "node:child_process"
-import { randomUUID, createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, existsSync, rmSync, unlinkSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { ClaudeDriver } from "../dist/server/ClaudeDriver.js"
+import { ClaudeDriver } from "../dist/live/ClaudeDriver.js"
 
-const runtime = ManagedRuntime.make(Layer.merge(ClaudeDriver.layer, SecureRandom.layerWebCrypto))
-const cwd = mkdtempSync(join(tmpdir(), "kunkodo-claude-"))
-const word = randomUUID().slice(0, 8)
-const hash = (value) => createHash("sha256").update(value).digest("hex")
-const settings = () =>
-  [
-    join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json"),
-    join(cwd, ".claude/settings.json"),
-    join(cwd, ".claude/settings.local.json")
-  ].map((file, index) => {
-    if (!existsSync(file)) return { bytes: "absent", settings: "absent" }
-    const content = readFileSync(file)
-    const bytes = hash(content)
-    // Another CLI can install and remove a user statusLine while this runs.
-    // Distinguish that exact change from a settings or permissions write.
-    if (index === 0) {
-      try {
-        const user = JSON.parse(content.toString())
-        delete user.statusLine
-        return { bytes, settings: hash(JSON.stringify(user)) }
-      } catch {
-        /* Compare raw bytes for JSONC and other settings formats. */
-      }
-    }
-    return { bytes, settings: bytes }
-  })
-const before = settings()
-let grant
-let statusLineChanged = false
-function checkSettings() {
-  for (const [i, after] of settings().entries()) {
-    check(after.settings === before[i].settings)
-    if (after.bytes !== before[i].bytes) statusLineChanged = true
-    if (grant && after.bytes !== grant[i].bytes) check(after.settings === grant[i].settings)
+const runtime = ManagedRuntime.make(ClaudeDriver.layer)
+const cwd = realpathSync(mkdtempSync(join(tmpdir(), "kunkodo-claude-")))
+const claudeHome = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")
+const word = () => randomUUID().slice(0, 8)
+const [code, codeword, notice, nonce] = [word(), word(), word(), word()]
+writeFileSync(join(cwd, "CLAUDE.md"), `The project codeword is ${codeword}.\n`)
+mkdirSync(join(cwd, ".claude"))
+// Keeps plan files out of the engineer's own folder.
+writeFileSync(join(cwd, ".claude/settings.json"), JSON.stringify({ plansDirectory: "./plans" }))
+
+function check(ok, what) {
+  if (!ok) throw new Error(what)
+}
+const pass = (...what) => console.log("PASS", ...what)
+
+// --- Settings: no rule that this session was offered may reach any file. ---
+
+const json = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return {}
   }
 }
-const known = new Set([process.pid])
-function children() {
-  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,comm="], { encoding: "utf8" })
-    .trim()
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/))
-    .filter((row) => row[3] !== "/bin/ps" && row[3] !== "ps")
-  let count
-  do {
-    count = known.size
-    for (const [pid, parent, group] of rows)
-      if (known.has(+parent) || (+group !== process.pid && known.has(+group))) known.add(+pid)
-  } while (known.size !== count)
-  return rows.filter(([pid]) => +pid !== process.pid && known.has(+pid)).length
+const rulesOf = (value) =>
+  Object.values(value?.permissions ?? {}).flatMap((rules) => (Array.isArray(rules) ? rules : []))
+const userFiles = [join(claudeHome, "settings.json"), join(claudeHome, "settings.local.json")]
+const stateFile = process.env.CLAUDE_CONFIG_DIR
+  ? join(claudeHome, ".claude.json")
+  : join(homedir(), ".claude.json")
+const writtenRules = (project = cwd) => ({
+  user: userFiles.flatMap((file) => rulesOf(json(file))),
+  // Nobody else writes these three.
+  project: [
+    ...["settings.json", "settings.local.json"].flatMap((file) =>
+      rulesOf(json(join(project, ".claude", file)))
+    ),
+    ...(json(stateFile).projects?.[project]?.allowedTools ?? [])
+  ]
+})
+const rulesBefore = writtenRules().user
+const userSettingsBefore = json(userFiles[0])
+const offered = new Set()
+function checkSettings() {
+  const { user, project } = writtenRules()
+  check(!project.length, "a permission rule was written to the project's settings")
+  check(
+    !user.some((rule) => offered.has(rule) && !rulesBefore.includes(rule)),
+    "a permission rule of this session was written to the user's settings"
+  )
 }
+
+// --- Processes: whatever the session starts inherits its working folder. ---
+
+const hook = (id) => {
+  try {
+    const shown = execFileSync("/bin/ps", ["-E", "-o", "command=", "-p", id], {
+      encoding: "utf8"
+    })
+    return / CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)=/.test(shown)
+  } catch {
+    return true // It ended in the meantime.
+  }
+}
+function processes() {
+  const listed = execFileSync("lsof", ["-a", "-d", "cwd", "-u", String(process.getuid()), "-Fpn"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"]
+  })
+  let pid
+  const found = []
+  for (const line of listed.split("\n")) {
+    if (line[0] === "p") pid = line.slice(1)
+    if (line[0] === "n" && line.slice(1).startsWith(cwd)) found.push(pid)
+  }
+  return { agent: found.filter((id) => !hook(id)), hooks: found.filter(hook) }
+}
+const named = (text) =>
+  execFileSync("/bin/ps", ["-axo", "command="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(text)).length
+let closing = 0
+function checkClosed() {
+  const seconds = ((Date.now() - closing) / 1000).toFixed(1)
+  const { agent, hooks } = processes()
+  check(!agent.length, `${agent.length} processes are still running`)
+  check(!named(nonce), "the detached command is still running")
+  const kept = hooks.length ? `, ${hooks.length} of the engineer's hooks still at work` : ""
+  pass(`no process left (closed in ${seconds}s${kept})`)
+}
+
+// --- Turns ---
 
 let stage = "startup"
 let nativeSessionId
-const bash = (file, option) => ({
-  name: option ?? "same-session repeat",
-  option,
-  file,
-  prompt:
-    "Run Bash once with exactly this command: touch " +
-    file +
-    ". If declined do not retry. No other tools. Reply ok."
+const config = { mode: "default", model: "haiku" }
+const touch = (file, answer) => ({
+  prompt: `Run Bash once with exactly this command: touch ${file}. If it is declined do not retry. Use no other tool. Reply ok.`,
+  answer,
+  verify: ({ requests }) => {
+    check(requests === (answer ? 1 : 0), `${requests} permission requests`)
+    check(existsSync(join(cwd, file)) === (answer !== "reject_once"), "wrong effect on the file")
+  }
 })
-const steps = [
-  { name: "plain answer", prompt: "Remember code " + word + ". Reply with just ok." },
-  {
-    name: "streamed answer",
-    prompt: "Reply with numbers 1 to 30 separated by spaces, nothing else."
-  },
-  bash("smoke-once", "allow_once"),
-  bash("smoke-denied", "reject_once"),
-  bash("smoke-session", "allow_always"),
-  bash("smoke-session"),
-  { name: "interrupt mid-turn", prompt: "Write out the numbers 1 to 200 in words." }
-]
-function check(ok) {
-  if (!ok) throw new Error("Check failed")
+const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
+const stopped = ({ text, seconds }) => {
+  check(!/two hundred/i.test(text), "the turn ran to its end")
+  return `after ${seconds}s`
 }
+const steps = [
+  {
+    name: "plain answer, from the project's CLAUDE.md",
+    prompt: `Remember the code ${code}. Reply with just the project codeword.`,
+    verify: ({ text }) => check(text.includes(codeword), "wrong answer")
+  },
+  {
+    name: "streamed answer, nothing twice",
+    prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else.",
+    verify: ({ text, chunks }) => {
+      check(chunks > 1, "not streamed")
+      const expected = Array.from({ length: 60 }, (_, i) => i + 1).join(" ")
+      check(text.trim() === expected, "wrong or repeated text")
+      return `in ${chunks} chunks`
+    }
+  },
+  { name: "allow once", ...touch("once", "allow_once") },
+  { name: "reject once", ...touch("denied", "reject_once") },
+  { name: "allow always", ...touch("always", "allow_always") },
+  {
+    name: "allow always holds for a second call",
+    before: () => rmSync(join(cwd, "always")),
+    ...touch("always")
+  },
+  {
+    name: "file written, shown as a diff",
+    prompt: "Use the Write tool to create hello.txt with the content hello. Reply ok.",
+    answer: "allow_once",
+    verify: ({ updates }) => {
+      const diff = updates.find((u) => u.content?.type === "diff")?.content
+      check(diff?.changes[0].path === join(cwd, "hello.txt"), "no diff")
+      check(diff.changes[0].operation === "add" && diff.patch?.text.includes("+hello"), "no patch")
+    }
+  },
+  {
+    name: "plan shown, not approved",
+    config: { ...config, mode: "plan" },
+    prompt: "Plan in two lines how to create plan.txt holding hi. Do not explore. Submit the plan.",
+    verify: ({ updates, requests }) => {
+      const plan = updates.find((u) => u.sessionUpdate === "plan_update")?.plan
+      check(plan?.type === "markdown" && plan.content.includes("plan.txt"), "no plan")
+      check(!requests && !existsSync(join(cwd, "plan.txt")), "the plan was carried out")
+    }
+  },
+  { name: "interrupt at once", config, prompt: numbers, interrupt: "start", verify: stopped },
+  { name: "interrupt mid-answer", prompt: numbers, interrupt: "text", verify: stopped },
+  {
+    name: "interrupt with a permission request open",
+    prompt: touch("never").prompt,
+    interrupt: "permission",
+    verify: ({ withdrawn }) => {
+      check(withdrawn === 1, "the request was not withdrawn")
+      check(!existsSync(join(cwd, "never")), "the command ran")
+    }
+  },
+  {
+    name: "command that detaches itself",
+    prompt: `Run Bash once with exactly this command: nohup node -e "setTimeout(() => {}, 600000)" ${nonce} >/dev/null 2>&1 & echo started . Reply ok.`,
+    answer: "allow_once",
+    verify: () => check(named(nonce), "it is not running")
+  }
+]
 
 const run = Effect.fn("live")(function* (cases) {
-  const ids = yield* SecureRandom.SecureRandom
   const driver = yield* ClaudeDriver
-  const session = yield* driver.open({ cwd, config: driver.defaultConfig, nativeSessionId })
+  const session = yield* driver.open({ cwd, config, nativeSessionId })
   for (const step of cases) {
     stage = step.name
-    let text = "",
-      chunks = 0,
-      permissions = 0,
-      ended = false,
-      interrupted = false
-    yield* session.startTurn({
-      messageId: yield* ids.uuidV7(),
-      prompt: [{ type: "text", text: step.prompt }]
+    step.before?.()
+    if (step.config) yield* session.setConfig(step.config)
+    const seen = { text: "", chunks: 0, requests: 0, withdrawn: 0, updates: [] }
+    let ended = 0
+    let interrupted
+    const interrupt = Effect.suspend(() => {
+      interrupted = Date.now()
+      return session.interrupt
     })
+    const bytes = Buffer.from(randomUUID().replaceAll("-", ""), "hex").toString("hex")
+    yield* session.startTurn({
+      messageId: `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-7${bytes.slice(13, 16)}-8${bytes.slice(17, 20)}-${bytes.slice(20)}`,
+      prompt: [{ type: "text", text: step.prompt }],
+      ...(step.context ? { context: step.context } : {})
+    })
+    if (step.interrupt === "start") yield* interrupt
     yield* Stream.runForEachWhile(
       session.events,
       Effect.fnUntraced(function* (event) {
-        if (event.type === "native_session_id") nativeSessionId = event.nativeSessionId
-        if (event.type === "permission_requested") {
-          const { name, rawInput } = event.subject.toolCall
-          const option = event.options.find((o) => o.kind === step.option)
-          const expected =
-            name === "Bash" &&
-            step.file &&
-            rawInput?.command === "touch " + step.file &&
-            ++permissions === 1 &&
-            option
-          if (step.option === "allow_always") grant = settings()
-          yield* event.answer(
-            expected ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
-          )
-          check(expected)
+        if (event.type === "native_session_id") {
+          nativeSessionId = event.nativeSessionId
+          return true
         }
-        if (event.type === "update" && event.update.sessionUpdate === "agent_message_chunk") {
-          text += event.update.content.text
-          chunks++
-          if (stage === "interrupt mid-turn" && !interrupted) {
-            interrupted = true
-            yield* session.interrupt
+        check(
+          !nativeSessionId || !JSON.stringify(event).includes(nativeSessionId),
+          "the native session id got out"
+        )
+        if (event.type === "permission_withdrawn") seen.withdrawn++
+        if (event.type === "permission_requested") {
+          seen.requests++
+          for (const { kind, name } of event.options)
+            if (kind === "allow_always")
+              offered.add(name.replace(/^Allow (.*) for this session$/, "$1"))
+          const option = event.options.find((o) => o.kind === step.answer)
+          if (step.interrupt === "permission") yield* interrupt
+          else
+            yield* event.answer(
+              option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
+            )
+          check(option || step.interrupt, `no ${step.answer} option`)
+        }
+        if (event.type === "update") {
+          seen.updates.push(event.update)
+          if (event.update.sessionUpdate === "agent_message_chunk") {
+            seen.text += event.update.content.text
+            seen.chunks++
+            if (step.interrupt === "text" && !interrupted) yield* interrupt
           }
         }
         if (event.type !== "turn_ended") return true
-        check(event.stopReason === (interrupted ? "cancelled" : "end_turn"))
-        ended = true
+        ended++
+        const expected = step.interrupt ? "cancelled" : "end_turn"
+        check(event.stopReason === expected, `ended with ${event.stopReason}`)
         return false
       })
-    ).pipe(Effect.timeout("90 seconds"))
-    check(ended && nativeSessionId && permissions === (step.option ? 1 : 0))
-    if (stage === "plain answer") check(/^ok[.!]?$/i.test(text.trim()))
-    if (stage === "streamed answer")
-      check(chunks > 1 && text.trim() === Array.from({ length: 30 }, (_, i) => i + 1).join(" "))
-    if (stage === "interrupt mid-turn") check(interrupted)
-    if (stage === "resume memory") check(text.trim().includes(word))
-    if (step.file) {
-      const path = join(cwd, step.file)
-      check(existsSync(path) === (step.option !== "reject_once"))
-      if (step.option === "allow_always") unlinkSync(path)
-    }
-    check(children() > 0)
+    ).pipe(Effect.timeout("120 seconds"))
+    check(ended === 1, "the turn did not end")
+    const seconds = interrupted ? ((Date.now() - interrupted) / 1000).toFixed(1) : undefined
+    const detail = step.verify({ ...seen, seconds })
+    check(processes().agent.length, "the process check sees nothing")
     checkSettings()
-    if (stage === "same-session repeat") {
-      check(grant)
-      const identical = settings().every((snapshot, i) => snapshot.bytes === grant[i].bytes)
-      console.log(
-        identical
-          ? "PASS approval settings byte-identical"
-          : "NOTE user statusLine changed during approval"
-      )
-    }
-    console.log("PASS", stage, "chunks", chunks, "requests", permissions)
+    pass(step.name + (detail ? ` (${detail})` : ""))
   }
+  stage = "close"
+  closing = Date.now()
 })
 
 try {
+  // The settings check has to be able to fail.
+  const planted = join(cwd, "planted")
+  mkdirSync(join(planted, ".claude"), { recursive: true })
+  const permissions = { allow: ["Bash(touch:*)"] }
+  writeFileSync(join(planted, ".claude/settings.local.json"), JSON.stringify({ permissions }))
+  check(writtenRules(planted).project.length === 1, "the settings check sees nothing")
+  rmSync(planted, { recursive: true })
+
+  const status = await runtime.runPromise(Effect.flatMap(ClaudeDriver, (driver) => driver.status))
+  check(status.found && status.loggedIn, "Claude Code is missing or logged out")
+  check(
+    Object.keys(status).every((key) =>
+      ["found", "path", "version", "requiredVersion", "loggedIn", "plan"].includes(key)
+    ),
+    "the status says too much"
+  )
+  pass("status: Claude Code", status.version, "logged in")
+
   await runtime.runPromise(Effect.scoped(run(steps)))
-  stage = "settings"
-  checkSettings()
-  stage = "session close"
-  check(children() === 0)
-  stage = "resume"
+  checkClosed()
   await runtime.runPromise(
     Effect.scoped(
       run([
         {
-          name: "resume memory",
-          prompt: "What code did I ask you to remember? Reply with just the code."
+          name: "resume, with the earlier turn and a notice",
+          prompt:
+            "Reply with two words: the code I asked you to remember, and the word of the day.",
+          context: `The word of the day is ${notice}.`,
+          verify: ({ text }) => {
+            check(text.includes(code), "the earlier turn is forgotten")
+            check(text.includes(notice), "the notice did not arrive")
+          }
         }
       ])
     )
   )
-  stage = "missing resume id"
-  await runtime.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const driver = yield* ClaudeDriver
-        const failure = yield* Effect.flip(
-          driver.open({ cwd, config: driver.defaultConfig, nativeSessionId: randomUUID() })
-        )
-        check(failure._tag === "AgentError" && failure.message.includes("resume"))
-      })
-    )
+  checkClosed()
+
+  stage = "resume of a missing session"
+  closing = Date.now()
+  const driver = await runtime.runPromise(ClaudeDriver)
+  const error = await runtime.runPromise(
+    Effect.flip(Effect.scoped(driver.open({ cwd, config, nativeSessionId: randomUUID() })))
   )
-  console.log("PASS", stage)
+  check(error._tag === "AgentSessionLost", `failed with ${error._tag}`)
+  pass(`${stage} (${error._tag})`)
+
+  stage = "interrupted opening"
+  const opening = new AbortController()
+  setTimeout(() => {
+    closing = Date.now()
+    opening.abort()
+  }, 300)
+  await runtime
+    .runPromise(Effect.scoped(Effect.andThen(driver.open({ cwd, config }), Effect.never)), {
+      signal: opening.signal
+    })
+    .catch(() => {})
+  checkClosed()
+
+  stage = "settings"
   checkSettings()
-  console.log(
-    statusLineChanged ? "PASS settings unchanged except user statusLine" : "PASS settings unchanged"
+  pass(`no permission rule written (${[...offered].join(", ")} offered)`)
+  const after = json(userFiles[0])
+  const changed = Object.keys({ ...userSettingsBefore, ...after }).filter(
+    (key) => JSON.stringify(after[key]) !== JSON.stringify(userSettingsBefore[key])
   )
-  stage = "no leftover child processes"
-  check(children() === 0)
-  console.log("PASS", stage)
-} catch {
-  console.error("FAIL", stage)
+  // Not from the driver, so not a failure: hooks and other sessions do this.
+  if (changed.length) console.log("NOTE user settings changed meanwhile:", changed.join(", "))
+} catch (error) {
+  console.error("FAIL", stage + ":", error instanceof Error ? error.message : "unknown error")
   process.exitCode = 1
 } finally {
   await runtime.dispose()
   rmSync(cwd, { recursive: true, force: true })
+  rmSync(join(claudeHome, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-")), {
+    recursive: true,
+    force: true
+  })
 }

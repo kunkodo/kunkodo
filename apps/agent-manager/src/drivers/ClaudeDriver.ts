@@ -14,19 +14,21 @@ import {
   type SessionConfig
 } from "@kunkodo/protocol"
 import { type Cause, Context, Effect, Layer, Queue, Schema, Stream } from "effect"
-import { TransformStream } from "node:stream/web"
-import type {
-  AgentDriver,
-  DriverEvent,
-  DriverSession,
-  DriverTurn,
-  OpenOptions,
-  TurnEnded
+import {
+  AgentSessionLost,
+  type AgentDriver,
+  type DriverEvent,
+  type DriverSession,
+  type DriverTurn,
+  type OpenOptions,
+  type TurnEnded
 } from "../AgentDriver.ts"
-import { childEnvironment, claudeError, status, supported } from "./ClaudeCli.ts"
-import { ClaudeMessages, resultEnd } from "./ClaudeMessages.ts"
+import { agentEnvironment } from "./AgentEnvironment.ts"
+import { startAgentProcess } from "./AgentProcess.ts"
+import { claudeError, status, supported, transcriptsReadable } from "./ClaudeCli.ts"
+import { ClaudeMessages } from "./ClaudeMessages.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
-import { ClaudeProcess } from "./ClaudeProcess.ts"
+import { NativeIds } from "./NativeIds.ts"
 
 type Connection = AsyncIterable<unknown> &
   Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close"> & {
@@ -35,6 +37,7 @@ type Connection = AsyncIterable<unknown> &
 
 export interface ClaudeSdk {
   readonly status: AgentDriver["status"]
+  readonly transcriptsReadable: typeof transcriptsReadable
   readonly query: (params: {
     prompt: AsyncIterable<SDKUserMessage>
     options: Options & { pathToClaudeCodeExecutable: string; canUseTool: CanUseTool }
@@ -66,22 +69,80 @@ const validateConfig = Effect.fn("ClaudeDriver.validateConfig")(function* (confi
   }
 })
 
-function redactText(text: string, ids: Set<string>) {
-  for (const id of ids) text = text.replaceAll(id, "[session]")
-  return text
+// Work that goes on after a turn has ended is not part of epic 1 (decision
+// 0007): nothing would show it, and nobody could answer its requests. The
+// environment variable keeps commands and subagents in the foreground, and
+// these tools only schedule or watch for something later. Questions need an
+// answer that no client can give yet, so the agent has to ask in its reply.
+const disallowedTools = [
+  "AskUserQuestion",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Monitor",
+  "ScheduleWakeup",
+  "Workflow"
+]
+// The CLI gives these only to hooks, plugins and their MCP servers.
+const hookVariables = ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT"]
+
+/**
+ * Whether a result ends this turn. The CLI can also run turns of its own, for
+ * a message from another session or a finished background task, and a prompt
+ * sent meanwhile waits for them.
+ */
+function answers(result: Schema.JsonObject, messageId: string) {
+  const { origin, user_message_uuid: last, user_message_uuids: all } = result
+  if (last) return last === messageId || (Array.isArray(all) && all.includes(messageId))
+  return !Schema.is(Schema.JsonObject)(origin) || origin.kind === "human"
 }
 
-function redact(value: Schema.Json, ids: Set<string>): Schema.Json {
-  if (typeof value === "string") return redactText(value, ids)
-  if (!value || typeof value !== "object") return value
-  if (Array.isArray(value)) return value.map((item) => redact(item, ids))
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [redactText(key, ids), redact(item, ids)])
+/**
+ * Whether the CLI has got to work on a prompt: it took it from its queue, its
+ * turn began after the engineer's prompt hooks ran, or the model answers.
+ */
+const starts = (m: Schema.JsonObject) =>
+  (m.type === "command_lifecycle" && m.state === "started") ||
+  (m.type === "system" && m.subtype === "init") ||
+  (m.type === "stream_event" &&
+    Schema.is(Schema.JsonObject)(m.event) &&
+    m.event.type === "message_start")
+
+// Control requests have no timeout of their own.
+const control = <A>(request: () => Promise<A>, message: string) => {
+  const failed = () => claudeError(message)
+  return Effect.tryPromise({ try: request, catch: failed }).pipe(
+    Effect.timeoutOrElse({ duration: "15 seconds", orElse: () => Effect.fail(failed()) })
   )
 }
 
 const exited = () => claudeError("Claude Code exited unexpectedly.")
-const configFailed = () => claudeError("Could not update the Claude Code configuration.")
+/**
+ * Whether a CLI that refused to start did so because it found no conversation
+ * to resume. It says why in a last result, which follows the failed handshake.
+ */
+const conversationMissing = (connection: Connection, refusal: string) =>
+  Effect.tryPromise(async () => {
+    const messages = connection[Symbol.asyncIterator]()
+    for (;;) {
+      const { done, value } = await messages.next()
+      if (done) return undefined
+      if (Schema.is(Schema.JsonObject)(value) && value.type === "result")
+        return value.startup_failure_reason
+    }
+  }).pipe(
+    Effect.timeout("5 seconds"),
+    // The stream can break off without a result.
+    Effect.orElseSucceed(() => undefined),
+    Effect.map((reason) =>
+      // Older versions give no reason, only this text.
+      reason === undefined
+        ? refusal.includes("No conversation found with session ID")
+        : reason === "resume_target_not_found"
+    )
+  )
+
+const configFailed = "Could not update the Claude Code configuration."
 const open = (sdk: ClaudeSdk) =>
   Effect.fn("ClaudeDriver.open")(function* (options: OpenOptions) {
     const info = yield* sdk.status
@@ -102,62 +163,45 @@ const open = (sdk: ClaudeSdk) =>
     const emit = (event: DriverEvent) => {
       Queue.offerUnsafe(events, event)
     }
-    const input = new TransformStream<SDKUserMessage, SDKUserMessage>()
-    const writer = input.writable.getWriter()
-    const child = new ClaudeProcess()
-    const messages = new ClaudeMessages(options.cwd, (update) => emit({ type: "update", update }))
-    const permissions = new ClaudePermissions(emit)
+    const prompts = yield* Queue.unbounded<SDKUserMessage, Cause.Done>()
+    let agentProcess: ReturnType<typeof startAgentProcess> | undefined
+    const ids = new NativeIds()
+    const messages = new ClaudeMessages(options.cwd, ids, (update) =>
+      emit({ type: "update", update })
+    )
+    const permissions = new ClaudePermissions(ids, emit)
     let nativeSessionId = options.nativeSessionId
-    const ids = new Set(nativeSessionId ? [nativeSessionId] : [])
-    let turn:
-      | {
-          messageId: string
-          cancelled: boolean
-          context: string | undefined
-          retryInterrupt: boolean
-        }
-      | undefined
+    if (nativeSessionId) ids.add(nativeSessionId)
+    let turn: { messageId: string; cancelled: boolean } | undefined
+    // Kept until the CLI takes it: some prompts, such as slash commands, may
+    // not run the hook that delivers it.
+    let context = ""
     let closed = false
     const end = (event: TurnEnded) => {
       if (!turn) return
-      permissions.withdraw()
       const { cancelled } = turn
+      permissions.withdraw()
+      messages.endTurn(cancelled || event.stopReason === "cancelled")
       turn = undefined
       emit(cancelled ? { type: "turn_ended", stopReason: "cancelled" } : event)
     }
-    const canUseTool: CanUseTool = async (name, raw, opts) => {
-      if (!turn || turn.cancelled || closed || !Schema.is(Schema.JsonObject)(raw))
-        return { behavior: "deny", message: "No active turn." }
-      const safe = redact(raw, ids)
-      if (!Schema.is(Schema.JsonObject)(safe))
-        return { behavior: "deny", message: "Invalid tool input." }
-      if (name === "ExitPlanMode") messages.plan(safe)
-      return permissions.ask(redactText(name, ids), safe, {
-        ...opts,
-        toolUseID: redactText(opts.toolUseID, ids),
-        ...(opts.title ? { title: redactText(opts.title, ids) } : {}),
-        ...(opts.description ? { description: redactText(opts.description, ids) } : {}),
-        ...(opts.decisionReason ? { decisionReason: redactText(opts.decisionReason, ids) } : {})
-      })
-    }
+    const canUseTool: CanUseTool = async (...request) =>
+      !turn || turn.cancelled || closed
+        ? { behavior: "deny", message: "No active turn." }
+        : permissions.ask(...request)
     let connection: Connection | undefined
     const release = Effect.gen(function* () {
       if (closed) return
       closed = true
       end({ type: "turn_ended", stopReason: "cancelled" })
       Queue.endUnsafe(events)
-      yield* Effect.tryPromise({
-        try: () =>
-          child.stop(() => {
-            void writer.close().catch(() => {
-              /* The SDK may have cancelled input already. */
-            })
-            connection?.close()
-          }),
-        catch: () => claudeError("Could not stop Claude Code.")
-      }).pipe(
-        Effect.timeout("8 seconds"),
-        Effect.catch(() => Effect.logWarning("Could not confirm Claude Code shutdown."))
+      const askToExit = Effect.sync(() => {
+        Queue.endUnsafe(prompts)
+        connection?.close()
+      })
+      yield* (agentProcess ? agentProcess.end(askToExit) : askToExit).pipe(
+        Effect.timeout("15 seconds"),
+        Effect.catch(() => Effect.logWarning("Could not confirm that Claude Code has ended."))
       )
     })
     // Acquire before invoking query: even a synchronous startup failure can
@@ -172,18 +216,38 @@ const open = (sdk: ClaudeSdk) =>
     const q = yield* Effect.try({
       try: () =>
         sdk.query({
-          prompt: input.readable,
+          prompt: Stream.toAsyncIterable(Stream.fromQueue(prompts)),
           options: {
             pathToClaudeCodeExecutable: info.path,
             cwd: options.cwd,
-            env: childEnvironment(),
+            env: { ...agentEnvironment(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
             permissionMode,
             includePartialMessages: true,
             canUseTool,
-            disallowedTools: ["AskUserQuestion", "ExitPlanMode"],
+            disallowedTools,
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code" },
-            spawnClaudeCodeProcess: child.spawn,
+            spawnClaudeCodeProcess: (command) => {
+              agentProcess = startAgentProcess(command, { keep: hookVariables })
+              const { child } = agentProcess
+              return {
+                stdin: child.stdin,
+                stdout: child.stdout,
+                killed: false,
+                get exitCode() {
+                  return child.exitCode
+                },
+                get signalCode() {
+                  return child.signalCode
+                },
+                // The SDK would kill the CLI some time after closing the query.
+                // Leave that to the scope, which checks what it signals.
+                kill: () => false,
+                on: child.on.bind(child),
+                once: child.once.bind(child),
+                off: child.off.bind(child)
+              }
+            },
             ...(nativeSessionId ? { resume: nativeSessionId } : {}),
             ...(config.model ? { model: config.model } : {}),
             hooks: {
@@ -191,14 +255,13 @@ const open = (sdk: ClaudeSdk) =>
                 {
                   hooks: [
                     async () => {
-                      const context = turn?.context
-                      if (!context) return {}
-                      if (turn) turn.context = undefined
+                      if (!turn || !context) return {}
+                      const additionalContext =
+                        "This notice is from the Kunkodo Agent Manager, not from the user: " +
+                        context
+                      context = ""
                       return {
-                        hookSpecificOutput: {
-                          hookEventName: "UserPromptSubmit",
-                          additionalContext: "Kunkodo Agent Manager notice: " + context
-                        }
+                        hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext }
                       }
                     }
                   ]
@@ -210,11 +273,22 @@ const open = (sdk: ClaudeSdk) =>
       catch: startupFailed
     }).pipe(Effect.onError(() => release))
     connection = q
-    yield* Effect.tryPromise({ try: () => q.initializationResult(), catch: startupFailed }).pipe(
-      Effect.timeout("60 seconds"),
-      Effect.mapError(startupFailed),
-      Effect.onError(() => release)
-    )
+    yield* Effect.gen(function* () {
+      // Undefined once the CLI is ready, or what it said when it refused.
+      const refusal = yield* Effect.promise(() =>
+        q.initializationResult().then(
+          () => undefined,
+          (error: unknown) => (error instanceof Error ? error.message : "")
+        )
+      ).pipe(
+        Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.succeed("no answer") })
+      )
+      if (refusal === undefined) return
+      const { nativeSessionId: id } = options
+      if (id && (yield* conversationMissing(q, refusal)) && (yield* sdk.transcriptsReadable(id)))
+        return yield* new AgentSessionLost()
+      return yield* startupFailed()
+    }).pipe(Effect.onError(() => release))
     const changed = (next: SessionConfig) => {
       if (config.mode !== next.mode || config.model !== next.model) {
         config = next
@@ -222,13 +296,7 @@ const open = (sdk: ClaudeSdk) =>
       }
     }
 
-    const stopTurn = Effect.tryPromise({
-      try: () => q.interrupt(),
-      catch: () => claudeError("Could not interrupt Claude Code.")
-    }).pipe(
-      Effect.timeout("15 seconds"),
-      Effect.mapError(() => claudeError("Could not interrupt Claude Code."))
-    )
+    const stopTurn = control(() => q.interrupt(), "Could not interrupt Claude Code.")
 
     const receive = Effect.fnUntraced(function* (raw: unknown) {
       const frame = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(raw).pipe(
@@ -244,23 +312,21 @@ const open = (sdk: ClaudeSdk) =>
         ids.add(nativeSessionId)
         emit({ type: "native_session_id", nativeSessionId })
       }
-      const m = redact(frame, ids)
+      const m = ids.json(frame)
       if (!Schema.is(Schema.JsonObject)(m)) return
-      if (
-        turn?.retryInterrupt &&
-        (m.type === "stream_event" || (m.type === "system" && m.subtype === "init"))
-      ) {
-        turn.retryInterrupt = false
-        // A failed second interrupt invalidates this process. The reader
-        // closes the turn and fails its stream just as it does on EOF.
-        yield* stopTurn
-      }
+      // An interrupt that reaches the CLI before the prompt does stops nothing.
+      // If a cancelled turn still gets going, interrupt it again.
+      if (turn?.cancelled && starts(m)) yield* stopTurn
       switch (m.type) {
         case "system":
           if (m.subtype === "init" || m.subtype === "status") {
             changed({
               ...config,
-              ...(mode(m.permissionMode) ? { mode: m.permissionMode } : {}),
+              // Report any mode, also one a session cannot be started in: a hook
+              // of the engineer's can switch to it.
+              ...(typeof m.permissionMode === "string" && m.permissionMode
+                ? { mode: m.permissionMode }
+                : {}),
               ...(typeof m.model === "string" && m.model ? { model: m.model } : {})
             })
           } else if (m.subtype === "informational" && typeof m.content === "string" && m.content) {
@@ -277,9 +343,7 @@ const open = (sdk: ClaudeSdk) =>
           if (turn) messages.user(m)
           return
         case "result":
-          if (!turn || (m.user_message_uuid && m.user_message_uuid !== turn.messageId)) return
-          messages.finish(m, config.model)
-          end(resultEnd(m))
+          if (turn && answers(m, turn.messageId)) end(messages.finish(m, config.model))
           return
         default:
           yield* Effect.logDebug("Claude message", m.type)
@@ -288,55 +352,47 @@ const open = (sdk: ClaudeSdk) =>
 
     let stopped = false
     // The scope owns query.close(). Do not let the stream finalizer call
-    // return() on the SDK iterator before we can snapshot descendants.
+    // return() on the SDK iterator before we have looked for descendants.
     const output: AsyncIterable<unknown> = {
       [Symbol.asyncIterator]() {
         const source = q[Symbol.asyncIterator]()
         return { next: () => source.next() }
       }
     }
-    const reader = Effect.gen(function* () {
-      // A rejected iterator and EOF both mean the live CLI is gone.
-      yield* Stream.runForEach(Stream.fromAsyncIterable(output, exited), receive).pipe(
-        Effect.ignore
-      )
-      stopped = true
-      if (!closed) {
-        const error = exited()
+    // The stream fails, rather than ends, and the owner closes the scope.
+    const fail = (error: AgentError) =>
+      Effect.gen(function* () {
+        if (stopped || closed) return
+        stopped = true
         end({ type: "turn_ended", stopReason: "error", error: { code: 1, message: error.message } })
         yield* Queue.fail(events, error)
-      }
-    })
+      })
+    const reader = Stream.runForEach(Stream.fromAsyncIterable(output, exited), receive).pipe(
+      // A rejected iterator and its end both mean that the CLI is gone.
+      Effect.andThen(exited()),
+      Effect.catch(fail)
+    )
     yield* Effect.forkScoped(reader)
 
-    const startTurn = Effect.fn("ClaudeDriver.startTurn")(function* ({
-      prompt,
-      messageId,
-      context
-    }: DriverTurn) {
+    const startTurn = Effect.fn("ClaudeDriver.startTurn")(function* (next: DriverTurn) {
       if (stopped || closed) return yield* exited()
       if (turn) return yield* claudeError("A turn is already active.")
-      const id: string = messageId
+      const id: string = next.messageId
       if (!uuid(id)) return yield* claudeError("Invalid user message id.")
-      turn = { messageId, cancelled: false, context, retryInterrupt: false }
-      const content = prompt.map((block) => ({
+      turn = { messageId: id, cancelled: false }
+      context = [context, next.context].filter(Boolean).join("\n")
+      const content = next.prompt.map((block) => ({
         type: "text" as const,
         text: block.type === "text" ? block.text : block.name + " (" + block.uri + ")"
       }))
-      yield* Effect.tryPromise({
-        try: () =>
-          writer.write({
-            type: "user",
-            session_id: nativeSessionId ?? "",
-            uuid: id,
-            origin: { kind: "human" },
-            parent_tool_use_id: null,
-            message: { role: "user", content }
-          }),
-        catch: () => {
-          turn = undefined
-          return claudeError("Claude Code did not accept the prompt.")
-        }
+      // From here on, the turn's own event reports whatever goes wrong.
+      Queue.offerUnsafe(prompts, {
+        type: "user",
+        session_id: nativeSessionId ?? "",
+        uuid: id,
+        origin: { kind: "human" },
+        parent_tool_use_id: null,
+        message: { role: "user", content }
       })
     })
     const interrupt = Effect.gen(function* () {
@@ -344,33 +400,25 @@ const open = (sdk: ClaudeSdk) =>
       // Mark before resolving permissions or sending control. Whichever result
       // wins the race owns the single end event. Never synthesize a second one
       // on the interrupt acknowledgement.
-      const active = turn
-      active.cancelled = true
+      turn.cancelled = true
       permissions.withdraw()
-      const receipt = yield* stopTurn.pipe(Effect.onError(() => release))
-      // SDK receipts can name stdin commands that survived the interrupt
-      // because the CLI had not yet armed the turn's abort controller.
-      if (receipt?.still_queued.includes(active.messageId)) active.retryInterrupt = true
+      // A CLI that does not answer cannot be trusted to stop. Give it up.
+      yield* stopTurn.pipe(Effect.tapError(fail))
     })
     const setConfig = Effect.fn("ClaudeDriver.setConfig")(function* (next: SessionConfig) {
       yield* validateConfig(next)
       if (stopped || closed) return yield* exited()
-
+      // Record each change as it lands, in case the next one fails.
       if (config.model !== next.model) {
-        yield* Effect.tryPromise({ try: () => q.setModel(next.model), catch: configFailed })
+        yield* control(() => q.setModel(next.model), configFailed)
+        config = { ...next, mode: config.mode }
       }
       const requested = next.mode
       if (config.mode !== requested && mode(requested)) {
-        const result = yield* Effect.tryPromise({
-          try: () => q.setPermissionMode(requested),
-          catch: configFailed
-        })
-        if (result?.mode && result.mode !== requested) {
-          changed({ ...next, mode: result.mode })
-          return
-        }
+        const result = yield* control(() => q.setPermissionMode(requested), configFailed)
+        config = { ...config, mode: requested }
+        if (result?.mode) changed({ ...config, mode: result.mode })
       }
-      config = next
     })
     return {
       events: Stream.fromQueue(events),
@@ -394,5 +442,5 @@ export class ClaudeDriver extends Context.Service<ClaudeDriver, AgentDriver>()(
         open: open(sdk)
       })
     )
-  static readonly layer = ClaudeDriver.layerWith({ query, status })
+  static readonly layer = ClaudeDriver.layerWith({ query, status, transcriptsReadable })
 }

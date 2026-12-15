@@ -6,8 +6,9 @@ import {
   type ToolKind
 } from "@kunkodo/protocol"
 import { Schema } from "effect"
-import { relative, resolve } from "node:path"
+import { resolve } from "node:path"
 import type { DriverUpdate, TurnEnded } from "../AgentDriver.ts"
+import type { NativeIds } from "./NativeIds.ts"
 
 // Validate just the fields consumed here. The installed CLI can be newer
 // than the SDK. In particular, new block and system message types are common.
@@ -65,7 +66,7 @@ const end = (stopReason: Exclude<TurnEnded["stopReason"], "error">): TurnEnded =
   type: "turn_ended",
   stopReason
 })
-export function resultEnd(m: Schema.JsonObject): TurnEnded {
+export function resultEnd(m: Schema.JsonObject, cause?: string): TurnEnded {
   if (m.terminal_reason === "aborted_streaming" || m.terminal_reason === "aborted_tools")
     return end("cancelled")
   if (m.subtype === "error_max_turns") return end("max_turn_requests")
@@ -78,7 +79,7 @@ export function resultEnd(m: Schema.JsonObject): TurnEnded {
       ? "Claude reached its budget limit."
       : m.subtype === "error_max_structured_output_retries"
         ? "Claude could not produce structured output."
-        : "Claude Code failed to complete the turn."
+        : "Claude Code failed to complete the turn" + (cause ? " (" + cause + ")." : ".")
   return {
     type: "turn_ended",
     stopReason: "error",
@@ -89,24 +90,74 @@ export function resultEnd(m: Schema.JsonObject): TurnEnded {
 interface Tool {
   name: string
   input: Schema.JsonObject
+  /** Called by a subagent, whose todo list is not the session's. */
+  nested: boolean
 }
 interface Task {
   content: string
   status: string
   priority: "medium"
 }
+/** A block of the current message whose text arrived in pieces. */
+interface Streamed {
+  index: number
+  thought: boolean
+  sent: string
+  held: string
+}
 
+// Paths in a git_patch are absolute and have no a/ or b/ prefix (ACP v2).
+// Git quotes the ones with unusual characters, byte by byte.
+function quote(path: string) {
+  if (/^[ !#-[\]-~]*$/.test(path)) return path
+  const bytes = [...Buffer.from(path)].map((byte) =>
+    byte < 32 || byte > 126 || byte === 34 || byte === 92
+      ? "\\" + byte.toString(8).padStart(3, "0")
+      : String.fromCharCode(byte)
+  )
+  return '"' + bytes.join("") + '"'
+}
+
+function gitPatch(path: string, created: boolean, hunks: string) {
+  const name = quote(path)
+  return (
+    `diff --git ${name} ${name}\n` +
+    (created ? "new file mode 100644\n--- /dev/null\n" : `--- ${name}\n`) +
+    `+++ ${name}\n${hunks}`
+  )
+}
+
+function createdHunk(content: string) {
+  const lines = content.split("\n")
+  const complete = lines.at(-1) === ""
+  if (complete) lines.pop()
+  if (!lines.length) return ""
+  return (
+    `@@ -0,0 +1,${lines.length} @@\n` +
+    lines.map((line) => `+${line}\n`).join("") +
+    (complete ? "" : "\\ No newline at end of file\n")
+  )
+}
+
+/**
+ * Turns the CLI's messages into updates. Their native ids are already hidden,
+ * except where the pieces of a streamed text only join up here.
+ */
 export class ClaudeMessages {
   private readonly cwd: string
+  private readonly ids: NativeIds
   private readonly update: (update: DriverUpdate) => void
   private readonly tools = new Map<string, Tool>()
   private readonly tasks = new Map<string, Task>()
-  private readonly streams = new Map<string, string>()
-  private readonly partials = new Map<string, Map<number, string>>()
+  private streaming = ""
+  private readonly streamed = new Map<string, Streamed[]>()
   private lastUsage: number | undefined
+  /** Why the last model request failed, as one of the CLI's error codes. */
+  private failure: string | undefined
 
-  constructor(cwd: string, update: (update: DriverUpdate) => void) {
+  constructor(cwd: string, ids: NativeIds, update: (update: DriverUpdate) => void) {
     this.cwd = cwd
+    this.ids = ids
     this.update = update
   }
 
@@ -125,63 +176,59 @@ export class ClaudeMessages {
 
   partial(m: Schema.JsonObject) {
     const event = m.event
-    if (!object(event)) return
-    const parent = text(m.parent_tool_use_id) ? m.parent_tool_use_id : ""
+    if (!object(event) || text(m.parent_tool_use_id)) return
     if (event.type === "message_start" && object(event.message) && text(event.message.id)) {
-      this.streams.set(parent, event.message.id)
+      this.streaming = event.message.id
       return
     }
-    const id = this.streams.get(parent)
-    if (
-      !id ||
-      event.type !== "content_block_delta" ||
-      !object(event.delta) ||
-      !natural(event.index)
-    )
+    if (event.type !== "content_block_delta" || !object(event.delta) || !natural(event.index))
       return
     const { delta, index } = event
     const thought = delta.type === "thinking_delta"
     const value = thought ? delta.thinking : delta.type === "text_delta" ? delta.text : undefined
-    if (!text(value)) return
-    let blocks = this.partials.get(id)
-    if (!blocks) {
-      blocks = new Map()
-      this.partials.set(id, blocks)
-    }
-    blocks.set(index, (blocks.get(index) ?? "") + value)
-    this.chunk(id, thought, value)
+    if (!text(value) || !this.streaming) return
+    const blocks = this.streamed.get(this.streaming) ?? []
+    this.streamed.set(this.streaming, blocks)
+    let block = blocks.find((candidate) => candidate.index === index)
+    if (!block) blocks.push((block = { index, thought, sent: "", held: "" }))
+    const [safe, held] = this.ids.stream(block.held + value)
+    block.held = held
+    block.sent += safe
+    this.chunk(this.streaming, thought, safe)
   }
 
   assistant(m: Schema.JsonObject) {
     const msg = m.message
     if (!object(msg) || !text(msg.id) || !array(msg.content)) return
-    // The CLI may send one full block before its content_block_stop, or
-    // several blocks in one frame. Consume only the matching streamed prefix.
-    const blocks = this.partials.get(msg.id)
-    for (const [index, b] of msg.content.entries()) {
+    const nested = text(m.parent_tool_use_id)
+    for (const b of msg.content) {
       if (!object(b)) continue
       if (b.type === "tool_use" && text(b.id) && text(b.name) && object(b.input)) {
-        this.tools.set(b.id, { name: b.name, input: b.input })
+        this.tools.set(b.id, { name: b.name, input: b.input, nested })
         this.update({
           sessionUpdate: "tool_call_update",
           ...toolCall(ToolCallId.make(b.id), b.name, b.input),
           status: "in_progress"
         })
-        if (b.name === "ExitPlanMode") this.plan(b.input)
         continue
       }
+      // A subagent's words are for the agent that called it, not the user.
       const thought = b.type === "thinking"
       const value = thought ? b.thinking : b.type === "text" ? b.text : undefined
-      if (typeof value !== "string" || !value) continue
-      const blockIndex =
-        msg.content.length === 1 && blocks?.size ? ([...blocks.keys()].at(-1) ?? index) : index
-      const prefix = blocks?.get(blockIndex)
-      if (prefix && value.startsWith(prefix)) {
-        blocks?.delete(blockIndex)
-        this.chunk(msg.id, thought, value.slice(prefix.length))
-      } else this.chunk(msg.id, thought, value)
+      if (nested || typeof value !== "string") continue
+      // The CLI repeats each streamed block whole, usually alone in a message,
+      // so its position there says nothing. Blocks of one kind keep their
+      // order. Send only what streaming has not, and nothing if they differ.
+      const blocks = this.streamed.get(msg.id) ?? []
+      const at = blocks.findIndex((candidate) => candidate.thought === thought)
+      const [block] = at < 0 ? [] : blocks.splice(at, 1)
+      if (!block) this.chunk(msg.id, thought, value)
+      else if (value.startsWith(block.sent))
+        this.chunk(msg.id, thought, value.slice(block.sent.length))
     }
-    if (!m.parent_tool_use_id) this.lastUsage = tokenCount(msg.usage) ?? this.lastUsage
+    if (nested) return
+    this.lastUsage = tokenCount(msg.usage) ?? this.lastUsage
+    this.failure = text(m.error) ? m.error : undefined
   }
 
   user(m: Schema.JsonObject) {
@@ -217,39 +264,36 @@ export class ClaudeMessages {
     }
   }
 
-  private success(toolCallId: ToolCallId, { name, input }: Tool, out: Schema.JsonObject) {
+  private success(toolCallId: ToolCallId, { name, input, nested }: Tool, out: Schema.JsonObject) {
     if (name === "Edit" || name === "Write" || name === "NotebookEdit") {
       const file = out.filePath ?? input.file_path ?? input.notebook_path
       if (!text(file) || out.staged) return
       const path = resolve(this.cwd, file)
-      const operation = out.type === "create" ? "add" : "modify"
-      const hunks = patch(out.structuredPatch) ? out.structuredPatch : []
-      const nameInRepo = relative(this.cwd, path)
-      const safePath = nameInRepo && !nameInRepo.startsWith("../") && !/[\r\n\t]/.test(nameInRepo)
-      const body = hunks
-        .map(
-          (h) =>
-            `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join("\n")}\n`
-        )
-        .join("")
-      const from = operation === "add" ? "/dev/null" : "a/" + nameInRepo
+      const created = out.type === "create"
+      // A hook can change what is written, so the result goes first.
+      const content = out.content ?? input.content
+      const hunks =
+        created && typeof content === "string"
+          ? createdHunk(content)
+          : (patch(out.structuredPatch) ? out.structuredPatch : [])
+              .map(
+                (h) =>
+                  `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join("\n")}\n`
+              )
+              .join("")
       this.update({
         sessionUpdate: "tool_call_content_chunk",
         toolCallId,
         content: {
           type: "diff",
-          changes: [{ path, operation }],
-          ...(body && safePath
-            ? {
-                patch: {
-                  format: "git_patch",
-                  text: `--- ${from}\n+++ b/${nameInRepo}\n${body}`
-                }
-              }
+          changes: [{ path, operation: created ? "add" : "modify" }],
+          ...(hunks || created
+            ? { patch: { format: "git_patch", text: gitPatch(path, created, hunks) } }
             : {})
         }
       })
-    } else if (name === "TodoWrite" && todos(input.todos)) {
+    } else if (nested) return
+    else if (name === "TodoWrite" && todos(input.todos)) {
       this.update({
         sessionUpdate: "plan_update",
         plan: {
@@ -262,8 +306,7 @@ export class ClaudeMessages {
           }))
         }
       })
-    } else if (name === "ExitPlanMode") this.plan(out)
-    else if (name === "TaskCreate" || name === "TaskUpdate" || name === "TaskList") {
+    } else if (name === "TaskCreate" || name === "TaskUpdate" || name === "TaskList") {
       if (out.success === false) return
       if (name === "TaskList" && array(out.tasks)) this.tasks.clear()
       for (const task of name === "TaskList" && array(out.tasks)
@@ -277,8 +320,12 @@ export class ClaudeMessages {
           continue
         }
         const old = this.tasks.get(id)
+        // Created before this process resumed the session: its name is unknown
+        // until the agent lists the tasks.
+        const content = text(task.subject) ? task.subject : old?.content
+        if (!content) return
         this.tasks.set(id, {
-          content: text(task.subject) ? task.subject : (old?.content ?? id),
+          content,
           status: taskStatus(task.status) ? task.status : (old?.status ?? "pending"),
           priority: "medium"
         })
@@ -290,35 +337,35 @@ export class ClaudeMessages {
     }
   }
 
-  plan(data: Schema.JsonObject) {
-    if (text(data.plan))
-      this.update({
-        sessionUpdate: "plan_update",
-        plan: {
-          type: "markdown",
-          planId: PlanId.make("plan"),
-          content: data.plan,
-          ...(text(data.filePath) ? { path: data.filePath } : {})
-        }
-      })
-  }
-
+  /** The turn's result. Reports its usage and says how it ended. */
   finish(m: Schema.JsonObject, model?: string) {
     const usage = object(m.modelUsage) ? m.modelUsage : {}
     const current = (model ? usage[model] : undefined) ?? Object.values(usage)[0]
     const used = this.lastUsage ?? tokenCount(m.usage)
-    this.update({
-      sessionUpdate: "usage_update",
+    const report = {
       ...(used !== undefined ? { used } : {}),
       ...(object(current) && natural(current.contextWindow) ? { size: current.contextWindow } : {}),
       ...(typeof m.total_cost_usd === "number"
         ? { cost: { amount: m.total_cost_usd, currency: "USD" } }
         : {})
-    })
-    this.lastUsage = undefined
+    }
+    if (Object.keys(report).length) this.update({ sessionUpdate: "usage_update", ...report })
+    return resultEnd(m, this.failure)
+  }
+
+  /** Called once as each turn ends, whatever ended it. */
+  endTurn(cancelled: boolean) {
+    for (const id of this.tools.keys())
+      this.update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: ToolCallId.make(id),
+        status: cancelled ? "cancelled" : "failed"
+      })
     this.tools.clear()
-    this.partials.clear()
-    this.streams.clear()
+    this.streamed.clear()
+    this.streaming = ""
+    this.lastUsage = undefined
+    this.failure = undefined
   }
 }
 

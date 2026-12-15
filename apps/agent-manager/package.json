@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "live:claude": "vite build && node scripts/claude-live.mjs",
+    "live:claude": "vite build --config vite.live.config.ts --logLevel warn && node scripts/claude-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "typecheck": "effect-tsgo tsc --noEmit"

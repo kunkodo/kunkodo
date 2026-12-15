@@ -1,9 +1,10 @@
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { assert, it } from "@effect/vitest"
-import type { PermissionOutcome as Outcome } from "@kunkodo/protocol"
+import { PlanId, type PermissionOutcome as Outcome } from "@kunkodo/protocol"
 import { Effect, Fiber } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
+import { NativeIds } from "./NativeIds.ts"
 
 const rule: PermissionUpdate = {
   type: "addRules",
@@ -11,13 +12,15 @@ const rule: PermissionUpdate = {
   rules: [{ toolName: "Bash", ruleContent: "touch:*" }],
   destination: "localSettings"
 }
+const ids = new NativeIds()
+ids.add("native-id")
 const request = Effect.fn("request")(function* (
   suggestions: PermissionUpdate[],
   name = "Bash",
   suppressAlwaysAllowRule = false
 ) {
   const events: DriverEvent[] = []
-  const permissions = new ClaudePermissions((e) => events.push(e))
+  const permissions = new ClaudePermissions(ids, (e) => events.push(e))
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
     Effect.tryPromise(() =>
@@ -91,12 +94,82 @@ it.effect(
       assert.notInclude(suppressed.options, "allow_always")
       yield* suppressed.respond(selected("allow_always"))
       assert.strictEqual((yield* suppressed.result)?.behavior, "deny")
-      for (const name of ["AskUserQuestion", "ExitPlanMode"]) {
-        const r = yield* request([rule], name)
-        assert.strictEqual((yield* r.result)?.behavior, "deny")
-        assert.lengthOf(r.events, 0)
-      }
+      const question = yield* request([rule], "AskUserQuestion")
+      assert.strictEqual((yield* question.result)?.behavior, "deny")
+      assert.lengthOf(question.events, 0)
     })
+)
+
+it.effect("names what allow always grants, and hides native ids in all that it shows", () =>
+  Effect.gen(function* () {
+    const events: DriverEvent[] = []
+    const permissions = new ClaudePermissions(ids, (e) => events.push(e))
+    const answer = yield* Effect.forkChild(
+      Effect.tryPromise((signal) =>
+        permissions.ask(
+          "Read",
+          { file_path: "/t/native-id/x" },
+          {
+            toolUseID: "tool",
+            requestId: "req",
+            signal,
+            title: "Read /t/native-id/x?",
+            description: "in native-id",
+            suggestions: [
+              {
+                type: "addRules",
+                behavior: "allow",
+                rules: [{ toolName: "Read", ruleContent: "//t/native-id/**" }],
+                destination: "userSettings"
+              }
+            ]
+          }
+        )
+      ),
+      { startImmediately: true }
+    )
+    const [event] = events
+    if (event?.type !== "permission_requested") return assert.fail("no request")
+    assert.notInclude(JSON.stringify(event), "native-id")
+    assert.strictEqual(event.options[2]?.name, "Allow Read(//t/[session]/**) for this session")
+    yield* event.answer(selected("allow_always"))
+    // The grant itself has to match the real path.
+    assert.deepStrictEqual(yield* Fiber.join(answer), {
+      behavior: "allow",
+      updatedPermissions: [
+        {
+          type: "addRules",
+          behavior: "allow",
+          rules: [{ toolName: "Read", ruleContent: "//t/native-id/**" }],
+          destination: "session"
+        }
+      ]
+    })
+  })
+)
+
+it.effect("shows a plan and never approves leaving plan mode", () =>
+  Effect.gen(function* () {
+    const events: DriverEvent[] = []
+    const permissions = new ClaudePermissions(ids, (e) => events.push(e))
+    const result = yield* Effect.tryPromise((signal) =>
+      permissions.ask(
+        "ExitPlanMode",
+        { plan: "# Plan" },
+        { toolUseID: "tool", requestId: "req", signal }
+      )
+    )
+    assert.strictEqual(result?.behavior, "deny")
+    assert.deepStrictEqual(events, [
+      {
+        type: "update",
+        update: {
+          sessionUpdate: "plan_update",
+          plan: { type: "markdown", planId: PlanId.make("plan"), content: "# Plan" }
+        }
+      }
+    ])
+  })
 )
 
 it.effect("SDK abort withdraws the request and invalidates its answer", () =>

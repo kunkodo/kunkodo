@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import type { CanUseTool, SDKUserMessage, Query } from "@anthropic-ai/claude-agent-sdk"
 import { it } from "@effect/vitest"
 import { AgentError, UserMessageId, type AgentStatus } from "@kunkodo/protocol"
-import { Effect, Fiber, type Scope, Stream } from "effect"
+import { Effect, Fiber, type Schema, type Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
+import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverSession, DriverTurn } from "../AgentDriver.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
@@ -37,15 +39,24 @@ const untilEnd = (session: DriverSession) =>
 
 class TestSdk implements ClaudeSdk {
   status = Effect.succeed<AgentStatus>(status)
+  readable = true
+  transcriptsReadable = () => Effect.succeed(this.readable)
   options!: Parameters<ClaudeSdk["query"]>[0]["options"]
   output!: ReadableStreamDefaultController<unknown>
   inputs: SDKUserMessage[] = []
+  received = Effect.fnUntraced(
+    function* (this: TestSdk, count: number) {
+      while (this.inputs.length < count) yield* Effect.promise(() => setImmediate())
+      return this.inputs
+    }.bind(this)
+  )
   calls: string[] = []
   initialize = async (): Promise<unknown> => ({})
   interrupt: Query["interrupt"] = async () => {
     this.calls.push("interrupt")
     return undefined
   }
+  setMode: Query["setPermissionMode"] = async (mode) => ({ mode })
   query: ClaudeSdk["query"] = ({ prompt, options }) => {
     this.calls.push("query")
     this.options = options
@@ -62,9 +73,9 @@ class TestSdk implements ClaudeSdk {
       [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
       initializationResult: this.initialize,
       interrupt: () => this.interrupt(),
-      setPermissionMode: async (mode) => {
+      setPermissionMode: (mode) => {
         this.calls.push(mode)
-        return { mode }
+        return this.setMode(mode)
       },
       setModel: async (model) => {
         this.calls.push(model ?? "default")
@@ -108,7 +119,7 @@ test("uses the installed executable, sends context by hook and reuses one query"
           includePartialMessages: true
         })
         yield* session.startTurn(turn)
-        assert.partialDeepStrictEqual(sdk.inputs[0], {
+        assert.partialDeepStrictEqual((yield* sdk.received(1))[0], {
           uuid: messageId,
           origin: { kind: "human" },
           message: {
@@ -136,7 +147,10 @@ test("uses the installed executable, sends context by hook and reuses one query"
           catch: sdkFailure
         })
         assert.partialDeepStrictEqual(context, {
-          hookSpecificOutput: { additionalContext: "Kunkodo Agent Manager notice: restarted" }
+          hookSpecificOutput: {
+            additionalContext:
+              "This notice is from the Kunkodo Agent Manager, not from the user: restarted"
+          }
         })
         sdk.output.enqueue({ ...ok, session_id: "first-id" })
         assert.deepEqual((yield* untilEnd(session))[0], {
@@ -150,7 +164,7 @@ test("uses the installed executable, sends context by hook and reuses one query"
           type: "native_session_id",
           nativeSessionId: "second-id"
         })
-        assert.equal(sdk.inputs.length, 2)
+        assert.equal((yield* sdk.received(2)).length, 2)
       })
     )
     assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
@@ -181,13 +195,62 @@ test("checks presence, version and login before spawning", (sdk, driver) =>
     assert.deepEqual(sdk.calls, [])
   }))
 
-test("does not fall back to a new session on failed resume or leak its id", (sdk, driver) =>
+// What the CLI does when it cannot resume: the handshake fails, then a last
+// result says why, and the stream ends.
+const refuse = (sdk: TestSdk, message: string, result?: Schema.JsonObject) => {
+  sdk.initialize = async () => {
+    if (result) sdk.output.enqueue({ type: "result", subtype: "error_during_execution", ...result })
+    sdk.output.close()
+    return Promise.reject(new Error(message))
+  }
+}
+const missing = "No conversation found with session ID: secret-id"
+const resume = { ...openOptions, nativeSessionId: "secret-id" }
+
+test("tells a lost conversation from every other failure to resume", (sdk, driver) =>
   Effect.gen(function* () {
-    sdk.initialize = async () => Promise.reject(new Error("missing secret-id"))
-    const error = yield* Effect.flip(driver.open({ ...openOptions, nativeSessionId: "secret-id" }))
-    assert.equal(error._tag, "AgentError")
-    assert.ok(!error.message.includes("secret-id"))
-    assert.equal(sdk.options.resume, "secret-id")
+    for (const [message, result, tag] of [
+      [missing, { startup_failure_reason: "resume_target_not_found" }, "AgentSessionLost"],
+      ["reworded", { startup_failure_reason: "resume_target_not_found" }, "AgentSessionLost"],
+      // An older CLI gives no reason.
+      [missing, {}, "AgentSessionLost"],
+      [missing, undefined, "AgentSessionLost"],
+      [missing, { startup_failure_reason: "worktree_unverified" }, "AgentError"],
+      ["network", { startup_failure_reason: "org_verify_failed" }, "AgentError"],
+      ["exited with code 1", undefined, "AgentError"]
+    ] as const) {
+      sdk.calls = []
+      refuse(sdk, message, result)
+      const error = yield* Effect.flip(Effect.scoped(driver.open(resume)))
+      assert.equal(error._tag, tag, message)
+      assert.ok(!JSON.stringify(error).includes("secret-id"))
+      assert.equal(sdk.options.resume, "secret-id")
+      // One attempt, and its process is ended. The manager decides what next.
+      assert.deepEqual(sdk.calls, ["query", "close"])
+    }
+  }))
+
+test("a conversation that is only out of reach is not lost", (sdk, driver) =>
+  Effect.gen(function* () {
+    sdk.readable = false
+    refuse(sdk, missing, { startup_failure_reason: "resume_target_not_found" })
+    assert.equal((yield* Effect.flip(driver.open(resume)))._tag, "AgentError")
+  }))
+
+test("a new session cannot be lost", (sdk, driver) =>
+  Effect.gen(function* () {
+    refuse(sdk, missing, { startup_failure_reason: "resume_target_not_found" })
+    assert.equal((yield* Effect.flip(driver.open(openOptions)))._tag, "AgentError")
+  }))
+
+test("a CLI that hangs while resuming keeps the session", (sdk, driver) =>
+  Effect.gen(function* () {
+    sdk.initialize = () => new Promise(() => {})
+    const opening = yield* Effect.forkChild(Effect.flip(driver.open(resume)), {
+      startImmediately: true
+    })
+    yield* TestClock.adjust("70 seconds")
+    assert.equal((yield* Fiber.join(opening))._tag, "AgentError")
     assert.deepEqual(sdk.calls, ["query", "close"])
   }))
 
@@ -265,10 +328,7 @@ test("an interrupt racing a natural result wins once, even before its receipt", 
     )
     receipt.resolve(undefined)
     yield* Fiber.join(fiber)
-    assert.deepEqual(events, [
-      { type: "update", update: { sessionUpdate: "usage_update" } },
-      { type: "turn_ended", stopReason: "cancelled" }
-    ])
+    assert.deepEqual(events, [{ type: "turn_ended", stopReason: "cancelled" }])
     assert.deepEqual(sdk.calls, ["query", "interrupt"])
   }))
 
@@ -302,7 +362,6 @@ test("interrupt withdraws pending permission, rejects late approval and cancels 
     assert.partialDeepStrictEqual(events, [
       { type: "permission_requested" },
       { type: "permission_withdrawn", toolCallId: "tool" },
-      { type: "update" },
       { type: "turn_ended", stopReason: "cancelled" }
     ])
     if (events[0]?.type === "permission_requested")
@@ -320,15 +379,13 @@ test("interruption during initialization closes the partially opened process", (
     pending.resolve({})
   }))
 
-test("an interrupt that misses a queued command is retried when its turn starts", (sdk, driver) =>
+test("an interrupt that overtakes its prompt is repeated when the turn starts", (sdk, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
-    sdk.interrupt = async () => {
-      sdk.calls.push("interrupt")
-      return { still_queued: [messageId] }
-    }
     yield* session.startTurn(turn)
     yield* session.interrupt
+    sdk.output.enqueue({ type: "command_lifecycle", state: "queued" })
+    sdk.output.enqueue({ type: "command_lifecycle", state: "started" })
     sdk.output.enqueue({ type: "system", subtype: "init" })
     sdk.output.enqueue({
       type: "stream_event",
@@ -339,7 +396,103 @@ test("an interrupt that misses a queued command is retried when its turn starts"
       type: "turn_ended",
       stopReason: "cancelled"
     })
-    assert.deepEqual(sdk.calls, ["query", "interrupt", "interrupt"])
+    assert.deepEqual(sdk.calls, ["query", ...Array.from({ length: 4 }, () => "interrupt")])
+    // A turn nobody cancelled is left alone.
+    yield* session.startTurn(turn)
+    sdk.output.enqueue({ type: "system", subtype: "init" })
+    sdk.output.enqueue(ok)
+    assert.partialDeepStrictEqual((yield* untilEnd(session)).at(-1), { stopReason: "end_turn" })
+    assert.equal(sdk.calls.length, 5)
+  }))
+
+test("a CLI that does not answer an interrupt ends the turn and fails the stream", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.interrupt = () => new Promise(() => {})
+    const stopping = yield* Effect.forkChild(Effect.flip(session.interrupt), {
+      startImmediately: true
+    })
+    yield* TestClock.adjust("15 seconds")
+    assert.equal((yield* Fiber.join(stopping))._tag, "AgentError")
+    const events: unknown[] = []
+    yield* Effect.flip(
+      Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event)))
+    )
+    assert.deepEqual(events, [{ type: "turn_ended", stopReason: "cancelled" }])
+  }))
+
+test("giving up on an interrupt request does not end the process", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.interrupt = () => new Promise(() => {})
+    yield* Fiber.interrupt(yield* Effect.forkChild(session.interrupt, { startImmediately: true }))
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepEqual(sdk.calls, ["query"])
+  }))
+
+test("the result of a turn the CLI started itself does not end the user's turn", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const { user_message_uuid: _, ...anonymous } = ok
+    sdk.output.enqueue({ ...anonymous, origin: { kind: "task-notification" } })
+    sdk.output.enqueue({ ...ok, user_message_uuid: "another" })
+    sdk.output.enqueue({
+      type: "assistant",
+      message: { id: "reply", content: [{ type: "text", text: "mine" }] }
+    })
+    // Merged with a later message, the turn still answers this one.
+    sdk.output.enqueue({
+      ...ok,
+      user_message_uuid: "another",
+      user_message_uuids: [messageId, "another"]
+    })
+    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+      { update: { content: { text: "mine" } } },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
+    // A result that names no message, such as a fatal error, does end it.
+    yield* session.startTurn(turn)
+    sdk.output.enqueue({ type: "result", subtype: "error_during_execution", is_error: true })
+    assert.partialDeepStrictEqual(yield* untilEnd(session), [{ stopReason: "error" }])
+  }))
+
+test("context waits for a prompt that runs the hook", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue(ok)
+    yield* untilEnd(session)
+    yield* session.startTurn({ messageId, prompt: turn.prompt })
+    const hook = sdk.options.hooks?.UserPromptSubmit?.[0]?.hooks[0]
+    if (!hook) return yield* sdkFailure()
+    const input = {
+      hook_event_name: "UserPromptSubmit",
+      session_id: "",
+      transcript_path: "",
+      cwd: "/repo",
+      prompt: ""
+    } as const
+    const deliver = Effect.tryPromise({
+      try: (signal) => hook(input, undefined, { signal }),
+      catch: sdkFailure
+    })
+    assert.match(JSON.stringify(yield* deliver), /not from the user: restarted/)
+    assert.deepEqual(yield* deliver, {})
+  }))
+
+test("a config change that half fails is reported and can be retried", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    sdk.setMode = async () => Promise.reject(new Error("refused"))
+    const next = { model: "sonnet", mode: "plan" }
+    assert.equal((yield* Effect.flip(session.setConfig(next)))._tag, "AgentError")
+    sdk.setMode = async () => ({ mode: "plan" })
+    yield* session.setConfig(next)
+    assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "plan"])
   }))
 
 test("idle process exit fails the stream without inventing a turn", (sdk, driver) =>

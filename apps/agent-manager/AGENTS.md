@@ -64,20 +64,32 @@ over WebSocket, its SQLite store, and the browser UI.
   ordering, persistence, permission ids and session state. Give each open
   process its own scope and consume its events once. Match a withdrawn
   permission by tool call id. Keep native session ids inside the manager.
-  - `ClaudeDriver.layer` runs installed Claude Code 2.1.326 or newer. Set
-    `KUNKODO_CLAUDE_PATH` to an absolute executable path to override PATH and
-    the desktop install locations. The SDK loads user, project and local
-    settings with the Claude Code prompt. Permission modes are `default`,
-    `acceptEdits`, `plan` and `dontAsk`. A session grant lasts for the live CLI
-    process. The driver hides interactive questions and plan exit until the
-    client can handle them.
+  - When `events` fails, the process is gone or given up: close its scope, which
+    also ends what it left behind.
+  - `ClaudeDriver.layer` runs the installed Claude Code, 2.1.326 or newer. Set
+    `KUNKODO_CLAUDE_PATH` to an absolute path to override the search of PATH and
+    the usual install locations. User, project and local settings, hooks, skills
+    and MCP servers load as in the CLI. Permission modes are `default`,
+    `acceptEdits`, `plan` and `dontAsk`. "Allow always" lasts as long as the CLI
+    process.
+  - `open` fails with `AgentSessionLost` only when the CLI has no conversation
+    for the id and its transcripts can be read. Anything that may pass is an
+    `AgentError`, which keeps the id.
+  - It turns off what epic 1 cannot show: questions to the user, background
+    commands and scheduled work. A plan is reported as a `plan_update` and never
+    approved. The user leaves plan mode through `setConfig`.
+  - Every driver starts its CLI with `startAgentProcess` (`AgentProcess.ts`),
+    passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
+    Nothing else may signal a process. `NativeIds` keeps the CLI's session ids
+    out of updates, streamed text included.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
     `ClaudeDriver.layerWith` and a fake SDK.
-  - Run `pnpm --filter @kunkodo/agent-manager live:claude` manually. It uses the
-    installed CLI and login in a temporary folder, spends model capacity and
-    runs the engineer's configured hooks and MCP servers. Keep it out of CI and
+  - Run `pnpm --filter @kunkodo/agent-manager live:claude` after changing the
+    Claude driver. It bundles the driver with `vite.live.config.ts`, then uses
+    the installed CLI and login in a temporary folder. It spends model capacity
+    and runs the engineer's hooks, so it takes minutes. Keep it out of CI and
     `pnpm test`.
 - **Git:** three services over the installed `git`, with errors of their own
   that the RPC handlers map to the protocol's.
@@ -111,8 +123,7 @@ over WebSocket, its SQLite store, and the browser UI.
 
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
-  `dist/server/main.js`, with a `ClaudeDriver.js` entry for the live check and
-  shared chunks under `assets/`). Ship the whole server folder. It serves the UI
+  `dist/server/main.js`, every dependency bundled). The server serves the UI
   from `../public` relative to its own file, so the two must stay side by side.
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory

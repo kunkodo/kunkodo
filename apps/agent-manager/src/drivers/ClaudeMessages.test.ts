@@ -4,10 +4,13 @@ import { SessionUpdate } from "@kunkodo/protocol"
 import { Schema } from "effect"
 import type { DriverUpdate } from "../AgentDriver.ts"
 import { ClaudeMessages, resultEnd } from "./ClaudeMessages.ts"
+import { NativeIds } from "./NativeIds.ts"
 
 function setup() {
   const updates: DriverUpdate[] = []
-  const messages = new ClaudeMessages("/repo", (u) => {
+  const ids = new NativeIds()
+  ids.add("native-id")
+  const messages = new ClaudeMessages("/repo", ids, (u) => {
     assert.ok(Schema.is(SessionUpdate)(u))
     updates.push(u)
   })
@@ -53,9 +56,98 @@ it("uses complete text when partials are absent and emits any missing suffix", (
   )
 })
 
+const start = (id: string) => ({ event: { type: "message_start", message: { id } } })
+const delta = (index: number, text: string, type = "text") => ({
+  event: { type: "content_block_delta", index, delta: { type: type + "_delta", [type]: text } }
+})
+const shown = (updates: DriverUpdate[]) =>
+  updates.flatMap((u) =>
+    "content" in u && u.content && "text" in u.content
+      ? [u.sessionUpdate + " " + u.content.text]
+      : []
+  )
+
+it("never repeats a streamed block, wherever the whole one is and however it differs", () => {
+  const { messages, updates } = setup()
+  messages.partial(start("m"))
+  messages.partial(delta(0, "hmm", "thinking"))
+  messages.partial(delta(1, "first "))
+  messages.partial(delta(2, "second"))
+  // One block per message, then one that the CLI has changed since.
+  messages.assistant({ message: { id: "m", content: [{ type: "thinking", thinking: "hmm" }] } })
+  messages.assistant({ message: { id: "m", content: [{ type: "text", text: "first" }] } })
+  messages.assistant({ message: { id: "m", content: [{ type: "text", text: "second!" }] } })
+  // A block that was never streamed is sent whole.
+  messages.assistant({ message: { id: "m", content: [{ type: "text", text: "third" }] } })
+  assert.deepStrictEqual(shown(updates), [
+    "agent_thought_chunk hmm",
+    "agent_message_chunk first ",
+    "agent_message_chunk second",
+    "agent_message_chunk !",
+    "agent_message_chunk third"
+  ])
+})
+
+it("hides a native id split between two pieces and keeps the text around it", () => {
+  const { messages, updates } = setup()
+  messages.partial(start("m"))
+  for (const piece of ["in /t/nat", "ive-i", "d/a. Done, n"]) messages.partial(delta(0, piece))
+  messages.assistant({
+    message: { id: "m", content: [{ type: "text", text: "in /t/[session]/a. Done, n" }] }
+  })
+  assert.strictEqual(
+    shown(updates)
+      .map((text) => text.replace("agent_message_chunk ", ""))
+      .join(""),
+    "in /t/[session]/a. Done, n"
+  )
+})
+
+it("keeps a subagent's words and todo list out of the session, but not its tool calls", () => {
+  const { messages, updates } = setup()
+  const sub = { parent_tool_use_id: "task" }
+  messages.partial({ ...start("s"), ...sub })
+  messages.partial({ ...delta(0, "inner"), ...sub })
+  const todos = [{ content: "inner", status: "pending" }]
+  messages.assistant({
+    ...sub,
+    message: {
+      id: "s",
+      content: [
+        { type: "text", text: "inner" },
+        { type: "tool_use", id: "t", name: "TodoWrite", input: { todos } }
+      ]
+    }
+  })
+  messages.user({ message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })
+  assert.deepStrictEqual(
+    updates.map((u) => u.sessionUpdate),
+    ["tool_call_update", "tool_call_update"]
+  )
+})
+
+it("settles tool calls that have no result when the turn ends", () => {
+  for (const cancelled of [true, false]) {
+    const { messages, updates } = setup()
+    messages.assistant({
+      message: { id: "m", content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] }
+    })
+    messages.endTurn(cancelled)
+    messages.endTurn(cancelled)
+    assert.deepStrictEqual(updates.slice(1), [
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t",
+        status: cancelled ? "cancelled" : "failed"
+      }
+    ])
+  }
+})
+
 it("represents successful writes and edits as diffs, never failed or staged edits", () => {
   const { call, updates } = setup()
-  call("Write", { file_path: "a" }, { type: "create", filePath: "a" })
+  call("Write", { file_path: "a", content: "x\ny" }, { type: "create", filePath: "a" })
+  call("Write", { file_path: "/é b", content: "" }, { type: "create", filePath: "/é b" })
   call(
     "Edit",
     { file_path: "a" },
@@ -71,20 +163,39 @@ it("represents successful writes and edits as diffs, never failed or staged edit
     u.sessionUpdate === "tool_call_content_chunk" && u.content.type === "diff" ? [u.content] : []
   )
   assert.deepStrictEqual(diffs, [
-    { type: "diff", changes: [{ path: "/repo/a", operation: "add" }] },
+    {
+      type: "diff",
+      changes: [{ path: "/repo/a", operation: "add" }],
+      patch: {
+        format: "git_patch",
+        text:
+          "diff --git /repo/a /repo/a\nnew file mode 100644\n--- /dev/null\n+++ /repo/a\n" +
+          "@@ -0,0 +1,2 @@\n+x\n+y\n\\ No newline at end of file\n"
+      }
+    },
+    {
+      type: "diff",
+      changes: [{ path: "/é b", operation: "add" }],
+      patch: {
+        format: "git_patch",
+        text:
+          'diff --git "/\\303\\251 b" "/\\303\\251 b"\nnew file mode 100644\n' +
+          '--- /dev/null\n+++ "/\\303\\251 b"\n'
+      }
+    },
     {
       type: "diff",
       changes: [{ path: "/repo/a", operation: "modify" }],
       patch: {
         format: "git_patch",
-        text: "--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-old\n+new\n"
+        text: "diff --git /repo/a /repo/a\n--- /repo/a\n+++ /repo/a\n@@ -1,1 +1,1 @@\n-old\n+new\n"
       }
     }
   ])
   assert.ok(updates.some((u) => u.sessionUpdate === "tool_call_update" && u.status === "failed"))
 })
 
-it("upserts todos, tasks and markdown plans and ignores malformed content", () => {
+it("upserts todos and tasks and ignores malformed or unknown ones", () => {
   const { call, updates } = setup()
   call("TodoWrite", {
     todos: [{ content: "build", status: "in_progress", activeForm: "building" }]
@@ -92,7 +203,7 @@ it("upserts todos, tasks and markdown plans and ignores malformed content", () =
   call("TodoWrite", { todos: [null] })
   call("TaskCreate", { subject: "test" }, { task: { id: "1", subject: "test" } })
   call("TaskUpdate", { taskId: "1", status: "completed" })
-  call("ExitPlanMode", {}, { plan: "details", filePath: "/plan" })
+  call("TaskUpdate", { taskId: "from-before-the-restart", status: "completed" })
   const plans = updates.flatMap((u) => (u.sessionUpdate === "plan_update" ? [u.plan] : []))
   assert.deepStrictEqual(plans, [
     {
@@ -109,8 +220,7 @@ it("upserts todos, tasks and markdown plans and ignores malformed content", () =
       type: "items",
       planId: "tasks",
       entries: [{ content: "test", status: "completed", priority: "medium" }]
-    },
-    { type: "markdown", planId: "plan", content: "details", path: "/plan" }
+    }
   ])
 })
 
@@ -144,6 +254,18 @@ it("reports context usage including cache and cumulative USD cost", () => {
       cost: { amount: 0.1, currency: "USD" }
     }
   ])
+})
+
+it("sends no usage without figures, and names the kind of API error", () => {
+  const { messages, updates } = setup()
+  messages.assistant({ error: "rate_limit", message: { id: "m", content: [] } })
+  const event = messages.finish({ subtype: "success", is_error: true, result: "private" })
+  assert.deepStrictEqual(updates, [])
+  assert.deepStrictEqual(event, {
+    type: "turn_ended",
+    stopReason: "error",
+    error: { code: 1, message: "Claude Code failed to complete the turn (rate_limit)." }
+  })
 })
 
 it("maps all SDK result variants without forwarding raw errors", () => {

@@ -33,14 +33,8 @@ export default defineConfig({
         emptyOutDir: true,
         target: "node24",
         rolldownOptions: {
-          // Keep the real driver in the production build while the session
-          // manager is being wired. The manual smoke test uses this entry.
-          input: {
-            main: fromHere("src/main.ts"),
-            ClaudeDriver: fromHere("src/drivers/ClaudeDriver.ts")
-          },
-          preserveEntrySignatures: "strict",
-          output: { entryFileNames: "[name].js" }
+          input: fromHere("src/main.ts"),
+          output: { entryFileNames: "main.js" }
         }
       }
     }

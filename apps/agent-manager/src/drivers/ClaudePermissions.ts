@@ -1,8 +1,14 @@
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
-import { ToolCallId, type PermissionOutcome, type PermissionRequest } from "@kunkodo/protocol"
+import {
+  PlanId,
+  ToolCallId,
+  type PermissionOutcome,
+  type PermissionRequest
+} from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { toolCall } from "./ClaudeMessages.ts"
+import type { NativeIds } from "./NativeIds.ts"
 
 const allowRules = Schema.is(
   Schema.Array(
@@ -12,13 +18,21 @@ const allowRules = Schema.is(
     })
   )
 )
+const object = Schema.is(Schema.JsonObject)
+const rules = (updates: PermissionUpdate[]) =>
+  updates
+    .flatMap((update) => ("rules" in update ? update.rules : []))
+    .map((rule) => rule.toolName + (rule.ruleContent ? `(${rule.ruleContent})` : ""))
+    .join(", ")
 const deny = (message: string): PermissionResult => ({ behavior: "deny", message })
 
 export class ClaudePermissions {
   private readonly pending = new Map<string, () => void>()
+  private readonly ids: NativeIds
   private readonly emit: (event: DriverEvent) => void
 
-  constructor(emit: (event: DriverEvent) => void) {
+  constructor(ids: NativeIds, emit: (event: DriverEvent) => void) {
+    this.ids = ids
     this.emit = emit
   }
 
@@ -26,15 +40,28 @@ export class ClaudePermissions {
     for (const cancel of this.pending.values()) cancel()
   }
 
-  readonly ask: CanUseTool = async (name, input, options) => {
+  readonly ask: CanUseTool = async (name, raw, options) => {
     const { signal, toolUseID, suggestions } = options
-    if (!toolUseID || signal.aborted || !Schema.is(Schema.JsonObject)(input))
-      return deny("Request cancelled.")
-    if (name === "AskUserQuestion" || name === "ExitPlanMode") {
+    if (!toolUseID || signal.aborted || !object(raw)) return deny("Request cancelled.")
+    // Only what is shown changes. The call itself runs with its own input.
+    const input = this.ids.json(raw)
+    if (!object(input)) return deny("Request cancelled.")
+    if (name === "ExitPlanMode") {
+      if (typeof input.plan === "string" && input.plan)
+        this.emit({
+          type: "update",
+          update: {
+            sessionUpdate: "plan_update",
+            plan: { type: "markdown", planId: PlanId.make("plan"), content: input.plan }
+          }
+        })
       return deny(
-        "Kunkodo cannot collect interactive answers or approve a plan here. Ask the user in your reply."
+        "Kunkodo has shown this plan to the user. It is not approved yet, and you cannot " +
+          "leave plan mode yourself: the user does that. End your turn now."
       )
     }
+    if (name === "AskUserQuestion")
+      return deny("Kunkodo cannot show questions here. Ask the user in your reply instead.")
     const id = ToolCallId.make(toolUseID)
     // The CLI may mix a specific allow rule with a directory grant and a
     // mode switch. Only the allow rule authorizes this particular tool.
@@ -56,7 +83,14 @@ export class ClaudePermissions {
       { optionId: "reject_once", kind: "reject_once", name: "Reject" },
       { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
       ...(updates.length
-        ? [{ optionId: "allow_always", kind: "allow_always" as const, name: "Allow for session" }]
+        ? [
+            {
+              optionId: "allow_always",
+              kind: "allow_always" as const,
+              // Say what is granted: the rule can cover more than this call.
+              name: `Allow ${this.ids.text(rules(updates))} for this session`
+            }
+          ]
         : [])
     ]
     this.pending.get(id)?.()
@@ -74,10 +108,11 @@ export class ClaudePermissions {
       this.pending.set(id, cancel)
       signal.addEventListener("abort", cancel, { once: true })
       const description = options.description ?? options.decisionReason
+      const title = options.title || "Allow " + name + "?"
       this.emit({
         type: "permission_requested",
-        title: options.title || "Allow " + name + "?",
-        ...(description ? { description } : {}),
+        title: this.ids.text(title),
+        ...(description ? { description: this.ids.text(description) } : {}),
         subject: {
           type: "tool_call",
           toolCall: { ...toolCall(id, name, input), status: "paused" }
