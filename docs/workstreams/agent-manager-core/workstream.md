@@ -27,8 +27,11 @@ Settled so far:
 - **Bare mode.** The Agent SDK does not start Claude Code in bare mode, so 0012
   stands. By default it runs its own bundled binary, not the installed
   CLI: 0004.
+- **Claude Code binary.** The driver runs the installed Claude Code, with a
+  minimum-version check; the SDK's bundled binary is not shipped: 0005, approved
+  in 0006.
 
-Next: decide which Claude Code binary the Claude driver runs.
+Next: the session interface.
 
 Handed over from epic 0:
 
