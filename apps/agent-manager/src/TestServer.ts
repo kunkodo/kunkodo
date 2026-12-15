@@ -43,6 +43,9 @@ export const connect = Effect.fn("connect")(function* (host: string = "127.0.0.1
   return yield* AgentManagerClient.pipe(Effect.provide(context))
 })
 
+const isReset = (cause: unknown) =>
+  cause instanceof Error && "code" in cause && cause.code === "ECONNRESET"
+
 const handshake = {
   connection: "Upgrade",
   upgrade: "websocket",
@@ -85,5 +88,9 @@ export const statusOf = Effect.fn("statusOf")(function* (options: {
           .on("error", reject)
           .end()
       })
+  ).pipe(
+    // The server closes a refused upgrade at once, and the reset can overtake
+    // the 403. It cannot overtake a 101, so asking again hides nothing.
+    Effect.retry({ times: 10, while: ({ cause }) => isReset(cause) })
   )
 })
