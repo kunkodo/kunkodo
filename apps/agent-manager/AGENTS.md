@@ -250,7 +250,8 @@ over WebSocket, its SQLite store, and the browser UI.
     does not wait for a driver that cannot be interrupted.
   - The stored config is the one in effect, by the agent's last word: what
     `setConfig` returns, or a later `config_changed`. Never store what was asked
-    for while an agent runs.
+    for while an agent runs. Claude takes a change at once. Codex takes it with
+    the next turn, so its driver logs a notice when a turn is running.
   - A driver that sends `retired` needs a new process before the next turn. The
     runner lets a running turn end, ends the process as when it is idle, and
     opens the next one when a prompt waits. No prompt is dispatched while the

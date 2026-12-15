@@ -32,7 +32,9 @@ never writes to the stores.
   tried again with the next prompt, after a config change, or when the Agent
   Manager restarts. No timer retries it.
 - The config shown is the one in effect. A change that the agent does not
-  confirm fails and is not stored.
+  confirm fails and is not stored. Codex takes a config only with a new turn, so
+  a change during its turn is shown with a notice that the running turn keeps
+  the old one.
 - Cancel waits for the turn to end, and after 10 seconds ends the agent's
   process. Every wait on an agent has a limit, so cancel, close and shutdown
   always return.

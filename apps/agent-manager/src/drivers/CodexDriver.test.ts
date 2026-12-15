@@ -1311,6 +1311,26 @@ running("reports its own config changes too", (codex, session) =>
   })
 )
 
+const nextTurnNotices = (events: ReadonlyArray<DriverEvent>) =>
+  notices(events).filter((n) => n.title.includes("next turn")).length
+test("says that a running turn keeps the config it has", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    yield* session.setConfig({ mode: "workspace" })
+    yield* session.startTurn(turn)
+    const kept = yield* session.setConfig({ mode: "workspace" })
+    codex.complete()
+    assert.equal(nextTurnNotices(yield* untilEnd(session)), 0)
+
+    yield* session.startTurn(turn)
+    yield* session.setConfig({ mode: "read-only" })
+    yield* session.setConfig({ mode: "read-only" })
+    // Back to what the turn runs with: there is nothing to say.
+    yield* session.setConfig(kept)
+    codex.complete()
+    assert.equal(nextTurnNotices(yield* untilEnd(session)), 1)
+  }))
+
 running("what was held back is sent when the turn is cut off", (codex, session) =>
   Effect.gen(function* () {
     codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "The total is 201" })

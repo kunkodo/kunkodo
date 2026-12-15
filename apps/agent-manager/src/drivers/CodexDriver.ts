@@ -256,6 +256,8 @@ interface RunningTurn {
   readonly over: Deferred.Deferred<void>
   stopping: Fiber.Fiber<void, AgentError> | undefined
   cancelled: boolean
+  /** What it runs with, whatever the session's config has become since. */
+  config: SessionConfig
   /** How Codex ended it. Its commands can still be running. */
   result: TurnEnded | undefined
 }
@@ -365,6 +367,7 @@ const open = (cli: CodexCli) =>
       if (!ready) processMode = mode
       const before = applied ?? config
       applied = { mode, model }
+      if (turn) turn.config = applied
       // What the user has changed since waits for the next turn, and stays.
       const nextModel = config.model === before.model ? model : config.model
       changed({
@@ -600,6 +603,7 @@ const open = (cli: CodexCli) =>
       // Codex can report these settings before it answers. Should it refuse the
       // turn, it can have them or not.
       applied = wanted
+      self.config = wanted
       limit = mode
       processMode = mode
       const { turn: started } = yield* rpc
@@ -654,6 +658,7 @@ const open = (cli: CodexCli) =>
         over: Deferred.makeUnsafe(),
         stopping: undefined,
         cancelled: false,
+        config,
         result: undefined
       }
       turn = self
@@ -739,10 +744,19 @@ const open = (cli: CodexCli) =>
       if (closed) return yield* exited()
       const model = next.model ?? config.model
       // Where the machine's managed settings rule a mode out, the old one stays.
+      const before = config
       changed({
         mode: allowed(requested) ? requested : config.mode,
         ...(model ? { model } : {})
       })
+      // Codex takes a config with a turn. The user must not think that a
+      // stricter mode already binds the one that is running.
+      if (turn && !turn.result && !same(before, config) && !same(turn.config, config))
+        messages.notice(
+          "warning",
+          "The change applies from the next turn",
+          "The turn that is running keeps its mode and model. Cancel it if it should not go on."
+        )
       return config
     })
     yield* Effect.addFinalizer(() =>

@@ -93,7 +93,8 @@ export interface DriverSession {
   readonly interrupt: Effect.Effect<void, AgentError>
   /**
    * Returns the config that took effect, which may not be the one asked for:
-   * the user must never be shown a mode the agent is not in.
+   * the user must never be shown a mode the agent is not in. A driver whose
+   * running turn keeps the config it has says so with a notice.
    */
   readonly setConfig: (
     config: SessionConfig
