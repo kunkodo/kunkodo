@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest"
 import { ConfigProvider, Effect } from "effect"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { candidates } from "./AgentCli.ts"
@@ -86,7 +86,11 @@ it.effect("counts a conversation's transcripts, or says that it cannot", () =>
       Effect.sync(() => mkdtempSync(join(tmpdir(), "kunkodo-home-"))),
       (path) => Effect.sync(() => rmSync(path, { recursive: true }))
     )
-    const transcripts = findTranscripts("id", home)
+    const cwd = join(home, "checkout")
+    const transcripts = findTranscripts("id", cwd, home)
+    // Without the folder, nobody can say where a relative path leads.
+    assert.isUndefined(yield* transcripts)
+    mkdirSync(cwd)
     assert.isUndefined(yield* transcripts)
     const project = join(home, "projects/repo")
     // What the conversation's subagents keep is no transcript of it.
@@ -100,6 +104,12 @@ it.effect("counts a conversation's transcripts, or says that it cannot", () =>
     mkdirSync(copy)
     writeFileSync(join(copy, "id.jsonl"), "")
     assert.strictEqual(yield* transcripts, 2)
+    // Relative to the session's folder, also when that is a link.
+    symlinkSync(cwd, join(home, "projects/link"))
+    assert.strictEqual(yield* findTranscripts("id", cwd, ".."), 2)
+    assert.strictEqual(yield* findTranscripts("id", join(home, "projects/link"), ".."), 2)
+    assert.isUndefined(yield* findTranscripts("id", cwd, "elsewhere"))
+    rmSync(join(home, "projects/link"))
     // Root can read everything, whatever the mode says.
     if (process.getuid?.() === 0) return
     for (const path of [transcript, project]) {

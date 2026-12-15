@@ -8,7 +8,7 @@ import {
 import { Effect, Schema } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { toolCall } from "./ClaudeMessages.ts"
-import type { NativeIds } from "./NativeIds.ts"
+import { type NativeIds, ownId } from "./NativeIds.ts"
 
 const allowRules = Schema.is(
   Schema.Array(
@@ -19,6 +19,13 @@ const allowRules = Schema.is(
   )
 )
 const object = Schema.is(Schema.JsonObject)
+/**
+ * Whether a rule is about some calls of its tool, and not all of them: for the
+ * CLI, `Bash`, `Bash(*)` and `Bash(:*)` are the same, and `Read(//**)` is every
+ * file.
+ */
+const isSpecific = ({ ruleContent = "" }: { readonly ruleContent?: string | undefined }) =>
+  /[\p{L}\p{N}]/u.test(ruleContent.replace(/^domain:/, ""))
 const rules = (updates: PermissionUpdate[]) =>
   updates
     .flatMap((update) => ("rules" in update ? update.rules : []))
@@ -78,7 +85,7 @@ export class ClaudePermissions {
         update: {
           sessionUpdate: "notice",
           severity: "warning",
-          title: `A request to use ${shown} was refused`,
+          title: "A tool call was refused",
           description:
             "Claude Code accepts an answer to this one only in its own window, from you in person. To allow it, do this step in Claude Code in a terminal."
         }
@@ -88,9 +95,10 @@ export class ClaudePermissions {
           "has none. Do not try again. Tell the user what you wanted to do."
       )
     }
-    const id = ToolCallId.make(this.ids.text(toolUseID))
+    const id = ToolCallId.make(ownId(toolUseID))
     // The CLI may mix a specific allow rule with a directory grant and a
-    // mode switch. Only the allow rule authorizes this particular tool.
+    // mode switch. Only the allow rule authorizes this particular tool. One for
+    // the whole tool would also allow calls that look nothing like this one.
     const updates: PermissionUpdate[] = []
     if (grantsMayAnswer(options)) {
       for (const s of suggestions ?? []) {
@@ -99,9 +107,15 @@ export class ClaudePermissions {
           s.behavior === "allow" &&
           allowRules(s.rules) &&
           s.rules.length &&
-          s.rules.every((r) => r.toolName === name)
+          s.rules.every((r) => r.toolName === name && isSpecific(r))
         ) {
-          updates.push({ ...s, destination: "session" })
+          // Nothing but what the option names.
+          const { type, behavior } = s
+          const granted = s.rules.map(({ toolName, ruleContent = "" }) => ({
+            toolName,
+            ruleContent
+          }))
+          updates.push({ type, behavior, rules: granted, destination: "session" })
         }
       }
     }

@@ -9,7 +9,7 @@ import { Schema } from "effect"
 import { resolve } from "node:path"
 import type { DriverUpdate, TurnEnded } from "../AgentDriver.ts"
 import { diffContent, wholeFile } from "./GitPatch.ts"
-import type { NativeIds } from "./NativeIds.ts"
+import { type NativeIds, ownId } from "./NativeIds.ts"
 
 // Validate just the fields consumed here. The installed CLI can be newer
 // than the SDK. In particular, new block and system message types are common.
@@ -128,6 +128,13 @@ interface Streamed {
   text: string
 }
 
+/** The end of a text, which could be the start of an id. */
+interface Held {
+  text: string
+  /** How much of it was sent all the same, since other things came after it. */
+  shown: number
+}
+
 /** Turns the CLI's messages into updates, without its native ids. */
 export class ClaudeMessages {
   private readonly cwd: string
@@ -141,12 +148,13 @@ export class ClaudeMessages {
   private readonly streamed = new Map<string, Streamed[]>()
   /** By message: how many blocks have arrived whole. */
   private readonly arrived = new Map<string, number>()
+  /** The message being told. */
+  private telling = ""
   /**
-   * The message being told, with the end of its text and of its thoughts that
-   * could be the start of an id. Clients join the blocks of a message, so an
-   * id can also be split between two of them.
+   * By message: what is held of its text and of its thoughts. Clients join the
+   * blocks of a message, so an id can also be split between two of them.
    */
-  private telling = { id: "", text: "", thoughts: "" }
+  private readonly held = new Map<string, { readonly text: Held; readonly thoughts: Held }>()
   private lastUsage: number | undefined
   private failure: string | undefined
 
@@ -160,36 +168,48 @@ export class ClaudeMessages {
     if (!value) return
     this.update({
       sessionUpdate: thought ? "agent_thought_chunk" : "agent_message_chunk",
-      messageId: MessageId.make(this.telling.id),
+      messageId: MessageId.make(ownId(this.telling)),
       content: { type: "text", text: value }
     })
   }
 
   private tell(id: string, thought: boolean, value: string) {
-    if (id !== this.telling.id) {
+    if (id !== this.telling) {
       this.flush()
-      this.telling = { id, text: "", thoughts: "" }
+      this.telling = id
     }
-    const kind = thought ? "thoughts" : "text"
-    const [safe, held] = this.ids.stream(this.telling[kind] + value)
-    this.telling[kind] = held
-    this.send(thought, safe)
+    const message = this.held.get(id) ?? {
+      text: { text: "", shown: 0 },
+      thoughts: { text: "", shown: 0 }
+    }
+    this.held.set(id, message)
+    const held = thought ? message.thoughts : message.text
+    const shown = held.text.slice(0, held.shown)
+    const [safe, rest] = this.ids.stream(held.text + value)
+    held.text = rest
+    held.shown = shown.startsWith(safe) ? shown.length - safe.length : 0
+    // When an id took the place of what was shown, only its end is missing.
+    if (!shown.startsWith(safe))
+      this.send(thought, safe.startsWith(shown) ? safe.slice(shown.length) : safe)
   }
 
-  /** Nothing joins on to what was held back. */
+  /** Sends what is held, because something else comes next. */
   private flush() {
-    this.send(true, this.ids.rest(this.telling.thoughts))
-    this.send(false, this.ids.rest(this.telling.text))
-    this.telling.thoughts = this.telling.text = ""
+    const message = this.held.get(this.telling)
+    for (const [thought, held] of [
+      [true, message?.thoughts],
+      [false, message?.text]
+    ] as const) {
+      if (!held || held.shown === held.text.length) continue
+      const rest = this.ids.rest(held.text)
+      this.send(thought, rest === held.text ? rest.slice(held.shown) : rest)
+      held.shown = held.text.length
+    }
   }
 
-  /** Text of the CLI's own, which can name the account in passing. */
-  notice(title: string, warning: boolean) {
-    this.update({
-      sessionUpdate: "notice",
-      title: this.ids.text(title).replaceAll(/[^\s@]+@[^\s@]+\.[^\s@]*[^\s@.,;:!?)]/g, "[email]"),
-      severity: warning ? "warning" : "info"
-    })
+  /** The text has to be ours: the CLI's can name the account, or anything else. */
+  notice(title: string) {
+    this.update({ sessionUpdate: "notice", title, severity: "warning" })
   }
 
   partial(m: Schema.JsonObject) {
@@ -242,12 +262,13 @@ export class ClaudeMessages {
       if (!object(b)) continue
       if (b.type === "tool_use") {
         const call = this.ids.json(b)
-        if (!object(call) || !text(call.id) || !text(call.name) || !object(call.input)) continue
+        if (!text(b.id) || !object(call) || !text(call.name) || !object(call.input)) continue
+        const id = ownId(b.id)
         this.flush()
-        this.tools.set(call.id, { name: call.name, input: call.input, nested })
+        this.tools.set(id, { name: call.name, input: call.input, nested })
         this.update({
           sessionUpdate: "tool_call_update",
-          ...toolCall(ToolCallId.make(call.id), call.name, call.input),
+          ...toolCall(ToolCallId.make(id), call.name, call.input),
           status: "in_progress"
         })
         continue
@@ -268,13 +289,14 @@ export class ClaudeMessages {
     if (!m.error) this.lastUsage = tokenCount(msg.usage) ?? this.lastUsage
   }
 
-  user(raw: Schema.JsonObject) {
-    const m = this.ids.json(raw)
-    if (!object(m) || m.isReplay || !object(m.message) || !array(m.message.content)) return
-    for (const block of m.message.content) {
-      if (!object(block) || block.type !== "tool_result" || !text(block.tool_use_id)) continue
+  user(m: Schema.JsonObject) {
+    if (m.isReplay || !object(m.message) || !array(m.message.content)) return
+    for (const raw of m.message.content) {
+      const block = this.ids.json(raw)
+      if (!object(raw) || !object(block)) continue
+      if (block.type !== "tool_result" || !text(raw.tool_use_id)) continue
       this.flush()
-      const id = ToolCallId.make(block.tool_use_id)
+      const id = ToolCallId.make(ownId(raw.tool_use_id))
       const tool = this.tools.get(id)
       this.tools.delete(id)
       const parts = block.content
@@ -298,8 +320,8 @@ export class ClaudeMessages {
           toolCallId: id,
           content: { type: "content", content: { type: "text", text: output } }
         })
-      if (tool && !block.is_error)
-        this.success(id, tool, object(m.tool_use_result) ? m.tool_use_result : {})
+      const result = this.ids.json(m.tool_use_result ?? null)
+      if (tool && !block.is_error) this.success(id, tool, object(result) ? result : {})
     }
   }
 
@@ -403,6 +425,7 @@ export class ClaudeMessages {
     this.tools.clear()
     this.streamed.clear()
     this.arrived.clear()
+    this.held.clear()
     this.streaming = ""
     this.lastUsage = undefined
     this.failure = undefined

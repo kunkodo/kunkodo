@@ -148,6 +148,37 @@ it.effect("names what allow always grants, and hides native ids in all that it s
   })
 )
 
+it.effect("offers no grant for a whole tool, and grants only what it names", () =>
+  Effect.gen(function* () {
+    const offer = (...contents: Array<string | undefined>) =>
+      request([
+        {
+          ...rule,
+          rules: contents.map((ruleContent) => ({
+            toolName: "Bash",
+            ...(ruleContent === undefined ? {} : { ruleContent })
+          }))
+        }
+      ])
+    for (const content of [undefined, "", " ", "*", ":*", "**", "//**", "~/**", "domain:*"]) {
+      // Not beside a specific one either.
+      for (const contents of [[content], ["touch a", content]]) {
+        const r = yield* offer(...contents)
+        assert.notInclude(r.options, "allow_always", String(content))
+        yield* r.respond(selected("allow_always"))
+        assert.strictEqual((yield* r.result)?.behavior, "deny")
+      }
+    }
+    const extra: object = { ...rule, also: { everything: true } }
+    const r = yield* request([extra as PermissionUpdate])
+    yield* r.respond(selected("allow_always"))
+    assert.deepStrictEqual(yield* r.result, {
+      behavior: "allow",
+      updatedPermissions: [{ ...rule, destination: "session" }]
+    })
+  })
+)
+
 it.effect("offers a grant only for the same tool, and not where it must not answer", () =>
   Effect.gen(function* () {
     const others: PermissionUpdate = { ...rule, rules: [{ toolName: "Read" }] }
@@ -180,7 +211,6 @@ it.effect("refuses what only the user in person may answer, and says so", () =>
     const [event] = r.events
     if (event?.type !== "update" || event.update.sessionUpdate !== "notice") assert.fail("notice")
     assert.strictEqual(event.update.severity, "warning")
-    assert.include(event.update.title, "mcp__bank__pay")
   })
 )
 

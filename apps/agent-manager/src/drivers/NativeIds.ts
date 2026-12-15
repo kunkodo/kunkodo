@@ -1,4 +1,11 @@
 import type { Schema } from "effect"
+import { createHash } from "node:crypto"
+
+/**
+ * An id of ours for a message or a tool call of the CLI's: the same one each
+ * time, also after a restart, and it does not say what the CLI's was.
+ */
+export const ownId = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 32)
 
 const hidden = "[session]"
 // A shorter start of an id says nothing, and can be the end of a word.

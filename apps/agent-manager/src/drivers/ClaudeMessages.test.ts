@@ -4,12 +4,12 @@ import { SessionUpdate } from "@kunkodo/protocol"
 import { Schema } from "effect"
 import type { DriverUpdate } from "../AgentDriver.ts"
 import { ClaudeMessages, resultEnd } from "./ClaudeMessages.ts"
-import { NativeIds } from "./NativeIds.ts"
+import { NativeIds, ownId } from "./NativeIds.ts"
 
-function setup() {
+function setup(id = "native-id") {
   const updates: DriverUpdate[] = []
   const ids = new NativeIds()
-  ids.add("native-id")
+  ids.add(id)
   const messages = new ClaudeMessages("/repo", ids, (u) => {
     assert.ok(Schema.is(SessionUpdate)(u))
     updates.push(u)
@@ -196,7 +196,9 @@ it("sends held text before what follows it", () => {
   messages.endTurn(false)
   assert.deepStrictEqual(
     updates.map((u) => ("messageId" in u ? u.messageId : u.sessionUpdate)),
-    ["m", "m", "tool_call_update", "m2", "m2", "m3", "tool_call_update"]
+    ["m", "m", "tool_call_update", "m2", "m2", "m3", "tool_call_update"].map((id) =>
+      id.startsWith("m") ? ownId(id) : id
+    )
   )
 })
 
@@ -223,12 +225,94 @@ it("replaces the CLI's own error texts, which can name the account", () => {
   }
 })
 
-it("takes addresses out of the CLI's notices", () => {
+it("does not complete an id of which it has sent the beginning", () => {
+  const value = "here native-id, done"
+  const tool = { type: "tool_use", id: "t", name: "Bash", input: {} }
+  for (const between of [
+    { event: { type: "message_stop" } },
+    // Another message, and then the rest of this one.
+    "message",
+    "tool"
+  ]) {
+    for (const rest of [[value], ["here native-", "id, done"]]) {
+      const { messages, updates } = setup()
+      messages.partial(start("m"))
+      messages.partial(delta(0, "here nat"))
+      if (between === "message") {
+        messages.partial(start("other"))
+        messages.partial(delta(0, "!"))
+      } else if (between === "tool") messages.assistant({ message: { id: "x", content: [tool] } })
+      else messages.partial(between as Schema.JsonObject)
+      messages.partial(start("m"))
+      // Either whole, or streamed on.
+      if (rest.length === 1) messages.assistant(whole(value))
+      else for (const piece of ["ive-", "id, done"]) messages.partial(delta(0, piece))
+      messages.endTurn(false)
+      const said = updates.flatMap((u) =>
+        u.sessionUpdate === "agent_message_chunk" &&
+        u.messageId === ownId("m") &&
+        u.content.type === "text"
+          ? [u.content.text]
+          : []
+      )
+      assert.strictEqual(said.join(""), "here nat[session], done")
+    }
+  }
+})
+
+it("goes on after a held text that turned out to be no id", () => {
+  for (const next of ["ure", "i", "ive-", "n", "!"]) {
+    const { messages, updates } = setup()
+    messages.partial(start("m"))
+    messages.partial(delta(0, "nat"))
+    messages.partial({ event: { type: "message_stop" } })
+    for (const piece of [next, " end"]) messages.partial(delta(0, piece))
+    messages.endTurn(false)
+    assert.strictEqual(spoken(updates).replaceAll("|", ""), `nat${next} end`)
+  }
+})
+
+it("repeats nothing of a held text that begins again", () => {
+  const { messages, updates } = setup("nana-id")
+  messages.partial(start("m"))
+  for (const piece of ["nana", undefined, "na", undefined, "na!"])
+    messages.partial(piece ? delta(0, piece) : { event: { type: "message_stop" } })
+  messages.endTurn(false)
+  assert.strictEqual(spoken(updates).replaceAll("|", ""), "nananana!")
+})
+
+it("hides native ids in what a tool call did", () => {
+  const { call, updates } = setup()
+  const content = "in native-id"
+  call("Write", { file_path: "a", content }, { type: "create", filePath: "/native-id", content })
+  assert.ok(
+    updates.some((u) => u.sessionUpdate === "tool_call_content_chunk" && u.content.type === "diff")
+  )
+  assert.ok(!JSON.stringify(updates).includes("native-id"))
+})
+
+it("gives messages and tool calls ids of its own, the same each time", () => {
   const { messages, updates } = setup()
-  messages.notice("Using extra usage of me.too@mail.example.com now", true)
-  assert.deepStrictEqual(updates, [
-    { sessionUpdate: "notice", severity: "warning", title: "Using extra usage of [email] now" }
-  ])
+  for (let i = 0; i < 2; i++) {
+    messages.assistant({
+      message: {
+        id: "msg-native-id",
+        content: [
+          { type: "text", text: "x" },
+          { type: "tool_use", id: "call-native-id", name: "Bash", input: {} }
+        ]
+      }
+    })
+    messages.user({
+      message: { content: [{ type: "tool_result", tool_use_id: "call-native-id" }] }
+    })
+  }
+  const ids = updates.map((u) =>
+    "toolCallId" in u ? u.toolCallId : "messageId" in u ? u.messageId : ""
+  )
+  const [message, call] = [ownId("msg-native-id"), ownId("call-native-id")]
+  assert.deepStrictEqual(ids, [message, call, call, message, call, call])
+  assert.ok(!/native|call|msg/.test(ids.join()))
 })
 
 it("hides a native id split between two pieces and keeps the text around it", () => {
@@ -281,7 +365,7 @@ it("settles tool calls that have no result when the turn ends", () => {
     assert.deepStrictEqual(updates.slice(1), [
       {
         sessionUpdate: "tool_call_update",
-        toolCallId: "t",
+        toolCallId: ownId("t"),
         status: cancelled ? "cancelled" : "failed"
       }
     ])

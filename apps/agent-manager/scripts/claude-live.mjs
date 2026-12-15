@@ -116,7 +116,8 @@ function checkClosed() {
 let stage = "startup"
 let nativeSessionId
 const config = { mode: "default", model: "haiku" }
-const uuid7 = () => randomUUID().replace(/-4(...)-.(...)-/, "-7$1-8$2-")
+const uuid7 = () =>
+  randomUUID().replace(/^(.{14})4(....)./, (_, start, middle) => `${start}7${middle}8`)
 const sessionId = uuid7()
 const bash = (command) => ({ name: "Bash", is: (input) => input.command === command })
 const touch = (file, answer) => ({
@@ -152,7 +153,12 @@ const steps = [
   },
   { name: "allow once", ...touch("once", "allow_once") },
   { name: "reject once", ...touch("denied", "reject_once") },
-  { name: "allow always", ...touch("always", "allow_always") },
+  {
+    name: "allow always",
+    ...touch("always", "allow_always"),
+    // What it grants holds for later calls, so it has to be about this one.
+    grants: /^Allow Bash\(touch always(:\*| \*)?\) for this session$/
+  },
   {
     name: "allow always holds for a second call",
     before: () => rmSync(join(cwd, "always")),
@@ -244,14 +250,20 @@ const run = Effect.fn("live")(function* (cases) {
           const { name, rawInput } = event.subject.toolCall
           const { expected, answer } = step
           const right = seen.requests === 1 && name === expected?.name && expected.is(rawInput)
-          const option = right ? event.options.find(({ kind }) => kind === answer) : undefined
+          const option = right
+            ? event.options.find(
+                (offer) =>
+                  offer.kind === answer &&
+                  (offer.kind !== "allow_always" || step.grants.test(offer.name))
+              )
+            : undefined
           if (right && step.interrupt === "permission") yield* interrupt
           else
             yield* event.answer(
               option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
             )
           check(right, `an unexpected request for ${name} was rejected`)
-          check(option, `no ${answer} option`)
+          check(option, `no ${answer} option, or one that grants more`)
         }
         if (event.type === "update") {
           seen.updates.push(event.update)

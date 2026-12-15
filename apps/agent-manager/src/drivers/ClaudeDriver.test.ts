@@ -7,6 +7,7 @@ import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
+import { ownId } from "./NativeIds.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
 
 const messageId = UserMessageId.make("019bad50-1234-7000-8000-000000000000")
@@ -43,7 +44,10 @@ class TestSdk implements ClaudeSdk {
   endLeftovers = () => Effect.void
   /** Transcripts of the session on disk, or undefined when they cannot be read. */
   transcripts: number | undefined = 0
-  findTranscripts = () => Effect.succeed(this.transcripts)
+  findTranscripts = (_id: string, cwd: string) => {
+    assert.equal(cwd, "/repo")
+    return Effect.succeed(this.transcripts)
+  }
   options!: Parameters<ClaudeSdk["query"]>[0]["options"]
   output!: ReadableStreamDefaultController<unknown>
   inputs: SDKUserMessage[] = []
@@ -74,6 +78,15 @@ class TestSdk implements ClaudeSdk {
   }
   setModel = async (): Promise<void> => {}
   setMode: Query["setPermissionMode"] = async (mode) => ({ mode })
+  /** Runs right after the CLI has confirmed a mode. */
+  afterMode = () => {}
+  /** What `sayModes` puts in front of a control message that names a mode. */
+  said(mode: string | undefined, more: Schema.JsonObject = {}) {
+    if (mode) this.output.enqueue({ type: "kunkodo_mode", mode, ...more })
+  }
+  reports(permissionMode: string) {
+    this.output.enqueue({ type: "system", subtype: "status", permissionMode })
+  }
   query: ClaudeSdk["query"] = ({ prompt, options }) => {
     this.calls.push("query")
     this.options = options
@@ -96,9 +109,12 @@ class TestSdk implements ClaudeSdk {
       [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
       initializationResult: this.initialize,
       interrupt: () => this.interrupt(),
-      setPermissionMode: (mode) => {
+      setPermissionMode: async (mode) => {
         this.calls.push(mode)
-        return this.setMode(mode)
+        const answer = await this.setMode(mode)
+        this.said(answer?.mode, { confirmed: true })
+        this.afterMode()
+        return answer
       },
       setModel: (model) => {
         this.calls.push(model ?? "default")
@@ -113,6 +129,7 @@ class TestSdk implements ClaudeSdk {
   hook(input: { session_id?: string; permission_mode?: string } = {}) {
     const hook = this.options.hooks?.UserPromptSubmit?.[0]?.hooks[0]
     assert.ok(hook)
+    this.said(input.permission_mode, { session_id: input.session_id ?? "" })
     return hook(
       {
         hook_event_name: "UserPromptSubmit",
@@ -398,7 +415,7 @@ test("interrupt withdraws pending permission, rejects late approval and cancels 
     const events = yield* untilEnd(session)
     assert.partialDeepStrictEqual(events, [
       { type: "permission_requested" },
-      { type: "permission_withdrawn", toolCallId: "tool" },
+      { type: "permission_withdrawn", toolCallId: ownId("tool") },
       { type: "turn_ended", stopReason: "cancelled" }
     ])
     if (events[0]?.type === "permission_requested")
@@ -571,6 +588,93 @@ test("a message from before a change was confirmed does not undo it", (sdk, driv
     assert.deepEqual(sdk.calls, ["query", "plan", "default"])
   }))
 
+test("a change ends in the mode the CLI named last, whatever is handled first", (sdk, driver) =>
+  Effect.gen(function* () {
+    const reports = [undefined, "auto", "acceptEdits", "plan", "default"]
+    for (const before of reports)
+      for (const during of reports)
+        for (const after of reports)
+          for (const late of after ? [false, true] : [false]) {
+            const which = JSON.stringify({ before, during, after, late })
+            const session = yield* driver.open({ ...openOptions, config: { mode: "plan" } })
+            // The mode the CLI really is in.
+            let actual = "plan"
+            const report = (mode: string | undefined) => {
+              if (!mode) return
+              actual = mode
+              sdk.reports(mode)
+            }
+            let first = true
+            sdk.setMode = async (mode) => {
+              if (first) report(during)
+              actual = mode
+              return { mode }
+            }
+            sdk.afterMode = () => {
+              if (first && late) queueMicrotask(() => report(after))
+              else if (first) report(after)
+              first = false
+            }
+            report(before)
+            const taken = yield* session.setConfig({ mode: "default" })
+            yield* session.startTurn(turn)
+            sdk.output.enqueue(ok)
+            const modes = (yield* untilEnd(session)).flatMap((event) =>
+              event.type === "config_changed" ? [event.config.mode] : []
+            )
+            // Restoring can take the driver more than this one change.
+            assert.equal(modes.at(-1) ?? "plan", actual, which)
+            assert.notEqual(actual, "auto", which)
+            assert.equal(taken.mode, actual, which)
+          }
+  }))
+
+test("gives up a process whose answer to a change never showed in its output", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    sdk.said = () => {}
+    assert.equal((yield* Effect.flip(session.setConfig({ mode: "plan" })))._tag, "AgentError")
+    assert.deepEqual((yield* untilFailure(session)).events, [])
+  }))
+
+test("knows the default mode by its other name", (sdk, driver) =>
+  Effect.gen(function* () {
+    sdk.handshake = { current_permission_mode: "manual" }
+    const session = yield* driver.open(openOptions)
+    yield* session.setConfig({ mode: "plan" })
+    // The SDK translates it in its answer, and nowhere else.
+    sdk.setMode = async () => {
+      sdk.said("manual", { confirmed: true })
+      sdk.said = () => {}
+      return { mode: "default" }
+    }
+    assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+    yield* session.startTurn(turn)
+    sdk.reports("manual")
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [
+      { type: "config_changed", config: { mode: "plan" } },
+      { type: "config_changed", config: { mode: "default" } },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
+    assert.deepEqual(sdk.calls, ["query", "plan", "default"])
+  }))
+
+test("a report that follows a hook's counts, not what the hook said", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const hook = sdk.hook({ permission_mode: "plan" })
+    sdk.reports("acceptEdits")
+    yield* Effect.promise(() => hook)
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [
+      { type: "config_changed", config: { mode: "plan" } },
+      { type: "config_changed", config: { mode: "acceptEdits" } },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
+  }))
+
 test("a mode that is not offered, reported during a change, is set back after it", (sdk, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
@@ -716,7 +820,7 @@ test("a mode that is not offered is set back, with a notice", (sdk, driver) =>
       { type: "turn_ended", stopReason: "end_turn" }
     ])
     assert.equal(events.length, 2)
-    assert.match(JSON.stringify(events[0]), /auto.*back in.*acceptEdits/)
+    assert.match(JSON.stringify(events[0]), /back in .*acceptEdits/)
     assert.ok(sdk.calls.includes("acceptEdits"))
   }))
 
@@ -786,8 +890,11 @@ test("what a hook says of id and mode is known before the request that follows",
       { type: "config_changed", config: { mode: "acceptEdits" } }
     ])
     assert.partialDeepStrictEqual(events.slice(2), [
-      { type: "permission_requested", subject: { toolCall: { toolCallId: "call-[session]" } } },
-      { type: "permission_withdrawn", toolCallId: "call-[session]" }
+      {
+        type: "permission_requested",
+        subject: { toolCall: { toolCallId: ownId("call-secret-id") } }
+      },
+      { type: "permission_withdrawn", toolCallId: ownId("call-secret-id") }
     ])
     assert.ok(!JSON.stringify(events.slice(1)).includes("secret-id"))
     assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
@@ -872,6 +979,91 @@ test("only what answers the user's message is in the user's turn", (sdk, driver)
     const events = yield* untilEnd(session)
     assert.deepEqual(texts(events), ["mine 1", "mine 2"])
     assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
+  }))
+
+test("a prompt that the CLI reports as over ends its turn without a result", (sdk, driver) =>
+  Effect.gen(function* () {
+    sdk.tells = "nothing"
+    const session = yield* driver.open(openOptions)
+    for (const [state, end] of [
+      ["cancelled", { stopReason: "cancelled" }],
+      ["completed", { stopReason: "end_turn" }],
+      ["discarded", { stopReason: "error" }]
+    ] as const) {
+      const starting = yield* Effect.forkChild(session.startTurn(turn), { startImmediately: true })
+      yield* settle
+      sdk.lifecycle("queued")
+      // Not about this one.
+      sdk.lifecycle(state, "another")
+      yield* Fiber.join(starting)
+      yield* TestClock.adjust("1 minute")
+      assert.equal(
+        (yield* Effect.flip(session.startTurn(turn))).message,
+        "A turn is already active."
+      )
+      sdk.lifecycle(state)
+      yield* settle
+      yield* TestClock.adjust("2 seconds")
+      assert.partialDeepStrictEqual(yield* untilEnd(session), [{ type: "turn_ended", ...end }])
+    }
+  }))
+
+test("a result that follows the report that the prompt is over still counts", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    // The CLI does it in this order for a prompt that joined a running turn.
+    yield* session.startTurn(turn)
+    sdk.lifecycle("completed")
+    yield* settle
+    yield* TestClock.adjust("1 second")
+    sdk.output.enqueue({ ...ok, stop_reason: "max_tokens" })
+    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "max_tokens" }])
+    // Nor does the report reach into the next turn.
+    yield* session.startTurn(turn)
+    yield* TestClock.adjust("1 minute")
+    sdk.output.enqueue(says("fine"))
+    sdk.output.enqueue(ok)
+    assert.deepEqual(texts(yield* untilEnd(session)), ["fine"])
+  }))
+
+test("the result of another turn changes nothing for one that has begun", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const { user_message_uuid: _, ...anonymous } = ok
+    sdk.output.enqueue(says("mine 1"))
+    sdk.output.enqueue({ ...ok, user_message_uuid: "another" })
+    sdk.output.enqueue(says("mine 2"))
+    sdk.output.enqueue(says("other", { user_message_uuid: "another" }))
+    sdk.output.enqueue({ ...anonymous, origin: { kind: "task-notification" } })
+    sdk.output.enqueue(says("mine 3"))
+    sdk.output.enqueue(anonymous)
+    const events = yield* untilEnd(session)
+    assert.deepEqual(texts(events), ["mine 1", "mine 2", "mine 3"])
+    assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
+  }))
+
+test("nothing the CLI writes itself gets into a notice or an error", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const raw = "me@example.com acct-123"
+    sdk.output.enqueue({ type: "system", subtype: "informational", content: raw, level: "warning" })
+    sdk.reports(raw)
+    yield* Effect.promise((signal) => {
+      const { onElicitation } = sdk.options
+      assert.ok(onElicitation)
+      return onElicitation({ serverName: raw, message: raw }, { signal, requestId: "r" })
+    })
+    yield* Fiber.join(yield* asked(sdk, { requiresUserInteraction: true } as object, raw))
+    sdk.setMode = async () => undefined
+    sdk.reports(raw)
+    const { events, error } = yield* untilFailure(session)
+    assert.ok(!/example|acct/.test(JSON.stringify([events, error])), JSON.stringify(events))
+    assert.deepEqual(
+      events.map((e) => (e.type === "update" ? e.update.sessionUpdate : e.type)),
+      ["notice", "notice", "notice", "turn_ended"]
+    )
   }))
 
 test("a late answer to one turn's interrupt leaves the next turn alone", (sdk, driver) =>

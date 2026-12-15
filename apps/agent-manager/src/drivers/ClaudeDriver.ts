@@ -40,6 +40,7 @@ import { startAgentProcess } from "./AgentProcess.ts"
 import { endLeftoversOf } from "./AgentCli.ts"
 import { claudeCli, claudeError, status, supported, findTranscripts } from "./ClaudeCli.ts"
 import { ClaudeMessages } from "./ClaudeMessages.ts"
+import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
 
@@ -61,6 +62,8 @@ export interface ClaudeSdk {
 const Mode = Schema.Literals(["default", "acceptEdits", "plan", "dontAsk"])
 type Mode = typeof Mode.Type
 const isMode = Schema.is(Mode)
+/** The CLI also calls the default mode "manual". The SDK knows, in some places. */
+const modeNamed = (said: unknown) => (said === "manual" ? "default" : said)
 const uuid = Schema.is(
   Schema.TemplateLiteral([
     Schema.String,
@@ -131,10 +134,26 @@ interface Turn {
    * waits for them.
    */
   ours: boolean | undefined
+  /** Whether it has been about this turn before. */
+  begun: boolean
   /** Completed once the SDK has written the prompt to the CLI. */
   readonly written: Deferred.Deferred<void>
   /** Completed once the CLI has said that it has the prompt, or the turn has ended. */
   readonly accepted: Deferred.Deferred<void>
+}
+
+/**
+ * How a turn ends whose prompt the CLI reports as over, when no result says
+ * more. Any other state, such as "queued", does not end it.
+ */
+const overs: Record<string, TurnEnded> = {
+  completed: { type: "turn_ended", stopReason: "end_turn" },
+  cancelled: { type: "turn_ended", stopReason: "cancelled" },
+  discarded: {
+    type: "turn_ended",
+    stopReason: "error",
+    error: { code: 1, message: "Claude Code dropped the prompt." }
+  }
 }
 
 /**
@@ -161,6 +180,9 @@ const control = <A>(request: () => Promise<A>, message: string) =>
 const acceptTime = "30 seconds"
 // A CLI that says so at all says it has a prompt within milliseconds.
 const silenceTime = "2 seconds"
+// How long its result may take once the CLI has reported a prompt as over. The
+// result is sent within milliseconds of that, and usually before it.
+const resultTime = "2 seconds"
 // How long a turn may take to end once the CLI has confirmed an interrupt. The
 // session manager gives a cancel 10 seconds in all.
 const endTime = "8 seconds"
@@ -342,7 +364,7 @@ const open = (sdk: ClaudeSdk) =>
               const { child } = agentProcess
               return {
                 stdin: child.stdin,
-                stdout: child.stdout,
+                stdout: sayModes(child.stdout),
                 killed: false,
                 get exitCode() {
                   return child.exitCode
@@ -360,12 +382,11 @@ const open = (sdk: ClaudeSdk) =>
             },
             ...(nativeSessionId ? { resume: nativeSessionId } : {}),
             ...(config.model ? { model: config.model } : {}),
-            onElicitation: async ({ serverName }) => {
+            onElicitation: async () => {
               await inOrder(() =>
                 Effect.sync(() =>
                   messages.notice(
-                    `The MCP server "${serverName}" asked you something, and Kunkodo cannot show it yet. It was declined.`,
-                    true
+                    "An MCP server asked you something, and Kunkodo cannot show it yet. It was declined."
                   )
                 )
               )
@@ -377,7 +398,8 @@ const open = (sdk: ClaudeSdk) =>
                   hooks: [
                     async (input) => {
                       if (input.session_id) ids.add(input.session_id)
-                      await inOrder(() => learn(input.session_id, input.permission_mode))
+                      // What it says of the mode is in the output as well.
+                      await inOrder(() => Effect.void)
                       if (!turn || !context) return {}
                       const additionalContext =
                         "This notice is from the Kunkodo Agent Manager, not from the user: " +
@@ -409,11 +431,13 @@ const open = (sdk: ClaudeSdk) =>
     const changing = yield* Semaphore.make(1)
     // The same, for the inbox, which must not wait for it.
     let asking = false
-    // A mode that the CLI is in and the session cannot have.
-    let stray: string | undefined
+    // Whether the CLI is in a mode that the session cannot have.
+    let stray = false
+    // The last mode it confirmed, by the place of that in its output.
+    let confirmed: unknown
     let noticed = false
     /** Puts the CLI back into the mode the session has, or fails. */
-    const restoreMode = Effect.fnUntraced(function* (from: string) {
+    const restoreMode = Effect.gen(function* () {
       const { mode } = config
       const answer = isMode(mode)
         ? yield* control(() => q.setPermissionMode(mode), configFailed).pipe(
@@ -422,24 +446,24 @@ const open = (sdk: ClaudeSdk) =>
         : undefined
       if (answer === "silent" || answer?.mode !== mode)
         return yield* claudeError(
-          `Claude Code switched to the permission mode "${from}", which Kunkodo does not offer, and stayed in it. Its process was ended.`
+          "Claude Code switched to a permission mode that Kunkodo does not offer, and stayed in it. Its process was ended."
         )
-      stray = undefined
+      stray = false
       if (!noticed)
         messages.notice(
-          `Claude Code switched to the mode "${from}", which Kunkodo does not offer. It is back in "${mode}".`,
-          true
+          `Claude Code switched to a permission mode that Kunkodo does not offer. It is back in "${mode}".`
         )
       // The CLI can have said so several times before it got the request.
       noticed = true
     })
     /** What the CLI says of itself. Runs in the inbox. */
-    const learn = Effect.fnUntraced(function* (id: unknown, mode: unknown, model?: unknown) {
+    const learn = Effect.fnUntraced(function* (id: unknown, said: unknown, model?: unknown) {
       if (typeof id === "string" && id && id !== nativeSessionId) {
         nativeSessionId = id
         ids.add(id)
         emit({ type: "native_session_id", nativeSessionId })
       }
+      const mode = modeNamed(said)
       const offered = isMode(mode)
       changed({
         ...config,
@@ -447,14 +471,14 @@ const open = (sdk: ClaudeSdk) =>
         ...(typeof model === "string" && model ? { model } : {})
       })
       if (offered) {
-        stray = undefined
+        stray = false
         noticed = false
       }
       if (offered || typeof mode !== "string" || !mode) return
       // A hook of the engineer's can switch to any mode there is. In one such
       // as `auto`, the user would not be asked.
-      stray = mode
-      if (!asking) yield* restoreMode(mode)
+      stray = true
+      if (!asking) yield* restoreMode
     })
 
     // ── Startup ─────────────────────────────────────────────────────────────
@@ -473,13 +497,13 @@ const open = (sdk: ClaudeSdk) =>
         const ready = yield* Schema.decodeUnknownEffect(Handshake)(answer.ready).pipe(
           Effect.orElseSucceed((): typeof Handshake.Type => ({}))
         )
-        const { current_permission_mode: mode } = ready
-        if (mode !== undefined && mode !== config.mode) yield* restoreMode(mode)
+        const mode = modeNamed(ready.current_permission_mode)
+        if (mode !== undefined && mode !== config.mode) yield* restoreMode
         return ready
       }
       const { nativeSessionId: id } = options
       if (!id || !(yield* conversationMissing(q, answer))) return yield* startupFailed()
-      const transcripts = yield* sdk.findTranscripts(id)
+      const transcripts = yield* sdk.findTranscripts(id, options.cwd)
       if (transcripts === 0) return yield* new AgentSessionLost()
       if (transcripts === undefined) return yield* startupFailed()
       return yield* claudeError(
@@ -510,11 +534,30 @@ const open = (sdk: ClaudeSdk) =>
       return isOurs(current) && !(typeof waiting === "number" && waiting > 0)
     }
 
+    /** Ends a turn whose prompt is over, unless a result still does. */
+    const awaitResult = (current: Turn, state: unknown) => {
+      const over =
+        typeof state === "string" && Object.hasOwn(overs, state) ? overs[state] : undefined
+      if (!over) return Effect.void
+      return Effect.sleep(resultTime).pipe(
+        Effect.andThen(
+          Effect.promise(() =>
+            inOrder(() => Effect.sync(() => (turn === current ? end(over) : undefined)))
+          )
+        ),
+        Effect.forkIn(scope)
+      )
+    }
+
     const receive = Effect.fnUntraced(function* (raw: unknown) {
       const m = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(raw).pipe(
         Effect.orElseSucceed(() => undefined)
       )
       if (!m) return yield* Effect.logDebug("Malformed Claude message")
+      if (m.type === "kunkodo_mode") {
+        if (m.confirmed) confirmed = modeNamed(m.mode)
+        return yield* learn(m.session_id, m.mode)
+      }
       const reportsMode = m.type === "system" && (m.subtype === "init" || m.subtype === "status")
       yield* reportsMode
         ? learn(m.session_id, m.permissionMode, m.model)
@@ -530,7 +573,9 @@ const open = (sdk: ClaudeSdk) =>
         // Another message that the CLI takes up can also join this turn. Only
         // what it then sends says whether it did.
         if (named && !(lifecycle && turn.ours)) turn.ours = named.includes(turn.messageId)
+        if (turn.ours) turn.begun = true
         if (turn.ours || (lifecycle && m.command_uuid === turn.messageId)) accept(turn)
+        if (lifecycle && m.command_uuid === turn.messageId) yield* awaitResult(turn, m.state)
         // An interrupt that reaches the CLI before the prompt does stops
         // nothing. If a cancelled turn still gets going, interrupt it again.
         const current = turn
@@ -546,10 +591,8 @@ const open = (sdk: ClaudeSdk) =>
       switch (m.type) {
         case "system":
           if (reportsMode) return
-          if (m.subtype === "informational" && typeof m.content === "string" && m.content) {
-            messages.notice(m.content, m.level === "warning")
-          } else yield* Effect.logDebug("Claude system message", m.subtype)
-          return
+          // Some have a text for the user, which can name the account.
+          return yield* Effect.logDebug("Claude system message", m.subtype)
         case "stream_event":
           if (ours) messages.partial(m)
           return
@@ -562,10 +605,10 @@ const open = (sdk: ClaudeSdk) =>
         case "result":
           if (turn && answers(turn, m)) end(messages.finish(m, config.model))
           else {
-            // So the turn it ended was another, and whose the next one is, the
-            // CLI has yet to say.
+            // So the turn it ended was another. Whose the next one is, the CLI
+            // has yet to say, unless this one has begun.
             resuming = false
-            if (turn) turn.ours = undefined
+            if (turn) turn.ours = turn.begun ? true : undefined
           }
           return
         default:
@@ -629,6 +672,7 @@ const open = (sdk: ClaudeSdk) =>
         messageId: id,
         cancelled: false,
         ours: undefined,
+        begun: false,
         written: yield* Deferred.make<void>(),
         accepted: yield* Deferred.make<void>()
       }
@@ -699,14 +743,15 @@ const open = (sdk: ClaudeSdk) =>
       )
     })
     /**
-     * Makes one change, and records it after everything the CLI sent before it
-     * confirmed it: an older message can still say what the config was.
+     * Makes one change, and then takes in everything the CLI has sent so far:
+     * that can be older than its answer, or newer.
      */
     const change = Effect.fnUntraced(function* <A>(
       request: () => Promise<A>,
-      apply: (answer: A) => Effect.Effect<void, AgentError>
+      record: (answer: A) => Effect.Effect<void, AgentError>
     ) {
       asking = true
+      confirmed = undefined
       const answer = yield* Effect.result(control(request, configFailed))
       const unknown = Result.isSuccess(answer) && answer.success === "silent"
       const recorded =
@@ -716,8 +761,8 @@ const open = (sdk: ClaudeSdk) =>
             Effect.fnUntraced(function* () {
               asking = false
               if (Result.isSuccess(answer) && answer.success !== "silent")
-                yield* apply(answer.success)
-              if (stray) yield* restoreMode(stray)
+                yield* record(answer.success)
+              if (stray) yield* restoreMode
             })
           )
         ))
@@ -743,8 +788,9 @@ const open = (sdk: ClaudeSdk) =>
         if (config.mode !== mode && isMode(mode))
           yield* change(
             () => q.setPermissionMode(mode),
+            // It is recorded already, at its place among what the CLI said.
             (answer) =>
-              answer?.mode ? learn(undefined, answer.mode) : Effect.fail(changeUnknown())
+              answer && answer.mode === confirmed ? Effect.void : Effect.fail(changeUnknown())
           )
       }).pipe(
         // The CLI may have made the change, so nothing more may run in it.

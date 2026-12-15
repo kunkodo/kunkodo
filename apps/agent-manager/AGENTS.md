@@ -102,18 +102,26 @@ over WebSocket, its SQLite store, and the browser UI.
     the usual install locations. User, project and local settings, hooks, skills
     and MCP servers load as in the CLI. Permission modes are `default`,
     `acceptEdits`, `plan` and `dontAsk`. "Allow always" lasts as long as the CLI
-    process.
+    process. It names its rule, and is not offered for a rule that allows every
+    call of a tool.
   - `open` fails with `AgentSessionLost` only when the CLI finds no conversation
     for the id, its transcript folders can be read, and none holds a transcript.
-    Anything else is an `AgentError`, which keeps the id.
+    Anything else is an `AgentError`, which keeps the id. The CLI takes a
+    relative `CLAUDE_CONFIG_DIR` from the session's folder.
   - `ClaudeDriver` takes everything the CLI sends through one inbox, in order,
     permission requests and hooks included (`inOrder`). A change of mode or
     model counts once the CLI has confirmed it. When it does not, the process is
     given up. A mode that is not offered is set back, with a notice.
+  - The mode that the CLI named last is the true one. The SDK answers control
+    messages ahead of the ordinary ones, so `sayModes` (`ClaudeOutput.ts`) puts
+    what they say of the mode into the CLI's output, in its place. Never take a
+    mode from what the SDK returns.
   - The CLI also runs turns of its own. Only what it says is about the user's
-    message goes into the user's turn (`isOurs`).
-  - What the CLI writes about a failed login or request never gets out, since it
-    can name the account: `failures` in `ClaudeMessages.ts` has our texts.
+    message goes into the user's turn (`isOurs`). A turn ends by its result, or,
+    when none comes, by the report that its prompt is over.
+  - No notice or error has a text of the CLI's, since it can name the account:
+    `failures` in `ClaudeMessages.ts` has our texts for what failed, and the
+    CLI's own notices are dropped. Message and tool call ids are ours (`ownId`).
   - `ClaudeDriver` turns off what epic 1 cannot show: questions to the user,
     background commands and scheduled work. A plan is reported as a
     `plan_update` and never approved. The user leaves plan mode through
@@ -173,12 +181,27 @@ over WebSocket, its SQLite store, and the browser UI.
     passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
     Nothing else may signal a process. `NativeIds` keeps the CLI's session ids
     out of updates, streamed text included.
-  - `endProcesses` signals only what is proven to be the agent's at that moment:
-    by the mark in its environment, or by descent. A process group is no proof,
-    and what has a hook's variable is never signalled. The session's mark stays
-    the same over a restart, so `endLeftovers` finds what a killed Agent Manager
-    left. `SessionActors` calls it before every `open`, and at startup for the
-    sessions that were in a turn.
+  - `endProcesses` signals only what is proven to be the agent's at that moment,
+    in one reading of all processes: by the mark in its environment, or by
+    descent. A process group is no proof, and what has a hook's variable is
+    never signalled. When the processes cannot be read, it fails: that is not
+    the same as finding none.
+  - The session's mark stays the same over a restart, so `endLeftovers` finds
+    what a killed Agent Manager left. `SessionActors` calls it before every
+    `open`. The store remembers which sessions may have a process
+    (`running_agent`), until a clean-up at the next start, or when the session
+    is closed, has succeeded.
+  - Known limits of the process code:
+    - macOS does not say where an entry of an environment ends. A process that
+      has our whole mark, random id included, after a space inside another
+      variable counts as the agent's.
+    - macOS hides the environment of its own programs. One that detaches itself
+      before it was seen below the agent is left running.
+  - Known limits of `ClaudeDriver`:
+    - A CLI too old to say which prompt it answers can run a turn of its own
+      before the user's. What it writes there appears in the user's turn.
+    - When the CLI streams a later block of a message and not an earlier one,
+      the earlier one comes after it, since text can only be added at the end.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use

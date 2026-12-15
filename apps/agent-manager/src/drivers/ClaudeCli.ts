@@ -1,9 +1,9 @@
 import { AgentError, type AgentStatus } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import { constants } from "node:fs"
-import { access, readdir } from "node:fs/promises"
+import { access, readdir, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { atLeast, type CliSpec, findCli, runCli } from "./AgentCli.ts"
 import { agentEnvironment } from "./AgentEnvironment.ts"
 
@@ -49,13 +49,17 @@ export const status: Effect.Effect<AgentStatus, AgentError> = Effect.gen(functio
  * cannot all be read. It says "not found" also for one that is only out of
  * reach for now, in a home folder that is not mounted yet or a folder it may
  * not read, and for one it has twice. Such a conversation is not lost.
+ *
+ * The CLI takes a relative `CLAUDE_CONFIG_DIR` from the folder it runs in, so
+ * from the session's, not from the Agent Manager's.
  */
 export const findTranscripts = (
   nativeSessionId: string,
+  cwd: string,
   configFolder = agentEnvironment().CLAUDE_CONFIG_DIR || join(homedir(), ".claude")
 ) =>
   Effect.tryPromise(async () => {
-    const projects = join(configFolder, "projects")
+    const projects = join(resolve(await realpath(cwd), configFolder), "projects")
     const name = nativeSessionId + ".jsonl"
     let count = 0
     for (const entry of await readdir(projects, { withFileTypes: true })) {
