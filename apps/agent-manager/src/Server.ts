@@ -46,7 +46,10 @@ const HttpLive = Layer.unwrap(
       port,
       // Clients have this long to close their connections when it stops. The
       // agent processes are ended after that.
-      gracefulShutdownTimeout: "2 seconds"
+      gracefulShutdownTimeout: "2 seconds",
+      // A larger message closes its connection. Reading one blocks every
+      // client, and nothing a client sends comes near this.
+      websocket: { maxPayload: 16 * 1024 * 1024 }
     })
   })
 )

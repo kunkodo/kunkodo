@@ -109,6 +109,13 @@ const RawRow = Schema.Struct({
   update: Schema.String
 })
 
+/**
+ * A page also ends before its updates pass this many characters, unless the
+ * first alone does. One message holds a whole page, and too large a message
+ * fails every call on the connection. The reader asks again from its cursor.
+ */
+export const maxPageLength = 8 * 1024 * 1024
+
 const unreadable: SessionUpdate = {
   sessionUpdate: "notice",
   severity: "error",
@@ -259,11 +266,19 @@ export class UpdateLog extends Context.Service<
         Result: RawRow,
         execute: ({ sessionId, afterCursor, limit }) =>
           sql`
-            SELECT cursor, timestamp, update_json AS "update"
-            FROM session_updates
-            WHERE session_id = ${sessionId} AND cursor > ${afterCursor ?? 0}
+            SELECT cursor, timestamp, "update" FROM (
+              SELECT *, SUM(LENGTH("update")) OVER before AS size, ROW_NUMBER() OVER before AS position
+              FROM (
+                SELECT cursor, timestamp, update_json AS "update"
+                FROM session_updates
+                WHERE session_id = ${sessionId} AND cursor > ${afterCursor ?? 0}
+                ORDER BY cursor
+                LIMIT ${limit}
+              )
+              WINDOW before AS (ORDER BY cursor ROWS UNBOUNDED PRECEDING)
+            )
+            WHERE size <= ${maxPageLength} OR position = 1
             ORDER BY cursor
-            LIMIT ${limit}
           `
       })
 

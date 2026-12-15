@@ -58,8 +58,10 @@ export const statusOf = Effect.fn("statusOf")(function* (options: {
   readonly headers?: Record<string, string>
   readonly path?: string
   readonly webSocket?: boolean
+  /** Set to false to send no `Host`, which Node otherwise adds. */
+  readonly setHost?: boolean
 }) {
-  const { headers = {}, path = "/rpc", webSocket = true } = options
+  const { headers = {}, path = "/rpc", webSocket = true, setHost = true } = options
   const { port } = yield* serverAddress
   return yield* Effect.tryPromise(
     (signal) =>
@@ -69,6 +71,7 @@ export const statusOf = Effect.fn("statusOf")(function* (options: {
           port,
           path,
           signal,
+          setHost,
           headers: { ...(webSocket ? handshake : {}), ...headers }
         })
           .on("upgrade", (response, socket) => {

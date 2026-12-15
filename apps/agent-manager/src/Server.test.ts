@@ -76,9 +76,22 @@ describe("who may connect", () => {
     "lets in its own pages",
     Effect.gen(function* () {
       const { port } = yield* serverAddress
-      for (const origin of [`http://127.0.0.1:${port}`, `http://localhost:${port}`]) {
-        assert.strictEqual(yield* statusOf({ headers: { origin } }), 101, origin)
+      for (const host of [`127.0.0.1:${port}`, `localhost:${port}`]) {
+        const origin = `http://${host}`
+        assert.strictEqual(yield* statusOf({ headers: { host, origin } }), 101, origin)
       }
+      // Another program can serve `localhost` on IPv6, at the same port.
+      const [host, origin] = [`127.0.0.1:${port}`, `http://localhost:${port}`]
+      assert.strictEqual(yield* statusOf({ headers: { host, origin } }), 403)
+    })
+  )
+
+  serverTest(
+    "refuses a request that names no host",
+    Effect.gen(function* () {
+      assert.strictEqual(yield* statusOf({ setHost: false }), 403)
+      // Node refuses a plain request without one by itself.
+      assert.strictEqual(yield* statusOf({ setHost: false, webSocket: false }), 400)
     })
   )
 
@@ -114,6 +127,34 @@ describe("who may connect", () => {
       }
       assert.strictEqual(yield* statusOf({ path: "/nothing", webSocket: false }), 404)
     })
+  )
+
+  serverTest(
+    "lets no other site put its pages in a frame",
+    Effect.gen(function* () {
+      const { port } = yield* serverAddress
+      const response = yield* Effect.tryPromise(() => fetch(`http://127.0.0.1:${port}/nothing`))
+      const policy = response.headers.get("content-security-policy")
+      assert.strictEqual(policy, "frame-ancestors 'none'")
+    })
+  )
+
+  serverTest(
+    "closes a connection that sends too large a message, and only that one",
+    Effect.gen(function* () {
+      const { port } = yield* serverAddress
+      const other = yield* connect()
+      const code = yield* Effect.tryPromise(
+        () =>
+          new Promise<number>((resolve) => {
+            const socket = new WebSocket(`ws://127.0.0.1:${port}/rpc`)
+            socket.addEventListener("open", () => socket.send("x".repeat(17 * 1024 * 1024)))
+            socket.addEventListener("close", (event) => resolve(event.code))
+          })
+      )
+      assert.strictEqual(code, 1009)
+      assert.strictEqual((yield* other.Health()).status, "ok")
+    }).pipe(Effect.scoped)
   )
 
   serverTest(

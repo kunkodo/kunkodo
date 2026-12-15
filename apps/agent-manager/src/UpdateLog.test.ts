@@ -26,7 +26,7 @@ import {
   tempDataDir,
   TestStores
 } from "./TestStores.ts"
-import { type AcceptedPrompt, type LoggedUpdate, UpdateLog } from "./UpdateLog.ts"
+import { type AcceptedPrompt, type LoggedUpdate, maxPageLength, UpdateLog } from "./UpdateLog.ts"
 
 const start = 1_800_000_000_000
 
@@ -973,6 +973,27 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
 
       assert.deepStrictEqual(envelope.update, { sessionUpdate: "state_update", state: "running" })
       assert.strictEqual((yield* sessions.get(id)).state, "running")
+    })
+  )
+
+  it.effect("ends a page early when its updates are large, but never before the first", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const half = chunk("x".repeat(maxPageLength / 2))
+      const huge = chunk("x".repeat(maxPageLength))
+      for (const update of [chunk("a"), half, half, huge, chunk("b")]) yield* log.append(id, update)
+
+      const pages: Array<ReadonlyArray<number>> = []
+      let afterCursor = 0
+      while (afterCursor < 5) {
+        const { updates } = yield* log.readPage(id, { afterCursor, limit: 10 })
+        pages.push(updates.map(({ cursor }) => cursor))
+        afterCursor = updates.at(-1)?.cursor ?? 5
+      }
+
+      assert.deepStrictEqual(pages, [[1, 2], [3], [4], [5]])
     })
   )
 

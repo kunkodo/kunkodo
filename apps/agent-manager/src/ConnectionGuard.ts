@@ -49,16 +49,23 @@ export const ConnectionGuard = HttpRouter.middleware(
       return yield* Effect.die(new Error("The Agent Manager has to listen on a TCP port"))
     }
     // As `URL` writes them: without the port when it is HTTP's own.
-    const own = ownNames.map((name) => new URL(`http://${name}:${address.port}`))
-    const hosts = new Set(own.map(({ host }) => host))
-    const origins = new Set([...own.map(({ origin }) => origin), ...allowedOrigins])
+    const hosts = new Set(ownNames.map((name) => new URL(`http://${name}:${address.port}`).host))
+    const origins = new Set(allowedOrigins)
 
     return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
       Effect.gen(function* () {
         const { headers } = yield* HttpServerRequest.HttpServerRequest
         const { host, origin } = headers
         if (host === undefined || !hosts.has(host.toLowerCase())) return yield* refuse("Host", host)
-        if (origin !== undefined && !origins.has(origin)) return yield* refuse("Origin", origin)
+        // Our own page comes from the host it was loaded from. Our other name is
+        // not enough: another program can serve `localhost` on IPv6.
+        if (
+          origin !== undefined &&
+          origin !== `http://${host.toLowerCase()}` &&
+          !origins.has(origin)
+        ) {
+          return yield* refuse("Origin", origin)
+        }
         return HttpServerResponse.setHeader(
           yield* app,
           "content-security-policy",

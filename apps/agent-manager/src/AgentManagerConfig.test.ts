@@ -28,6 +28,12 @@ describe("AgentManagerConfig", () => {
     })
   )
 
+  it.effect("reads the port", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* read({ KUNKODO_AGENT_MANAGER_PORT: "8000" })).port, 8000)
+    })
+  )
+
   it.effect("reads a list of origins", () =>
     Effect.gen(function* () {
       const { allowedOrigins } = yield* allowing("http://localhost:5173,kunkodo://app")
