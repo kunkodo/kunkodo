@@ -6,17 +6,22 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "live:claude": "vite build && node scripts/claude-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.347",
+    "@anthropic-ai/sdk": "0.93.0",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-sqlite-node": "4.2.1",
     "@kunkodo/data-directory": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
     "@kunkodo/ui": "workspace:*",
-    "effect": "4.2.1"
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "effect": "4.2.1",
+    "zod": "4.3.6"
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",

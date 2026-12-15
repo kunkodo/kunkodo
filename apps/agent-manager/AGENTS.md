@@ -53,9 +53,30 @@ over WebSocket, its SQLite store, and the browser UI.
   - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
     `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
 
+- **Drivers** implement `src/AgentDriver.ts`. The session manager owns prompt
+  ordering, persistence, permission ids and session state. Give each open
+  process its own scope and consume its events once. Match a withdrawn
+  permission by tool call id. Keep native session ids inside the manager.
+  - `ClaudeDriver.layer` runs installed Claude Code 2.1.326 or newer. Set
+    `KUNKODO_CLAUDE_PATH` to an absolute executable path to override PATH and
+    the desktop install locations. The SDK loads user, project and local
+    settings with the Claude Code prompt. Permission modes are `default`,
+    `acceptEdits`, `plan` and `dontAsk`. A session grant lasts for the live CLI
+    process. The driver hides interactive questions and plan exit until the
+    client can handle them.
+  - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
+    its `nextTurn`, then emit events or fail the process with `exit`. Set
+    `failOpen` or `failStartTurn` for a single failure. Driver tests use
+    `ClaudeDriver.layerWith` and a fake SDK.
+  - Run `pnpm --filter @kunkodo/agent-manager live:claude` manually. It uses the
+    installed CLI and login in a temporary folder, spends model capacity and
+    runs the engineer's configured hooks and MCP servers. Keep it out of CI and
+    `pnpm test`.
+
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
-  `dist/server/main.js`, every dependency bundled). The server serves the UI
+  `dist/server/main.js`, with a `ClaudeDriver.js` entry for the live check and
+  shared chunks under `assets/`). Ship the whole server folder. It serves the UI
   from `../public` relative to its own file, so the two must stay side by side.
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory

@@ -1,0 +1,110 @@
+import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
+import { assert, it } from "@effect/vitest"
+import type { PermissionOutcome as Outcome } from "@kunkodo/protocol"
+import { Effect, Fiber } from "effect"
+import type { DriverEvent } from "../AgentDriver.ts"
+import { ClaudePermissions } from "./ClaudePermissions.ts"
+
+const rule: PermissionUpdate = {
+  type: "addRules",
+  behavior: "allow",
+  rules: [{ toolName: "Bash", ruleContent: "touch:*" }],
+  destination: "localSettings"
+}
+const request = Effect.fn("request")(function* (
+  suggestions: PermissionUpdate[],
+  name = "Bash",
+  suppressAlwaysAllowRule = false
+) {
+  const events: DriverEvent[] = []
+  const permissions = new ClaudePermissions((e) => events.push(e))
+  const abort = new AbortController()
+  const answer = yield* Effect.forkChild(
+    Effect.tryPromise(() =>
+      permissions.ask(
+        name,
+        { command: "touch a" },
+        {
+          toolUseID: "tool",
+          requestId: "req",
+          signal: abort.signal,
+          suggestions,
+          suppressAlwaysAllowRule
+        }
+      )
+    ),
+    { startImmediately: true }
+  )
+  const event = events[0]
+  const respond = (outcome: Outcome) =>
+    event?.type === "permission_requested" ? event.answer(outcome) : Effect.void
+  return {
+    events,
+    abort,
+    respond,
+    result: Fiber.join(answer),
+    options: event?.type === "permission_requested" ? event.options.map((o) => o.kind) : []
+  }
+})
+const selected = (optionId: string): Outcome => ({ outcome: "selected", optionId })
+
+it.effect("rewrites matching allow rules only and resolves once", () =>
+  Effect.gen(function* () {
+    const r = yield* request([
+      rule,
+      { type: "addDirectories", directories: ["/"], destination: "userSettings" },
+      { type: "setMode", mode: "acceptEdits", destination: "session" }
+    ])
+    assert.include(r.options, "allow_always")
+    yield* r.respond(selected("allow_always"))
+    yield* r.respond({ outcome: "cancelled" })
+    r.abort.abort()
+    assert.deepStrictEqual(yield* r.result, {
+      behavior: "allow",
+      updatedPermissions: [{ ...rule, destination: "session" }]
+    })
+    assert.lengthOf(r.events, 1)
+    assert.strictEqual(rule.destination, "localSettings")
+  })
+)
+
+it.effect(
+  "offers no unsupported grant, fails closed on unknown answers, and rejects elicitation",
+  () =>
+    Effect.gen(function* () {
+      for (const optionId of [
+        "unknown",
+        "allow_always",
+        "reject_once",
+        "allow_once",
+        "cancelled"
+      ]) {
+        const r = yield* request([])
+        assert.notInclude(r.options, "allow_always")
+        yield* r.respond(optionId === "cancelled" ? { outcome: "cancelled" } : selected(optionId))
+        assert.strictEqual(
+          (yield* r.result)?.behavior,
+          optionId === "allow_once" ? "allow" : "deny"
+        )
+      }
+      const suppressed = yield* request([rule], "Bash", true)
+      assert.notInclude(suppressed.options, "allow_always")
+      yield* suppressed.respond(selected("allow_always"))
+      assert.strictEqual((yield* suppressed.result)?.behavior, "deny")
+      for (const name of ["AskUserQuestion", "ExitPlanMode"]) {
+        const r = yield* request([rule], name)
+        assert.strictEqual((yield* r.result)?.behavior, "deny")
+        assert.lengthOf(r.events, 0)
+      }
+    })
+)
+
+it.effect("SDK abort withdraws the request and invalidates its answer", () =>
+  Effect.gen(function* () {
+    const r = yield* request([rule])
+    r.abort.abort()
+    yield* r.respond(selected("allow_once"))
+    assert.strictEqual((yield* r.result)?.behavior, "deny")
+    assert.strictEqual(r.events[1]?.type, "permission_withdrawn")
+  })
+)
