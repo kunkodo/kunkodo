@@ -15,7 +15,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { type DroppedPrompts, makeSessionLog, ownTransaction, StoredUpdate } from "./SessionLog.ts"
-import { storeFailures } from "./StoreFailure.ts"
+import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /**
  * What `append` takes. The other updates record a change to something a store
@@ -62,6 +62,12 @@ export interface AcceptedPrompt {
   readonly prompt: Prompt
 }
 
+const unreadablePrompt: SessionUpdate = {
+  sessionUpdate: "notice",
+  severity: "error",
+  title: "A waiting prompt could not be read, and was not sent"
+}
+
 /** A prompt to hand to the driver now, and the `running` update to publish. */
 export interface DispatchedPrompt extends AcceptedPrompt {
   readonly envelope: SessionUpdateEnvelope
@@ -84,6 +90,12 @@ const PromptRow = Schema.Struct({
     (row) => row.messageId === row.message.messageId || "The message id must match its column"
   )
 )
+
+const RawPromptRow = Schema.Struct({
+  cursor: SessionUpdateEnvelope.fields.cursor,
+  messageId: Schema.Unknown,
+  message: Schema.Unknown
+})
 
 const toPrompt = ({ message }: typeof PromptRow.Type): AcceptedPrompt => ({
   messageId: message.messageId,
@@ -127,9 +139,13 @@ const decodeRow = Effect.fnUntraced(function* (sessionId: SessionId, row: typeof
  * A write returns once it is committed, so a caller that publishes what it
  * returned never publishes an update a replay could not produce. To keep that
  * true, no write here may be called inside a transaction: it dies if it is.
- * Two things are left to the caller: publish a session's updates in cursor
- * order, and do not let an interruption fall between the write and the
- * publishing.
+ * Two things are left to the caller. Publish a session's updates in cursor
+ * order. And make the whole of it uninterruptible: the call, publishing, and
+ * handing over what it returned. An interruption can arrive after the commit
+ * and before the call returns, so `restore(call)` inside a mask still loses
+ * the result: a dispatched prompt that nobody holds leaves its session
+ * `running` until the next start. The session manager makes every write to a
+ * session under that session's lock, which is uninterruptible.
  *
  * Updates are stored in their encoded form, so a variant this build does not
  * know is kept, and returned, exactly as it arrived.
@@ -153,15 +169,22 @@ export class UpdateLog extends Context.Service<
      * undispatched, with its idempotency key if it has one, in one
      * transaction. A retry with the same key in the same session appends
      * nothing and returns the first message id, whatever content it carries.
+     *
+     * With `closing`, the session is treated as closed already: a new prompt
+     * fails with `SessionClosed`, and a retry still gets its message id.
      */
     appendUserMessage(
-      message: NewUserMessage
+      message: NewUserMessage,
+      options?: { readonly closing?: boolean }
     ): Effect.Effect<AppendedUserMessage, SessionNotFound | SessionClosed | StoreError>
     /**
      * The session's accepted prompts that have not been handed to the driver,
-     * in the order they were accepted. They survive a restart.
+     * in the order they were accepted. They survive a restart. One that cannot
+     * be read is left out: `dispatchNext` drops it when its turn comes.
      */
     listUndispatched(sessionId: SessionId): Effect.Effect<ReadonlyArray<AcceptedPrompt>, StoreError>
+    /** Whether any prompt waits, including one that cannot be read. */
+    hasUndispatched(sessionId: SessionId): Effect.Effect<boolean, StoreError>
     /**
      * Takes the session's oldest undispatched prompt to start a turn with:
      * marks it dispatched and sets the session `running`, in one transaction.
@@ -175,13 +198,25 @@ export class UpdateLog extends Context.Service<
      * prompt taken for an agent that then fails to start is not given back.
      *
      * The lost turn is not silent. The session is left `running`, so
-     * `SessionStore.listUnfinished` finds it on the next start and it is
-     * marked interrupted.
+     * `SessionStore.listUnfinished` finds it on the next start, and
+     * `SessionStore.recover` tells the user and then the agent.
+     *
+     * A prompt that cannot be read does not block the ones behind it: it is
+     * dropped, with an error notice in the log, and the next one is taken.
+     * Publish those notices too. They precede `envelope`, and are all there is
+     * when this returns none.
+     *
+     * It hands out whatever waits, also right after a cancelled turn. So a
+     * cancel or a close first stops calling it, then calls
+     * `dropUndispatched`, and only then interrupts the turn. See
+     * `SessionStore.close`.
      */
     dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
     /**
      * Drops every undispatched prompt of the session and logs a notice saying
-     * how many, for a cancel. `SessionStore.close` does the same itself.
+     * how many. A cancel or a close calls it before it interrupts the turn,
+     * or the turn's end would start the next prompt. `SessionStore.close` does
+     * the same itself, but by then that is too late.
      */
     dropUndispatched(sessionId: SessionId): Effect.Effect<DroppedPrompts, StoreError>
     /**
@@ -275,10 +310,10 @@ export class UpdateLog extends Context.Service<
 
       const findUndispatched = SqlSchema.findAll({
         Request: SessionId,
-        Result: PromptRow,
+        Result: Schema.Unknown,
         execute: (sessionId) =>
           sql`
-            SELECT p.cursor, p.message_id AS "messageId", u.update_json AS message
+            SELECT p.message_id AS id, p.cursor, p.message_id AS "messageId", u.update_json AS message
             FROM prompts p
             JOIN session_updates u ON u.session_id = p.session_id AND u.cursor = p.cursor
             WHERE p.session_id = ${sessionId}
@@ -289,7 +324,7 @@ export class UpdateLog extends Context.Service<
 
       const findNext = SqlSchema.findOneOption({
         Request: SessionId,
-        Result: PromptRow,
+        Result: RawPromptRow,
         execute: (sessionId) =>
           sql`
             SELECT p.cursor, p.message_id AS "messageId", u.update_json AS message
@@ -316,6 +351,30 @@ export class UpdateLog extends Context.Service<
           `
       })
 
+      const markDropped = SqlSchema.void({
+        Request: Schema.Struct({
+          sessionId: SessionId,
+          cursor: SessionUpdateEnvelope.fields.cursor,
+          at: Timestamp
+        }),
+        execute: ({ sessionId, cursor, at }) =>
+          sql`
+            UPDATE prompts SET dropped_at = ${at}
+            WHERE session_id = ${sessionId} AND cursor = ${cursor}
+          `
+      })
+
+      const findAnyUndispatched = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({ found: Schema.Literal(1) }),
+        execute: (sessionId) =>
+          sql`
+            SELECT 1 AS found FROM prompts
+            WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+            LIMIT 1
+          `
+      })
+
       const append = Effect.fn("UpdateLog.append")(
         function* (sessionId: SessionId, update: LoggedUpdate) {
           return yield* log.append(sessionId, update, yield* Clock.currentTimeMillis)
@@ -325,7 +384,7 @@ export class UpdateLog extends Context.Service<
       )
 
       const appendUserMessage = Effect.fn("UpdateLog.appendUserMessage")(
-        function* (message: NewUserMessage) {
+        function* (message: NewUserMessage, options?: { readonly closing?: boolean }) {
           const { sessionId, messageId, idempotencyKey: key } = message
           if (key !== undefined) {
             const existing = yield* findByKey({ sessionId, key })
@@ -337,7 +396,7 @@ export class UpdateLog extends Context.Service<
               return repeated
             }
           }
-          if (Option.isSome(yield* findClosed(sessionId))) {
+          if (options?.closing === true || Option.isSome(yield* findClosed(sessionId))) {
             return yield* new SessionClosed({ sessionId })
           }
           // A `user_message` update may have no content, but a prompt may not.
@@ -365,23 +424,47 @@ export class UpdateLog extends Context.Service<
 
       const listUndispatched = Effect.fn("UpdateLog.listUndispatched")(
         function* (sessionId: SessionId) {
-          return (yield* findUndispatched(sessionId)).map(toPrompt)
+          const rows = yield* findUndispatched(sessionId)
+          return (yield* readableRows("Prompt", PromptRow)(rows)).map(toPrompt)
         },
         Effect.catchTags(storeFailures("UpdateLog.listUndispatched"))
       )
 
+      const hasUndispatched = Effect.fn("UpdateLog.hasUndispatched")(
+        function* (sessionId: SessionId) {
+          return Option.isSome(yield* findAnyUndispatched(sessionId))
+        },
+        Effect.catchTags(storeFailures("UpdateLog.hasUndispatched"))
+      )
+
       const dispatchNext = Effect.fn("UpdateLog.dispatchNext")(
         function* (sessionId: SessionId) {
-          const next = yield* findNext(sessionId)
-          if (Option.isNone(next)) return Option.none<DispatchedPrompt>()
           const at = yield* Clock.currentTimeMillis
-          yield* markDispatched({ sessionId, cursor: next.value.cursor, at })
-          const envelope = yield* log.appendExisting(
-            sessionId,
-            { sessionUpdate: "state_update", state: "running" },
-            at
-          )
-          return Option.some<DispatchedPrompt>({ ...toPrompt(next.value), envelope })
+          while (true) {
+            const next = yield* findNext(sessionId)
+            if (Option.isNone(next)) return Option.none<DispatchedPrompt>()
+            const { cursor } = next.value
+            const prompt = yield* Schema.decodeUnknownEffect(PromptRow)(next.value).pipe(
+              Effect.asSome,
+              Effect.catchTag("SchemaError", () => Effect.succeedNone)
+            )
+            if (Option.isNone(prompt)) {
+              // Only where it is. What is in the row is the engineer's.
+              yield* Effect.logError(
+                `UpdateLog: the prompt at cursor ${cursor} of session ${sessionId} could not be read`
+              )
+              yield* markDropped({ sessionId, cursor, at })
+              yield* log.appendExisting(sessionId, unreadablePrompt, at)
+              continue
+            }
+            yield* markDispatched({ sessionId, cursor, at })
+            const envelope = yield* log.appendExisting(
+              sessionId,
+              { sessionUpdate: "state_update", state: "running" },
+              at
+            )
+            return Option.some<DispatchedPrompt>({ ...toPrompt(prompt.value), envelope })
+          }
         },
         committed,
         Effect.catchTags(storeFailures("UpdateLog.dispatchNext"))
@@ -431,6 +514,7 @@ export class UpdateLog extends Context.Service<
         append,
         appendUserMessage,
         listUndispatched,
+        hasUndispatched,
         dispatchNext,
         dropUndispatched,
         read,

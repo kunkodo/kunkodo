@@ -11,7 +11,8 @@ import { Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
-import { type CancelledPermission, PermissionStore } from "./PermissionStore.ts"
+import { PermissionStore } from "./PermissionStore.ts"
+import type { CancelledPermission } from "./SessionLog.ts"
 import {
   errorFields,
   interleaved,

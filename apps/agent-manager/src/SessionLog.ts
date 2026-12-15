@@ -1,6 +1,8 @@
 // What the stores share to write to a session's update log. Only the stores
 // use this: everything else goes through their services.
 import {
+  PermissionOutcome,
+  PermissionRequestId,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -14,6 +16,9 @@ import { SqlClient, SqlSchema } from "effect/sql"
 
 /** The `update_json` column: an update in its encoded form. */
 export const StoredUpdate = Schema.fromJsonString(SessionUpdate)
+
+/** The code of a turn's error that has none of its own: JSON-RPC's, as in ACP. */
+export const internalError = -32603
 
 /**
  * Runs a store write in a transaction of its own, and dies inside another.
@@ -40,6 +45,14 @@ export interface DroppedPrompts {
   /** To publish. Empty when nothing was dropped. */
   readonly envelopes: ReadonlyArray<SessionUpdateEnvelope>
 }
+
+/** A cancelled request, and the `permission_resolved` to publish for it. */
+export interface CancelledPermission {
+  readonly requestId: PermissionRequestId
+  readonly envelope: SessionUpdateEnvelope
+}
+
+const cancelled: PermissionOutcome = { outcome: "cancelled" }
 
 const droppedNotice = (count: number): SessionUpdate => ({
   sessionUpdate: "notice",
@@ -120,5 +133,56 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     return dropped
   })
 
-  return { append, appendExisting, dropPrompts }
+  const findPendingIds = SqlSchema.findAll({
+    Request: SessionId,
+    Result: Schema.Struct({ id: PermissionRequestId }),
+    execute: (sessionId) =>
+      sql`
+        SELECT id FROM permission_requests
+        WHERE session_id = ${sessionId} AND outcome IS NULL
+        ORDER BY created_at, id
+      `
+  })
+
+  const updateOutcome = SqlSchema.void({
+    Request: Schema.Struct({
+      id: PermissionRequestId,
+      outcome: Schema.fromJsonString(PermissionOutcome),
+      answeredAt: Timestamp
+    }),
+    execute: ({ id, outcome, answeredAt }) =>
+      sql`
+        UPDATE permission_requests SET outcome = ${outcome}, answered_at = ${answeredAt}
+        WHERE id = ${id}
+      `
+  })
+
+  /** Answers a request that the transaction has found pending. */
+  const answerPermission = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    requestId: PermissionRequestId,
+    outcome: PermissionOutcome,
+    now: number
+  ) {
+    yield* updateOutcome({ id: requestId, outcome, answeredAt: now })
+    return yield* appendExisting(
+      sessionId,
+      { sessionUpdate: "permission_resolved", requestId, outcome },
+      now
+    )
+  })
+
+  /**
+   * Answers every pending request `cancelled`, oldest first. Works on ids
+   * alone, so a corrupt request cannot keep a session from being settled.
+   */
+  const cancelPermissions = Effect.fnUntraced(function* (sessionId: SessionId, now: number) {
+    return yield* Effect.forEach(yield* findPendingIds(sessionId), ({ id }) =>
+      answerPermission(sessionId, id, cancelled, now).pipe(
+        Effect.map((envelope): CancelledPermission => ({ requestId: id, envelope }))
+      )
+    )
+  })
+
+  return { append, appendExisting, dropPrompts, answerPermission, cancelPermissions }
 }

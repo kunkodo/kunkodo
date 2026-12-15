@@ -64,8 +64,6 @@ const unreadable = (cursor: number): SessionUpdateEnvelope => ({
   }
 })
 
-const idsOf = (found: ReadonlyArray<{ readonly id: string }>) => found.map(({ id }) => id)
-
 const cursors = (envelopes: ReadonlyArray<SessionUpdateEnvelope>) =>
   envelopes.map((envelope) => envelope.cursor)
 
@@ -875,13 +873,73 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
           })
         ),
         resolve: yield* dies(permissions.resolve(requestId, { outcome: "cancelled" })),
-        cancelPending: yield* dies(permissions.cancelPending(id))
+        cancelPending: yield* dies(permissions.cancelPending(id)),
+        recover: yield* dies(sessions.recover(id))
       }
       for (const [name, result] of Object.entries(died)) assert.isTrue(result, name)
 
       assert.deepStrictEqual(yield* sessions.list(), before)
       assert.deepStrictEqual(yield* projects.list(), [project])
       assert.strictEqual((yield* log.listUndispatched(id)).length, 1)
+    })
+  )
+
+  it.effect("drops a waiting prompt that cannot be read, says so, and takes the next", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* seedPrompt(id, "damaged")
+      yield* sql`UPDATE session_updates SET update_json = '{' WHERE session_id = ${id}`
+      const second = yield* seedPrompt(id, "second")
+      assert.deepStrictEqual(
+        (yield* log.listUndispatched(id)).map(({ messageId }) => messageId),
+        [second]
+      )
+
+      const next = Option.getOrThrow(yield* log.dispatchNext(id))
+
+      assert.strictEqual(next.messageId, second)
+      assert.deepStrictEqual(
+        (yield* log.read(id, { afterCursor: 2, limit: 10 })).map(({ update }) => update),
+        [
+          {
+            sessionUpdate: "notice",
+            severity: "error",
+            title: "A waiting prompt could not be read, and was not sent"
+          },
+          { sessionUpdate: "state_update", state: "running" }
+        ]
+      )
+      assert.isFalse(yield* log.hasUndispatched(id))
+    })
+  )
+
+  it.effect("refuses a new prompt while the session closes, and still answers a retry", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id: sessionId } = yield* seedSession(project.id)
+      const first = {
+        sessionId,
+        messageId: yield* ids.userMessageId,
+        content: [text("a")]
+      } as const
+      yield* log.appendUserMessage({ ...first, idempotencyKey: "key-1" })
+
+      const messageId = yield* ids.userMessageId
+      const retry = yield* log.appendUserMessage(
+        { ...first, messageId, idempotencyKey: "key-1" },
+        { closing: true }
+      )
+      assert.deepStrictEqual(retry, { duplicate: true, messageId: first.messageId })
+      const refused = yield* Effect.flip(
+        log.appendUserMessage({ ...first, messageId }, { closing: true })
+      )
+      assert.strictEqual(refused._tag, "SessionClosed")
+      assert.strictEqual(yield* log.latestCursor(sessionId), 1)
     })
   )
 
@@ -967,7 +1025,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
     })
   )
 
-  it.effect("does not dispatch a prompt it cannot read, but can drop it", () =>
+  it.effect("never dispatches a prompt it cannot read, and can drop it", () =>
     Effect.gen(function* () {
       const ids = yield* IdGenerator
       const log = yield* UpdateLog
@@ -975,7 +1033,6 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const sql = yield* SqlClient.SqlClient
       const project = yield* seedProject()
       const { id } = yield* seedSession(project.id)
-      const messageId = yield* seedPrompt(id, "hello")
       // Well formed, but another message's.
       const other = yield* Schema.encodeEffect(Schema.fromJsonString(SessionUpdate))({
         sessionUpdate: "user_message",
@@ -983,11 +1040,21 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         content: [text("rm -rf")]
       })
       for (const stored of ["{}", other]) {
-        yield* sql`UPDATE session_updates SET update_json = ${stored} WHERE session_id = ${id}`
-        const error = yield* Effect.flip(log.dispatchNext(id))
-        assert.strictEqual(error._tag, "StoreError")
+        const damage = sql`
+          UPDATE session_updates SET update_json = ${stored}
+          WHERE session_id = ${id} AND cursor = ${(yield* log.latestCursor(id)) + 1}
+        `
+        yield* seedPrompt(id, "hello")
+        yield* damage
+        assert.isTrue(Option.isNone(yield* log.dispatchNext(id)))
         assert.strictEqual((yield* sessions.get(id)).state, "idle")
+        assert.isFalse(yield* log.hasUndispatched(id))
       }
+
+      const cursor = (yield* log.latestCursor(id)) + 1
+      const messageId = yield* seedPrompt(id, "hello")
+      yield* sql`UPDATE session_updates SET update_json = '{}' WHERE session_id = ${id} AND cursor = ${cursor}`
+      assert.isTrue(yield* log.hasUndispatched(id))
       assert.deepStrictEqual((yield* log.dropUndispatched(id)).droppedPrompts, [messageId])
     })
   )
@@ -1125,11 +1192,10 @@ layer(NodeServices.layer)("UpdateLog on disk", (it) => {
       yield* Effect.gen(function* () {
         const log = yield* UpdateLog
         const sessions = yield* SessionStore
-        assert.deepStrictEqual(idsOf(yield* sessions.listUnfinished), [cutOff])
-        assert.deepStrictEqual(idsOf(yield* sessions.listWithUndispatched), [waiting, cutOff])
+        assert.deepStrictEqual(yield* sessions.listUnfinished, [cutOff])
+        assert.deepStrictEqual(yield* sessions.listWithUndispatched, [waiting, cutOff])
 
-        yield* sessions.markInterrupted(cutOff)
-        yield* log.append(cutOff, { sessionUpdate: "state_update", state: "idle" })
+        yield* sessions.recover(cutOff)
         assert.deepStrictEqual(yield* sessions.listUnfinished, [])
 
         // The lost turn is not run again. Everything else is, in order.

@@ -13,7 +13,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { makeSessionLog, ownTransaction } from "./SessionLog.ts"
+import { type CancelledPermission, makeSessionLog, ownTransaction } from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const RequestJson = Schema.fromJsonString(PermissionRequest)
@@ -25,12 +25,6 @@ export interface StoredPermissionRequest {
   readonly outcome: PermissionOutcome | null
   readonly createdAt: number
   readonly answeredAt: number | null
-}
-
-/** A cancelled request, and the `permission_resolved` to publish for it. */
-export interface CancelledPermission {
-  readonly requestId: PermissionRequestId
-  readonly envelope: SessionUpdateEnvelope
 }
 
 // The ids are in the columns and in the request. A row where they differ is
@@ -57,8 +51,6 @@ const snapshot = <S extends Schema.Codec<unknown, string>>(json: S, value: S["Ty
   Effect.fromResult(Schema.encodeResult(json)(value)).pipe(
     Effect.flatMap(Schema.decodeEffect(json))
   )
-
-const cancelled: PermissionOutcome = { outcome: "cancelled" }
 
 /**
  * Permission requests, in the Agent Manager's database. An answered request
@@ -149,45 +141,6 @@ export class PermissionStore extends Context.Service<
           `
       })
 
-      const findPendingIds = SqlSchema.findAll({
-        Request: SessionId,
-        Result: Schema.Struct({ id: PermissionRequestId }),
-        execute: (sessionId) =>
-          sql`
-            SELECT id FROM permission_requests
-            WHERE session_id = ${sessionId} AND outcome IS NULL
-            ORDER BY created_at, id
-          `
-      })
-
-      const updateOutcome = SqlSchema.void({
-        Request: Schema.Struct({
-          id: PermissionRequestId,
-          outcome: OutcomeJson,
-          answeredAt: Timestamp
-        }),
-        execute: ({ id, outcome, answeredAt }) =>
-          sql`
-            UPDATE permission_requests SET outcome = ${outcome}, answered_at = ${answeredAt}
-            WHERE id = ${id}
-          `
-      })
-
-      // Runs in the caller's transaction, on a request it found pending.
-      const answer = Effect.fnUntraced(function* (
-        sessionId: SessionId,
-        requestId: PermissionRequestId,
-        outcome: PermissionOutcome,
-        now: number
-      ) {
-        yield* updateOutcome({ id: requestId, outcome, answeredAt: now })
-        return yield* log.appendExisting(
-          sessionId,
-          { sessionUpdate: "permission_resolved", requestId, outcome },
-          now
-        )
-      })
-
       const insert = Effect.fnUntraced(function* (request: PermissionRequest) {
         const now = yield* Clock.currentTimeMillis
         // First, because it is what finds that the session does not exist.
@@ -248,7 +201,7 @@ export class PermissionStore extends Context.Service<
           return yield* new InvalidPermissionOption({ requestId, optionId: outcome.optionId })
         }
         const now = yield* Clock.currentTimeMillis
-        const envelope = yield* answer(request.sessionId, requestId, outcome, now)
+        const envelope = yield* log.answerPermission(request.sessionId, requestId, outcome, now)
         return { request, envelope }
       }, committed)
 
@@ -261,13 +214,7 @@ export class PermissionStore extends Context.Service<
 
       const cancelPending = Effect.fn("PermissionStore.cancelPending")(
         function* (sessionId: SessionId) {
-          const pending = yield* findPendingIds(sessionId)
-          const now = yield* Clock.currentTimeMillis
-          return yield* Effect.forEach(pending, ({ id }) =>
-            answer(sessionId, id, cancelled, now).pipe(
-              Effect.map((envelope): CancelledPermission => ({ requestId: id, envelope }))
-            )
-          )
+          return yield* log.cancelPermissions(sessionId, yield* Clock.currentTimeMillis)
         },
         committed,
         Effect.catchTags(storeFailures("PermissionStore.cancelPending"))

@@ -67,7 +67,7 @@ export const interleaved = <A, E, R>(effects: ReadonlyArray<Effect.Effect<A, E, 
 
 /**
  * Makes SQLite refuse a kind of statement, such as "INSERT ON prompts", for
- * the rest of the test. Only the refused statement is undone: what came
+ * the rest of the test, or until `allow`. Only the refused statement is undone: what came
  * before it stays, unless a transaction around both rolls back.
  */
 export const refuse = Effect.fn("refuse")(function* (event: string) {
@@ -76,6 +76,12 @@ export const refuse = Effect.fn("refuse")(function* (event: string) {
     CREATE TEMP TRIGGER refused BEFORE ${sql.literal(event)}
     BEGIN SELECT RAISE(ABORT, 'refused by the test'); END
   `
+})
+
+/** Ends what `refuse` started. */
+export const allow = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`DROP TRIGGER refused`
 })
 
 /**

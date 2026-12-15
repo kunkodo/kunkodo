@@ -1,10 +1,11 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
-import type { Session } from "@kunkodo/protocol"
+import { type Session, ToolCallId } from "@kunkodo/protocol"
 import { Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
+import { PermissionStore } from "./PermissionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { type SessionChange, SessionStore } from "./SessionStore.ts"
 import {
@@ -24,7 +25,7 @@ import { UpdateLog } from "./UpdateLog.ts"
 const start = 1_800_000_000_000
 
 layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
-  it.effect("leaves a session it cannot read out of every list", () =>
+  it.effect("leaves a session it cannot read out of a list, and still finds it to recover", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
       const sql = yield* SqlClient.SqlClient
@@ -36,17 +37,15 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* sql`UPDATE sessions SET state = 'running'`
       yield* sql`UPDATE sessions SET config = '{}' WHERE id = ${corrupt.id}`
 
-      for (const list of [
-        sessions.list(),
-        sessions.list({ projectId: project.id }),
-        sessions.listUnfinished,
-        sessions.listWithUndispatched
-      ]) {
+      for (const list of [sessions.list(), sessions.list({ projectId: project.id })]) {
         assert.deepStrictEqual(
           (yield* list).map(({ id }) => id),
           [readable.id]
         )
       }
+      const both = [corrupt.id, readable.id]
+      assert.deepStrictEqual(yield* sessions.listUnfinished, both)
+      assert.deepStrictEqual(yield* sessions.listWithUndispatched, both)
       assert.strictEqual((yield* Effect.flip(sessions.get(corrupt.id)))._tag, "StoreError")
     })
   )
@@ -529,14 +528,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* log.append(closed.id, { sessionUpdate: "state_update", state: "running" })
       yield* sessions.close(closed.id)
 
-      const unfinished = yield* sessions.listUnfinished
-      assert.deepStrictEqual(
-        unfinished.map((session) => [session.id, session.state]),
-        [
-          [running.id, "running"],
-          [waiting.id, "requires_action"]
-        ]
-      )
+      assert.deepStrictEqual(yield* sessions.listUnfinished, [running.id, waiting.id])
       assert.strictEqual((yield* sessions.get(idle.id)).state, "idle")
     })
   )
@@ -560,33 +552,112 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* log.dropUndispatched(dropped)
       yield* sessions.close(closed)
 
-      assert.deepStrictEqual(
-        (yield* sessions.listWithUndispatched).map((session) => session.id),
-        [waiting, holding]
-      )
+      assert.deepStrictEqual(yield* sessions.listWithUndispatched, [waiting, holding])
     })
   )
 
-  it.effect("remembers that a session was interrupted until it is cleared", () =>
+  it.effect("closes a session it cannot read, which lets its project go", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
+      const projects = yield* ProjectStore
+      const log = yield* UpdateLog
+      const sql = yield* SqlClient.SqlClient
       const project = yield* seedProject()
-      const session = yield* seedSession(project.id)
+      const { id } = yield* seedSession(project.id)
+      yield* seedPrompt(id, "hello")
+      yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${id}`
+      assert.isFalse(yield* sessions.isClosed(id))
+
+      // There is no session to return, before or after.
+      assert.strictEqual((yield* Effect.flip(sessions.close(id)))._tag, "StoreError")
+      assert.strictEqual((yield* Effect.flip(sessions.close(id)))._tag, "StoreError")
+
+      assert.isTrue(yield* sessions.isClosed(id))
+      const updates = (yield* log.read(id, { limit: 10 })).map(({ update }) => update.sessionUpdate)
+      assert.deepStrictEqual(updates, ["user_message", "notice", "session_info_update"])
+      yield* projects.remove(project.id)
+    })
+  )
+
+  it.effect("recovers a session that was cut off, even one it cannot read", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const permissions = yield* PermissionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
       yield* TestClock.setTime(start)
 
-      yield* sessions.markInterrupted(session.id)
-      yield* TestClock.adjust("5 seconds")
+      const cutOff = Effect.gen(function* () {
+        yield* log.append(id, { sessionUpdate: "state_update", state: "running" })
+        const requestId = yield* ids.permissionRequestId
+        yield* permissions.record({
+          id: requestId,
+          sessionId: id,
+          title: "Run?",
+          subject: { type: "tool_call", toolCall: { toolCallId: ToolCallId.make("tool_1") } },
+          options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }]
+        })
+        yield* log.append(id, { sessionUpdate: "state_update", state: "requires_action" })
+        return requestId
+      })
+      const requestId = yield* cutOff
+      yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${id}`
+
+      const envelopes = yield* sessions.recover(id)
+
+      assert.deepStrictEqual(
+        envelopes.map(({ update }) => update),
+        [
+          {
+            sessionUpdate: "permission_resolved",
+            requestId,
+            outcome: { outcome: "cancelled" }
+          },
+          {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "error",
+            error: {
+              code: -32603,
+              message:
+                "The Agent Manager stopped during this turn. Some of its work may be lost, and the agent may not have seen the last prompt."
+            }
+          }
+        ]
+      )
+      assert.deepStrictEqual(yield* log.read(id, { afterCursor: 3, limit: 10 }), envelopes)
+      assert.deepStrictEqual(yield* sessions.listUnfinished, [])
+      assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, start)
+      // An idle session has nothing to recover.
+      assert.deepStrictEqual(yield* sessions.recover(id), [])
+
       // A second restart before the agent was told keeps the first time.
-      yield* sessions.markInterrupted(session.id)
-      assert.strictEqual((yield* sessions.resumeState(session.id)).interruptedAt, start)
-      // Not a change to the public session.
-      assert.deepStrictEqual(yield* sessions.get(session.id), session)
+      yield* TestClock.adjust("5 seconds")
+      yield* cutOff
+      yield* sessions.recover(id)
+      assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, start)
 
-      yield* sessions.clearInterrupted(session.id)
-      assert.strictEqual((yield* sessions.resumeState(session.id)).interruptedAt, null)
+      yield* sessions.clearInterrupted(id)
+      assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, null)
+    })
+  )
 
-      yield* sessions.markInterrupted(session.id)
-      assert.strictEqual((yield* sessions.resumeState(session.id)).interruptedAt, start + 5000)
+  it.effect("recovers all of a session or nothing", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* log.append(id, { sessionUpdate: "state_update", state: "running" })
+      yield* refuse("INSERT ON session_updates")
+
+      assert.strictEqual((yield* Effect.flip(sessions.recover(id)))._tag, "StoreError")
+
+      assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, null)
+      assert.deepStrictEqual(yield* sessions.listUnfinished, [id])
     })
   )
 
@@ -604,7 +675,8 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         Effect.flip(sessions.markWorktreeRemoved(sessionId)),
         Effect.flip(sessions.setNativeSessionId(sessionId, "thread_123")),
         Effect.flip(sessions.resumeState(sessionId)),
-        Effect.flip(sessions.markInterrupted(sessionId)),
+        Effect.flip(sessions.isClosed(sessionId)),
+        Effect.flip(sessions.recover(sessionId)),
         Effect.flip(sessions.clearInterrupted(sessionId))
       ]
       for (const attempt of attempts) {
@@ -682,9 +754,9 @@ layer(NodeServices.layer)("SessionStore on disk", (it) => {
       yield* Effect.gen(function* () {
         const sessions = yield* SessionStore
         assert.deepStrictEqual(yield* sessions.list(), [running, closed])
-        assert.deepStrictEqual(yield* sessions.listUnfinished, [running])
+        assert.deepStrictEqual(yield* sessions.listUnfinished, [running.id])
 
-        yield* sessions.markInterrupted(running.id)
+        yield* sessions.recover(running.id)
         assert.deepStrictEqual(yield* sessions.resumeState(running.id), {
           nativeSessionId: "thread_123",
           interruptedAt: start + 60_000
