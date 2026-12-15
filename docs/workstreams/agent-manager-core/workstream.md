@@ -49,7 +49,8 @@ Next: the protocol schemas, then the store.
 Handed over from epic 0:
 
 - ~~Check whether the Agent SDK starts the CLI in bare mode.~~ Done in 0004.
-- Check Claude Code and Codex against Effect's MCP server (0021).
+- ~~Check Claude Code and Codex against Effect's MCP server (0021).~~ Both
+  work: 0016.
 - From the stack spike (0016): when killing a process tree, check each pid
   against its start time before sending SIGKILL; emit a session's terminal event
   and remove it from the session map in the same step.
