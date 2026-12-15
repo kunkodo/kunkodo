@@ -64,6 +64,11 @@ export type DriverEvent =
     })
   | { readonly type: "permission_withdrawn"; readonly toolCallId: ToolCallId }
   | TurnEnded
+  /**
+   * The config in effect changed, whoever changed it, with the whole config as
+   * it is now. Send it also for a change `setConfig` made, above all for one
+   * that lands after `setConfig` has failed. The last one sent is the truth.
+   */
   | { readonly type: "config_changed"; readonly config: SessionConfig }
 
 export interface DriverSession {
@@ -72,9 +77,13 @@ export interface DriverSession {
   /** The manager waits for turn_ended before submitting another prompt. */
   readonly startTurn: (turn: DriverTurn) => Effect.Effect<void, AgentError>
   readonly interrupt: Effect.Effect<void, AgentError>
+  /**
+   * Returns the config that took effect, which may not be the one asked for:
+   * the user must never be shown a mode the agent is not in.
+   */
   readonly setConfig: (
     config: SessionConfig
-  ) => Effect.Effect<void, InvalidConfigOption | AgentError>
+  ) => Effect.Effect<SessionConfig, InvalidConfigOption | AgentError>
 }
 
 /**

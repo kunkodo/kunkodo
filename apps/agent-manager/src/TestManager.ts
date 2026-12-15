@@ -25,7 +25,8 @@ const Settings = Layer.succeed(
   SessionSettings.of({
     idleTimeout: Duration.minutes(10),
     startTimeout: Duration.minutes(1),
-    responseTimeout: Duration.seconds(10)
+    responseTimeout: Duration.seconds(10),
+    endTimeout: Duration.seconds(20)
   })
 )
 

@@ -874,7 +874,8 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         ),
         resolve: yield* dies(permissions.resolve(requestId, { outcome: "cancelled" })),
         cancelPending: yield* dies(permissions.cancelPending(id)),
-        recover: yield* dies(sessions.recover(id))
+        recover: yield* dies(sessions.recover(id)),
+        loseMemory: yield* dies(sessions.loseMemory(id))
       }
       for (const [name, result] of Object.entries(died)) assert.isTrue(result, name)
 

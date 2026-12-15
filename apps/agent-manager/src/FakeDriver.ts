@@ -15,6 +15,8 @@ export interface FakeSession {
   readonly config: SessionConfig
   readonly closed: boolean
   readonly interrupts: number
+  /** Every config it was given. */
+  readonly given: ReadonlyArray<SessionConfig>
   readonly emit: (event: DriverEvent) => void
   readonly exit: Effect.Effect<void>
 }
@@ -39,7 +41,11 @@ interface Controls {
   ignoreInterrupt: boolean
   holdOpen?: Effect.Effect<void>
   holdStartTurn?: Effect.Effect<void>
+  /** Keeps `interrupt` from returning, after the agent has stopped. */
+  holdInterrupt?: Effect.Effect<void>
   holdSetConfig?: Effect.Effect<void>
+  /** What becomes of a config the agent is given. It takes it as it is by default. */
+  takeConfig?: (config: SessionConfig) => SessionConfig
   holdClose?: Effect.Effect<void>
 }
 
@@ -96,6 +102,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
             const queue = yield* Queue.unbounded<DriverEvent, AgentError | Cause.Done>()
             const started = yield* Queue.unbounded<DriverTurn>()
             const turns: DriverTurn[] = []
+            const given: SessionConfig[] = []
             let running = false
             const failure = new AgentError({ agent: kind, message: "Fake process exited" })
             const session = {
@@ -103,6 +110,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
               turns,
               nextTurn: Queue.take(started),
               config: options.config,
+              given,
               closed: false,
               interrupts: 0,
               emit(event: DriverEvent) {
@@ -144,21 +152,24 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
                 Queue.offerUnsafe(started, turn)
                 if (driver.holdStartTurn) yield* driver.holdStartTurn
               }),
-              interrupt: Effect.sync(() => {
-                if (running && !session.closed) {
-                  session.interrupts++
-                  if (driver.ignoreInterrupt) return
-                  session.emit({ type: "turn_ended", stopReason: "cancelled" })
-                }
+              interrupt: Effect.gen(function* () {
+                if (!running || session.closed) return
+                session.interrupts++
+                if (driver.ignoreInterrupt) return
+                session.emit({ type: "turn_ended", stopReason: "cancelled" })
+                if (driver.holdInterrupt) yield* driver.holdInterrupt
               }),
               setConfig: Effect.fn("FakeDriver.setConfig")(function* (config: SessionConfig) {
+                given.push(config)
                 if (driver.holdSetConfig) yield* driver.holdSetConfig
+                if (session.closed) return yield* failure
                 if (driver.failSetConfig) {
                   const error = driver.failSetConfig
                   delete driver.failSetConfig
                   return yield* error
                 }
-                session.config = config
+                session.config = driver.takeConfig?.(config) ?? config
+                return session.config
               })
             }
           })

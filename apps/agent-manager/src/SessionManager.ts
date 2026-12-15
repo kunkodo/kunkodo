@@ -221,6 +221,7 @@ export class SessionManager extends Context.Service<
               description: hookFailure
             })
             .pipe(
+              Effect.andThen(feed.wake(id)),
               Effect.andThen(sessions.get(id)),
               Effect.orElseSucceed(() => session)
             )

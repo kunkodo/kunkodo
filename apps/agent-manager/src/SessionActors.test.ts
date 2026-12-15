@@ -24,6 +24,7 @@ import {
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentSessionLost } from "./AgentDriver.ts"
+import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionManager } from "./SessionManager.ts"
@@ -181,6 +182,10 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
         assert.isTrue(
           notice?.sessionUpdate === "notice" && notice.description?.startsWith(why),
           JSON.stringify(notice)
+        )
+        assert.include(
+          JSON.stringify(notice),
+          "tried again with your next prompt, when you change the model or mode, or when the Agent Manager restarts."
         )
         assert.strictEqual((yield* manager.get(id)).state, "idle")
 
@@ -873,7 +878,7 @@ layer(TestManager, { buildPerTest: true })("SessionActors: the agent exits", (it
       )
       assert.match(second.turns[0]?.context ?? "", /could not be resumed/)
       assert.deepStrictEqual((yield* transcript(id)).slice(-2), [
-        "warning: Claude no longer remembers this session",
+        "warning: The agent no longer remembers this session",
         "running"
       ])
       second.emit({ type: "native_session_id", nativeSessionId: "native_2" })
@@ -922,28 +927,6 @@ layer(TestManager, { buildPerTest: true })("SessionActors: config", (it) => {
     })
   )
 
-  it.effect("has the agent take, before its next turn, a change it did not answer", () =>
-    Effect.gen(function* () {
-      const manager = yield* SessionManager
-      const driver = yield* FakeDriver
-      const { id } = yield* newSession()
-      const agent = yield* startTurn(id, "one")
-      driver.holdSetConfig = Effect.never
-      const change = yield* Effect.forkChild(manager.setConfig(id, "mode", "plan"), {
-        startImmediately: true
-      })
-      yield* TestClock.adjust("10 seconds")
-      assert.strictEqual((yield* Fiber.join(change)).config.mode, "plan")
-      assert.strictEqual(agent.config.mode, "default")
-
-      delete driver.holdSetConfig
-      yield* manager.prompt(id, text("two"))
-      agent.emit(ended)
-      yield* agent.nextTurn
-      assert.strictEqual(agent.config.mode, "plan")
-    })
-  )
-
   it.effect("has the agent take, before its first turn, a change made while it started", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager
@@ -979,6 +962,418 @@ layer(TestManager, { buildPerTest: true })("SessionActors: config", (it) => {
         "config: opus-5.5, default",
         "idle: end_turn"
       ])
+    })
+  )
+})
+
+layer(TestManager, { buildPerTest: true })(
+  "SessionActors: prompts that could not be dropped",
+  (it) => {
+    const stopFails = Effect.fnUntraced(function* (how: "cancel" | "close") {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      yield* manager.prompt(id, text("two"), "key-2")
+      yield* refuse("UPDATE OF dropped_at ON prompts")
+      assert.strictEqual((yield* Effect.flip(manager[how](id)))._tag, "StoreError")
+      yield* logged(id, "idle: cancelled")
+      yield* allow
+      // The turn has stopped all the same.
+      assert.strictEqual(agent.interrupts, 1)
+      assert.deepStrictEqual((yield* transcript(id)).slice(3), [
+        "error: The waiting prompts could not be dropped",
+        "idle: cancelled"
+      ])
+
+      // Nothing but a new prompt lets them run.
+      yield* manager.prompt(id, text("two"), "key-2")
+      yield* manager.setConfig(id, "mode", "plan")
+      yield* TestClock.adjust("1 hour")
+      assert.strictEqual(agent.turns.length, 1)
+      assert.strictEqual((yield* FakeDriver).opens.length, 1)
+      return id
+    })
+
+    for (const how of ["cancel", "close"] as const) {
+      it.effect(`holds them after a failed ${how}, until they are dropped after all`, () =>
+        Effect.gen(function* () {
+          const manager = yield* SessionManager
+          const driver = yield* FakeDriver
+          const id = yield* stopFails(how)
+          yield* manager.cancel(id)
+          assert.strictEqual((yield* transcript(id)).at(-1), stoppedNotice)
+          assert.deepStrictEqual((yield* startTurn(id, "three")).turns[0]?.prompt, text("three"))
+          assert.strictEqual(driver.opens.length, 2)
+          assert.isDefined((yield* manager.close(id)).closedAt)
+        })
+      )
+
+      it.effect(`holds them after a failed ${how}, until the user sends another`, () =>
+        Effect.gen(function* () {
+          const id = yield* stopFails(how)
+          const agent = yield* startTurn(id, "three")
+          agent.emit(ended)
+          yield* agent.nextTurn
+          assert.deepStrictEqual(
+            agent.turns.map(({ prompt }) => prompt),
+            [text("two"), text("three")]
+          )
+        })
+      )
+    }
+  }
+)
+
+layer(TestManager, { buildPerTest: true })("SessionActors: the config in effect", (it) => {
+  it.effect("stores what the agent took, and says so when that is not what was asked", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      driver.takeConfig = (config) => ({ ...config, mode: "acceptEdits" })
+
+      const session = yield* manager.setConfig(id, "mode", "default")
+      assert.deepStrictEqual(session, yield* manager.get(id))
+      assert.strictEqual(session.config.mode, "acceptEdits")
+      assert.deepStrictEqual((yield* transcript(id)).slice(2), [
+        "config: default, acceptEdits",
+        "warning: Claude did not accept the change"
+      ])
+      agent.emit(ended)
+      yield* agent.exit
+      yield* logged(id, "idle: end_turn")
+      assert.strictEqual((yield* startTurn(id)).options.config.mode, "acceptEdits")
+    })
+  )
+
+  it.effect("ends on the agent's last word, however far behind the log is", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      const behind = Effect.sync(() => {
+        for (let i = 0; i < 200; i++) agent.emit(says("more"))
+      })
+
+      // Sent before the agent took the user's choice, and read after it.
+      driver.holdSetConfig = Effect.andThen(
+        behind,
+        Effect.sync(() => agent.emit({ type: "config_changed", config: { mode: "acceptEdits" } }))
+      )
+      yield* manager.setConfig(id, "mode", "plan")
+      agent.emit(says("first mark"))
+      yield* logged(id, "agent: first mark")
+      assert.strictEqual((yield* manager.get(id)).config.mode, "plan")
+      assert.notInclude(yield* transcript(id), "config: default, acceptEdits")
+
+      // Sent after it: the agent left the mode by itself.
+      driver.holdSetConfig = behind
+      yield* manager.setConfig(id, "mode", "dontAsk")
+      agent.emit({ type: "config_changed", config: { mode: "default" } })
+      agent.emit(says("second mark"))
+      yield* logged(id, "agent: second mark")
+      assert.strictEqual((yield* manager.get(id)).config.mode, "default")
+    })
+  )
+
+  it.effect("fails a change the agent does not answer, and stores it if it lands after all", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      const answer = yield* Deferred.make<void>()
+      driver.holdSetConfig = Deferred.await(answer)
+      const change = yield* Effect.forkChild(Effect.flip(manager.setConfig(id, "mode", "plan")), {
+        startImmediately: true
+      })
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual((yield* Fiber.join(change))._tag, "AgentError")
+      assert.strictEqual((yield* manager.get(id)).config.mode, "default")
+
+      yield* Deferred.succeed(answer, undefined)
+      yield* logged(id, "config: default, plan")
+      assert.strictEqual(agent.config.mode, "plan")
+    })
+  )
+
+  it.effect("keeps apart two changes around the agent's start", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const open = yield* Deferred.make<void>()
+      driver.holdOpen = Deferred.await(open)
+      yield* manager.prompt(id, text("hello"))
+      yield* driver.nextOpen
+      yield* manager.setConfig(id, "mode", "plan")
+
+      // The agent is slow to take the first, and says what it started with.
+      const first = yield* Deferred.make<void>()
+      driver.holdSetConfig = Deferred.await(first)
+      yield* Deferred.succeed(open, undefined)
+      const agent = yield* driver.nextSession
+      agent.emit({ type: "config_changed", config: { model: "haiku", mode: "default" } })
+      yield* quiet
+      assert.strictEqual((yield* manager.get(id)).config.mode, "plan")
+      // Only the first is slow. The second waits for it, or it would be undone.
+      delete driver.holdSetConfig
+      const second = yield* Effect.forkChild(manager.setConfig(id, "model", "opus"), {
+        startImmediately: true
+      })
+      yield* quiet
+      yield* Deferred.succeed(first, undefined)
+      yield* Fiber.join(second)
+      yield* agent.nextTurn
+
+      assert.deepStrictEqual(agent.config, { model: "opus", mode: "plan" })
+      assert.deepStrictEqual((yield* manager.get(id)).config, { model: "opus", mode: "plan" })
+      assert.strictEqual(agent.given.length, 2)
+    })
+  )
+
+  it.effect("starts again at once when the config changed while the agent failed to start", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession({ model: "gone" })
+      const open = yield* Deferred.make<void>()
+      driver.holdOpen = Deferred.await(open)
+      driver.failOpen = new AgentError({ agent: "claude", message: "No such model" })
+      yield* manager.prompt(id, text("hello"))
+      yield* driver.nextOpen
+      yield* manager.setConfig(id, "model", "opus")
+      yield* Deferred.succeed(open, undefined)
+
+      yield* (yield* driver.nextSession).nextTurn
+      assert.deepStrictEqual(
+        driver.opens.map(({ config }) => config.model),
+        ["gone", "opus"]
+      )
+      assert.notInclude(yield* transcript(id), couldNotStart)
+    })
+  )
+
+  it.effect("does not ask an agent that is being ended", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      const gone = yield* Deferred.make<void>()
+      driver.holdClose = Deferred.await(gone)
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      yield* TestClock.adjust("10 minutes")
+      assert.isFalse(agent.closed)
+      assert.strictEqual((yield* manager.setConfig(id, "mode", "plan")).config.mode, "plan")
+      assert.strictEqual(agent.given.length, 0)
+      yield* Deferred.succeed(gone, undefined)
+      assert.strictEqual((yield* startTurn(id)).options.config.mode, "plan")
+    })
+  )
+})
+
+layer(TestManager, { buildPerTest: true })(
+  "SessionActors: a driver that is slow or stuck",
+  (it) => {
+    it.effect("lets an interrupt finish after the turn has ended, before the next turn", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const { id } = yield* newSession()
+        const agent = yield* startTurn(id, "one")
+        const returned = yield* Deferred.make<void>()
+        driver.holdInterrupt = Deferred.await(returned)
+        yield* manager.cancel(id)
+        yield* manager.prompt(id, text("two"))
+        yield* quiet
+        assert.strictEqual(agent.turns.length, 1)
+
+        yield* Deferred.succeed(returned, undefined)
+        assert.deepStrictEqual((yield* agent.nextTurn).prompt, text("two"))
+        assert.strictEqual(driver.opens.length, 1)
+      })
+    )
+
+    it.effect("ends the process when the interrupt never finishes", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const { id } = yield* newSession()
+        const agent = yield* startTurn(id, "one")
+        driver.holdInterrupt = Effect.never
+        yield* manager.cancel(id)
+        yield* TestClock.adjust("10 seconds")
+        assert.isTrue(agent.closed)
+        assert.deepStrictEqual((yield* startTurn(id, "two")).turns[0]?.prompt, text("two"))
+        assert.deepStrictEqual(yield* transcript(id), [
+          "user: one",
+          "running",
+          "idle: cancelled",
+          "user: two",
+          "running"
+        ])
+      })
+    )
+
+    it.effect("gives up on a prompt the agent does not confirm, and does not send it again", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const { id } = yield* newSession()
+        driver.holdStartTurn = Effect.never
+        const agent = yield* startTurn(id, "one")
+        yield* manager.prompt(id, text("two"))
+        yield* TestClock.adjust("59 seconds")
+        assert.isFalse(agent.closed)
+        delete driver.holdStartTurn
+        yield* TestClock.adjust("1 second")
+        yield* logged(id, "idle: error")
+        assert.isTrue(agent.closed)
+        assert.deepStrictEqual((yield* (yield* driver.nextSession).nextTurn).prompt, text("two"))
+      })
+    )
+
+    it.effect("cancels and closes without a process that cannot be ended", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const { id } = yield* newSession()
+        yield* startTurn(id)
+        driver.ignoreInterrupt = true
+        driver.holdClose = Effect.never
+        const cancel = yield* Effect.forkChild(manager.cancel(id), { startImmediately: true })
+        yield* TestClock.adjust("29 seconds")
+        assert.isUndefined(cancel.pollUnsafe())
+        yield* TestClock.adjust("1 second")
+        yield* Fiber.join(cancel)
+        assert.deepStrictEqual((yield* transcript(id)).slice(1), ["running", "idle: cancelled"])
+
+        driver.ignoreInterrupt = false
+        yield* startTurn(id)
+        const close = yield* Effect.forkChild(manager.close(id), { startImmediately: true })
+        yield* quiet
+        yield* TestClock.adjust("20 seconds")
+        assert.isDefined((yield* Fiber.join(close)).closedAt)
+      })
+    )
+
+    it.effect(
+      "is not held up by calls that cannot be interrupted, and still ends the process",
+      () =>
+        Effect.gen(function* () {
+          const manager = yield* SessionManager
+          const driver = yield* FakeDriver
+          const never = Effect.uninterruptible(Effect.never)
+          const { id } = yield* newSession()
+          driver.holdStartTurn = never
+          const agent = yield* startTurn(id)
+          const cancel = yield* Effect.forkChild(manager.cancel(id), { startImmediately: true })
+          yield* TestClock.adjust("30 seconds")
+          yield* Fiber.join(cancel)
+          assert.isTrue(agent.closed)
+
+          driver.holdOpen = never
+          yield* manager.prompt(id, text("two"))
+          yield* quiet
+          const close = yield* Effect.forkChild(manager.close(id), { startImmediately: true })
+          yield* quiet
+          yield* TestClock.adjust("20 seconds")
+          assert.isDefined((yield* Fiber.join(close)).closedAt)
+        })
+    )
+  }
+)
+
+layer(TestManager, { buildPerTest: true })("SessionActors: what went wrong before", (it) => {
+  it.effect("says nothing of an agent that could not start once nobody waits for it", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const open = yield* Deferred.make<void>()
+      driver.holdOpen = Deferred.await(open)
+      driver.failOpen = new AgentError({ agent: "claude", message: "Exit code 3." })
+      yield* manager.prompt(id, text("hello"))
+      yield* driver.nextOpen
+      yield* manager.cancel(id)
+      yield* Deferred.succeed(open, undefined)
+      yield* quiet
+      assert.isUndefined(driver.failOpen)
+      assert.deepStrictEqual(yield* transcript(id), ["user: hello", stoppedNotice])
+    })
+  )
+
+  /** A session whose turn has ended, though the store could not be told. */
+  const endNotStored = Effect.gen(function* () {
+    const { id } = yield* newSession()
+    const agent = yield* startTurn(id)
+    agent.emit(asks("a"))
+    yield* logged(id, "requires_action")
+    yield* refuse("INSERT ON session_updates")
+    yield* agent.exit
+    yield* quiet
+    yield* allow
+    assert.strictEqual((yield* (yield* SessionManager).get(id)).state, "requires_action")
+    return id
+  })
+
+  it.effect("settles a turn whose end was not stored, when the user cancels", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const id = yield* endNotStored
+      yield* manager.cancel(id)
+      assert.deepStrictEqual((yield* transcript(id)).slice(-2), [
+        "answered: cancelled",
+        "idle: error"
+      ])
+    })
+  )
+
+  it.effect("settles a turn whose end was not stored, when the user closes", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const id = yield* endNotStored
+      assert.strictEqual((yield* manager.close(id)).state, "idle")
+      assert.deepStrictEqual((yield* transcript(id)).slice(-3), [
+        "answered: cancelled",
+        "idle: error",
+        "closed"
+      ])
+    })
+  )
+
+  it.effect("forgets the requests of a turn whose end was not stored", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const id = yield* endNotStored
+      const agent = yield* startTurn(id, "again")
+      agent.emit(asks("b"))
+      yield* logged(id, "requires_action", 2)
+      const [request] = yield* pendingIds(id)
+      assert.isDefined(request)
+      yield* manager.answerPermission(request, selected("yes"))
+      assert.strictEqual((yield* manager.get(id)).state, "running")
+    })
+  )
+
+  it.effect("does not fail an answer that was stored and given, whatever comes after", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      const answers: PermissionOutcome[] = []
+      agent.emit(asks("a", answers))
+      yield* logged(id, "requires_action")
+      const [request] = yield* pendingIds(id)
+      assert.isDefined(request)
+      yield* refuse("UPDATE OF state ON sessions")
+      yield* manager.answerPermission(request, selected("yes"))
+      yield* allow
+      assert.deepStrictEqual(answers, [selected("yes")])
     })
   )
 })
@@ -1212,6 +1607,43 @@ layer(FineGrained, { buildPerTest: true })("SessionActors: races", (it) => {
       }),
     60_000
   )
+
+  it.effect(
+    "has agent, store and user agree on a config changed as the agent goes idle",
+    () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const idle = Effect.gen(function* () {
+          const session = yield* newSession()
+          const agent = yield* startTurn(session.id, "one")
+          agent.emit(ended)
+          yield* logged(session.id, "idle: end_turn")
+          yield* Effect.forEach(Array.from({ length: 500 }), () => Effect.yieldNow)
+          // A jump of ten minutes would also run out the time to answer.
+          yield* TestClock.adjust("599 seconds")
+          return { ...session, agent }
+        })
+        const asked = new Set<number>()
+        for (const steps of yield* sweep(manager.setConfig((yield* idle).id, "mode", "plan"))) {
+          const { id, agent } = yield* idle
+          const [, changed] = yield* interleaved<unknown, unknown, never>([
+            after(steps, TestClock.adjust("1 second")),
+            manager.setConfig(id, "mode", "plan")
+          ])
+          assert.deepStrictEqual(changed, yield* manager.get(id))
+          assert.strictEqual((yield* manager.get(id)).config.mode, "plan")
+          while (!agent.closed) yield* Effect.yieldNow
+          asked.add(agent.given.length)
+          assert.deepStrictEqual((yield* startTurn(id, "two")).options.config, { mode: "plan" })
+          yield* manager.close(id)
+        }
+        // The running agent was given it, or the next one was opened with it.
+        assert.deepStrictEqual([...asked].toSorted(), [0, 1])
+        assert.isFalse(driver.overlapped)
+      }),
+    60_000
+  )
 })
 
 layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
@@ -1392,6 +1824,130 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
         assert.deepStrictEqual(turn.prompt, text("held"))
         // No turn of it was ever cut off.
         assert.isUndefined(turn.context)
+      }).pipe(Effect.provide(managerAt(dataDir)))
+    })
+  )
+
+  it.effect("tells the agent once that it lost its memory, however long that takes", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const lost = /could not be resumed/
+      const id = yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const manager = yield* SessionManager
+        const session = yield* newSession()
+        const first = yield* startTurn(session.id, "one")
+        first.emit({ type: "native_session_id", nativeSessionId: "native_1" })
+        yield* first.exit
+        yield* logged(session.id, "idle: error")
+
+        // A new process, with an id of its own, that does not take the turn.
+        driver.failOpen = new AgentSessionLost()
+        driver.failStartTurn = new AgentError({ agent: "claude", message: "Broken pipe" })
+        yield* manager.prompt(session.id, text("two"))
+        const second = yield* driver.nextSession
+        yield* logged(session.id, "idle: error", 2)
+        assert.strictEqual(second.turns.length, 0)
+        return session.id
+      }).pipe(Effect.provide(managerAt(dataDir)))
+
+      yield* Effect.gen(function* () {
+        const sessions = yield* SessionStore
+        const agent = yield* startTurn(id, "three")
+        assert.isUndefined(agent.options.nativeSessionId)
+        assert.match(agent.turns[0]?.context ?? "", lost)
+        yield* quiet
+        assert.isNull((yield* sessions.resumeState(id)).memoryLostAt)
+        yield* agent.exit
+        yield* logged(id, "idle: error", 3)
+        assert.isUndefined((yield* startTurn(id, "four")).turns[0]?.context)
+        const notices = (yield* transcript(id)).filter((line) => line.startsWith("warning"))
+        assert.deepStrictEqual(notices, ["warning: The agent no longer remembers this session"])
+      }).pipe(Effect.provide(managerAt(dataDir)))
+    })
+  )
+
+  it.effect("gives the restart notice once, also when the turn ends before it is confirmed", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const id = yield* Effect.gen(function* () {
+        const session = yield* newSession()
+        yield* startTurn(session.id, "lost")
+        return session.id
+      }).pipe(Effect.provide(managerAt(dataDir)))
+
+      yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const sessions = yield* SessionStore
+        const confirmed = yield* Deferred.make<void>()
+        driver.holdStartTurn = Deferred.await(confirmed)
+        const agent = yield* startTurn(id, "one")
+        assert.match(agent.turns[0]?.context ?? "", restarted)
+        agent.emit(ended)
+        yield* logged(id, "idle: end_turn")
+        yield* (yield* SessionManager).prompt(id, text("two"))
+        yield* quiet
+        // The next turn waits until the driver is done with this one.
+        assert.strictEqual(agent.turns.length, 1)
+        delete driver.holdStartTurn
+        yield* Deferred.succeed(confirmed, undefined)
+        assert.isUndefined((yield* agent.nextTurn).context)
+        assert.isNull((yield* sessions.resumeState(id)).interruptedAt)
+        yield* agent.exit
+        yield* logged(id, "idle: error", 2)
+        assert.isUndefined((yield* startTurn(id, "three")).turns[0]?.context)
+      }).pipe(Effect.provide(managerAt(dataDir)))
+    })
+  )
+
+  it.effect("stops, also when a process cannot be ended", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const scope = yield* Scope.make()
+      const context = yield* Layer.buildWithScope(managerAt(dataDir), scope)
+      yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const { id } = yield* newSession()
+        yield* startTurn(id)
+        driver.holdClose = Effect.never
+      }).pipe(Effect.provide(context))
+      const stopping = yield* Effect.forkChild(Scope.close(scope, Exit.void), {
+        startImmediately: true
+      })
+      yield* TestClock.adjust("20 seconds")
+      yield* Fiber.join(stopping)
+    })
+  )
+
+  it.effect("records the removal of a worktree that it stops in the middle of", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const scope = yield* Scope.make()
+      const context = yield* Layer.buildWithScope(managerAt(dataDir), scope)
+      const reached = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      const id = yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const checkouts = yield* FakeCheckouts
+        const session = yield* newSession()
+        yield* manager.close(session.id)
+        checkouts.holdRemove = Deferred.succeed(reached, undefined).pipe(
+          Effect.andThen(Deferred.await(go))
+        )
+        yield* Effect.forkIn(Effect.exit(manager.removeWorktree(session.id)), scope)
+        yield* Deferred.await(reached)
+        return session.id
+      }).pipe(Effect.provide(context))
+      const stopping = yield* Effect.forkChild(Scope.close(scope, Exit.void), {
+        startImmediately: true
+      })
+      yield* quiet
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(stopping)
+
+      yield* Effect.gen(function* () {
+        const { checkout } = yield* (yield* SessionManager).get(id)
+        assert.isTrue(checkout.type === "worktree" && checkout.removed)
       }).pipe(Effect.provide(managerAt(dataDir)))
     })
   )

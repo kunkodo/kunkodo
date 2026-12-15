@@ -33,7 +33,8 @@ export const migrations = Migrator.fromRecord({
   // Sessions. `native_session_id` is the driver's own id (the Agent SDK's
   // `session_id`, Codex's `threadId`), which never leaves the driver and the
   // store (decision 0007). `interrupted_at` is set when a restart finds the
-  // session mid-turn, until the agent has been told.
+  // session mid-turn, and `memory_lost_at` when the agent turns out to have
+  // lost the native session, both until the agent has been told.
   "0002_sessions": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
@@ -48,6 +49,7 @@ export const migrations = Migrator.fromRecord({
         config TEXT NOT NULL,
         native_session_id TEXT,
         interrupted_at INTEGER,
+        memory_lost_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT

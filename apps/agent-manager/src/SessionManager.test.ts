@@ -4,7 +4,7 @@ import {
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, References, Stream } from "effect"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -170,6 +170,31 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       ])
       assert.strictEqual(session.headCursor, 1)
       assert.deepStrictEqual(yield* manager.get(session.id), session)
+    })
+  )
+
+  it.effect("wakes whoever already follows the session for that notice", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      checkouts.hookFailure = "npm: command not found"
+      const creating = yield* newSession().pipe(
+        Effect.provideService(References.MaxOpsBeforeYield, 1),
+        Effect.forkChild({ startImmediately: true })
+      )
+      let found = yield* manager.list()
+      while (found.length === 0) {
+        yield* Effect.yieldNow
+        found = yield* manager.list()
+      }
+      const [session] = found
+      assert.isDefined(session)
+      assert.strictEqual(session.headCursor, 0)
+      const follower = yield* manager
+        .updates(session.id)
+        .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+      yield* Fiber.join(creating)
+      assert.strictEqual((yield* Fiber.join(follower)).length, 1)
     })
   )
 

@@ -408,17 +408,25 @@ const open = (sdk: ClaudeSdk) =>
     const setConfig = Effect.fn("ClaudeDriver.setConfig")(function* (next: SessionConfig) {
       yield* validateConfig(next)
       if (stopped || closed) return yield* exited()
-      // Record each change as it lands, in case the next one fails.
+      // Each change is reported by the request itself, as it lands: the next
+      // one may fail, and a late answer comes when nobody waits for it.
       if (config.model !== next.model) {
-        yield* control(() => q.setModel(next.model), configFailed)
-        config = { ...next, mode: config.mode }
+        yield* control(
+          () => q.setModel(next.model).then(() => changed({ ...next, mode: config.mode })),
+          configFailed
+        )
       }
       const requested = next.mode
       if (config.mode !== requested && mode(requested)) {
-        const result = yield* control(() => q.setPermissionMode(requested), configFailed)
-        config = { ...config, mode: requested }
-        if (result?.mode) changed({ ...config, mode: result.mode })
+        yield* control(
+          () =>
+            q
+              .setPermissionMode(requested)
+              .then((result) => changed({ ...config, mode: result?.mode ?? requested })),
+          configFailed
+        )
       }
+      return config
     })
     return {
       events: Stream.fromQueue(events),

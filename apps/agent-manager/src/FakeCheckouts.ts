@@ -15,6 +15,8 @@ interface Controls {
   failRemove?: WorktreeHasUncommittedChanges | WorktreeError
   /** Makes `create` wait once the worktree exists. */
   holdCreate?: Effect.Effect<void>
+  /** Makes `remove` wait once the worktree is gone. */
+  holdRemove?: Effect.Effect<void>
 }
 
 /** Checkouts that exist only in memory. Set a failure to fail the next call once. */
@@ -56,6 +58,7 @@ export class FakeCheckouts extends Context.Service<
             return yield* error
           }
           worktrees.delete(checkout.path)
+          if (fake.holdRemove) yield* fake.holdRemove
         })
       })
       return fake

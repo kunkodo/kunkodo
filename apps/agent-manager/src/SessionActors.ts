@@ -20,6 +20,7 @@ import {
 import {
   Cause,
   Deferred,
+  type Duration,
   Effect,
   Exit,
   Fiber,
@@ -27,6 +28,9 @@ import {
   FiberSet,
   Latch,
   Option,
+  Queue,
+  Result,
+  Scope,
   Semaphore,
   Stream
 } from "effect"
@@ -59,11 +63,17 @@ interface Turn {
 
 /** A running agent process. */
 interface Agent {
+  readonly kind: AgentKind
   readonly session: DriverSession
-  /** Answers on their way to the agent. They end with the process. */
-  readonly answers: FiberSet.FiberSet
-  /** The config this process was last given. */
+  /** Owns the calls to the driver. See `call`. */
+  readonly calls: Scope.Closeable
+  /**
+   * The config in effect, by the agent's last word. Set as soon as the word
+   * arrives, so whatever is stored later is never an older one.
+   */
   config: SessionConfig
+  /** A config the user chose while the agent was starting, until it has it. */
+  wanted: SessionConfig | undefined
   /** What the manager has to tell the agent with its next prompt. */
   context: string | undefined
 }
@@ -89,8 +99,19 @@ interface Actor {
   turn: Turn | undefined
   /** Whether the latest process has been given a turn. */
   progress: boolean
-  /** No new turn starts. */
+  /** No new prompt is accepted. */
   closing: boolean
+  /**
+   * No prompt is dispatched: the waiting ones should have been dropped and
+   * could not be. Until they are, or the user sends another prompt.
+   */
+  held: boolean
+}
+
+/** The two scopes a process is ended by. */
+interface ProcessScopes {
+  readonly process: Scope.Closeable
+  readonly calls: Scope.Closeable
 }
 
 type AttemptError = OpenError | SessionNotFound | SessionClosed | InvalidConfigOption | StoreError
@@ -107,6 +128,8 @@ const restartedContext =
 const memoryLostContext =
   "This session has an earlier conversation that could not be resumed, so you do not have it. " +
   "The working folder may already contain work from it. Ask if you need to know more."
+
+const sameConfig = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
 
 const describe = (error: AttemptError): string => {
   switch (error._tag) {
@@ -129,6 +152,31 @@ const describe = (error: AttemptError): string => {
 }
 
 /**
+ * Calls the driver in a fiber that the process's `calls` scope owns. The
+ * caller stops waiting after the time limit, or when it is interrupted,
+ * even if the driver cannot be interrupted. The call goes on until it
+ * returns or the process is ended.
+ */
+const call = <A, E, R>(
+  { kind, calls }: Pick<Agent, "kind" | "calls">,
+  self: Effect.Effect<A, E, R>,
+  duration: Duration.Duration,
+  late: string
+): Effect.Effect<A, E | AgentError, R> =>
+  Effect.forkIn(self, calls, { startImmediately: true }).pipe(
+    Effect.flatMap(Fiber.await),
+    Effect.flatMap((exit): Effect.Effect<A, E | AgentError> =>
+      Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+        ? Effect.fail(new AgentError({ agent: kind, message: "The agent process ended." }))
+        : exit
+    ),
+    Effect.timeoutOrElse({
+      duration,
+      orElse: () => Effect.fail(new AgentError({ agent: kind, message: late }))
+    })
+  )
+
+/**
  * Runs every session's agent, each on its own.
  *
  * A session with prompts to run has one **runner** fiber. It alone opens and
@@ -137,8 +185,9 @@ const describe = (error: AttemptError): string => {
  *
  * - The lock is uninterruptible, so nothing comes between a write, the change
  *   in memory that goes with it, and waking the feed.
- * - No driver call is made under it, so an agent that hangs never blocks
- *   a command. The runner makes them, or they have a time limit.
+ * - No driver call is made under it, and every one has a time limit, ending the
+ *   process included. So a driver that hangs delays a cancel, a close or the
+ *   Agent Manager's own stop, and never blocks them.
  *
  * The runner survives anything an attempt to run the agent does, including
  * defects. When the manager's scope closes, the runners are interrupted, which
@@ -174,7 +223,8 @@ export const makeSessionActors = Effect.gen(function* () {
       agent: undefined,
       turn: undefined,
       progress: false,
-      closing: false
+      closing: false,
+      held: false
     }
     const actor = actors.get(id) ?? created
     actors.set(id, actor)
@@ -243,18 +293,12 @@ export const makeSessionActors = Effect.gen(function* () {
 
   /**
    * Takes the next prompt and starts its turn in the store. Returns none when
-   * there is nothing to run. With `retire`, the process is given up in the
-   * same step, so a prompt comes either before and is run by it, or after and
-   * starts the next one.
+   * there is nothing to run.
    */
-  const dispatch = Effect.fnUntraced(function* (
-    actor: Actor,
-    { retire }: { readonly retire: boolean }
-  ) {
-    const next = actor.closing ? Option.none<DispatchedPrompt>() : yield* log.dispatchNext(actor.id)
+  const dispatch = Effect.fnUntraced(function* (actor: Actor) {
+    const next = actor.held ? Option.none<DispatchedPrompt>() : yield* log.dispatchNext(actor.id)
     if (Option.isNone(next)) {
       yield* actor.work.close
-      if (retire) actor.agent = undefined
       return undefined
     }
     const turn: Turn = {
@@ -268,18 +312,44 @@ export const makeSessionActors = Effect.gen(function* () {
   })
 
   /**
+   * Drops the waiting prompts. If that fails, they are held instead: the user
+   * has asked for them not to run.
+   */
+  const dropPrompts = Effect.fnUntraced(function* (actor: Actor) {
+    actor.held = true
+    yield* log.dropUndispatched(actor.id).pipe(
+      Effect.tapError(() =>
+        Effect.gen(function* () {
+          if (!(yield* log.hasUndispatched(actor.id))) return
+          yield* log.append(actor.id, {
+            sessionUpdate: "notice",
+            severity: "error",
+            title: "The waiting prompts could not be dropped",
+            description:
+              "They are on hold. Cancel again to drop them. If you send another prompt, or the Agent Manager restarts, they run first."
+          })
+        }).pipe(
+          // The caller gets the first failure, and the store has logged both.
+          Effect.ignore
+        )
+      )
+    )
+    actor.held = false
+  })
+
+  /**
    * Cancels the running turn, if there is one, and drops the prompts behind
    * it. The runner then stops the agent, even if a write here failed.
    */
   const requestStop = Effect.fnUntraced(function* (actor: Actor) {
     const turn = actor.turn
     if (turn === undefined || turn.stopping) {
-      yield* log.dropUndispatched(actor.id)
+      yield* dropPrompts(actor)
       return turn
     }
     turn.stopping = true
     yield* Effect.gen(function* () {
-      yield* log.dropUndispatched(actor.id)
+      yield* dropPrompts(actor)
       if (yield* cancelPermissions(actor)) {
         yield* log.append(actor.id, { sessionUpdate: "state_update", state: "running" })
       }
@@ -302,21 +372,18 @@ export const makeSessionActors = Effect.gen(function* () {
         yield* log.append(actor.id, event.update)
         return
       case "config_changed":
-        // `agent.config` stays what we last set. If a choice of the user's
-        // crossed with this, the two then differ, and the agent is given the
-        // stored one, which is the one the user sees, before its next turn.
-        yield* sessions.setConfig(actor.id, event.config)
+        // The last word so far, which may be later than this one. A choice the
+        // agent has yet to be given stays, and is settled when it is.
+        if (agent.wanted === undefined) yield* sessions.setConfig(actor.id, agent.config)
         return
       case "permission_requested": {
         const { type: _, answer, ...request } = event
         const tell = (outcome: PermissionOutcome) =>
-          FiberSet.run(
-            agent.answers,
-            answer(outcome).pipe(
-              Effect.tapCause((cause) =>
-                Effect.logError(`Session ${actor.id}: an answer did not reach the agent`, cause)
-              )
-            )
+          answer(outcome).pipe(
+            Effect.tapCause((cause) =>
+              Effect.logError(`Session ${actor.id}: an answer did not reach the agent`, cause)
+            ),
+            Effect.forkIn(agent.calls, { startImmediately: true })
           )
         // Nobody is left to ask.
         if (actor.turn === undefined || actor.turn.stopping) return yield* tell(cancelled)
@@ -356,10 +423,12 @@ export const makeSessionActors = Effect.gen(function* () {
    * never got as far as a turn, the prompts stay where they are and the
    * transcript says why. Nothing retries that by itself, since the usual
    * causes need the engineer: the next prompt, config change or restart does.
+   * The exception is a config change that came while the agent was starting
+   * with the old one, which is tried at once.
    */
   const settle = Effect.fnUntraced(function* (
     actor: Actor,
-    agent: AgentKind | undefined,
+    tried: Session | undefined,
     cause: Cause.Cause<AttemptError>
   ) {
     const error = Cause.findErrorOption(cause)
@@ -385,186 +454,239 @@ export const makeSessionActors = Effect.gen(function* () {
       )
     }
     if (actor.progress) return
-    // First, so that a failure to write the notice cannot make this a loop.
+    // First, so that a failure below cannot make this a loop.
     yield* actor.work.close
+    if (tried !== undefined) {
+      const { config } = yield* sessions.get(actor.id)
+      if (!sameConfig(config, tried.config)) return yield* actor.work.open
+    }
+    // Cancelled or closed meanwhile: nobody waits for this agent any more.
+    if (actor.held || !(yield* log.hasUndispatched(actor.id))) return
     yield* log.append(actor.id, {
       sessionUpdate: "notice",
       severity: "error",
-      title: `${agent === undefined ? "The agent" : agentNames[agent]} could not start`,
-      description: `${message} Waiting prompts are kept. To try again, send a prompt or change the model or mode.`
+      title: `${tried === undefined ? "The agent" : agentNames[tried.agent]} could not start`,
+      description: `${message} The waiting prompts are tried again with your next prompt, when you change the model or mode, or when the Agent Manager restarts.`
     })
   })
 
   // ── The runner ────────────────────────────────────────────────────────────
 
-  const giveConfig = Effect.fnUntraced(function* (
-    agent: Agent,
-    kind: AgentKind,
-    config: SessionConfig
-  ) {
-    yield* agent.session.setConfig(config).pipe(
-      Effect.timeoutOrElse({
-        duration: settings.responseTimeout,
-        orElse: () =>
-          Effect.fail(
-            new AgentError({ agent: kind, message: "The agent did not answer a config change." })
-          )
-      })
+  /**
+   * Gives the agent a config, and stores the one that took effect, also when
+   * that comes after the caller has stopped waiting. Returns the session.
+   */
+  const giveConfig = (actor: Actor, agent: Agent, asked: SessionConfig) =>
+    call(
+      agent,
+      Effect.gen(function* () {
+        const taken = yield* agent.session.setConfig(asked)
+        // An older change that the driver has just sent gets here first.
+        yield* Effect.yieldNow
+        agent.config = taken
+        return yield* Effect.gen(function* () {
+          yield* sessions.setConfig(actor.id, agent.config)
+          agent.wanted = undefined
+          if (!sameConfig(taken, asked)) {
+            yield* log.append(actor.id, {
+              sessionUpdate: "notice",
+              severity: "warning",
+              title: `${agentNames[agent.kind]} did not accept the change`,
+              description: `Asked for mode "${asked.mode}" and model "${asked.model ?? "default"}", it is using mode "${taken.mode}" and model "${taken.model ?? "default"}".`
+            })
+          }
+          return yield* sessions.get(actor.id)
+        }).pipe(locked(actor))
+      }),
+      settings.responseTimeout,
+      "The agent did not answer a config change."
     )
-    agent.config = config
-  })
-
-  /** Starts the agent process, which the scope then owns. */
-  const openAgent = Effect.fnUntraced(function* (
-    actor: Actor,
-    driver: AgentDriver,
-    session: Session
-  ) {
-    const { nativeSessionId, interruptedAt } = yield* sessions.resumeState(actor.id)
-    const open = (options: OpenOptions) =>
-      driver.open(options).pipe(
-        Effect.timeoutOrElse({
-          duration: settings.startTimeout,
-          orElse: () =>
-            Effect.fail(
-              new AgentError({ agent: driver.kind, message: "The agent did not start in time." })
-            )
-        })
-      )
-    const options = { cwd: session.checkout.path, config: session.config }
-    const opened =
-      nativeSessionId === null
-        ? { session: yield* open(options), memoryLost: false }
-        : yield* open({ ...options, nativeSessionId }).pipe(
-            Effect.map((resumed) => ({ session: resumed, memoryLost: false })),
-            Effect.catchTag("AgentSessionLost", () =>
-              Effect.map(open(options), (fresh) => ({ session: fresh, memoryLost: true }))
-            )
-          )
-    const context = [
-      ...(interruptedAt === null ? [] : [restartedContext]),
-      ...(opened.memoryLost ? [memoryLostContext] : [])
-    ]
-    const agent: Agent = {
-      session: opened.session,
-      answers: yield* FiberSet.make(),
-      config: session.config,
-      context: context.length === 0 ? undefined : context.join("\n\n")
-    }
-    // Runs before the process is ended, so no command talks to a dying one.
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        if (actor.agent === agent) actor.agent = undefined
-      })
-    )
-    yield* Effect.gen(function* () {
-      if (opened.memoryLost) {
-        yield* log.append(actor.id, {
-          sessionUpdate: "notice",
-          severity: "warning",
-          title: `${agentNames[driver.kind]} no longer remembers this session`,
-          description:
-            "Its record of the conversation is gone, so it starts again without it. The transcript and the files are not affected."
-        })
-      }
-      actor.agent = agent
-    }).pipe(locked(actor))
-    return agent
-  })
 
   /** Once the agent has its first prompt, it knows what there was to tell it. */
   const told = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
     if (agent.context === undefined) return
     agent.context = undefined
     // If this fails, the agent is told again by its next process: harmless.
-    yield* sessions.clearInterrupted(actor.id).pipe(Effect.ignore({ log: true }))
+    yield* sessions.markAgentTold(actor.id).pipe(Effect.ignore({ log: true }))
+  })
+
+  /** Starts the agent process, which `process` then owns. */
+  const openAgent = Effect.fnUntraced(function* (
+    actor: Actor,
+    driver: AgentDriver,
+    session: Session,
+    { process, calls }: ProcessScopes
+  ) {
+    const { kind } = driver
+    const open = (options: OpenOptions) =>
+      call(
+        { kind, calls },
+        driver.open(options).pipe(Scope.provide(process)),
+        settings.startTimeout,
+        "The agent did not start in time."
+      )
+    const options = { cwd: session.checkout.path, config: session.config }
+    const { nativeSessionId } = yield* sessions.resumeState(actor.id)
+    const opened = yield* nativeSessionId === null
+      ? open(options)
+      : open({ ...options, nativeSessionId }).pipe(
+          Effect.catchTag("AgentSessionLost", () =>
+            locked(actor)(sessions.loseMemory(actor.id)).pipe(Effect.andThen(open(options)))
+          )
+        )
+    const { interruptedAt, memoryLostAt } = yield* sessions.resumeState(actor.id)
+    const context = [
+      ...(interruptedAt === null ? [] : [restartedContext]),
+      ...(memoryLostAt === null ? [] : [memoryLostContext])
+    ]
+    const agent: Agent = {
+      kind,
+      session: opened,
+      calls,
+      config: session.config,
+      wanted: undefined,
+      context: context.length === 0 ? undefined : context.join("\n\n")
+    }
+    yield* Effect.gen(function* () {
+      const { config } = yield* sessions.get(actor.id)
+      if (!sameConfig(config, session.config)) agent.wanted = config
+      actor.agent = agent
+    }).pipe(locked(actor))
+    return agent
   })
 
   /** Runs a dispatched turn to its end. Fails when the agent has to be ended. */
   const runTurn = Effect.fnUntraced(function* (
     actor: Actor,
     agent: Agent,
-    kind: AgentKind,
     { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
   ) {
-    const accepted = yield* agent.session
-      .startTurn({
-        messageId: prompt.messageId,
-        prompt: prompt.prompt,
-        ...(agent.context === undefined ? {} : { context: agent.context })
-      })
-      .pipe(Effect.andThen(told(actor, agent)), Effect.forkChild({ startImmediately: true }))
-    const stop = Fiber.join(accepted).pipe(
-      Effect.andThen(agent.session.interrupt),
-      Effect.andThen(Effect.never),
-      Effect.timeoutOrElse({
-        duration: settings.responseTimeout,
-        orElse: () =>
-          Effect.fail(new AgentError({ agent: kind, message: "The agent did not stop in time." }))
-      })
+    const start = agent.session.startTurn({
+      messageId: prompt.messageId,
+      prompt: prompt.prompt,
+      ...(agent.context === undefined ? {} : { context: agent.context })
+    })
+    const accepted = yield* call(
+      agent,
+      // Once the turn has started, that the agent was told is stored as well.
+      Effect.uninterruptibleMask((restore) =>
+        restore(start).pipe(Effect.andThen(locked(actor)(told(actor, agent))))
+      ),
+      settings.startTimeout,
+      "The agent did not confirm that it got the prompt. It may have, so the prompt is not sent again."
+    ).pipe(Effect.forkChild({ startImmediately: true }))
+    const stopped = yield* Deferred.await(turn.stop).pipe(
+      Effect.andThen(
+        Fiber.join(accepted).pipe(
+          Effect.andThen(agent.session.interrupt),
+          Effect.andThen(Deferred.await(turn.ended)),
+          (stop) => call(agent, stop, settings.responseTimeout, "The agent did not stop in time.")
+        )
+      ),
+      Effect.forkChild({ startImmediately: true })
     )
     yield* Effect.raceAllFirst([
       Deferred.await(turn.ended),
       Fiber.join(accepted).pipe(Effect.andThen(Effect.never)),
-      Deferred.await(turn.stop).pipe(Effect.andThen(stop))
+      Fiber.join(stopped).pipe(Effect.andThen(Effect.never))
     ])
-    yield* Fiber.interrupt(accepted)
-    yield* told(actor, agent)
+    // The turn can end before the driver has returned from these. Leave them
+    // the rest of their time, so that neither reaches into the next turn.
+    yield* Fiber.join(accepted)
+    yield* turn.stopping ? Fiber.join(stopped) : Fiber.interrupt(stopped)
   })
 
   /** Runs turns until there has been nothing to do for `idleTimeout`. */
-  const runTurns = Effect.fnUntraced(function* (actor: Actor, agent: Agent, kind: AgentKind) {
+  const runTurns = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
+    yield* Effect.suspend(() =>
+      agent.wanted === undefined ? Effect.void : giveConfig(actor, agent, agent.wanted)
+    ).pipe(actor.commands.withPermit)
     while (true) {
-      // A change made while the agent was starting, or that it did not take.
-      yield* Effect.gen(function* () {
-        const { config } = yield* sessions.get(actor.id)
-        if (config.mode !== agent.config.mode || config.model !== agent.config.model) {
-          yield* giveConfig(agent, kind, config)
-        }
-      }).pipe(actor.commands.withPermit)
-
-      let next = yield* locked(actor)(dispatch(actor, { retire: false }))
+      let next = yield* locked(actor)(dispatch(actor))
       if (next === undefined) {
         const woken = yield* actor.work.await.pipe(Effect.timeoutOption(settings.idleTimeout))
         if (Option.isSome(woken)) continue
-        next = yield* locked(actor)(dispatch(actor, { retire: true }))
+        // A last look. A prompt after it starts the next process.
+        next = yield* locked(actor)(dispatch(actor))
         if (next === undefined) return
       }
-      yield* runTurn(actor, agent, kind, next)
+      yield* runTurn(actor, agent, next)
+    }
+  })
+
+  /**
+   * Ends the process and the calls to it, and waits for that as long as
+   * `endTimeout`. After that it goes on by itself, in the background.
+   */
+  const endProcess = Effect.fnUntraced(function* (actor: Actor, { process, calls }: ProcessScopes) {
+    // First, so that no command talks to a dying process.
+    actor.agent = undefined
+    const ending = yield* Effect.all(
+      // Together, because a call that is stuck must not keep the process alive.
+      [Scope.close(calls, Exit.void), Scope.close(process, Exit.void)],
+      { concurrency: "unbounded", discard: true }
+    ).pipe(Effect.forkDetach({ startImmediately: true }))
+    const ended = yield* Fiber.await(ending).pipe(Effect.timeoutOption(settings.endTimeout))
+    if (Option.isNone(ended)) {
+      yield* Effect.logError(`Session ${actor.id}: the agent process could not be ended in time`)
+    } else if (Exit.isFailure(ended.value)) {
+      yield* Effect.logError(`Session ${actor.id}: ending the agent failed`, ended.value.cause)
     }
   })
 
   /** One agent process, from its start to its end. */
   const runAgent = Effect.fnUntraced(function* (actor: Actor, session: Session) {
     const driver = yield* drivers.get(session.agent)
-    const agent = yield* openAgent(actor, driver, session)
-    const events = agent.session.events.pipe(
-      Stream.runForEach((event) => locked(actor)(onEvent(actor, agent, event))),
-      Effect.andThen(
-        Effect.fail(new AgentError({ agent: driver.kind, message: "The agent process ended." }))
-      )
+    yield* Effect.acquireUseRelease(
+      Effect.all({ process: Scope.make(), calls: Scope.make() }),
+      Effect.fnUntraced(function* (scopes: ProcessScopes) {
+        const agent = yield* openAgent(actor, driver, session, scopes)
+        // Taken from the driver as soon as they arrive, however far behind the
+        // log is, so that its last word on the config is known. A chunk in one
+        // step: a driver may send one in the same breath as it answers.
+        const arrived = yield* Queue.unbounded<DriverEvent, AgentError>()
+        yield* agent.session.events.pipe(
+          Stream.runForEachArray((events) =>
+            Effect.sync(() => {
+              for (const event of events) {
+                if (event.type === "config_changed") agent.config = event.config
+              }
+              Queue.offerAllUnsafe(arrived, events)
+            })
+          ),
+          Effect.andThen(
+            Effect.fail(new AgentError({ agent: driver.kind, message: "The agent process ended." }))
+          ),
+          Effect.catchCause((cause) => Queue.failCause(arrived, cause)),
+          Effect.forkIn(scopes.calls, { startImmediately: true })
+        )
+        const events = yield* Stream.fromQueue(arrived).pipe(
+          Stream.runForEach((event) => locked(actor)(onEvent(actor, agent, event))),
+          Effect.forkIn(scopes.calls, { startImmediately: true })
+        )
+        yield* Effect.raceFirst(Fiber.join(events), runTurns(actor, agent))
+      }),
+      (scopes) => endProcess(actor, scopes)
     )
-    yield* Effect.raceFirst(events, runTurns(actor, agent, driver.kind))
-  }, Effect.scoped)
+  })
 
   const runner = Effect.fnUntraced(function* (actor: Actor) {
     while (true) {
       yield* actor.work.await
       actor.progress = false
-      let agent: AgentKind | undefined
+      let tried: Session | undefined
       const attempt = Effect.gen(function* () {
         yield* locked(actor)(recoverIfCutOff(actor))
         const waiting = yield* locked(actor)(
           Effect.gen(function* () {
-            const found = yield* log.hasUndispatched(actor.id)
+            const found = !actor.held && (yield* log.hasUndispatched(actor.id))
             if (!found) yield* actor.work.close
             return found
           })
         )
         if (!waiting) return
-        const session = yield* sessions.get(actor.id)
-        agent = session.agent
-        yield* runAgent(actor, session)
+        tried = yield* sessions.get(actor.id)
+        yield* runAgent(actor, tried)
       })
       // Not this fiber's own interruption: that ends the loop, and at shutdown
       // leaves a running turn as it is, for the next start to recover.
@@ -574,7 +696,7 @@ export const makeSessionActors = Effect.gen(function* () {
       yield* Option.isSome(error)
         ? Effect.logWarning(`Session ${actor.id}: the agent stopped (${error.value._tag})`)
         : Effect.logError(`Session ${actor.id}: the agent stopped`, exit.cause)
-      yield* locked(actor)(settle(actor, agent, exit.cause)).pipe(
+      yield* locked(actor)(settle(actor, tried, exit.cause)).pipe(
         // The store has logged why. The session is settled when it is next used.
         Effect.catchTags({ StoreError: () => Effect.void, SessionNotFound: () => Effect.void })
       )
@@ -617,18 +739,28 @@ export const makeSessionActors = Effect.gen(function* () {
         },
         { closing: actor.closing }
       )
-      yield* appended.duplicate ? kickIfWaiting(actor) : kick(actor)
+      if (appended.duplicate) {
+        yield* kickIfWaiting(actor)
+      } else {
+        actor.held = false
+        yield* kick(actor)
+      }
       return { messageId: appended.messageId }
     }).pipe(locked(actor))
   })
 
-  /** Returns once the turn has ended, which `responseTimeout` bounds. */
+  /**
+   * Returns once the turn has ended. That takes at most `responseTimeout`, and
+   * then `endTimeout` for the process of an agent that did not stop.
+   */
   const cancel = Effect.fn("SessionActors.cancel")(function* (sessionId: SessionId) {
     const actor = yield* find(sessionId)
     const turn = yield* Effect.gen(function* () {
       if (yield* sessions.isClosed(sessionId)) return yield* new SessionClosed({ sessionId })
+      // First, so that no failure keeps the prompts from being dropped or held.
+      const stopping = yield* requestStop(actor)
       yield* recoverIfCutOff(actor)
-      return yield* requestStop(actor)
+      return stopping
     }).pipe(locked(actor))
     if (turn !== undefined) yield* Deferred.await(turn.ended)
   })
@@ -657,11 +789,11 @@ export const makeSessionActors = Effect.gen(function* () {
       }).pipe(locked(actor))
       return closed.session
     }).pipe(
-      // Still open, so it has to work again.
+      // Still open, so it has to take prompts again. None is waiting: they were
+      // dropped, or are held.
       Effect.onError(() =>
-        Effect.suspend(() => {
+        Effect.sync(() => {
           actor.closing = false
-          return kickIfWaiting(actor)
         })
       ),
       command(actor)
@@ -679,21 +811,27 @@ export const makeSessionActors = Effect.gen(function* () {
       if (session.closedAt !== undefined) return yield* new SessionClosed({ sessionId })
       const driver = yield* drivers.get(session.agent)
       const change = { [configId]: value }
-      const config: SessionConfig = { ...session.config, ...change }
-      yield* driver.validateConfig(config)
-      if (actor.agent !== undefined) {
-        yield* giveConfig(actor.agent, session.agent, config).pipe(
-          // Stored all the same: the agent gets it before its next turn, or
-          // when it is next opened. Only a refusal is the caller's to fix.
-          Effect.catchTag("AgentError", (error) =>
-            Effect.logWarning(`Session ${sessionId}: ${error.message}`)
-          )
-        )
+      yield* driver.validateConfig({ ...session.config, ...change })
+      while (true) {
+        // With no agent running, the next one is opened with what is stored.
+        const stored = yield* Effect.suspend(() =>
+          actor.agent === undefined ? sessions.setConfig(sessionId, change) : Effect.undefined
+        ).pipe(locked(actor))
+        if (stored !== undefined) {
+          // The old config may be why the agent did not start.
+          yield* kickIfWaiting(actor)
+          return stored.session
+        }
+        const agent = actor.agent
+        if (agent === undefined) continue
+        const { config } = yield* sessions.get(sessionId)
+        const given = yield* Effect.result(giveConfig(actor, agent, { ...config, ...change }))
+        if (Result.isSuccess(given)) return given.success
+        // Not a refusal if the process was on its way out, as when it was idle.
+        if (given.failure._tag !== "AgentError" || actor.agent === agent) {
+          return yield* given.failure
+        }
       }
-      const changed = yield* locked(actor)(sessions.setConfig(sessionId, change))
-      // The old config may be why the agent did not start.
-      yield* kickIfWaiting(actor)
-      return changed.session
     }).pipe(command(actor))
   })
 

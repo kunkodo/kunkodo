@@ -138,7 +138,13 @@ over WebSocket, its SQLite store, and the browser UI.
     lock, and, once it has a prompt to run, one runner fiber, which alone opens
     the agent process, starts turns and ends the process. Write to a session
     only inside `locked`: it is uninterruptible and wakes the feed. Never call a
-    driver inside it.
+    driver inside it. Call one only through `call`, which has a time limit and
+    does not wait for a driver that cannot be interrupted.
+  - The stored config is the one in effect, by the agent's last word: what
+    `setConfig` returns, or a later `config_changed`. Never store what was asked
+    for while an agent runs.
+  - Prompts that a cancel or a close could not drop are held until it can, or
+    until the user sends another.
   - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
     only woken, so nothing is queued for them.
   - A driver is found by agent kind in `AgentDrivers`. Git work goes through

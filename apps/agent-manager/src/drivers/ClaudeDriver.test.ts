@@ -157,13 +157,15 @@ test("uses the installed executable, sends context by hook and reuses one query"
           type: "native_session_id",
           nativeSessionId: "first-id"
         })
-        yield* session.setConfig({ model: "sonnet", mode: "plan" })
+        const next = { model: "sonnet", mode: "plan" }
+        assert.deepEqual(yield* session.setConfig(next), next)
         yield* session.startTurn(turn)
         sdk.output.enqueue({ ...ok, session_id: "second-id" })
-        assert.deepEqual((yield* untilEnd(session))[0], {
-          type: "native_session_id",
-          nativeSessionId: "second-id"
-        })
+        assert.deepEqual((yield* untilEnd(session)).slice(0, 3), [
+          { type: "config_changed", config: { model: "sonnet", mode: "default" } },
+          { type: "config_changed", config: next },
+          { type: "native_session_id", nativeSessionId: "second-id" }
+        ])
         assert.equal((yield* sdk.received(2)).length, 2)
       })
     )
@@ -490,9 +492,36 @@ test("a config change that half fails is reported and can be retried", (sdk, dri
     sdk.setMode = async () => Promise.reject(new Error("refused"))
     const next = { model: "sonnet", mode: "plan" }
     assert.equal((yield* Effect.flip(session.setConfig(next)))._tag, "AgentError")
+    const first = yield* Stream.runCollect(Stream.take(session.events, 1))
+    assert.deepEqual(first, [
+      { type: "config_changed", config: { model: "sonnet", mode: "default" } }
+    ])
     sdk.setMode = async () => ({ mode: "plan" })
     yield* session.setConfig(next)
     assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "plan"])
+  }))
+
+test("returns the mode the CLI is in, not the one it was asked for", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    sdk.setMode = async () => ({ mode: "acceptEdits" })
+    assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "acceptEdits" })
+  }))
+
+test("reports a config change that lands after it was given up on", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    const reply = Promise.withResolvers<{ mode: "plan" }>()
+    sdk.setMode = () => reply.promise
+    const change = yield* Effect.forkChild(Effect.flip(session.setConfig({ mode: "plan" })), {
+      startImmediately: true
+    })
+    yield* TestClock.adjust("15 seconds")
+    assert.equal((yield* Fiber.join(change))._tag, "AgentError")
+    reply.resolve({ mode: "plan" })
+    assert.deepEqual(yield* Stream.runCollect(Stream.take(session.events, 1)), [
+      { type: "config_changed", config: { mode: "plan" } }
+    ])
   }))
 
 test("idle process exit fails the stream without inventing a turn", (sdk, driver) =>

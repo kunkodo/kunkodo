@@ -491,14 +491,16 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       const session = yield* seedSession(project.id)
       assert.deepStrictEqual(yield* sessions.resumeState(session.id), {
         nativeSessionId: null,
-        interruptedAt: null
+        interruptedAt: null,
+        memoryLostAt: null
       })
 
       yield* sessions.setNativeSessionId(session.id, "thread_123")
 
       assert.deepStrictEqual(yield* sessions.resumeState(session.id), {
         nativeSessionId: "thread_123",
-        interruptedAt: null
+        interruptedAt: null,
+        memoryLostAt: null
       })
       // Not a change to the public session.
       assert.deepStrictEqual(yield* sessions.get(session.id), session)
@@ -640,8 +642,33 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* sessions.recover(id)
       assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, start)
 
-      yield* sessions.clearInterrupted(id)
+      yield* sessions.markAgentTold(id)
       assert.strictEqual((yield* sessions.resumeState(id)).interruptedAt, null)
+    })
+  )
+
+  it.effect("remembers that the agent lost its memory until the agent has been told", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* sessions.setNativeSessionId(id, "thread_123")
+      yield* TestClock.setTime(start)
+
+      const envelope = yield* sessions.loseMemory(id)
+
+      assert.deepStrictEqual(yield* log.read(id, { limit: 10 }), [envelope])
+      // Forgotten, so nothing tries to resume it again.
+      const lost = { nativeSessionId: null, interruptedAt: null, memoryLostAt: start }
+      assert.deepStrictEqual(yield* sessions.resumeState(id), lost)
+      yield* sessions.setNativeSessionId(id, "thread_456")
+      yield* sessions.markAgentTold(id)
+      assert.deepStrictEqual(yield* sessions.resumeState(id), {
+        nativeSessionId: "thread_456",
+        interruptedAt: null,
+        memoryLostAt: null
+      })
     })
   )
 
@@ -677,7 +704,8 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         Effect.flip(sessions.resumeState(sessionId)),
         Effect.flip(sessions.isClosed(sessionId)),
         Effect.flip(sessions.recover(sessionId)),
-        Effect.flip(sessions.clearInterrupted(sessionId))
+        Effect.flip(sessions.markAgentTold(sessionId)),
+        Effect.flip(sessions.loseMemory(sessionId))
       ]
       for (const attempt of attempts) {
         const error = yield* attempt
@@ -759,7 +787,8 @@ layer(NodeServices.layer)("SessionStore on disk", (it) => {
         yield* sessions.recover(running.id)
         assert.deepStrictEqual(yield* sessions.resumeState(running.id), {
           nativeSessionId: "thread_123",
-          interruptedAt: start + 60_000
+          interruptedAt: start + 60_000,
+          memoryLostAt: null
         })
       }).pipe(Effect.provide(storesAt(dataDir)))
     })

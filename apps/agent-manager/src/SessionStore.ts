@@ -33,20 +33,26 @@ export const NewSession = Schema.Struct({
 export type NewSession = typeof NewSession.Type
 
 /**
- * What a driver needs to pick a session up again. Neither field is part of
- * the public `Session`, and neither leaves the Agent Manager.
+ * What a driver needs to pick a session up again. No field is part of the
+ * public `Session`, and none leaves the Agent Manager.
  */
 export const SessionResumeState = Schema.Struct({
   /**
    * The driver's own id for the session (the Agent SDK's `session_id`,
-   * Codex's `threadId`, decision 0007). Null until the driver reports one.
+   * Codex's `threadId`, decision 0007). Null until the driver reports one,
+   * and again once the agent has lost that session.
    */
   nativeSessionId: Schema.NullOr(Schema.NonEmptyString),
   /**
    * When a restart found the session mid-turn. Null once the agent has been
    * told that it was restarted and may have lost work.
    */
-  interruptedAt: Schema.NullOr(Timestamp)
+  interruptedAt: Schema.NullOr(Timestamp),
+  /**
+   * When the agent was found to have lost its own record of the session. Null
+   * once the agent has been told that there is a conversation it cannot see.
+   */
+  memoryLostAt: Schema.NullOr(Timestamp)
 })
 export type SessionResumeState = typeof SessionResumeState.Type
 
@@ -90,6 +96,14 @@ const unchanged = (session: Session): SessionChange => ({ session, envelopes: []
 const Found = Schema.Struct({ found: Schema.Literal(1) })
 
 const IdRow = Schema.Struct({ id: SessionId })
+
+const memoryLost: SessionUpdate = {
+  sessionUpdate: "notice",
+  severity: "warning",
+  title: "The agent no longer remembers this session",
+  description:
+    "Its own record of the conversation is gone, so it starts again without it. The transcript and the files are not affected."
+}
 
 const cutOff: SessionUpdate = {
   sessionUpdate: "state_update",
@@ -222,8 +236,20 @@ export class SessionStore extends Context.Service<
     recover(
       sessionId: SessionId
     ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, SessionNotFound | StoreError>
-    /** Call once the agent has been told that its turn was cut off. */
-    clearInterrupted(sessionId: SessionId): Effect.Effect<void, SessionNotFound | StoreError>
+    /**
+     * Records that the agent lost its own record of the session: forgets the
+     * native session id, marks the session so that the agent is told once it
+     * has a new one, however many attempts and restarts later, and logs a
+     * notice for the user, in one transaction. Returns the notice to publish.
+     */
+    loseMemory(
+      sessionId: SessionId
+    ): Effect.Effect<SessionUpdateEnvelope, SessionNotFound | StoreError>
+    /**
+     * Call once a turn that carried them has started: clears the marks that a
+     * turn was cut off and that the agent lost its memory.
+     */
+    markAgentTold(sessionId: SessionId): Effect.Effect<void, SessionNotFound | StoreError>
   }
 >()("kunkodo/agent-manager/SessionStore") {
   static readonly layer = Layer.effect(
@@ -329,7 +355,8 @@ export class SessionStore extends Context.Service<
         Result: SessionResumeState,
         execute: (id) =>
           sql`
-            SELECT native_session_id AS "nativeSessionId", interrupted_at AS "interruptedAt"
+            SELECT native_session_id AS "nativeSessionId", interrupted_at AS "interruptedAt",
+                   memory_lost_at AS "memoryLostAt"
             FROM sessions WHERE id = ${id}
           `
       })
@@ -373,11 +400,25 @@ export class SessionStore extends Context.Service<
           `
       })
 
-      const updateNotInterrupted = SqlSchema.findOneOption({
+      // Keeps the first time, as `updateInterrupted` does.
+      const updateMemoryLost = SqlSchema.void({
+        Request: Schema.Struct({ id: SessionId, at: Timestamp }),
+        execute: ({ id, at }) =>
+          sql`
+            UPDATE sessions
+            SET native_session_id = NULL, memory_lost_at = COALESCE(memory_lost_at, ${at})
+            WHERE id = ${id}
+          `
+      })
+
+      const updateTold = SqlSchema.findOneOption({
         Request: SessionId,
         Result: IdRow,
         execute: (id) =>
-          sql`UPDATE sessions SET interrupted_at = NULL WHERE id = ${id} RETURNING id`
+          sql`
+            UPDATE sessions SET interrupted_at = NULL, memory_lost_at = NULL
+            WHERE id = ${id} RETURNING id
+          `
       })
 
       const load = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -569,11 +610,21 @@ export class SessionStore extends Context.Service<
         Effect.catchTags(storeFailures("SessionStore.recover"))
       )
 
-      const clearInterrupted = Effect.fn("SessionStore.clearInterrupted")(
+      const loseMemory = Effect.fn("SessionStore.loseMemory")(
         function* (sessionId: SessionId) {
-          yield* found(sessionId, yield* updateNotInterrupted(sessionId))
+          const now = yield* Clock.currentTimeMillis
+          yield* updateMemoryLost({ id: sessionId, at: now })
+          return yield* log.append(sessionId, memoryLost, now)
         },
-        Effect.catchTags(storeFailures("SessionStore.clearInterrupted"))
+        committed,
+        Effect.catchTags(storeFailures("SessionStore.loseMemory"))
+      )
+
+      const markAgentTold = Effect.fn("SessionStore.markAgentTold")(
+        function* (sessionId: SessionId) {
+          yield* found(sessionId, yield* updateTold(sessionId))
+        },
+        Effect.catchTags(storeFailures("SessionStore.markAgentTold"))
       )
 
       return SessionStore.of({
@@ -590,7 +641,8 @@ export class SessionStore extends Context.Service<
         listUnfinished,
         listWithUndispatched,
         recover,
-        clearInterrupted
+        loseMemory,
+        markAgentTold
       })
     })
   )
