@@ -16,33 +16,16 @@ engineer's agent sessions on the coding-agent CLIs installed on that machine
 point where it is built inside itself, so this epic has to deliver sessions that
 a client (epic 2) can start, talk to and stop.
 
-Proposed scope, not yet confirmed by the operator:
+Settled so far:
 
-- **Session interface.** The internal session interface, following ACP v2's
-  lifecycle: create, prompt, stream output, cancel a turn, close, resume.
-- **Claude driver** through the Agent SDK on the engineer's login (0012).
-- **Codex driver.** The design names native drivers for both; whether Codex
-  lands in this epic or later is open.
-- **Session store.** Sessions and their transcripts in the Agent Manager's
-  SQLite database (0020), so they survive a restart.
-- **Worktree per session by default,** with a shared checkout as an option.
-- **Permission prompts** raised as requests on the session and answered over
-  `ClientManagerRpcs`.
-- **Idle shutdown and resume on demand,** and the restart notice that tells a
-  resumed session it may have lost work.
-- **`ClientManagerRpcs`** grown from `Health` to the session, output-stream and
-  permission RPCs (0021).
+- **Scope.** The session interface (ACP v2's lifecycle), the session store,
+  worktrees, permission prompts, idle shutdown and resume, and the
+  `ClientManagerRpcs` to drive them: 0001. Terminals, the MCP server, workstream
+  attachment, dispatch and the workflow engine are left to later epics.
+- **Drivers.** Claude and Codex are both in scope; Claude first: 0002. 0001 and
+  0002 were approved in 0003.
 
-Proposed as out of scope, for later epics:
-
-- the MCP server that forwards to the Workstream Coordinator, and the automatic
-  recording of external actions (needs epic 3);
-- workstream attachment and entries (epics 3 and 4);
-- terminals, diff review and browser preview in the app (unless the operator
-  wants terminals here);
-- same-owner dispatch between sessions and machines;
-- starting the workflow engine inside the Agent Manager (epic 6);
-- remote install, upgrade draining and ACP drivers for other agents.
+Next: check whether the Agent SDK starts the CLI in bare mode.
 
 Handed over from epic 0:
 
@@ -52,5 +35,3 @@ Handed over from epic 0:
 - From the stack spike (0016): when killing a process tree, check each pid
   against its start time before sending SIGKILL; emit a session's terminal event
   and remove it from the session map in the same step.
-
-Settled so far: nothing yet.
