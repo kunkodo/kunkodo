@@ -59,7 +59,8 @@ Creating and removing are limited to 2 minutes.
 This code deletes folders and branches in the engineer's own repositories. A
 worktree left behind is a nuisance. A deleted one is lost work.
 
-**Known limits:** a change made in the last milliseconds before the delete,
-commits that only the reflog remembers, and ignored files. A worktree moved by
-hand stops being a working checkout, though its files stay. Git 2.36 or newer is
-needed.
+**Known limits:** changes made between the last check and the delete, which can
+be several seconds in a very large repository; ignored files; and commits that
+only the reflog remembers. A worktree moved by hand stops being a working
+checkout, though its files stay. A repository whose hook switches a new worktree
+to another branch can only use the shared checkout. Git 2.36 or newer is needed.
