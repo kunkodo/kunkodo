@@ -290,8 +290,9 @@ over WebSocket, its SQLite store, and the browser UI.
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `run <command>` or `recall`. Anything it does not know fails. When
-    `CodexDriver` comes to use more of the protocol, add that to the fake too.
+    `run <command>` or `recall`. A request that it does not know, or one that
+    the driver must not make (`forbid`), fails the test. When `CodexDriver`
+    comes to use more of the protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
@@ -299,6 +300,8 @@ over WebSocket, its SQLite store, and the browser UI.
   - Wait for a condition (`until`, `follow`), never for a time.
   - Each test has its own folder and servers. Its end also ends every process
     that works in that folder. When a test fails, it prints the server's log.
+  - `e2e/Support.test.ts` tests what keeps the live tests off the rest of the
+    engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
   runs the drivers, and one short journey per agent through the built server,
   against the installed CLIs. Add a file's name (`CodexDriver`) or `-t "name"`
@@ -308,8 +311,15 @@ over WebSocket, its SQLite store, and the browser UI.
   an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the one call that the test names, exactly and once. Anything else is
-    rejected and fails the test: keep it so.
-  - Print nothing of the account or of the engineer's settings.
+    rejected and fails the test: keep it so. Compare the raw command, never a
+    title. The one exception to "once" are the tests of "allow always": they
+    allow later calls of that command as well, with Claude also with arguments,
+    until the session ends.
+  - A failure may say nothing of the engineer's. So never put in an assertion
+    what the agent said or asked for, a process's arguments or a setting. Assert
+    booleans, with a message of your own.
+  - Signal and delete only what is certain to be the test's: a process with the
+    session's mark, a thread of its folder and time. Leave the rest alone.
   - Each test opens a session in a project of its own. Steps that depend on each
     other stay in one test.
   - Each test removes what the CLI keeps about its session. What the engineer's

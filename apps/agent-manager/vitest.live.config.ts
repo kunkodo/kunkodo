@@ -8,6 +8,7 @@ export default defineConfig({
     testTimeout: 600_000,
     name: "agent-manager-live",
     include: ["e2e/live/*.test.ts"],
+    setupFiles: ["e2e/support/LiveSetup.ts"],
     // A few agents at a time, so one file after the other.
     fileParallelism: false,
     maxConcurrency: 4

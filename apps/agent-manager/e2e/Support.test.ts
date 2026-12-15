@@ -1,0 +1,173 @@
+// What keeps the tests off the rest of the machine: the live ones run on an
+// engineer's, with their repositories, processes and Codex threads.
+import { assert, it } from "@effect/vitest"
+import { ToolCallId } from "@kunkodo/protocol"
+import { Effect } from "effect"
+import { type ChildProcess, spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { endAllIn, makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts"
+import { installFakeCodex } from "./support/FakeCodexHome.ts"
+import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
+import { isOfSession, processesIn } from "./support/Processes.ts"
+
+/** Sets variables of this process for as long as the scope is open. */
+const withEnvironment = (variables: Record<string, string>) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const before = Object.keys(variables).map((name) => [name, process.env[name]] as const)
+      Object.assign(process.env, variables)
+      return before
+    }),
+    (before) =>
+      Effect.sync(() => {
+        for (const [name, value] of before)
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+      })
+  )
+
+it.live("a fixture is made in its own folder, whatever repository git was told of", () =>
+  Effect.gen(function* () {
+    const folder = yield* temporaryFolder(tmpdir())
+    const other = makeRepository(join(folder, "other"))
+    other.git("config", "core.hooksPath", "untouched")
+    const state = () => [
+      readFileSync(join(other.path, ".git/config"), "utf8"),
+      other.git("for-each-ref"),
+      readdirSync(join(other.path, ".git")).toSorted()
+    ]
+    const before = state()
+    yield* withEnvironment({
+      GIT_DIR: join(other.path, ".git"),
+      GIT_WORK_TREE: other.path,
+      GIT_INDEX_FILE: join(other.path, ".git/index"),
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: "planted"
+    })
+    const made = makeRepository(join(folder, "made"))
+    assert.strictEqual(made.git("rev-parse", "--show-toplevel"), made.path)
+    assert.strictEqual(made.git("log", "--format=%s"), "Start")
+    assert.strictEqual(made.git("config", "core.hooksPath"), "/dev/null")
+    assert.deepStrictEqual(state(), before)
+  })
+)
+
+const runs = (child: ChildProcess) => child.exitCode === null && child.signalCode === null
+
+it.live("the clean-up ends what is a session's own, and nothing else that works there", () =>
+  Effect.gen(function* () {
+    const folder = yield* temporaryFolder(tmpdir())
+    const start = (environment: NodeJS.ProcessEnv) =>
+      Effect.acquireRelease(
+        Effect.sync(() =>
+          spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], {
+            cwd: folder,
+            env: environment,
+            stdio: "ignore"
+          })
+        ),
+        (child) => Effect.sync(() => void child.kill("SIGKILL"))
+      )
+    const session = randomUUID()
+    const mark = { KUNKODO_SESSION: session }
+    const own = yield* start(mark)
+    const others = [
+      // A helper of the engineer's, another session, and a hook of this one.
+      yield* start({}),
+      yield* start({ KUNKODO_SESSION: randomUUID() }),
+      yield* start({ ...mark, CLAUDE_PLUGIN_ROOT: "/plugin" })
+    ]
+    yield* until(() => processesIn(folder).length === 4)
+
+    yield* endAllIn(folder, isOfSession(session))
+    yield* until(() => !runs(own))
+    assert.deepStrictEqual(others.map(runs), [true, true, true])
+
+    // Ours when it was found, and another's right before the signal.
+    const [helper] = others
+    let looks = 0
+    yield* endAllIn(folder, ({ pid }) => pid === helper?.pid && looks++ === 0)
+    assert.isAbove(looks, 1)
+    // It is still the one it was, so no signal was on its way either.
+    yield* Effect.sleep("200 millis")
+    assert.deepStrictEqual(others.map(runs), [true, true, true])
+  })
+)
+
+it("only a thread of the test's folder and time is the test's own", () => {
+  const since = 1_800_000_000_500
+  const thread = { id: "own", cwd: "/work", createdAt: 1_800_000_000 }
+  const others = [
+    { ...thread, id: "elsewhere", cwd: "/home/project" },
+    { ...thread, id: "below", cwd: "/work/inside" },
+    { ...thread, id: "older", createdAt: 1_799_999_999 },
+    { id: "no folder", createdAt: thread.createdAt },
+    { id: "no time", cwd: "/work" },
+    null
+  ]
+  assert.deepStrictEqual(ownThreads([...others, thread], "/work", since), ["own"])
+})
+
+it.live("the clean-up deletes the test's threads, and no other that Codex lists", () =>
+  Effect.gen(function* () {
+    const folder = yield* temporaryFolder(tmpdir())
+    const codex = installFakeCodex(folder)
+    yield* withEnvironment(codex.environment)
+    const sessions = join(codex.environment.CODEX_HOME ?? "", "sessions")
+    mkdirSync(sessions)
+    const plant = (id: string, cwd: string) =>
+      writeFileSync(
+        join(sessions, `${id}.jsonl`),
+        JSON.stringify({ payload: { id, cwd, timestamp: new Date().toISOString() } }) + "\n"
+      )
+    const { cover, forget } = yield* codexRecords
+    cover(folder)
+    plant("own", folder)
+    plant("engineer", "/home/engineer/project")
+    yield* forget
+    assert.deepStrictEqual(readdirSync(sessions), ["engineer.jsonl"])
+
+    // One that is too old is not even started.
+    plant("own", folder)
+    const script = readFileSync(codex.path, "utf8")
+    writeFileSync(codex.path, script.replace(/FAKE_CODEX_VERSION=\S+/, "FAKE_CODEX_VERSION=0.1.0"))
+    cover(folder)
+    assert.include(String(yield* forget.pipe(Effect.sandbox, Effect.flip)), "found no Codex thread")
+    assert.deepStrictEqual(readdirSync(sessions).toSorted(), ["engineer.jsonl", "own.jsonl"])
+  })
+)
+
+const allowed = (command: string, change: object = {}) =>
+  isShellCall(
+    {
+      toolCallId: ToolCallId.make("call"),
+      name: "shell",
+      kind: "execute",
+      title: "touch proof",
+      rawInput: { command, cwd: "/work" },
+      ...change
+    },
+    "touch proof",
+    "/work"
+  )
+
+it("only the very command is allowed, whatever it is called", () => {
+  assert.isTrue(allowed("/bin/zsh -lc 'touch proof'"))
+  for (const command of [
+    "touch proof",
+    "/tmp/sh -lc 'touch proof'",
+    "/bin/zsh -lc 'touch proof; rm -r .'",
+    "/bin/zsh -lc 'touch proof' && rm -r .",
+    "/bin/zsh -lc 'touch proof' 'more'"
+  ])
+    assert.isFalse(allowed(command), command)
+  const right = "/bin/zsh -lc 'touch proof'"
+  assert.isFalse(allowed(right, { rawInput: { command: right, cwd: "/" } }))
+  assert.isFalse(allowed(right, { rawInput: { command: right } }))
+  assert.isFalse(allowed(right, { name: "apply_patch" }))
+  assert.isFalse(allowed(right, { kind: "edit" }))
+})

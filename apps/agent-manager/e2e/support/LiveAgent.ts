@@ -1,7 +1,12 @@
 // Takes a real agent through turns with its driver. These run on the
-// engineer's machine, with their settings and their login, so nothing here may
-// print either. What an agent asks for is the model's choice: a turn allows the
-// one call that it names, once. Anything else is rejected, and fails the test.
+// engineer's machine, with their settings and their login. What an agent asks
+// for is the model's choice: a turn allows the one call that it names, once.
+// Anything else is rejected, and fails the test. The one exception are the tests
+// of "allow always", which allow later calls of that session too.
+//
+// A failure may say nothing of what the agent said or asked for, what runs, or
+// the settings: any of it can hold something of the engineer's. So assert
+// booleans here, with messages of our own.
 import { assert } from "@effect/vitest"
 import {
   type AgentError,
@@ -12,6 +17,7 @@ import {
 } from "@kunkodo/protocol"
 import { type Cause, Effect, Exit, Queue, Scope, Stream } from "effect"
 import { randomUUID } from "node:crypto"
+import { basename } from "node:path"
 import type {
   AgentDriver,
   DriverEvent,
@@ -19,6 +25,7 @@ import type {
   OpenOptions,
   TurnEnded
 } from "../../src/AgentDriver.ts"
+import { until } from "./BuiltServer.ts"
 import type { FoundProcess } from "./Processes.ts"
 
 const uuid7 = () =>
@@ -60,6 +67,12 @@ export interface LiveTurn {
   readonly interrupt?: "start" | "request" | ((update: DriverUpdate) => boolean)
 }
 
+/** Fails with no more than the names of the programs: arguments can hold anything. */
+export function assertNoProcesses({ processes }: Pick<LiveProject, "processes">) {
+  const names = processes().map(({ command }) => basename(command.split(" ", 1)[0] ?? ""))
+  assert.isTrue(!names.length, `processes are left: ${names.join(", ")}`)
+}
+
 /** Says in words what an engineer has to do before they can run these tests. */
 export const openDriver = (driver: AgentDriver, options: OpenOptions) => {
   const name = driver.kind === "claude" ? "Claude Code" : "Codex"
@@ -83,7 +96,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
 ) {
   const { sessionId, cwd } = project
   yield* driver.endLeftovers(sessionId)
-  assert.deepStrictEqual(project.processes(), [], "an earlier process is still running")
+  assertNoProcesses(project)
   const scope = yield* Effect.acquireRelease(Scope.make(), (made) => Scope.close(made, Exit.void))
   const session = yield* openDriver(driver, {
     sessionId,
@@ -151,7 +164,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
       yield* request.answer(
         option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
       )
-      assert.isTrue(expected, `rejected a request that was not expected: ${request.title}`)
+      assert.isTrue(expected, "rejected a request that was not expected")
       assert.isDefined(option, `no option to ${asks?.answer}, or one that grants more`)
     })
 
@@ -183,8 +196,8 @@ export const openAgent = Effect.fn("openAgent")(function* (
     )
     assert.strictEqual(end?.stopReason, turn.interrupt ? "cancelled" : "end_turn")
     assert.strictEqual(requests.length, turn.asks ? 1 : 0, "permission requests")
-    assert.isNotEmpty(project.processes(), "the search for processes sees nothing")
-    assert.isDefined(nativeSessionId, "there is no id to resume it by")
+    assert.isTrue(project.processes().length > 0, "the search for processes sees nothing")
+    assert.isTrue(nativeSessionId !== undefined, "there is no id to resume it by")
     check()
     const chunks = updates.flatMap((update) =>
       update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
@@ -199,7 +212,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
     const started = Date.now()
     yield* Scope.close(scope, Exit.void)
     const seconds = (Date.now() - started) / 1000
-    assert.deepStrictEqual(project.processes(), [], "processes are left")
+    assertNoProcesses(project)
     check()
     return seconds
   })
@@ -207,6 +220,8 @@ export const openAgent = Effect.fn("openAgent")(function* (
   return {
     setConfig: session.setConfig,
     isRetired: () => retired,
+    /** Waits until the driver says that its next turn needs a new process. */
+    retired: until(() => retired).pipe(Effect.timeout("10 seconds")),
     nativeSessionId: () => nativeSessionId,
     /** Every config that the agent has reported. */
     configs: () => told.flatMap((event) => (event.type === "config_changed" ? [event.config] : [])),
@@ -231,7 +246,7 @@ export const checkStatus = Effect.fn("checkStatus")(function* (driver: AgentDriv
   assert.isTrue(status.loggedIn, `${driver.kind} is logged out`)
   const allowed = ["found", "path", "version", "requiredVersion", "loggedIn", "plan"]
   const others = Object.keys(status).filter((key) => !allowed.includes(key))
-  assert.deepStrictEqual(others, [], "the status says too much")
+  assert.isTrue(!others.length, "the status says too much")
 })
 
 export const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")

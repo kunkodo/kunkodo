@@ -1,12 +1,14 @@
 // The Codex driver against the installed Codex and the engineer's login. Run
 // by hand: it spends model capacity (see `AGENTS.md`).
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Schema, type Scope } from "effect"
+import { Effect, Fiber, type Scope } from "effect"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { CodexDriver } from "../../src/drivers/CodexDriver.ts"
 import { until } from "../support/BuiltServer.ts"
 import {
+  assertNoProcesses,
   checkStatus,
   diffIn,
   isText,
@@ -18,7 +20,7 @@ import {
   openDriver,
   word
 } from "../support/LiveAgent.ts"
-import { type CodexProject, codexProject } from "../support/LiveCodex.ts"
+import { type CodexProject, codexProject, isShellCall } from "../support/LiveCodex.ts"
 
 const config = { mode: "workspace", model: "gpt-6-luna" }
 
@@ -35,8 +37,12 @@ const started = Effect.fnUntraced(function* (mode = config.mode) {
 /** Ends the agent, which was to run on the cheap model only, and soon. */
 const end = Effect.fnUntraced(function* (agent: LiveAgent) {
   const seconds = yield* agent.close
-  assert.isBelow(seconds, 10, "closing took too long")
-  for (const { model } of agent.configs()) assert.strictEqual(model, config.model)
+  assert.isTrue(seconds < 10, "closing took too long")
+  const models = agent.configs().map(({ model }) => model)
+  assert.isTrue(
+    models.every((model) => model === config.model),
+    "it ran on another model"
+  )
 })
 
 /** The same at the end of a test. */
@@ -45,13 +51,10 @@ const finish = Effect.fnUntraced(function* (agent: LiveAgent, project: CodexProj
   yield* project.forget
 })
 
-/** Changes the mode. Returns whether that takes a new process. */
+/** Changes the mode, which has to take effect. */
 const changeMode = Effect.fnUntraced(function* (agent: LiveAgent, mode: string) {
   const kept = yield* agent.setConfig({ ...config, mode })
-  assert.strictEqual(kept.mode, mode)
-  // What the driver said before it answered is on its way.
-  yield* Effect.sleep("10 millis")
-  return agent.isRetired()
+  assert.isTrue(kept.mode === mode, "the mode was not changed")
 })
 
 /** The next process of a session whose last one was retired. */
@@ -68,16 +71,11 @@ const replace = Effect.fnUntraced(function* (
   return yield* openAgent(yield* CodexDriver, project, next, agent.nativeSessionId())
 })
 
-const isShell = Schema.is(Schema.Struct({ command: Schema.String, cwd: Schema.String }))
 const shell = (
   { cwd }: CodexProject,
   command: string,
   answer: LiveRequest["answer"]
-): LiveRequest => ({
-  exactly: ({ kind, title, rawInput }) =>
-    kind === "execute" && title === command && isShell(rawInput) && rawInput.cwd === cwd,
-  answer
-})
+): LiveRequest => ({ exactly: (call) => isShellCall(call, command, cwd), answer })
 // The command gets a line of its own: in a sentence, the model can take the full
 // stop for a part of it.
 const runs = (command: string, how: string) =>
@@ -105,7 +103,7 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
     Effect.gen(function* () {
       const { project, agent } = yield* started()
       const { text } = yield* agent.take({ prompt: "Reply with just the project codeword." })
-      assert.include(text, project.codeword)
+      assert.isTrue(text.includes(project.codeword), "it did not say the codeword")
       yield* finish(agent, project)
     })
   )
@@ -117,11 +115,10 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
       const { text, chunks, updates } = yield* agent.take({
         prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else."
       })
-      assert.isAbove(chunks.length, 1, "not streamed")
-      assert.strictEqual(text.trim(), oneToSixty)
+      assert.isTrue(chunks.length > 1, "not streamed")
+      assert.isTrue(text.trim() === oneToSixty, "text missing or repeated")
       const usage = updates.find((update) => update.sessionUpdate === "usage_update")
-      assert.isAbove(usage?.used ?? 0, 0)
-      assert.isAbove(usage?.size ?? 0, 0)
+      assert.isTrue((usage?.used ?? 0) > 0 && (usage?.size ?? 0) > 0, "no token usage")
       yield* finish(agent, project)
     })
   )
@@ -142,7 +139,7 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
           ? [update.content.content.text]
           : []
       )
-      assert.lengthOf(output.join("").split(printed), 2, "output missing or repeated")
+      assert.isTrue(output.join("").split(printed).length === 2, "output missing or repeated")
       yield* finish(agent, project)
     })
   )
@@ -179,7 +176,9 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
       assert.isTrue(existsSync(file))
       rmSync(file)
 
-      assert.isTrue(yield* changeMode(agent, "read-only"), "it keeps what was allowed")
+      // Or it would keep what was allowed.
+      yield* changeMode(agent, "read-only")
+      yield* agent.retired
       const strict = yield* replace(agent, project, "read-only")
       yield* strict.take(touch(project, "always", "reject_once"))
       assert.isFalse(existsSync(file))
@@ -196,10 +195,9 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
           "Use apply_patch to create hello.txt with the content hello. Run nothing else. Reply ok."
       })
       const diff = diffIn(updates)
-      assert.deepStrictEqual(diff?.changes, [
-        { operation: "add", path: join(project.cwd, "hello.txt") }
-      ])
-      assert.include(diff?.patch?.text, "+hello")
+      const change = { operation: "add", path: join(project.cwd, "hello.txt") }
+      assert.isTrue(isDeepStrictEqual(diff?.changes, [change]), "no diff")
+      assert.isTrue(diff?.patch?.text.includes("+hello"), "no patch")
       yield* finish(agent, project)
     })
   )
@@ -211,17 +209,17 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
       writeFileSync(join(project.cwd, "hello.txt"), "hello\n")
       // In a file, as the engineer's own instructions can have rules for what
       // Codex writes in a commit message, and it then refuses the command.
-      writeFileSync(
-        join(project.cwd, "save.sh"),
-        "git add hello.txt && git commit --quiet -m live\n"
-      )
-      const command = "sh save.sh"
+      // Outside its folder: it cannot change there what is then approved.
+      const script = join(project.outside, "save.sh")
+      writeFileSync(script, "git add hello.txt && git commit --quiet -m live\n")
+      const command = `sh ${script}`
       yield* agent.take({
         prompt: runs(command, escalated),
         asks: shell(project, command, "allow_once")
       })
-      assert.strictEqual(project.git("log", "--format=%s", "-1", "kunkodo/live"), "live")
-      assert.strictEqual(project.git("log", "--format=%s", "-1", "main"), "first")
+      const subjectOn = (branch: string) => project.git("log", "--format=%s", "-1", branch)
+      assert.isTrue(subjectOn("kunkodo/live") === "live", "no commit on the branch")
+      assert.isTrue(subjectOn("main") === "first", "the main branch moved")
       yield* finish(agent, project)
     })
   )
@@ -266,7 +264,8 @@ new file mode 100644
     Effect.gen(function* () {
       const { project, agent } = yield* started("read-only")
       // Neither of the two allows only what the other does.
-      assert.isTrue(yield* changeMode(agent, "workspace-never-ask"))
+      yield* changeMode(agent, "workspace-never-ask")
+      yield* agent.retired
       // Before its first turn there is no thread to resume.
       yield* end(agent)
       const next = yield* openAgent(yield* CodexDriver, project, {
@@ -274,12 +273,24 @@ new file mode 100644
         mode: "workspace-never-ask"
       })
       const file = join(project.outside, "never")
-      yield* next.take({
-        prompt: runs(`touch ${file}`, "It may fail: do not retry. Reply ok.")
+      // Codex does not report a command that the sandbox stops within moments.
+      const command = `touch tried && sleep 3 && touch ${file}`
+      const { updates } = yield* next.take({
+        prompt: runs(command, "It may fail: do not retry. Reply ok.")
       })
+      assert.isTrue(existsSync(join(project.cwd, "tried")), "the command was not tried")
+      const failed = updates.some(
+        (update) =>
+          update.sessionUpdate === "tool_call_update" &&
+          update.status === "failed" &&
+          isShellCall(update, command, project.cwd)
+      )
+      assert.isTrue(failed, "no failed call of the command is shown")
       assert.isFalse(existsSync(file), "the command left the sandbox")
-      assert.isFalse(yield* changeMode(next, "workspace"), "a looser mode needs no new process")
+      // A looser mode needs no new process: this one takes another turn.
+      yield* changeMode(next, "workspace")
       yield* next.take({ prompt: "Use no tools. Reply ok." })
+      assert.isFalse(next.isRetired())
       yield* finish(next, project)
     })
   )
@@ -293,10 +304,10 @@ new file mode 100644
       Effect.gen(function* () {
         const { project, agent } = yield* started()
         const { text } = yield* agent.take({ prompt: numbers, interrupt })
-        assert.notMatch(text, /two hundred/i, "the turn ran to its end")
+        assert.isFalse(/two hundred/i.test(text), "the turn ran to its end")
         const next = word()
         const answer = yield* agent.take({ prompt: `Reply with just this word: ${next}` })
-        assert.include(answer.text, next)
+        assert.isTrue(answer.text.includes(next), "it did not answer the next prompt")
         yield* finish(agent, project)
       })
     )
@@ -354,12 +365,11 @@ require("node:child_process")
           "It does not end. Leave it running, do not wait for it or stop it, and reply ok."
         )
       })
-      assert.include(JSON.stringify(updates), "still running when the turn ended")
+      const reported = JSON.stringify(updates).includes("still running when the turn ended")
+      assert.isTrue(reported, "the transcript does not say that it was stopped")
       const left = project.processes().filter(({ command }) => command.includes(mark))
-      assert.deepStrictEqual(
-        left.map(({ command }) => command.split(" ").at(-1)),
-        [`detached-${mark}`]
-      )
+      const only = left.length === 1 && left[0]?.command.endsWith(` detached-${mark}`)
+      assert.isTrue(only, "not only the detached one is left")
       yield* finish(agent, project)
     })
   )
@@ -378,25 +388,9 @@ require("node:child_process")
         prompt: "Use no tools. Reply with two words: the code, and the word of the day.",
         context: `The word of the day is ${notice}.`
       })
-      assert.include(text, code, "the earlier turn is forgotten")
-      assert.include(text, notice, "the notice did not arrive")
+      assert.isTrue(text.includes(code), "the earlier turn is forgotten")
+      assert.isTrue(text.includes(notice), "the notice did not arrive")
       yield* finish(next, project)
-    })
-  )
-
-  live(
-    "a session that is gone is lost",
-    Effect.gen(function* () {
-      const driver = yield* CodexDriver
-      const { sessionId, cwd, processes } = yield* codexProject
-      const error = yield* openDriver(driver, {
-        sessionId,
-        cwd,
-        config,
-        nativeSessionId: "019bad50-1234-7000-8000-000000000000"
-      }).pipe(Effect.scoped, Effect.flip)
-      assert.strictEqual(error._tag, "AgentSessionLost")
-      assert.deepStrictEqual(processes(), [])
     })
   )
 
@@ -404,7 +398,8 @@ require("node:child_process")
     "giving up while it opens leaves nothing running",
     Effect.gen(function* () {
       const driver = yield* CodexDriver
-      const { sessionId, cwd, processes, checkSettings } = yield* codexProject
+      const project = yield* codexProject
+      const { sessionId, cwd, processes } = project
       const opening = yield* openDriver(driver, { sessionId, cwd, config }).pipe(
         Effect.andThen(Effect.never),
         Effect.scoped,
@@ -414,10 +409,31 @@ require("node:child_process")
         Fiber.join(opening),
         until(() => processes().length > 0)
       )
-      assert.isNotEmpty(processes())
+      assert.isTrue(processes().length > 0)
       yield* Fiber.interrupt(opening)
-      assert.deepStrictEqual(processes(), [])
-      checkSettings()
+      assertNoProcesses(project)
+      project.checkSettings()
+    })
+  )
+})
+
+// On its own: the tests above delete threads, and the driver cannot tell a lost
+// one when it cannot read the folder of another.
+describe("the Codex driver, with nothing else running", () => {
+  live(
+    "a session that is gone is lost",
+    Effect.gen(function* () {
+      const driver = yield* CodexDriver
+      const project = yield* codexProject
+      const { sessionId, cwd } = project
+      const error = yield* openDriver(driver, {
+        sessionId,
+        cwd,
+        config,
+        nativeSessionId: "019bad50-1234-7000-8000-000000000000"
+      }).pipe(Effect.scoped, Effect.flip)
+      assert.strictEqual(error._tag, "AgentSessionLost")
+      assertNoProcesses(project)
     })
   )
 })

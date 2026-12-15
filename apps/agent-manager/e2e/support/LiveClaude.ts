@@ -2,30 +2,45 @@
 // engineer's own settings, hooks included, and leaves nothing behind but what
 // those hooks record about it.
 import { assert } from "@effect/vitest"
-import { Effect } from "effect"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import type { ToolCallUpdate } from "@kunkodo/protocol"
+import { Effect, Schema } from "effect"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { temporaryFolder } from "./BuiltServer.ts"
+import { endingAllIn, temporaryFolder } from "./BuiltServer.ts"
 import { type LiveProject, newSessionId, word } from "./LiveAgent.ts"
-import { isHook, processesIn } from "./Processes.ts"
+import { isHook, isOfSession, processesIn } from "./Processes.ts"
 
 const ownFolder = process.env.CLAUDE_CONFIG_DIR
 const claudeHome = ownFolder || join(homedir(), ".claude")
 const stateFile = join(ownFolder || homedir(), ".claude.json")
 
-/** Removes what Claude Code keeps about the sessions in a folder, at the end. */
-export const forgetClaudeSessions = (cwd: string) =>
-  Effect.addFinalizer(() =>
-    Effect.promise(() =>
-      rm(join(claudeHome, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-")), {
-        recursive: true,
-        force: true,
-        maxRetries: 10
-      })
-    )
+/**
+ * Removes what Claude Code keeps about the sessions in a folder, when the scope
+ * closes. `cover` names the folder, before the first of them.
+ */
+export const claudeRecords = Effect.gen(function* () {
+  let records: string | undefined
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      if (records) await rm(records, { recursive: true, force: true, maxRetries: 10 })
+    })
   )
+  return {
+    cover: (cwd: string) => {
+      const folder = join(claudeHome, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"))
+      // So that what is there at the end is the test's.
+      assert.isFalse(existsSync(folder), "Claude Code already has sessions of this folder")
+      records = folder
+    }
+  }
+})
+
+const isInput = Schema.is(Schema.Struct({ command: Schema.String }))
+/** Whether a call runs exactly this command. Claude Code names no folder with it. */
+export const isBashCall = ({ name, kind, rawInput }: ToolCallUpdate, command: string) =>
+  name === "Bash" && kind === "execute" && isInput(rawInput) && rawInput.command === command
 
 type Json = { readonly [key: string]: unknown }
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null
@@ -53,7 +68,10 @@ const projectRules = (project: string) => [
 
 export const claudeProject = Effect.gen(function* () {
   const cwd = yield* temporaryFolder(tmpdir())
-  yield* forgetClaudeSessions(cwd)
+  const sessionId = newSessionId()
+  const { cover } = yield* claudeRecords
+  cover(cwd)
+  yield* endingAllIn(cwd, isOfSession(sessionId))
   const codeword = word()
   writeFileSync(join(cwd, "CLAUDE.md"), `The project codeword is ${codeword}.\n`)
   mkdirSync(join(cwd, ".claude"))
@@ -67,18 +85,21 @@ export const claudeProject = Effect.gen(function* () {
     join(planted, ".claude/settings.local.json"),
     JSON.stringify({ permissions: { allow: ["Bash(touch:*)"] } })
   )
-  assert.lengthOf(projectRules(planted), 1, "the check of the settings sees nothing")
+  assert.isTrue(projectRules(planted).length === 1, "the check of the settings sees nothing")
   rmSync(planted, { recursive: true })
 
   const before = new Set(rulesIn(claudeHome))
   return {
-    sessionId: newSessionId(),
+    sessionId,
     cwd,
     codeword,
     // What the engineer's hooks start can outlive a session.
     processes: () => processesIn(cwd).filter((found) => !isHook(found)),
     checkSettings: (offered) => {
-      assert.isEmpty(projectRules(cwd), "a permission rule was written to the project's settings")
+      assert.isTrue(
+        !projectRules(cwd).length,
+        "a permission rule was written to the project's settings"
+      )
       const rules = [...offered].map((name) => name.replace(/^Allow (.*) for this session$/, "$1"))
       // Without naming the engineer's own.
       const written = rulesIn(claudeHome).some((rule) => rules.includes(rule) && !before.has(rule))

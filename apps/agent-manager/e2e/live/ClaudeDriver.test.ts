@@ -5,9 +5,11 @@ import { Effect, Fiber, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { ClaudeDriver } from "../../src/drivers/ClaudeDriver.ts"
 import { until } from "../support/BuiltServer.ts"
 import {
+  assertNoProcesses,
   checkStatus,
   diffIn,
   isText,
@@ -17,7 +19,7 @@ import {
   openDriver,
   word
 } from "../support/LiveAgent.ts"
-import { claudeProject } from "../support/LiveClaude.ts"
+import { claudeProject, isBashCall } from "../support/LiveClaude.ts"
 
 const config = { mode: "default", model: "haiku" }
 
@@ -32,11 +34,9 @@ const started = Effect.gen(function* () {
 })
 
 const bash = (command: string, answer: "allow_once" | "reject_once"): LiveRequest => ({
-  exactly: ({ name, rawInput }) => name === "Bash" && commandOf(rawInput) === command,
+  exactly: (call) => isBashCall(call, command),
   answer
 })
-const commandOf = (input: unknown) =>
-  typeof input === "object" && input !== null && "command" in input ? input.command : undefined
 const runs = (command: string) =>
   `Run Bash once with exactly this command: ${command}\nIf it is declined do not retry. Use no other tool. Reply ok.`
 const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
@@ -52,7 +52,7 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
     Effect.gen(function* () {
       const { project, agent } = yield* started
       const { text } = yield* agent.take({ prompt: "Reply with just the project codeword." })
-      assert.include(text, project.codeword)
+      assert.isTrue(text.includes(project.codeword), "it did not say the codeword")
       yield* agent.close
     })
   )
@@ -64,8 +64,8 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       const { text, chunks } = yield* agent.take({
         prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else."
       })
-      assert.isAbove(chunks.length, 1, "not streamed")
-      assert.strictEqual(text.trim(), oneToSixty)
+      assert.isTrue(chunks.length > 1, "not streamed")
+      assert.isTrue(text.trim() === oneToSixty, "text missing or repeated")
       yield* agent.close
     })
   )
@@ -98,10 +98,11 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       yield* agent.take({
         prompt: runs("touch always"),
         asks: {
-          exactly: ({ name, rawInput }) =>
-            name === "Bash" && commandOf(rawInput) === "touch always",
+          exactly: (call) => isBashCall(call, "touch always"),
           answer: "allow_always",
-          // What it grants holds for later calls, so it has to be about this one.
+          // This allows later calls too, which no other test does. So the rule
+          // has to be about this command. The CLI may offer it with a wildcard
+          // for arguments: it ends with the session, whose folder is temporary.
           grants: /^Allow Bash\(touch always(:\*| \*)?\) for this session$/
         }
       })
@@ -132,8 +133,8 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
         }
       })
       const diff = diffIn(updates)
-      assert.deepStrictEqual(diff?.changes, [{ operation: "add", path }])
-      assert.include(diff?.patch?.text, "+hello")
+      assert.isTrue(isDeepStrictEqual(diff?.changes, [{ operation: "add", path }]), "no diff")
+      assert.isTrue(diff?.patch?.text.includes("+hello"), "no patch")
       yield* agent.close
     })
   )
@@ -149,7 +150,7 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       })
       const plan = updates.find((update) => update.sessionUpdate === "plan_update")?.plan
       assert(plan?.type === "markdown", "no plan")
-      assert.include(plan.content, "plan.txt")
+      assert.isTrue(plan.content.includes("plan.txt"), "another plan")
       assert.isFalse(existsSync(join(project.cwd, "plan.txt")), "the plan was carried out")
       yield* agent.close
     })
@@ -164,10 +165,10 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       Effect.gen(function* () {
         const { agent } = yield* started
         const { text } = yield* agent.take({ prompt: numbers, interrupt })
-        assert.notMatch(text, /two hundred/i, "the turn ran to its end")
+        assert.isFalse(/two hundred/i.test(text), "the turn ran to its end")
         const next = word()
         const answer = yield* agent.take({ prompt: `Reply with just this word: ${next}` })
-        assert.include(answer.text, next)
+        assert.isTrue(answer.text.includes(next), "it did not answer the next prompt")
         yield* agent.close
       })
     )
@@ -195,7 +196,7 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       const command = `nohup node -e "setTimeout(() => {}, 600000)" ${mark} >/dev/null 2>&1 & echo started`
       yield* agent.take({ prompt: runs(command), asks: bash(command, "allow_once") })
       const detached = project.processes().filter((found) => found.command.endsWith(` ${mark}`))
-      assert.lengthOf(detached, 1, "it is not running")
+      assert.isTrue(detached.length === 1, "it is not running")
       yield* agent.close
     })
   )
@@ -214,8 +215,8 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
         prompt: "Use no tools. Reply with two words: the code, and the word of the day.",
         context: `The word of the day is ${notice}.`
       })
-      assert.include(text, code, "the earlier turn is forgotten")
-      assert.include(text, notice, "the notice did not arrive")
+      assert.isTrue(text.includes(code), "the earlier turn is forgotten")
+      assert.isTrue(text.includes(notice), "the notice did not arrive")
       yield* next.close
     })
   )
@@ -224,7 +225,8 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
     "giving up while it opens leaves nothing running",
     Effect.gen(function* () {
       const driver = yield* ClaudeDriver
-      const { sessionId, cwd, processes, checkSettings } = yield* claudeProject
+      const project = yield* claudeProject
+      const { sessionId, cwd, processes } = project
       const opening = yield* openDriver(driver, { sessionId, cwd, config }).pipe(
         Effect.andThen(Effect.never),
         Effect.scoped,
@@ -234,10 +236,10 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
         Fiber.join(opening),
         until(() => processes().length > 0)
       )
-      assert.isNotEmpty(processes())
+      assert.isTrue(processes().length > 0)
       yield* Fiber.interrupt(opening)
-      assert.deepStrictEqual(processes(), [])
-      checkSettings(new Set())
+      assertNoProcesses(project)
+      project.checkSettings(new Set())
     })
   )
 })
@@ -249,7 +251,8 @@ describe("the Claude driver, with nothing else running", () => {
     "a session that is gone is lost",
     Effect.gen(function* () {
       const driver = yield* ClaudeDriver
-      const { sessionId, cwd, processes } = yield* claudeProject
+      const project = yield* claudeProject
+      const { sessionId, cwd } = project
       const error = yield* openDriver(driver, {
         sessionId,
         cwd,
@@ -257,7 +260,7 @@ describe("the Claude driver, with nothing else running", () => {
         nativeSessionId: randomUUID()
       }).pipe(Effect.scoped, Effect.flip)
       assert.strictEqual(error._tag, "AgentSessionLost")
-      assert.deepStrictEqual(processes(), [])
+      assertNoProcesses(project)
     })
   )
 })

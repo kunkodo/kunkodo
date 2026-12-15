@@ -2,13 +2,21 @@
 // it spends model capacity (see `AGENTS.md`). `e2e/Server.test.ts` tests the
 // server itself, with a fake agent.
 import { assert, describe, it } from "@effect/vitest"
-import type { AgentKind, PermissionRequest } from "@kunkodo/protocol"
+import type {
+  AgentKind,
+  PermissionRequest,
+  SessionId,
+  SessionUpdateEnvelope,
+  ToolCallUpdate
+} from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { text } from "../../src/test/TestManager.ts"
 import {
+  type Client,
   connect,
+  endingAllIn,
   follow,
   isAnswer,
   isEnd,
@@ -18,22 +26,29 @@ import {
   temporaryFolder,
   textOf
 } from "../support/BuiltServer.ts"
-import { word } from "../support/LiveAgent.ts"
-import { forgetClaudeSessions } from "../support/LiveClaude.ts"
-import { codexSessionsIn, outsideTemp } from "../support/LiveCodex.ts"
-import { isHook, processesIn } from "../support/Processes.ts"
+import { assertNoProcesses, word } from "../support/LiveAgent.ts"
+import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
+import { codexRecords, isShellCall, outsideTemp } from "../support/LiveCodex.ts"
+import { type FoundProcess, isHook, isOfSession, processesIn } from "../support/Processes.ts"
 
 interface Journey {
   readonly agent: AgentKind
   readonly model: string
   /** How to ask for one command, so that it asks for permission. */
   readonly runs: (command: string) => string
-  /** The command as the agent names it in its request. */
-  readonly commandIn: (asked: string) => string | undefined
-  /** Has the agent's own records of a folder removed. Returns what to run last. */
-  readonly forgetting: (
-    cwd: string
-  ) => Effect.Effect<{ readonly forget: Effect.Effect<void, unknown> }, never, Scope.Scope>
+  /** Whether a call runs exactly this command, in this folder where it says. */
+  readonly isCall: (call: ToolCallUpdate, command: string, cwd: string) => boolean
+  /** What the agent itself keeps about the session. Deleted when the scope closes. */
+  readonly records: Effect.Effect<
+    {
+      /** Names the session's folder, before the agent first runs there. */
+      readonly cover: (cwd: string) => void
+      /** Run last. Fails when it can tell that something may be left. */
+      readonly forget?: Effect.Effect<void, unknown>
+    },
+    never,
+    Scope.Scope
+  >
 }
 
 const journeys: ReadonlyArray<Journey> = [
@@ -41,8 +56,8 @@ const journeys: ReadonlyArray<Journey> = [
     agent: "claude",
     model: "haiku",
     runs: (command) => `Run Bash once with exactly this command: ${command}\n`,
-    commandIn: (asked) => asked,
-    forgetting: (cwd) => Effect.as(forgetClaudeSessions(cwd), { forget: Effect.void })
+    isCall: isBashCall,
+    records: claudeRecords
   },
   {
     agent: "codex",
@@ -50,30 +65,58 @@ const journeys: ReadonlyArray<Journey> = [
     // It may write in the session's folder without asking, so it is told to ask.
     runs: (command) =>
       `Run the shell once with exactly this command: ${command}\nAsk for escalated permissions (require_escalated) for it. Do not try it in the sandbox first.\n`,
-    // Codex runs it in a login shell.
-    commandIn: (asked) => /^\S*sh -lc '([^']*)'$/.exec(asked)?.[1],
-    forgetting: codexSessionsIn
+    isCall: isShellCall,
+    records: codexRecords
   }
 ]
 
-const commandOf = ({ subject }: PermissionRequest) => {
-  const input = subject.type === "tool_call" ? subject.toolCall.rawInput : undefined
-  return typeof input === "object" &&
-    input !== null &&
-    "command" in input &&
-    typeof input.command === "string"
-    ? input.command
-    : ""
-}
+type Last = (entry: SessionUpdateEnvelope) => boolean
+
+const answer = (client: Client, request: PermissionRequest, optionId?: string) =>
+  client.AnswerPermissionRequest({
+    requestId: request.id,
+    outcome: optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId }
+  })
+
+/** Follows a session to its `last` update. A request on the way is rejected, and fails the test. */
+const followQuietly = Effect.fnUntraced(function* (
+  client: Client,
+  sessionId: SessionId,
+  afterCursor: number,
+  last: Last
+) {
+  const entries = yield* follow(
+    client,
+    sessionId,
+    afterCursor,
+    (entry) => isRequest(entry) || last(entry)
+  )
+  const update = entries.at(-1)?.update
+  if (update?.sessionUpdate === "permission_request") {
+    yield* answer(client, update.request)
+    assert.fail("rejected a request that was not expected")
+  }
+  return entries
+})
 
 /** What works in a folder. The engineer's own hooks can go on after a session. */
-const runningIn = (folder: string) => processesIn(folder).filter((found) => !isHook(found))
+const runningIn = (folder: string) => ({
+  processes: () => processesIn(folder).filter((found) => !isHook(found))
+})
+
+/** Until there is a session, nothing in its folder is certain to be its own. */
+const nobodys: (found: FoundProcess) => boolean = () => false
 
 describe.concurrent("the built server, with the installed agents", () => {
-  for (const { agent, model, runs, commandIn, forgetting } of journeys)
+  for (const { agent, model, runs, isCall, records } of journeys)
     it.live(`takes ${agent} through a session, and through kill -9`, () =>
       Effect.gen(function* () {
+        // When this ends, also when it fails: first the servers, then what is
+        // left of the agent, then its records, then the folder.
         const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        let ours = nobodys
+        yield* endingAllIn(folder, (found) => ours(found))
         const { path, git } = makeRepository(join(folder, "project"))
         const { start } = makeServers(folder, process.env)
         const first = yield* start
@@ -85,7 +128,8 @@ describe.concurrent("the built server, with the installed agents", () => {
         const session = yield* before.CreateSession({ projectId, agent, model })
         const { id: sessionId, checkout } = session
         assert(checkout.type === "worktree")
-        const { forget } = yield* forgetting(checkout.path)
+        ours = isOfSession(sessionId)
+        cover(checkout.path)
 
         // A command that has to be allowed.
         const code = word()
@@ -109,17 +153,13 @@ describe.concurrent("the built server, with the installed agents", () => {
         assert.isFalse(existsSync(proof), "it ran before it was allowed")
         // This one command and nothing else: it runs on the engineer's machine.
         const option =
-          commandIn(commandOf(request)) === command
+          request.subject.type === "tool_call" &&
+          isCall(request.subject.toolCall, command, checkout.path)
             ? request.options.find(({ kind }) => kind === "allow_once")
             : undefined
-        yield* before.AnswerPermissionRequest({
-          requestId: request.id,
-          outcome: option
-            ? { outcome: "selected", optionId: option.optionId }
-            : { outcome: "cancelled" }
-        })
-        assert.isDefined(option, `rejected a request that was not expected: ${request.title}`)
-        const ended = (yield* follow(before, sessionId, last.cursor, isEnd)).at(-1)
+        yield* answer(before, request, option?.optionId)
+        assert.isTrue(option !== undefined, "rejected a request that was not expected")
+        const ended = (yield* followQuietly(before, sessionId, last.cursor, isEnd)).at(-1)
         assert(ended?.update.sessionUpdate === "state_update")
         assert.strictEqual(ended.update.stopReason, "end_turn")
         assert.isTrue(existsSync(proof))
@@ -130,17 +170,18 @@ describe.concurrent("the built server, with the installed agents", () => {
           sessionId,
           prompt: text("Write out the numbers 1 to 300 in words, one per line. Use no tools.")
         })
-        const counting = yield* follow(before, sessionId, ended.cursor, isAnswer)
-        assert.isNotEmpty(runningIn(checkout.path), "the search for processes sees nothing")
+        const counting = yield* followQuietly(before, sessionId, ended.cursor, isAnswer)
+        const inCheckout = runningIn(checkout.path)
+        assert.isTrue(inCheckout.processes().length > 0, "the search for processes sees nothing")
         first.signal("SIGKILL")
         yield* first.exited
         const second = yield* start
         // Nobody has sent a prompt yet, so no new agent has been started.
-        assert.deepStrictEqual(runningIn(checkout.path), [])
+        assertNoProcesses(inCheckout)
 
         const client = yield* connect(second)
         const cut = counting.at(-1)?.cursor ?? 0
-        const recovered = (yield* follow(client, sessionId, cut, isEnd)).at(-1)
+        const recovered = (yield* followQuietly(client, sessionId, cut, isEnd)).at(-1)
         assert(recovered?.update.sessionUpdate === "state_update")
         assert.strictEqual(recovered.update.stopReason, "error")
         yield* client.PromptSession({
@@ -149,21 +190,21 @@ describe.concurrent("the built server, with the installed agents", () => {
             "Use no tools. What was the code? And were you told that the Agent Manager restarted? Reply with just the code, then yes or no."
           )
         })
-        const answer = textOf(yield* follow(client, sessionId, recovered.cursor, isEnd))
-        assert.include(answer, code, "the agent was not resumed")
-        assert.match(answer, /yes/i, "the agent was not told of the restart")
+        const said = textOf(yield* followQuietly(client, sessionId, recovered.cursor, isEnd))
+        assert.isTrue(said.includes(code), "the agent was not resumed")
+        assert.isTrue(/yes/i.test(said), "the agent was not told of the restart")
 
         yield* client.CloseSession({ sessionId })
         rmSync(proof)
         yield* client.RemoveSessionWorktree({ sessionId })
         yield* client.RemoveProject({ projectId })
         assert.isFalse(existsSync(checkout.path))
-        assert.strictEqual(git("branch", "--format=%(refname:short)"), "main")
+        assert.isTrue(git("branch", "--format=%(refname:short)") === "main", "a branch is left")
 
         second.signal("SIGINT")
         yield* second.exited
-        assert.deepStrictEqual(runningIn(folder), [])
-        yield* forget
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
       })
     )
 })
