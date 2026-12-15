@@ -63,7 +63,7 @@ export const migrations = Migrator.fromRecord({
       CREATE TABLE session_updates (
         session_id TEXT NOT NULL REFERENCES sessions (id),
         cursor INTEGER NOT NULL CHECK (cursor > 0),
-        timestamp INTEGER NOT NULL,
+        timestamp INTEGER NOT NULL CHECK (timestamp >= 0),
         update_json TEXT NOT NULL,
         PRIMARY KEY (session_id, cursor)
       ) STRICT, WITHOUT ROWID
@@ -90,18 +90,33 @@ export const migrations = Migrator.fromRecord({
     `
   }),
 
-  // Prompt idempotency keys, scoped to a session: the user message a key
-  // inserted.
-  "0005_prompt_keys": Effect.gen(function* () {
+  // Every prompt accepted for a session, beside its `user_message` in the
+  // update log, which holds the content. A prompt with neither timestamp is
+  // still to be handed to the agent, in cursor order, whether or not the Agent
+  // Manager restarted since. `idempotency_key` is scoped to the session.
+  "0005_prompts": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
-      CREATE TABLE prompt_keys (
-        session_id TEXT NOT NULL REFERENCES sessions (id),
-        idempotency_key TEXT NOT NULL,
-        message_id TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (session_id, idempotency_key)
+      CREATE TABLE prompts (
+        session_id TEXT NOT NULL,
+        cursor INTEGER NOT NULL,
+        message_id TEXT NOT NULL UNIQUE,
+        idempotency_key TEXT,
+        dispatched_at INTEGER,
+        dropped_at INTEGER,
+        PRIMARY KEY (session_id, cursor),
+        FOREIGN KEY (session_id, cursor) REFERENCES session_updates (session_id, cursor),
+        CHECK (dispatched_at IS NULL OR dropped_at IS NULL)
       ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE UNIQUE INDEX prompts_idempotency_key
+        ON prompts (session_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL
+    `
+    yield* sql`
+      CREATE INDEX prompts_undispatched ON prompts (session_id, cursor)
+        WHERE dispatched_at IS NULL AND dropped_at IS NULL
     `
   })
 })

@@ -2,6 +2,7 @@ import { describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
 import {
+  IdempotencyKey,
   MessageId,
   PermissionRequestId,
   PlanId,
@@ -32,6 +33,20 @@ describe("Protocol identifiers", () => {
         yield* assertRoundTrip(id, id.make("agent/123"))
         yield* assertRejected(id, "")
         yield* assertRejected(id, 123)
+      }
+    })
+  )
+
+  it.effect("rejects idempotency keys that a store could confuse", () =>
+    Effect.gen(function* () {
+      for (const key of ["retry-1", "a\nb", "\u{1F600}".repeat(255), "\uD83D\uDE00"]) {
+        yield* assertRoundTrip(IdempotencyKey, key)
+      }
+      // Half a surrogate pair has no UTF-8 form: each of these would be
+      // stored as U+FFFD, and would then match the others.
+      for (const key of ["\uD800", "\uDFFF", "a\uD83D", "\uDE00\uD83D", "\uD83D\uD83D\uDE00"]) {
+        yield* assertRejected(IdempotencyKey, key)
+        yield* assertEncodeRejected(IdempotencyKey, key)
       }
     })
   )

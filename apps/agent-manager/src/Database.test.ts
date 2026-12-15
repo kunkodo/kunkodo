@@ -47,7 +47,7 @@ const everyMigration = [
   { migration_id: 2, name: "sessions" },
   { migration_id: 3, name: "session_updates" },
   { migration_id: 4, name: "permission_requests" },
-  { migration_id: 5, name: "prompt_keys" }
+  { migration_id: 5, name: "prompts" }
 ]
 
 describe("Agent Manager database", () => {
@@ -63,7 +63,7 @@ describe("Agent Manager database", () => {
         "effect_sql_migrations",
         "permission_requests",
         "projects",
-        "prompt_keys",
+        "prompts",
         "session_updates",
         "sessions"
       ])

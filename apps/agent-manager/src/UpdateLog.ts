@@ -4,8 +4,7 @@ import {
   SessionClosed,
   SessionId,
   SessionNotFound,
-  SessionState,
-  SessionUpdate,
+  type SessionUpdate,
   SessionUpdateEnvelope,
   type SessionUpdatePage,
   SessionUpdateRange,
@@ -15,7 +14,26 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { type DroppedPrompts, makeSessionLog, ownTransaction, StoredUpdate } from "./SessionLog.ts"
 import { storeFailures } from "./StoreFailure.ts"
+
+/**
+ * What `append` takes. The other updates record a change to something a store
+ * keeps, so the method that makes the change logs them with it: prompts here
+ * with `appendUserMessage`, config, title, closing and checkout in
+ * `SessionStore`, and permission requests in `PermissionStore`.
+ */
+export type LoggedUpdate = Exclude<
+  SessionUpdate,
+  {
+    readonly sessionUpdate:
+      | "user_message"
+      | "config_option_update"
+      | "session_info_update"
+      | "permission_request"
+      | "permission_resolved"
+  }
+>
 
 /** What `appendUserMessage` takes. */
 export const NewUserMessage = Schema.Struct({
@@ -38,24 +56,80 @@ export type AppendedUserMessage =
     }
   | { readonly duplicate: true; readonly messageId: UserMessageId }
 
-// An envelope as its row. Its decoded type is `SessionUpdateEnvelope`.
-const StoredUpdate = Schema.fromJsonString(SessionUpdate)
-const EnvelopeRow = Schema.Struct({
+/** An accepted prompt, as the driver's `startTurn` takes it. */
+export interface AcceptedPrompt {
+  readonly messageId: UserMessageId
+  readonly prompt: Prompt
+}
+
+/** A prompt to hand to the driver now, and the `running` update to publish. */
+export interface DispatchedPrompt extends AcceptedPrompt {
+  readonly envelope: SessionUpdateEnvelope
+}
+
+// The id is in the column and in the stored message. A row where they differ
+// is corrupt.
+const PromptRow = Schema.Struct({
   cursor: SessionUpdateEnvelope.fields.cursor,
-  timestamp: Timestamp,
-  update: StoredUpdate
+  messageId: UserMessageId,
+  message: Schema.fromJsonString(
+    Schema.Struct({
+      sessionUpdate: Schema.Literal("user_message"),
+      messageId: UserMessageId,
+      content: Prompt
+    })
+  )
+}).check(
+  Schema.makeFilter(
+    (row) => row.messageId === row.message.messageId || "The message id must match its column"
+  )
+)
+
+const toPrompt = ({ message }: typeof PromptRow.Type): AcceptedPrompt => ({
+  messageId: message.messageId,
+  prompt: message.content
 })
 
-const Cursor = Schema.Struct({ cursor: Schema.Natural })
+// An update is decoded on its own, so that one bad row cannot fail a page.
+const RawRow = Schema.Struct({
+  cursor: SessionUpdateEnvelope.fields.cursor,
+  timestamp: Timestamp,
+  update: Schema.String
+})
+
+const unreadable: SessionUpdate = {
+  sessionUpdate: "notice",
+  severity: "error",
+  title: "This entry could not be read",
+  description: "The Agent Manager's record of it is damaged. The rest of the transcript is intact."
+}
+
+const decodeRow = Effect.fnUntraced(function* (sessionId: SessionId, row: typeof RawRow.Type) {
+  const update = yield* Schema.decodeEffect(StoredUpdate)(row.update).pipe(
+    Effect.catchTag("SchemaError", () =>
+      // Only where it is. What is in the row is the engineer's transcript.
+      Effect.logError(
+        `UpdateLog: the update at cursor ${row.cursor} of session ${sessionId} could not be read`
+      ).pipe(Effect.as(unreadable))
+    )
+  )
+  const envelope: SessionUpdateEnvelope = { cursor: row.cursor, timestamp: row.timestamp, update }
+  return envelope
+})
 
 /**
- * The per-session update log, which is the session's transcript.
+ * The per-session update log, which is the session's transcript, and the
+ * prompts in it that are still to be handed to the agent.
  *
  * Each update gets the session's next cursor: 1, 2, 3 and so on, with no gaps,
- * however many appends run at once. `append` returns once the update is
- * committed, so a caller that publishes what `append` returned never
- * publishes an update a replay could not produce. Rows are never changed or
- * deleted.
+ * however many appends run at once. Rows are never changed or deleted.
+ *
+ * A write returns once it is committed, so a caller that publishes what it
+ * returned never publishes an update a replay could not produce. To keep that
+ * true, no write here may be called inside a transaction: it dies if it is.
+ * Two things are left to the caller: publish a session's updates in cursor
+ * order, and do not let an interruption fall between the write and the
+ * publishing.
  *
  * Updates are stored in their encoded form, so a variant this build does not
  * know is kept, and returned, exactly as it arrived.
@@ -72,27 +146,61 @@ export class UpdateLog extends Context.Service<
      */
     append(
       sessionId: SessionId,
-      update: SessionUpdate
-    ): Effect.Effect<SessionUpdateEnvelope, SessionNotFound | SessionClosed | StoreError>
+      update: LoggedUpdate
+    ): Effect.Effect<SessionUpdateEnvelope, SessionNotFound | StoreError>
     /**
-     * Appends a prompt as a `user_message`. With an idempotency key, the key
-     * and the message are written in one transaction, and a retry with the
-     * same key in the same session appends nothing and returns the first
-     * message id, whatever content the retry carries.
+     * Accepts a prompt: appends it as a `user_message` and records it as
+     * undispatched, with its idempotency key if it has one, in one
+     * transaction. A retry with the same key in the same session appends
+     * nothing and returns the first message id, whatever content it carries.
      */
     appendUserMessage(
       message: NewUserMessage
     ): Effect.Effect<AppendedUserMessage, SessionNotFound | SessionClosed | StoreError>
     /**
+     * The session's accepted prompts that have not been handed to the driver,
+     * in the order they were accepted. They survive a restart.
+     */
+    listUndispatched(sessionId: SessionId): Effect.Effect<ReadonlyArray<AcceptedPrompt>, StoreError>
+    /**
+     * Takes the session's oldest undispatched prompt to start a turn with:
+     * marks it dispatched and sets the session `running`, in one transaction.
+     * Returns none when no prompt waits or the session is not idle, so it is
+     * safe to call after every accepted prompt, every turn's end and every
+     * restart.
+     *
+     * Call it BEFORE handing the prompt to the driver. Delivery is then at
+     * most once: a crash in between loses the turn, where marking it
+     * afterwards could run the same prompt twice. So open the agent first: a
+     * prompt taken for an agent that then fails to start is not given back.
+     *
+     * The lost turn is not silent. The session is left `running`, so
+     * `SessionStore.listUnfinished` finds it on the next start and it is
+     * marked interrupted.
+     */
+    dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
+    /**
+     * Drops every undispatched prompt of the session and logs a notice saying
+     * how many, for a cancel. `SessionStore.close` does the same itself.
+     */
+    dropUndispatched(sessionId: SessionId): Effect.Effect<DroppedPrompts, StoreError>
+    /**
      * Up to `limit` updates with a cursor greater than `afterCursor` (default 0),
      * in cursor order. A session with no updates, or no such session, gives
      * an empty array.
+     *
+     * An update that cannot be decoded is returned as an error `notice` at its
+     * cursor, so that one damaged row does not block the rest. The row itself
+     * is left as it is.
      */
     read(
       sessionId: SessionId,
       options: SessionUpdateRange
     ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
-    /** Catch-up for ReadSessionUpdates. Read the page and head in one snapshot. */
+    /**
+     * Catch-up for ReadSessionUpdates: `read`, and the log's head, from one
+     * snapshot.
+     */
     readPage(
       sessionId: SessionId,
       options: SessionUpdateRange
@@ -105,40 +213,15 @@ export class UpdateLog extends Context.Service<
     UpdateLog,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-
-      const headSql = sql`COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = s.id), 0)`
-
-      // One statement reads the last cursor and inserts the next, and it
-      // inserts nothing when the session does not exist.
-      const insertNext = SqlSchema.findOneOption({
-        Request: Schema.Struct({
-          sessionId: SessionId,
-          timestamp: Timestamp,
-          update: StoredUpdate
-        }),
-        Result: EnvelopeRow,
-        execute: ({ sessionId, timestamp, update }) =>
-          sql`
-            INSERT INTO session_updates (session_id, cursor, timestamp, update_json)
-            SELECT s.id, ${headSql} + 1, ${timestamp}, ${update}
-            FROM sessions s
-            WHERE s.id = ${sessionId}
-            RETURNING cursor, timestamp, update_json AS "update"
-          `
-      })
-
-      const setSessionState = SqlSchema.void({
-        Request: Schema.Struct({ sessionId: SessionId, state: SessionState, at: Timestamp }),
-        execute: ({ sessionId, state, at }) =>
-          sql`UPDATE sessions SET state = ${state}, updated_at = ${at} WHERE id = ${sessionId}`
-      })
+      const log = makeSessionLog(sql)
+      const committed = ownTransaction(sql)
 
       const findRange = SqlSchema.findAll({
         Request: Schema.Struct({
           sessionId: SessionId,
           ...SessionUpdateRange.fields
         }),
-        Result: EnvelopeRow,
+        Result: RawRow,
         execute: ({ sessionId, afterCursor, limit }) =>
           sql`
             SELECT cursor, timestamp, update_json AS "update"
@@ -151,9 +234,12 @@ export class UpdateLog extends Context.Service<
 
       const findLatestCursor = SqlSchema.findOneOption({
         Request: SessionId,
-        Result: Cursor,
+        Result: Schema.Struct({ cursor: Schema.Natural }),
         execute: (sessionId) =>
-          sql`SELECT ${headSql} AS cursor FROM sessions s WHERE s.id = ${sessionId}`
+          sql`
+            SELECT COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = s.id), 0) AS cursor
+            FROM sessions s WHERE s.id = ${sessionId}
+          `
       })
 
       const findClosed = SqlSchema.findOneOption({
@@ -163,63 +249,86 @@ export class UpdateLog extends Context.Service<
           sql`SELECT closed_at AS "closedAt" FROM sessions WHERE id = ${id} AND closed_at IS NOT NULL`
       })
 
-      const findPromptKey = SqlSchema.findOneOption({
+      const findByKey = SqlSchema.findOneOption({
         Request: Schema.Struct({ sessionId: SessionId, key: IdempotencyKey }),
         Result: Schema.Struct({ messageId: UserMessageId }),
         execute: ({ sessionId, key }) =>
           sql`
-            SELECT message_id AS "messageId" FROM prompt_keys
+            SELECT message_id AS "messageId" FROM prompts
             WHERE session_id = ${sessionId} AND idempotency_key = ${key}
           `
       })
 
-      const insertPromptKey = SqlSchema.void({
+      const insertPrompt = SqlSchema.void({
         Request: Schema.Struct({
           sessionId: SessionId,
-          key: IdempotencyKey,
+          cursor: SessionUpdateEnvelope.fields.cursor,
           messageId: UserMessageId,
-          createdAt: Timestamp
+          key: Schema.NullOr(IdempotencyKey)
         }),
-        execute: ({ sessionId, key, messageId, createdAt }) =>
+        execute: ({ sessionId, cursor, messageId, key }) =>
           sql`
-            INSERT INTO prompt_keys (session_id, idempotency_key, message_id, created_at)
-            VALUES (${sessionId}, ${key}, ${messageId}, ${createdAt})
+            INSERT INTO prompts (session_id, cursor, message_id, idempotency_key)
+            VALUES (${sessionId}, ${cursor}, ${messageId}, ${key})
           `
       })
 
-      // Runs in the caller's transaction.
-      const appendAt = Effect.fnUntraced(function* (
-        sessionId: SessionId,
-        update: SessionUpdate,
-        timestamp: number
-      ) {
-        if (
-          update.sessionUpdate === "user_message" &&
-          Option.isSome(yield* findClosed(sessionId))
-        ) {
-          return yield* new SessionClosed({ sessionId })
-        }
-        const row = yield* insertNext({ sessionId, timestamp, update })
-        if (Option.isNone(row)) return yield* new SessionNotFound({ sessionId })
-        if (update.sessionUpdate === "state_update") {
-          yield* setSessionState({ sessionId, state: update.state, at: timestamp })
-        }
-        return row.value
+      const findUndispatched = SqlSchema.findAll({
+        Request: SessionId,
+        Result: PromptRow,
+        execute: (sessionId) =>
+          sql`
+            SELECT p.cursor, p.message_id AS "messageId", u.update_json AS message
+            FROM prompts p
+            JOIN session_updates u ON u.session_id = p.session_id AND u.cursor = p.cursor
+            WHERE p.session_id = ${sessionId}
+              AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+            ORDER BY p.cursor
+          `
+      })
+
+      const findNext = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: PromptRow,
+        execute: (sessionId) =>
+          sql`
+            SELECT p.cursor, p.message_id AS "messageId", u.update_json AS message
+            FROM prompts p
+            JOIN session_updates u ON u.session_id = p.session_id AND u.cursor = p.cursor
+            JOIN sessions s ON s.id = p.session_id
+            WHERE p.session_id = ${sessionId} AND s.state = 'idle' AND s.closed_at IS NULL
+              AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+            ORDER BY p.cursor
+            LIMIT 1
+          `
+      })
+
+      const markDispatched = SqlSchema.void({
+        Request: Schema.Struct({
+          sessionId: SessionId,
+          cursor: SessionUpdateEnvelope.fields.cursor,
+          at: Timestamp
+        }),
+        execute: ({ sessionId, cursor, at }) =>
+          sql`
+            UPDATE prompts SET dispatched_at = ${at}
+            WHERE session_id = ${sessionId} AND cursor = ${cursor}
+          `
       })
 
       const append = Effect.fn("UpdateLog.append")(
-        function* (sessionId: SessionId, update: SessionUpdate) {
-          return yield* appendAt(sessionId, update, yield* Clock.currentTimeMillis)
+        function* (sessionId: SessionId, update: LoggedUpdate) {
+          return yield* log.append(sessionId, update, yield* Clock.currentTimeMillis)
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("UpdateLog.append"))
       )
 
       const appendUserMessage = Effect.fn("UpdateLog.appendUserMessage")(
         function* (message: NewUserMessage) {
-          const { sessionId, messageId, content, idempotencyKey: key } = message
+          const { sessionId, messageId, idempotencyKey: key } = message
           if (key !== undefined) {
-            const existing = yield* findPromptKey({ sessionId, key })
+            const existing = yield* findByKey({ sessionId, key })
             if (Option.isSome(existing)) {
               const repeated: AppendedUserMessage = {
                 duplicate: true,
@@ -228,29 +337,74 @@ export class UpdateLog extends Context.Service<
               return repeated
             }
           }
-          // Historical user_message patches may clear their content. A new
-          // prompt has the stricter RPC contract, checked after deduplication.
-          yield* Schema.encodeEffect(Prompt)(content)
-          const now = yield* Clock.currentTimeMillis
-          const envelope = yield* appendAt(
+          if (Option.isSome(yield* findClosed(sessionId))) {
+            return yield* new SessionClosed({ sessionId })
+          }
+          // A `user_message` update may have no content, but a prompt may not.
+          // Checked only now, so that a retry is answered whatever it carries.
+          const content = yield* Schema.encodeEffect(Prompt)(message.content).pipe(
+            Effect.flatMap(Schema.decodeEffect(Prompt))
+          )
+          const envelope = yield* log.append(
             sessionId,
             { sessionUpdate: "user_message", messageId, content },
-            now
+            yield* Clock.currentTimeMillis
           )
-          if (key !== undefined) {
-            yield* insertPromptKey({ sessionId, key, messageId, createdAt: now })
-          }
+          yield* insertPrompt({
+            sessionId,
+            cursor: envelope.cursor,
+            messageId,
+            key: key ?? null
+          })
           const appended: AppendedUserMessage = { duplicate: false, messageId, envelope }
           return appended
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("UpdateLog.appendUserMessage"))
       )
 
-      const read = Effect.fn("UpdateLog.read")(
-        function* (sessionId: SessionId, options: SessionUpdateRange) {
-          return yield* findRange({ ...options, sessionId })
+      const listUndispatched = Effect.fn("UpdateLog.listUndispatched")(
+        function* (sessionId: SessionId) {
+          return (yield* findUndispatched(sessionId)).map(toPrompt)
         },
+        Effect.catchTags(storeFailures("UpdateLog.listUndispatched"))
+      )
+
+      const dispatchNext = Effect.fn("UpdateLog.dispatchNext")(
+        function* (sessionId: SessionId) {
+          const next = yield* findNext(sessionId)
+          if (Option.isNone(next)) return Option.none<DispatchedPrompt>()
+          const at = yield* Clock.currentTimeMillis
+          yield* markDispatched({ sessionId, cursor: next.value.cursor, at })
+          const envelope = yield* log.appendExisting(
+            sessionId,
+            { sessionUpdate: "state_update", state: "running" },
+            at
+          )
+          return Option.some<DispatchedPrompt>({ ...toPrompt(next.value), envelope })
+        },
+        committed,
+        Effect.catchTags(storeFailures("UpdateLog.dispatchNext"))
+      )
+
+      const dropUndispatched = Effect.fn("UpdateLog.dropUndispatched")(
+        function* (sessionId: SessionId) {
+          return yield* log.dropPrompts(sessionId, yield* Clock.currentTimeMillis)
+        },
+        committed,
+        Effect.catchTags(storeFailures("UpdateLog.dropUndispatched"))
+      )
+
+      const readRange = Effect.fnUntraced(function* (
+        sessionId: SessionId,
+        options: SessionUpdateRange
+      ) {
+        const rows = yield* findRange({ ...options, sessionId })
+        return yield* Effect.forEach(rows, (row) => decodeRow(sessionId, row))
+      })
+
+      const read = Effect.fn("UpdateLog.read")(
+        readRange,
         Effect.catchTags(storeFailures("UpdateLog.read"))
       )
 
@@ -258,7 +412,7 @@ export class UpdateLog extends Context.Service<
         function* (sessionId: SessionId, options: SessionUpdateRange) {
           const head = yield* findLatestCursor(sessionId)
           if (Option.isNone(head)) return yield* new SessionNotFound({ sessionId })
-          const updates = yield* findRange({ ...options, sessionId })
+          const updates = yield* readRange(sessionId, options)
           return { updates, headCursor: head.value.cursor }
         },
         sql.withTransaction,
@@ -273,7 +427,16 @@ export class UpdateLog extends Context.Service<
         Effect.catchTags(storeFailures("UpdateLog.latestCursor"))
       )
 
-      return UpdateLog.of({ append, appendUserMessage, read, readPage, latestCursor })
+      return UpdateLog.of({
+        append,
+        appendUserMessage,
+        listUndispatched,
+        dispatchNext,
+        dropUndispatched,
+        read,
+        readPage,
+        latestCursor
+      })
     })
   )
 }

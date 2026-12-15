@@ -8,6 +8,7 @@ import { SessionStore } from "./SessionStore.ts"
 import {
   errorFields,
   interleaved,
+  meanwhile,
   seedProject,
   seedSession,
   storesAt,
@@ -188,6 +189,44 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
         const live = (yield* projects.list()).some((listed) => listed.id === project.id)
         assert.deepStrictEqual([open, live], removed === "removed" ? [0, false] : [1, true])
       }
+    })
+  )
+
+  it.effect("does not remove a project that gained a session while it was being removed", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+
+      // Between the check that no session is open and the removal.
+      const [, created] = yield* meanwhile(projects.remove(project.id), {
+        before: "UPDATE projects",
+        other: Effect.result(seedSession(project.id))
+      })
+
+      assert.isTrue(Result.isFailure(created))
+      if (Result.isFailure(created)) {
+        assert.strictEqual(created.failure._tag, "ProjectNotFound")
+      }
+      assert.deepStrictEqual(yield* sessions.list(), [])
+      assert.deepStrictEqual(yield* projects.list(), [])
+    })
+  )
+
+  it.effect("returns the project as stored, without the caller's extra fields", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const projects = yield* ProjectStore
+      const input = { id: yield* ids.projectId, name: "kunkodo", path: "/repo", secret: "extra" }
+
+      const project = yield* projects.insert(input)
+
+      assert.deepStrictEqual(project, {
+        id: input.id,
+        name: "kunkodo",
+        path: "/repo",
+        createdAt: 0
+      })
     })
   )
 

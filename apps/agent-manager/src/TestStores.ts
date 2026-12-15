@@ -1,14 +1,16 @@
 // Test support for the stores: the real SQLite driver on a temporary data
 // directory. Only the tests import this.
 import { NodeServices } from "@effect/platform-node"
-import type { Project, ProjectId, Session } from "@kunkodo/protocol"
-import { Effect, FileSystem, Layer, Path, References } from "effect"
+import type { Project, ProjectId, Session, SessionId } from "@kunkodo/protocol"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Path, References } from "effect"
+import { SqlClient, Statement } from "effect/sql"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { DatabaseLive } from "./Database.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { type NewSession, SessionStore } from "./SessionStore.ts"
 import { StoresLive } from "./Stores.ts"
+import { UpdateLog } from "./UpdateLog.ts"
 
 /**
  * A data directory that does not exist yet, inside a temporary directory
@@ -63,6 +65,50 @@ export const interleaved = <A, E, R>(effects: ReadonlyArray<Effect.Effect<A, E, 
     Effect.provideService(References.MaxOpsBeforeYield, 1)
   )
 
+/**
+ * Makes SQLite refuse a kind of statement, such as "INSERT ON prompts", for
+ * the rest of the test. Only the refused statement is undone: what came
+ * before it stays, unless a transaction around both rolls back.
+ */
+export const refuse = Effect.fn("refuse")(function* (event: string) {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`
+    CREATE TEMP TRIGGER refused BEFORE ${sql.literal(event)}
+    BEGIN SELECT RAISE(ABORT, 'refused by the test'); END
+  `
+})
+
+/**
+ * Runs `self`, and runs `other` just before `self`'s first statement that
+ * contains `before`. If `other` has to wait, as it does for a transaction
+ * that `self` has open, `self` goes on and `other` follows it.
+ */
+export const meanwhile = Effect.fn("meanwhile")(function* <A, E, R, A2, E2, R2>(
+  self: Effect.Effect<A, E, R>,
+  options: { readonly before: string; readonly other: Effect.Effect<A2, E2, R2> }
+) {
+  const reached = yield* Deferred.make<void>()
+  const other = yield* Deferred.await(reached).pipe(
+    Effect.andThen(options.other),
+    Effect.forkChild({ startImmediately: true })
+  )
+  let fired = false
+  const transformer: Statement.Transformer = (statement) =>
+    Effect.gen(function* () {
+      if (!fired && statement.compile()[0].includes(options.before)) {
+        fired = true
+        yield* Deferred.succeed(reached, undefined)
+        for (let turn = 0; turn < 500 && other.pollUnsafe() === undefined; turn++) {
+          yield* Effect.yieldNow
+        }
+      }
+      return statement
+    })
+  const result = yield* self.pipe(Effect.provideService(Statement.CurrentTransformer, transformer))
+  if (!fired) return yield* Effect.die(new Error(`No statement contained "${options.before}"`))
+  return [result, yield* Fiber.join(other)] as const
+})
+
 /** An error's tag and fields as a plain object, to compare with `deepStrictEqual`. */
 export const errorFields = (error: object): Record<string, unknown> => ({ ...error })
 
@@ -100,4 +146,13 @@ export const seedSession = Effect.fn("seedSession")(function* (
     ...overrides
   })
   return session
+})
+
+/** Accepts a prompt on the session and returns its message id. */
+export const seedPrompt = Effect.fn("seedPrompt")(function* (sessionId: SessionId, text: string) {
+  const ids = yield* IdGenerator
+  const log = yield* UpdateLog
+  const messageId = yield* ids.userMessageId
+  yield* log.appendUserMessage({ sessionId, messageId, content: [{ type: "text", text }] })
+  return messageId
 })

@@ -10,6 +10,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { ownTransaction } from "./SessionLog.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 const ProjectRow = Schema.Struct({ ...Project.fields, removedAt: Schema.NullOr(Timestamp) })
@@ -66,15 +67,19 @@ export class ProjectStore extends Context.Service<
     ProjectStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
+      const committed = ownTransaction(sql)
 
       const columns = sql`id, name, path, created_at AS "createdAt", removed_at AS "removedAt"`
 
-      const insertRow = SqlSchema.void({
+      // Returns the row as stored, not the caller's input.
+      const insertRow = SqlSchema.findOne({
         Request: Schema.Struct({ ...NewProject.fields, createdAt: Timestamp }),
+        Result: ProjectRow,
         execute: (row) =>
           sql`
             INSERT INTO projects (id, name, path, created_at)
             VALUES (${row.id}, ${row.name}, ${row.path}, ${row.createdAt})
+            RETURNING ${columns}
           `
       })
 
@@ -129,11 +134,14 @@ export class ProjectStore extends Context.Service<
               projectId: existing.value.id
             })
           }
-          const created: Project = { ...project, createdAt: yield* Clock.currentTimeMillis }
-          yield* insertRow(created)
-          return created
+          const createdAt = yield* Clock.currentTimeMillis
+          // An insert that succeeds returns its row.
+          const row = yield* insertRow({ ...project, createdAt }).pipe(
+            Effect.catchTag("NoSuchElementError", Effect.die)
+          )
+          return toProject(row)
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("ProjectStore.insert"))
       )
 
@@ -170,7 +178,7 @@ export class ProjectStore extends Context.Service<
           if (Option.isSome(open)) return yield* new ProjectHasOpenSessions({ projectId })
           yield* markRemoved({ id: projectId, removedAt: yield* Clock.currentTimeMillis })
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("ProjectStore.remove"))
       )
 

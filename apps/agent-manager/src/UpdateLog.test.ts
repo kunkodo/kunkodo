@@ -7,31 +7,64 @@ import {
   type SessionUpdateEnvelope,
   ToolCallId
 } from "@kunkodo/protocol"
-import { Array as Arr, Effect, Schema } from "effect"
+import { Array as Arr, Cause, Effect, Exit, Logger, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
+import { PermissionStore } from "./PermissionStore.ts"
+import { ProjectStore } from "./ProjectStore.ts"
 import { SessionStore } from "./SessionStore.ts"
 import {
   errorFields,
   interleaved,
+  meanwhile,
+  refuse,
   seedProject,
+  seedPrompt,
   seedSession,
   storesAt,
   tempDataDir,
   TestStores
 } from "./TestStores.ts"
-import { UpdateLog } from "./UpdateLog.ts"
+import { type AcceptedPrompt, type LoggedUpdate, UpdateLog } from "./UpdateLog.ts"
 
 const start = 1_800_000_000_000
 
 const text = (value: string) => ({ type: "text", text: value }) as const
 
-const chunk = (value: string): SessionUpdate => ({
+const chunk = (value: string): LoggedUpdate => ({
   sessionUpdate: "agent_message_chunk",
   messageId: MessageId.make("msg_1"),
   content: text(value)
 })
+
+const isLogged = (update: SessionUpdate): update is LoggedUpdate => {
+  switch (update.sessionUpdate) {
+    case "user_message":
+    case "config_option_update":
+    case "session_info_update":
+    case "permission_request":
+    case "permission_resolved":
+      return false
+    default:
+      return true
+  }
+}
+
+// What `read` returns for a row it cannot decode.
+const unreadable = (cursor: number): SessionUpdateEnvelope => ({
+  cursor,
+  timestamp: 0,
+  update: {
+    sessionUpdate: "notice",
+    severity: "error",
+    title: "This entry could not be read",
+    description:
+      "The Agent Manager's record of it is damaged. The rest of the transcript is intact."
+  }
+})
+
+const idsOf = (found: ReadonlyArray<{ readonly id: string }>) => found.map(({ id }) => id)
 
 const cursors = (envelopes: ReadonlyArray<SessionUpdateEnvelope>) =>
   envelopes.map((envelope) => envelope.cursor)
@@ -250,50 +283,21 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       })
   )
 
-  it.effect("stores and returns every kind of update unchanged", () =>
+  it.effect("stores and returns every kind of update it takes unchanged", () =>
     Effect.gen(function* () {
-      const ids = yield* IdGenerator
       const log = yield* UpdateLog
       const project = yield* seedProject()
       const session = yield* seedSession(project.id)
       const toolCallId = ToolCallId.make("tool_1")
       const planId = PlanId.make("plan_1")
-      const requestId = yield* ids.permissionRequestId
-      const updates: ReadonlyArray<SessionUpdate> = [
+      const updates: ReadonlyArray<LoggedUpdate> = [
         { sessionUpdate: "state_update", state: "running" },
         { sessionUpdate: "state_update", state: "requires_action" },
-        {
-          sessionUpdate: "permission_request",
-          request: {
-            id: requestId,
-            sessionId: session.id,
-            title: "Run tests?",
-            subject: { type: "tool_call", toolCall: { toolCallId, kind: "execute" } },
-            options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }]
-          }
-        },
-        { sessionUpdate: "permission_resolved", requestId, outcome: { outcome: "cancelled" } },
-        { sessionUpdate: "config_option_update", config: { mode: "default" } },
-        { sessionUpdate: "session_info_update", title: "Build", checkout: session.checkout },
         {
           sessionUpdate: "tool_call_content_chunk",
           toolCallId,
           content: { type: "diff", changes: [{ operation: "add", path: "/a file" }] }
         },
-        {
-          sessionUpdate: "user_message",
-          messageId: yield* ids.userMessageId,
-          content: [
-            text("hello"),
-            {
-              type: "resource_link",
-              name: "file",
-              uri: "file:///repo/file",
-              mimeType: "text/plain"
-            }
-          ]
-        },
-        { sessionUpdate: "user_message", messageId: yield* ids.userMessageId, content: null },
         chunk("answer"),
         {
           sessionUpdate: "agent_thought_chunk",
@@ -350,7 +354,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
 
       assert.deepStrictEqual(
         appended.map((envelope) => envelope.update),
-        updates
+        [...updates]
       )
       const read = yield* log.read(session.id, { limit: 100 })
       assert.deepStrictEqual(read, appended)
@@ -372,6 +376,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       }
       const update = yield* Schema.decodeUnknownEffect(SessionUpdate)(wire)
       assert.strictEqual(update.sessionUpdate, "unknown")
+      if (update.sessionUpdate !== "unknown") return
 
       const appended = yield* log.append(session.id, update)
 
@@ -389,11 +394,11 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const sessions = yield* SessionStore
       const project = yield* seedProject()
       const session = yield* seedSession(project.id)
-      const invalid: ReadonlyArray<SessionUpdate> = [
+      const invalid: ReadonlyArray<LoggedUpdate> = [
         { sessionUpdate: "state_update", state: "running", stopReason: "cancelled" },
         { sessionUpdate: "unknown", raw: { sessionUpdate: "notice" } },
         { sessionUpdate: "notice", severity: "info", title: "" },
-        { sessionUpdate: "session_info_update", closedAt: -1 }
+        { sessionUpdate: "usage_update", used: -1 }
       ]
       for (const update of invalid) {
         const error = yield* Effect.flip(log.append(session.id, update))
@@ -450,7 +455,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const project = yield* seedProject()
       const { id: sessionId } = yield* seedSession(project.id)
       const messageId = yield* ids.userMessageId
-      for (const idempotencyKey of ["", "x".repeat(256)]) {
+      for (const idempotencyKey of ["", "x".repeat(256), "half a pair \uD83D"]) {
         const error = yield* Effect.flip(
           log.appendUserMessage({
             sessionId,
@@ -497,8 +502,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         content: [text("first")],
         idempotencyKey: "k"
       })
-      const closed = yield* sessions.close(sessionId)
-      assert.strictEqual(closed.headCursor, 1)
+      const { session: closed } = yield* sessions.close(sessionId)
       const retry = yield* log.appendUserMessage({
         sessionId,
         messageId: yield* ids.userMessageId,
@@ -506,24 +510,14 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         idempotencyKey: "k"
       })
       assert.deepStrictEqual(retry, { duplicate: true, messageId })
-      const next = yield* ids.userMessageId
-      const promptError = yield* Effect.flip(
+      const error = yield* Effect.flip(
         log.appendUserMessage({
           sessionId,
-          messageId: next,
+          messageId: yield* ids.userMessageId,
           content: [text("new")]
         })
       )
-      const appendError = yield* Effect.flip(
-        log.append(sessionId, {
-          sessionUpdate: "user_message",
-          messageId: next,
-          content: [text("new")]
-        })
-      )
-      for (const error of [promptError, appendError]) {
-        assert.deepStrictEqual(errorFields(error), { _tag: "SessionClosed", sessionId })
-      }
+      assert.deepStrictEqual(errorFields(error), { _tag: "SessionClosed", sessionId })
       assert.deepStrictEqual(yield* sessions.get(sessionId), closed)
     })
   )
@@ -677,9 +671,308 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const keys = SqlSchema.findAll({
         Request: Schema.Void,
         Result: Schema.Struct({ idempotency_key: Schema.String }),
-        execute: () => sql`SELECT idempotency_key FROM prompt_keys`
+        execute: () => sql`SELECT idempotency_key FROM prompts`
       })
       assert.deepStrictEqual(yield* keys(undefined), [])
+    })
+  )
+
+  it.effect("hands out accepted prompts one turn at a time, in order", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const { id: otherId } = yield* seedSession(project.id)
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+      const first = yield* seedPrompt(id, "first")
+      const second = yield* seedPrompt(id, "second")
+      const elsewhere = yield* seedPrompt(otherId, "elsewhere")
+      yield* TestClock.setTime(start)
+      assert.deepStrictEqual(yield* log.listUndispatched(id), [
+        { messageId: first, prompt: [text("first")] },
+        { messageId: second, prompt: [text("second")] }
+      ])
+
+      const running = { sessionUpdate: "state_update", state: "running" } as const
+      assert.deepStrictEqual(
+        yield* log.dispatchNext(id),
+        Option.some({
+          messageId: first,
+          prompt: [text("first")],
+          envelope: { cursor: 3, timestamp: start, update: running }
+        })
+      )
+      assert.strictEqual((yield* sessions.get(id)).state, "running")
+
+      // The turn is running, or waiting on a permission request.
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+      yield* log.append(id, { sessionUpdate: "state_update", state: "requires_action" })
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+      assert.deepStrictEqual(yield* log.listUndispatched(id), [
+        { messageId: second, prompt: [text("second")] }
+      ])
+
+      yield* log.append(id, {
+        sessionUpdate: "state_update",
+        state: "idle",
+        stopReason: "end_turn"
+      })
+      const next = yield* log.dispatchNext(id)
+      assert.strictEqual(Option.getOrThrow(next).messageId, second)
+      yield* log.append(id, { sessionUpdate: "state_update", state: "idle" })
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+      assert.deepStrictEqual(yield* log.listUndispatched(otherId), [
+        { messageId: elsewhere, prompt: [text("elsewhere")] }
+      ])
+    })
+  )
+
+  it.effect("starts one turn when dispatched many times at once", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const first = yield* seedPrompt(id, "first")
+      yield* seedPrompt(id, "second")
+
+      const dispatched = yield* interleaved(Arr.range(1, 10).map(() => log.dispatchNext(id)))
+
+      assert.deepStrictEqual(
+        dispatched.filter(Option.isSome).map((prompt) => prompt.value.messageId),
+        [first]
+      )
+    })
+  )
+
+  it.effect("drops the prompts still waiting, says how many, and leaves the running one", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      assert.deepStrictEqual(yield* log.dropUndispatched(id), {
+        droppedPrompts: [],
+        envelopes: []
+      })
+      yield* seedPrompt(id, "running")
+      const second = yield* seedPrompt(id, "second")
+      const third = yield* seedPrompt(id, "third")
+      yield* log.dispatchNext(id)
+
+      const dropped = yield* log.dropUndispatched(id)
+
+      assert.deepStrictEqual(dropped.droppedPrompts, [second, third])
+      assert.deepStrictEqual(dropped.envelopes, [
+        {
+          cursor: 5,
+          timestamp: 0,
+          update: {
+            sessionUpdate: "notice",
+            severity: "info",
+            title: "2 waiting prompts were dropped"
+          }
+        }
+      ])
+      assert.deepStrictEqual(yield* log.read(id, { afterCursor: 4, limit: 10 }), dropped.envelopes)
+      assert.deepStrictEqual(yield* log.listUndispatched(id), [])
+      yield* log.append(id, { sessionUpdate: "state_update", state: "idle" })
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+
+      // One accepted after the drop is not part of it.
+      yield* seedPrompt(id, "fourth")
+      const [notice] = (yield* log.dropUndispatched(id)).envelopes
+      assert.deepStrictEqual(notice?.update, {
+        sessionUpdate: "notice",
+        severity: "info",
+        title: "1 waiting prompt was dropped"
+      })
+    })
+  )
+
+  it.effect("writes all of a change or none of it", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const log = yield* UpdateLog
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const waiting: AcceptedPrompt = {
+        messageId: yield* seedPrompt(id, "waiting"),
+        prompt: [text("waiting")]
+      }
+      const session = yield* sessions.get(id)
+      const prompt = {
+        sessionId: id,
+        messageId: yield* ids.userMessageId,
+        content: [text("hello")] as const,
+        idempotencyKey: "key-1"
+      }
+
+      // Each refuses the last statement of the write, so what came before it
+      // is there to be rolled back.
+      for (const [event, attempt] of [
+        [
+          "UPDATE OF state ON sessions",
+          Effect.flip(log.append(id, { sessionUpdate: "state_update", state: "running" }))
+        ],
+        ["INSERT ON prompts", Effect.flip(log.appendUserMessage(prompt))],
+        ["UPDATE OF state ON sessions", Effect.flip(log.dispatchNext(id))],
+        ["INSERT ON session_updates", Effect.flip(log.dropUndispatched(id))]
+      ] as const) {
+        yield* refuse(event)
+        const error = yield* attempt
+        yield* sql`DROP TRIGGER refused`
+        assert.strictEqual(error._tag, "StoreError")
+        assert.deepStrictEqual(yield* sessions.get(id), session, event)
+        assert.deepStrictEqual(yield* log.listUndispatched(id), [waiting], event)
+      }
+
+      // The refused prompt did not use up its key.
+      const retry = yield* log.appendUserMessage(prompt)
+      assert.isFalse(retry.duplicate)
+    })
+  )
+
+  it.effect("dies, and writes nothing, when a write is called inside a transaction", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const log = yield* UpdateLog
+      const sessions = yield* SessionStore
+      const projects = yield* ProjectStore
+      const permissions = yield* PermissionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* seedPrompt(id, "waiting")
+      const before = yield* sessions.list()
+      const requestId = yield* ids.permissionRequestId
+
+      const dies = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+        sql.withTransaction(write).pipe(
+          Effect.exit,
+          Effect.map((exit) => Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+        )
+      const died = {
+        append: yield* dies(log.append(id, chunk("a"))),
+        appendUserMessage: yield* dies(seedPrompt(id, "more")),
+        dispatchNext: yield* dies(log.dispatchNext(id)),
+        dropUndispatched: yield* dies(log.dropUndispatched(id)),
+        setConfig: yield* dies(sessions.setConfig(id, { mode: "plan" })),
+        setTitle: yield* dies(sessions.setTitle(id, "title")),
+        close: yield* dies(sessions.close(id)),
+        markWorktreeRemoved: yield* dies(sessions.markWorktreeRemoved(id)),
+        create: yield* dies(seedSession(project.id)),
+        insert: yield* dies(seedProject("/repos/other")),
+        remove: yield* dies(projects.remove(project.id)),
+        record: yield* dies(
+          permissions.record({
+            id: requestId,
+            sessionId: id,
+            title: "Run?",
+            subject: { type: "tool_call", toolCall: { toolCallId: ToolCallId.make("t") } },
+            options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }]
+          })
+        ),
+        resolve: yield* dies(permissions.resolve(requestId, { outcome: "cancelled" })),
+        cancelPending: yield* dies(permissions.cancelPending(id))
+      }
+      for (const [name, result] of Object.entries(died)) assert.isTrue(result, name)
+
+      assert.deepStrictEqual(yield* sessions.list(), before)
+      assert.deepStrictEqual(yield* projects.list(), [project])
+      assert.strictEqual((yield* log.listUndispatched(id)).length, 1)
+    })
+  )
+
+  it.effect("sets the state that was stored, not one the caller changed it to since", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const update = { sessionUpdate: "state_update" as const, state: "running" }
+
+      const [envelope] = yield* meanwhile(log.append(id, update), {
+        before: "INSERT INTO session_updates",
+        other: Effect.sync(() => Object.assign(update, { state: "requires_action" }))
+      })
+
+      assert.deepStrictEqual(envelope.update, { sessionUpdate: "state_update", state: "running" })
+      assert.strictEqual((yield* sessions.get(id)).state, "running")
+    })
+  )
+
+  it.effect("replays past an entry it cannot read, with an error notice in its place", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const first = yield* log.append(id, chunk("a"))
+      const [malformed, invalid] = ['{"SECRET', '{"sessionUpdate":"notice","title":["SECRET"]}']
+      for (const stored of [malformed, invalid]) {
+        const { cursor } = yield* log.append(id, chunk("b"))
+        yield* sql`
+          UPDATE session_updates SET update_json = ${stored}
+          WHERE session_id = ${id} AND cursor = ${cursor}
+        `
+      }
+      const last = yield* log.append(id, chunk("c"))
+      const logged: Array<string> = []
+      const logger = Logger.make((entry) => {
+        logged.push(`${String(entry.message)} ${Cause.pretty(entry.cause)}`)
+      })
+
+      const [read, page] = yield* Effect.all([
+        log.read(id, { limit: 10 }),
+        log.readPage(id, { afterCursor: 1, limit: 2 })
+      ]).pipe(Effect.provide(Logger.layer([logger])))
+
+      assert.deepStrictEqual(read, [first, unreadable(2), unreadable(3), last])
+      assert.deepStrictEqual(page, { updates: [unreadable(2), unreadable(3)], headCursor: 4 })
+      // The log says where, and never what.
+      assert.strictEqual(logged.length, 4)
+      for (const [i, line] of logged.entries()) {
+        assert.include(line, `cursor ${(i % 2) + 2} of session ${id}`)
+        assert.notInclude(line, "SECRET")
+      }
+      // The rows are left as they are.
+      const rows = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ update: Schema.String }),
+        execute: () =>
+          sql`SELECT update_json AS "update" FROM session_updates WHERE cursor IN (2, 3) ORDER BY cursor`
+      })(undefined)
+      assert.deepStrictEqual(
+        rows.map((row) => row.update),
+        [malformed, invalid]
+      )
+    })
+  )
+
+  it.effect("does not dispatch a prompt it cannot read, but can drop it", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const log = yield* UpdateLog
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const messageId = yield* seedPrompt(id, "hello")
+      // Well formed, but another message's.
+      const other = yield* Schema.encodeEffect(Schema.fromJsonString(SessionUpdate))({
+        sessionUpdate: "user_message",
+        messageId: yield* ids.userMessageId,
+        content: [text("rm -rf")]
+      })
+      for (const stored of ["{}", other]) {
+        yield* sql`UPDATE session_updates SET update_json = ${stored} WHERE session_id = ${id}`
+        const error = yield* Effect.flip(log.dispatchNext(id))
+        assert.strictEqual(error._tag, "StoreError")
+        assert.strictEqual((yield* sessions.get(id)).state, "idle")
+      }
+      assert.deepStrictEqual((yield* log.dropUndispatched(id)).droppedPrompts, [messageId])
     })
   )
 })
@@ -713,7 +1006,10 @@ layer(NodeServices.layer)("UpdateLog on disk", (it) => {
         { sessionUpdate: "state_update", state: "idle", stopReason: "timeout" },
         { sessionUpdate: "state_update", state: "paused" }
       ]
-      const updates = yield* Schema.decodeUnknownEffect(Schema.Array(SessionUpdate))(wire)
+      const updates = (yield* Schema.decodeUnknownEffect(Schema.Array(SessionUpdate))(wire)).filter(
+        isLogged
+      )
+      assert.strictEqual(updates.length, wire.length)
       const sessionId = yield* Effect.gen(function* () {
         const log = yield* UpdateLog
         const project = yield* seedProject()
@@ -785,6 +1081,49 @@ layer(NodeServices.layer)("UpdateLog on disk", (it) => {
 
         const next = yield* log.append(sessionId, chunk("more"))
         assert.strictEqual(next.cursor, 4)
+      }).pipe(Effect.provide(storesAt(dataDir)))
+    })
+  )
+
+  it.effect("still runs the prompts a restart caught waiting, and finds the turn it cut off", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+
+      const before = yield* Effect.gen(function* () {
+        const log = yield* UpdateLog
+        const project = yield* seedProject()
+        const { id: waiting } = yield* seedSession(project.id)
+        const { id: cutOff } = yield* seedSession(project.id)
+        const prompts = [
+          yield* seedPrompt(waiting, "one"),
+          yield* seedPrompt(waiting, "two"),
+          yield* seedPrompt(cutOff, "lost"),
+          yield* seedPrompt(cutOff, "three")
+        ] as const
+        // The process dies here: dispatched, and perhaps not yet with the agent.
+        yield* log.dispatchNext(cutOff)
+        return { waiting, cutOff, prompts }
+      }).pipe(Effect.provide(storesAt(dataDir)))
+      const { waiting, cutOff, prompts } = before
+
+      yield* Effect.gen(function* () {
+        const log = yield* UpdateLog
+        const sessions = yield* SessionStore
+        assert.deepStrictEqual(idsOf(yield* sessions.listUnfinished), [cutOff])
+        assert.deepStrictEqual(idsOf(yield* sessions.listWithUndispatched), [waiting, cutOff])
+
+        yield* sessions.markInterrupted(cutOff)
+        yield* log.append(cutOff, { sessionUpdate: "state_update", state: "idle" })
+        assert.deepStrictEqual(yield* sessions.listUnfinished, [])
+
+        // The lost turn is not run again. Everything else is, in order.
+        const dispatched = []
+        for (const id of [waiting, waiting, cutOff]) {
+          dispatched.push(Option.getOrThrow(yield* log.dispatchNext(id)).messageId)
+          yield* log.append(id, { sessionUpdate: "state_update", state: "idle" })
+        }
+        assert.deepStrictEqual(dispatched, [prompts[0], prompts[1], prompts[3]])
+        assert.deepStrictEqual(yield* sessions.listWithUndispatched, [])
       }).pipe(Effect.provide(storesAt(dataDir)))
     })
   )

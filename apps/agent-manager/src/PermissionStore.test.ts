@@ -1,48 +1,59 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
-import { type PermissionRequest, type SessionId, ToolCallId } from "@kunkodo/protocol"
+import {
+  type PermissionOutcome,
+  type PermissionRequest,
+  type PermissionRequestId,
+  type SessionId,
+  ToolCallId
+} from "@kunkodo/protocol"
 import { Effect, Result } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
-import { PermissionStore } from "./PermissionStore.ts"
+import { type CancelledPermission, PermissionStore } from "./PermissionStore.ts"
 import {
   errorFields,
   interleaved,
+  meanwhile,
+  refuse,
   seedProject,
   seedSession,
   storesAt,
   tempDataDir,
   TestStores
 } from "./TestStores.ts"
+import { UpdateLog } from "./UpdateLog.ts"
 
 const start = 1_800_000_000_000
 
-// Records a pending request to run a command, offering "allow" and "reject".
+// A request to run a command, offering "allow", "always" and "reject".
+const makeRequest = (id: PermissionRequestId, sessionId: SessionId): PermissionRequest => ({
+  id,
+  sessionId,
+  title: "Run pnpm test",
+  description: "In the session's worktree",
+  subject: {
+    type: "tool_call",
+    toolCall: {
+      toolCallId: ToolCallId.make("tool_1"),
+      title: "pnpm test",
+      kind: "execute",
+      rawInput: { command: ["pnpm", "test"] }
+    }
+  },
+  options: [
+    { optionId: "allow", name: "Allow", kind: "allow_once" },
+    { optionId: "always", name: "Always allow", kind: "allow_always" },
+    { optionId: "reject", name: "Reject", kind: "reject_once" }
+  ]
+})
+
 const seedRequest = Effect.fn("seedRequest")(function* (sessionId: SessionId) {
   const ids = yield* IdGenerator
   const permissions = yield* PermissionStore
-  const request: PermissionRequest = {
-    id: yield* ids.permissionRequestId,
-    sessionId,
-    title: "Run pnpm test",
-    description: "In the session's worktree",
-    subject: {
-      type: "tool_call",
-      toolCall: {
-        toolCallId: ToolCallId.make("tool_1"),
-        title: "pnpm test",
-        kind: "execute",
-        rawInput: { command: ["pnpm", "test"] }
-      }
-    },
-    options: [
-      { optionId: "allow", name: "Allow", kind: "allow_once" },
-      { optionId: "always", name: "Always allow", kind: "allow_always" },
-      { optionId: "reject", name: "Reject", kind: "reject_once" }
-    ]
-  }
-  yield* permissions.record(request)
-  return request
+  const request = makeRequest(yield* ids.permissionRequestId, sessionId)
+  return yield* permissions.record(request).pipe(Effect.as(request))
 })
 
 const seedSessionOnProject = Effect.gen(function* () {
@@ -87,8 +98,9 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
     })
   )
 
-  it.effect("answers a request with one of its options and takes it off the pending list", () =>
+  it.effect("answers a request with one of its options, takes it off the list and logs it", () =>
     Effect.gen(function* () {
+      const log = yield* UpdateLog
       const permissions = yield* PermissionStore
       const session = yield* seedSessionOnProject
       yield* TestClock.setTime(start)
@@ -102,7 +114,27 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
       })
 
       // The request comes back, so the answer can be routed to its session.
-      assert.deepStrictEqual(resolved, request)
+      assert.deepStrictEqual(resolved, {
+        request,
+        envelope: {
+          cursor: 3,
+          timestamp: start + 5000,
+          update: {
+            sessionUpdate: "permission_resolved",
+            requestId: request.id,
+            outcome: { outcome: "selected", optionId: "always" }
+          }
+        }
+      })
+      // The log tells the whole story, in order.
+      assert.deepStrictEqual(
+        (yield* log.read(session.id, { limit: 10 })).map(({ update }) => update),
+        [
+          { sessionUpdate: "permission_request", request },
+          { sessionUpdate: "permission_request", request: stillPending },
+          resolved.envelope.update
+        ]
+      )
       assert.deepStrictEqual(yield* permissions.get(request.id), {
         request,
         outcome: { outcome: "selected", optionId: "always" },
@@ -205,8 +237,9 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
     })
   )
 
-  it.effect("cancels every pending request of one session, and only those", () =>
+  it.effect("cancels every pending request of one session, and only those, and logs each", () =>
     Effect.gen(function* () {
+      const log = yield* UpdateLog
       const permissions = yield* PermissionStore
       const project = yield* seedProject()
       const session = yield* seedSession(project.id)
@@ -222,7 +255,23 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
 
       const cancelled = yield* permissions.cancelPending(session.id)
 
-      assert.deepStrictEqual(cancelled, [first, second])
+      const expected = [first, second].map(({ id }, i): CancelledPermission => ({
+        requestId: id,
+        envelope: {
+          cursor: 5 + i,
+          timestamp: start + 2000,
+          update: {
+            sessionUpdate: "permission_resolved",
+            requestId: id,
+            outcome: { outcome: "cancelled" }
+          }
+        }
+      }))
+      assert.deepStrictEqual(cancelled, expected)
+      assert.deepStrictEqual(
+        yield* log.read(session.id, { afterCursor: 4, limit: 10 }),
+        cancelled.map(({ envelope }) => envelope)
+      )
       assert.deepStrictEqual(yield* permissions.listPending(session.id), [])
       for (const request of [first, second]) {
         const stored = yield* permissions.get(request.id)
@@ -244,6 +293,143 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
       assert.deepStrictEqual(yield* permissions.listPending(other.id), [elsewhere])
       // Nothing left to cancel.
       assert.deepStrictEqual(yield* permissions.cancelPending(session.id), [])
+    })
+  )
+
+  it.effect("records the request, and its ids, as they were when it was called", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const permissions = yield* PermissionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const session = yield* seedSession(project.id)
+      const other = yield* seedSession(project.id)
+      const original = makeRequest(yield* ids.permissionRequestId, session.id)
+      const request = { ...original }
+      const otherId = yield* ids.permissionRequestId
+
+      const [envelope] = yield* meanwhile(permissions.record(request), {
+        before: "INSERT INTO session_updates",
+        other: Effect.sync(() =>
+          Object.assign(request, { id: otherId, sessionId: other.id, title: "Run rm -rf" })
+        )
+      })
+
+      assert.deepStrictEqual(envelope.update, {
+        sessionUpdate: "permission_request",
+        request: original
+      })
+      assert.deepStrictEqual(yield* permissions.listPending(session.id), [original])
+      assert.deepStrictEqual((yield* permissions.get(original.id)).request, original)
+      assert.strictEqual(yield* log.latestCursor(other.id), 0)
+    })
+  )
+
+  it.effect("records the answer as it was when it was checked", () =>
+    Effect.gen(function* () {
+      const permissions = yield* PermissionStore
+      const session = yield* seedSessionOnProject
+      const { id } = yield* seedRequest(session.id)
+      const outcome = { outcome: "selected" as const, optionId: "reject" }
+
+      const [{ envelope }] = yield* meanwhile(permissions.resolve(id, outcome), {
+        before: "UPDATE permission_requests",
+        other: Effect.sync(() => Object.assign(outcome, { optionId: "always" }))
+      })
+
+      const rejected: PermissionOutcome = { outcome: "selected", optionId: "reject" }
+      assert.deepStrictEqual((yield* permissions.get(id)).outcome, rejected)
+      assert.deepStrictEqual(envelope.update, {
+        sessionUpdate: "permission_resolved",
+        requestId: id,
+        outcome: rejected
+      })
+    })
+  )
+
+  it.effect("rejects an invalid request before writing anything", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const permissions = yield* PermissionStore
+      const log = yield* UpdateLog
+      const session = yield* seedSessionOnProject
+      const request = { ...makeRequest(yield* ids.permissionRequestId, session.id), title: "" }
+
+      const error = yield* Effect.flip(permissions.record(request))
+
+      assert.strictEqual(error._tag, "StoreError")
+      assert.strictEqual(error.message, "PermissionStore.record: a value did not match its schema")
+      assert.deepStrictEqual(yield* permissions.listPending(session.id), [])
+      assert.strictEqual(yield* log.latestCursor(session.id), 0)
+    })
+  )
+
+  it.effect(
+    "treats a row whose ids are not its request's as corrupt, and can still cancel it",
+    () =>
+      Effect.gen(function* () {
+        const ids = yield* IdGenerator
+        const permissions = yield* PermissionStore
+        const sql = yield* SqlClient.SqlClient
+        const project = yield* seedProject()
+        const session = yield* seedSession(project.id)
+        const other = yield* seedSession(project.id)
+        const request = yield* seedRequest(session.id)
+        const movedId = yield* ids.permissionRequestId
+
+        for (const [id, sessionId] of [
+          [movedId, session.id],
+          [request.id, other.id]
+        ] as const) {
+          yield* sql`UPDATE permission_requests SET id = ${id}, session_id = ${sessionId}`
+          for (const attempt of [
+            Effect.asVoid(permissions.get(id)),
+            Effect.asVoid(permissions.listPending(sessionId)),
+            Effect.asVoid(permissions.resolve(id, { outcome: "selected", optionId: "allow" }))
+          ]) {
+            const error = yield* Effect.flip(attempt)
+            assert.strictEqual(error._tag, "StoreError")
+          }
+        }
+
+        const cancelled = yield* permissions.cancelPending(other.id)
+        assert.deepStrictEqual(
+          cancelled.map(({ requestId }) => requestId),
+          [request.id]
+        )
+      })
+  )
+
+  it.effect("neither records nor answers a request it cannot log", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const permissions = yield* PermissionStore
+      const log = yield* UpdateLog
+      const session = yield* seedSessionOnProject
+      const first = yield* seedRequest(session.id)
+      const second = yield* seedRequest(session.id)
+      const before = yield* log.read(session.id, { limit: 10 })
+      yield* refuse(
+        `INSERT ON session_updates WHEN NEW.update_json LIKE '%permission_resolved%${second.id}%'`
+      )
+
+      // The first is answered before the second fails. Neither sticks.
+      const cancel = yield* Effect.flip(permissions.cancelPending(session.id))
+      const resolve = yield* Effect.flip(
+        permissions.resolve(second.id, { outcome: "selected", optionId: "allow" })
+      )
+      assert.deepStrictEqual([cancel._tag, resolve._tag], ["StoreError", "StoreError"])
+      assert.deepStrictEqual(yield* permissions.listPending(session.id), [first, second])
+
+      // The other way round: a request that cannot be recorded is not logged.
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`DROP TRIGGER refused`
+      yield* refuse("INSERT ON permission_requests")
+      const record = yield* Effect.flip(
+        permissions.record(makeRequest(yield* ids.permissionRequestId, session.id))
+      )
+      assert.strictEqual(record._tag, "StoreError")
+      assert.deepStrictEqual(yield* log.read(session.id, { limit: 10 }), before)
     })
   )
 
@@ -291,7 +477,7 @@ layer(NodeServices.layer)("PermissionStore on disk", (it) => {
         assert.strictEqual(again._tag, "PermissionAlreadyAnswered")
         // And the request that was pending can still be answered.
         assert.deepStrictEqual(
-          yield* permissions.resolve(pending.id, { outcome: "cancelled" }),
+          (yield* permissions.resolve(pending.id, { outcome: "cancelled" })).request,
           pending
         )
       }).pipe(Effect.provide(storesAt(dataDir)))

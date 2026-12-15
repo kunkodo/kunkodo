@@ -27,5 +27,11 @@ export type ToolCallId = typeof ToolCallId.Type
 export const PlanId = Schema.NonEmptyString.pipe(Schema.brand("PlanId"))
 export type PlanId = typeof PlanId.Type
 
-export const IdempotencyKey = Schema.String.check(Schema.isBetweenCodePoints(1, 255))
+// Unpaired surrogates are rejected: UTF-8 cannot hold them, so a store would
+// turn different keys into the same one. With the `u` flag, the class matches
+// only a surrogate that is not half of a pair.
+export const IdempotencyKey = Schema.String.check(
+  Schema.isBetweenCodePoints(1, 255),
+  Schema.isPattern(/^[^\uD800-\uDFFF]*$/u)
+)
 export type IdempotencyKey = typeof IdempotencyKey.Type

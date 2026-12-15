@@ -4,17 +4,21 @@ import {
   ProjectId,
   ProjectNotFound,
   type Session,
+  SessionClosed,
   SessionConfig,
   SessionHasNoWorktree,
   SessionId,
   SessionNotClosed,
   SessionNotFound,
   SessionState,
+  type SessionUpdate,
+  type SessionUpdateEnvelope,
   type StoreError,
   Timestamp
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { type DroppedPrompts, makeSessionLog, ownTransaction } from "./SessionLog.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 /** What `create` takes. A session starts idle and open. */
@@ -46,6 +50,13 @@ export const SessionResumeState = Schema.Struct({
 })
 export type SessionResumeState = typeof SessionResumeState.Type
 
+/** A session after a change, and the updates to publish for it. */
+export interface SessionChange {
+  readonly session: Session
+  /** In cursor order. Empty when the session already was as asked. */
+  readonly envelopes: ReadonlyArray<SessionUpdateEnvelope>
+}
+
 // SQLite uses NULL for missing fields and TEXT for JSON columns.
 const SessionRow = Schema.Struct({
   id: SessionId,
@@ -74,6 +85,8 @@ const toRow = (session: Session): SessionRow => ({
   closedAt: session.closedAt ?? null
 })
 
+const unchanged = (session: Session): SessionChange => ({ session, envelopes: [] })
+
 const Found = Schema.Struct({ found: Schema.Literal(1) })
 
 const found = <A>(sessionId: SessionId, row: Option.Option<A>) =>
@@ -83,9 +96,14 @@ const found = <A>(sessionId: SessionId, row: Option.Option<A>) =>
  * Sessions, in the Agent Manager's database. Rows are never deleted: a
  * closed session keeps its record and its transcript.
  *
- * A session's `state` is not set here. Appending a `state_update` to the
- * `UpdateLog` sets it, in the same transaction, so the row and the
- * transcript cannot disagree.
+ * A change to what clients see (config, title, closing, checkout) appends the
+ * update that announces it to the session's log in the same transaction, and
+ * returns it to be published. A session's `state` works the other way round:
+ * appending a `state_update` to the `UpdateLog` sets it. Either way the row
+ * and the transcript cannot disagree.
+ *
+ * As in `UpdateLog`, those changes are committed when they return, and die if
+ * they are called inside a transaction.
  */
 export class SessionStore extends Context.Service<
   SessionStore,
@@ -102,22 +120,38 @@ export class SessionStore extends Context.Service<
     list(options?: {
       readonly projectId?: ProjectId | undefined
     }): Effect.Effect<ReadonlyArray<Session>, StoreError>
-    /** Replaces the given config options and leaves the others alone. */
+    /**
+     * Replaces the given config options, leaves the others alone, and logs a
+     * `config_option_update` with the whole config.
+     */
     setConfig(
       sessionId: SessionId,
       config: Partial<SessionConfig>
-    ): Effect.Effect<Session, SessionNotFound | StoreError>
+    ): Effect.Effect<SessionChange, SessionNotFound | SessionClosed | StoreError>
+    /** Logs a `session_info_update`. */
     setTitle(
       sessionId: SessionId,
       title: string
-    ): Effect.Effect<Session, SessionNotFound | StoreError>
-    /** Marks the session closed. Closing a closed session changes nothing. */
-    close(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
-    /** Only a closed session with an existing worktree can lose it. */
+    ): Effect.Effect<SessionChange, SessionNotFound | StoreError>
+    /**
+     * Closes the session for good: drops its undispatched prompts, with the
+     * notice that says so, sets `closedAt` and logs a `session_info_update`.
+     * Closing a closed session changes nothing.
+     *
+     * Call it last, once the turn has ended, pending permission requests are
+     * cancelled and the agent process is gone. Nothing here does those.
+     */
+    close(
+      sessionId: SessionId
+    ): Effect.Effect<SessionChange & DroppedPrompts, SessionNotFound | StoreError>
+    /**
+     * Records that the worktree is gone and logs a `session_info_update`.
+     * Only a closed session with an existing worktree can lose it.
+     */
     markWorktreeRemoved(
       sessionId: SessionId
     ): Effect.Effect<
-      Session,
+      SessionChange,
       SessionNotFound | SessionNotClosed | SessionHasNoWorktree | StoreError
     >
     setNativeSessionId(
@@ -130,17 +164,25 @@ export class SessionStore extends Context.Service<
     /**
      * Open sessions that are not idle. When the Agent Manager starts, these
      * are the sessions that were running a turn, or waiting on a permission
-     * request, when the last process died.
+     * request, when the last process died. That includes a turn whose prompt
+     * was dispatched and may never have reached the agent.
+     *
+     * To recover each one: `markInterrupted`, then cancel its pending
+     * permission requests, then append the idle `state_update`. That last step
+     * takes it off this list, so if the process dies in between, the next
+     * start finds it again.
      */
     readonly listUnfinished: Effect.Effect<ReadonlyArray<Session>, StoreError>
+    /**
+     * Open sessions with accepted prompts that were never handed to the agent.
+     * On startup, once the unfinished sessions are recovered, call
+     * `UpdateLog.dispatchNext` for each, so a restart loses no accepted prompt.
+     */
+    readonly listWithUndispatched: Effect.Effect<ReadonlyArray<Session>, StoreError>
     /**
      * Records that the session was cut off mid-turn, so the agent is told on
      * its next resume, however many restarts later. Keeps the first time if
      * it is already set.
-     *
-     * On startup, call this for each unfinished session before appending the
-     * idle `state_update` that takes it off `listUnfinished`: if the process
-     * dies in between, the next start finds the session again.
      */
     markInterrupted(sessionId: SessionId): Effect.Effect<void, SessionNotFound | StoreError>
     /** Call once the agent has been told. */
@@ -151,6 +193,8 @@ export class SessionStore extends Context.Service<
     SessionStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
+      const log = makeSessionLog(sql)
+      const committed = ownTransaction(sql)
 
       // The (session_id, cursor) primary key gives one indexed lookup per
       // session. The head and the session row share the same SQLite snapshot.
@@ -167,8 +211,10 @@ export class SessionStore extends Context.Service<
           sql`SELECT 1 AS found FROM projects WHERE id = ${id} AND removed_at IS NULL`
       })
 
-      const insertRow = SqlSchema.void({
+      // Returns the row as stored, not the caller's input.
+      const insertRow = SqlSchema.findOne({
         Request: SessionRow,
+        Result: SessionRow,
         execute: (row) =>
           sql`
             INSERT INTO sessions
@@ -176,6 +222,7 @@ export class SessionStore extends Context.Service<
             VALUES
               (${row.id}, ${row.projectId}, ${row.agent}, ${row.title}, ${row.checkout},
                ${row.state}, ${row.closedAt}, ${row.config}, ${row.createdAt}, ${row.updatedAt})
+            RETURNING ${columns}
           `
       })
 
@@ -225,6 +272,21 @@ export class SessionStore extends Context.Service<
           `
       })
 
+      const findWithUndispatched = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: SessionRow,
+        execute: () =>
+          sql`
+            SELECT ${columns} FROM sessions
+            WHERE closed_at IS NULL AND EXISTS (
+              SELECT 1 FROM prompts p
+              WHERE p.session_id = sessions.id
+                AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+            )
+            ORDER BY created_at, id
+          `
+      })
+
       const findResumeState = SqlSchema.findOneOption({
         Request: SessionId,
         Result: SessionResumeState,
@@ -266,20 +328,21 @@ export class SessionStore extends Context.Service<
           sql`UPDATE sessions SET interrupted_at = NULL WHERE id = ${id} RETURNING id`
       })
 
-      // Reads the session, applies `change`, and writes it back with a new
-      // `updatedAt`, all in the caller's transaction. A change that returns
-      // the session it was given writes nothing.
-      const modify = Effect.fnUntraced(function* (
-        sessionId: SessionId,
-        change: (session: Session, now: number) => Session
+      const load = Effect.fnUntraced(function* (sessionId: SessionId) {
+        return toSession(yield* found(sessionId, yield* find(sessionId)))
+      })
+
+      // Writes a changed session and the update that announces it, and reads
+      // the session back. Runs in the caller's transaction.
+      const save = Effect.fnUntraced(function* (
+        session: Session,
+        update: SessionUpdate,
+        now: number
       ) {
-        const session = toSession(yield* found(sessionId, yield* find(sessionId)))
-        const now = yield* Clock.currentTimeMillis
-        const changed = change(session, now)
-        if (changed === session) return session
-        const updated: Session = { ...changed, updatedAt: now }
-        yield* updateRow(toRow(updated))
-        return updated
+        yield* updateRow(toRow({ ...session, updatedAt: now }))
+        const envelope = yield* log.appendExisting(session.id, update, now)
+        const change: SessionChange = { session: yield* load(session.id), envelopes: [envelope] }
+        return change
       })
 
       const create = Effect.fn("SessionStore.create")(
@@ -289,23 +352,29 @@ export class SessionStore extends Context.Service<
             return yield* new ProjectNotFound({ projectId: input.projectId })
           }
           const now = yield* Clock.currentTimeMillis
-          const session: Session = {
-            ...input,
+          const inserted = yield* insertRow({
+            id: input.id,
+            projectId: input.projectId,
+            agent: input.agent,
+            title: input.title ?? null,
+            checkout: input.checkout,
             state: "idle",
+            closedAt: null,
             headCursor: 0,
+            config: input.config,
             createdAt: now,
             updatedAt: now
-          }
-          yield* insertRow(toRow(session))
-          return session
+            // An insert that succeeds returns its row.
+          }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
+          return toSession(inserted)
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("SessionStore.create"))
       )
 
       const get = Effect.fn("SessionStore.get")(
         function* (sessionId: SessionId) {
-          return toSession(yield* found(sessionId, yield* find(sessionId)))
+          return yield* load(sessionId)
         },
         Effect.catchTags(storeFailures("SessionStore.get"))
       )
@@ -322,50 +391,76 @@ export class SessionStore extends Context.Service<
       )
 
       const setConfig = Effect.fn("SessionStore.setConfig")(
-        function* (sessionId: SessionId, config: Partial<SessionConfig>) {
-          return yield* modify(sessionId, (session) => ({
-            ...session,
-            config: { ...session.config, ...config }
-          }))
+        function* (sessionId: SessionId, options: Partial<SessionConfig>) {
+          const session = yield* load(sessionId)
+          if (session.closedAt !== undefined) return yield* new SessionClosed({ sessionId })
+          const config: SessionConfig = { ...session.config, ...options }
+          if (config.model === session.config.model && config.mode === session.config.mode) {
+            return unchanged(session)
+          }
+          const now = yield* Clock.currentTimeMillis
+          return yield* save(
+            { ...session, config },
+            { sessionUpdate: "config_option_update", config },
+            now
+          )
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("SessionStore.setConfig"))
       )
 
       const setTitle = Effect.fn("SessionStore.setTitle")(
         function* (sessionId: SessionId, title: string) {
-          return yield* modify(sessionId, (session) => ({ ...session, title }))
+          const session = yield* load(sessionId)
+          if (title === session.title) return unchanged(session)
+          const now = yield* Clock.currentTimeMillis
+          return yield* save(
+            { ...session, title },
+            { sessionUpdate: "session_info_update", title },
+            now
+          )
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("SessionStore.setTitle"))
       )
 
       const close = Effect.fn("SessionStore.close")(
         function* (sessionId: SessionId) {
-          return yield* modify(sessionId, (session, now) =>
-            session.closedAt === undefined ? { ...session, closedAt: now } : session
+          const session = yield* load(sessionId)
+          if (session.closedAt !== undefined) return { ...unchanged(session), droppedPrompts: [] }
+          const now = yield* Clock.currentTimeMillis
+          const { droppedPrompts, envelopes } = yield* log.dropPrompts(sessionId, now)
+          const closed = yield* save(
+            { ...session, closedAt: now },
+            { sessionUpdate: "session_info_update", closedAt: now },
+            now
           )
+          return {
+            session: closed.session,
+            envelopes: [...envelopes, ...closed.envelopes],
+            droppedPrompts
+          }
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("SessionStore.close"))
       )
 
       const markWorktreeRemoved = Effect.fn("SessionStore.markWorktreeRemoved")(
         function* (sessionId: SessionId) {
-          const session = toSession(yield* found(sessionId, yield* find(sessionId)))
+          const session = yield* load(sessionId)
           if (session.closedAt === undefined) return yield* new SessionNotClosed({ sessionId })
           if (session.checkout.type === "shared" || session.checkout.removed) {
             return yield* new SessionHasNoWorktree({ sessionId })
           }
-          const updated: Session = {
-            ...session,
-            checkout: { ...session.checkout, removed: true },
-            updatedAt: yield* Clock.currentTimeMillis
-          }
-          yield* updateRow(toRow(updated))
-          return updated
+          const checkout: Checkout = { ...session.checkout, removed: true }
+          const now = yield* Clock.currentTimeMillis
+          return yield* save(
+            { ...session, checkout },
+            { sessionUpdate: "session_info_update", checkout },
+            now
+          )
         },
-        sql.withTransaction,
+        committed,
         Effect.catchTags(storeFailures("SessionStore.markWorktreeRemoved"))
       )
 
@@ -387,6 +482,12 @@ export class SessionStore extends Context.Service<
         Effect.map((rows) => rows.map(toSession)),
         Effect.catchTags(storeFailures("SessionStore.listUnfinished")),
         Effect.withSpan("SessionStore.listUnfinished")
+      )
+
+      const listWithUndispatched = findWithUndispatched(undefined).pipe(
+        Effect.map((rows) => rows.map(toSession)),
+        Effect.catchTags(storeFailures("SessionStore.listWithUndispatched")),
+        Effect.withSpan("SessionStore.listWithUndispatched")
       )
 
       const markInterrupted = Effect.fn("SessionStore.markInterrupted")(
@@ -415,6 +516,7 @@ export class SessionStore extends Context.Service<
         setNativeSessionId,
         resumeState,
         listUnfinished,
+        listWithUndispatched,
         markInterrupted,
         clearInterrupted
       })

@@ -1,16 +1,19 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import type { Session } from "@kunkodo/protocol"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
-import { SessionStore } from "./SessionStore.ts"
+import { type SessionChange, SessionStore } from "./SessionStore.ts"
 import {
   errorFields,
   interleaved,
+  meanwhile,
+  refuse,
   seedProject,
+  seedPrompt,
   seedSession,
   storesAt,
   tempDataDir,
@@ -70,6 +73,56 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
     })
   )
 
+  it.effect("returns the session as stored, without the caller's extra fields", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const input = {
+        id: yield* ids.sessionId,
+        projectId: project.id,
+        agent: "codex" as const,
+        checkout: { type: "shared" as const, path: project.path, secret: "in the checkout" },
+        config: { mode: "default", secret: "in the config" },
+        nativeSessionId: "thread_123"
+      }
+
+      const session = yield* sessions.create(input)
+
+      const expected: Session = {
+        id: input.id,
+        projectId: project.id,
+        agent: "codex",
+        checkout: { type: "shared", path: project.path },
+        state: "idle",
+        headCursor: 0,
+        config: { mode: "default" },
+        createdAt: 0,
+        updatedAt: 0
+      }
+      assert.deepStrictEqual(session, expected)
+      assert.deepStrictEqual(yield* sessions.get(session.id), expected)
+    })
+  )
+
+  it.effect("does not create a session on a project removed while it was being created", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+
+      // Between the check that the project is live and the insert.
+      const [created, removed] = yield* meanwhile(seedSession(project.id), {
+        before: "INSERT INTO sessions",
+        other: Effect.result(projects.remove(project.id))
+      })
+
+      assert.isTrue(Result.isFailure(removed))
+      assert.deepStrictEqual(yield* sessions.list(), [created])
+      assert.deepStrictEqual(yield* projects.get(project.id), project)
+    })
+  )
+
   it.effect("leaves the title out when a session has none", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
@@ -107,7 +160,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       const second = yield* seedSession(two.id)
       yield* TestClock.adjust("1 second")
       const third = yield* seedSession(one.id)
-      const closed = yield* sessions.close(first.id)
+      const { session: closed } = yield* sessions.close(first.id)
 
       assert.deepStrictEqual(yield* sessions.list(), [closed, second, third])
       assert.deepStrictEqual(yield* sessions.list({ projectId: one.id }), [closed, third])
@@ -115,9 +168,10 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
     })
   )
 
-  it.effect("replaces only the config options it is given", () =>
+  it.effect("replaces only the config options it is given, and logs the whole config", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
+      const log = yield* UpdateLog
       const project = yield* seedProject()
       yield* TestClock.setTime(start)
       const session = yield* seedSession(project.id)
@@ -125,12 +179,28 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
 
       const updated = yield* sessions.setConfig(session.id, { mode: "plan" })
 
-      assert.deepStrictEqual(updated, {
-        ...session,
-        config: { model: "sonnet", mode: "plan" },
-        updatedAt: start + 5000
+      const config = { model: "sonnet", mode: "plan" }
+      const change: SessionChange = {
+        session: { ...session, config, headCursor: 1, updatedAt: start + 5000 },
+        envelopes: [
+          {
+            cursor: 1,
+            timestamp: start + 5000,
+            update: { sessionUpdate: "config_option_update", config }
+          }
+        ]
+      }
+      assert.deepStrictEqual(updated, change)
+      assert.deepStrictEqual(yield* sessions.get(session.id), change.session)
+      assert.deepStrictEqual(yield* log.read(session.id, { limit: 10 }), change.envelopes)
+
+      // Nothing changed, so there is nothing to tell the clients.
+      yield* TestClock.adjust("5 seconds")
+      assert.deepStrictEqual(yield* sessions.setConfig(session.id, { mode: "plan" }), {
+        session: change.session,
+        envelopes: []
       })
-      assert.deepStrictEqual(yield* sessions.get(session.id), updated)
+      assert.strictEqual(yield* log.latestCursor(session.id), 1)
     })
   )
 
@@ -143,20 +213,20 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* interleaved([
         sessions.setConfig(session.id, { model: "opus" }),
         sessions.setConfig(session.id, { mode: "plan" }),
-        sessions.setTitle(session.id, "Fix the build"),
-        sessions.close(session.id)
+        sessions.setTitle(session.id, "Fix the build")
       ])
 
       const after = yield* sessions.get(session.id)
       assert.deepStrictEqual(after.config, { model: "opus", mode: "plan" })
       assert.strictEqual(after.title, "Fix the build")
-      assert.strictEqual(after.closedAt, 0)
+      assert.strictEqual(after.headCursor, 3)
     })
   )
 
-  it.effect("sets a title", () =>
+  it.effect("sets a title, and logs it", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
+      const log = yield* UpdateLog
       const project = yield* seedProject()
       yield* TestClock.setTime(start)
       const session = yield* seedSession(project.id)
@@ -164,33 +234,131 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
 
       const updated = yield* sessions.setTitle(session.id, "Fix the build")
 
-      assert.deepStrictEqual(updated, {
-        ...session,
-        title: "Fix the build",
-        updatedAt: start + 5000
+      const change: SessionChange = {
+        session: { ...session, title: "Fix the build", headCursor: 1, updatedAt: start + 5000 },
+        envelopes: [
+          {
+            cursor: 1,
+            timestamp: start + 5000,
+            update: { sessionUpdate: "session_info_update", title: "Fix the build" }
+          }
+        ]
+      }
+      assert.deepStrictEqual(updated, change)
+      assert.deepStrictEqual(yield* sessions.get(session.id), change.session)
+      assert.deepStrictEqual(yield* log.read(session.id, { limit: 10 }), change.envelopes)
+      assert.deepStrictEqual(yield* sessions.setTitle(session.id, "Fix the build"), {
+        session: change.session,
+        envelopes: []
       })
-      assert.deepStrictEqual(yield* sessions.get(session.id), updated)
     })
   )
 
-  it.effect("closes a session once: closing it again changes nothing", () =>
+  it.effect("closes a session once, and logs it: closing it again changes nothing", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
+      const log = yield* UpdateLog
       const project = yield* seedProject()
       yield* TestClock.setTime(start)
       const session = yield* seedSession(project.id)
       yield* TestClock.adjust("5 seconds")
 
       const closed = yield* sessions.close(session.id)
-      assert.deepStrictEqual(closed, {
-        ...session,
-        closedAt: start + 5000,
-        updatedAt: start + 5000
-      })
+      const closedAt = start + 5000
+      const change: SessionChange = {
+        session: { ...session, closedAt, headCursor: 1, updatedAt: closedAt },
+        envelopes: [
+          {
+            cursor: 1,
+            timestamp: closedAt,
+            update: { sessionUpdate: "session_info_update", closedAt }
+          }
+        ]
+      }
+      assert.deepStrictEqual(closed, { ...change, droppedPrompts: [] })
+      assert.deepStrictEqual(yield* log.read(session.id, { limit: 10 }), change.envelopes)
 
       yield* TestClock.adjust("5 seconds")
-      assert.deepStrictEqual(yield* sessions.close(session.id), closed)
-      assert.deepStrictEqual(yield* sessions.get(session.id), closed)
+      assert.deepStrictEqual(yield* sessions.close(session.id), {
+        session: change.session,
+        envelopes: [],
+        droppedPrompts: []
+      })
+      assert.deepStrictEqual(yield* sessions.get(session.id), change.session)
+      assert.strictEqual(yield* log.latestCursor(session.id), 1)
+    })
+  )
+
+  it.effect("drops the prompts still waiting when it closes, and says so before closing", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const first = yield* seedPrompt(id, "first")
+      const second = yield* seedPrompt(id, "second")
+
+      const closed = yield* sessions.close(id)
+
+      assert.deepStrictEqual(closed.droppedPrompts, [first, second])
+      assert.deepStrictEqual(
+        closed.envelopes.map(({ cursor, update }) => [cursor, update]),
+        [
+          [
+            3,
+            {
+              sessionUpdate: "notice",
+              severity: "info",
+              title: "2 waiting prompts were dropped"
+            }
+          ],
+          [4, { sessionUpdate: "session_info_update", closedAt: 0 }]
+        ]
+      )
+      assert.strictEqual(closed.session.headCursor, 4)
+      assert.deepStrictEqual(yield* log.listUndispatched(id), [])
+      assert.deepStrictEqual(yield* sessions.listWithUndispatched, [])
+    })
+  )
+
+  it.effect("refuses to configure a closed session", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const { session: closed } = yield* sessions.close(id)
+
+      const error = yield* Effect.flip(sessions.setConfig(id, { mode: "plan" }))
+
+      assert.deepStrictEqual(errorFields(error), { _tag: "SessionClosed", sessionId: id })
+      assert.deepStrictEqual(yield* sessions.get(id), closed)
+    })
+  )
+
+  it.effect("makes no change it cannot log", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const { id: closedId } = yield* seedSession(project.id)
+      yield* seedPrompt(id, "waiting")
+      yield* sessions.close(closedId)
+      const before = yield* sessions.list()
+      yield* refuse("INSERT ON session_updates WHEN NEW.update_json NOT LIKE '%notice%'")
+
+      for (const attempt of [
+        Effect.flip(sessions.setConfig(id, { mode: "plan" })),
+        Effect.flip(sessions.setTitle(id, "Fix the build")),
+        Effect.flip(sessions.close(id)),
+        Effect.flip(sessions.markWorktreeRemoved(closedId))
+      ]) {
+        const error = yield* attempt
+        assert.strictEqual(error._tag, "StoreError")
+        // Neither the row, nor the notice and the drop that closing starts with.
+        assert.deepStrictEqual(yield* sessions.list(), before)
+        assert.strictEqual((yield* log.listUndispatched(id)).length, 1)
+      }
     })
   )
 
@@ -215,21 +383,28 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         }
       )
       assert.deepStrictEqual(yield* sessions.get(session.id), session)
-      const closed = yield* sessions.close(session.id)
+      const { session: closed } = yield* sessions.close(session.id)
       yield* TestClock.adjust("5 seconds")
 
       const updated = yield* sessions.markWorktreeRemoved(session.id)
 
-      assert.deepStrictEqual(updated, {
-        ...closed,
-        checkout: {
-          type: "worktree",
-          path: "/data/worktrees/one",
-          branch: "kunkodo/one",
-          removed: true
-        },
-        updatedAt: start + 5000
-      })
+      const checkout = {
+        type: "worktree",
+        path: "/data/worktrees/one",
+        branch: "kunkodo/one",
+        removed: true
+      } as const
+      const change: SessionChange = {
+        session: { ...closed, checkout, headCursor: 2, updatedAt: start + 5000 },
+        envelopes: [
+          {
+            cursor: 2,
+            timestamp: start + 5000,
+            update: { sessionUpdate: "session_info_update", checkout }
+          }
+        ]
+      }
+      assert.deepStrictEqual(updated, change)
       yield* TestClock.adjust("5 seconds")
       assert.deepStrictEqual(
         errorFields(yield* Effect.flip(sessions.markWorktreeRemoved(session.id))),
@@ -238,7 +413,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
           sessionId: session.id
         }
       )
-      assert.deepStrictEqual(yield* sessions.get(session.id), updated)
+      assert.deepStrictEqual(yield* sessions.get(session.id), change.session)
     })
   )
 
@@ -251,9 +426,9 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* sql`UPDATE sessions SET checkout = '{}' WHERE id = ${id}`
 
       for (const [name, attempt] of [
-        ["get", sessions.get(id)],
-        ["setTitle", sessions.setTitle(id, "Fix the build")],
-        ["markWorktreeRemoved", sessions.markWorktreeRemoved(id)]
+        ["get", Effect.asVoid(sessions.get(id))],
+        ["setTitle", Effect.asVoid(sessions.setTitle(id, "Fix the build"))],
+        ["markWorktreeRemoved", Effect.asVoid(sessions.markWorktreeRemoved(id))]
       ] as const) {
         const error = yield* Effect.flip(attempt)
         assert.strictEqual(error._tag, "StoreError")
@@ -271,7 +446,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       })
       yield* TestClock.adjust("5 seconds")
 
-      const closed = yield* sessions.close(session.id)
+      const { session: closed } = yield* sessions.close(session.id)
       assert.deepStrictEqual(
         errorFields(yield* Effect.flip(sessions.markWorktreeRemoved(session.id))),
         {
@@ -339,6 +514,32 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
     })
   )
 
+  it.effect("finds the open sessions with prompts that were never dispatched", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      yield* seedSession(project.id)
+      const { id: waiting } = yield* seedSession(project.id)
+      const { id: holding } = yield* seedSession(project.id)
+      const { id: dispatched } = yield* seedSession(project.id)
+      const { id: dropped } = yield* seedSession(project.id)
+      const { id: closed } = yield* seedSession(project.id)
+      for (const id of [waiting, holding, holding, dispatched, dropped, closed]) {
+        yield* seedPrompt(id, "hello")
+      }
+      yield* log.dispatchNext(holding)
+      yield* log.dispatchNext(dispatched)
+      yield* log.dropUndispatched(dropped)
+      yield* sessions.close(closed)
+
+      assert.deepStrictEqual(
+        (yield* sessions.listWithUndispatched).map((session) => session.id),
+        [waiting, holding]
+      )
+    })
+  )
+
   it.effect("remembers that a session was interrupted until it is cleared", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
@@ -369,18 +570,18 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       const sessionId = yield* ids.sessionId
 
       const attempts = [
-        sessions.get(sessionId),
-        sessions.setConfig(sessionId, { mode: "plan" }),
-        sessions.setTitle(sessionId, "Fix the build"),
-        sessions.close(sessionId),
-        sessions.markWorktreeRemoved(sessionId),
-        sessions.setNativeSessionId(sessionId, "thread_123"),
-        sessions.resumeState(sessionId),
-        sessions.markInterrupted(sessionId),
-        sessions.clearInterrupted(sessionId)
+        Effect.flip(sessions.get(sessionId)),
+        Effect.flip(sessions.setConfig(sessionId, { mode: "plan" })),
+        Effect.flip(sessions.setTitle(sessionId, "Fix the build")),
+        Effect.flip(sessions.close(sessionId)),
+        Effect.flip(sessions.markWorktreeRemoved(sessionId)),
+        Effect.flip(sessions.setNativeSessionId(sessionId, "thread_123")),
+        Effect.flip(sessions.resumeState(sessionId)),
+        Effect.flip(sessions.markInterrupted(sessionId)),
+        Effect.flip(sessions.clearInterrupted(sessionId))
       ]
       for (const attempt of attempts) {
-        const error = yield* Effect.flip(attempt)
+        const error = yield* attempt
         assert.deepStrictEqual(errorFields(error), { _tag: "SessionNotFound", sessionId })
       }
     })
@@ -447,7 +648,7 @@ layer(NodeServices.layer)("SessionStore on disk", (it) => {
       assert.strictEqual(running.state, "running")
       assert.strictEqual(running.config.model, "opus")
       assert.strictEqual(closed.closedAt, start)
-      assert.strictEqual(running.headCursor, 1)
+      assert.strictEqual(running.headCursor, 2)
 
       // The process died mid-turn. A new one opens the same database.
       yield* TestClock.adjust("1 minute")
