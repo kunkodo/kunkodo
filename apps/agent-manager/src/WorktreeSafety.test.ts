@@ -425,8 +425,8 @@ layer(testGit())("Worktrees, work that git status does not show", (it) => {
         const moved = `${yield* tempFolder}/moved`
         yield* fs.rename(path, moved)
         const result = yield* tryRemove(staged)
-        const unreachable = yield* git(projectPath, "fsck", "--unreachable", "--no-progress")
-        assert.notInclude(unreachable, blob)
+        // Not `fsck`, which overlooks the index of another worktree before git 2.40.
+        assert.notInclude(yield* git(projectPath, "prune", "-n", "--expire=now"), blob)
         assert.instanceOf(result, WorktreeHasHiddenWork)
         // Moved back, the worktree works again.
         yield* fs.rename(moved, path)
