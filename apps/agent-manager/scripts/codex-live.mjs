@@ -8,7 +8,7 @@
 // The model decides what it asks for, so each step approves only the command
 // or file change that it names itself, and only once. Anything else is
 // rejected and fails the check.
-import { Effect, ManagedRuntime, Stream } from "effect"
+import { Effect, Exit, ManagedRuntime, Queue, Scope, Stream } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import {
@@ -235,9 +235,10 @@ const steps = [
   },
   {
     name: "commit from the git worktree",
+    // The engineer's own instructions can ask for more in a commit message.
     prompt: runs(
       commit,
-      "If the sandbox stops it, run exactly the same command again with escalated permissions (require_escalated). Reply ok."
+      "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first. This is a throwaway test commit: its message must stay exactly as it is, without any trailer, and it must not be amended. Reply ok."
     ),
     answer: "allow_once",
     command: commit,
@@ -248,8 +249,14 @@ const steps = [
     }
   },
   {
-    name: "read-only: an edit needs approval, and shows its diff",
+    name: "read-only, in a new process: what was always allowed is asked about again",
     config: { ...config, mode: "read-only" },
+    fresh: true,
+    before: () => rmSync(join(outside, "always")),
+    ...touch("always", "reject_once")
+  },
+  {
+    name: "read-only: an edit needs approval, and shows its diff",
     prompt:
       "Use apply_patch to create asked.txt with the content asked. Run nothing else. Reply ok.",
     answer: "allow_once",
@@ -264,8 +271,9 @@ const steps = [
     }
   },
   {
-    name: "workspace-never-ask: stays in the sandbox, without a request",
+    name: "workspace-never-ask, in a new process: stays in the sandbox, without a request",
     config: { ...config, mode: "workspace-never-ask" },
+    fresh: true,
     prompt: runs(`touch ${join(outside, "never")}`, "It may fail: do not retry. Reply ok."),
     verify: ({ requests }) => {
       check(!requests, "asked for permission")
@@ -319,30 +327,71 @@ require("node:child_process")
   }
 ]
 
-/** Whether a request is for exactly what the step names. */
-function expects(step, { kind, title, content }) {
-  if (step.command) return kind === "execute" && title === step.command
+/** Whether a request is for exactly what the step names, and nothing more. */
+function expects(step, { kind, title, rawInput, content }) {
+  if (step.command) return kind === "execute" && title === step.command && rawInput?.cwd === cwd
   const [diff, ...others] = content ?? []
   if (!step.patch || kind !== "edit" || others.length || diff?.changes?.length !== 1) return false
-  const [{ path, operation }] = diff.changes
-  const added = diff.patch?.text.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)) ?? []
+  const path = join(cwd, step.patch.file)
+  const [change] = diff.changes
+  const added = `diff --git ${path} ${path}
+new file mode 100644
+--- /dev/null
++++ ${path}
+@@ -0,0 +1,1 @@
++${step.patch.content}
+`
   return (
-    operation === "add" &&
-    path === join(cwd, step.patch.file) &&
-    added.join() === `+${step.patch.content}`
+    change.operation === "add" &&
+    change.path === path &&
+    [added, `${added}\\ No newline at end of file\n`].includes(diff.patch?.text)
   )
 }
 
-const run = Effect.fn("live")(function* (cases) {
+/** One agent process, as the session manager runs it. */
+const openProcess = Effect.fnUntraced(function* (kept) {
   const driver = yield* CodexDriver
-  const session = yield* driver.open({ sessionId, cwd, config, nativeSessionId })
+  const scope = yield* Scope.make()
+  const close = Scope.close(scope, Exit.void)
+  yield* Effect.addFinalizer(() => close)
+  yield* driver.endLeftovers(sessionId)
+  check(!processes().length, "an earlier process is still running")
+  const session = yield* driver
+    .open({ sessionId, cwd, config: kept, nativeSessionId })
+    .pipe(Scope.provide(scope))
+  const events = yield* Queue.unbounded()
+  const opened = { session, close, events: Stream.fromQueue(events), retired: false }
+  yield* session.events.pipe(
+    Stream.runForEach((event) =>
+      Effect.sync(() => {
+        if (event.type === "retired") opened.retired = true
+        else Queue.offerUnsafe(events, event)
+      })
+    ),
+    Effect.catchCause((cause) => Queue.failCause(events, cause)),
+    Effect.forkIn(scope, { startImmediately: true })
+  )
+  return opened
+})
+
+const run = Effect.fn("live")(function* (cases) {
+  let agent = yield* openProcess(config)
   for (const step of cases) {
     stage = step.name
     step.before?.()
     if (step.config) {
-      const kept = yield* session.setConfig(step.config)
+      const kept = yield* agent.session.setConfig(step.config)
       check(kept.mode === step.config.mode, `the mode stayed ${kept.mode}`)
+      yield* Effect.sleep("10 millis")
+      check(agent.retired === Boolean(step.fresh), `retired: ${agent.retired}`)
+      if (agent.retired) {
+        const turn = { messageId: randomUUID(), prompt: [{ type: "text", text: "no" }] }
+        yield* Effect.flip(agent.session.startTurn(turn))
+        yield* agent.close
+        agent = yield* openProcess(kept)
+      }
     }
+    const { session, events } = agent
     const seen = { text: "", chunks: 0, requests: 0, withdrawn: 0, updates: [], asked: [] }
     let ended = 0
     let interrupted
@@ -358,7 +407,7 @@ const run = Effect.fn("live")(function* (cases) {
     })
     if (step.interrupt === "start") yield* interrupt
     yield* Stream.runForEachWhile(
-      session.events,
+      events,
       Effect.fnUntraced(function* (event) {
         if (event.type === "native_session_id") {
           nativeSessionId = event.nativeSessionId

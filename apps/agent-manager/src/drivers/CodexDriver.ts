@@ -147,6 +147,11 @@ const isResolved = Schema.is(
   Schema.Struct({ requestId: Schema.Union([Schema.String, Schema.Finite]) })
 )
 const isTurnCompleted = Schema.is(TurnCompleted)
+const isFailedCall = Schema.is(
+  Schema.Struct({
+    item: Schema.Struct({ id: Schema.String, error: Schema.Struct({ message: Schema.String }) })
+  })
+)
 const isSettingsUpdated = Schema.is(SettingsUpdated)
 
 /** The mode that Codex's own account of its settings amounts to, if it is one. */
@@ -168,6 +173,7 @@ const overruled = () =>
   )
 
 const stuck = () => codexError("Codex could not end the commands of this turn.")
+const retiredError = () => codexError("This session needs a new process for its next turn.")
 
 /** Starts an app-server and gets it ready for requests. */
 const connect = Effect.fnUntraced(function* (
@@ -254,17 +260,6 @@ interface RunningTurn {
   result: TurnEnded | undefined
 }
 
-/** A process with the session's thread open. */
-interface Connection {
-  readonly client: CodexRpc
-  readonly end: Effect.Effect<void>
-  readonly thread: string
-  /** The config that Codex says it has. */
-  readonly config: SessionConfig & { readonly mode: Mode }
-  readonly workspace: typeof WorkspaceWrite.Type | null | undefined
-  readonly requirements: typeof Requirements.Type.requirements
-}
-
 // Codex prints faster than a transcript can be written. Past this many waiting
 // events stop reading, which makes Codex wait, until most of them are gone.
 const eventLimit = 5000
@@ -292,25 +287,32 @@ const open = (cli: CodexCli) =>
     let config: SessionConfig = options.config
     /** The one Codex has. Undefined when it may have taken part of a change. */
     let applied: SessionConfig | undefined
-    /** The modes that Codex can be in, from what it was told. */
-    let expected: ReadonlyArray<Mode> = [initialMode]
-    /** The mode that the process has given approvals in. */
+    /** The loosest mode that Codex can be in, from what it was told and has said. */
+    let limit: Mode = initialMode
+    /** The loosest mode that the process can have been given approvals in. */
     let processMode: Mode = initialMode
     let turn: RunningTurn | undefined
+    /** The session can be used. Before that, `open` has not returned. */
+    let ready = false
+    let retired = false
     let closed = false
-
-    // Of the current process. What an earlier one still says is not heard.
-    let current: { rpc?: CodexRpc; threadId: string | undefined } = { threadId: undefined }
+    /** Why the session was given up. */
+    let failure: AgentError | undefined
+    let client: CodexRpc | undefined
     let endProcess: Effect.Effect<void> = Effect.void
+    let threadId = options.nativeSessionId
+    if (threadId) ids.add(threadId)
     // What Codex said about threads before it was known which one is ours.
-    let early: Array<Effect.Effect<void>> = []
+    const early: Array<Effect.Effect<void>> = []
+    // What Codex said about its settings as it started.
+    const warnings: string[] = []
 
     // Never wait for Codex to take an answer while reading what it prints: it
     // may itself be waiting for that to be read.
     const inBackground = <A>(self: Effect.Effect<A>) =>
       Effect.asVoid(Effect.forkIn(self, scope, { startImmediately: true }))
     const approvals = new CodexApprovals(ids, messages, emit, (id, result) =>
-      Effect.suspend(() => current.rpc?.respond(id, result) ?? Effect.void)
+      Effect.suspend(() => client?.respond(id, result) ?? Effect.void)
     )
 
     const end = Effect.fnUntraced(function* (event: TurnEnded) {
@@ -330,6 +332,7 @@ const open = (cli: CodexCli) =>
     const fail = Effect.fnUntraced(function* (error: AgentError) {
       if (closed) return
       closed = true
+      failure = error
       yield* endProcess
       yield* end(
         turn?.result ?? {
@@ -345,28 +348,51 @@ const open = (cli: CodexCli) =>
       if (same(config, next)) return
       config = next
       emit({ type: "config_changed", config })
+      // Codex keeps what the user allowed "for this session" as long as its
+      // process. So a mode that does not allow all that the process's mode did
+      // needs a fresh one, which the owner opens on the same thread.
+      if (!ready || retired || !isMode(next.mode) || within[next.mode].includes(processMode)) return
+      retired = true
+      emit({ type: "retired" })
+    }
+    /**
+     * Takes over the settings that Codex says it has. Returns false when they
+     * allow more than they may: then the session has to be given up.
+     */
+    const adopt = (mode: Mode | undefined, model: string) => {
+      if (!mode || !within[limit].includes(mode)) return false
+      limit = mode
+      if (!ready) processMode = mode
+      const before = applied ?? config
+      applied = { mode, model }
+      // What the user has changed since waits for the next turn, and stays.
+      const nextModel = config.model === before.model ? model : config.model
+      changed({
+        mode: config.mode === before.mode ? mode : config.mode,
+        ...(nextModel ? { model: nextModel } : {})
+      })
+      return true
     }
 
     /** Ends what the turn left running, and then the turn. */
-    const settle = Effect.fnUntraced(function* (client: CodexRpc, threadId: string) {
-      // Codex leaves a command running when its turn ends or is interrupted.
-      // Nothing in epic 1 can show such a command, or stop it later.
-      yield* client.request("thread/backgroundTerminals/clean", { threadId }, Nothing)
-      // That only asks. Codex reports a command's end once it has ended.
-      while (messages.commandRuns()) yield* Effect.sleep("20 millis")
-      if (turn?.result) yield* end(turn.result)
-    })
-    const finishTurn = (client: CodexRpc, threadId: string) =>
-      settle(client, threadId).pipe(
+    const finishTurn = (self: RunningTurn, rpc: CodexRpc) =>
+      Effect.gen(function* () {
+        // Codex leaves a command running when its turn ends or is interrupted.
+        // Nothing in epic 1 can show such a command, or stop it later.
+        yield* rpc.request("thread/backgroundTerminals/clean", { threadId }, Nothing)
+        // That only asks. Codex reports a command's end once it has ended.
+        while (messages.commandRuns()) yield* Effect.sleep("20 millis")
+        if (turn === self && self.result) yield* end(self.result)
+      }).pipe(
         Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.fail(stuck()) }),
-        Effect.catch(() => fail(stuck()))
+        Effect.catch(() => (turn === self ? fail(stuck()) : Effect.void))
       )
 
     /** A notification that is about this session. */
     const handle = Effect.fnUntraced(function* (
       method: string,
       params: Schema.Json,
-      from: { readonly rpc: CodexRpc; readonly threadId: string }
+      rpc: CodexRpc
     ) {
       switch (method) {
         case "turn/completed": {
@@ -378,7 +404,7 @@ const open = (cli: CodexCli) =>
             turn.cancelled || turn.result.stopReason === "cancelled" ? "cancelled" : "ended"
           )
           yield* inBackground(approvals.withdraw())
-          yield* inBackground(finishTurn(from.rpc, from.threadId))
+          yield* inBackground(finishTurn(turn, rpc))
           return
         }
         case "serverRequest/resolved":
@@ -387,208 +413,149 @@ const open = (cli: CodexCli) =>
         case "thread/settings/updated": {
           if (!isSettingsUpdated(params)) return
           const { sandboxPolicy, ...reported } = params.threadSettings
-          const mode = modeOf({ ...reported, sandbox: sandboxPolicy })
-          if (!mode || !expected.some((allowing) => within[allowing].includes(mode)))
-            return yield* fail(overruled())
-          // While a change waits for the next turn, this is about the old one.
-          if (!applied || !same(applied, config)) return
-          changed({ mode, model: reported.model })
-          applied = config
+          if (!adopt(modeOf({ ...reported, sandbox: sandboxPolicy }), reported.model))
+            yield* fail(overruled())
           return
         }
       }
       if (isTurnOf(params) && params.turnId !== turn?.id) return
+      if (method === "item/completed" && isFailedCall(params))
+        yield* Effect.logDebug("Codex tool call failed", params.item.error.message)
       if (turn && messages.receive(method, params)) return
       yield* Effect.logDebug("Codex notification", method)
     })
     // A turn that is being cancelled still has to hear how that went.
     const crowded = () => Queue.sizeUnsafe(events) > eventLimit && !turn?.cancelled && !closed
-    const handlers = (self: typeof current): CodexHandlers => {
-      const notification = Effect.fnUntraced(function* (method: string, raw: Schema.Json) {
-        while (crowded()) yield* Effect.sleep("20 millis")
-        if (current !== self) return
-        if (method === "configWarning") {
-          // Codex repeats these every time it starts. Once is enough.
-          if (options.nativeSessionId || turn || applied) return
-          // Codex's text stays here: it can hold anything from the settings.
-          if (isConfigWarning(raw)) yield* Effect.logDebug("Codex config warning", raw.summary)
-          return messages.notice(
-            "warning",
-            isConfigWarning(raw) && raw.summary.includes("until the project is trusted")
-              ? "Codex ignores this project's own Codex settings until you trust the project in Codex"
-              : "Codex has a problem with its settings. Start Codex by itself to see it"
-          )
-        }
-        if (!ofThread(raw)) return yield* Effect.logDebug("Codex notification", method)
-        const { threadId, rpc } = self
-        if (threadId === undefined || !rpc) return void early.push(notification(method, raw))
-        // Codex runs threads of its own, for a reviewer for example. Their
-        // turns and messages are not this session's.
-        if (raw.threadId !== threadId) return
-        const handled = handle(method, ids.json(raw), { rpc, threadId })
-        const ofTurn = isTurnOf(raw) || method === "turn/completed"
-        if (turn && turn.id === undefined && ofTurn) return void turn.early.push(handled)
-        yield* handled
-      })
-      const request = (id: RpcId, method: string, params: Schema.Json): Effect.Effect<void> =>
-        Effect.suspend(() => {
-          const ours = ofThread(params) && params.threadId === self.threadId && current === self
-          const named = isTurnOf(params) ? params.turnId : undefined
-          if (ours && turn && turn.id === undefined && named !== undefined)
-            return Effect.sync(() => turn?.early.push(request(id, method, params)))
-          const running = ours && turn && !turn.cancelled && !turn.result
-          const answer = approvals.receive(id, method, params, {
-            ask: Boolean(running && named === turn?.id),
-            tell: Boolean(running && (named === undefined || named === turn?.id))
-          })
-          return inBackground(answer || (self.rpc?.refuse(id) ?? Effect.void))
+    const notification = Effect.fnUntraced(function* (method: string, raw: Schema.Json) {
+      while (crowded()) yield* Effect.sleep("20 millis")
+      if (method === "configWarning") {
+        if (ready) return
+        // Codex's text stays here: it can hold anything from the settings.
+        if (isConfigWarning(raw)) yield* Effect.logDebug("Codex config warning", raw.summary)
+        warnings.push(
+          isConfigWarning(raw) && raw.summary.includes("until the project is trusted")
+            ? "Codex ignores this project's own Codex settings until you trust the project in Codex"
+            : "Codex has a problem with its settings. Start Codex by itself to see it"
+        )
+        return
+      }
+      if (!ofThread(raw)) return yield* Effect.logDebug("Codex notification", method)
+      if (threadId === undefined || !client) return void early.push(notification(method, raw))
+      // Codex runs threads of its own, for a reviewer for example. Their
+      // turns and messages are not this session's.
+      if (raw.threadId !== threadId) return
+      const handled = handle(method, ids.json(raw), client)
+      const ofTurn = isTurnOf(raw) || method === "turn/completed"
+      if (turn && turn.id === undefined && ofTurn) return void turn.early.push(handled)
+      yield* handled
+    })
+    const request = (id: RpcId, method: string, params: Schema.Json): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const ours = ofThread(params) && params.threadId === threadId
+        const named = isTurnOf(params) ? params.turnId : undefined
+        if (ours && turn && turn.id === undefined && named !== undefined)
+          return Effect.sync(() => turn?.early.push(request(id, method, params)))
+        const running = ours && turn && !turn.cancelled && !turn.result
+        const answer = approvals.receive(id, method, params, {
+          ask: Boolean(running && named === turn?.id),
+          tell: Boolean(running && (named === undefined || named === turn?.id))
         })
-      return { notification, request }
-    }
+        return inBackground(answer || (client?.refuse(id) ?? Effect.void))
+      })
 
-    /** Starts a process and opens the thread in it, or a new one. */
-    const openThread = Effect.fnUntraced(function* (
-      wanted: SessionConfig & { readonly mode: Mode },
-      resumed: string | undefined
-    ) {
-      const self: typeof current = { threadId: resumed }
-      current = self
-      early = []
-      expected = [wanted.mode]
-      if (resumed) ids.add(resumed)
-      const opening = handlers(self)
-      const connection = yield* connect(
-        cli,
-        found.path,
-        // Codex takes its folder from the process. Asked for one in
-        // `thread/start`, it would add the project to the trusted ones in the
-        // engineer's settings. That is for the engineer to decide, in Codex.
-        options.cwd,
-        opening,
-        (error) => Effect.suspend(() => (current === self ? fail(error) : Effect.void)),
-        options.sessionId
-      ).pipe(
-        Effect.catchTag("CodexRefused", () => Effect.fail(codexError("Could not start Codex.")))
-      )
-      endProcess = connection.end
-      const client = (self.rpc = connection.rpc)
+    const connection = yield* connect(
+      cli,
+      found.path,
+      // Codex takes its folder from the process. Asked for one in
+      // `thread/start`, it would add the project to the trusted ones in the
+      // engineer's settings. That is for the engineer to decide, in Codex.
+      options.cwd,
+      { notification, request },
+      fail,
+      options.sessionId
+    ).pipe(Effect.catchTag("CodexRefused", () => Effect.fail(codexError("Could not start Codex."))))
+    endProcess = connection.end
+    const rpc = (client = connection.rpc)
 
-      const started = Effect.gen(function* () {
-        const { loggedIn } = yield* readLogin(client)
-        if (!loggedIn) return yield* new AgentNotLoggedIn({ agent })
-        const { approvalPolicy, sandbox } = modes[wanted.mode]
-        const shared = {
-          approvalPolicy,
-          approvalsReviewer: "user",
-          sandbox,
-          ...(wanted.model ? { model: wanted.model } : {}),
-          config: {
-            ...turnedOff,
-            // The engineer can have commands start without Codex's environment.
-            ...Object.fromEntries(
-              Object.entries(connection.mark).map(([name, value]) => [
-                `shell_environment_policy.set.${name}`,
-                value
-              ])
-            )
-          }
-        }
-        const asked = resumed
-          ? client.request(
-              "thread/resume",
-              { ...shared, threadId: resumed, excludeTurns: true },
-              ThreadOpened,
-              60
-            )
-          : client.request("thread/start", shared, ThreadOpened, 60)
-        const opened = yield* asked.pipe(
-          Effect.catchTag(
-            "CodexRefused",
-            Effect.fnUntraced(function* ({ message }) {
-              yield* Effect.logDebug("Codex did not open the thread", message)
-              if (!resumed) return yield* codexError("Could not start a Codex thread.")
-              if (
-                message === `no rollout found for thread id ${resumed}` &&
-                (yield* cli.threadsReadable(connection.codexHome))
-              )
-                return yield* new AgentSessionLost()
-              return yield* codexError(
-                / is archived\b/.test(message)
-                  ? "This session is archived in Codex. Unarchive it there to go on."
-                  : /already has an active writer/.test(message)
-                    ? "Another Codex has this session open. Close it there to go on."
-                    : "Could not resume the Codex session."
-              )
-            })
+    const { thread, workspace, requirements } = yield* Effect.gen(function* () {
+      const { loggedIn } = yield* readLogin(rpc)
+      if (!loggedIn) return yield* new AgentNotLoggedIn({ agent })
+      const { approvalPolicy, sandbox } = modes[initialMode]
+      const shared = {
+        approvalPolicy,
+        approvalsReviewer: "user",
+        sandbox,
+        ...(options.config.model ? { model: options.config.model } : {}),
+        config: {
+          ...turnedOff,
+          // The engineer can have commands start without Codex's environment.
+          ...Object.fromEntries(
+            Object.entries(connection.mark).map(([name, value]) => [
+              `shell_environment_policy.set.${name}`,
+              value
+            ])
           )
-        )
-        const mode = modeOf(opened)
-        if (!mode || !within[wanted.mode].includes(mode)) return yield* overruled()
-        // What "workspace" means on this machine, for a change of mode later:
-        // the engineer can allow network access or more folders.
-        const { config: own } = yield* client.request(
-          "config/read",
-          { cwd: options.cwd },
-          ConfigRead
-        )
-        const { requirements } = yield* client.request("configRequirements/read", {}, Requirements)
-        return {
-          client,
-          end: connection.end,
-          thread: opened.thread.id,
-          config: { mode, model: opened.model },
-          workspace: own.sandbox_workspace_write,
-          requirements
-        } satisfies Connection
-      }).pipe(
-        Effect.catchTag("CodexRefused", () =>
-          Effect.fail(codexError("Could not read Codex's settings."))
+        }
+      }
+      const resumed = options.nativeSessionId
+      const asked = resumed
+        ? rpc.request(
+            "thread/resume",
+            { ...shared, threadId: resumed, excludeTurns: true },
+            ThreadOpened,
+            60
+          )
+        : rpc.request("thread/start", shared, ThreadOpened, 60)
+      const opened = yield* asked.pipe(
+        Effect.catchTag(
+          "CodexRefused",
+          Effect.fnUntraced(function* ({ message }) {
+            yield* Effect.logDebug("Codex did not open the thread", message)
+            if (!resumed) return yield* codexError("Could not start a Codex thread.")
+            if (
+              message === `no rollout found for thread id ${resumed}` &&
+              (yield* cli.threadsReadable(connection.codexHome))
+            )
+              return yield* new AgentSessionLost()
+            return yield* codexError(
+              / is archived\b/.test(message)
+                ? "This session is archived in Codex. Unarchive it there to go on."
+                : /already has an active writer/.test(message)
+                  ? "Another Codex has this session open. Close it there to go on."
+                  : "Could not resume the Codex session."
+            )
+          })
         )
       )
-      // Do not wait for the scope: the owner may open another one in it.
-      const result = yield* started.pipe(Effect.onError(() => connection.end))
-      ids.add(result.thread)
-      self.threadId = result.thread
-      processMode = result.config.mode
-      expected = [result.config.mode]
-      return result
-    })
-
-    let connection: Connection = yield* openThread(
-      { ...options.config, mode: initialMode },
-      options.nativeSessionId
-    )
-    // Before its first turn, Codex keeps nothing that could be resumed.
-    let announced = options.nativeSessionId !== undefined
-    const opened = Effect.suspend(() => {
-      changed(connection.config)
-      applied = config
-      return Effect.forEach(early.splice(0), (said) => said, { discard: true })
-    })
-    yield* opened
-
-    /**
-     * Codex keeps what the user allowed "for this session" as long as its
-     * process. So unless a mode allows all that the process's mode did, it
-     * needs a fresh process, which goes on with the same thread.
-     */
-    const refresh = Effect.gen(function* () {
-      const { mode } = config
-      if (!isMode(mode) || within[mode].includes(processMode)) return
-      current = { threadId: undefined }
-      yield* connection.end
-      connection = yield* openThread({ ...config, mode }, announced ? connection.thread : undefined)
-      yield* opened
+      const id = opened.thread.id
+      ids.add(id)
+      threadId = id
+      // First what came first.
+      for (const said of early.splice(0)) yield* said
+      if (!adopt(modeOf(opened), opened.model)) return yield* overruled()
+      // What "workspace" means on this machine, for a change of mode later:
+      // the engineer can allow network access or more folders.
+      const { config: own } = yield* rpc.request("config/read", { cwd: options.cwd }, ConfigRead)
+      return {
+        thread: id,
+        workspace: own.sandbox_workspace_write,
+        requirements: (yield* rpc.request("configRequirements/read", {}, Requirements)).requirements
+      }
     }).pipe(
-      Effect.catchTags({
-        AgentNotLoggedIn: () => Effect.fail(codexError("Codex is not logged in.")),
-        AgentSessionLost: () => Effect.fail(codexError("Could not resume the Codex session."))
-      }),
-      Effect.provideService(Scope.Scope, scope)
+      Effect.catchTag("CodexRefused", () =>
+        Effect.fail(codexError("Could not read Codex's settings."))
+      ),
+      // Given up meanwhile, which is why it failed.
+      Effect.mapError((error) => failure ?? error),
+      // Do not wait for the scope: the owner may open another one in it.
+      Effect.onError(() => connection.end)
     )
+    if (failure) return yield* failure
+    ready = true
+    // Before its first turn, Codex keeps nothing that could be resumed.
+    let announced = options.nativeSessionId === thread
 
     const sandboxPolicy = (type: "readOnly" | "workspaceWrite") => {
-      const { workspace } = connection
       return type === "readOnly"
         ? { type, networkAccess: false }
         : {
@@ -601,10 +568,11 @@ const open = (cli: CodexCli) =>
     }
 
     const submit = Effect.fnUntraced(function* (self: RunningTurn, next: DriverTurn) {
-      yield* refresh
-      const { client, thread } = connection
+      // As it is now: a change from here on is for the turn after this one.
+      const chosen = config
+      const had = applied
       if (next.context)
-        yield* client.request(
+        yield* rpc.request(
           "thread/inject_items",
           {
             threadId: thread,
@@ -625,37 +593,48 @@ const open = (cli: CodexCli) =>
           },
           Nothing
         )
-      const wanted = config
-      const mode = isMode(wanted.mode) ? wanted.mode : processMode
       const previous = applied
-      // Until Codex has accepted the turn, it can have either config.
-      expected = [...expected, mode]
-      applied = undefined
-      const { turn: started } = yield* client.request(
-        "turn/start",
-        {
-          threadId: thread,
-          clientUserMessageId: next.messageId,
-          input: next.prompt.map((block) => ({
-            type: "text",
-            text: block.type === "text" ? block.text : `${block.name} (${block.uri})`,
-            text_elements: []
-          })),
-          approvalPolicy: modes[mode].approvalPolicy,
-          approvalsReviewer: "user",
-          ...(wanted.mode === previous?.mode
-            ? {}
-            : { sandboxPolicy: sandboxPolicy(modes[mode].type) }),
-          ...(wanted.model === previous?.model ? {} : { model: wanted.model })
-        },
-        TurnStarted
-      )
+      // Unless it is Codex that changed it: never undo that.
+      const wanted = previous && previous !== had ? previous : chosen
+      const mode = isMode(wanted.mode) ? wanted.mode : processMode
+      // Codex can report these settings before it answers. Should it refuse the
+      // turn, it can have them or not.
       applied = wanted
-      expected = [mode]
+      limit = mode
       processMode = mode
+      const { turn: started } = yield* rpc
+        .request(
+          "turn/start",
+          {
+            threadId: thread,
+            clientUserMessageId: next.messageId,
+            input: next.prompt.map((block) => ({
+              type: "text",
+              text: block.type === "text" ? block.text : `${block.name} (${block.uri})`,
+              text_elements: []
+            })),
+            approvalPolicy: modes[mode].approvalPolicy,
+            approvalsReviewer: "user",
+            ...(wanted.mode === previous?.mode
+              ? {}
+              : { sandboxPolicy: sandboxPolicy(modes[mode].type) }),
+            ...(wanted.model === previous?.model ? {} : { model: wanted.model })
+          },
+          TurnStarted
+        )
+        .pipe(
+          Effect.tapErrorTag("CodexRefused", () =>
+            Effect.sync(() => {
+              applied = undefined
+            })
+          )
+        )
       if (!announced) {
         announced = true
         emit({ type: "native_session_id", nativeSessionId: thread })
+        // Codex says them again each time it starts. Once is enough.
+        if (!options.nativeSessionId)
+          for (const warning of warnings) messages.notice("warning", warning)
       }
       self.id = started.id
       // In order, and before anything that Codex says from here on: none of
@@ -667,6 +646,7 @@ const open = (cli: CodexCli) =>
     const startTurn = Effect.fn("CodexDriver.startTurn")(function* (next: DriverTurn) {
       if (closed) return yield* exited()
       if (turn) return yield* codexError("A turn is already active.")
+      if (retired) return yield* retiredError()
       const self: RunningTurn = {
         id: undefined,
         early: [],
@@ -699,6 +679,7 @@ const open = (cli: CodexCli) =>
           turn === self && !closed
             ? Effect.gen(function* () {
                 closed = true
+                failure = error
                 yield* endProcess
                 yield* neverStarted
                 yield* Queue.fail(events, error)
@@ -713,12 +694,11 @@ const open = (cli: CodexCli) =>
     const stopTurn = Effect.fnUntraced(function* (self: RunningTurn) {
       yield* inBackground(approvals.withdraw())
       yield* Deferred.await(self.accepted)
-      const { client, thread } = connection
       const running = () => turn === self && !self.result
       while (running()) {
         // Codex answers when the turn has ended. It refuses while the turn is
         // not quite running yet, and when it has just ended.
-        const stopped = yield* client
+        const stopped = yield* rpc
           .request("turn/interrupt", { threadId: thread, turnId: self.id }, Nothing)
           .pipe(
             Effect.as(true),
@@ -727,7 +707,7 @@ const open = (cli: CodexCli) =>
         if (stopped) break
         if (running()) yield* Effect.sleep("50 millis")
       }
-      yield* Deferred.await(self.over)
+      return yield* Effect.never
     })
     const interrupt = Effect.gen(function* () {
       const self = turn
@@ -736,25 +716,24 @@ const open = (cli: CodexCli) =>
       // then the only one, and reads "cancelled".
       self.cancelled = true
       self.stopping ??= yield* stopTurn(self).pipe(
+        // Once the turn is over, nothing here matters any more: what is late
+        // must not reach into the next one.
+        Effect.raceFirst(Deferred.await(self.over)),
         // A Codex that does not stop cannot be trusted to. Give it up.
         Effect.timeoutOrElse({
           duration: "15 seconds",
           orElse: () => Effect.fail(codexError("Could not interrupt Codex."))
         }),
-        Effect.tapError(fail),
+        Effect.tapError((error) => (turn === self ? fail(error) : Effect.void)),
         // Goes on if the caller stops waiting for it.
         Effect.forkIn(scope, { startImmediately: true })
       )
       yield* Fiber.join(self.stopping)
     })
 
-    const allowed = (next: Mode) => {
-      const { requirements } = connection
-      return (
-        (requirements?.allowedApprovalPolicies?.includes(modes[next].approvalPolicy) ?? true) &&
-        (requirements?.allowedSandboxModes?.includes(modes[next].sandbox) ?? true)
-      )
-    }
+    const allowed = (next: Mode) =>
+      (requirements?.allowedApprovalPolicies?.includes(modes[next].approvalPolicy) ?? true) &&
+      (requirements?.allowedSandboxModes?.includes(modes[next].sandbox) ?? true)
     const setConfig = Effect.fn("CodexDriver.setConfig")(function* (next: SessionConfig) {
       const requested = yield* validateConfig(next)
       if (closed) return yield* exited()

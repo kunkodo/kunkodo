@@ -58,6 +58,8 @@ const Item = Schema.Union([
 ])
 type Item = typeof Item.Type
 type ToolItem = Exclude<Item, { type: "agentMessage" | "reasoning" | "plan" }>
+const isTool = (source: Item): source is ToolItem =>
+  source.type !== "agentMessage" && source.type !== "reasoning" && source.type !== "plan"
 type ItemOf<T extends Item["type"]> = Extract<Item, { type: T }>
 
 const isItem = Schema.is(Schema.Struct({ item: Item }))
@@ -86,8 +88,11 @@ const isReroute = Schema.is(
   Schema.Struct({ fromModel: Schema.NonEmptyString, toModel: Schema.NonEmptyString })
 )
 const isHook = Schema.is(
-  Schema.Struct({ run: Schema.Struct({ eventName: Schema.String, status: Schema.String }) })
+  Schema.Struct({
+    run: Schema.Struct({ id: Schema.String, eventName: Schema.String, status: Schema.String })
+  })
 )
+const isReview = Schema.is(Schema.Struct({ targetItemId: Schema.NonEmptyString }))
 const isText = Schema.is(
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.NonEmptyString })
 )
@@ -141,9 +146,7 @@ const fileChanges = (cwd: string, { changes }: ItemOf<"fileChange">): FileChange
   })
 
 /** What Codex wants to do or did, without how it went. */
-function toolCall(cwd: string, source: ToolItem): ToolCallUpdate
-function toolCall(cwd: string, source: Item): ToolCallUpdate | undefined
-function toolCall(cwd: string, source: Item): ToolCallUpdate | undefined {
+function toolCall(cwd: string, source: ToolItem): ToolCallUpdate {
   const toolCallId = ToolCallId.make(source.id)
   switch (source.type) {
     case "commandExecution": {
@@ -187,8 +190,6 @@ function toolCall(cwd: string, source: Item): ToolCallUpdate | undefined {
         rawInput: { query, ...(action ? { action } : {}) }
       }
     }
-    default:
-      return undefined
   }
 }
 
@@ -238,18 +239,33 @@ function failure(info: unknown) {
   }
 }
 
+/**
+ * The same for an MCP call. What the tool itself answers is shown: the agent
+ * goes by it, as it does by a command's output.
+ */
+const mcpFailure = (message: string) =>
+  /^user (?:rejected|cancelled) MCP tool call$/.test(message)
+    ? "This call was not allowed."
+    : "Codex could not complete this call."
+
+/** What an approval "for this session" covers: Codex does not ask about it again. */
+const grants = (source: ToolItem): ReadonlyArray<string> =>
+  source.type === "commandExecution"
+    ? [source.command]
+    : source.type === "fileChange"
+      ? source.changes.map(({ path }) => path)
+      : []
+
+const stoppedNote = "\n[Stopped, because it was still running when the turn ended.]\n"
+
 /** A text that arrives in pieces. */
 interface Streamed {
+  readonly id: string
   sent: string
   /** An end that could be the start of a native id. */
   held: string
   readonly send: (text: string) => void
 }
-/**
- * The held back end of a text that goes on no further. A few characters are
- * chance. More can only be the id, cut off.
- */
-const released = (held: string) => (held.length > 8 ? "[session]" : held)
 
 /**
  * Turns the app-server's notifications about the running turn into updates.
@@ -261,14 +277,18 @@ export class CodexMessages {
   private readonly ids: NativeIds
   private readonly update: (update: DriverUpdate) => void
   /** Tool calls that have not ended. */
-  private readonly tools = new Map<string, Item>()
+  private readonly tools = new Map<string, ToolItem>()
   /** What has been sent of each text that arrives in pieces. */
   private readonly streamed = new Map<string, Streamed>()
   private readonly parts = new Set<string>()
   /** Commands that were still running when their turn ended or was cancelled. */
   private readonly stopped = new Map<string, "cancelled" | "ended">()
-  /** A hook was asked about an approval, and nobody has asked the user yet. */
-  private hookAsked = false
+  /** The runs of the engineer's approval hooks that Codex calls completed. */
+  private readonly hooks = new Set<string>()
+  /** Calls that somebody else was asked about: the user, or Codex's reviewer. */
+  private readonly asked = new Set<string>()
+  /** What the user has allowed for the session. As long as the process lives. */
+  private readonly granted = new Set<string>()
 
   constructor(cwd: string, ids: NativeIds, update: (update: DriverUpdate) => void) {
     this.cwd = cwd
@@ -276,7 +296,7 @@ export class CodexMessages {
     this.update = update
   }
 
-  notice(severity: "info" | "warning", title: string, description?: string) {
+  notice(severity: "info" | "warning", title: string, description?: string | null) {
     this.update({
       sessionUpdate: "notice",
       severity,
@@ -304,13 +324,27 @@ export class CodexMessages {
   }
 
   /** Sends the next piece of a text, without an end that could start a native id. */
-  private piece(key: string, value: string, send: Streamed["send"]) {
-    const text = this.streamed.get(key) ?? { sent: "", held: "", send }
+  private piece(key: string, id: string, value: string, send: Streamed["send"]) {
+    // The paragraphs of a thought make one text. What is still held back of an
+    // earlier one goes before this one.
+    for (const [from, earlier] of this.streamed)
+      if (from !== key && earlier.id === id && earlier.held) {
+        earlier.send(this.ids.rest(earlier.held))
+        earlier.sent += earlier.held
+        earlier.held = ""
+      }
+    const text = this.streamed.get(key) ?? { id, sent: "", held: "", send }
     this.streamed.set(key, text)
     const [safe, held] = this.ids.stream(text.held + value)
     text.sent += safe
     text.held = held
     send(safe)
+  }
+
+  /** A text that does not go on, whose end can be a native id cut off. */
+  private whole(text: string) {
+    const [safe, held] = this.ids.stream(text)
+    return safe + this.ids.rest(held)
   }
 
   /**
@@ -320,15 +354,17 @@ export class CodexMessages {
   private finishText(key: string, whole: string, send: Streamed["send"]): string | undefined {
     const { sent, held } = this.streamed.get(key) ?? { sent: "", held: "" }
     this.streamed.delete(key)
-    if (whole.startsWith(sent)) {
-      send(whole.slice(sent.length))
+    const rest = whole.slice(sent.length)
+    // What was held back is in it, as it came or as the whole id.
+    if (whole.startsWith(sent) && (rest.startsWith(held) || rest.startsWith("[session]"))) {
+      send(this.whole(rest))
       return undefined
     }
-    send(released(held))
-    if (whole.endsWith(sent + held)) return whole
+    send(this.ids.rest(held))
+    if (whole.endsWith(sent + held)) return this.whole(whole)
     // The whole can be a shortened copy, so take only its beginning from it.
-    const missing = whole.indexOf(sent.slice(0, 200))
-    return missing > 0 ? whole.slice(0, missing) + sent + released(held) : undefined
+    const missing = whole.indexOf((sent + held).slice(0, 200))
+    return missing > 0 ? whole.slice(0, missing) + sent + this.ids.rest(held) : undefined
   }
 
   private readonly message = (id: string) => (text: string) => this.text("message", id, text)
@@ -352,15 +388,21 @@ export class CodexMessages {
         if (isItem(params)) this.itemCompleted(params.item)
         return true
       case "item/agentMessage/delta":
-        if (isDelta(params)) this.piece(params.itemId, params.delta, this.message(params.itemId))
+        if (isDelta(params)) {
+          const { itemId: id, delta } = params
+          this.piece(id, id, delta, this.message(id))
+        }
         return true
       case "item/commandExecution/outputDelta":
-        if (isDelta(params)) this.piece(params.itemId, params.delta, this.output(params.itemId))
+        if (isDelta(params)) {
+          const { itemId: id, delta } = params
+          this.piece(id, id, delta, this.output(id))
+        }
         return true
       case "item/reasoning/summaryTextDelta":
         if (isDelta(params) && summaryIndex(params)) {
           const { itemId: id, summaryIndex: index, delta } = params
-          this.piece(`${id} summary ${index}`, delta, this.thought(id, index))
+          this.piece(`${id} summary ${index}`, id, delta, this.thought(id, index))
         }
         return true
       case "item/reasoning/textDelta":
@@ -368,7 +410,7 @@ export class CodexMessages {
           const { itemId: id, contentIndex: index, delta } = params
           // The same thought in full. Show it only where there is no summary.
           if (!this.streamed.has(`${id} summary 0`))
-            this.piece(`${id} content ${index}`, delta, this.thought(id, index))
+            this.piece(`${id} content ${index}`, id, delta, this.thought(id, index))
         }
         return true
       case "turn/plan/updated":
@@ -404,9 +446,15 @@ export class CodexMessages {
       // and, for a ChatGPT app, the automatic reviewer. That is their choice.
       // Codex reports the last two, so the transcript can say it.
       case "hook/completed":
-        if (isHook(params) && params.run.eventName === "permissionRequest") this.hookAsked = true
+        if (
+          isHook(params) &&
+          params.run.eventName === "permissionRequest" &&
+          params.run.status === "completed"
+        )
+          this.hooks.add(params.run.id)
         return true
       case "item/autoApprovalReview/started":
+        if (isReview(params)) this.asked.add(params.targetItemId)
         this.notice("warning", "Codex's automatic reviewer is deciding an approval instead of you")
         return true
       default:
@@ -414,20 +462,36 @@ export class CodexMessages {
     }
   }
 
-  /** The user is asked about a tool call, so no hook has answered for them. */
-  userAsked() {
-    this.hookAsked = false
+  /** The user is asked about a call, or it is turned down for them. */
+  userAsked(id: string) {
+    this.asked.add(id)
   }
-  private answeredByHook() {
-    if (!this.hookAsked) return
-    this.hookAsked = false
-    this.notice("info", "A hook in your Codex settings answered an approval request for you")
+  /** The user has allowed for the session what this call does. */
+  userGranted(id: string) {
+    const source = this.tools.get(id)
+    if (source) for (const grant of grants(source)) this.granted.add(grant)
+  }
+  /**
+   * Says so when a hook has allowed a call that has run. Codex reports a hook
+   * that allows just like one that leaves it to others, so this is only known
+   * when there was nobody else.
+   */
+  private allowedByHook(source: ToolItem, title: string | null | undefined) {
+    const { id } = source
+    // Codex puts the call at the end of the run's id.
+    const hooked = [...this.hooks].some(
+      (run) => run.endsWith(`:${id}`) || run.endsWith(`:${id}:retry`)
+    )
+    if (!hooked || this.asked.has(id) || ("status" in source && source.status === "declined"))
+      return
+    const covered = grants(source)
+    if (covered.length && covered.every((grant) => this.granted.has(grant))) return
+    this.notice("info", "A hook in your Codex settings allowed this for you", title)
   }
 
   private itemStarted(source: Item) {
+    if (!isTool(source)) return
     const call = toolCall(this.cwd, source)
-    if (!call) return
-    this.answeredByHook()
     this.tools.set(source.id, source)
     this.update({ sessionUpdate: "tool_call_update", ...call, status: "in_progress" })
   }
@@ -452,8 +516,7 @@ export class CodexMessages {
         })
     }
     const call = toolCall(this.cwd, source)
-    if (!call) return
-    this.answeredByHook()
+    this.allowedByHook(source, call.title)
     this.tools.delete(id)
     const done = source.type === "webSearch" || source.status === "completed"
     const end = (how: Pick<ToolCallUpdate, "rawOutput" | "content"> = {}) =>
@@ -466,10 +529,7 @@ export class CodexMessages {
     switch (source.type) {
       case "commandExecution": {
         const whole = this.finishText(id, source.aggregatedOutput ?? "", this.output(id))
-        const note =
-          !done && this.stopped.get(id) === "ended"
-            ? "\n[Stopped, because it was still running when the turn ended.]\n"
-            : ""
+        const note = !done && this.stopped.get(id) === "ended" ? stoppedNote : ""
         if (whole === undefined) this.text("output", id, note)
         return end({
           ...(typeof source.exitCode === "number"
@@ -495,8 +555,9 @@ export class CodexMessages {
       }
       case "mcpToolCall": {
         const parts = source.result?.content ?? []
-        const output =
-          source.error?.message ?? parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n")
+        const output = source.error
+          ? mcpFailure(source.error.message)
+          : parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n")
         end({ rawOutput: output })
         return this.text("output", id, output)
       }
@@ -552,17 +613,21 @@ export class CodexMessages {
 
   /** Called once as each turn ends, whatever ended it. */
   endTurn(cancelled: boolean) {
-    for (const { send, held } of this.streamed.values()) send(released(held))
-    for (const id of this.tools.keys())
+    for (const { send, held } of this.streamed.values()) send(this.ids.rest(held))
+    for (const id of this.tools.keys()) {
+      const stopped = this.stopped.get(id)
+      if (stopped === "ended") this.text("output", id, stoppedNote)
       this.update({
         sessionUpdate: "tool_call_update",
         toolCallId: ToolCallId.make(id),
-        status: cancelled ? "cancelled" : "failed"
+        status: cancelled || stopped ? "cancelled" : "failed"
       })
+    }
     this.tools.clear()
     this.streamed.clear()
     this.parts.clear()
     this.stopped.clear()
-    this.hookAsked = false
+    this.hooks.clear()
+    this.asked.clear()
   }
 }

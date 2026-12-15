@@ -128,23 +128,31 @@ over WebSocket, its SQLite store, and the browser UI.
     to go beyond it), `read-only` (asks before any change) and
     `workspace-never-ask` (what the sandbox stops fails). Every one has a
     sandbox and the user as reviewer. The driver checks what Codex reports back,
-    and ends a session that has another reviewer or a looser mode.
+    also while it opens, and ends a session that has another reviewer or a
+    looser mode. A stricter mode that Codex reports is the limit from then on.
   - The engineer's own Codex settings count in every mode, as they do in Codex.
     What their rules, hooks and MCP settings allow runs without a request, also
     outside the sandbox. So does what is allowed by a project that they told
     Codex to trust, and a session's branch can change that. Never claim that the
-    user approves everything. Codex reports hooks and its own reviewer, so the
-    transcript shows those. It does not report rules.
+    user approves everything. Codex reports its own reviewer, so the transcript
+    shows that. It does not report rules. It reports a hook that allows just
+    like one that leaves it to the user, so the transcript names a hook only
+    where nobody else can have allowed the call.
   - Codex keeps "allow for this session" as long as its process. So a mode that
-    does not allow all that the last one did gets a fresh process at the next
-    turn, which resumes the thread.
+    does not allow all that the last one did needs a fresh process. The driver
+    sends `retired`, and the session manager opens the next one. A
+    `DriverSession` is one process for its whole life.
+  - A request to approve an MCP tool does not name the call. The driver asks the
+    user only when exactly one running call has the server, the tool and the
+    arguments of the request, and declines otherwise.
   - A turn ends once its commands have. Codex itself leaves them running, after
     an interrupt and after a normal end. `thread/backgroundTerminals/clean` has
     it stop them, and is the only use of its experimental API. If they do not
     end, the driver ends the process. A process that detaches itself into a
     session of its own lives until the agent process is ended.
-  - The text of Codex's errors and warnings can name the account. It goes to the
-    debug log, and the user gets a fixed text for its kind.
+  - The text of Codex's errors and warnings can name the account, also the one
+    for a failed MCP call. It goes to the debug log, and the user gets a fixed
+    text for its kind. What an MCP tool itself answers is shown.
   - Never send `cwd` to `thread/start`: Codex would add the project to the
     trusted ones in the engineer's `config.toml`. It uses the process's folder.
     So a project's own `.codex` settings load only once the engineer trusts the

@@ -5,6 +5,7 @@ import {
   type ToolCallUpdate
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { type CodexMessages, shownCommand } from "./CodexMessages.ts"
 import type { RpcId } from "./CodexRpc.ts"
@@ -29,6 +30,7 @@ const isCommand = Schema.is(
   })
 )
 const isFileChange = Schema.is(Schema.Struct({ ...common, grantRoot: maybe(Schema.String) }))
+const isOfItem = Schema.is(Schema.Struct({ itemId: Schema.NonEmptyString }))
 const isElicitation = Schema.is(
   Schema.Struct({ serverName: Schema.String, message: maybe(Schema.String) })
 )
@@ -41,11 +43,17 @@ const isToolApproval = Schema.is(
     _meta: Schema.Struct({
       codex_approval_kind: Schema.Literal("mcp_tool_call"),
       tool_name: Schema.NonEmptyString,
-      persist: maybe(Schema.Union([Schema.String, Schema.Array(Schema.String)]))
+      persist: maybe(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+      tool_params: maybe(Schema.Json)
     })
   })
 )
 
+/** A request that Codex waits on. */
+interface Pending {
+  readonly toolCallId: ToolCallId
+  readonly no: Schema.Json
+}
 interface Question {
   readonly title: string
   readonly description: string
@@ -95,7 +103,9 @@ const line = (text: string) => {
  * makes none for what the engineer's own rules and hooks already allow.
  */
 export class CodexApprovals {
-  private readonly pending = new Map<RpcId, { readonly toolCallId: ToolCallId; no: Schema.Json }>()
+  private readonly pending = new Map<RpcId, Pending>()
+  /** The MCP calls of this turn that the user was asked about. */
+  private readonly mcpAsked = new Set<string>()
   private readonly ids: NativeIds
   private readonly messages: CodexMessages
   private readonly emit: (event: DriverEvent) => void
@@ -124,6 +134,7 @@ export class CodexApprovals {
     const declined = (title: string, description?: string) => {
       if (tell) this.messages.notice("warning", title, description)
     }
+    if (isOfItem(params)) this.messages.userAsked(params.itemId)
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const question = this.command(params)
@@ -229,13 +240,22 @@ export class CodexApprovals {
   private mcpTool(params: Schema.Json): Question | undefined {
     if (!isToolApproval(params)) return undefined
     const { serverName: server, _meta: meta } = params
-    const open = new Set([...this.pending.values()].map(({ toolCallId }) => toolCallId))
-    // The request does not name the call. An MCP server can send one that looks
-    // the same, so there has to be a call that waits.
-    const toolCall = this.messages
+    const rawInput = meta.tool_params ?? null
+    // The request does not name its call. An MCP server can also send one that
+    // looks the same. So exactly one call has to be what it describes, and that
+    // one is asked about once.
+    const running = this.messages
       .mcpCalls(server, meta.tool_name)
-      .find(({ toolCallId }) => !open.has(toolCallId))
-    if (!toolCall) return undefined
+      .filter(({ toolCallId }) => !this.mcpAsked.has(toolCallId))
+    const [call, another] = running.filter((each) =>
+      isDeepStrictEqual(each.rawInput ?? null, rawInput)
+    )
+    // It is asked about now, or one of these is turned down.
+    for (const { toolCallId } of call && !another ? [call] : running)
+      this.messages.userAsked(toolCallId)
+    if (!call || another) return undefined
+    this.mcpAsked.add(call.toolCallId)
+    const toolCall = { ...call, rawInput }
     return {
       title: `Let ${line(server)} run ${line(meta.tool_name)}?`,
       description: "MCP servers run outside Codex's sandbox.",
@@ -255,8 +275,8 @@ export class CodexApprovals {
     // tool call. So a second one at the same time gets an id of its own.
     const taken = [...this.pending.values()].some((p) => p.toolCallId === toolCall.toolCallId)
     const toolCallId = taken ? ToolCallId.make(`${toolCall.toolCallId}/${id}`) : toolCall.toolCallId
-    this.pending.set(id, { toolCallId, no: answers.no })
-    this.messages.userAsked()
+    const request: Pending = { toolCallId, no: answers.no }
+    this.pending.set(id, request)
     const options: PermissionRequest["options"] = [
       { optionId: "reject_once", kind: "reject_once", name: "Reject" },
       { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
@@ -282,9 +302,14 @@ export class CodexApprovals {
       subject: { type: "tool_call", toolCall: { ...toolCall, toolCallId, status: "paused" } },
       options,
       answer: (outcome) =>
-        Effect.suspend(() =>
-          this.pending.delete(id) ? this.respond(id, decide(outcome)) : Effect.void
-        )
+        Effect.suspend(() => {
+          // Only this very request, and only while Codex still waits for it.
+          if (this.pending.get(id) !== request) return Effect.void
+          this.pending.delete(id)
+          const decision = decide(outcome)
+          if (decision === answers.always) this.messages.userGranted(toolCall.toolCallId)
+          return this.respond(id, decision)
+        })
     })
     return Effect.void
   }
@@ -299,6 +324,7 @@ export class CodexApprovals {
 
   /** Turns down whatever is open, because its turn stops or has ended. */
   withdraw() {
+    this.mcpAsked.clear()
     const open = [...this.pending]
     for (const [id] of open) this.resolved(id)
     return Effect.forEach(open, ([id, { no }]) => this.respond(id, no), { discard: true })
