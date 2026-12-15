@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
 import { ProjectId, SessionId } from "./Ids.ts"
 import { Project, Session } from "./Session.ts"
@@ -56,6 +56,23 @@ describe("Projects and sessions", () => {
     })
   )
 
+  it.effect("keeps a list readable when a newer version adds an agent or a checkout type", () =>
+    Effect.gen(function* () {
+      const future = { type: "container", path: "/trees/2", image: "node" }
+      const list = [session, { ...session, agent: "gemini" }, { ...session, checkout: future }]
+      const schema = Schema.Array(Session)
+      const decoded = yield* Schema.decodeUnknownEffect(schema)(list)
+      assert.deepStrictEqual(decoded[2]?.checkout, {
+        type: "unknown",
+        path: "/trees/2",
+        raw: future
+      })
+      assert.deepStrictEqual<unknown>(yield* Schema.encodeEffect(schema)(decoded), list)
+      yield* assertRejected(Session, { ...session, checkout: { type: "container" } })
+      yield* assertRejected(Session, { ...session, checkout: { ...future, type: "unknown" } })
+    })
+  )
+
   it("exposes only public session fields, excluding driver ids", () => {
     assert.deepStrictEqual(Object.keys(Session.fields).toSorted(), [
       "agent",
@@ -84,7 +101,7 @@ describe("Projects and sessions", () => {
       yield* assertRejected(Session, { ...session, headCursor: -1 })
       yield* assertEncodeRejected(Session, { ...session, closedAt: -1 })
       yield* assertEncodeRejected(Project, { ...project, removedAt: 0.5 })
-      yield* assertRejected(Session, { ...session, agent: "other" })
+      yield* assertRejected(Session, { ...session, agent: 1 })
       yield* assertRejected(Session, { ...session, config: { model: "default" } })
     })
   )

@@ -1,5 +1,5 @@
-import { describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
 import { PermissionRequestId, SessionId, ToolCallId } from "./Ids.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
@@ -34,6 +34,17 @@ describe("Permissions", () => {
     assertRoundTrip(PermissionRequest, {
       ...request,
       options: [...request.options, { optionId: "day", name: "Allow today", kind: "allow_day" }]
+    })
+  )
+
+  it.effect("keeps a request about a subject from a newer version", () =>
+    Effect.gen(function* () {
+      const subject = { type: "plan", plan: "Rewrite it" }
+      const { subject: kept } = yield* Schema.decodeUnknownEffect(PermissionRequest)({
+        ...request,
+        subject
+      })
+      assert.deepStrictEqual(kept, { type: "unknown", raw: subject })
     })
   )
 

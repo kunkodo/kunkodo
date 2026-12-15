@@ -1,5 +1,6 @@
 import { assert, layer } from "@effect/vitest"
 import {
+  AgentError,
   InvalidConfigOption,
   WorktreeError,
   WorktreeHasUncommittedChanges
@@ -10,7 +11,7 @@ import { FakeDriver } from "./FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionManager } from "./SessionManager.ts"
-import { newSession, quiet, TestManager, transcript } from "./TestManager.ts"
+import { newSession, quiet, TestManager, text, transcript } from "./TestManager.ts"
 import { allow, refuse, seedProject } from "./TestStores.ts"
 
 layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
@@ -238,6 +239,28 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       assert.strictEqual((yield* Effect.flip(remove))._tag, "SessionHasNoWorktree")
       assert.strictEqual(checkouts.worktrees.size, 0)
       assert.deepStrictEqual(yield* transcript(id), ["closed", "info"])
+    })
+  )
+
+  it.effect("keeps a worktree while an agent may still be running in it", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const checkouts = yield* FakeCheckouts
+      const { id } = yield* newSession()
+      yield* manager.prompt(id, text("go"))
+      yield* driver.nextSession
+      const failure = new AgentError({ agent: "claude", message: "It will not end." })
+      driver.failEndLeftovers = failure
+      yield* manager.close(id)
+
+      driver.failEndLeftovers = failure
+      const refused = yield* Effect.flip(manager.removeWorktree(id))
+      assert.strictEqual(refused._tag, "WorktreeError")
+      assert.strictEqual(checkouts.worktrees.size, 1)
+
+      yield* manager.removeWorktree(id)
+      assert.strictEqual(checkouts.worktrees.size, 0)
     })
   )
 

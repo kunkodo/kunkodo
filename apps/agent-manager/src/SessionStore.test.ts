@@ -544,7 +544,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       ]
       yield* sessions.setRunningAgent(one.id, "codex")
       yield* sessions.setRunningAgent(closed.id, "claude")
-      yield* sql`UPDATE sessions SET agent = 'gemini', config = '' WHERE id = ${one.id}`
+      yield* sql`UPDATE sessions SET config = '' WHERE id = ${one.id}`
       yield* sessions.close(closed.id)
       assert.deepStrictEqual(yield* sessions.listWithRunningAgent, [one.id, closed.id])
       assert.strictEqual(yield* sessions.runningAgent(one.id), "codex")
@@ -618,7 +618,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       const project = yield* seedProject()
       const { id } = yield* seedSession(project.id)
       yield* seedPrompt(id, "hello")
-      yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${id}`
+      yield* sql`UPDATE sessions SET config = '' WHERE id = ${id}`
       assert.isFalse(yield* sessions.isClosed(id))
 
       // There is no session to return, before or after.
@@ -657,7 +657,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         return requestId
       })
       const requestId = yield* cutOff
-      yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${id}`
+      yield* sql`UPDATE sessions SET config = '' WHERE id = ${id}`
 
       const envelopes = yield* sessions.recover(id)
 

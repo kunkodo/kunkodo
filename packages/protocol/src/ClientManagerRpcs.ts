@@ -115,25 +115,27 @@ const SessionRpcs = RpcGroup.make(
       idempotencyKey: Schema.optionalKey(IdempotencyKey)
     },
     success: Schema.Struct({ messageId: UserMessageId }),
-    error: Schema.Union([ReadSessionError, SessionClosed, StartAgentError])
+    // An agent that cannot start is not an error: the prompt waits, and a
+    // notice in the log says why.
+    error: Schema.Union([ReadSessionError, SessionClosed])
   }),
   // Stop the running turn and drop every held prompt. Log a notice with
   // the number of prompts dropped.
   Rpc.make("CancelSession", {
     payload: { sessionId: SessionId },
     success: Schema.Void,
-    error: Schema.Union([ReadSessionError, SessionClosed, AgentError])
+    error: Schema.Union([ReadSessionError, SessionClosed])
   }),
   // Closing again returns the original closed session.
   Rpc.make("CloseSession", {
     payload: { sessionId: SessionId },
     success: Session,
-    error: Schema.Union([ReadSessionError, AgentError])
+    error: ReadSessionError
   }),
   Rpc.make("SetSessionConfig", {
     payload: { sessionId: SessionId, configId: ConfigId, value: Schema.NonEmptyString },
     success: Session,
-    error: Schema.Union([ReadSessionError, SessionClosed, StartAgentError, InvalidConfigOption])
+    error: Schema.Union([ReadSessionError, SessionClosed, AgentError, InvalidConfigOption])
   }),
   // Both feeds start strictly after afterCursor (default zero). The head
   // covers the whole log, even when the page is empty or limited.
@@ -156,7 +158,6 @@ const SessionRpcs = RpcGroup.make(
       PermissionRequestNotFound,
       PermissionAlreadyAnswered,
       InvalidPermissionOption,
-      AgentError,
       StoreError
     ])
   }),

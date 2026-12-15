@@ -81,11 +81,11 @@ over WebSocket, its SQLite store, and the browser UI.
     out, so that one bad row does not block the rest. Only its id is logged.
   - A method that reads and then writes, or writes twice, does it in one
     transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
-    once that is committed, so publish what it returns. Calling it inside
+    once that is committed, so wake the subscribers then. Calling it inside
     another transaction is a defect. Where two writes have to be made together,
-    add a store method that makes both. Make the call, the publishing and the
-    use of the result uninterruptible as a whole: an interruption can land
-    between the commit and the return.
+    add a store method that makes both. Make the call, the waking and the use of
+    the result uninterruptible as a whole: an interruption can land between the
+    commit and the return.
   - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
     `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
 

@@ -1,5 +1,5 @@
 import {
-  type Checkout,
+  type KnownCheckout,
   NotGitRepository,
   SessionId,
   WorktreeHasUncommittedChanges
@@ -124,12 +124,12 @@ export class WorktreeFolderError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorktreeFolderError", { message: Schema.String }) {}
 
-export type WorktreeCheckout = Extract<Checkout, { readonly type: "worktree" }>
+export type WorktreeCheckout = Extract<KnownCheckout, { readonly type: "worktree" }>
 
 /** A checkout ready for a session, whichever kind it is. */
 export interface CreatedCheckout {
   /** Goes into the session's record. Its `path` is the session's folder. */
-  readonly checkout: Checkout
+  readonly checkout: KnownCheckout
   /**
    * What the repository's `post-checkout` hook wrote when it failed. The
    * worktree is complete without it, but whatever the hook sets up may not be.
@@ -264,7 +264,7 @@ export class Worktrees extends Context.Service<
       readonly sessionId: SessionId
       readonly projectPath: string
       /** The default is a worktree. */
-      readonly type?: Checkout["type"] | undefined
+      readonly type?: KnownCheckout["type"] | undefined
     }): Effect.Effect<
       CreatedCheckout,
       | NotGitRepository
@@ -891,7 +891,7 @@ export class Worktrees extends Context.Service<
       const create = Effect.fn("Worktrees.create")(function* (options: {
         readonly sessionId: SessionId
         readonly projectPath: string
-        readonly type?: Checkout["type"] | undefined
+        readonly type?: KnownCheckout["type"] | undefined
       }) {
         const repository = yield* resolveProject(options.projectPath)
         if (options.type === "shared") {

@@ -725,7 +725,7 @@ layer(TestManager, { buildPerTest: true })("SessionActors: close", (it) => {
       const { id, projectId } = yield* newSession()
       const agent = yield* startTurn(id)
       yield* manager.prompt(id, text("held"))
-      yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${id}`
+      yield* sql`UPDATE sessions SET config = '' WHERE id = ${id}`
 
       assert.strictEqual((yield* Effect.flip(manager.close(id)))._tag, "StoreError")
 
@@ -2175,7 +2175,7 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
           WHEN OLD.id = ${sql.literal(`'${ids[0]}'`)}
           BEGIN SELECT RAISE(ABORT, 'refused by the test'); END
         `
-        yield* sql`UPDATE sessions SET agent = 'gemini' WHERE id = ${ids[1] ?? ""}`
+        yield* sql`UPDATE sessions SET config = '' WHERE id = ${ids[1] ?? ""}`
         return ids as [SessionId, SessionId, SessionId]
       }).pipe(Effect.provide(managerAt(dataDir)))
 

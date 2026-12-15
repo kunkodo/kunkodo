@@ -44,17 +44,16 @@ const expectedErrors = {
   ],
   ListSessions: ["ProjectNotFound", "StoreError"],
   GetSession: read,
-  PromptSession: [...read, "SessionClosed", ...start],
-  CancelSession: [...read, "SessionClosed", "AgentError"],
-  CloseSession: [...read, "AgentError"],
-  SetSessionConfig: [...read, "SessionClosed", ...start, "InvalidConfigOption"],
+  PromptSession: [...read, "SessionClosed"],
+  CancelSession: [...read, "SessionClosed"],
+  CloseSession: read,
+  SetSessionConfig: [...read, "SessionClosed", "AgentError", "InvalidConfigOption"],
   ReadSessionUpdates: read,
   SessionUpdates: read,
   AnswerPermissionRequest: [
     "PermissionRequestNotFound",
     "PermissionAlreadyAnswered",
     "InvalidPermissionOption",
-    "AgentError",
     "StoreError"
   ],
   ListPendingPermissionRequests: read,
@@ -150,7 +149,7 @@ describe("ClientManagerRpcs", () => {
       const rpc = requests.find((candidate) => candidate._tag === "GetAgentStatus")
       assert.isDefined(rpc)
       yield* assertRoundTrip(rpc.payloadSchema, { agent: "codex" })
-      yield* assertRejected(rpc.payloadSchema, { agent: "other" })
+      yield* assertRejected(rpc.payloadSchema, { agent: 1 })
       yield* assertRoundTrip(rpc.successSchema, {
         found: false,
         requiredVersion: "0.177.4",

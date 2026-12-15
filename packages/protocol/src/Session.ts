@@ -1,5 +1,5 @@
-import { Schema } from "effect"
-import { openEnum } from "./Extensible.ts"
+import { Schema, SchemaGetter } from "effect"
+import { futureTag, openEnum } from "./Extensible.ts"
 import { ProjectId, SessionId } from "./Ids.ts"
 
 /** All protocol timestamps are Unix milliseconds. */
@@ -21,7 +21,8 @@ export const Project = Schema.Struct({
 })
 export type Project = typeof Project.Type
 
-export const AgentKind = Schema.Literals(["claude", "codex"])
+// Open: a client lists the sessions of an agent it has never heard of.
+export const AgentKind = openEnum(["claude", "codex"])
 export type AgentKind = typeof AgentKind.Type
 
 // Only expose the account plan, never credentials or account identifiers.
@@ -55,7 +56,7 @@ export const SessionConfig = Schema.Struct({
 export type SessionConfig = typeof SessionConfig.Type
 
 /** checkout.path is the session's working folder, retained even after removal. */
-export const Checkout = Schema.Union([
+export const KnownCheckout = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("worktree"),
     path: Schema.NonEmptyString,
@@ -63,6 +64,34 @@ export const Checkout = Schema.Union([
     removed: Schema.Boolean
   }),
   Schema.Struct({ type: Schema.Literal("shared"), path: Schema.NonEmptyString })
+])
+export type KnownCheckout = typeof KnownCheckout.Type
+
+// Of whatever type, a checkout has a folder.
+const FutureCheckout = Schema.StructWithRest(
+  Schema.Struct({
+    type: futureTag(KnownCheckout.members.map((checkout) => checkout.fields.type.literal)),
+    path: Schema.NonEmptyString
+  }),
+  [Schema.JsonObject]
+)
+const UnknownCheckout = Schema.Struct({
+  type: Schema.Literal("unknown"),
+  path: Schema.NonEmptyString,
+  raw: FutureCheckout
+})
+export const Checkout = Schema.Union([
+  ...KnownCheckout.members,
+  FutureCheckout.pipe(
+    Schema.decodeTo(UnknownCheckout, {
+      decode: SchemaGetter.transform((raw): typeof UnknownCheckout.Type => ({
+        type: "unknown",
+        path: raw.path,
+        raw
+      })),
+      encode: SchemaGetter.transform(({ raw }) => raw)
+    })
+  )
 ])
 export type Checkout = typeof Checkout.Type
 

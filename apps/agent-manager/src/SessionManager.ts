@@ -5,7 +5,7 @@ import {
   type AgentKind,
   AgentNotLoggedIn,
   type AgentStatus,
-  type Checkout,
+  type KnownCheckout,
   type ConfigId,
   type IdempotencyKey,
   type InvalidConfigOption,
@@ -51,7 +51,7 @@ export interface CreateSession {
   readonly agent: AgentKind
   readonly title?: string
   /** Default `worktree`. */
-  readonly checkout?: Checkout["type"]
+  readonly checkout?: KnownCheckout["type"]
   readonly model?: string
   readonly mode?: string
 }

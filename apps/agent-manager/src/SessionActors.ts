@@ -127,7 +127,11 @@ interface ProcessScopes {
 
 type AttemptError = OpenError | SessionNotFound | SessionClosed | InvalidConfigOption | StoreError
 
-const agentNames: Record<AgentKind, string> = { claude: "Claude", codex: "Codex" }
+const agentNames = new Map<AgentKind, string>([
+  ["claude", "Claude"],
+  ["codex", "Codex"]
+])
+const agentName = (kind: AgentKind) => agentNames.get(kind) ?? kind
 
 const cancelled: PermissionOutcome = { outcome: "cancelled" }
 
@@ -145,11 +149,11 @@ const sameConfig = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && 
 const describe = (error: AttemptError): string => {
   switch (error._tag) {
     case "AgentCliMissing":
-      return `${agentNames[error.agent]} is not installed. Version ${error.requiredVersion} or later is needed.`
+      return `${agentName(error.agent)} is not installed. Version ${error.requiredVersion} or later is needed.`
     case "AgentCliTooOld":
-      return `${agentNames[error.agent]} ${error.foundVersion} is too old. Version ${error.requiredVersion} or later is needed.`
+      return `${agentName(error.agent)} ${error.foundVersion} is too old. Version ${error.requiredVersion} or later is needed.`
     case "AgentNotLoggedIn":
-      return `${agentNames[error.agent]} is not logged in.`
+      return `${agentName(error.agent)} is not logged in.`
     case "AgentError":
       return error.message
     case "InvalidConfigOption":
@@ -479,7 +483,7 @@ export const makeSessionActors = Effect.gen(function* () {
     yield* log.append(actor.id, {
       sessionUpdate: "notice",
       severity: "error",
-      title: `${tried === undefined ? "The agent" : agentNames[tried.agent]} could not start`,
+      title: `${tried === undefined ? "The agent" : agentName(tried.agent)} could not start`,
       description: `${message} The waiting prompts are tried again with your next prompt, when you change the model or mode, or when the Agent Manager restarts.`
     })
   })
@@ -508,7 +512,7 @@ export const makeSessionActors = Effect.gen(function* () {
             yield* log.append(actor.id, {
               sessionUpdate: "notice",
               severity: "warning",
-              title: `${agentNames[agent.kind]} did not accept the change`,
+              title: `${agentName(agent.kind)} did not accept the change`,
               description: `Asked for mode "${asked.mode}" and model "${asked.model ?? "default"}", it is using mode "${taken.mode}" and model "${taken.model ?? "default"}".`
             })
           }
@@ -937,6 +941,9 @@ export const makeSessionActors = Effect.gen(function* () {
    * Looks again once the removal is stored. Such a session needs the folder to
    * start, so its project was registered before that, and is found by one of
    * the two looks. It is too late then to keep the folder, but not to say so.
+   *
+   * Refuses too while an agent of the session may still be running: closing
+   * goes on when it cannot end one, and that agent could be writing here.
    */
   const removeWorktree = Effect.fn("SessionActors.removeWorktree")(function* (
     sessionId: SessionId
@@ -945,7 +952,7 @@ export const makeSessionActors = Effect.gen(function* () {
     yield* Effect.gen(function* () {
       const { projectId, checkout, closedAt } = yield* sessions.get(sessionId)
       if (closedAt === undefined) return yield* new SessionNotClosed({ sessionId })
-      if (checkout.type === "shared" || checkout.removed) {
+      if (checkout.type !== "worktree" || checkout.removed) {
         return yield* new SessionHasNoWorktree({ sessionId })
       }
       // A session's project is never deleted, only marked removed.
@@ -958,6 +965,18 @@ export const makeSessionActors = Effect.gen(function* () {
           message: `The project "${inside.name}" is registered at ${inside.path}, in this worktree. Remove that project first.`
         })
       }
+      yield* endLeftovers(actor).pipe(
+        Effect.catchTag(["AgentError", "TimeoutError"], (error) =>
+          Effect.logWarning(`Session ${sessionId}: its agent could not be ended`, error).pipe(
+            Effect.andThen(
+              new WorktreeError({
+                message:
+                  "An agent of this session may still be running in the worktree, and could not be ended."
+              })
+            )
+          )
+        )
+      )
       yield* checkouts.remove({ sessionId, projectPath: project.path, checkout })
       yield* locked(actor)(sessions.markWorktreeRemoved(sessionId))
       yield* Effect.gen(function* () {

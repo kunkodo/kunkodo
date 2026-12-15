@@ -57,7 +57,7 @@ export const SessionResumeState = Schema.Struct({
 })
 export type SessionResumeState = typeof SessionResumeState.Type
 
-/** A session after a change, and the updates to publish for it. */
+/** A session after a change, and the updates that were logged for it. */
 export interface SessionChange {
   readonly session: Session
   /** In cursor order. Empty when the session already was as asked. */
@@ -126,7 +126,7 @@ const found = <A>(sessionId: SessionId, row: Option.Option<A>) =>
  *
  * A change to what clients see (config, title, closing, checkout) appends the
  * update that announces it to the session's log in the same transaction, and
- * returns it to be published. A session's `state` works the other way round:
+ * returns it. A session's `state` works the other way round:
  * appending a `state_update` to the `UpdateLog` sets it. Either way the row
  * and the transcript cannot disagree.
  *
@@ -229,7 +229,7 @@ export class SessionStore extends Context.Service<
      * interrupted, so that the agent is told when it is next resumed, however
      * many restarts later; answers its pending permission requests
      * `cancelled`; and ends the turn with an error that tells the user. Works
-     * by id, as `close` does. Returns the updates to publish, none when the
+     * by id, as `close` does. Returns the updates it logged, none when the
      * session is idle.
      *
      * Only for a session that has no turn running.
@@ -241,7 +241,7 @@ export class SessionStore extends Context.Service<
      * Records that the agent lost its own record of the session: forgets the
      * native session id, marks the session so that the agent is told once it
      * has a new one, however many attempts and restarts later, and logs a
-     * notice for the user, in one transaction. Returns the notice to publish.
+     * notice for the user, in one transaction. Returns the notice.
      */
     loseMemory(
       sessionId: SessionId
@@ -590,7 +590,7 @@ export class SessionStore extends Context.Service<
         function* (sessionId: SessionId) {
           const session = yield* load(sessionId)
           if (session.closedAt === undefined) return yield* new SessionNotClosed({ sessionId })
-          if (session.checkout.type === "shared" || session.checkout.removed) {
+          if (session.checkout.type !== "worktree" || session.checkout.removed) {
             return yield* new SessionHasNoWorktree({ sessionId })
           }
           const checkout: Checkout = { ...session.checkout, removed: true }

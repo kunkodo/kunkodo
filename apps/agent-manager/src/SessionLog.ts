@@ -23,7 +23,7 @@ export const internalError = -32603
 /**
  * Runs a store write in a transaction of its own, and dies inside another.
  *
- * What a write returns is published, or handed to a driver, as soon as it
+ * Subscribers are woken, and a prompt is handed to a driver, as soon as a write
  * returns, so it must be committed by then. Inside a caller's transaction it
  * would only be a savepoint, which the caller could still roll back.
  *
@@ -45,11 +45,11 @@ export const ownTransaction =
 export interface DroppedPrompts {
   /** Oldest first. Their content is in the transcript. */
   readonly droppedPrompts: ReadonlyArray<UserMessageId>
-  /** To publish. Empty when nothing was dropped. */
+  /** Empty when nothing was dropped. */
   readonly envelopes: ReadonlyArray<SessionUpdateEnvelope>
 }
 
-/** A cancelled request, and the `permission_resolved` to publish for it. */
+/** A cancelled request, and the `permission_resolved` that was logged for it. */
 export interface CancelledPermission {
   readonly requestId: PermissionRequestId
   readonly envelope: SessionUpdateEnvelope

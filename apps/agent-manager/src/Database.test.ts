@@ -137,7 +137,7 @@ describe("Agent Manager database", () => {
   )
 
   // The stores rely on both. Foreign keys back up their own existence
-  // checks, and FULL makes a committed update durable before it is published.
+  // checks, and FULL makes a committed update durable before it is sent.
   it.effect("enforces foreign keys and syncs every commit", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient

@@ -1,5 +1,5 @@
 import {
-  type Checkout,
+  type KnownCheckout,
   type NotGitRepository,
   type SessionId,
   WorktreeError,
@@ -12,7 +12,7 @@ import { type WorktreeFolderError, Worktrees } from "./Worktrees.ts"
 
 /** A checkout ready for a session, whichever kind it is. */
 export interface CreatedCheckout {
-  readonly checkout: Checkout
+  readonly checkout: KnownCheckout
   /**
    * What the repository's `post-checkout` hook wrote when it failed. The
    * checkout can be used all the same.
@@ -65,7 +65,7 @@ export class SessionCheckouts extends Context.Service<
       readonly sessionId: SessionId
       /** The project's repository. */
       readonly projectPath: string
-      readonly type: Checkout["type"]
+      readonly type: KnownCheckout["type"]
     }): Effect.Effect<CreatedCheckout, NotGitRepository | WorktreeError>
     /**
      * Removes a closed session's worktree. Refuses when that would lose work.
@@ -75,7 +75,7 @@ export class SessionCheckouts extends Context.Service<
     remove(options: {
       readonly sessionId: SessionId
       readonly projectPath: string
-      readonly checkout: Extract<Checkout, { readonly type: "worktree" }>
+      readonly checkout: Extract<KnownCheckout, { readonly type: "worktree" }>
     }): Effect.Effect<void, WorktreeHasUncommittedChanges | WorktreeError>
   }
 >()("kunkodo/agent-manager/SessionCheckouts") {

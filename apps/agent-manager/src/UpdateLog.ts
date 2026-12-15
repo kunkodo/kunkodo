@@ -68,7 +68,7 @@ const unreadablePrompt: SessionUpdate = {
   title: "A waiting prompt could not be read, and was not sent"
 }
 
-/** A prompt to hand to the driver now, and the `running` update to publish. */
+/** A prompt to hand to the driver now, and the `running` update that was logged. */
 export interface DispatchedPrompt extends AcceptedPrompt {
   readonly envelope: SessionUpdateEnvelope
 }
@@ -143,12 +143,11 @@ const decodeRow = Effect.fnUntraced(function* (sessionId: SessionId, row: typeof
  * Each update gets the session's next cursor: 1, 2, 3 and so on, with no gaps,
  * however many appends run at once. Rows are never changed or deleted.
  *
- * A write returns once it is committed, so a caller that publishes what it
- * returned never publishes an update a replay could not produce. To keep that
- * true, no write here may be called inside a transaction: it dies if it is.
- * Two things are left to the caller. Publish a session's updates in cursor
- * order. And make the whole of it uninterruptible: the call, publishing, and
- * handing over what it returned. An interruption can arrive after the commit
+ * A write returns once it is committed, so that a subscriber woken then finds
+ * it. To keep that true, no write here may be called inside a transaction: it
+ * dies if it is. The caller wakes the subscribers (`UpdateFeed`), and makes the
+ * whole of it uninterruptible: the call, waking them, and handing over what it
+ * returned. An interruption can arrive after the commit
  * and before the call returns, so `restore(call)` inside a mask still loses
  * the result: a dispatched prompt that nobody holds leaves its session
  * `running` until the next start. The session manager makes every write to a
@@ -210,8 +209,8 @@ export class UpdateLog extends Context.Service<
      *
      * A prompt that cannot be read does not block the ones behind it: it is
      * dropped, with an error notice in the log, and the next one is taken.
-     * Publish those notices too. They precede `envelope`, and are all there is
-     * when this returns none.
+     * Those notices precede `envelope`, and are all there is when this returns
+     * none, so wake the subscribers then too.
      *
      * It hands out whatever waits, also right after a cancelled turn. So a
      * cancel or a close first stops calling it, then calls

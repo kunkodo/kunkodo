@@ -57,7 +57,7 @@ const snapshot = <S extends Schema.Codec<unknown, string>>(json: S, value: S["Ty
  * keeps its row and its outcome.
  *
  * Recording a request and answering one each append their update to the
- * session's log in the same transaction, and return it to be published. As in
+ * session's log in the same transaction, and return it. As in
  * `UpdateLog`, they are committed when they return, and die if they are called
  * inside a transaction.
  */

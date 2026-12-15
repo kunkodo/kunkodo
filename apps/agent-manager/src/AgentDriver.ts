@@ -8,6 +8,7 @@ import type {
   InvalidConfigOption,
   PermissionOutcome,
   PermissionRequest,
+  ToolCallSubject,
   Prompt,
   SessionConfig,
   SessionId,
@@ -61,8 +62,9 @@ export type TurnEnded = { readonly type: "turn_ended" } & (
 export type DriverEvent =
   | { readonly type: "native_session_id"; readonly nativeSessionId: string }
   | { readonly type: "update"; readonly update: DriverUpdate }
-  | (Omit<PermissionRequest, "id" | "sessionId"> & {
+  | (Omit<PermissionRequest, "id" | "sessionId" | "subject"> & {
       readonly type: "permission_requested"
+      readonly subject: ToolCallSubject
       readonly answer: (outcome: PermissionOutcome) => Effect.Effect<void>
     })
   | { readonly type: "permission_withdrawn"; readonly toolCallId: ToolCallId }

@@ -1,5 +1,5 @@
 import type {
-  Checkout,
+  KnownCheckout,
   NotGitRepository,
   WorktreeError,
   WorktreeHasUncommittedChanges
@@ -37,7 +37,7 @@ export class FakeCheckouts extends Context.Service<
             return yield* error
           }
           const path = `/data/worktrees/${sessionId}`
-          const checkout: Checkout =
+          const checkout: KnownCheckout =
             type === "shared"
               ? { type, path: projectPath }
               : { type, path, branch: `kunkodo/${sessionId}`, removed: false }
