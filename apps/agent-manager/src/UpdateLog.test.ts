@@ -903,6 +903,22 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
     })
   )
 
+  it.effect("reads a page and its head cursor as of one moment", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const first = yield* log.append(id, chunk("a"))
+
+      const [page] = yield* meanwhile(log.readPage(id, { limit: 10 }), {
+        before: "ORDER BY cursor",
+        other: log.append(id, chunk("b"))
+      })
+
+      assert.deepStrictEqual(page, { updates: [first], headCursor: 1 })
+    })
+  )
+
   it.effect("replays past an entry it cannot read, with an error notice in its place", () =>
     Effect.gen(function* () {
       const log = yield* UpdateLog

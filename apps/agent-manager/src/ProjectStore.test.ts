@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
-import { Array as Arr, Effect, Result } from "effect"
+import { Array as Arr, Cause, Effect, Logger, Result } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -17,6 +18,27 @@ import {
 } from "./TestStores.ts"
 
 layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
+  it.effect("leaves a project it cannot read out of the list, and logs only its id", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore
+      const sql = yield* SqlClient.SqlClient
+      const corrupt = yield* seedProject("/repos/SECRET")
+      const readable = yield* seedProject("/repos/readable")
+      yield* sql`UPDATE projects SET name = '' WHERE id = ${corrupt.id}`
+      const logged: Array<string> = []
+      const logger = Logger.make((entry) => {
+        logged.push(`${String(entry.message)} ${Cause.pretty(entry.cause)}`)
+      })
+
+      const listed = yield* projects.list().pipe(Effect.provide(Logger.layer([logger])))
+
+      assert.deepStrictEqual(listed, [readable])
+      assert.strictEqual(logged.length, 1)
+      assert.include(logged[0], corrupt.id)
+      assert.notInclude(logged[0], "SECRET")
+    })
+  )
+
   it.effect("inserts a project, stamped with the clock's time, and gets it back", () =>
     Effect.gen(function* () {
       const ids = yield* IdGenerator

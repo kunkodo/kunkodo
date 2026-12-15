@@ -11,7 +11,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ownTransaction } from "./SessionLog.ts"
-import { storeFailures } from "./StoreFailure.ts"
+import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const ProjectRow = Schema.Struct({ ...Project.fields, removedAt: Schema.NullOr(Timestamp) })
 
@@ -105,7 +105,7 @@ export class ProjectStore extends Context.Service<
 
       const listRows = SqlSchema.findAll({
         Request: Schema.Boolean,
-        Result: ProjectRow,
+        Result: Schema.Unknown,
         execute: (includeRemoved) =>
           sql`SELECT ${columns} FROM projects
               WHERE removed_at IS NULL OR ${includeRemoved ? 1 : 0}
@@ -165,7 +165,8 @@ export class ProjectStore extends Context.Service<
 
       const list = Effect.fn("ProjectStore.list")(
         function* (options?: { readonly includeRemoved?: boolean }) {
-          return (yield* listRows(options?.includeRemoved ?? false)).map(toProject)
+          const rows = yield* listRows(options?.includeRemoved ?? false)
+          return (yield* readableRows("Project", ProjectRow)(rows)).map(toProject)
         },
         Effect.catchTags(storeFailures("ProjectStore.list"))
       )

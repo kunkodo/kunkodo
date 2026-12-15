@@ -41,9 +41,7 @@ export const StopReason = openEnum([
 export type StopReason = typeof StopReason.Type
 
 const knownStates = new Set<string>(SessionState.members[1].literals)
-const cleanStops = new Set<string>(
-  StopReason.members[1].literals.filter((reason) => reason !== "error")
-)
+const knownStops = new Set<string>(StopReason.members[1].literals)
 
 const KnownUpdate = Schema.Union([
   Schema.Struct({
@@ -58,10 +56,11 @@ const KnownUpdate = Schema.Union([
       // These rules hold between the values this build knows. A state or a stop
       // reason from a newer version may carry whatever that version allows.
       if (!knownStates.has(state)) return true
+      if (stopReason !== undefined && !knownStops.has(stopReason)) return true
       if (state !== "idle" && stopReason !== undefined) return "Only idle can carry a stop reason"
       return (
         error === undefined ||
-        (stopReason !== undefined && !cleanStops.has(stopReason)) ||
+        stopReason === "error" ||
         "Only an error stop can carry error details"
       )
     })

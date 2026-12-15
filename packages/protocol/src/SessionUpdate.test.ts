@@ -196,6 +196,7 @@ describe("Session updates", () => {
           error: { code: 1, message: "Timed out" }
         },
         { sessionUpdate: "state_update", state: "stopping", stopReason: "end_turn" },
+        { sessionUpdate: "state_update", state: "running", stopReason: "paused_turn" },
         {
           sessionUpdate: "state_update",
           state: "failed",

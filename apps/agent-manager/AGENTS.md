@@ -43,8 +43,9 @@ over WebSocket, its SQLite store, and the browser UI.
     `PermissionAlreadyAnswered`), and `StoreError` for a database or schema
     failure. `StoreError` carries the operation and the kind of failure; the
     cause is logged here and not sent (`src/StoreFailure.ts`). A transcript
-    entry that cannot be decoded is the exception: it is replayed as an error
-    `notice`, so that it does not block the rest.
+    entry that cannot be decoded is replayed as an error `notice` instead, and
+    the lists of projects, sessions and pending permissions leave such a row
+    out, so that one bad row does not block the rest. Only its id is logged.
   - A method that reads and then writes, or writes twice, does it in one
     transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
     once that is committed, so publish what it returns. Calling it inside
