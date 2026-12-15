@@ -25,7 +25,7 @@ import {
   storesAt,
   tempDataDir,
   TestStores
-} from "./TestStores.ts"
+} from "./test/TestStores.ts"
 import { type AcceptedPrompt, type LoggedUpdate, maxPageLength, UpdateLog } from "./UpdateLog.ts"
 
 const start = 1_800_000_000_000

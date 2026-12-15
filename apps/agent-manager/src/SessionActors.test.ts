@@ -24,8 +24,8 @@ import {
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentSessionLost } from "./AgentDriver.ts"
-import { FakeCheckouts } from "./FakeCheckouts.ts"
-import { FakeDriver } from "./FakeDriver.ts"
+import { FakeCheckouts } from "./test/FakeCheckouts.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
@@ -42,8 +42,8 @@ import {
   TestManager,
   text,
   transcript
-} from "./TestManager.ts"
-import { allow, interleaved, refuse, tempDataDir } from "./TestStores.ts"
+} from "./test/TestManager.ts"
+import { allow, interleaved, refuse, tempDataDir } from "./test/TestStores.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
 const couldNotStart = "error: Claude could not start"

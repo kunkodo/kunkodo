@@ -4,12 +4,12 @@ import type { PermissionOutcome, SessionId } from "@kunkodo/protocol"
 import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Stream } from "effect"
 import { connect as connectTo } from "node:net"
 import { networkInterfaces } from "node:os"
-import { FakeDriver } from "./FakeDriver.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
 import { Git } from "./Git.ts"
-import { seedRepository, writeFile } from "./TestGit.ts"
-import { asks, brief, ended, says, text } from "./TestManager.ts"
-import { connect, serverAddress, serverAt, statusOf } from "./TestServer.ts"
-import { tempDataDir } from "./TestStores.ts"
+import { seedRepository, writeFile } from "./test/TestGit.ts"
+import { asks, brief, ended, says, text } from "./test/TestManager.ts"
+import { connect, serverAddress, serverAt, statusOf } from "./test/TestServer.ts"
+import { tempDataDir } from "./test/TestStores.ts"
 
 type Client = Effect.Success<ReturnType<typeof connect>>
 

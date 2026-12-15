@@ -5,7 +5,7 @@ import type {
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
 import { Context, Effect, Layer } from "effect"
-import { SessionCheckouts } from "./SessionCheckouts.ts"
+import { SessionCheckouts } from "../SessionCheckouts.ts"
 
 interface Controls {
   /** The worktrees that exist. */

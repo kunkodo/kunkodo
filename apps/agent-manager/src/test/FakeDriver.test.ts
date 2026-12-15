@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { it } from "@effect/vitest"
 import { AgentError, AgentNotLoggedIn, SessionId, UserMessageId } from "@kunkodo/protocol"
 import { Effect, Stream } from "effect"
-import type { DriverTurn } from "./AgentDriver.ts"
+import type { DriverTurn } from "../AgentDriver.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 
 const turn: DriverTurn = {

@@ -7,7 +7,13 @@ import {
   type SessionId
 } from "@kunkodo/protocol"
 import { type Cause, Context, Effect, Layer, Queue, Stream } from "effect"
-import type { AgentDriver, DriverEvent, DriverTurn, OpenError, OpenOptions } from "./AgentDriver.ts"
+import type {
+  AgentDriver,
+  DriverEvent,
+  DriverTurn,
+  OpenError,
+  OpenOptions
+} from "../AgentDriver.ts"
 
 export interface FakeSession {
   readonly options: OpenOptions

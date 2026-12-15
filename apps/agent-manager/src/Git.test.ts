@@ -1,8 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect, Fiber, FileSystem, Path } from "effect"
 import { Git, GitCommandFailed, GitNotInstalled } from "./Git.ts"
-import { seedRepository, tempFolder, testGit, waitForFile } from "./TestGit.ts"
-import { interleaved } from "./TestStores.ts"
+import { seedRepository, tempFolder, testGit, waitForFile } from "./test/TestGit.ts"
+import { interleaved } from "./test/TestStores.ts"
 
 /** Runs a shell script as a child of git, through an alias, as a hook would be. */
 const runScript = (git: Git["Service"], directory: string, script: string) =>

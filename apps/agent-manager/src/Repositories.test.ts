@@ -10,7 +10,7 @@ import {
   tempFolder,
   testGit,
   writeFile
-} from "./TestGit.ts"
+} from "./test/TestGit.ts"
 
 layer(testGit())("Repositories.resolve", (it) => {
   it.effect("finds no repository in a worktree whose repository was moved", () =>

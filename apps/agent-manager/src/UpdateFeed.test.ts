@@ -3,8 +3,8 @@ import { MessageId, type SessionId, type SessionUpdateEnvelope } from "@kunkodo/
 import { Deferred, Effect, Fiber, Layer, References, Stream } from "effect"
 import { IdGenerator } from "./IdGenerator.ts"
 import { SessionStore } from "./SessionStore.ts"
-import { quiet } from "./TestManager.ts"
-import { seedProject, seedSession, TestStores } from "./TestStores.ts"
+import { quiet } from "./test/TestManager.ts"
+import { seedProject, seedSession, TestStores } from "./test/TestStores.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 

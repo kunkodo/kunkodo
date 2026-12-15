@@ -13,12 +13,12 @@ import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import packageJson from "../package.json" with { type: "json" }
-import { FakeCheckouts } from "./FakeCheckouts.ts"
-import { FakeDriver } from "./FakeDriver.ts"
+import { FakeCheckouts } from "./test/FakeCheckouts.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
 import { Git } from "./Git.ts"
 import { Repositories } from "./Repositories.ts"
 import { HideDefects, maxPageSize, RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
-import { isolatedGit, seedRepository, tempFolder, writeFile } from "./TestGit.ts"
+import { isolatedGit, seedRepository, tempFolder, writeFile } from "./test/TestGit.ts"
 import {
   asks,
   brief,
@@ -29,8 +29,8 @@ import {
   startTurn,
   TestManager,
   text
-} from "./TestManager.ts"
-import { refuse, seedProject } from "./TestStores.ts"
+} from "./test/TestManager.ts"
+import { refuse, seedProject } from "./test/TestStores.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
 // The real handlers, manager and stores, with a fake agent and fake worktrees.

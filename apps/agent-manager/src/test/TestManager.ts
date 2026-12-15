@@ -10,15 +10,15 @@ import {
 } from "@kunkodo/protocol"
 import { Duration, Effect, Layer, Stream } from "effect"
 import type { SqlClient } from "effect/sql"
-import type { DriverEvent } from "./AgentDriver.ts"
-import { AgentDrivers } from "./AgentDrivers.ts"
+import type { DriverEvent } from "../AgentDriver.ts"
+import { AgentDrivers } from "../AgentDrivers.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { FakeDriver } from "./FakeDriver.ts"
-import { SessionCheckouts } from "./SessionCheckouts.ts"
-import { type CreateSession, SessionManager } from "./SessionManager.ts"
-import { SessionSettings } from "./SessionSettings.ts"
+import { SessionCheckouts } from "../SessionCheckouts.ts"
+import { type CreateSession, SessionManager } from "../SessionManager.ts"
+import { SessionSettings } from "../SessionSettings.ts"
 import { seedProject, storesAt, TestStores } from "./TestStores.ts"
-import { UpdateFeed } from "./UpdateFeed.ts"
+import { UpdateFeed } from "../UpdateFeed.ts"
 
 const Settings = Layer.succeed(
   SessionSettings,

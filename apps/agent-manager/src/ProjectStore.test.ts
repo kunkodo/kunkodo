@@ -15,7 +15,7 @@ import {
   storesAt,
   tempDataDir,
   TestStores
-} from "./TestStores.ts"
+} from "./test/TestStores.ts"
 
 layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
   it.effect("leaves a project it cannot read out of the list, and logs only its id", () =>

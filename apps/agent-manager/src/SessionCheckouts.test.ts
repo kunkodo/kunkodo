@@ -21,7 +21,7 @@ import {
   TestConfig,
   waitForFile,
   writeFile
-} from "./TestGit.ts"
+} from "./test/TestGit.ts"
 import { Worktrees } from "./Worktrees.ts"
 
 let count = 0

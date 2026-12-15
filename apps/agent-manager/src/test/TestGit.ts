@@ -3,10 +3,10 @@
 // import this.
 import { NodeServices } from "@effect/platform-node"
 import { Effect, FileSystem, Layer, Path } from "effect"
-import { AgentManagerConfig } from "./AgentManagerConfig.ts"
-import { Git } from "./Git.ts"
-import { Repositories } from "./Repositories.ts"
-import { Worktrees } from "./Worktrees.ts"
+import { AgentManagerConfig } from "../AgentManagerConfig.ts"
+import { Git } from "../Git.ts"
+import { Repositories } from "../Repositories.ts"
+import { Worktrees } from "../Worktrees.ts"
 
 /**
  * No config files but the repository's own, so no commit signing, no global

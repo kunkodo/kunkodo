@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { DatabaseLive } from "./Database.ts"
 import { migrations } from "./migrations.ts"
-import { TestConfig, tempDataDir } from "./TestStores.ts"
+import { TestConfig, tempDataDir } from "./test/TestStores.ts"
 
 const TestLive = DatabaseLive.pipe(
   Layer.provideMerge(TestConfig),

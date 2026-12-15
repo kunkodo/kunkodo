@@ -6,13 +6,13 @@ import {
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber, References, Stream } from "effect"
-import { FakeCheckouts } from "./FakeCheckouts.ts"
-import { FakeDriver } from "./FakeDriver.ts"
+import { FakeCheckouts } from "./test/FakeCheckouts.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionManager } from "./SessionManager.ts"
-import { newSession, quiet, TestManager, text, transcript } from "./TestManager.ts"
-import { allow, refuse, seedProject } from "./TestStores.ts"
+import { newSession, quiet, TestManager, text, transcript } from "./test/TestManager.ts"
+import { allow, refuse, seedProject } from "./test/TestStores.ts"
 
 layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
   it.effect("creates a session on a worktree of its own, and starts no agent", () =>

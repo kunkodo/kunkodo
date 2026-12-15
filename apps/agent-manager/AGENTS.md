@@ -238,8 +238,8 @@ over WebSocket, its SQLite store, and the browser UI.
       whose folders are away.
     - `remove` fails and says why when work could be lost. Only files that the
       repository ignores go without a word.
-    - A new way to lose work gets a test in `src/WorktreeSafety.test.ts`,
-      against real git.
+    - A new way to lose work gets a test in `src/Worktrees.test.ts`, against
+      real git.
 - **Sessions:** `SessionManager` has the session and permission operations of
   `ClientManagerRpcs`, with their success and error types.
   - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
@@ -274,20 +274,23 @@ over WebSocket, its SQLite store, and the browser UI.
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
   `dist/server/main.js`, every dependency bundled). The server serves the UI
   from `../public` relative to its own file, so the two must stay side by side.
+- **Test support:** fakes, test layers and helpers shared between test files go
+  in `src/test/`. Only tests import from it. Tests themselves stay next to the
+  file they test.
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory
-  (`src/TestStores.ts`). A store call is too short for two fibers to overlap by
-  accident, so tests of what happens when calls arrive together run them with
-  `interleaved`, or with `meanwhile` to put one between two given statements of
-  the other. `refuse` makes one kind of statement fail, to test that what came
-  before it rolls back. The git services run the real `git` on temporary
-  repositories, without the user's git config (`src/TestGit.ts`). The session
-  manager runs on those stores with `FakeDriver` and `FakeCheckouts`
-  (`src/TestManager.ts`), and its races are swept over every step of the
+  (`src/test/TestStores.ts`). A store call is too short for two fibers to
+  overlap by accident, so tests of what happens when calls arrive together run
+  them with `interleaved`, or with `meanwhile` to put one between two given
+  statements of the other. `refuse` makes one kind of statement fail, to test
+  that what came before it rolls back. The git services run the real `git` on
+  temporary repositories, without the user's git config (`src/test/TestGit.ts`).
+  The session manager runs on those stores with `FakeDriver` and `FakeCheckouts`
+  (`src/test/TestManager.ts`), and its races are swept over every step of the
   operation they race with. The whole server runs on a free port with a fake
-  agent and the real client (`src/TestServer.ts`). Effect builds a layer once
-  per reference, so a test that replaces a service under another must build both
-  itself.
+  agent and the real client (`src/test/TestServer.ts`). Effect builds a layer
+  once per reference, so a test that replaces a service under another must build
+  both itself.
 - **Live check:** run `pnpm --filter @kunkodo/agent-manager live:server [agent]`
   by hand. It takes a real agent through a session on the built server, in
   temporary folders, kills the server mid-turn and starts it again, and starts a
