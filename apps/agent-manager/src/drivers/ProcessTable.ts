@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
 import { readdir, readFile } from "node:fs/promises"
 import { promisify } from "node:util"
@@ -30,15 +30,18 @@ export class ProcessTableError extends Schema.TaggedError<
 /** What ending an agent needs from the operating system. Tests use a fake. */
 export interface ProcessTable {
   /**
-   * The live processes, this user's at least, or only the one asked for.
-   * Zombies are left out: they have already ended.
+   * The live processes, this user's at least. Zombies are left out: they have
+   * already ended. What each row says of its parent holds for the parent's row
+   * too. Fails when a process that is still there cannot be read, since it
+   * could be an agent's, or a hook.
    */
   readonly read: (
-    names: ReadonlyArray<string>,
-    pid?: number
+    names: ReadonlyArray<string>
   ) => Effect.Effect<ReadonlyArray<ProcessRow>, ProcessTableError>
   readonly signal: (pid: number, name: "SIGTERM" | "SIGKILL") => Effect.Effect<void>
 }
+
+const unreadable = () => new ProcessTableError({ message: "could not read the process table" })
 
 // Only the entries asked for leave this file. The rest holds secrets.
 const named = (entries: ReadonlyArray<string>, names: ReadonlyArray<string>) =>
@@ -50,19 +53,17 @@ const run = promisify(execFile)
 // but a line break: ps writes those as \012.
 const line = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)(.*)$/
 
-async function ps(selection: ReadonlyArray<string>) {
+async function ps(...options: ReadonlyArray<string>) {
   const { stdout } = await run(
     "/bin/ps",
-    ["-ww", ...selection, "-o", "pid=,ppid=,stat=,lstart=,command="],
+    ["-ww", "-x", "-U", String(process.getuid?.()), ...options].concat(
+      "-o",
+      "pid=,ppid=,stat=,lstart=,command="
+    ),
     // Start times are compared as text, so fix the language and the time zone:
     // the machine's can change while an agent runs.
     { env: { LC_ALL: "C", TZ: "UTC" }, timeout: 5000, maxBuffer: 64 * 1024 * 1024 }
-  ).catch((error: unknown) => {
-    // It exits 1 when the one process asked for is gone.
-    if (Schema.is(Schema.Struct({ code: Schema.Literal(1), stdout: Schema.Literal("") }))(error))
-      return error
-    throw error
-  })
+  )
   return stdout.split("\n").flatMap((text) => {
     const [, pid, parent, state, started, command] = line.exec(text) ?? []
     return pid && parent && state && started && command !== undefined
@@ -75,89 +76,156 @@ type Listed = Awaited<ReturnType<typeof ps>>
 
 /**
  * macOS prints the environment after the arguments, with a space between any
- * two, so only a second listing without it tells where it begins. It does not
- * say where an entry ends: a value with a space in it reads as two.
+ * two, so only a listing without it tells where it begins. It does not say
+ * where an entry ends: a value with a space in it reads as two.
+ *
+ * `first` and `last` are listings without it, from before and after `full`: a
+ * process can start, or become another program, between two of them. Undefined
+ * when one did so too fast to tell, or is just ending: read them all again.
  */
 export function joinListings(
   names: ReadonlyArray<string>,
   before: number,
-  plain: Listed,
-  full: Listed
-) {
-  const bare = new Map(plain.map((row) => [row.pid, row]))
-  return full.flatMap(({ state, command, ...row }): ProcessRow[] => {
-    if (state.startsWith("Z")) return []
-    const twin = bare.get(row.pid)
-    // Another process, or other arguments, so nothing says what is what.
-    const shown = twin?.started === row.started && command.startsWith(twin.command + " ")
-    return [
-      {
-        ...row,
-        // Start times are in whole seconds.
-        recent: !(Date.parse(row.started + " UTC") + 1000 <= before),
-        environment: shown ? named(command.slice(twin.command.length).split(" "), names) : []
-      }
-    ]
-  })
+  first: Listed,
+  full: Listed,
+  last: Listed
+): ReadonlyArray<ProcessRow> | undefined {
+  const [earlier, later] = [first, last].map(
+    (rows) => new Map(rows.flatMap((row) => (row.state.startsWith("Z") ? [] : [[row.pid, row]])))
+  )
+  const joined: ProcessRow[] = []
+  for (const { state: _, command, ...row } of full) {
+    const now = later?.get(row.pid)
+    // It has ended.
+    if (now?.started !== row.started) continue
+    const bare = [earlier?.get(row.pid), now]
+      .filter((twin) => twin?.started === row.started)
+      .map((twin) => twin?.command ?? "")
+      .filter((shown) => (command + " ").startsWith(shown + " "))
+      .toSorted((a, b) => b.length - a.length)[0]
+    if (bare === undefined) return undefined
+    joined.push({
+      ...row,
+      // Start times are in whole seconds.
+      recent: !(Date.parse(row.started + " UTC") + 1000 <= before),
+      environment: named(command.slice(bare.length).split(" "), names)
+    })
+  }
+  return joined
 }
 
-async function readMac(names: ReadonlyArray<string>, pid?: number) {
-  const before = Date.now()
-  const selection = pid === undefined ? ["-x", "-U", String(process.getuid?.())] : ["-p", `${pid}`]
-  const [plain, full] = await Promise.all([ps(selection), ps(["-E", ...selection])])
-  return joinListings(names, before, plain, full)
+const readMac = (names: ReadonlyArray<string>) =>
+  Effect.tryPromise({
+    try: async () => {
+      const before = Date.now()
+      const first = await ps()
+      // One listing has the parents and the environment of all.
+      const full = await ps("-E")
+      return joinListings(names, before, first, full, await ps())
+    },
+    catch: unreadable
+  }).pipe(Effect.filterOrFail((rows) => rows !== undefined, unreadable))
+
+/** Where Linux shows its processes. Tests use a fake. */
+export interface Proc {
+  readonly list: () => Promise<ReadonlyArray<string>>
+  readonly read: (path: string) => Promise<string>
 }
 
-/** The fields of /proc/<pid>/stat from the state on. */
-const statOf = async (id: string) => {
-  const text = await readFile(`/proc/${id}/stat`, "utf8")
-  // "pid (name) state ppid …": the name can hold spaces and brackets.
-  return text.slice(text.lastIndexOf(")") + 2).split(" ")
-}
+const coded = Schema.is(Schema.Struct({ code: Schema.String }))
+// Hidden: another user's process, or one that shows its environment to nobody.
+const reasonOf = (error: unknown) =>
+  !coded(error)
+    ? "failed"
+    : ["ENOENT", "ESRCH"].includes(error.code)
+      ? "gone"
+      : ["EACCES", "EPERM"].includes(error.code)
+        ? "hidden"
+        : "failed"
+
+/** Looks at each of the processes that is still there. */
+const look = <A>(
+  pids: Iterable<string>,
+  self: (pid: string) => Effect.Effect<A, ReturnType<typeof reasonOf>>
+) =>
+  Effect.forEach(
+    pids,
+    (pid) =>
+      self(pid).pipe(
+        Effect.map((value) => [[pid, value] as const]),
+        Effect.catchIf(
+          (reason) => reason !== "failed",
+          () => Effect.succeed([])
+        )
+      ),
+    { concurrency: "unbounded" }
+  ).pipe(Effect.map((found) => new Map(found.flat())))
 
 /**
  * Linux: /proc rather than ps. A small install may have no ps, its start times
  * can differ by a second between two calls for the same process, and it does
  * not say where an entry of the environment ends.
+ *
+ * At most `limit` files are open at once, however many readings there are.
  */
-async function readLinux(names: ReadonlyArray<string>, pid?: number) {
-  const now = Number((await readFile("/proc/uptime", "utf8")).split(" ")[0])
-  const pids =
-    pid === undefined ? (await readdir("/proc")).filter((name) => /^\d+$/.test(name)) : [`${pid}`]
-  const read = async (id: string): Promise<ProcessRow[]> => {
-    try {
-      const before = await statOf(id)
-      const entries = (await readFile(`/proc/${id}/environ`, "utf8").catch(() => "")).split("\0")
-      const [state = "Z", parent, ...rest] = await statOf(id)
-      const started = rest[17]
-      // Another process has the pid by now, so the environment may be its own.
-      if (!started || started !== before[19] || /[ZX]/.test(state)) return []
-      return [
-        {
-          pid: Number(id),
-          parent: Number(parent),
-          started,
-          // In hundredths of a second since the machine started.
-          recent: !(Number(started) / 100 + 1 <= now),
-          environment: named(entries, names)
-        }
-      ]
-    } catch {
-      // It ended in the meantime.
-      return []
+export const readLinux = (proc: Proc, limit = 32) => {
+  const permits = Semaphore.makeUnsafe(limit)
+  const text = (path: string) =>
+    Effect.tryPromise({ try: () => proc.read(`/proc/${path}`), catch: reasonOf }).pipe(
+      permits.withPermit
+    )
+  /** The fields of its stat file from the state on. */
+  const statOf = (pid: string) =>
+    text(`${pid}/stat`).pipe(
+      Effect.map((stat) => {
+        // "pid (name) state ppid …": the name can hold spaces and brackets.
+        const [state = "Z", parent, ...rest] = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+        return { state, parent: Number(parent), started: rest[17] ?? "" }
+      })
+    )
+  const environmentOf = (pid: string) =>
+    text(`${pid}/environ`).pipe(
+      Effect.map((entries) => entries.split("\0")),
+      Effect.catchIf(
+        (reason) => reason === "hidden",
+        () => Effect.succeed([])
+      )
+    )
+  return Effect.fn("readLinux")(function* (names: ReadonlyArray<string>) {
+    const uptime = Number((yield* text("uptime")).split(" ")[0])
+    const listed = yield* Effect.tryPromise({ try: () => proc.list(), catch: reasonOf })
+    // The files are read one by one, so look three times. A process that is the
+    // same at the first and the last was it in between as well, when its
+    // environment was read, and when others named it as their parent.
+    const first = yield* look(
+      listed.filter((name) => /^\d+$/.test(name)),
+      statOf
+    )
+    const middle = yield* look(first.keys(), (pid) => Effect.all([environmentOf(pid), statOf(pid)]))
+    const last = yield* look(middle.keys(), statOf)
+    const rows: ProcessRow[] = []
+    for (const [pid, [environment, { parent, started }]] of middle) {
+      const now = last.get(pid)
+      if (first.get(pid)?.started !== started || now?.started !== started) continue
+      if (/[ZX]/.test(now.state)) continue
+      rows.push({
+        pid: Number(pid),
+        parent,
+        started,
+        // In hundredths of a second since the machine started.
+        recent: !(Number(started) / 100 + 1 <= uptime),
+        environment: named(environment, names)
+      })
     }
-  }
-  return (await Promise.all(pids.map(read))).flat()
+    return rows
+  }, Effect.mapError(unreadable))
 }
 
-const read = process.platform === "linux" ? readLinux : readMac
-
 export const systemProcesses: ProcessTable = {
-  read: (names, pid) =>
-    Effect.tryPromise({
-      try: () => read(names, pid),
-      catch: () => new ProcessTableError({ message: "Could not read the process table." })
-    }),
+  read:
+    process.platform === "linux"
+      ? readLinux({ list: () => readdir("/proc"), read: (path) => readFile(path, "utf8") })
+      : readMac,
   signal: (pid, name) =>
     Effect.sync(() => {
       try {

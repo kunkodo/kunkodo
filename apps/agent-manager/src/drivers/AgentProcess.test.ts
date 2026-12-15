@@ -3,6 +3,7 @@ import { SessionId } from "@kunkodo/protocol"
 import { Effect, Fiber, Logger } from "effect"
 import { TestClock } from "effect/testing"
 import { spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { agentEnvironment } from "./AgentEnvironment.ts"
 import { endLeftovers, endProcesses, startAgentProcess } from "./AgentProcess.ts"
@@ -26,8 +27,9 @@ function machine(...processes: FakeProcess[]) {
     hangs: false,
     signals: [] as string[],
     logs: [] as string[],
-    /** Runs before each reading: `pid` is set for one of a single process. */
-    beforeRead: (_pid?: number) => {}
+    readings: 0,
+    /** Runs before each reading, with its number. It can throw, so that it fails. */
+    beforeRead: (_reading: number) => {}
   }
   const remove = (pid: number) => {
     if (pid === root.pid) root.exitCode = 0
@@ -36,12 +38,13 @@ function machine(...processes: FakeProcess[]) {
       .map((p) => (p.parent === pid ? { ...p, parent: 1 } : p))
   }
   const table = {
-    read: (_names: ReadonlyArray<string>, pid?: number) =>
-      Effect.sync(() => {
-        state.beforeRead(pid)
-        return state.processes
-          .filter((p) => pid === undefined || p.pid === pid)
-          .map((p): ProcessRow => ({ recent: false, environment: [], ...p }))
+    read: () =>
+      Effect.try({
+        try: () => {
+          state.beforeRead(++state.readings)
+          return state.processes.map((p): ProcessRow => ({ recent: false, environment: [], ...p }))
+        },
+        catch: () => new ProcessTableError({ message: "too many open files" })
       }),
     signal: (pid: number, name: string) =>
       Effect.sync(() => {
@@ -128,8 +131,8 @@ describe("ending an agent's processes", () => {
       const m = machine({ pid: 14, parent: 1, started: "e", environment })
       m.root.exitCode = 1
       // Right before the signal, so after the last look at everything.
-      m.beforeRead = (pid) => {
-        if (pid === 14) m.processes = [{ pid: 14, parent: 1, started: "reused" }]
+      m.beforeRead = (reading) => {
+        if (reading === 2) m.processes = [{ pid: 14, parent: 1, started: "reused" }]
       }
       yield* m.end()
       assert.deepStrictEqual(m.signals, [])
@@ -141,14 +144,68 @@ describe("ending an agent's processes", () => {
       // Reused within the same second. Only the first of the two has the mark.
       const m = machine({ pid: 14, parent: 1, started: "e", recent: true, environment })
       m.root.exitCode = 1
-      m.beforeRead = (pid) => {
-        if (pid === 14) m.processes = [{ pid: 14, parent: 1, started: "e", recent: true }]
+      m.beforeRead = (reading) => {
+        if (reading === 2) m.processes = [{ pid: 14, parent: 1, started: "e", recent: true }]
       }
       yield* m.end()
       assert.deepStrictEqual(m.signals, [])
       assert.deepStrictEqual(m.logs, [
         "Warn: Left processes running that may be an agent's, without proof: 14"
       ])
+    })
+  )
+
+  it.effect("does not take a child for one whose parent it has seen before", () =>
+    Effect.gen(function* () {
+      const parent = { pid: 20, parent: 1, started: "e", recent: true }
+      const child = { pid: 21, parent: 20, started: "e", recent: true }
+      const m = machine({ ...parent, environment }, child)
+      m.root.exitCode = 1
+      // Both pids are somebody else's by now, with the same start time.
+      m.beforeRead = (reading) => {
+        if (reading === 2) m.processes = [parent, child]
+      }
+      yield* m.end()
+      assert.deepStrictEqual(m.signals, [])
+      assert.deepStrictEqual(m.logs, [
+        "Warn: Left processes running that may be an agent's, without proof: 20, 21"
+      ])
+    })
+  )
+
+  it.effect("spares a hook that shows itself as one only right before the signal", () =>
+    Effect.gen(function* () {
+      const m = machine(cli, { pid: 11, parent: 10, started: "b" })
+      m.hangs = true
+      m.beforeRead = (reading) => {
+        if (reading === 3)
+          m.processes = [cli, { pid: 11, parent: 10, started: "b", environment: [mark, "HOOK=1"] }]
+      }
+      yield* m.end()
+      assert.deepStrictEqual(m.signals, ["SIGTERM 10"])
+    })
+  )
+
+  it.effect("tries again when the processes cannot be read, and fails if they never can", () =>
+    Effect.gen(function* () {
+      for (const [failures, ends] of [
+        [2, true],
+        [1000, false]
+      ] as const) {
+        const m = machine({ pid: 14, parent: 1, started: "e", environment })
+        m.beforeRead = (reading) => {
+          if (reading <= failures) throw new Error()
+        }
+        const exit = yield* Effect.exit(m.end(false))
+        assert.strictEqual(exit._tag, ends ? "Success" : "Failure")
+        assert.deepStrictEqual(m.signals, ends ? ["SIGTERM 14"] : [])
+        assert.deepStrictEqual(
+          m.logs,
+          ends
+            ? []
+            : ["Error: Could not confirm that an agent's processes have ended: too many open files"]
+        )
+      }
     })
   )
 
@@ -205,7 +262,9 @@ describe("ending an agent's processes", () => {
       const m = machine({ ...cli, survives: ["SIGTERM", "SIGKILL"] })
       m.hangs = true
       assert.instanceOf(yield* Effect.flip(m.end()), ProcessTableError)
-      assert.deepStrictEqual(m.logs, ["Error: Agent processes do not end: 10"])
+      assert.deepStrictEqual(m.logs, [
+        "Error: Could not confirm that an agent's processes have ended: still running: 10"
+      ])
     })
   )
 
@@ -239,8 +298,17 @@ const standIn = `
   )
   process.stdin.resume().on("end", () => process.exit())
 `
-const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
+// New each time: the same tests may run in another checkout on this machine, and
+// would end these processes.
+const newSessionId = () =>
+  SessionId.make(
+    randomUUID().replace(/^(.{14})4(....)./, (_, start, middle) => `${start}7${middle}8`)
+  )
+const sessionId = newSessionId()
 const keep = ["HOOK"]
+// A process anywhere on the machine can be in between two states.
+const readAll = (names: ReadonlyArray<string>) =>
+  systemProcesses.read(names).pipe(Effect.retry({ times: 5 }))
 
 /** Runs the stand-in, and kills what is left of it when the test ends. */
 const started = Effect.acquireRelease(
@@ -261,7 +329,7 @@ const started = Effect.acquireRelease(
       ...String(printed).trim().split(" ").map(Number),
       Number(agent.child.pid)
     ]
-    const alive = Effect.map(systemProcesses.read([]), (rows) =>
+    const alive = Effect.map(readAll([]), (rows) =>
       pids.map((pid) => rows.some((row) => row.pid === pid))
     )
     return { ...agent, pids, alive }
@@ -290,7 +358,7 @@ describe("with the system's processes", () => {
   it.live("ends the leftovers of a session, and of no other", () =>
     Effect.gen(function* () {
       const { alive, child, pids } = yield* started
-      yield* endLeftovers(SessionId.make("01a27717-87aa-71ce-9bc3-15f47b72d671"), { keep })
+      yield* endLeftovers(newSessionId(), { keep })
       assert.deepStrictEqual(yield* alive, [true, true, true, true, true])
       // The CLI dies, and its child is an orphan.
       child.kill("SIGKILL")
@@ -301,7 +369,7 @@ describe("with the system's processes", () => {
     })
   )
 
-  it.live("reads one process like all of them, and the named variables only", () =>
+  it.live("reads the named variables only, and drops what has ended", () =>
     Effect.gen(function* () {
       const child = yield* Effect.acquireRelease(
         Effect.sync(() =>
@@ -314,9 +382,8 @@ describe("with the system's processes", () => {
       )
       yield* Effect.sleep(1500)
       const names = ["IN_ARGS", "IN_ENV", "A"]
-      const all = (yield* systemProcesses.read(names)).filter((row) => row.pid === child.pid)
-      const one = yield* systemProcesses.read(names, child.pid)
-      assert.deepStrictEqual(all, one)
+      const read = Effect.map(readAll(names), (rows) => rows.filter((row) => row.pid === child.pid))
+      const one = yield* read
       assert.lengthOf(one, 1)
       assert.strictEqual(one[0]?.parent, process.pid)
       assert.isFalse(one[0]?.recent)
@@ -327,7 +394,7 @@ describe("with the system's processes", () => {
       )
       child.kill("SIGKILL")
       yield* Effect.promise(() => once(child, "exit"))
-      assert.deepStrictEqual(yield* systemProcesses.read(names, child.pid), [])
+      assert.deepStrictEqual(yield* read, [])
     })
   )
 

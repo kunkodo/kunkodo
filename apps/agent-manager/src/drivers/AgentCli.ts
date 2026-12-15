@@ -54,7 +54,7 @@ export const endLeftoversOf =
         () =>
           new AgentError({
             agent,
-            message: `Processes that ${name} left behind in this session could not be ended. The Agent Manager's log has their ids.`
+            message: `Could not confirm that everything ${name} left running in this session has ended. The Agent Manager's log says more.`
           })
       )
     )
