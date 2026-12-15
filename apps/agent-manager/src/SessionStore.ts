@@ -352,7 +352,7 @@ export class SessionStore extends Context.Service<
 
       const markWorktreeRemoved = Effect.fn("SessionStore.markWorktreeRemoved")(
         function* (sessionId: SessionId) {
-          const session = yield* get(sessionId)
+          const session = toSession(yield* found(sessionId, yield* find(sessionId)))
           if (session.closedAt === undefined) return yield* new SessionNotClosed({ sessionId })
           if (session.checkout.type === "shared" || session.checkout.removed) {
             return yield* new SessionHasNoWorktree({ sessionId })

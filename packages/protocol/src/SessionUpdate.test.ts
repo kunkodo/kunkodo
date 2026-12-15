@@ -188,6 +188,19 @@ describe("Session updates", () => {
           }
         },
         { sessionUpdate: "state_update", state: "idle", stopReason: "budget" },
+        // What a newer version pairs with its own values is not ours to judge.
+        {
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "timeout",
+          error: { code: 1, message: "Timed out" }
+        },
+        { sessionUpdate: "state_update", state: "stopping", stopReason: "end_turn" },
+        {
+          sessionUpdate: "state_update",
+          state: "failed",
+          error: { code: 1, message: "Agent exited" }
+        },
         { sessionUpdate: "notice", severity: "debug", title: "Done" }
       ].map((update, i) => ({ cursor: i + 1, timestamp: 123, update }))
       const codec = Schema.toCodecJson(Schema.Array(SessionUpdateEnvelope))
@@ -222,6 +235,11 @@ describe("Session updates", () => {
           state: "idle",
           stopReason: "end_turn",
           error: { code: 1, message: "unexpected" }
+        },
+        {
+          sessionUpdate: "state_update",
+          state: "idle",
+          error: { code: 1, message: "no stop reason" }
         },
         { sessionUpdate: "permission_request" },
         { sessionUpdate: "permission_resolved", requestId },

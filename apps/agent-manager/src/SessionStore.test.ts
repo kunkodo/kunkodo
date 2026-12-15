@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import type { Session } from "@kunkodo/protocol"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -238,6 +239,26 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         }
       )
       assert.deepStrictEqual(yield* sessions.get(session.id), updated)
+    })
+  )
+
+  it.effect("names the operation that failed when a stored session cannot be read", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* sql`UPDATE sessions SET checkout = '{}' WHERE id = ${id}`
+
+      for (const [name, attempt] of [
+        ["get", sessions.get(id)],
+        ["setTitle", sessions.setTitle(id, "Fix the build")],
+        ["markWorktreeRemoved", sessions.markWorktreeRemoved(id)]
+      ] as const) {
+        const error = yield* Effect.flip(attempt)
+        assert.strictEqual(error._tag, "StoreError")
+        assert.strictEqual(error.message, `SessionStore.${name}: a value did not match its schema`)
+      }
     })
   )
 

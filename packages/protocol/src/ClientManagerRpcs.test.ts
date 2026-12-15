@@ -172,10 +172,14 @@ describe("ClientManagerRpcs", () => {
         requiredVersion: "0.177.4",
         loggedIn: true
       })
-      for (const variant of rpc.successSchema.members) {
-        assert.isFalse("email" in variant.fields)
-        assert.isFalse("token" in variant.fields)
-      }
+      // Pinned, so that a field naming the account cannot be added unnoticed.
+      assert.deepStrictEqual(
+        rpc.successSchema.members.map((variant) => Object.keys(variant.fields).toSorted()),
+        [
+          ["found", "loggedIn", "requiredVersion"],
+          ["found", "loggedIn", "path", "plan", "requiredVersion", "version"]
+        ]
+      )
     })
   )
 
