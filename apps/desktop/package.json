@@ -8,6 +8,7 @@
   "scripts": {
     "build": "electron-vite build",
     "dev": "electron-vite dev",
+    "test": "vitest run --passWithNoTests",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {

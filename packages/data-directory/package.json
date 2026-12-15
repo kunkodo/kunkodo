@@ -8,6 +8,7 @@
     ".": "./src/DataDirectory.ts"
   },
   "scripts": {
+    "test": "vitest run",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
