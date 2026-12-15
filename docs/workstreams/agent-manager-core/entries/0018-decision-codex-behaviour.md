@@ -29,8 +29,11 @@ What 0008 left open about Codex:
 - **The engineer's own Codex settings can approve in their place:** rules,
   hooks, MCP approval settings, and those of a project they told Codex to trust.
   This is the same as with Claude. The reviewer, the approval policy and the
-  sandbox are always Kunkodo's, and the driver refuses to run if Codex reports
-  looser ones.
+  kind of sandbox are always Kunkodo's, and the driver refuses to run if Codex
+  reports looser ones.
+- **Their settings can also widen the `workspace` sandbox.** Extra writable
+  folders and network access from their `config.toml` apply, and the session
+  does not show that.
 - **A git commit from a worktree asks for approval.** Codex's sandbox keeps the
   main repository's `.git` folder read-only. `workspace-never-ask` cannot
   commit.

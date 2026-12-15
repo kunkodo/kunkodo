@@ -14,8 +14,9 @@ It has three parts:
 - **Clients.** A chat-first app for desktop and web, and a phone app for
   approvals and reading.
 
-The repository is a scaffold: every part exists, with no product features yet.
-The design is in [docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
+The Agent Manager runs Claude Code and Codex sessions and serves them to
+clients, on macOS and Linux. There is no interface for them yet; the other parts
+are scaffolds. The design is in [docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
 
 ## Development
 

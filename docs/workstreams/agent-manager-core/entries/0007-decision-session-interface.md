@@ -34,16 +34,16 @@ is stored beside it and never leaves the driver and the store.
 
 **Operations,** each with its ACP v2 counterpart:
 
-| Operation    | ACP v2                       | What it does                                                                                                                                                                                                                      |
-| ------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `new`        | `session/new`                | Start a session in `cwd` (the worktree, 0001), with initial config.                                                                                                                                                               |
-| `resume`     | `session/resume`             | Reattach a stored session after idle shutdown or a restart. History replay, when a client wants it, comes from the Agent Manager's store, not the driver.                                                                         |
-| `prompt`     | `session/prompt`             | Insert a user message and return its `messageId` at once. Turn progress and its end arrive as updates. A prompt sent while a turn runs is held by the driver and starts the next turn, in the order received; it is not rejected. |
-| `cancel`     | `session/cancel`             | Stop the running turn. Pending permission requests are answered `cancelled`, then the session goes idle with `stopReason: cancelled`.                                                                                             |
-| `close`      | `session/close`              | Cancel as above, then stop the agent process.                                                                                                                                                                                     |
-| `setConfig`  | `session/set_config_option`  | Change a config option. Epic 1 has two: `model` and `mode` (the permission mode).                                                                                                                                                 |
-| `updates`    | `session/update`             | The session's stream of updates (below).                                                                                                                                                                                          |
-| `permission` | `session/request_permission` | Answer a pending permission request with an option id, or `cancelled`.                                                                                                                                                            |
+| Operation    | ACP v2                       | What it does                                                                                                                                                                                                                             |
+| ------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `new`        | `session/new`                | Start a session in `cwd` (the worktree, 0001), with initial config.                                                                                                                                                                      |
+| `resume`     | `session/resume`             | Reattach a stored session after idle shutdown or a restart. History replay, when a client wants it, comes from the Agent Manager's store, not the driver.                                                                                |
+| `prompt`     | `session/prompt`             | Insert a user message and return its `messageId` at once. Turn progress and its end arrive as updates. A prompt sent while a turn runs is held by the Agent Manager and starts the next turn, in the order received; it is not rejected. |
+| `cancel`     | `session/cancel`             | Stop the running turn. Pending permission requests are answered `cancelled`, then the session goes idle with `stopReason: cancelled`.                                                                                                    |
+| `close`      | `session/close`              | Cancel as above, then stop the agent process.                                                                                                                                                                                            |
+| `setConfig`  | `session/set_config_option`  | Change a config option. Epic 1 has two: `model` and `mode` (the permission mode).                                                                                                                                                        |
+| `updates`    | `session/update`             | The session's stream of updates (below).                                                                                                                                                                                                 |
+| `permission` | `session/request_permission` | Answer a pending permission request with an option id, or `cancelled`.                                                                                                                                                                   |
 
 **Updates** are upserts keyed by id, as in v2: an omitted field is unchanged and
 a value replaces it. Epic 1 uses `state_update` (`running`, `idle`,
@@ -65,8 +65,8 @@ declines the one call; the turn carries on. Only the session's owner answers
 
 **Left out of epic 1:** auth methods (the engineer signs in through the CLI; the
 Agent Manager only reports whether a login is present), listing and deleting
-sessions through the driver (the store lists them), titles, fork, rewind,
-elicitation, terminals, `tool_call/cancel` and background work.
+sessions through the driver (the store lists them), titles from the agent, fork,
+rewind, elicitation, terminals, `tool_call/cancel` and background work.
 
 ## Options rejected
 
@@ -87,8 +87,8 @@ elicitation, terminals, `tool_call/cancel` and background work.
 - **Letting a prompt sent mid-turn steer the running turn.** Both CLIs can: the
   Agent SDK may fold a queued user message into the running turn, and Codex has
   `turn/steer`. But they differ in when and how the message lands, and ACP core
-  has no steering. Holding the prompt in the driver until the session is idle
-  behaves the same on both. Steering can be added later as a config option.
+  has no steering. Holding the prompt in the Agent Manager until the session is
+  idle behaves the same on both. Steering can be added later as a config option.
 
 ## Rationale
 

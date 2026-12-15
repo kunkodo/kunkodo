@@ -60,6 +60,8 @@ Left to later epics:
   (0015).
 - The browser page still takes its Coordinator from a `?coordinator=` parameter.
   That has to go before it connects there, or a link could choose it.
+- Joining the pieces of a streamed message in the stored transcript, which 0021
+  asked for (0013).
 - Remote access, and protection from other users of the same machine (0015).
 - Background work, questions from the agent, and approving plans (0017, 0018).
 

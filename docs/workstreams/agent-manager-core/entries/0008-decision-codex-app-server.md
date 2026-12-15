@@ -39,8 +39,8 @@ default to `auto_review`, where a subagent decides.
 
 The mapping onto the session interface (0007):
 
-- `new` is `thread/start` (with `cwd`, `approvalPolicy`, `sandbox`, `model`);
-  `resume` is `thread/resume` with the stored `threadId`.
+- `new` is `thread/start` (with `approvalPolicy`, `sandbox` and `model`, but not
+  `cwd`: see 0018); `resume` is `thread/resume` with the stored `threadId`.
 - `prompt` is `turn/start`. A prompt arriving during a turn is held until
   `turn/completed`.
 - `cancel` is `turn/interrupt` with the running turn's id. The interrupted
@@ -82,9 +82,8 @@ Two risks, for the operator to weigh:
 
 - **app-server is marked "[experimental]"** in the CLI, and methods are removed
   between releases (`thread/rollback` was). Pinning a tested minimum version,
-  generating the protocol types from that version
-  (`codex app-server generate-ts`), and ignoring unknown notifications and item
-  types bounds this.
+  checking each message the driver uses against a schema written for that
+  version, and ignoring unknown notifications and item types bounds this.
 - **Login.** app-server uses the engineer's existing ChatGPT login from
   `CODEX_HOME`. OpenAI's app-server page says "App-server authentication has
   never been permitted for commercial or hosted services", and that a "local or

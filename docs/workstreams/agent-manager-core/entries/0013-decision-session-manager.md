@@ -53,6 +53,12 @@ never writes to the stores.
 grows. This replaces 0021's plan to subscribe, replay, remove duplicates and
 merge.
 
+**Streamed output is not coalesced yet.** 0021 says the server does that,
+because a browser cannot slow a WebSocket down. A subscriber here takes one page
+at a time and holds no more, so a slow client costs no memory. What is left is
+storage: each piece of text is a row in the log, and stays one. Joining them is
+left to a later epic.
+
 ## Options rejected
 
 - **Retrying on a timer.** The usual causes need the user, and a prompt could

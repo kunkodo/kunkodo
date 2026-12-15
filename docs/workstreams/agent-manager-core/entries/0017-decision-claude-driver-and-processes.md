@@ -49,7 +49,10 @@ links:
 - An agent left behind by a killed Agent Manager is ended before its session
   opens a new one.
 - If ending one cannot be confirmed, the session remembers it, and it is tried
-  again at the next start, before the next open and on closing.
+  again at the next start, before the next open, on closing, and before the
+  worktree is removed. The worktree stays if it fails then.
+- Agents run on macOS and Linux only. Windows has neither the signals nor the
+  process table that this relies on, so it needs a design of its own.
 - Helpers started by the engineer's own hooks are left running.
 
 ## Options rejected

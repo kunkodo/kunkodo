@@ -27,7 +27,7 @@ links:
 - **An accepted prompt survives a restart.** A prompt that was still waiting is
   run when the Agent Manager starts again.
 - **Change and record together.** Every change that clients can see is written
-  in one transaction with the update that announces it, and is published only
+  in one transaction with the update that announces it, and clients get it only
   after the commit.
 - **Cursors** start at 1 for each session and have no gaps. The database assigns
   them.
@@ -36,7 +36,9 @@ links:
   notice, and an unreadable session can still be recovered and closed.
 - **The agent's own session id stays private.** Only the stores' restart query
   returns it, never the public session.
-- **One Agent Manager per data directory.**
+- **One Agent Manager per data directory.** It holds its database exclusively,
+  so a second one refuses to start, and other programs cannot open the file
+  while it runs.
 
 ## Options rejected
 

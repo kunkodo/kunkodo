@@ -29,9 +29,9 @@ shape below is the agent's reading of it:
   repository's path. It lives in the Agent Manager's SQLite database (0020) and
   is local to that Agent Manager.
 - `ClientManagerRpcs` gains calls to register, list and remove a project.
-  Registering checks that the path is a git repository. Removing a project
-  deletes only the record, never the repository, and is refused while the
-  project has open sessions.
+  Registering checks that the path is a git repository. Removing a project hides
+  it and keeps its record (0011), never touches the repository, and is refused
+  while the project has open sessions.
 - Creating a session takes a project id. By default the Agent Manager creates
   the session's worktree in its data directory, on a new branch
   `kunkodo/<session id>`; the shared-checkout option runs the session in the

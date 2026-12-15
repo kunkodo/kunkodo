@@ -25,9 +25,10 @@ The protocol between clients and the Agent Manager
 (`packages/protocol/src/ClientManagerRpcs.ts`) follows these rules:
 
 - **A newer Agent Manager never breaks an older client.** Values that an agent
-  or a later version can extend (tool kinds, statuses, stop reasons, states,
-  permission option kinds, content types) accept unknown values and keep them.
-  An unknown kind of update decodes to an `unknown` update that clients skip. A
+  or a later version can extend (agents, checkout types, tool kinds, statuses,
+  stop reasons, states, permission subjects and option kinds, content types)
+  accept unknown values and keep them. A checkout of any type has a folder. An
+  unknown kind of update decodes to an `unknown` update that clients skip. A
   malformed update of a known kind is still an error.
 - **The update log is the whole record.** Besides 0007's updates it carries
   permission requests and their answers, config changes, and changes to the
