@@ -1,10 +1,14 @@
 import {
-  ContentBlock,
+  IdempotencyKey,
+  Prompt,
+  SessionClosed,
   SessionId,
   SessionNotFound,
   SessionState,
   SessionUpdate,
   SessionUpdateEnvelope,
+  type SessionUpdatePage,
+  SessionUpdateRange,
   type StoreError,
   Timestamp,
   UserMessageId
@@ -13,14 +17,11 @@ import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 
-// The key's bounds are the protocol's (`PromptSession.idempotencyKey`).
-const IdempotencyKey = Schema.String.check(Schema.isBetweenCodePoints(1, 255))
-
 /** What `appendUserMessage` takes. */
 export const NewUserMessage = Schema.Struct({
   sessionId: SessionId,
   messageId: UserMessageId,
-  content: Schema.Array(ContentBlock),
+  content: Prompt,
   idempotencyKey: Schema.optionalKey(IdempotencyKey)
 })
 export type NewUserMessage = typeof NewUserMessage.Type
@@ -38,10 +39,11 @@ export type AppendedUserMessage =
   | { readonly duplicate: true; readonly messageId: UserMessageId }
 
 // An envelope as its row. Its decoded type is `SessionUpdateEnvelope`.
+const StoredUpdate = Schema.fromJsonString(SessionUpdate)
 const EnvelopeRow = Schema.Struct({
   cursor: SessionUpdateEnvelope.fields.cursor,
   timestamp: Timestamp,
-  update: Schema.fromJsonString(SessionUpdate)
+  update: StoredUpdate
 })
 
 const Cursor = Schema.Struct({ cursor: Schema.Natural })
@@ -71,7 +73,7 @@ export class UpdateLog extends Context.Service<
     append(
       sessionId: SessionId,
       update: SessionUpdate
-    ): Effect.Effect<SessionUpdateEnvelope, SessionNotFound | StoreError>
+    ): Effect.Effect<SessionUpdateEnvelope, SessionNotFound | SessionClosed | StoreError>
     /**
      * Appends a prompt as a `user_message`. With an idempotency key, the key
      * and the message are written in one transaction, and a retry with the
@@ -80,16 +82,21 @@ export class UpdateLog extends Context.Service<
      */
     appendUserMessage(
       message: NewUserMessage
-    ): Effect.Effect<AppendedUserMessage, SessionNotFound | StoreError>
+    ): Effect.Effect<AppendedUserMessage, SessionNotFound | SessionClosed | StoreError>
     /**
-     * Up to `limit` updates with a cursor greater than `after` (default 0),
+     * Up to `limit` updates with a cursor greater than `afterCursor` (default 0),
      * in cursor order. A session with no updates, or no such session, gives
      * an empty array.
      */
     read(
       sessionId: SessionId,
-      options: { readonly after?: number | undefined; readonly limit: number }
+      options: SessionUpdateRange
     ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
+    /** Catch-up for ReadSessionUpdates. Read the page and head in one snapshot. */
+    readPage(
+      sessionId: SessionId,
+      options: SessionUpdateRange
+    ): Effect.Effect<SessionUpdatePage, SessionNotFound | StoreError>
     /** The cursor of the session's last update, or 0 if it has none. */
     latestCursor(sessionId: SessionId): Effect.Effect<number, StoreError>
   }
@@ -99,26 +106,21 @@ export class UpdateLog extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
+      const headSql = sql`COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = s.id), 0)`
+
       // One statement reads the last cursor and inserts the next, and it
       // inserts nothing when the session does not exist.
       const insertNext = SqlSchema.findOneOption({
         Request: Schema.Struct({
           sessionId: SessionId,
           timestamp: Timestamp,
-          update: Schema.fromJsonString(SessionUpdate)
+          update: StoredUpdate
         }),
         Result: EnvelopeRow,
         execute: ({ sessionId, timestamp, update }) =>
           sql`
             INSERT INTO session_updates (session_id, cursor, timestamp, update_json)
-            SELECT
-              s.id,
-              COALESCE(
-                (SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = s.id),
-                0
-              ) + 1,
-              ${timestamp},
-              ${update}
+            SELECT s.id, ${headSql} + 1, ${timestamp}, ${update}
             FROM sessions s
             WHERE s.id = ${sessionId}
             RETURNING cursor, timestamp, update_json AS "update"
@@ -134,15 +136,14 @@ export class UpdateLog extends Context.Service<
       const findRange = SqlSchema.findAll({
         Request: Schema.Struct({
           sessionId: SessionId,
-          after: Schema.Natural,
-          limit: Schema.Int.check(Schema.isGreaterThan(0))
+          ...SessionUpdateRange.fields
         }),
         Result: EnvelopeRow,
-        execute: ({ sessionId, after, limit }) =>
+        execute: ({ sessionId, afterCursor, limit }) =>
           sql`
             SELECT cursor, timestamp, update_json AS "update"
             FROM session_updates
-            WHERE session_id = ${sessionId} AND cursor > ${after}
+            WHERE session_id = ${sessionId} AND cursor > ${afterCursor ?? 0}
             ORDER BY cursor
             LIMIT ${limit}
           `
@@ -152,10 +153,14 @@ export class UpdateLog extends Context.Service<
         Request: SessionId,
         Result: Cursor,
         execute: (sessionId) =>
-          sql`
-            SELECT COALESCE(MAX(cursor), 0) AS cursor
-            FROM session_updates WHERE session_id = ${sessionId}
-          `
+          sql`SELECT ${headSql} AS cursor FROM sessions s WHERE s.id = ${sessionId}`
+      })
+
+      const findClosed = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({ closedAt: Timestamp }),
+        execute: (id) =>
+          sql`SELECT closed_at AS "closedAt" FROM sessions WHERE id = ${id} AND closed_at IS NOT NULL`
       })
 
       const findPromptKey = SqlSchema.findOneOption({
@@ -188,6 +193,12 @@ export class UpdateLog extends Context.Service<
         update: SessionUpdate,
         timestamp: number
       ) {
+        if (
+          update.sessionUpdate === "user_message" &&
+          Option.isSome(yield* findClosed(sessionId))
+        ) {
+          return yield* new SessionClosed({ sessionId })
+        }
         const row = yield* insertNext({ sessionId, timestamp, update })
         if (Option.isNone(row)) return yield* new SessionNotFound({ sessionId })
         if (update.sessionUpdate === "state_update") {
@@ -217,6 +228,9 @@ export class UpdateLog extends Context.Service<
               return repeated
             }
           }
+          // Historical user_message patches may clear their content. A new
+          // prompt has the stricter RPC contract, checked after deduplication.
+          yield* Schema.encodeEffect(Prompt)(content)
           const now = yield* Clock.currentTimeMillis
           const envelope = yield* appendAt(
             sessionId,
@@ -234,13 +248,21 @@ export class UpdateLog extends Context.Service<
       )
 
       const read = Effect.fn("UpdateLog.read")(
-        function* (
-          sessionId: SessionId,
-          options: { readonly after?: number | undefined; readonly limit: number }
-        ) {
-          return yield* findRange({ sessionId, after: options.after ?? 0, limit: options.limit })
+        function* (sessionId: SessionId, options: SessionUpdateRange) {
+          return yield* findRange({ ...options, sessionId })
         },
         Effect.catchTags(storeFailures("UpdateLog.read"))
+      )
+
+      const readPage = Effect.fn("UpdateLog.readPage")(
+        function* (sessionId: SessionId, options: SessionUpdateRange) {
+          const head = yield* findLatestCursor(sessionId)
+          if (Option.isNone(head)) return yield* new SessionNotFound({ sessionId })
+          const updates = yield* findRange({ ...options, sessionId })
+          return { updates, headCursor: head.value.cursor }
+        },
+        sql.withTransaction,
+        Effect.catchTags(storeFailures("UpdateLog.readPage"))
       )
 
       const latestCursor = Effect.fn("UpdateLog.latestCursor")(
@@ -251,7 +273,7 @@ export class UpdateLog extends Context.Service<
         Effect.catchTags(storeFailures("UpdateLog.latestCursor"))
       )
 
-      return UpdateLog.of({ append, appendUserMessage, read, latestCursor })
+      return UpdateLog.of({ append, appendUserMessage, read, readPage, latestCursor })
     })
   )
 }

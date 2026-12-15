@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
-import { assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
+import { Effect } from "effect"
+import { assertEncodeRejected, assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
 import { ProjectId, SessionId } from "./Ids.ts"
 import { Project, Session } from "./Session.ts"
 
@@ -16,7 +16,7 @@ const session: Session = {
   agent: "claude",
   checkout: { type: "shared", path: project.path },
   state: "idle",
-  closed: false,
+  headCursor: 0,
   config: { model: "default", mode: "default" },
   createdAt: 123,
   updatedAt: 456
@@ -26,6 +26,8 @@ describe("Projects and sessions", () => {
   it.effect("round-trips both agents, checkout modes and all session states", () =>
     Effect.gen(function* () {
       yield* assertRoundTrip(Project, project)
+      yield* assertRoundTrip(Project, { ...project, removedAt: 789 })
+      yield* assertRoundTrip(Session, { ...session, state: "paused", config: { mode: "default" } })
       yield* assertRoundTrip(Session, session)
       yield* assertRoundTrip(Session, { ...session, state: "requires_action" })
       const worktree: Session = {
@@ -39,19 +41,28 @@ describe("Projects and sessions", () => {
       yield* assertRoundTrip(Session, {
         ...worktree,
         state: "idle",
-        closed: true,
+        closedAt: 456,
+        headCursor: 2,
         checkout: { type: "worktree", path: "/trees/1", branch: "kunkodo/1", removed: true }
       })
     })
   )
 
-  it.effect("strips private driver ids when serializing a store row", () =>
-    Effect.gen(function* () {
-      const row = { ...session, driverSessionId: "private", threadId: "private" }
-      const json = yield* Schema.encodeEffect(Schema.toCodecJson(Session))(row)
-      assert.deepStrictEqual(json, session)
-    })
-  )
+  it("exposes only public session fields, excluding driver ids", () => {
+    assert.deepStrictEqual(Object.keys(Session.fields).toSorted(), [
+      "agent",
+      "checkout",
+      "closedAt",
+      "config",
+      "createdAt",
+      "headCursor",
+      "id",
+      "projectId",
+      "state",
+      "title",
+      "updatedAt"
+    ])
+  })
 
   it.effect("rejects incomplete or invalid metadata", () =>
     Effect.gen(function* () {
@@ -61,7 +72,10 @@ describe("Projects and sessions", () => {
         ...session,
         checkout: { type: "worktree", path: "/trees/1" }
       })
-      yield* assertRejected(Session, { ...session, state: "done" })
+      yield* assertRejected(Session, { ...session, state: 1 })
+      yield* assertRejected(Session, { ...session, headCursor: -1 })
+      yield* assertEncodeRejected(Session, { ...session, closedAt: -1 })
+      yield* assertEncodeRejected(Project, { ...project, removedAt: 0.5 })
       yield* assertRejected(Session, { ...session, agent: "other" })
       yield* assertRejected(Session, { ...session, config: { model: "default" } })
     })

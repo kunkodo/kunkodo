@@ -1,28 +1,51 @@
 import { Schema } from "effect"
+import { openEnum } from "./Extensible.ts"
 import { ProjectId, SessionId } from "./Ids.ts"
 
 /** All protocol timestamps are Unix milliseconds. */
 export const Timestamp = Schema.Natural
 
+// Agent Managers run on macOS and Linux. Canonicalization happens on the host.
+export const AbsolutePath = Schema.String.check(Schema.isPattern(/^\//))
+
 export const Project = Schema.Struct({
   id: ProjectId,
   name: Schema.NonEmptyString,
   path: Schema.NonEmptyString,
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  removedAt: Schema.optionalKey(Timestamp)
 })
 export type Project = typeof Project.Type
 
 export const AgentKind = Schema.Literals(["claude", "codex"])
 export type AgentKind = typeof AgentKind.Type
 
-export const SessionState = Schema.Literals(["idle", "running", "requires_action"])
+// Only expose the account plan, never credentials or account identifiers.
+export const AgentStatus = Schema.Union([
+  Schema.Struct({
+    found: Schema.Literal(false),
+    requiredVersion: Schema.NonEmptyString,
+    loggedIn: Schema.Literal(false)
+  }),
+  Schema.Struct({
+    found: Schema.Literal(true),
+    path: AbsolutePath,
+    version: Schema.NonEmptyString,
+    requiredVersion: Schema.NonEmptyString,
+    loggedIn: Schema.Boolean,
+    plan: Schema.optionalKey(Schema.NonEmptyString)
+  })
+])
+export type AgentStatus = typeof AgentStatus.Type
+
+export const SessionState = openEnum(["idle", "running", "requires_action"])
 export type SessionState = typeof SessionState.Type
 
 export const ConfigId = Schema.Literals(["model", "mode"])
 export type ConfigId = typeof ConfigId.Type
 
 export const SessionConfig = Schema.Struct({
-  model: Schema.NonEmptyString,
+  model: Schema.optionalKey(Schema.NonEmptyString),
   mode: Schema.NonEmptyString
 })
 export type SessionConfig = typeof SessionConfig.Type
@@ -47,7 +70,10 @@ export const Session = Schema.Struct({
   title: Schema.optionalKey(Schema.NonEmptyString),
   checkout: Checkout,
   state: SessionState,
-  closed: Schema.Boolean,
+  // Closing is terminal. Idle shutdown leaves the session open for resume.
+  closedAt: Schema.optionalKey(Timestamp),
+  // Last committed update at the time of this snapshot, or zero for an empty log.
+  headCursor: Schema.Natural,
   config: SessionConfig,
   createdAt: Timestamp,
   updatedAt: Timestamp

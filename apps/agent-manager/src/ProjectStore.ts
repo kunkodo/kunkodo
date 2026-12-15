@@ -1,5 +1,7 @@
 import {
+  AbsolutePath,
   Project,
+  ProjectAlreadyRegistered,
   ProjectHasOpenSessions,
   ProjectId,
   ProjectNotFound,
@@ -10,20 +12,15 @@ import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 
-/**
- * Another live project already has this path. It carries that project, so
- * the caller can return it instead of failing. Local to the Agent Manager:
- * the protocol has no error for it.
- */
-export class ProjectPathAlreadyRegistered extends Schema.TaggedError<
-  ProjectPathAlreadyRegistered,
-  { readonly brand: unique symbol }
->()("ProjectPathAlreadyRegistered", { project: Project }) {}
+const ProjectRow = Schema.Struct({ ...Project.fields, removedAt: Schema.NullOr(Timestamp) })
+
+const toProject = ({ removedAt, ...row }: typeof ProjectRow.Type): Project =>
+  removedAt === null ? row : { ...row, removedAt }
 
 const NewProject = Schema.Struct({
   id: ProjectId,
   name: Schema.NonEmptyString,
-  path: Schema.NonEmptyString
+  path: AbsolutePath
 })
 
 const Found = Schema.Struct({ found: Schema.Literal(1) })
@@ -33,8 +30,7 @@ const Found = Schema.Struct({ found: Schema.Literal(1) })
  *
  * Removing a project keeps its row and marks it removed, so that its closed
  * sessions, and their worktrees, still have a project to point at. A removed
- * project is not listed, is not found by `get`, and frees its path for a new
- * registration.
+ * project is hidden by default. Its path is free for a new registration.
  */
 export class ProjectStore extends Context.Service<
   ProjectStore,
@@ -45,7 +41,7 @@ export class ProjectStore extends Context.Service<
      */
     insert(
       project: typeof NewProject.Type
-    ): Effect.Effect<Project, ProjectPathAlreadyRegistered | StoreError>
+    ): Effect.Effect<Project, ProjectAlreadyRegistered | StoreError>
     /** A live project. */
     get(projectId: ProjectId): Effect.Effect<Project, ProjectNotFound | StoreError>
     /**
@@ -53,8 +49,10 @@ export class ProjectStore extends Context.Service<
      * outlived its project and still needs the repository's path.
      */
     getIncludingRemoved(projectId: ProjectId): Effect.Effect<Project, ProjectNotFound | StoreError>
-    /** Live projects, oldest first. */
-    readonly list: Effect.Effect<ReadonlyArray<Project>, StoreError>
+    /** Oldest first. Removed projects are included only on request. */
+    list(options?: {
+      readonly includeRemoved?: boolean
+    }): Effect.Effect<ReadonlyArray<Project>, StoreError>
     /**
      * Removes the record, never the repository. Refused while the project
      * has an open session; the check and the removal are one transaction.
@@ -69,7 +67,7 @@ export class ProjectStore extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
-      const columns = sql`id, name, path, created_at AS "createdAt"`
+      const columns = sql`id, name, path, created_at AS "createdAt", removed_at AS "removedAt"`
 
       const insertRow = SqlSchema.void({
         Request: Schema.Struct({ ...NewProject.fields, createdAt: Timestamp }),
@@ -81,37 +79,39 @@ export class ProjectStore extends Context.Service<
       })
 
       const findLiveByPath = SqlSchema.findOneOption({
-        Request: Schema.NonEmptyString,
-        Result: Project,
+        Request: AbsolutePath,
+        Result: ProjectRow,
         execute: (path) =>
           sql`SELECT ${columns} FROM projects WHERE path = ${path} AND removed_at IS NULL`
       })
 
       const findLive = SqlSchema.findOneOption({
         Request: ProjectId,
-        Result: Project,
+        Result: ProjectRow,
         execute: (id) =>
           sql`SELECT ${columns} FROM projects WHERE id = ${id} AND removed_at IS NULL`
       })
 
       const find = SqlSchema.findOneOption({
         Request: ProjectId,
-        Result: Project,
+        Result: ProjectRow,
         execute: (id) => sql`SELECT ${columns} FROM projects WHERE id = ${id}`
       })
 
-      const listLive = SqlSchema.findAll({
-        Request: Schema.Void,
-        Result: Project,
-        execute: () =>
-          sql`SELECT ${columns} FROM projects WHERE removed_at IS NULL ORDER BY created_at, id`
+      const listRows = SqlSchema.findAll({
+        Request: Schema.Boolean,
+        Result: ProjectRow,
+        execute: (includeRemoved) =>
+          sql`SELECT ${columns} FROM projects
+              WHERE removed_at IS NULL OR ${includeRemoved ? 1 : 0}
+              ORDER BY created_at, id`
       })
 
       const findOpenSession = SqlSchema.findOneOption({
         Request: ProjectId,
         Result: Found,
         execute: (id) =>
-          sql`SELECT 1 AS found FROM sessions WHERE project_id = ${id} AND closed = 0 LIMIT 1`
+          sql`SELECT 1 AS found FROM sessions WHERE project_id = ${id} AND closed_at IS NULL LIMIT 1`
       })
 
       const markRemoved = SqlSchema.void({
@@ -124,7 +124,10 @@ export class ProjectStore extends Context.Service<
         function* (project: typeof NewProject.Type) {
           const existing = yield* findLiveByPath(project.path)
           if (Option.isSome(existing)) {
-            return yield* new ProjectPathAlreadyRegistered({ project: existing.value })
+            return yield* new ProjectAlreadyRegistered({
+              path: existing.value.path,
+              projectId: existing.value.id
+            })
           }
           const created: Project = { ...project, createdAt: yield* Clock.currentTimeMillis }
           yield* insertRow(created)
@@ -138,7 +141,7 @@ export class ProjectStore extends Context.Service<
         function* (projectId: ProjectId) {
           const project = yield* findLive(projectId)
           if (Option.isNone(project)) return yield* new ProjectNotFound({ projectId })
-          return project.value
+          return toProject(project.value)
         },
         Effect.catchTags(storeFailures("ProjectStore.get"))
       )
@@ -147,14 +150,16 @@ export class ProjectStore extends Context.Service<
         function* (projectId: ProjectId) {
           const project = yield* find(projectId)
           if (Option.isNone(project)) return yield* new ProjectNotFound({ projectId })
-          return project.value
+          return toProject(project.value)
         },
         Effect.catchTags(storeFailures("ProjectStore.getIncludingRemoved"))
       )
 
-      const list = listLive(undefined).pipe(
-        Effect.catchTags(storeFailures("ProjectStore.list")),
-        Effect.withSpan("ProjectStore.list")
+      const list = Effect.fn("ProjectStore.list")(
+        function* (options?: { readonly includeRemoved?: boolean }) {
+          return (yield* listRows(options?.includeRemoved ?? false)).map(toProject)
+        },
+        Effect.catchTags(storeFailures("ProjectStore.list"))
       )
 
       const remove = Effect.fn("ProjectStore.remove")(

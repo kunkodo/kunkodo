@@ -38,13 +38,13 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
   it.effect("lists projects oldest first", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectStore
-      assert.deepStrictEqual(yield* projects.list, [])
+      assert.deepStrictEqual(yield* projects.list(), [])
 
       const first = yield* seedProject("/repos/first")
       yield* TestClock.adjust("1 second")
       const second = yield* seedProject("/repos/second")
 
-      assert.deepStrictEqual(yield* projects.list, [first, second])
+      assert.deepStrictEqual(yield* projects.list(), [first, second])
     })
   )
 
@@ -72,10 +72,11 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
         projects.insert({ id: yield* ids.projectId, name: "again", path: "/repos/kunkodo" })
       )
 
-      assert.strictEqual(error._tag, "ProjectPathAlreadyRegistered")
-      if (error._tag !== "ProjectPathAlreadyRegistered") return
-      assert.deepStrictEqual(error.project, existing)
-      assert.deepStrictEqual(yield* projects.list, [existing])
+      assert.strictEqual(error._tag, "ProjectAlreadyRegistered")
+      if (error._tag !== "ProjectAlreadyRegistered") return
+      assert.strictEqual(error.projectId, existing.id)
+      assert.strictEqual(error.path, existing.path)
+      assert.deepStrictEqual(yield* projects.list(), [existing])
     })
   )
 
@@ -96,36 +97,41 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
         )
       )
 
-      const registered = yield* projects.list
+      const registered = yield* projects.list()
       assert.strictEqual(registered.length, 1)
       assert.strictEqual(results.filter(Result.isSuccess).length, 1)
       // Every other registration is told which project has the path.
       for (const result of results) {
         if (Result.isSuccess(result)) continue
-        assert.strictEqual(result.failure._tag, "ProjectPathAlreadyRegistered")
-        if (result.failure._tag !== "ProjectPathAlreadyRegistered") continue
-        assert.deepStrictEqual(result.failure.project, registered[0])
+        assert.strictEqual(result.failure._tag, "ProjectAlreadyRegistered")
+        if (result.failure._tag !== "ProjectAlreadyRegistered") continue
+        assert.strictEqual(result.failure.projectId, registered[0]?.id)
+        assert.strictEqual(result.failure.path, registered[0]?.path)
       }
     })
   )
 
-  it.effect("removes a project's record and frees its path", () =>
+  it.effect("hides removed projects by default and frees their paths", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectStore
       const kept = yield* seedProject("/repos/kept")
       const removed = yield* seedProject("/repos/removed")
 
+      yield* TestClock.setTime(123)
       yield* projects.remove(removed.id)
+      const tombstone = { ...removed, removedAt: 123 }
+      assert.deepStrictEqual(yield* projects.list({ includeRemoved: true }), [kept, tombstone])
+      assert.deepStrictEqual(yield* projects.list({ includeRemoved: false }), [kept])
 
-      assert.deepStrictEqual(yield* projects.list, [kept])
+      assert.deepStrictEqual(yield* projects.list(), [kept])
       assert.strictEqual((yield* Effect.flip(projects.get(removed.id)))._tag, "ProjectNotFound")
       assert.strictEqual((yield* Effect.flip(projects.remove(removed.id)))._tag, "ProjectNotFound")
       // Still there for a closed session that needs the repository's path.
-      assert.deepStrictEqual(yield* projects.getIncludingRemoved(removed.id), removed)
+      assert.deepStrictEqual(yield* projects.getIncludingRemoved(removed.id), tombstone)
 
       const again = yield* seedProject("/repos/removed")
       assert.notStrictEqual(again.id, removed.id)
-      assert.deepStrictEqual(yield* projects.list, [kept, again])
+      assert.deepStrictEqual(yield* projects.list(), [kept, again])
     })
   )
 
@@ -149,7 +155,7 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
       // Once its last open session is closed, it can go. Its sessions stay.
       yield* sessions.close(open.id)
       yield* projects.remove(project.id)
-      assert.deepStrictEqual(yield* projects.list, [])
+      assert.deepStrictEqual(yield* projects.list(), [])
       assert.strictEqual((yield* sessions.list({ projectId: project.id })).length, 2)
       assert.strictEqual((yield* sessions.get(open.id)).projectId, project.id)
     })
@@ -179,7 +185,7 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
           removed === "removed" ? ["refused", "removed"] : ["created", "refused"]
         )
         const open = (yield* sessions.list({ projectId: project.id })).length
-        const live = (yield* projects.list).some((listed) => listed.id === project.id)
+        const live = (yield* projects.list()).some((listed) => listed.id === project.id)
         assert.deepStrictEqual([open, live], removed === "removed" ? [0, false] : [1, true])
       }
     })
@@ -197,7 +203,7 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
 
       assert.strictEqual(error._tag, "StoreError")
       assert.strictEqual(error.message, "ProjectStore.insert: database error (ConstraintError)")
-      assert.deepStrictEqual(yield* projects.list, [project])
+      assert.deepStrictEqual(yield* projects.list(), [project])
     })
   )
 
@@ -212,7 +218,7 @@ layer(TestStores, { buildPerTest: true })("ProjectStore", (it) => {
 
       assert.strictEqual(error._tag, "StoreError")
       assert.strictEqual(error.message, "ProjectStore.insert: a value did not match its schema")
-      assert.deepStrictEqual(yield* projects.list, [])
+      assert.deepStrictEqual(yield* projects.list(), [])
     })
   )
 })
@@ -226,13 +232,14 @@ layer(NodeServices.layer)("ProjectStore on disk", (it) => {
         const projects = yield* ProjectStore
         const first = yield* seedProject("/repos/kept")
         const second = yield* seedProject("/repos/removed")
+        yield* TestClock.setTime(100)
         yield* projects.remove(second.id)
-        return [first, second] as const
+        return [first, { ...second, removedAt: 100 }] as const
       }).pipe(Effect.provide(storesAt(dataDir)))
 
       yield* Effect.gen(function* () {
         const projects = yield* ProjectStore
-        assert.deepStrictEqual(yield* projects.list, [kept])
+        assert.deepStrictEqual(yield* projects.list(), [kept])
         assert.deepStrictEqual(yield* projects.get(kept.id), kept)
         assert.strictEqual((yield* Effect.flip(projects.get(removed.id)))._tag, "ProjectNotFound")
         assert.deepStrictEqual(yield* projects.getIncludingRemoved(removed.id), removed)

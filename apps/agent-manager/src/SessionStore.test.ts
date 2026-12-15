@@ -44,7 +44,7 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         title: "Fix the build",
         checkout: { type: "shared", path: project.path },
         state: "idle",
-        closed: false,
+        headCursor: 0,
         config: { model: "gpt-6.3-astra", mode: "default" },
         createdAt: start,
         updatedAt: start
@@ -52,6 +52,20 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       assert.deepStrictEqual(session, expected)
       // The public session is all `get` returns: no driver id, no restart flag.
       assert.deepStrictEqual(yield* sessions.get(id), expected)
+    })
+  )
+
+  it.effect("keeps the model absent until initialization", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const session = yield* seedSession(project.id, { config: { mode: "default" } })
+      assert.deepStrictEqual((yield* sessions.get(session.id)).config, { mode: "default" })
+      yield* sessions.setConfig(session.id, { model: "opus" })
+      assert.deepStrictEqual((yield* sessions.get(session.id)).config, {
+        mode: "default",
+        model: "opus"
+      })
     })
   )
 
@@ -129,15 +143,13 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         sessions.setConfig(session.id, { model: "opus" }),
         sessions.setConfig(session.id, { mode: "plan" }),
         sessions.setTitle(session.id, "Fix the build"),
-        sessions.markWorktreeRemoved(session.id),
         sessions.close(session.id)
       ])
 
       const after = yield* sessions.get(session.id)
       assert.deepStrictEqual(after.config, { model: "opus", mode: "plan" })
       assert.strictEqual(after.title, "Fix the build")
-      assert.isTrue(after.closed)
-      assert.isTrue(after.checkout.type === "worktree" && after.checkout.removed)
+      assert.strictEqual(after.closedAt, 0)
     })
   )
 
@@ -169,7 +181,11 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       yield* TestClock.adjust("5 seconds")
 
       const closed = yield* sessions.close(session.id)
-      assert.deepStrictEqual(closed, { ...session, closed: true, updatedAt: start + 5000 })
+      assert.deepStrictEqual(closed, {
+        ...session,
+        closedAt: start + 5000,
+        updatedAt: start + 5000
+      })
 
       yield* TestClock.adjust("5 seconds")
       assert.deepStrictEqual(yield* sessions.close(session.id), closed)
@@ -190,12 +206,21 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
           removed: false
         }
       })
+      assert.deepStrictEqual(
+        errorFields(yield* Effect.flip(sessions.markWorktreeRemoved(session.id))),
+        {
+          _tag: "SessionNotClosed",
+          sessionId: session.id
+        }
+      )
+      assert.deepStrictEqual(yield* sessions.get(session.id), session)
+      const closed = yield* sessions.close(session.id)
       yield* TestClock.adjust("5 seconds")
 
       const updated = yield* sessions.markWorktreeRemoved(session.id)
 
       assert.deepStrictEqual(updated, {
-        ...session,
+        ...closed,
         checkout: {
           type: "worktree",
           path: "/data/worktrees/one",
@@ -204,9 +229,14 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
         },
         updatedAt: start + 5000
       })
-      // Removing it again changes nothing.
       yield* TestClock.adjust("5 seconds")
-      assert.deepStrictEqual(yield* sessions.markWorktreeRemoved(session.id), updated)
+      assert.deepStrictEqual(
+        errorFields(yield* Effect.flip(sessions.markWorktreeRemoved(session.id))),
+        {
+          _tag: "SessionHasNoWorktree",
+          sessionId: session.id
+        }
+      )
       assert.deepStrictEqual(yield* sessions.get(session.id), updated)
     })
   )
@@ -220,8 +250,15 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       })
       yield* TestClock.adjust("5 seconds")
 
-      assert.deepStrictEqual(yield* sessions.markWorktreeRemoved(session.id), session)
-      assert.deepStrictEqual(yield* sessions.get(session.id), session)
+      const closed = yield* sessions.close(session.id)
+      assert.deepStrictEqual(
+        errorFields(yield* Effect.flip(sessions.markWorktreeRemoved(session.id))),
+        {
+          _tag: "SessionHasNoWorktree",
+          sessionId: session.id
+        }
+      )
+      assert.deepStrictEqual(yield* sessions.get(session.id), closed)
     })
   )
 
@@ -381,14 +418,15 @@ layer(NodeServices.layer)("SessionStore on disk", (it) => {
         yield* sessions.setNativeSessionId(first.id, "thread_123")
         yield* sessions.setConfig(first.id, { model: "opus" })
         yield* log.append(first.id, { sessionUpdate: "state_update", state: "running" })
-        yield* sessions.markWorktreeRemoved(second.id)
         yield* sessions.close(second.id)
+        yield* sessions.markWorktreeRemoved(second.id)
         return [yield* sessions.get(first.id), yield* sessions.get(second.id)] as const
       }).pipe(Effect.provide(storesAt(dataDir)))
 
       assert.strictEqual(running.state, "running")
       assert.strictEqual(running.config.model, "opus")
-      assert.isTrue(closed.closed)
+      assert.strictEqual(closed.closedAt, start)
+      assert.strictEqual(running.headCursor, 1)
 
       // The process died mid-turn. A new one opens the same database.
       yield* TestClock.adjust("1 minute")

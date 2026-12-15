@@ -2,6 +2,11 @@ import { Schema } from "effect"
 import { PermissionRequestId, ProjectId, SessionId } from "./Ids.ts"
 import { AgentKind, ConfigId } from "./Session.ts"
 
+export class ProjectAlreadyRegistered extends Schema.TaggedError<
+  ProjectAlreadyRegistered,
+  { readonly brand: unique symbol }
+>()("ProjectAlreadyRegistered", { path: Schema.NonEmptyString, projectId: ProjectId }) {}
+
 export class ProjectNotFound extends Schema.TaggedError<
   ProjectNotFound,
   { readonly brand: unique symbol }
@@ -28,6 +33,16 @@ export class SessionNotFound extends Schema.TaggedError<
   sessionId: SessionId
 }) {}
 
+export class SessionNotClosed extends Schema.TaggedError<
+  SessionNotClosed,
+  { readonly brand: unique symbol }
+>()("SessionNotClosed", { sessionId: SessionId }) {}
+
+export class SessionHasNoWorktree extends Schema.TaggedError<
+  SessionHasNoWorktree,
+  { readonly brand: unique symbol }
+>()("SessionHasNoWorktree", { sessionId: SessionId }) {}
+
 export class SessionClosed extends Schema.TaggedError<
   SessionClosed,
   { readonly brand: unique symbol }
@@ -50,6 +65,11 @@ export class InvalidPermissionOption extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("InvalidPermissionOption", { requestId: PermissionRequestId, optionId: Schema.String }) {}
 
+export class AgentNotLoggedIn extends Schema.TaggedError<
+  AgentNotLoggedIn,
+  { readonly brand: unique symbol }
+>()("AgentNotLoggedIn", { agent: AgentKind }) {}
+
 export class AgentCliMissing extends Schema.TaggedError<
   AgentCliMissing,
   { readonly brand: unique symbol }
@@ -66,6 +86,11 @@ export class AgentCliTooOld extends Schema.TaggedError<
   foundVersion: Schema.NonEmptyString,
   requiredVersion: Schema.NonEmptyString
 }) {}
+
+export class GitError extends Schema.TaggedError<GitError, { readonly brand: unique symbol }>()(
+  "GitError",
+  { message: Schema.String }
+) {}
 
 export class InvalidConfigOption extends Schema.TaggedError<
   InvalidConfigOption,

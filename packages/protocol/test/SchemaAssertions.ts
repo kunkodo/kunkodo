@@ -17,3 +17,11 @@ export const assertRejected = Effect.fn("assertRejected")(function* (
   const error = yield* Schema.decodeUnknownEffect(schema)(value).pipe(Effect.flip)
   assert.strictEqual(error._tag, "SchemaError")
 })
+
+export const assertEncodeRejected = Effect.fn("assertEncodeRejected")(function* (
+  schema: Schema.Codec<unknown, unknown>,
+  value: unknown
+) {
+  const error = yield* Schema.encodeUnknownEffect(schema)(value).pipe(Effect.flip)
+  assert.strictEqual(error._tag, "SchemaError")
+})

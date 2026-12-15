@@ -5,7 +5,9 @@ import {
   ProjectNotFound,
   type Session,
   SessionConfig,
+  SessionHasNoWorktree,
   SessionId,
+  SessionNotClosed,
   SessionNotFound,
   SessionState,
   type StoreError,
@@ -44,8 +46,7 @@ export const SessionResumeState = Schema.Struct({
 })
 export type SessionResumeState = typeof SessionResumeState.Type
 
-// A session as its row: JSON in TEXT columns, the flag as 0 or 1, and NULL
-// for a missing title. Column names are aliased to these keys.
+// SQLite uses NULL for missing fields and TEXT for JSON columns.
 const SessionRow = Schema.Struct({
   id: SessionId,
   projectId: ProjectId,
@@ -53,17 +54,25 @@ const SessionRow = Schema.Struct({
   title: Schema.NullOr(Schema.NonEmptyString),
   checkout: Schema.fromJsonString(Checkout),
   state: SessionState,
-  closed: Schema.BooleanFromBit,
+  closedAt: Schema.NullOr(Timestamp),
+  headCursor: Schema.Natural,
   config: Schema.fromJsonString(SessionConfig),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
 type SessionRow = typeof SessionRow.Type
 
-const toSession = ({ title, ...row }: SessionRow): Session =>
-  title === null ? row : { ...row, title }
+const toSession = ({ title, closedAt, ...row }: SessionRow): Session => ({
+  ...row,
+  ...(title === null ? {} : { title }),
+  ...(closedAt === null ? {} : { closedAt })
+})
 
-const toRow = (session: Session): SessionRow => ({ ...session, title: session.title ?? null })
+const toRow = (session: Session): SessionRow => ({
+  ...session,
+  title: session.title ?? null,
+  closedAt: session.closedAt ?? null
+})
 
 const Found = Schema.Struct({ found: Schema.Literal(1) })
 
@@ -104,12 +113,13 @@ export class SessionStore extends Context.Service<
     ): Effect.Effect<Session, SessionNotFound | StoreError>
     /** Marks the session closed. Closing a closed session changes nothing. */
     close(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
-    /**
-     * Records that the session's worktree is gone, keeping its path and
-     * branch. A session on the shared checkout has no worktree, and is
-     * returned unchanged.
-     */
-    markWorktreeRemoved(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
+    /** Only a closed session with an existing worktree can lose it. */
+    markWorktreeRemoved(
+      sessionId: SessionId
+    ): Effect.Effect<
+      Session,
+      SessionNotFound | SessionNotClosed | SessionHasNoWorktree | StoreError
+    >
     setNativeSessionId(
       sessionId: SessionId,
       nativeSessionId: string
@@ -142,8 +152,11 @@ export class SessionStore extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
+      // The (session_id, cursor) primary key gives one indexed lookup per
+      // session. The head and the session row share the same SQLite snapshot.
       const columns = sql`
-        id, project_id AS "projectId", agent, title, checkout, state, closed, config,
+        id, project_id AS "projectId", agent, title, checkout, state, closed_at AS "closedAt", config,
+        COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = sessions.id), 0) AS "headCursor",
         created_at AS "createdAt", updated_at AS "updatedAt"
       `
 
@@ -159,10 +172,10 @@ export class SessionStore extends Context.Service<
         execute: (row) =>
           sql`
             INSERT INTO sessions
-              (id, project_id, agent, title, checkout, state, closed, config, created_at, updated_at)
+              (id, project_id, agent, title, checkout, state, closed_at, config, created_at, updated_at)
             VALUES
               (${row.id}, ${row.projectId}, ${row.agent}, ${row.title}, ${row.checkout},
-               ${row.state}, ${row.closed}, ${row.config}, ${row.createdAt}, ${row.updatedAt})
+               ${row.state}, ${row.closedAt}, ${row.config}, ${row.createdAt}, ${row.updatedAt})
           `
       })
 
@@ -172,7 +185,7 @@ export class SessionStore extends Context.Service<
         execute: (row) =>
           sql`
             UPDATE sessions
-            SET title = ${row.title}, checkout = ${row.checkout}, closed = ${row.closed},
+            SET title = ${row.title}, checkout = ${row.checkout}, closed_at = ${row.closedAt},
                 config = ${row.config}, updated_at = ${row.updatedAt}
             WHERE id = ${row.id}
           `
@@ -207,7 +220,7 @@ export class SessionStore extends Context.Service<
         execute: () =>
           sql`
             SELECT ${columns} FROM sessions
-            WHERE closed = 0 AND state <> 'idle'
+            WHERE closed_at IS NULL AND state <> 'idle'
             ORDER BY created_at, id
           `
       })
@@ -258,12 +271,13 @@ export class SessionStore extends Context.Service<
       // the session it was given writes nothing.
       const modify = Effect.fnUntraced(function* (
         sessionId: SessionId,
-        change: (session: Session) => Session
+        change: (session: Session, now: number) => Session
       ) {
         const session = toSession(yield* found(sessionId, yield* find(sessionId)))
-        const changed = change(session)
+        const now = yield* Clock.currentTimeMillis
+        const changed = change(session, now)
         if (changed === session) return session
-        const updated: Session = { ...changed, updatedAt: yield* Clock.currentTimeMillis }
+        const updated: Session = { ...changed, updatedAt: now }
         yield* updateRow(toRow(updated))
         return updated
       })
@@ -278,7 +292,7 @@ export class SessionStore extends Context.Service<
           const session: Session = {
             ...input,
             state: "idle",
-            closed: false,
+            headCursor: 0,
             createdAt: now,
             updatedAt: now
           }
@@ -328,8 +342,8 @@ export class SessionStore extends Context.Service<
 
       const close = Effect.fn("SessionStore.close")(
         function* (sessionId: SessionId) {
-          return yield* modify(sessionId, (session) =>
-            session.closed ? session : { ...session, closed: true }
+          return yield* modify(sessionId, (session, now) =>
+            session.closedAt === undefined ? { ...session, closedAt: now } : session
           )
         },
         sql.withTransaction,
@@ -338,11 +352,18 @@ export class SessionStore extends Context.Service<
 
       const markWorktreeRemoved = Effect.fn("SessionStore.markWorktreeRemoved")(
         function* (sessionId: SessionId) {
-          return yield* modify(sessionId, (session) =>
-            session.checkout.type === "worktree" && !session.checkout.removed
-              ? { ...session, checkout: { ...session.checkout, removed: true } }
-              : session
-          )
+          const session = yield* get(sessionId)
+          if (session.closedAt === undefined) return yield* new SessionNotClosed({ sessionId })
+          if (session.checkout.type === "shared" || session.checkout.removed) {
+            return yield* new SessionHasNoWorktree({ sessionId })
+          }
+          const updated: Session = {
+            ...session,
+            checkout: { ...session.checkout, removed: true },
+            updatedAt: yield* Clock.currentTimeMillis
+          }
+          yield* updateRow(toRow(updated))
+          return updated
         },
         sql.withTransaction,
         Effect.catchTags(storeFailures("SessionStore.markWorktreeRemoved"))

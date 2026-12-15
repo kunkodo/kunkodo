@@ -7,8 +7,8 @@ import { Migrator, SqlClient } from "effect/sql"
  * has shipped, add the next id instead, as `"0006_<name>": Effect.gen(…)`.
  *
  * Conventions: ids are TEXT UUIDv7, timestamps are INTEGER Unix milliseconds,
- * booleans are INTEGER 0 or 1, and JSON goes in TEXT columns that the stores
- * decode with Schema. Tables are STRICT, so SQLite enforces the column types.
+ * and JSON goes in TEXT columns decoded with Schema. Tables are STRICT, so
+ * SQLite enforces the column types.
  */
 export const migrations = Migrator.fromRecord({
   // Registered projects (decision 0010). Removing a project sets
@@ -44,7 +44,7 @@ export const migrations = Migrator.fromRecord({
         title TEXT,
         checkout TEXT NOT NULL,
         state TEXT NOT NULL,
-        closed INTEGER NOT NULL DEFAULT 0,
+        closed_at INTEGER,
         config TEXT NOT NULL,
         native_session_id TEXT,
         interrupted_at INTEGER,

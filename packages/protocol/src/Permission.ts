@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { PermissionRequestId, SessionId } from "./Ids.ts"
-import { ToolCallUpdate } from "./SessionUpdate.ts"
+import { ToolCallUpdate } from "./Content.ts"
 
 export const PermissionOption = Schema.Struct({
   optionId: Schema.NonEmptyString,

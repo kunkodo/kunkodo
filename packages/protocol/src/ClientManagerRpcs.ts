@@ -1,27 +1,33 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
-import { PermissionRequestId, ProjectId, SessionId, UserMessageId } from "./Ids.ts"
+import { IdempotencyKey, PermissionRequestId, ProjectId, SessionId, UserMessageId } from "./Ids.ts"
 import {
   AgentCliMissing,
   AgentCliTooOld,
   AgentError,
+  AgentNotLoggedIn,
+  GitError,
   InvalidConfigOption,
   InvalidPermissionOption,
   NotGitRepository,
   PermissionAlreadyAnswered,
   PermissionRequestNotFound,
+  ProjectAlreadyRegistered,
   ProjectHasOpenSessions,
   ProjectNotFound,
   SessionClosed,
+  SessionHasNoWorktree,
+  SessionNotClosed,
   SessionNotFound,
   StoreError,
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "./ManagerErrors.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
-import { AgentKind, ConfigId, Project, Session } from "./Session.ts"
-import { ContentBlock, SessionUpdateEnvelope } from "./SessionUpdate.ts"
+import { AbsolutePath, AgentKind, AgentStatus, ConfigId, Project, Session } from "./Session.ts"
+import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
 
 /** The server serves only this subset until the session handlers are installed. */
 export const ClientManagerHealthRpcs = RpcGroup.make(
@@ -30,15 +36,16 @@ export const ClientManagerHealthRpcs = RpcGroup.make(
 
 const ProjectRpcs = RpcGroup.make(
   Rpc.make("RegisterProject", {
-    payload: { name: Schema.NonEmptyString, path: Schema.NonEmptyString },
+    payload: { name: Schema.NonEmptyString, path: AbsolutePath },
     success: Project,
-    error: Schema.Union([NotGitRepository, WorktreeError, StoreError])
+    error: Schema.Union([ProjectAlreadyRegistered, NotGitRepository, GitError, StoreError])
   }),
   Rpc.make("ListProjects", {
-    payload: Schema.Void,
+    payload: { includeRemoved: Schema.optionalKey(Schema.Boolean) },
     success: Schema.Array(Project),
     error: StoreError
   }),
+  // Soft removal keeps the project id valid for its closed sessions.
   Rpc.make("RemoveProject", {
     payload: { projectId: ProjectId },
     success: Schema.Void,
@@ -47,9 +54,18 @@ const ProjectRpcs = RpcGroup.make(
 )
 
 const ReadSessionError = Schema.Union([SessionNotFound, StoreError])
-const ControlSessionError = Schema.Union([ReadSessionError, SessionClosed, AgentError])
-const StartAgentError = Schema.Union([AgentCliMissing, AgentCliTooOld, AgentError])
+const StartAgentError = Schema.Union([
+  AgentCliMissing,
+  AgentCliTooOld,
+  AgentNotLoggedIn,
+  AgentError
+])
 const SessionRpcs = RpcGroup.make(
+  Rpc.make("GetAgentStatus", {
+    payload: { agent: AgentKind },
+    success: AgentStatus,
+    error: AgentError
+  }),
   Rpc.make("CreateSession", {
     payload: {
       projectId: ProjectId,
@@ -70,6 +86,7 @@ const SessionRpcs = RpcGroup.make(
       StoreError
     ])
   }),
+  // A removed project still lists its sessions. Only a missing id is unknown.
   Rpc.make("ListSessions", {
     payload: { projectId: Schema.optionalKey(ProjectId) },
     success: Schema.Array(Session),
@@ -80,34 +97,47 @@ const SessionRpcs = RpcGroup.make(
     success: Session,
     error: ReadSessionError
   }),
+  // Log user_message on acceptance, even when held for a later turn. The
+  // returned messageId is already durable. Keys are scoped to this session
+  // and persist across restarts for the lifetime of its log. A retry inserts
+  // nothing and returns the first messageId, even for a different prompt.
   Rpc.make("PromptSession", {
     payload: {
       sessionId: SessionId,
-      prompt: Schema.NonEmptyArray(ContentBlock),
-      idempotencyKey: Schema.optionalKey(Schema.String.check(Schema.isBetweenCodePoints(1, 255)))
+      prompt: Prompt,
+      idempotencyKey: Schema.optionalKey(IdempotencyKey)
     },
-    // Acknowledge insertion immediately. Turn completion arrives on SessionUpdates.
     success: Schema.Struct({ messageId: UserMessageId }),
     error: Schema.Union([ReadSessionError, SessionClosed, StartAgentError])
   }),
+  // Stop the running turn and drop every held prompt. Log a notice with
+  // the number of prompts dropped.
   Rpc.make("CancelSession", {
     payload: { sessionId: SessionId },
     success: Schema.Void,
-    error: ControlSessionError
+    error: Schema.Union([ReadSessionError, SessionClosed, AgentError])
   }),
+  // Closing again returns the original closed session.
   Rpc.make("CloseSession", {
     payload: { sessionId: SessionId },
-    success: Schema.Void,
-    error: ControlSessionError
+    success: Session,
+    error: Schema.Union([ReadSessionError, AgentError])
   }),
   Rpc.make("SetSessionConfig", {
     payload: { sessionId: SessionId, configId: ConfigId, value: Schema.NonEmptyString },
     success: Session,
     error: Schema.Union([ReadSessionError, SessionClosed, StartAgentError, InvalidConfigOption])
   }),
-  // Replay cursors strictly greater than after (default zero), then continue live.
+  // Both feeds start strictly after afterCursor (default zero). The head
+  // covers the whole log, even when the page is empty or limited.
+  Rpc.make("ReadSessionUpdates", {
+    payload: { sessionId: SessionId, ...SessionUpdateRange.fields },
+    success: SessionUpdatePage,
+    error: ReadSessionError
+  }),
+  // Replay, then continue live.
   Rpc.make("SessionUpdates", {
-    payload: { sessionId: SessionId, after: Schema.optionalKey(Schema.Natural) },
+    payload: { sessionId: SessionId, afterCursor: SessionUpdateRange.fields.afterCursor },
     stream: true,
     success: SessionUpdateEnvelope,
     error: ReadSessionError
@@ -131,7 +161,13 @@ const SessionRpcs = RpcGroup.make(
   Rpc.make("RemoveSessionWorktree", {
     payload: { sessionId: SessionId },
     success: Schema.Void,
-    error: Schema.Union([ReadSessionError, WorktreeHasUncommittedChanges, WorktreeError])
+    error: Schema.Union([
+      ReadSessionError,
+      SessionNotClosed,
+      SessionHasNoWorktree,
+      WorktreeHasUncommittedChanges,
+      WorktreeError
+    ])
   })
 )
 

@@ -1,5 +1,6 @@
 export { ClientCoordinatorRpcs } from "./ClientCoordinatorRpcs.ts"
 export { ClientManagerHealthRpcs, ClientManagerRpcs } from "./ClientManagerRpcs.ts"
+export * from "./Content.ts"
 export { HealthStatus } from "./Health.ts"
 export * from "./Ids.ts"
 export { ManagerCoordinatorRpcs } from "./ManagerCoordinatorRpcs.ts"

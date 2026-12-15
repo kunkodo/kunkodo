@@ -1,82 +1,19 @@
 import { Schema, SchemaGetter } from "effect"
-import { MessageId, PlanId, ToolCallId, UserMessageId } from "./Ids.ts"
-import { SessionState, Timestamp } from "./Session.ts"
+import { ContentBlock, ToolCallContent, ToolCallUpdate } from "./Content.ts"
+import { futureTag, openEnum, unknownType } from "./Extensible.ts"
+import { MessageId, PermissionRequestId, PlanId, ToolCallId, UserMessageId } from "./Ids.ts"
+import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
+import { Checkout, SessionConfig, SessionState, Timestamp } from "./Session.ts"
 
-// ACP schema-v2.0.0-beta.7, limited to the capabilities in decision 0007.
-export const ContentBlock = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
-  Schema.Struct({
-    type: Schema.Literal("resource_link"),
-    name: Schema.NonEmptyString,
-    uri: Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]+$/)),
-    mimeType: Schema.optionalKey(Schema.NonEmptyString)
-  })
-])
-export type ContentBlock = typeof ContentBlock.Type
-
-export const ToolCallContent = Schema.Struct({
-  type: Schema.Literal("content"),
-  content: ContentBlock
-})
-export type ToolCallContent = typeof ToolCallContent.Type
-
-export const ToolKind = Schema.Literals([
-  "read",
-  "edit",
-  "delete",
-  "move",
-  "search",
-  "execute",
-  "think",
-  "fetch",
-  "switch_mode",
-  "other"
-])
-export type ToolKind = typeof ToolKind.Type
-
-export const ToolCallStatus = Schema.Literals([
-  "pending",
-  "in_progress",
-  "paused",
-  "completed",
-  "failed",
-  "cancelled"
-])
-export type ToolCallStatus = typeof ToolCallStatus.Type
-
-// An omitted key leaves the field alone, null clears it, a value replaces it.
-// Json already includes null.
-export const ToolCallUpdate = Schema.Struct({
-  toolCallId: ToolCallId,
-  name: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  kind: Schema.optionalKey(Schema.NullOr(ToolKind)),
-  status: Schema.optionalKey(Schema.NullOr(ToolCallStatus)),
-  content: Schema.optionalKey(Schema.NullOr(Schema.Array(ToolCallContent))),
-  locations: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Array(
-        Schema.Struct({
-          path: Schema.NonEmptyString,
-          line: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0)))
-        })
-      )
-    )
-  ),
-  rawInput: Schema.optionalKey(Schema.Json),
-  rawOutput: Schema.optionalKey(Schema.Json)
-})
-export type ToolCallUpdate = typeof ToolCallUpdate.Type
-
-export const Plan = Schema.Union([
+const KnownPlan = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("items"),
     planId: PlanId,
     entries: Schema.Array(
       Schema.Struct({
         content: Schema.String,
-        priority: Schema.Literals(["high", "medium", "low"]),
-        status: Schema.Literals(["pending", "in_progress", "completed", "cancelled"])
+        priority: openEnum(["high", "medium", "low"]),
+        status: openEnum(["pending", "in_progress", "completed", "cancelled"])
       })
     )
   }),
@@ -87,9 +24,13 @@ export const Plan = Schema.Union([
     path: Schema.optionalKey(Schema.NonEmptyString)
   })
 ])
+export const Plan = Schema.Union([
+  KnownPlan,
+  unknownType(KnownPlan.members.map((plan) => plan.fields.type.literal))
+])
 export type Plan = typeof Plan.Type
 
-export const StopReason = Schema.Literals([
+export const StopReason = openEnum([
   "end_turn",
   "max_tokens",
   "max_turn_requests",
@@ -102,21 +43,43 @@ export type StopReason = typeof StopReason.Type
 const KnownUpdate = Schema.Union([
   Schema.Struct({
     sessionUpdate: Schema.Literal("state_update"),
-    state: SessionState.pick(["running", "requires_action"]),
-    stopReason: Schema.optionalKey(Schema.Never),
-    error: Schema.optionalKey(Schema.Never)
-  }),
-  Schema.Struct({
-    sessionUpdate: Schema.Literal("state_update"),
-    state: Schema.Literal("idle"),
-    stopReason: StopReason,
+    state: SessionState,
+    // Only a turn that just ended has a stop reason. Idle snapshots and
+    // resumed sessions omit it.
+    stopReason: Schema.optionalKey(StopReason),
     error: Schema.optionalKey(Schema.Struct({ code: Schema.Int, message: Schema.String }))
   }).check(
-    Schema.makeFilter(
-      ({ stopReason, error }) =>
+    Schema.makeFilter(({ state, stopReason, error }) => {
+      if (state !== "idle" && stopReason !== undefined) return "Only idle can carry a stop reason"
+      return (
         error === undefined ||
         stopReason === "error" ||
         "Only an error stop can carry error details"
+      )
+    })
+  ),
+  Schema.Struct({
+    sessionUpdate: Schema.Literal("permission_request"),
+    request: PermissionRequest
+  }),
+  Schema.Struct({
+    sessionUpdate: Schema.Literal("permission_resolved"),
+    requestId: PermissionRequestId,
+    outcome: PermissionOutcome
+  }),
+  Schema.Struct({ sessionUpdate: Schema.Literal("config_option_update"), config: SessionConfig }),
+  Schema.Struct({
+    sessionUpdate: Schema.Literal("session_info_update"),
+    title: Schema.optionalKey(Schema.NonEmptyString),
+    closedAt: Schema.optionalKey(Timestamp),
+    checkout: Schema.optionalKey(Checkout)
+  }).check(
+    Schema.makeFilter(
+      ({ title, closedAt, checkout }) =>
+        title !== undefined ||
+        closedAt !== undefined ||
+        checkout !== undefined ||
+        "Expected a session change"
     )
   ),
   Schema.Struct({
@@ -156,7 +119,7 @@ const KnownUpdate = Schema.Union([
   }),
   Schema.Struct({
     sessionUpdate: Schema.Literal("notice"),
-    severity: Schema.Literals(["info", "warning", "error"]),
+    severity: openEnum(["info", "warning", "error"]),
     title: Schema.NonEmptyString,
     description: Schema.optionalKey(Schema.String)
   })
@@ -164,10 +127,10 @@ const KnownUpdate = Schema.Union([
 
 // Preserve future variants for replay, with a tag consumers can skip. Never
 // let a malformed known update fall through to this branch.
-const knownTags = new Set<string>(KnownUpdate.members.map((s) => s.fields.sessionUpdate.literal))
+const knownTags = KnownUpdate.members.map((s) => s.fields.sessionUpdate.literal)
 const FutureUpdate = Schema.StructWithRest(
   Schema.Struct({
-    sessionUpdate: Schema.NonEmptyString.check(Schema.makeFilter((tag) => !knownTags.has(tag)))
+    sessionUpdate: futureTag(knownTags)
   }),
   [Schema.JsonObject]
 )
@@ -192,3 +155,15 @@ export const SessionUpdateEnvelope = Schema.Struct({
   update: SessionUpdate
 })
 export type SessionUpdateEnvelope = typeof SessionUpdateEnvelope.Type
+
+export const SessionUpdateRange = Schema.Struct({
+  afterCursor: Schema.optionalKey(Schema.Natural),
+  limit: Schema.Int.check(Schema.isGreaterThan(0))
+})
+export type SessionUpdateRange = typeof SessionUpdateRange.Type
+
+export const SessionUpdatePage = Schema.Struct({
+  updates: Schema.Array(SessionUpdateEnvelope),
+  headCursor: Schema.Natural
+})
+export type SessionUpdatePage = typeof SessionUpdatePage.Type
