@@ -1,6 +1,7 @@
 import {
   AgentKind,
   Checkout,
+  DisplayName,
   ProjectId,
   ProjectNotFound,
   type Session,
@@ -26,7 +27,7 @@ export const NewSession = Schema.Struct({
   id: SessionId,
   projectId: ProjectId,
   agent: AgentKind,
-  title: Schema.optionalKey(Schema.NonEmptyString),
+  title: Schema.optionalKey(DisplayName),
   checkout: Checkout,
   config: SessionConfig
 })
@@ -68,7 +69,7 @@ const SessionRow = Schema.Struct({
   id: SessionId,
   projectId: ProjectId,
   agent: AgentKind,
-  title: Schema.NullOr(Schema.NonEmptyString),
+  title: Schema.NullOr(DisplayName),
   checkout: Schema.fromJsonString(Checkout),
   state: SessionState,
   closedAt: Schema.NullOr(Timestamp),
@@ -440,14 +441,14 @@ export class SessionStore extends Context.Service<
 
       const create = Effect.fn("SessionStore.create")(
         function* (input: NewSession) {
-          const project = yield* findLiveProject(input.projectId)
-          if (Option.isNone(project)) {
-            return yield* new ProjectNotFound({ projectId: input.projectId })
-          }
+          // Read once, so that the project checked is the one inserted.
+          const { projectId } = input
+          const project = yield* findLiveProject(projectId)
+          if (Option.isNone(project)) return yield* new ProjectNotFound({ projectId })
           const now = yield* Clock.currentTimeMillis
           const inserted = yield* insertRow({
             id: input.id,
-            projectId: input.projectId,
+            projectId,
             agent: input.agent,
             title: input.title ?? null,
             checkout: input.checkout,

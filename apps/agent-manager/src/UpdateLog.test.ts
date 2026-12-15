@@ -726,6 +726,20 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
     })
   )
 
+  it.effect("dispatches nothing for a closed session, even if a prompt still waits", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      yield* seedPrompt(id, "hello")
+      // Closing drops the queue, so only a damaged database looks like this.
+      yield* sql`UPDATE sessions SET closed_at = 1 WHERE id = ${id}`
+
+      assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
+    })
+  )
+
   it.effect("starts one turn when dispatched many times at once", () =>
     Effect.gen(function* () {
       const log = yield* UpdateLog

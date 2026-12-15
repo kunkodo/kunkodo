@@ -26,7 +26,15 @@ import {
   WorktreeHasUncommittedChanges
 } from "./ManagerErrors.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
-import { AbsolutePath, AgentKind, AgentStatus, ConfigId, Project, Session } from "./Session.ts"
+import {
+  AbsolutePath,
+  AgentKind,
+  AgentStatus,
+  ConfigId,
+  DisplayName,
+  Project,
+  Session
+} from "./Session.ts"
 import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
 
 const HealthRpcs = RpcGroup.make(
@@ -35,7 +43,7 @@ const HealthRpcs = RpcGroup.make(
 
 const ProjectRpcs = RpcGroup.make(
   Rpc.make("RegisterProject", {
-    payload: { name: Schema.NonEmptyString, path: AbsolutePath },
+    payload: { name: DisplayName, path: AbsolutePath },
     success: Project,
     error: Schema.Union([ProjectAlreadyRegistered, NotGitRepository, GitError, StoreError])
   }),
@@ -69,7 +77,7 @@ const SessionRpcs = RpcGroup.make(
     payload: {
       projectId: ProjectId,
       agent: AgentKind,
-      title: Schema.optionalKey(Schema.NonEmptyString),
+      title: Schema.optionalKey(DisplayName),
       // Omission asks for the default worktree on kunkodo/<session id>.
       checkout: Schema.optionalKey(Schema.Literals(["worktree", "shared"])),
       model: Schema.optionalKey(Schema.NonEmptyString),

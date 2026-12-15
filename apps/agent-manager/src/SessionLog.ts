@@ -26,6 +26,9 @@ export const internalError = -32603
  * What a write returns is published, or handed to a driver, as soon as it
  * returns, so it must be committed by then. Inside a caller's transaction it
  * would only be a savepoint, which the caller could still roll back.
+ *
+ * A fiber forked inside a transaction keeps that context after the commit, so
+ * its writes die too. Fork such a worker outside the transaction.
  */
 export const ownTransaction =
   (sql: SqlClient.SqlClient) =>

@@ -48,6 +48,14 @@ describe("Projects and sessions", () => {
     })
   )
 
+  it.effect("rejects a name that UTF-8 cannot hold, and keeps one that it can", () =>
+    Effect.gen(function* () {
+      yield* assertRejected(Project, { ...project, name: "work\uD800" })
+      yield* assertRejected(Session, { ...session, title: "work\uD800" })
+      yield* assertRoundTrip(Session, { ...session, title: "work \u{1F680}" })
+    })
+  )
+
   it("exposes only public session fields, excluding driver ids", () => {
     assert.deepStrictEqual(Object.keys(Session.fields).toSorted(), [
       "agent",

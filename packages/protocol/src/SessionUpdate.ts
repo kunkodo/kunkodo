@@ -3,7 +3,7 @@ import { ContentBlock, ToolCallContent, ToolCallUpdate } from "./Content.ts"
 import { futureTag, openEnum, unknownType } from "./Extensible.ts"
 import { MessageId, PermissionRequestId, PlanId, ToolCallId, UserMessageId } from "./Ids.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
-import { Checkout, SessionConfig, SessionState, Timestamp } from "./Session.ts"
+import { Checkout, DisplayName, SessionConfig, SessionState, Timestamp } from "./Session.ts"
 
 const KnownPlan = Schema.Union([
   Schema.Struct({
@@ -77,7 +77,7 @@ const KnownUpdate = Schema.Union([
   Schema.Struct({ sessionUpdate: Schema.Literal("config_option_update"), config: SessionConfig }),
   Schema.Struct({
     sessionUpdate: Schema.Literal("session_info_update"),
-    title: Schema.optionalKey(Schema.NonEmptyString),
+    title: Schema.optionalKey(DisplayName),
     closedAt: Schema.optionalKey(Timestamp),
     checkout: Schema.optionalKey(Checkout)
   }).check(

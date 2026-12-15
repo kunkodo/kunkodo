@@ -1,5 +1,6 @@
 import {
   AbsolutePath,
+  DisplayName,
   Project,
   ProjectAlreadyRegistered,
   ProjectHasOpenSessions,
@@ -20,7 +21,7 @@ const toProject = ({ removedAt, ...row }: typeof ProjectRow.Type): Project =>
 
 const NewProject = Schema.Struct({
   id: ProjectId,
-  name: Schema.NonEmptyString,
+  name: DisplayName,
   path: AbsolutePath
 })
 

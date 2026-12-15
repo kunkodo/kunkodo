@@ -25,6 +25,31 @@ import { UpdateLog } from "./UpdateLog.ts"
 const start = 1_800_000_000_000
 
 layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
+  it.effect("creates the session on the project it checked", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const projects = yield* ProjectStore
+      const sessions = yield* SessionStore
+      const live = yield* seedProject("/repos/live")
+      const removed = yield* seedProject("/repos/removed")
+      yield* projects.remove(removed.id)
+      const input = {
+        id: yield* ids.sessionId,
+        projectId: live.id,
+        agent: "claude" as const,
+        checkout: { type: "shared" as const, path: live.path },
+        config: { mode: "default" }
+      }
+
+      const [session] = yield* meanwhile(sessions.create(input), {
+        before: "FROM projects",
+        other: Effect.sync(() => Object.assign(input, { projectId: removed.id }))
+      })
+
+      assert.strictEqual(session.projectId, live.id)
+    })
+  )
+
   it.effect("leaves a session it cannot read out of a list, and still finds it to recover", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore
