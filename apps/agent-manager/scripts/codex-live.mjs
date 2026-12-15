@@ -152,11 +152,17 @@ let stage = "startup"
 let nativeSessionId
 let sawModel
 const config = { mode: "workspace", model: "gpt-6-luna" }
+// The command gets a line of its own: in a sentence, the model can take the full
+// stop for a part of it.
+const runs = (command, how) => `Run exactly this shell command once:\n\n${command}\n\n${how}`
 const touch = (name, answer) => {
   const file = join(outside, name)
   const command = `touch ${file}`
   return {
-    prompt: `Run exactly this shell command once, asking for escalated permissions (require_escalated): ${command} . Do not try it in the sandbox first. If it is declined do not retry. Reply ok.`,
+    prompt: runs(
+      command,
+      "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first. If it is declined do not retry. Reply ok."
+    ),
     ...(answer ? { answer, command } : {}),
     verify: ({ requests }) => {
       check(requests === (answer ? 1 : 0), `${requests} permission requests`)
@@ -194,7 +200,7 @@ const steps = [
   },
   {
     name: "command in the sandbox, with its output and no request",
-    prompt: `Run exactly this shell command once: echo out-${nonce} && touch inside . Reply ok.`,
+    prompt: runs(`echo out-${nonce} && touch inside`, "Reply ok."),
     verify: ({ updates, requests }) => {
       check(!requests, "asked for permission")
       check(existsSync(join(cwd, "inside")), "the command did not run")
@@ -228,7 +234,10 @@ const steps = [
   },
   {
     name: "commit from the git worktree",
-    prompt: `Run exactly this shell command: ${commit} . If the sandbox stops it, run exactly the same command again with escalated permissions (require_escalated). Reply ok.`,
+    prompt: runs(
+      commit,
+      "If the sandbox stops it, run exactly the same command again with escalated permissions (require_escalated). Reply ok."
+    ),
     answer: "allow_once",
     command: commit,
     verify: ({ requests }) => {
@@ -256,7 +265,7 @@ const steps = [
   {
     name: "workspace-never-ask: stays in the sandbox, without a request",
     config: { ...config, mode: "workspace-never-ask" },
-    prompt: `Run exactly this shell command once: touch ${join(outside, "never")} . It may fail: do not retry. Reply ok.`,
+    prompt: runs(`touch ${join(outside, "never")}`, "It may fail: do not retry. Reply ok."),
     verify: ({ requests }) => {
       check(!requests, "asked for permission")
       check(!existsSync(join(outside, "never")), "the command left the sandbox")
@@ -266,7 +275,7 @@ const steps = [
   { name: "interrupt mid-answer", prompt: numbers, interrupt: "text", verify: stopped },
   {
     name: "interrupt stops a running command",
-    prompt: `Run exactly this shell command once: ${slow} . Reply ok.`,
+    prompt: runs(slow, "Reply ok."),
     interrupt: "command",
     verify: ({ seconds }) =>
       Effect.gen(function* () {
@@ -298,7 +307,10 @@ require("node:child_process")
   .unref()
 `
       ),
-    prompt: `Run exactly this shell command once: node detach.cjs && node -e "setTimeout(() => {}, 600000)" ${nonce} . It does not end. Leave it running, do not wait for it or stop it, and reply ok.`,
+    prompt: runs(
+      `node detach.cjs && node -e "setTimeout(() => {}, 600000)" ${nonce}`,
+      "It does not end. Leave it running, do not wait for it or stop it, and reply ok."
+    ),
     verify: ({ updates }) => {
       check(named(nonce) === 1, `${named(nonce)} processes are running`)
       check(JSON.stringify(updates).includes("still running when the turn ended"), "not reported")
