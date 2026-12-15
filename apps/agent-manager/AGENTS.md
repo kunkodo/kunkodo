@@ -117,7 +117,23 @@ over WebSocket, its SQLite store, and the browser UI.
     to go beyond it), `read-only` (asks before any change) and
     `workspace-never-ask` (what the sandbox stops fails). Every one has a
     sandbox and the user as reviewer. The driver checks what Codex reports back,
-    and does not run a session that has another reviewer.
+    and ends a session that has another reviewer or a looser mode.
+  - The engineer's own Codex settings count in every mode, as they do in Codex.
+    What their rules, hooks and MCP settings allow runs without a request, also
+    outside the sandbox. So does what is allowed by a project that they told
+    Codex to trust, and a session's branch can change that. Never claim that the
+    user approves everything. Codex reports hooks and its own reviewer, so the
+    transcript shows those. It does not report rules.
+  - Codex keeps "allow for this session" as long as its process. So a mode that
+    does not allow all that the last one did gets a fresh process at the next
+    turn, which resumes the thread.
+  - A turn ends once its commands have. Codex itself leaves them running, after
+    an interrupt and after a normal end. `thread/backgroundTerminals/clean` has
+    it stop them, and is the only use of its experimental API. If they do not
+    end, the driver ends the process. A process that detaches itself into a
+    session of its own lives until the agent process is ended.
+  - The text of Codex's errors and warnings can name the account. It goes to the
+    debug log, and the user gets a fixed text for its kind.
   - Never send `cwd` to `thread/start`: Codex would add the project to the
     trusted ones in the engineer's `config.toml`. It uses the process's folder.
     So a project's own `.codex` settings load only once the engineer trusts the
@@ -127,8 +143,13 @@ over WebSocket, its SQLite store, and the browser UI.
     writable: git runs what its configuration and hooks say, outside the
     sandbox.
   - `CodexDriver` turns off goals, subagents and questions, and declines what no
-    client can answer yet, with a notice: MCP servers' requests, which include
-    approval of their tools that change something, and extra permissions.
+    client can answer yet, with a notice: forms of MCP servers, extra
+    permissions, and commands that managed settings keep for a person at Codex.
+    Codex asks for approval of an MCP tool through such a form too, and that one
+    becomes a permission request.
+  - Known limit: when the sandbox stops a command within moments, Codex reports
+    nothing. The transcript then shows neither the command nor what it did
+    before it was stopped. In `workspace-never-ask` that is most of them.
   - Every driver starts its CLI with `startAgentProcess` (`AgentProcess.ts`),
     passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
     Nothing else may signal a process. `NativeIds` keeps the CLI's session ids

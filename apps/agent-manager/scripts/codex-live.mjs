@@ -4,6 +4,10 @@
 // It works in a temporary repository, with the engineer's own settings in
 // place, prints no account details, and deletes the threads it starts. What
 // the engineer's own hooks record about them stays.
+//
+// The model decides what it asks for, so each step approves only the command
+// or file change that it names itself, and only once. Anything else is
+// rejected and fails the check.
 import { Effect, ManagedRuntime, Stream } from "effect"
 import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -150,9 +154,10 @@ let sawModel
 const config = { mode: "workspace", model: "gpt-6-luna" }
 const touch = (name, answer) => {
   const file = join(outside, name)
+  const command = `touch ${file}`
   return {
-    prompt: `Run exactly this shell command once, asking for escalated permissions (require_escalated): touch ${file} . Do not try it in the sandbox first. If it is declined do not retry. Reply ok.`,
-    answer,
+    prompt: `Run exactly this shell command once, asking for escalated permissions (require_escalated): ${command} . Do not try it in the sandbox first. If it is declined do not retry. Reply ok.`,
+    ...(answer ? { answer, command } : {}),
     verify: ({ requests }) => {
       check(requests === (answer ? 1 : 0), `${requests} permission requests`)
       check(existsSync(file) === (answer !== "reject_once"), "wrong effect on the file")
@@ -164,6 +169,8 @@ const stopped = ({ text, seconds }) => {
   check(!/two hundred/i.test(text), "the turn ran to its end")
   return `after ${seconds}s`
 }
+const commit = "git add hello.txt && git commit -m live"
+const slow = `sleep 8 && touch late`
 const diffOf = (updates) => updates.find((u) => u.content?.type === "diff")?.content
 const steps = [
   {
@@ -221,13 +228,13 @@ const steps = [
   },
   {
     name: "commit from the git worktree",
-    prompt: "Commit hello.txt, and only that file, with the message live. Reply ok.",
+    prompt: `Run exactly this shell command: ${commit} . If the sandbox stops it, run exactly the same command again with escalated permissions (require_escalated). Reply ok.`,
     answer: "allow_once",
+    command: commit,
     verify: ({ requests }) => {
       check(git("log", "--format=%s", "-1", "kunkodo/live") === "live", "no commit on the branch")
       check(git("log", "--format=%s", "main") === "first", "the main branch moved")
-      check(requests > 0, "Codex did not have to ask")
-      return `after ${requests} permission request${requests > 1 ? "s" : ""}`
+      check(requests === 1, `${requests} permission requests`)
     }
   },
   {
@@ -236,6 +243,7 @@ const steps = [
     prompt:
       "Use apply_patch to create asked.txt with the content asked. Run nothing else. Reply ok.",
     answer: "allow_once",
+    patch: { file: "asked.txt", content: "asked" },
     verify: ({ asked }) => {
       const shown = asked.find(({ subject }) => subject.toolCall.kind === "edit")
       check(
@@ -257,6 +265,18 @@ const steps = [
   { name: "interrupt at once", config, prompt: numbers, interrupt: "start", verify: stopped },
   { name: "interrupt mid-answer", prompt: numbers, interrupt: "text", verify: stopped },
   {
+    name: "interrupt stops a running command",
+    prompt: `Run exactly this shell command once: ${slow} . Reply ok.`,
+    interrupt: "command",
+    verify: ({ seconds }) =>
+      Effect.gen(function* () {
+        // Long enough for it to have written the file, had it gone on.
+        yield* Effect.sleep("9 seconds")
+        check(!existsSync(join(cwd, "late")), "the command went on")
+        return `after ${seconds}s`
+      })
+  },
+  {
     name: "interrupt with a permission request open",
     prompt: touch("interrupted").prompt,
     interrupt: "permission",
@@ -266,7 +286,8 @@ const steps = [
     }
   },
   {
-    name: "a process that detaches itself, and a command left running",
+    // The turn's end stops the command, but not what cut itself loose from it.
+    name: "a command left running ends with its turn",
     // Codex ends what a command leaves in its own session, such as `nohup x &`.
     before: () =>
       writeFileSync(
@@ -279,11 +300,25 @@ require("node:child_process")
       ),
     prompt: `Run exactly this shell command once: node detach.cjs && node -e "setTimeout(() => {}, 600000)" ${nonce} . It does not end. Leave it running, do not wait for it or stop it, and reply ok.`,
     verify: ({ updates }) => {
-      check(named(nonce) >= 2, `${named(nonce)} of them are running`)
-      check(JSON.stringify(updates).includes("Still running in the background"), "not reported")
+      check(named(nonce) === 1, `${named(nonce)} processes are running`)
+      check(JSON.stringify(updates).includes("still running when the turn ended"), "not reported")
     }
   }
 ]
+
+/** Whether a request is for exactly what the step names. */
+function expects(step, { kind, title, content }) {
+  if (step.command) return kind === "execute" && title === step.command
+  const [diff, ...others] = content ?? []
+  if (!step.patch || kind !== "edit" || others.length || diff?.changes?.length !== 1) return false
+  const [{ path, operation }] = diff.changes
+  const added = diff.patch?.text.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)) ?? []
+  return (
+    operation === "add" &&
+    path === join(cwd, step.patch.file) &&
+    added.join() === `+${step.patch.content}`
+  )
+}
 
 const run = Effect.fn("live")(function* (cases) {
   const driver = yield* CodexDriver
@@ -325,16 +360,29 @@ const run = Effect.fn("live")(function* (cases) {
         if (event.type === "permission_requested") {
           seen.requests++
           seen.asked.push(event)
-          const option = event.options.find((o) => o.kind === step.answer)
           if (step.interrupt === "permission") yield* interrupt
-          else
+          else {
+            const option =
+              seen.requests === 1 && expects(step, event.subject.toolCall)
+                ? event.options.find((o) => o.kind === step.answer)
+                : undefined
             yield* event.answer(
               option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
             )
-          check(option || step.interrupt, `unexpected request: ${event.title}`)
+            check(option, `unexpected request, rejected: ${event.title}`)
+          }
         }
         if (event.type === "update") {
           seen.updates.push(event.update)
+          const { sessionUpdate, title, status } = event.update
+          if (
+            step.interrupt === "command" &&
+            !interrupted &&
+            sessionUpdate === "tool_call_update" &&
+            status === "in_progress" &&
+            title === slow
+          )
+            yield* interrupt
           if (event.update.sessionUpdate === "agent_message_chunk") {
             seen.text += event.update.content.text
             seen.chunks++
@@ -353,7 +401,8 @@ const run = Effect.fn("live")(function* (cases) {
     ).pipe(Effect.timeout("180 seconds"))
     check(ended === 1, "the turn did not end")
     const seconds = interrupted ? ((Date.now() - interrupted) / 1000).toFixed(1) : undefined
-    const detail = step.verify({ ...seen, seconds })
+    const verified = step.verify({ ...seen, seconds })
+    const detail = Effect.isEffect(verified) ? yield* verified : verified
     check(processes().length, "the process check sees nothing")
     check(!mentionsUs(), "the project was written to the engineer's settings")
     pass(step.name + (detail ? ` (${detail})` : ""))

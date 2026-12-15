@@ -71,23 +71,40 @@ class TestCodex implements CodexCli {
     "configRequirements/read": () => ({ result: { requirements: null } }),
     "thread/inject_items": () => ({ result: {} }),
     "turn/start": () => ({ result: { turn: { id: `turn-${++this.turns}` } } }),
+    // Codex answers at once, and reports each command when it has ended.
+    "thread/backgroundTerminals/clean": () => {
+      for (const item of this.commands.values())
+        this.item("completed", { ...item, status: "failed", exitCode: -1 })
+      return { result: {} }
+    },
     "turn/interrupt": () => {
       this.complete("interrupted")
       return { result: {} }
     }
   }
   output!: ReadableStreamDefaultController<Uint8Array>
+  /** Of every process so far, oldest first. */
+  outputs: ReadableStreamDefaultController<Uint8Array>[] = []
   start: CodexCli["start"] = (path, cwd) => {
     this.calls.push(`start ${path} ${cwd}`)
-    const output = new ReadableStream<Uint8Array>({
+    let output!: ReadableStreamDefaultController<Uint8Array>
+    const printed = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        this.output = controller
+        this.output = output = controller
+        this.outputs.push(controller)
       }
     })
     return {
       mark: { MARK: "mark-1" },
-      output,
-      end: Effect.sync(() => {
+      output: printed,
+      // Its output ends first, and it is gone a moment later.
+      end: Effect.promise(async () => {
+        try {
+          output.close()
+        } catch {
+          // A test has closed it.
+        }
+        for (let i = 0; i < 5; i++) await setImmediate()
         this.calls.push("end")
       }),
       write: async (text) => {
@@ -106,14 +123,19 @@ class TestCodex implements CodexCli {
   print(message: object) {
     this.raw(JSON.stringify(message) + "\n")
   }
+  /** About the running turn, like everything that Codex says during one. */
   notify(method: string, params: object, threadId = thread) {
-    this.print({ method, params: { threadId, ...params }, emittedAtMs: 1 })
+    const turnId = `turn-${this.turns}`
+    this.print({ method, params: { threadId, turnId, ...params }, emittedAtMs: 1 })
   }
   complete(status = "completed", error?: object, id = `turn-${this.turns}`) {
     this.notify("turn/completed", { turn: { id, status, error: error ?? null, items: [] } })
   }
-  item(stage: "started" | "completed", item: object) {
-    this.notify(`item/${stage}`, { item, turnId: `turn-${this.turns}` })
+  commands = new Map<string, Schema.JsonObject & { type: string; id: string }>()
+  item(stage: "started" | "completed", item: Schema.JsonObject & { type: string; id: string }) {
+    if (stage === "completed") this.commands.delete(item.id)
+    else if (item.type === "commandExecution") this.commands.set(item.id, item)
+    this.notify(`item/${stage}`, { item })
   }
   ask(id: number, method: string, params: object, threadId = thread) {
     this.print({ id, method, params: { threadId, turnId: `turn-${this.turns}`, ...params } })
@@ -366,11 +388,14 @@ test("config changes apply to the next turn, and what is kept is returned", (cod
       model: "other"
     })
     yield* session.startTurn(turn)
-    assert.partialDeepStrictEqual(codex.sent("turn/start"), [
-      { sandboxPolicy: { type: "readOnly", networkAccess: false } },
+    const [first, second] = codex.sent("turn/start")
+    // Its process was started with this mode.
+    assert.ok(first && !("sandboxPolicy" in first) && !("model" in first))
+    assert.partialDeepStrictEqual(second, {
+      model: "other",
       // With the engineer's own choice for the network.
-      { model: "other", sandboxPolicy: { type: "workspaceWrite", networkAccess: true } }
-    ])
+      sandboxPolicy: { type: "workspaceWrite", networkAccess: true }
+    })
   }))
 
 test("offers no mode that runs without a sandbox", (_, driver) =>
@@ -455,21 +480,21 @@ running("shows a command with its output, also what Codex did not stream", (code
   })
 )
 
-running("a command that outlives its turn ends with it, and says nothing later", (codex, session) =>
+running("a command that outlives its turn is stopped with it, and says so", (codex, session) =>
   Effect.gen(function* () {
     codex.item("started", command)
     codex.complete()
-    assert.partialDeepStrictEqual(updates(yield* untilEnd(session)).slice(1), [
+    const events = yield* untilEnd(session)
+    assert.equal(codex.sent("thread/backgroundTerminals/clean").length, 1)
+    assert.partialDeepStrictEqual(updates(events).slice(1), [
       {
-        content: { content: { text: "[Still running in the background when the turn ended.]\n" } }
+        content: {
+          content: { text: "\n[Stopped, because it was still running when the turn ended.]\n" }
+        }
       },
-      { toolCallId: "call", status: "completed" }
+      { toolCallId: "call", status: "cancelled" }
     ])
-    codex.item("completed", { ...command, status: "completed", aggregatedOutput: "late" })
-    yield* session.startTurn(turn)
-    codex.notify("item/commandExecution/outputDelta", { itemId: "call", delta: "late" })
-    codex.complete()
-    assert.deepEqual(updates(yield* untilEnd(session)), [])
+    assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
   })
 )
 
@@ -549,7 +574,9 @@ running("puts a command to the user, each request under an id of its own", (code
     const asked = (yield* untilEnd(session)).filter((e) => e.type === "permission_requested")
     assert.partialDeepStrictEqual(asked[0], {
       title: "Run git push?",
-      description: "Why\nIf you allow it, it can run outside Codex's sandbox.",
+      description:
+        'Codex says: "Why"\nIf you allow it, it can run outside Codex\'s sandbox. ' +
+        "So can this repository's git hooks, which it starts.",
       subject: { toolCall: { toolCallId: "call", title: "git push", status: "paused" } },
       options: [{ kind: "reject_once" }, { kind: "allow_once" }, { kind: "allow_always" }]
     })
@@ -651,7 +678,7 @@ running("turns down everything it cannot show, and hangs on nothing", (codex, se
     codex.complete()
     const events = yield* untilEnd(session)
     assert.ok(!events.some((e) => e.type === "permission_requested"))
-    assert.equal(updates(events).filter((u) => u.sessionUpdate === "notice").length, 3)
+    assert.equal(updates(events).filter((u) => u.sessionUpdate === "notice").length, 4)
   })
 )
 
@@ -707,12 +734,12 @@ test("a turn can end before Codex has said which one it is", (codex, driver) =>
     const session = yield* driver.open(openOptions)
     codex.replies["turn/start"] = () => {
       codex.complete("completed", undefined, "another")
-      codex.complete("failed", { message: "quick" }, "turn-1")
+      codex.complete("failed", { message: "quick", codexErrorInfo: "badRequest" }, "turn-1")
       return { result: { turn: { id: "turn-1" } } }
     }
     yield* session.startTurn(turn)
     assert.partialDeepStrictEqual((yield* untilEnd(session)).at(-1), {
-      error: { message: "quick" }
+      error: { message: "Codex's model provider did not accept the request." }
     })
   }))
 
@@ -720,8 +747,31 @@ test("reports why a turn failed", (codex, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
     for (const [codexErrorInfo, expected] of [
-      ["usageLimitExceeded", { stopReason: "error", error: { code: 1, message: "why [session]" } }],
-      [{ httpConnectionFailed: { httpStatusCode: 503 } }, { error: { code: 503 } }],
+      [
+        "usageLimitExceeded",
+        {
+          stopReason: "error",
+          error: { code: 1, message: "Codex has reached its usage limit." }
+        }
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 503 } },
+        {
+          error: {
+            code: 503,
+            message: "Codex could not reach its model provider, or lost the connection."
+          }
+        }
+      ],
+      [
+        { responseStreamConnectionFailed: { httpStatusCode: 429 } },
+        { error: { code: 429, message: "Codex has reached its usage limit." } }
+      ],
+      [{ httpConnectionFailed: { httpStatusCode: null } }, { error: { code: 1 } }],
+      [
+        "a kind from a newer version",
+        { stopReason: "error", error: { code: 1, message: "Codex failed to complete the turn." } }
+      ],
       [null, { stopReason: "error" }],
       ["contextWindowExceeded", { stopReason: "max_tokens" }],
       ["cyberPolicy", { stopReason: "refusal" }]
@@ -738,7 +788,7 @@ test("a turn that Codex does not accept never started", (codex, driver) =>
     const accept = codex.replies["turn/start"]
     codex.replies["turn/start"] = () => ({ error: { code: -32600, message: `bad ${thread}` } })
     const error = yield* Effect.flip(session.startTurn(turn))
-    assert.equal(error.message, "Codex did not accept the turn: bad [session]")
+    assert.equal(error.message, "Codex did not accept the prompt.")
     if (accept) codex.replies["turn/start"] = accept
     yield* session.startTurn(turn)
     codex.complete()
@@ -904,4 +954,735 @@ test("closing finishes although Codex takes nothing any more", (codex, driver) =
       })
     )
     assert.deepEqual(codex.calls, ["start /codex /repo", "end"])
+  }))
+
+// --- What the review of the first version found ---
+
+/** Opens a session, starts a turn and takes what came before it. */
+const asked = (events: ReadonlyArray<DriverEvent>) =>
+  events.filter((e) => e.type === "permission_requested")
+const notices = (events: ReadonlyArray<DriverEvent>) =>
+  updates(events).flatMap((u) => (u.sessionUpdate === "notice" ? [u] : []))
+const done = { ...command, status: "completed", exitCode: 0, aggregatedOutput: "" }
+
+running("a cancelled turn ends once its command is really gone", (codex, session) =>
+  Effect.gen(function* () {
+    codex.item("started", command)
+    codex.replies["thread/backgroundTerminals/clean"] = () => ({ result: {} })
+    yield* settle
+    yield* Effect.forkChild(session.interrupt, { startImmediately: true })
+    const events: DriverEvent[] = []
+    yield* Effect.forkChild(
+      Stream.runForEach(session.events, (e) => Effect.sync(() => events.push(e))),
+      { startImmediately: true }
+    )
+    yield* settle
+    assert.deepEqual(codex.sent("thread/backgroundTerminals/clean"), [{ threadId: thread }])
+    yield* TestClock.adjust("1 second")
+    yield* settle
+    assert.ok(!events.some((e) => e.type === "turn_ended"))
+    codex.item("completed", { ...command, status: "failed", exitCode: -1 })
+    yield* settle
+    yield* TestClock.adjust("1 second")
+    yield* settle
+    assert.partialDeepStrictEqual(events.slice(-2), [
+      { update: { toolCallId: "call", status: "cancelled" } },
+      { type: "turn_ended", stopReason: "cancelled" }
+    ])
+    assert.deepEqual(codex.calls, ["start /codex /repo"])
+  })
+)
+
+for (const [name, clean] of [
+  ["is refused", () => ({ error: { code: -32600, message: "no" } })],
+  ["gets no answer", () => undefined],
+  ["does not end the command", () => ({ result: {} })]
+] as const)
+  running(`ends the process when the clean-up after a turn ${name}`, (codex, session) =>
+    Effect.gen(function* () {
+      codex.replies["thread/backgroundTerminals/clean"] = clean
+      codex.item("started", command)
+      codex.complete()
+      const reading = yield* Effect.forkChild(
+        untilFailure(session).pipe(Effect.map((r) => ({ ...r, calls: [...codex.calls] }))),
+        { startImmediately: true }
+      )
+      yield* settle
+      yield* TestClock.adjust("10 seconds")
+      const { events, calls } = yield* Fiber.join(reading)
+      assert.equal(events.filter((e) => e.type === "turn_ended").length, 1)
+      assert.equal(calls.at(-1), "end")
+    })
+  )
+
+test("a refused turn does not count as having set its config", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    yield* session.setConfig({ mode: "workspace", model: "other" })
+    const accept = codex.replies["turn/start"]
+    codex.replies["turn/start"] = () => ({ error: { code: -32600, message: "too long" } })
+    yield* Effect.flip(session.startTurn(turn))
+    if (accept) codex.replies["turn/start"] = accept
+    yield* session.startTurn(turn)
+    const sent = { model: "other", sandboxPolicy: { type: "workspaceWrite" } }
+    assert.partialDeepStrictEqual(codex.sent("turn/start"), [sent, sent])
+  }))
+
+test("ends the process when it is not known whether a turn started", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    codex.replies["turn/start"] = () => undefined
+    const starting = yield* Effect.forkChild(Effect.flip(session.startTurn(turn)))
+    yield* settle
+    yield* TestClock.adjust("15 seconds")
+    assert.equal((yield* Fiber.join(starting))._tag, "AgentError")
+    assert.deepEqual(codex.calls, ["start /codex /repo", "end"])
+    assert.equal((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
+    yield* untilFailure(session)
+  }))
+
+const secrets = "sk-proj-abcd***wxyz user me@example.com (account acct_123)"
+test("no text of an error reaches a client, only its kind", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    const messages = new Set<string>()
+    for (const codexErrorInfo of [
+      "unauthorized",
+      "usageLimitExceeded",
+      { responseStreamDisconnected: { httpStatusCode: 502 } },
+      "badRequest",
+      "other",
+      "contextWindowExceeded",
+      "cyberPolicy"
+    ]) {
+      yield* session.startTurn(turn)
+      codex.notify("warning", { message: secrets })
+      codex.complete("failed", { message: secrets, codexErrorInfo })
+      const events = yield* untilEnd(session)
+      assert.ok(!/sk-|example|acct/.test(JSON.stringify(events)), JSON.stringify(events))
+      const end = events.at(-1)
+      if (end?.type === "turn_ended" && end.stopReason === "error") messages.add(end.error.message)
+    }
+    assert.equal(messages.size, 5)
+    codex.replies["turn/start"] = () => ({ error: { code: -32600, message: secrets } })
+    const refused = yield* Effect.flip(session.startTurn(turn))
+    assert.ok(!/sk-|example|acct/.test(refused.message))
+  }))
+
+test("a stricter mode starts a fresh process that resumes the thread", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    codex.complete()
+    yield* untilEnd(session)
+    yield* session.setConfig({ mode: "read-only" })
+    assert.deepEqual(codex.calls, ["start /codex /repo"])
+    yield* session.startTurn(turn)
+    assert.deepEqual(codex.calls, ["start /codex /repo", "end", "start /codex /repo"])
+    assert.partialDeepStrictEqual(codex.sent("thread/resume"), [
+      { threadId: thread, sandbox: "read-only", approvalsReviewer: "user" }
+    ])
+    codex.complete()
+    yield* untilEnd(session)
+    // Looser: nothing to clear.
+    yield* session.setConfig({ mode: "workspace" })
+    yield* session.startTurn(turn)
+    assert.equal(codex.calls.length, 3)
+    codex.complete()
+    yield* untilEnd(session)
+    // Neither is clearly the stricter one.
+    yield* session.setConfig({ mode: "workspace-never-ask" })
+    yield* session.startTurn(turn)
+    yield* session.setConfig({ mode: "read-only" })
+    codex.complete()
+    yield* untilEnd(session)
+    yield* session.startTurn(turn)
+    assert.equal(codex.calls.filter((c) => c.startsWith("start")).length, 4)
+  }))
+
+test("a fresh process before the first turn starts a new thread", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.setConfig({ mode: "read-only" })
+    yield* session.startTurn(turn)
+    assert.equal(codex.sent("thread/start").length, 2)
+    assert.equal(codex.sent("thread/resume").length, 0)
+  }))
+
+running("what belongs to another turn is not shown as this one", (codex, session) =>
+  Effect.gen(function* () {
+    const old = { turnId: "turn-0" }
+    codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "theirs", ...old })
+    codex.notify("item/completed", { item: { ...done, id: "other" }, ...old })
+    codex.ask(1, "item/commandExecution/requestApproval", {
+      itemId: "call",
+      command: "ls",
+      ...old
+    })
+    assert.partialDeepStrictEqual(yield* codex.answer(1), [{ result: { decision: "decline" } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.deepEqual(updates(events), [])
+    assert.deepEqual(asked(events), [])
+  })
+)
+
+test("what a turn says before Codex has named it is kept, in order", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    codex.replies["turn/start"] = () => {
+      codex.turns = 1
+      codex.notify("item/agentMessage/delta", { itemId: "other", delta: "no", turnId: "turn-0" })
+      codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "a" })
+      codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: "ls" })
+      codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "b" })
+      return { result: { turn: { id: "turn-1" } } }
+    }
+    yield* session.startTurn(turn)
+    yield* settle
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.equal(text(events, "agent_message_chunk"), "ab")
+    assert.equal(asked(events).length, 1)
+  }))
+
+const report = (more: object) => ({
+  threadSettings: {
+    model: "default-model",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandboxPolicy: { type: "workspaceWrite" },
+    ...more
+  }
+})
+for (const [what, more] of [
+  ["another reviewer", { approvalsReviewer: "auto_review" }],
+  ["no sandbox", { sandboxPolicy: { type: "dangerFullAccess" } }],
+  ["another policy", { approvalPolicy: "untrusted" }]
+] as const)
+  running(`${what} ends the session, also while a config change waits`, (codex, session) =>
+    Effect.gen(function* () {
+      yield* session.setConfig({ mode: "workspace" })
+      codex.notify("thread/settings/updated", report(more))
+      const { events } = yield* untilFailure(session)
+      assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+      assert.equal(codex.calls.at(-1), "end")
+    })
+  )
+
+test("never takes over a looser mode than the session's", (codex, driver) =>
+  Effect.gen(function* () {
+    const config = { mode: "read-only" }
+    codex.replies["thread/start"] = (params) => opened({ ...params, sandbox: "workspace-write" })
+    assert.equal((yield* Effect.flip(driver.open({ ...openOptions, config })))._tag, "AgentError")
+    codex.replies["thread/start"] = (params) => opened({ ...params, approvalPolicy: "on-request" })
+    const strict = { ...openOptions, config: { mode: "workspace-never-ask" } }
+    assert.equal((yield* Effect.flip(driver.open(strict)))._tag, "AgentError")
+    codex.replies["thread/start"] = opened
+    const session = yield* driver.open({ ...openOptions, config })
+    yield* session.startTurn(turn)
+    codex.notify("thread/settings/updated", report({}))
+    yield* untilFailure(session)
+  }))
+
+running("takes over a stricter mode, and says so", (codex, session) =>
+  Effect.gen(function* () {
+    codex.notify("thread/settings/updated", report({ sandboxPolicy: { type: "readOnly" } }))
+    codex.complete()
+    assert.deepEqual((yield* untilEnd(session)).filter((e) => e.type === "config_changed").at(-1), {
+      type: "config_changed",
+      config: { mode: "read-only", model: "default-model" }
+    })
+  })
+)
+
+running("reports its own config changes too", (codex, session) =>
+  Effect.gen(function* () {
+    const kept = yield* session.setConfig({ mode: "read-only", model: "other" })
+    yield* session.setConfig(kept)
+    codex.complete()
+    const changes = (yield* untilEnd(session)).filter((e) => e.type === "config_changed")
+    assert.deepEqual(changes.slice(1), [{ type: "config_changed", config: kept }])
+  })
+)
+
+running("what was held back is sent when the turn is cut off", (codex, session) =>
+  Effect.gen(function* () {
+    codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "The total is 201" })
+    codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "0" })
+    codex.notify("item/reasoning/summaryTextDelta", { itemId: "why", delta: "x0", summaryIndex: 0 })
+    // So long a start of the id can be nothing else.
+    codex.notify("item/agentMessage/delta", { itemId: "cut", delta: `|${thread.slice(0, 30)}` })
+    codex.complete("interrupted")
+    const events = yield* untilEnd(session)
+    const of = (id: string) =>
+      text(
+        events.filter((e) => JSON.stringify(e).includes(`"messageId":"${id}"`)),
+        "agent_message_chunk"
+      )
+    assert.equal(of("reply"), "The total is 2010")
+    assert.equal(of("cut"), "|[session]")
+    assert.equal(text(events, "agent_thought_chunk"), "x0")
+  })
+)
+
+running("never replaces output by a shortened copy", (codex, session) =>
+  Effect.gen(function* () {
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${i}\n`).join("")
+    const short = lines.slice(0, 300) + "…shortened…" + lines.slice(-300)
+    const delta = (itemId: string, value: string) =>
+      codex.notify("item/commandExecution/outputDelta", { itemId, delta: value })
+    for (const id of ["call", "late"]) codex.item("started", { ...command, id })
+    delta("call", lines + "0")
+    codex.item("completed", { ...done, aggregatedOutput: short })
+    delta("late", lines)
+    codex.item("completed", { ...done, id: "late", aggregatedOutput: "early\n" + short })
+    codex.complete()
+    const all = updates(yield* untilEnd(session))
+    const shown = (id: string) => {
+      let output = ""
+      for (const u of all) {
+        if (u.sessionUpdate === "tool_call_content_chunk" && u.toolCallId === id)
+          output += JSON.parse(JSON.stringify(u.content)).content.text
+        if (u.sessionUpdate === "tool_call_update" && u.toolCallId === id && u.content)
+          output = JSON.parse(JSON.stringify(u.content))[0].content.text
+      }
+      return output
+    }
+    assert.equal(shown("call"), lines + "0")
+    assert.equal(shown("late"), "early\n" + lines)
+  })
+)
+
+const approval = {
+  mode: "form",
+  serverName: "files",
+  message: "Allow?",
+  _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: "rm" }
+}
+const tool = {
+  type: "mcpToolCall",
+  id: "mcp",
+  server: "files",
+  tool: "rm",
+  status: "inProgress",
+  arguments: { path: "a" }
+}
+test("an MCP tool is approved like any other call", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    for (const [index, [optionId, result]] of (
+      [
+        ["allow_once", { action: "accept", content: null, _meta: null }],
+        ["allow_always", { action: "accept", content: null, _meta: { persist: "session" } }],
+        ["reject_once", { action: "decline", content: null, _meta: null }],
+        ["something else", { action: "decline", content: null, _meta: null }]
+      ] as const
+    ).entries()) {
+      yield* session.startTurn(turn)
+      codex.item("started", tool)
+      codex.ask(50 + index, "mcpServer/elicitation/request", approval)
+      const found = yield* Stream.runHead(
+        Stream.filter(session.events, (e) => e.type === "permission_requested")
+      )
+      if (found._tag !== "Some" || found.value.type !== "permission_requested")
+        return assert.fail("not asked")
+      assert.partialDeepStrictEqual(found.value, {
+        title: "Let files run rm?",
+        subject: { toolCall: { toolCallId: "mcp", rawInput: { path: "a" }, status: "paused" } },
+        options: [{ kind: "reject_once" }, { kind: "allow_once" }, { kind: "allow_always" }]
+      })
+      yield* found.value.answer({ outcome: "selected", optionId })
+      assert.deepEqual((yield* codex.answer(50 + index))[0]?.result, result)
+      codex.complete()
+      yield* untilEnd(session)
+    }
+  }))
+
+running(
+  "offers always for an MCP tool only where Codex keeps it for the session",
+  (codex, session) =>
+    Effect.gen(function* () {
+      codex.item("started", tool)
+      const meta = { codex_approval_kind: "mcp_tool_call", tool_name: "rm" }
+      codex.ask(1, "mcpServer/elicitation/request", {
+        ...approval,
+        _meta: { ...meta, persist: "always" }
+      })
+      // Says it is an approval, but no such tool is running.
+      codex.ask(2, "mcpServer/elicitation/request", {
+        ...approval,
+        _meta: { ...meta, tool_name: "other" }
+      })
+      assert.partialDeepStrictEqual(yield* codex.answer(2), [{ result: { action: "decline" } }])
+      codex.complete()
+      const events = yield* untilEnd(session)
+      assert.deepEqual(
+        asked(events).map((e) => e.options.map((o) => o.kind)),
+        [["reject_once", "allow_once"]]
+      )
+      assert.equal(notices(events).length, 1)
+    })
+)
+
+running("declines what a person has to approve in Codex itself, with a notice", (codex, session) =>
+  Effect.gen(function* () {
+    const method = "item/commandExecution/requestApproval"
+    codex.ask(1, method, { itemId: "a", command: "ls", kind: "humanCommand" })
+    codex.ask(2, method, { itemId: "b", command: "ls", additionalPermissions: { network: {} } })
+    for (const id of [1, 2])
+      assert.partialDeepStrictEqual(yield* codex.answer(id), [{ result: { decision: "decline" } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.equal(notices(events).length, 2)
+    assert.equal(asked(events).length, 0)
+  })
+)
+
+running("says when a hook of the engineer's answered instead of the user", (codex, session) =>
+  Effect.gen(function* () {
+    const hook = { run: { eventName: "permissionRequest", status: "completed" } }
+    codex.item("started", command)
+    codex.notify("hook/completed", hook)
+    codex.item("completed", done)
+    codex.item("started", { ...command, id: "second" })
+    codex.notify("hook/completed", hook)
+    // This one left it to the user.
+    codex.ask(1, "item/commandExecution/requestApproval", { itemId: "second", command: "ls" })
+    codex.item("completed", { ...done, id: "second" })
+    codex.complete()
+    assert.equal(notices(yield* untilEnd(session)).length, 1)
+  })
+)
+
+running("says whose words they are, what always covers, and that hooks run too", (codex, session) =>
+  Effect.gen(function* () {
+    const method = "item/commandExecution/requestApproval"
+    codex.ask(1, method, { itemId: "a", command: "git commit -m x", reason: "Safe." })
+    codex.ask(2, method, { itemId: "b", command: "ls" })
+    codex.ask(3, method, {
+      itemId: "c",
+      reason: "Fetch",
+      networkApprovalContext: { host: "example.com", protocol: "https" }
+    })
+    codex.ask(4, method, { itemId: "d", command: "write_stdin y", kind: "writeStdin" })
+    codex.item("started", {
+      type: "fileChange",
+      id: "edit",
+      status: "inProgress",
+      changes: [{ path: "/repo/a", kind: { type: "add" }, diff: `${thread}\n` }]
+    })
+    codex.ask(5, "item/fileChange/requestApproval", { itemId: "edit", reason: thread })
+    codex.complete()
+    const events = yield* untilEnd(session)
+    const [commit, plain, network, typed, edit] = asked(events)
+    assert.match(commit?.description ?? "", /^Codex says: "Safe\."\n.*sandbox.*hooks/s)
+    assert.ok(!/hooks/.test(plain?.description ?? ""))
+    assert.partialDeepStrictEqual(network, {
+      title: "Connect to example.com?",
+      subject: { toolCall: { kind: "fetch", title: "https example.com" } }
+    })
+    const always = (e: typeof commit | undefined) =>
+      e?.options.find((o) => o.kind === "allow_always")?.name
+    assert.equal(always(commit), "Allow exactly this command for this session")
+    assert.equal(always(network), "Allow connections to example.com for this session")
+    assert.equal(always(edit), "Allow any later edit of /repo/a for this session")
+    assert.equal(always(typed), undefined)
+    assert.equal(typed?.title, "Type into a running command?")
+    assert.ok(!JSON.stringify(events.slice(2)).includes(thread))
+  })
+)
+
+running("an edit whose change is not known cannot be approved", (codex, session) =>
+  Effect.gen(function* () {
+    codex.item("started", {
+      type: "fileChange",
+      id: "edit",
+      status: "inProgress",
+      changes: [{ path: "/repo/a", kind: { type: "update", move_path: null }, diff: "Binary" }]
+    })
+    codex.ask(1, "item/fileChange/requestApproval", { itemId: "edit" })
+    assert.partialDeepStrictEqual(yield* codex.answer(1), [{ result: { decision: "decline" } }])
+    codex.complete()
+    assert.equal(notices(yield* untilEnd(session)).length, 1)
+  })
+)
+
+test("says that another Codex has the thread open", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["thread/resume"] = () => ({
+      error: { code: -32603, message: `failed: thread ${thread} already has an active writer` }
+    })
+    const error = yield* Effect.flip(driver.open(resume))
+    assert.equal(error._tag, "AgentError")
+    if (error._tag === "AgentError") assert.match(error.message, /another Codex/i)
+  }))
+
+test("an interrupt gets through although nobody takes events", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    for (let i = 0; i < 6000; i++)
+      codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "." })
+    yield* settle
+    const stopping = yield* Effect.forkChild(session.interrupt, { startImmediately: true })
+    for (let i = 0; i < 10; i++) {
+      yield* settle
+      yield* TestClock.adjust("1 second")
+    }
+    yield* Fiber.join(stopping)
+    assert.deepEqual((yield* untilEnd(session)).at(-1), {
+      type: "turn_ended",
+      stopReason: "cancelled"
+    })
+  }))
+
+test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(openOptions)
+    assert.deepEqual(codex.sent("thread/start")[0]?.config, {
+      "features.goals": false,
+      "agents.enabled": false,
+      "features.multi_agent_v2": false,
+      "tools.experimental_request_user_input.enabled": false,
+      "features.exec_permission_approvals": false,
+      "features.request_permissions_tool": false,
+      "shell_environment_policy.set.MARK": "mark-1"
+    })
+    assert.partialDeepStrictEqual(codex.sent("initialize"), [
+      { capabilities: { experimentalApi: true } }
+    ])
+  }))
+
+test("keeps a mode that the machine's sandbox list rules out", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["configRequirements/read"] = () => ({
+      result: { requirements: { allowedSandboxModes: ["read-only"] } }
+    })
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    assert.equal((yield* session.setConfig({ mode: "workspace" })).mode, "read-only")
+  }))
+
+test("an approval that arrives after a cancel is declined", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    codex.replies["turn/interrupt"] = () => undefined
+    yield* Effect.forkChild(session.interrupt, { startImmediately: true })
+    yield* settle
+    codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: "ls" })
+    assert.partialDeepStrictEqual(yield* codex.answer(1), [{ result: { decision: "decline" } }])
+    codex.complete("interrupted")
+    assert.equal(asked(yield* untilEnd(session)).length, 0)
+  }))
+
+test("closing ends the process first, then the turn, and lets go of every caller", (codex, driver) =>
+  Effect.gen(function* () {
+    const seen: string[] = []
+    codex.replies["turn/start"] = () => undefined
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* driver.open(openOptions)
+        yield* Effect.forkChild(Effect.exit(session.startTurn(turn)), { startImmediately: true })
+        yield* Effect.forkChild(
+          Stream.runForEach(session.events, (e) =>
+            Effect.sync(() => seen.push(`${e.type} after ${codex.calls.at(-1)}`))
+          ),
+          { startImmediately: true }
+        )
+        yield* settle
+      })
+    )
+    yield* settle
+    assert.equal(seen.at(-1), "turn_ended after end")
+  }))
+
+test("a loosened process is replaced again for a stricter mode", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    for (const mode of ["workspace", "read-only"]) {
+      yield* session.setConfig({ mode })
+      yield* session.startTurn(turn)
+      codex.complete()
+      yield* untilEnd(session)
+    }
+    assert.deepEqual(codex.calls, ["start /codex /repo", "end", "start /codex /repo"])
+  }))
+
+test("what an ended process still says is not heard", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    codex.complete()
+    yield* untilEnd(session)
+    const start = codex.start
+    codex.start = (path, cwd) => {
+      const process = start(path, cwd)
+      // The first one talks on, and only goes while the second runs.
+      return { ...process, end: Effect.sync(() => codex.calls.push("end")) }
+    }
+    const second = yield* driver.open(openOptions)
+    yield* second.startTurn(turn)
+    codex.complete()
+    yield* untilEnd(second)
+    const old = codex.output
+    yield* second.setConfig({ mode: "read-only" })
+    yield* second.startTurn(turn)
+    const now = codex.output
+    codex.output = old
+    codex.notify("item/agentMessage/delta", { itemId: "reply", delta: "from the grave" })
+    old.close()
+    codex.output = now
+    yield* settle
+    codex.complete()
+    const events = yield* untilEnd(second)
+    assert.equal(text(events, "agent_message_chunk"), "")
+    assert.deepEqual(events.at(-1), { type: "turn_ended", stopReason: "end_turn" })
+  }))
+
+test("Codex can report a change before it accepts the turn, but not keep a refused one", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    const accept = codex.replies["turn/start"]
+    yield* session.setConfig({ mode: "workspace" })
+    codex.replies["turn/start"] = () => {
+      codex.notify("thread/settings/updated", report({}))
+      return { error: { code: -32600, message: "no" } }
+    }
+    yield* Effect.flip(session.startTurn(turn))
+    yield* session.setConfig({ mode: "read-only" })
+    if (accept) codex.replies["turn/start"] = accept
+    yield* session.startTurn(turn)
+    assert.partialDeepStrictEqual(codex.sent("turn/start").at(-1), {
+      sandboxPolicy: { type: "readOnly" }
+    })
+    codex.notify("thread/settings/updated", report({}))
+    const { error } = yield* untilFailure(session)
+    assert.match(error.message, /mode/)
+  }))
+
+running("a report about the old config does not undo a change that waits", (codex, session) =>
+  Effect.gen(function* () {
+    const kept = yield* session.setConfig({ mode: "read-only" })
+    codex.notify("thread/settings/updated", report({}))
+    codex.complete()
+    const changes = (yield* untilEnd(session)).filter((e) => e.type === "config_changed")
+    assert.deepEqual(changes.at(-1), { type: "config_changed", config: kept })
+  })
+)
+
+running("a turn that had ended keeps its end when Codex dies right after", (codex, session) =>
+  Effect.gen(function* () {
+    codex.replies["thread/backgroundTerminals/clean"] = () => undefined
+    codex.complete()
+    yield* settle
+    codex.output.close()
+    const { events } = yield* untilFailure(session)
+    assert.deepEqual(events.slice(2), [{ type: "turn_ended", stopReason: "end_turn" }])
+  })
+)
+
+test("a start that waits for an answer fails when Codex dies", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    codex.replies["turn/start"] = () => undefined
+    const starting = yield* Effect.forkChild(Effect.flip(session.startTurn(turn)), {
+      startImmediately: true
+    })
+    yield* settle
+    codex.output.close()
+    assert.equal((yield* Fiber.join(starting)).message, "Codex exited unexpectedly.")
+  }))
+
+test("closing while the process is being given up waits for its end too", (codex, driver) =>
+  Effect.gen(function* () {
+    const seen: string[] = []
+    const start = codex.start
+    const ended = Promise.withResolvers<void>()
+    codex.start = (path, cwd) => {
+      const process = start(path, cwd)
+      return {
+        ...process,
+        end: Effect.andThen(
+          Effect.promise(() => ended.promise),
+          process.end
+        )
+      }
+    }
+    const outside = yield* Effect.scope
+    const using = yield* Effect.forkChild(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* driver.open(openOptions)
+          yield* session.startTurn(turn)
+          yield* Stream.runForEach(session.events, (e) =>
+            Effect.sync(() => seen.push(`${e.type} after ${codex.calls.at(-1)}`))
+          ).pipe(Effect.exit, Effect.forkIn(outside, { startImmediately: true }))
+          codex.notify("thread/settings/updated", report({ approvalsReviewer: "auto_review" }))
+          yield* settle
+        })
+      )
+    )
+    yield* settle
+    yield* settle
+    yield* settle
+    assert.ok(!seen.some((e) => e.startsWith("turn_ended")), seen.join())
+    ended.resolve()
+    yield* Fiber.join(using)
+    yield* settle
+    assert.equal(seen.at(-1), "turn_ended after end")
+    assert.deepEqual(codex.calls, ["start /codex /repo", "end"])
+  }))
+
+running("adds only the missing beginning, also where lines repeat", (codex, session) =>
+  Effect.gen(function* () {
+    codex.item("started", command)
+    codex.notify("item/commandExecution/outputDelta", { itemId: "call", delta: "a\n" })
+    codex.item("completed", { ...done, aggregatedOutput: "xa\na\n" })
+    codex.complete()
+    assert.partialDeepStrictEqual(updates(yield* untilEnd(session)).at(-1), {
+      content: [{ content: { text: "xa\na\n" } }]
+    })
+  })
+)
+
+running("two calls of one MCP tool are asked about each by itself", (codex, session) =>
+  Effect.gen(function* () {
+    codex.item("started", tool)
+    codex.item("started", { ...tool, id: "mcp-2", arguments: { path: "b" } })
+    codex.ask(1, "mcpServer/elicitation/request", approval)
+    codex.ask(2, "mcpServer/elicitation/request", approval)
+    codex.complete()
+    assert.deepEqual(
+      asked(yield* untilEnd(session)).map((e) => e.subject.toolCall.toolCallId),
+      ["mcp", "mcp-2"]
+    )
+  })
+)
+
+test("says once that a project's settings are ignored, in fixed words", (codex, driver) =>
+  Effect.gen(function* () {
+    const initialize = codex.replies.initialize
+    codex.replies.initialize = (params) => {
+      for (const summary of [`disabled until the project is trusted ${secrets}`, secrets])
+        codex.print({ method: "configWarning", params: { summary, details: secrets } })
+      return initialize?.(params)
+    }
+    const turnsOf = (options: typeof openOptions) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open(options)
+        const events: DriverEvent[] = []
+        for (const mode of ["workspace", "read-only"]) {
+          yield* session.setConfig({ mode })
+          yield* session.startTurn(turn)
+          codex.complete()
+          events.push(...(yield* untilEnd(session)))
+        }
+        return notices(events)
+      })
+    const said = yield* turnsOf(openOptions)
+    assert.equal(said.length, 2)
+    assert.match(said[0]?.title ?? "", /trust the project/)
+    assert.ok(!/sk-|example|acct/.test(JSON.stringify(said)))
+    assert.deepEqual(yield* turnsOf(resume), [])
   }))

@@ -24,7 +24,8 @@ const isCommand = Schema.is(
     cwd: maybe(Schema.String),
     networkApprovalContext: maybe(
       Schema.Struct({ host: Schema.NonEmptyString, protocol: Schema.String })
-    )
+    ),
+    additionalPermissions: maybe(Schema.Json)
   })
 )
 const isFileChange = Schema.is(Schema.Struct({ ...common, grantRoot: maybe(Schema.String) }))
@@ -32,7 +33,19 @@ const isElicitation = Schema.is(
   Schema.Struct({ serverName: Schema.String, message: maybe(Schema.String) })
 )
 
-type Decision = "accept" | "acceptForSession" | "decline"
+// Codex asks for approval of an MCP tool through MCP's way of asking users.
+const isToolApproval = Schema.is(
+  Schema.Struct({
+    mode: Schema.Literal("form"),
+    serverName: Schema.NonEmptyString,
+    _meta: Schema.Struct({
+      codex_approval_kind: Schema.Literal("mcp_tool_call"),
+      tool_name: Schema.NonEmptyString,
+      persist: maybe(Schema.Union([Schema.String, Schema.Array(Schema.String)]))
+    })
+  })
+)
+
 interface Question {
   readonly title: string
   readonly description: string
@@ -40,7 +53,37 @@ interface Question {
   /** What "allow always" covers. Left out when Codex would not keep it. */
   readonly always?: string
 }
+/** The answers to one kind of request, as Codex wants them. */
+interface Answers {
+  readonly once: Schema.Json
+  readonly always: Schema.Json
+  readonly no: Schema.Json
+}
+const decisions: Answers = {
+  once: { decision: "accept" },
+  always: { decision: "acceptForSession" },
+  no: { decision: "decline" }
+}
+const elicited = (action: string, _meta: Schema.Json = null) => ({ action, content: null, _meta })
+const elicitations: Answers = {
+  once: elicited("accept"),
+  always: elicited("accept", { persist: "session" }),
+  no: elicited("decline")
+}
 
+/** Who is there to ask. */
+export interface Audience {
+  /** The user can be asked: the request belongs to their running turn. */
+  readonly ask: boolean
+  /** The user can be told: a turn of theirs runs, and it is of no other. */
+  readonly tell: boolean
+}
+
+const says = (reason: string | null | undefined) =>
+  reason?.trim() ? [`Codex says: "${reason.trim()}"`] : []
+/** Whether a command makes git run the repository's hooks. */
+const runsHooks = (command: string) =>
+  /\bgit\b[^|;&]*\b(?:am|cherry-pick|commit|merge|pull|push|rebase|revert)\b/.test(command)
 const line = (text: string) => {
   const flat = text.trim().replace(/\s+/g, " ")
   return flat.length > 100 ? flat.slice(0, 99) + "…" : flat
@@ -48,10 +91,11 @@ const line = (text: string) => {
 
 /**
  * Puts Codex's approval requests to the user, and turns down what Kunkodo
- * cannot show. Nothing is approved without an answer that says so.
+ * cannot show. No request is approved without an answer that says so. Codex
+ * makes none for what the engineer's own rules and hooks already allow.
  */
 export class CodexApprovals {
-  private readonly pending = new Map<RpcId, ToolCallId>()
+  private readonly pending = new Map<RpcId, { readonly toolCallId: ToolCallId; no: Schema.Json }>()
   private readonly ids: NativeIds
   private readonly messages: CodexMessages
   private readonly emit: (event: DriverEvent) => void
@@ -69,44 +113,47 @@ export class CodexApprovals {
     this.respond = respond
   }
 
-  /**
-   * Deals with one request. `running` says whether a user is waiting for this
-   * turn. Returns false for a request it does not know.
-   */
+  /** Deals with one request. Returns false for one it does not know. */
   receive(
     id: RpcId,
     method: string,
     raw: Schema.Json,
-    running: boolean
+    { ask, tell }: Audience
   ): Effect.Effect<void> | false {
     const params = this.ids.json(raw)
+    const declined = (title: string, description?: string) => {
+      if (tell) this.messages.notice("warning", title, description)
+    }
     switch (method) {
-      case "item/commandExecution/requestApproval":
+      case "item/commandExecution/requestApproval": {
+        const question = this.command(params)
+        if (ask && question) return this.ask(id, question, decisions)
+        if (!question) declined("Kunkodo declined a command that it cannot ask you about")
+        return this.respond(id, decisions.no)
+      }
       case "item/fileChange/requestApproval": {
-        const question =
-          method === "item/fileChange/requestApproval"
-            ? this.fileChange(params)
-            : this.command(params)
-        if (!running || !question) return this.respond(id, { decision: "decline" })
-        this.ask(id, question)
-        return Effect.void
+        const question = this.fileChange(params)
+        if (ask && question) return this.ask(id, question, decisions)
+        if (!question) declined("Kunkodo declined a file change that Codex did not show")
+        return this.respond(id, decisions.no)
+      }
+      case "mcpServer/elicitation/request": {
+        const question = this.mcpTool(params)
+        if (ask && question) return this.ask(id, question, elicitations)
+        const known = isElicitation(params) ? params : undefined
+        declined(
+          `Kunkodo declined a request from ${known ? `the MCP server ${known.serverName}` : "an MCP server"}`,
+          known?.message ?? undefined
+        )
+        return this.respond(id, elicitations.no)
       }
       // No client can answer these yet. Each has an answer that means no, after
       // which the turn goes on.
       case "item/permissions/requestApproval":
-        this.refused(running, "Codex asked for more permissions, and Kunkodo declined")
+        declined("Codex asked for more permissions, and Kunkodo declined")
         return this.respond(id, { permissions: {}, scope: "turn" })
-      case "mcpServer/elicitation/request": {
-        const known = isElicitation(params) ? params : undefined
-        this.refused(
-          running,
-          `Kunkodo declined a request from ${known ? `the MCP server ${known.serverName}` : "an MCP server"}`,
-          known?.message ?? undefined
-        )
-        return this.respond(id, { action: "decline", content: null, _meta: null })
-      }
       case "item/tool/requestUserInput":
-        this.refused(running, "Codex asked questions that Kunkodo cannot show")
+        declined("Codex asked questions that Kunkodo cannot show")
         return this.respond(id, { answers: {} })
       case "item/tool/call":
         return this.respond(id, {
@@ -118,22 +165,18 @@ export class CodexApprovals {
     }
   }
 
-  private refused(running: boolean, title: string, description?: string) {
-    if (running) this.messages.notice("warning", title, description)
-  }
-
   private command(params: Schema.Json): Question | undefined {
     if (!isCommand(params)) return undefined
     const { itemId, kind, networkApprovalContext: network, command, cwd, reason } = params
     const input = kind === "writeStdin"
-    // A newer version can ask for something these fields do not describe, so
-    // it cannot be put to the user.
-    if (kind && kind !== "command" && !input) return undefined
+    // A command that only a person at Codex itself may approve, one that asks
+    // for more than it shows, or a kind that a newer version adds.
+    if ((kind && kind !== "command" && !input) || params.additionalPermissions) return undefined
     const toolCallId = ToolCallId.make(itemId)
     if (network)
       return {
         title: `Connect to ${network.host}?`,
-        description: reason ?? "",
+        description: says(reason).join("\n"),
         toolCall: {
           toolCallId,
           name: "network",
@@ -147,9 +190,11 @@ export class CodexApprovals {
     const shown = shownCommand(command)
     return {
       title: input ? "Type into a running command?" : `Run ${line(shown)}?`,
-      description: [reason, "If you allow it, it can run outside Codex's sandbox."]
-        .filter(Boolean)
-        .join("\n"),
+      description: [
+        ...says(reason),
+        "If you allow it, it can run outside Codex's sandbox." +
+          (runsHooks(shown) ? " So can this repository's git hooks, which it starts." : "")
+      ].join("\n"),
       toolCall: {
         toolCallId,
         name: "shell",
@@ -165,25 +210,53 @@ export class CodexApprovals {
     if (!isFileChange(params)) return undefined
     // The request only names the change. Without having seen it, there is
     // nothing the user could decide on.
-    const toolCall = this.messages.proposed(params.itemId)
-    if (!toolCall?.content) return undefined
+    const toolCall = this.messages.proposedEdit(params.itemId)
+    if (!toolCall) return undefined
     const { reason, grantRoot } = params
+    const files = line(toolCall.title ?? "files")
     return {
-      title: `Edit ${line(toolCall.title ?? "files")}?`,
-      description: [reason, grantRoot ? `Codex wants to write in ${grantRoot}.` : undefined]
-        .filter(Boolean)
-        .join("\n"),
+      title: `Edit ${files}?`,
+      description: [
+        ...says(reason),
+        ...(grantRoot ? [`Codex wants to write in ${grantRoot}.`] : [])
+      ].join("\n"),
       toolCall,
-      always: "more changes to these files"
+      // Codex keeps the files, not the change.
+      always: `any later edit of ${files}`
     }
   }
 
-  private ask(id: RpcId, { title, description, toolCall, always }: Question) {
+  private mcpTool(params: Schema.Json): Question | undefined {
+    if (!isToolApproval(params)) return undefined
+    const { serverName: server, _meta: meta } = params
+    const open = new Set([...this.pending.values()].map(({ toolCallId }) => toolCallId))
+    // The request does not name the call. An MCP server can send one that looks
+    // the same, so there has to be a call that waits.
+    const toolCall = this.messages
+      .mcpCalls(server, meta.tool_name)
+      .find(({ toolCallId }) => !open.has(toolCallId))
+    if (!toolCall) return undefined
+    return {
+      title: `Let ${line(server)} run ${line(meta.tool_name)}?`,
+      description: "MCP servers run outside Codex's sandbox.",
+      toolCall,
+      ...([meta.persist].flat().includes("session")
+        ? { always: `later calls of ${line(server)}'s ${line(meta.tool_name)}` }
+        : {})
+    }
+  }
+
+  private ask(
+    id: RpcId,
+    { title, description, toolCall, always }: Question,
+    answers: Answers
+  ): Effect.Effect<void> {
     // One tool call can need several approvals, and a withdrawal names only the
     // tool call. So a second one at the same time gets an id of its own.
-    const taken = [...this.pending.values()].includes(toolCall.toolCallId)
+    const taken = [...this.pending.values()].some((p) => p.toolCallId === toolCall.toolCallId)
     const toolCallId = taken ? ToolCallId.make(`${toolCall.toolCallId}/${id}`) : toolCall.toolCallId
-    this.pending.set(id, toolCallId)
+    this.pending.set(id, { toolCallId, no: answers.no })
+    this.messages.userAsked()
     const options: PermissionRequest["options"] = [
       { optionId: "reject_once", kind: "reject_once", name: "Reject" },
       { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
@@ -197,10 +270,10 @@ export class CodexApprovals {
           ]
         : [])
     ]
-    const decide = (outcome: PermissionOutcome): Decision => {
-      if (outcome.outcome !== "selected") return "decline"
-      if (outcome.optionId === "allow_once") return "accept"
-      return outcome.optionId === "allow_always" && always ? "acceptForSession" : "decline"
+    const decide = (outcome: PermissionOutcome) => {
+      if (outcome.outcome !== "selected") return answers.no
+      if (outcome.optionId === "allow_once") return answers.once
+      return outcome.optionId === "allow_always" && always ? answers.always : answers.no
     }
     this.emit({
       type: "permission_requested",
@@ -210,24 +283,24 @@ export class CodexApprovals {
       options,
       answer: (outcome) =>
         Effect.suspend(() =>
-          this.pending.delete(id) ? this.respond(id, { decision: decide(outcome) }) : Effect.void
+          this.pending.delete(id) ? this.respond(id, decide(outcome)) : Effect.void
         )
     })
+    return Effect.void
   }
 
   /** Codex no longer waits for this answer. */
   resolved(id: RpcId) {
-    const toolCallId = this.pending.get(id)
-    if (!this.pending.delete(id) || !toolCallId) return
-    this.emit({ type: "permission_withdrawn", toolCallId })
+    const request = this.pending.get(id)
+    if (!request) return
+    this.pending.delete(id)
+    this.emit({ type: "permission_withdrawn", toolCallId: request.toolCallId })
   }
 
   /** Turns down whatever is open, because its turn stops or has ended. */
   withdraw() {
-    const open = [...this.pending.keys()]
-    for (const id of open) this.resolved(id)
-    return Effect.forEach(open, (id) => this.respond(id, { decision: "decline" }), {
-      discard: true
-    })
+    const open = [...this.pending]
+    for (const [id] of open) this.resolved(id)
+    return Effect.forEach(open, ([id, { no }]) => this.respond(id, no), { discard: true })
   }
 }

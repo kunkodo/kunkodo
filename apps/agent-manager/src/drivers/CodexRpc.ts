@@ -45,20 +45,12 @@ export interface CodexHandlers {
 /** The client side of `codex app-server`. Nothing is read until `run` runs. */
 export function makeCodexRpc(wire: CodexWire, handlers: CodexHandlers) {
   const waiting = new Map<RpcId, Deferred.Deferred<Schema.Json, AgentError | CodexRefused>>()
-  let gone = false
   let lastId = 0
 
   // Waits until the process has taken the message, so a caller cannot pile up
   // messages that it does not read. Giving up on the wait leaves no half line.
   const send = (message: object) =>
-    Effect.suspend(() =>
-      gone
-        ? Effect.fail(exited())
-        : Effect.tryPromise({
-            try: () => wire.write(JSON.stringify(message) + "\n"),
-            catch: exited
-          })
-    )
+    Effect.tryPromise({ try: () => wire.write(JSON.stringify(message) + "\n"), catch: exited })
 
   const request = <A>(
     method: string,
@@ -125,12 +117,11 @@ export function makeCodexRpc(wire: CodexWire, handlers: CodexHandlers) {
     Stream.runForEach(receive),
     Effect.andThen(Effect.fail(exited())),
     Effect.ensuring(
-      Effect.suspend(() => {
-        gone = true
-        return Effect.forEach([...waiting.values()], (reply) => Deferred.fail(reply, exited()), {
+      Effect.suspend(() =>
+        Effect.forEach([...waiting.values()], (reply) => Deferred.fail(reply, exited()), {
           discard: true
         })
-      })
+      )
     )
   )
 
