@@ -31,9 +31,9 @@ over WebSocket, its SQLite store, and the browser UI.
   comes first so that a second start by mistake fails before it ends the turns
   of the first. The database is opened in SQLite's exclusive mode
   (`Database.ts`), so a second server on the same data directory fails too, and
-  so does any other program that opens the file meanwhile. The lock goes with
-  the process, however that ends. The server stops in the reverse order, on
-  SIGINT, SIGTERM and SIGHUP.
+  so does any other program that queries it meanwhile. The lock goes with the
+  process, however that ends. The server stops in the reverse order, on SIGINT,
+  SIGTERM and SIGHUP.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.

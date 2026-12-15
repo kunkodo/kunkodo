@@ -753,6 +753,28 @@ layer(TestManager, { buildPerTest: true })("SessionActors: close", (it) => {
   )
 })
 
+layer(TestManager, { buildPerTest: true })("SessionActors: a newer version's checkout", (it) => {
+  it.effect("runs no agent there, and keeps the prompt", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const sql = yield* SqlClient.SqlClient
+      const { id } = yield* newSession()
+      const checkout = JSON.stringify({ type: "container", path: "/repo", image: "node" })
+      yield* sql`UPDATE sessions SET checkout = ${checkout} WHERE id = ${id}`
+
+      yield* manager.prompt(id, text("go"))
+      yield* logged(id, "error: Claude could not start")
+      assert.lengthOf(driver.opens, 0)
+
+      yield* sql`UPDATE sessions SET checkout = ${JSON.stringify({ type: "shared", path: "/repo" })} WHERE id = ${id}`
+      yield* manager.setConfig(id, "model", "opus")
+      const agent = yield* driver.nextSession
+      assert.deepStrictEqual((yield* agent.nextTurn).prompt, text("go"))
+    })
+  )
+})
+
 layer(TestManager, { buildPerTest: true })("SessionActors: idle shutdown", (it) => {
   it.effect("ends an idle agent, and resumes it for the next prompt", () =>
     Effect.gen(function* () {

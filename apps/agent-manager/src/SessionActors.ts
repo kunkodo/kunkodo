@@ -551,6 +551,13 @@ export const makeSessionActors = Effect.gen(function* () {
     { process, calls }: ProcessScopes
   ) {
     const { kind } = driver
+    // From a newer version. Its folder alone does not say where to run.
+    if (session.checkout.type === "unknown") {
+      return yield* new AgentError({
+        agent: kind,
+        message: `This version of the Agent Manager cannot run a session in a "${session.checkout.raw.type}" checkout.`
+      })
+    }
     const open = Effect.fnUntraced(function* (options: OpenOptions) {
       // Also what the last process of this run may have left, or one that could
       // not resume, so that no two agents ever work in the folder at once.

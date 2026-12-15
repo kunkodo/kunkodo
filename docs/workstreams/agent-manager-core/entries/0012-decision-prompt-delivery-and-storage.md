@@ -37,8 +37,8 @@ links:
 - **The agent's own session id stays private.** Only the stores' restart query
   returns it, never the public session.
 - **One Agent Manager per data directory.** It holds its database exclusively,
-  so a second one refuses to start, and other programs cannot open the file
-  while it runs.
+  so a second one refuses to start, and other programs cannot query it while it
+  runs.
 
 ## Options rejected
 
