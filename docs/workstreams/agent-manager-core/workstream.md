@@ -24,13 +24,15 @@ Settled so far:
   attachment, dispatch and the workflow engine are left to later epics.
 - **Drivers.** Claude and Codex are both in scope; Claude first: 0002. 0001 and
   0002 were approved in 0003.
+- **Bare mode.** The Agent SDK does not start Claude Code in bare mode, so 0012
+  stands. By default it runs its own bundled binary, not the installed
+  CLI: 0004.
 
-Next: check whether the Agent SDK starts the CLI in bare mode.
+Next: decide which Claude Code binary the Claude driver runs.
 
 Handed over from epic 0:
 
-- Check whether the Agent SDK starts the CLI in bare mode. If it does, 0012 is
-  superseded.
+- ~~Check whether the Agent SDK starts the CLI in bare mode.~~ Done in 0004.
 - Check Claude Code and Codex against Effect's MCP server (0021).
 - From the stack spike (0016): when killing a process tree, check each pid
   against its start time before sending SIGKILL; emit a session's terminal event
