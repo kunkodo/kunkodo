@@ -19,7 +19,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { type DroppedPrompts, makeSessionLog, ownTransaction } from "./SessionLog.ts"
-import { storeFailures } from "./StoreFailure.ts"
+import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /** What `create` takes. A session starts idle and open. */
 export const NewSession = Schema.Struct({
@@ -116,7 +116,10 @@ export class SessionStore extends Context.Service<
      */
     create(session: NewSession): Effect.Effect<Session, ProjectNotFound | StoreError>
     get(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
-    /** Every session, or one project's, oldest first. Closed ones included. */
+    /**
+     * Every session, or one project's, oldest first. Closed ones included.
+     * This and the lists below leave out a row that cannot be read.
+     */
     list(options?: {
       readonly projectId?: ProjectId | undefined
     }): Effect.Effect<ReadonlyArray<Session>, StoreError>
@@ -246,13 +249,13 @@ export class SessionStore extends Context.Service<
 
       const findAll = SqlSchema.findAll({
         Request: Schema.Void,
-        Result: SessionRow,
+        Result: Schema.Unknown,
         execute: () => sql`SELECT ${columns} FROM sessions ORDER BY created_at, id`
       })
 
       const findByProject = SqlSchema.findAll({
         Request: ProjectId,
-        Result: SessionRow,
+        Result: Schema.Unknown,
         execute: (projectId) =>
           sql`
             SELECT ${columns} FROM sessions
@@ -263,7 +266,7 @@ export class SessionStore extends Context.Service<
 
       const findUnfinished = SqlSchema.findAll({
         Request: Schema.Void,
-        Result: SessionRow,
+        Result: Schema.Unknown,
         execute: () =>
           sql`
             SELECT ${columns} FROM sessions
@@ -274,7 +277,7 @@ export class SessionStore extends Context.Service<
 
       const findWithUndispatched = SqlSchema.findAll({
         Request: Schema.Void,
-        Result: SessionRow,
+        Result: Schema.Unknown,
         execute: () =>
           sql`
             SELECT ${columns} FROM sessions
@@ -385,7 +388,7 @@ export class SessionStore extends Context.Service<
             options?.projectId === undefined
               ? yield* findAll(undefined)
               : yield* findByProject(options.projectId)
-          return rows.map(toSession)
+          return (yield* readableRows("Session", SessionRow)(rows)).map(toSession)
         },
         Effect.catchTags(storeFailures("SessionStore.list"))
       )
@@ -479,12 +482,14 @@ export class SessionStore extends Context.Service<
       )
 
       const listUnfinished = findUnfinished(undefined).pipe(
+        Effect.flatMap(readableRows("Session", SessionRow)),
         Effect.map((rows) => rows.map(toSession)),
         Effect.catchTags(storeFailures("SessionStore.listUnfinished")),
         Effect.withSpan("SessionStore.listUnfinished")
       )
 
       const listWithUndispatched = findWithUndispatched(undefined).pipe(
+        Effect.flatMap(readableRows("Session", SessionRow)),
         Effect.map((rows) => rows.map(toSession)),
         Effect.catchTags(storeFailures("SessionStore.listWithUndispatched")),
         Effect.withSpan("SessionStore.listWithUndispatched")

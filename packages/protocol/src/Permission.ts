@@ -1,11 +1,14 @@
 import { Schema } from "effect"
+import { openEnum } from "./Extensible.ts"
 import { PermissionRequestId, SessionId } from "./Ids.ts"
 import { ToolCallUpdate } from "./Content.ts"
 
 export const PermissionOption = Schema.Struct({
   optionId: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
-  kind: Schema.Literals(["allow_once", "allow_always", "reject_once", "reject_always"])
+  // A client shows a kind it does not know by its name. The manager and the
+  // drivers never treat one as approval.
+  kind: openEnum(["allow_once", "allow_always", "reject_once", "reject_always"])
 })
 export type PermissionOption = typeof PermissionOption.Type
 

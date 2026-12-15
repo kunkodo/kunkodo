@@ -24,6 +24,33 @@ import { UpdateLog } from "./UpdateLog.ts"
 const start = 1_800_000_000_000
 
 layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
+  it.effect("leaves a session it cannot read out of every list", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const corrupt = yield* seedSession(project.id)
+      const readable = yield* seedSession(project.id)
+      yield* seedPrompt(corrupt.id, "hello")
+      yield* seedPrompt(readable.id, "hello")
+      yield* sql`UPDATE sessions SET state = 'running'`
+      yield* sql`UPDATE sessions SET config = '{}' WHERE id = ${corrupt.id}`
+
+      for (const list of [
+        sessions.list(),
+        sessions.list({ projectId: project.id }),
+        sessions.listUnfinished,
+        sessions.listWithUndispatched
+      ]) {
+        assert.deepStrictEqual(
+          (yield* list).map(({ id }) => id),
+          [readable.id]
+        )
+      }
+      assert.strictEqual((yield* Effect.flip(sessions.get(corrupt.id)))._tag, "StoreError")
+    })
+  )
+
   it.effect("creates an idle, open session, stamped with the clock's time", () =>
     Effect.gen(function* () {
       const ids = yield* IdGenerator

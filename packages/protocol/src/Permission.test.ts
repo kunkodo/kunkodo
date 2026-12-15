@@ -30,16 +30,19 @@ describe("Permissions", () => {
     })
   )
 
+  it.effect("keeps an option kind from a newer version", () =>
+    assertRoundTrip(PermissionRequest, {
+      ...request,
+      options: [...request.options, { optionId: "day", name: "Allow today", kind: "allow_day" }]
+    })
+  )
+
   it.effect("rejects ambiguous options and invalid selections", () =>
     Effect.gen(function* () {
       yield* assertRejected(PermissionRequest, { ...request, options: [] })
       yield* assertRejected(PermissionRequest, {
         ...request,
         options: [...request.options, request.options[0]]
-      })
-      yield* assertRejected(PermissionRequest, {
-        ...request,
-        options: [{ ...request.options[0], kind: "auto" }]
       })
       yield* assertRejected(PermissionRequest, { ...request, subject: { type: "tool_call" } })
       yield* assertRejected(PermissionOutcome, { outcome: "selected" })

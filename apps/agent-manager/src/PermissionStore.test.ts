@@ -384,7 +384,6 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
           yield* sql`UPDATE permission_requests SET id = ${id}, session_id = ${sessionId}`
           for (const attempt of [
             Effect.asVoid(permissions.get(id)),
-            Effect.asVoid(permissions.listPending(sessionId)),
             Effect.asVoid(permissions.resolve(id, { outcome: "selected", optionId: "allow" }))
           ]) {
             const error = yield* Effect.flip(attempt)
@@ -392,10 +391,13 @@ layer(TestStores, { buildPerTest: true })("PermissionStore", (it) => {
           }
         }
 
+        const readable = yield* seedRequest(other.id)
+        assert.deepStrictEqual(yield* permissions.listPending(other.id), [readable])
+
         const cancelled = yield* permissions.cancelPending(other.id)
         assert.deepStrictEqual(
           cancelled.map(({ requestId }) => requestId),
-          [request.id]
+          [request.id, readable.id]
         )
       })
   )

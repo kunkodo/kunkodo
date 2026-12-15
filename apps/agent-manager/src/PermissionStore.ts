@@ -14,7 +14,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { makeSessionLog, ownTransaction } from "./SessionLog.ts"
-import { storeFailures } from "./StoreFailure.ts"
+import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const RequestJson = Schema.fromJsonString(PermissionRequest)
 const OutcomeJson = Schema.fromJsonString(PermissionOutcome)
@@ -79,7 +79,7 @@ export class PermissionStore extends Context.Service<
     get(
       requestId: PermissionRequestId
     ): Effect.Effect<StoredPermissionRequest, PermissionRequestNotFound | StoreError>
-    /** The session's pending requests, oldest first. */
+    /** The session's pending requests, oldest first, without any that cannot be read. */
     listPending(sessionId: SessionId): Effect.Effect<ReadonlyArray<PermissionRequest>, StoreError>
     /**
      * Answers a pending request, once: the check and the write are one
@@ -140,7 +140,7 @@ export class PermissionStore extends Context.Service<
 
       const findPending = SqlSchema.findAll({
         Request: SessionId,
-        Result: PermissionRow,
+        Result: Schema.Unknown,
         execute: (sessionId) =>
           sql`
             SELECT ${columns} FROM permission_requests
@@ -225,7 +225,10 @@ export class PermissionStore extends Context.Service<
 
       const listPending = Effect.fn("PermissionStore.listPending")(
         function* (sessionId: SessionId) {
-          return (yield* findPending(sessionId)).map((row) => row.request)
+          const rows = yield* findPending(sessionId)
+          return (yield* readableRows("Permission request", PermissionRow)(rows)).map(
+            (row) => row.request
+          )
         },
         Effect.catchTags(storeFailures("PermissionStore.listPending"))
       )

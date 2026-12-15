@@ -1,5 +1,5 @@
 import { StoreError } from "@kunkodo/protocol"
-import { Effect, type Schema } from "effect"
+import { Array, Effect, Option, Schema } from "effect"
 import type { SqlError } from "effect/sql"
 
 const fail = (operation: string, problem: string, cause: unknown) => {
@@ -25,3 +25,25 @@ export const storeFailures = (operation: string) => ({
   SchemaError: (error: Schema.SchemaError) =>
     fail(operation, "a value did not match its schema", error)
 })
+
+const RowId = Schema.Struct({ id: Schema.String })
+
+/**
+ * Decodes a list query's rows one by one, and leaves out those that cannot be
+ * read, so that one corrupt row does not hide the others or stop recovery at
+ * startup. Only the row's id is logged, never its content.
+ */
+export const readableRows =
+  <A, I>(what: string, schema: Schema.Codec<A, I>) =>
+  (rows: ReadonlyArray<unknown>) =>
+    Effect.forEach(rows, (row) =>
+      Schema.decodeUnknownEffect(schema)(row).pipe(
+        Effect.asSome,
+        Effect.catchTag("SchemaError", () => {
+          const id = Schema.is(RowId)(row) ? row.id : "with no id"
+          return Effect.logError(
+            `${what} ${id} could not be read, and was left out of a list`
+          ).pipe(Effect.as(Option.none<A>()))
+        })
+      )
+    ).pipe(Effect.map(Array.getSomes))
