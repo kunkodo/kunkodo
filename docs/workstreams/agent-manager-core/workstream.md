@@ -31,15 +31,20 @@ Settled so far:
   minimum-version check; the SDK's bundled binary is not shipped: 0005, approved
   in 0006.
 
-Proposed, awaiting the operator's review:
+Declared, for the operator's review at the end of the epic (0009):
 
+- **Process.** The agent works through the whole epic, recording decisions as it
+  goes; subagents on two models implement and review in turn; nothing is pushed
+  until the end; live runs against the installed CLIs are allowed: 0009.
 - **Session interface.** One internal interface on ACP v2's model (pinned to
   `schema-v2.0.0-beta.7`), not ACP on the wire; prompts held while a turn runs;
   `allow_always` scoped to the session: 0007.
 - **Codex driver.** `codex app-server` over stdio from the installed binary, one
   process per session, approvals routed to the owner: 0008.
+- **Projects.** Sessions start on a registered project, kept in the Agent
+  Manager's database: 0010.
 
-Next, once 0007 and 0008 are reviewed: the session store and the Claude driver.
+Next: the protocol schemas, then the store.
 
 Handed over from epic 0:
 
