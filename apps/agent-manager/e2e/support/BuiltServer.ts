@@ -8,8 +8,8 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { isolatedGit } from "../../src/test/TestGit.ts"
-import { isHook, processesIn } from "./Processes.ts"
+import { fixtureGit } from "./Environment.ts"
+import { type FoundProcess, processesIn } from "./Processes.ts"
 
 const program = fileURLToPath(new URL("../../dist/server/main.js", import.meta.url))
 
@@ -26,28 +26,46 @@ function kill(pid: number) {
   }
 }
 
-/** Ends what works in a folder, except for the engineer's hooks. */
-const endAllIn = Effect.fnUntraced(function* (folder: string) {
-  const left = () => processesIn(folder).filter((found) => !isHook(found))
+/**
+ * Ends what works in a folder and is `ours`. Looks at a process again right
+ * before its signal: by then it can have ended, and its pid be another's.
+ */
+export const endAllIn = Effect.fnUntraced(function* (
+  folder: string,
+  ours: (found: FoundProcess) => boolean
+) {
+  const left = () => processesIn(folder).filter(ours)
   for (let found = left(); found.length; found = left()) {
-    for (const { pid } of found) kill(pid)
+    for (const { pid } of found) if (left().some((now) => now.pid === pid)) kill(pid)
     yield* Effect.sleep("50 millis")
   }
 })
 
-/** A new folder, removed at the end with everything that still works in it. */
+/**
+ * Has what is left in a folder ended when the scope closes. Call it after what
+ * must outlive those processes, such as the folder, and before what starts them.
+ */
+export const endingAllIn = (folder: string, ours: (found: FoundProcess) => boolean) =>
+  Effect.addFinalizer(() =>
+    endAllIn(folder, ours).pipe(
+      Effect.timeoutOption("20 seconds"),
+      Effect.andThen(
+        Effect.suspend(() => {
+          const { length } = processesIn(folder)
+          return length ? Effect.logWarning(`Left ${length} processes alone.`) : Effect.void
+        })
+      )
+    )
+  )
+
+/** A new folder, removed at the end. */
 export const temporaryFolder = (parent: string) =>
   Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(parent, "kunkodo-e2e-")))),
     (folder) =>
-      endAllIn(folder).pipe(
-        Effect.timeoutOption("10 seconds"),
-        Effect.andThen(
-          // A hook of the engineer's can still be writing there.
-          Effect.promise(() =>
-            rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-          )
-        )
+      // A hook of the engineer's can still be writing there.
+      Effect.promise(() =>
+        rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       )
   )
 
@@ -58,7 +76,7 @@ export function makeRepository(path: string) {
     execFileSync("git", ["-C", path, ...args], {
       encoding: "utf8",
       stdio: "pipe",
-      env: { ...process.env, ...isolatedGit }
+      env: fixtureGit()
     }).trim()
   git("init", "--quiet", "--template=", "--initial-branch=main")
   // For an agent that commits: it has the engineer's git config.
@@ -88,12 +106,11 @@ export class ServerExited extends Schema.TaggedError<
   ServerExited,
   { readonly brand: unique symbol }
 >()("ServerExited", {
-  code: Schema.NullOr(Schema.Int),
-  /** What it logged. */
-  log: Schema.String
+  code: Schema.NullOr(Schema.Int)
 }) {
+  // Not why: its log can hold something of the engineer's.
   override get message() {
-    return `The server exited with ${this.code}:\n${this.log}`
+    return `The server exited with ${this.code} before it was ready.`
   }
 }
 
@@ -171,8 +188,7 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
       }
       const { code } = yield* server.exited
       // The server cannot pick a free port by itself.
-      if (!server.said().includes("EADDRINUSE"))
-        return yield* new ServerExited({ code, log: server.said() })
+      if (!server.said().includes("EADDRINUSE")) return yield* new ServerExited({ code })
     }
   })
 

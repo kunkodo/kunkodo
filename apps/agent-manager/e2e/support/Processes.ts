@@ -89,14 +89,30 @@ export function processesIn(folder: string): FoundProcess[] {
 }
 
 /**
+ * The environment of a process, after its arguments on macOS. Empty when it has
+ * ended or does not show it. It holds secrets: never print it.
+ */
+const environmentOf = (pid: number) =>
+  (process.platform === "linux"
+    ? ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " "))
+    : printed("/bin/ps", ["-ww", "-E", "-o", "command=", "-p", String(pid)]).trim()) ?? ""
+
+/**
  * Whether a process belongs to a hook or a plugin of the engineer's Claude
  * Code. Those outlive a session, and can serve others. True for one that has
  * ended in the meantime.
  */
 export function isHook({ pid }: FoundProcess): boolean {
-  const environment =
-    process.platform === "linux"
-      ? ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " "))
-      : printed("/bin/ps", ["-ww", "-E", "-o", "command=", "-p", String(pid)])
+  const environment = environmentOf(pid)
   return !environment || /(?:^| )CLAUDE_(?:PROJECT_DIR|PLUGIN_ROOT)=/.test(environment)
 }
+
+/**
+ * Whether a process is certain to be of a session: it has the Agent Manager's
+ * mark. For cleaning up only. An assertion that went by it would check the mark
+ * against itself.
+ */
+export const isOfSession =
+  (sessionId: string) =>
+  (found: FoundProcess): boolean =>
+    !isHook(found) && ` ${environmentOf(found.pid)} `.includes(` KUNKODO_SESSION=${sessionId} `)

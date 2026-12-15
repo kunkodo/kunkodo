@@ -22,6 +22,13 @@ const Journal = Schema.Array(
         event: Schema.Literal("output broken"),
         pid: Schema.Int,
         cwd: Schema.String
+      }),
+      /** The driver did something that it must not. */
+      Schema.Struct({
+        event: Schema.Literal("forbidden"),
+        pid: Schema.Int,
+        cwd: Schema.String,
+        what: Schema.String
       })
     ])
   )

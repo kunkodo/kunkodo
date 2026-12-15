@@ -14,6 +14,7 @@ import { brief, text } from "../src/test/TestManager.ts"
 import {
   type Client,
   connect,
+  endingAllIn,
   follow,
   isAnswer,
   isEnd,
@@ -33,12 +34,16 @@ interface Place {
   readonly repository: ReturnType<typeof makeRepository>
   readonly codex: ReturnType<typeof installFakeCodex>
   readonly start: ReturnType<typeof makeServers>["start"]
+  /** What its servers have logged. */
+  readonly log: () => string
 }
 
 const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
   it.live(name, () =>
     Effect.gen(function* () {
       const folder = yield* temporaryFolder(tmpdir())
+      // All of it is the test's own.
+      yield* endingAllIn(folder, () => true)
       const [home, temp] = [join(folder, "home"), join(folder, "tmp")]
       mkdirSync(home)
       mkdirSync(temp)
@@ -53,7 +58,18 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
         ...isolatedGit
       })
       const repository = makeRepository(join(folder, "my project"))
-      yield* test({ folder, repository, codex, start }).pipe(
+      const forbidden = () =>
+        codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
+      // At once: the driver copes with a refusal, or tries again for long.
+      const refused = until(() => forbidden().length > 0).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.die(new Error(`Forbidden by the fake Codex: ${forbidden().join(", ")}`))
+          )
+        )
+      )
+      yield* Effect.raceFirst(test({ folder, repository, codex, start, log }), refused).pipe(
+        Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
         Effect.onError(() =>
           Effect.sync(() => {
             console.error(`The log of the servers in "${name}":\n${log()}`)
@@ -267,8 +283,8 @@ e2e("a second server on the same data refuses to start, and leaves the first one
       Effect.andThen(Effect.die(new Error("The second server started."))),
       Effect.flip
     )
-    assert.notStrictEqual(refused.code, 0)
-    assert.include(refused.log, "KUNKODO_DATA_DIR")
+    assert.strictEqual(refused.code, 1)
+    assert.include(place.log(), "KUNKODO_DATA_DIR")
 
     assert.deepStrictEqual(processesIn(checkout.path), before)
     const { headCursor, state } = yield* client.GetSession({ sessionId })
@@ -346,13 +362,13 @@ e2e("after kill -9 it ends what the agents left, and goes on with what waits", (
 
 // Ctrl-C, a service manager, and a terminal that is closed.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  e2e(`${signal} during a turn ends the agent and all that it started, then the server`, (place) =>
+  e2e(`${signal} during a turn ends all that runs, and the next start settles the turn`, (place) =>
     Effect.gen(function* () {
       const server = yield* place.start
       const client = yield* connect(server)
       const { sessionId, checkout } = yield* newSession(client, place)
       yield* leaveCommandBehind(client, sessionId, place)
-      yield* startCommand(client, sessionId, inFront)
+      const cut = yield* startCommand(client, sessionId, inFront)
       const all = ["agent", "command", "command left behind"]
       yield* until(() => runningIn(checkout.path).length >= all.length)
       assert.deepStrictEqual(runningIn(checkout.path), all)
@@ -361,6 +377,12 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
       const exited = yield* server.exited
       assert.deepStrictEqual(runningIn(checkout.path), [])
       // By itself, after it had cleaned up: the signal alone did not end it.
-      assert.isNull(exited.signal)
+      assert.deepStrictEqual(exited, { code: 130, signal: null })
+
+      // It wrote nothing of the turn's end. The next start does.
+      const next = yield* connect(yield* place.start)
+      const ended = last(yield* follow(next, sessionId, cut, isEnd))
+      assert.strictEqual(brief(ended.update), "idle: error")
+      assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
     })
   )
