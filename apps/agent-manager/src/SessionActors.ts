@@ -75,6 +75,16 @@ interface Agent {
   config: SessionConfig
   /** A config the user chose while the agent was starting, until it has it. */
   wanted: SessionConfig | undefined
+  /**
+   * Held from a prompt's dispatch until the agent has it, and while the agent
+   * takes a config. A change may retire the process, and a prompt that was
+   * already dispatched would then be lost.
+   */
+  readonly starting: Semaphore.Semaphore
+  /** Set as soon as the driver says it. No prompt is dispatched from then on. */
+  retired: boolean
+  /** Completed once all that the driver sent before it is stored. */
+  readonly retirement: Deferred.Deferred<void>
   /** What the manager has to tell the agent with its next prompt. */
   context: string | undefined
 }
@@ -414,6 +424,9 @@ export const makeSessionActors = Effect.gen(function* () {
       case "turn_ended":
         if (actor.turn !== undefined) yield* endTurn(actor, actor.turn, event)
         return
+      case "retired":
+        yield* Deferred.succeed(agent.retirement, undefined)
+        return
     }
   })
 
@@ -477,9 +490,12 @@ export const makeSessionActors = Effect.gen(function* () {
    * Gives the agent a config, and stores the one that took effect, also when
    * that comes after the caller has stopped waiting. Returns the session.
    */
-  const giveConfig = (actor: Actor, agent: Agent, asked: SessionConfig) =>
-    call(
-      agent,
+  const giveConfig = (actor: Actor, agent: Agent, asked: SessionConfig) => {
+    const within = <A, E>(self: Effect.Effect<A, E>) =>
+      call(agent, self, settings.responseTimeout, "The agent did not answer a config change.")
+    // Twice: the wait for a prompt on its way counts too, and an agent that
+    // never answers must not keep the next prompt from it.
+    return within(
       Effect.gen(function* () {
         const taken = yield* agent.session.setConfig(asked)
         // An older change that the driver has just sent gets here first.
@@ -498,10 +514,9 @@ export const makeSessionActors = Effect.gen(function* () {
           }
           return yield* sessions.get(actor.id)
         }).pipe(locked(actor))
-      }),
-      settings.responseTimeout,
-      "The agent did not answer a config change."
+      }).pipe(within, agent.starting.withPermit)
     )
+  }
 
   /** Once the agent has its first prompt, it knows what there was to tell it. */
   const told = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
@@ -554,6 +569,9 @@ export const makeSessionActors = Effect.gen(function* () {
       calls,
       config: session.config,
       wanted: undefined,
+      starting: yield* Semaphore.make(1),
+      retired: false,
+      retirement: yield* Deferred.make<void>(),
       context: context.length === 0 ? undefined : context.join("\n\n")
     }
     yield* Effect.gen(function* () {
@@ -562,6 +580,19 @@ export const makeSessionActors = Effect.gen(function* () {
       actor.agent = agent
     }).pipe(locked(actor))
     return agent
+  })
+
+  /**
+   * Dispatches the next prompt for the agent. Holds `starting` if there is one,
+   * for `runTurn` to release. If this fails, the agent is ended.
+   */
+  const takePrompt = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
+    yield* agent.starting.take(1)
+    const next = yield* Effect.suspend(() =>
+      agent.retired ? Effect.undefined : dispatch(actor)
+    ).pipe(locked(actor))
+    if (next === undefined) yield* agent.starting.release(1)
+    return next
   })
 
   /** Runs a dispatched turn to its end. Fails when the agent has to be ended. */
@@ -583,7 +614,7 @@ export const makeSessionActors = Effect.gen(function* () {
       ),
       settings.startTimeout,
       "The agent did not confirm that it got the prompt. It may have, so the prompt is not sent again."
-    ).pipe(Effect.forkChild({ startImmediately: true }))
+    ).pipe(Effect.ensuring(agent.starting.release(1)), Effect.forkChild({ startImmediately: true }))
     const stopped = yield* Deferred.await(turn.stop).pipe(
       Effect.andThen(
         Fiber.join(accepted).pipe(
@@ -605,18 +636,25 @@ export const makeSessionActors = Effect.gen(function* () {
     yield* turn.stopping ? Fiber.join(stopped) : Fiber.interrupt(stopped)
   })
 
-  /** Runs turns until there has been nothing to do for `idleTimeout`. */
+  /**
+   * Runs turns until there has been nothing to do for `idleTimeout`, or the
+   * process is retired. The runner starts the next one when a prompt waits.
+   */
   const runTurns = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
     yield* Effect.suspend(() =>
       agent.wanted === undefined ? Effect.void : giveConfig(actor, agent, agent.wanted)
     ).pipe(actor.commands.withPermit)
     while (true) {
-      let next = yield* locked(actor)(dispatch(actor))
+      let next = yield* takePrompt(actor, agent)
       if (next === undefined) {
-        const woken = yield* actor.work.await.pipe(Effect.timeoutOption(settings.idleTimeout))
+        const retired = Deferred.await(agent.retirement)
+        if (agent.retired) return yield* retired
+        const woken = yield* Effect.raceFirst(actor.work.await, retired).pipe(
+          Effect.timeoutOption(settings.idleTimeout)
+        )
         if (Option.isSome(woken)) continue
         // A last look. A prompt after it starts the next process.
-        next = yield* locked(actor)(dispatch(actor))
+        next = yield* takePrompt(actor, agent)
         if (next === undefined) return
       }
       yield* runTurn(actor, agent, next)
@@ -651,14 +689,16 @@ export const makeSessionActors = Effect.gen(function* () {
       Effect.fnUntraced(function* (scopes: ProcessScopes) {
         const agent = yield* openAgent(actor, driver, session, scopes)
         // Taken from the driver as soon as they arrive, however far behind the
-        // log is, so that its last word on the config is known. A chunk in one
-        // step: a driver may send one in the same breath as it answers.
+        // log is, so that its last word on the config, and on itself, is known. A
+        // chunk in one step: a driver may send one in the same breath as it
+        // answers.
         const arrived = yield* Queue.unbounded<DriverEvent, AgentError>()
         yield* agent.session.events.pipe(
           Stream.runForEachArray((events) =>
             Effect.sync(() => {
               for (const event of events) {
                 if (event.type === "config_changed") agent.config = event.config
+                if (event.type === "retired") agent.retired = true
               }
               Queue.offerAllUnsafe(arrived, events)
             })

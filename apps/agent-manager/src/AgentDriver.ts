@@ -73,6 +73,17 @@ export type DriverEvent =
    * that lands after `setConfig` has failed. The last one sent is the truth.
    */
   | { readonly type: "config_changed"; readonly config: SessionConfig }
+  /**
+   * This process must not run another turn: open a new one before the next. A
+   * turn that `startTurn` was given before still runs to its end. Afterwards
+   * `startTurn` refuses, and the rest works as before.
+   *
+   * Send it before `setConfig` returns, or during a turn. The manager starts no
+   * turn meanwhile, so no prompt meets a process that has just been retired. At
+   * any other time it can cross a prompt on its way, whose turn then fails, as
+   * it would if the process had exited.
+   */
+  | { readonly type: "retired" }
 
 export interface DriverSession {
   /** One consumer. Unexpected process exit fails the stream. */

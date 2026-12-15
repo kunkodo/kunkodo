@@ -120,6 +120,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
             const turns: DriverTurn[] = []
             const given: SessionConfig[] = []
             let running = false
+            let retired = false
             const failure = new AgentError({ agent: kind, message: "Fake process exited" })
             const session = {
               options,
@@ -131,6 +132,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
               interrupts: 0,
               emit(event: DriverEvent) {
                 if (event.type === "turn_ended") running = false
+                if (event.type === "retired") retired = true
                 Queue.offerUnsafe(queue, event)
               },
               exit: Effect.gen(function* () {
@@ -158,6 +160,9 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
               events: Stream.fromQueue(queue),
               startTurn: Effect.fn("FakeDriver.startTurn")(function* (turn: DriverTurn) {
                 if (session.closed) return yield* failure
+                if (retired) {
+                  return yield* new AgentError({ agent: kind, message: "The process is retired" })
+                }
                 if (driver.failStartTurn) {
                   const error = driver.failStartTurn
                   delete driver.failStartTurn

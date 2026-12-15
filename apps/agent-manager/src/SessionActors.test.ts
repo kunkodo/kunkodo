@@ -71,6 +71,15 @@ const idleTimeout = (env: Record<string, string>) =>
     )
   )
 
+/** Every process is retired by the next change of its config. */
+const retireOnChange = (driver: FakeDriver["Service"]) =>
+  Effect.sync(() => {
+    driver.takeConfig = (config) => {
+      driver.sessions.at(-1)?.emit({ type: "retired" })
+      return config
+    }
+  })
+
 const selected = (optionId: string): PermissionOutcome => ({ outcome: "selected", optionId })
 
 layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
@@ -1176,6 +1185,193 @@ layer(TestManager, { buildPerTest: true })("SessionActors: the config in effect"
   )
 })
 
+layer(TestManager, { buildPerTest: true })("SessionActors: a retired process", (it) => {
+  it.effect("lets the turn end, and runs each waiting prompt once on a new process", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
+      yield* retireOnChange(driver)
+      yield* manager.setConfig(id, "mode", "plan")
+      yield* manager.prompt(id, text("two"))
+      yield* manager.prompt(id, text("three"))
+      yield* quiet
+      assert.isFalse(agent.closed)
+      const gone = yield* Deferred.make<void>()
+      driver.holdClose = Deferred.await(gone)
+      agent.emit(says("still here"))
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      yield* quiet
+      // The old process has to be gone before anything is done about a new one.
+      assert.strictEqual(driver.opens.length, 1)
+      assert.strictEqual(driver.leftovers.length, 1)
+
+      yield* Deferred.succeed(gone, undefined)
+      const next = yield* driver.nextSession
+      yield* next.nextTurn
+      assert.deepStrictEqual(driver.leftovers.at(-1), { sessionId: id, opens: 1 })
+      assert.strictEqual(next.options.nativeSessionId, "native_1")
+      assert.strictEqual(next.options.config.mode, "plan")
+      next.emit(ended)
+      yield* next.nextTurn
+      next.emit(ended)
+      yield* logged(id, "idle: end_turn", 3)
+      assert.deepStrictEqual(
+        [...agent.turns, ...next.turns].map(({ prompt }) => prompt),
+        [text("one"), text("two"), text("three")]
+      )
+      assert.isTrue(next.turns.every(({ context }) => context === undefined))
+      assert.isFalse(driver.overlapped)
+      // Nothing of it is the user's concern.
+      assert.deepStrictEqual(yield* transcript(id), [
+        "user: one",
+        "running",
+        "config: default, plan",
+        "user: two",
+        "user: three",
+        "agent: still here",
+        "idle: end_turn",
+        "running",
+        "idle: end_turn",
+        "running",
+        "idle: end_turn"
+      ])
+    })
+  )
+
+  it.effect("is ended at once when idle, with all it said stored, and not replaced yet", () =>
+    Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      yield* quiet
+      agent.emit(says("one more thing"))
+      agent.emit({ type: "retired" })
+      yield* quiet
+      assert.isTrue(agent.closed)
+      assert.deepStrictEqual((yield* transcript(id)).slice(3), ["agent: one more thing"])
+      assert.strictEqual(driver.opens.length, 1)
+      const next = yield* startTurn(id, "two")
+      assert.strictEqual(driver.opens.length, 2)
+
+      // Also when it all comes with the end of a turn.
+      next.emit(ended)
+      for (const word of ["a", "b", "c"]) next.emit(says(word))
+      next.emit({ type: "retired" })
+      yield* quiet
+      assert.isTrue(next.closed)
+      assert.deepStrictEqual((yield* transcript(id)).slice(-4), [
+        "idle: end_turn",
+        "agent: a",
+        "agent: b",
+        "agent: c"
+      ])
+    })
+  )
+
+  it.effect("is replaced before the first turn, too", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const open = yield* Deferred.make<void>()
+      driver.holdOpen = Deferred.await(open)
+      yield* retireOnChange(driver)
+      yield* manager.prompt(id, text("hello"))
+      yield* driver.nextOpen
+      yield* manager.setConfig(id, "mode", "plan")
+      yield* Deferred.succeed(open, undefined)
+      const first = yield* driver.nextSession
+      const next = yield* driver.nextSession
+      yield* next.nextTurn
+      assert.deepStrictEqual(first.turns, [])
+      assert.strictEqual(next.options.config.mode, "plan")
+      assert.deepStrictEqual((yield* transcript(id)).slice(-2), [
+        "config: default, plan",
+        "running"
+      ])
+    })
+  )
+
+  it.effect("can still be cancelled, closed and given another config during its last turn", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      yield* retireOnChange(driver)
+      yield* manager.setConfig(id, "mode", "plan")
+      yield* manager.setConfig(id, "model", "opus")
+      assert.strictEqual(agent.given.length, 2)
+      yield* manager.prompt(id, text("dropped"))
+      yield* manager.cancel(id)
+      yield* quiet
+      assert.isTrue(agent.closed)
+      assert.strictEqual(driver.opens.length, 1)
+      const next = yield* startTurn(id, "two")
+      assert.deepStrictEqual(next.options.config, { mode: "plan", model: "opus" })
+
+      next.emit({ type: "retired" })
+      yield* quiet
+      yield* manager.close(id)
+      assert.isTrue(next.closed)
+      assert.strictEqual(next.interrupts, 1)
+      yield* quiet
+      assert.strictEqual(driver.opens.length, 2)
+    })
+  )
+
+  it.effect("waits with a prompt for a change that the agent is slow to take", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      const taken = yield* Deferred.make<void>()
+      driver.holdSetConfig = Deferred.await(taken)
+      yield* retireOnChange(driver)
+      const change = yield* Effect.forkChild(manager.setConfig(id, "mode", "plan"), {
+        startImmediately: true
+      })
+      yield* quiet
+      yield* manager.prompt(id, text("two"))
+      yield* quiet
+      assert.notInclude((yield* transcript(id)).slice(3), "running")
+      yield* Deferred.succeed(taken, undefined)
+      yield* Fiber.join(change)
+      yield* (yield* driver.nextSession).nextTurn
+      assert.strictEqual(agent.turns.length, 1)
+    })
+  )
+
+  it.effect("holds no prompt back for a change that the agent never answers", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      driver.holdSetConfig = Effect.never
+      const change = yield* Effect.forkChild(Effect.flip(manager.setConfig(id, "mode", "plan")), {
+        startImmediately: true
+      })
+      yield* quiet
+      yield* manager.prompt(id, text("two"))
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual((yield* Fiber.join(change))._tag, "AgentError")
+      assert.deepStrictEqual((yield* agent.nextTurn).prompt, text("two"))
+    })
+  )
+})
+
 layer(TestManager, { buildPerTest: true })(
   "SessionActors: a driver that is slow or stuck",
   (it) => {
@@ -1643,6 +1839,91 @@ layer(FineGrained, { buildPerTest: true })("SessionActors: races", (it) => {
         assert.isFalse(driver.overlapped)
       }),
     60_000
+  )
+
+  it.effect(
+    "runs every prompt once, or drops it, around a change that retires the process",
+    () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const idle = Effect.gen(function* () {
+          const session = yield* newSession()
+          const agent = yield* startTurn(session.id, "one")
+          agent.emit(ended)
+          yield* logged(session.id, "idle: end_turn")
+          yield* quiet
+          return { ...session, agent }
+        })
+        yield* retireOnChange(driver)
+        const { id: other } = yield* idle
+        const prompts = yield* sweep(startTurn((yield* newSession()).id))
+        const changes = yield* sweep(manager.setConfig(other, "mode", "plan"))
+        // Either of the two comes first, by any number of steps.
+        const offsets = [
+          ...prompts.map((steps) => [steps, 0] as const),
+          ...changes.map((steps) => [0, steps] as const)
+        ].filter((_, i) => i % 2 === 0)
+        const ways = new Set<string>()
+        for (const then of ["nothing", "cancel", "close", "another change"] as const) {
+          for (const [changeAt, promptAt] of offsets) {
+            const { id, checkout, agent } = yield* idle
+            yield* interleaved([
+              after(
+                changeAt,
+                manager.setConfig(id, "mode", "plan").pipe(
+                  // It may be closed first.
+                  Effect.catchTag("SessionClosed", () => Effect.void),
+                  Effect.asVoid
+                )
+              ),
+              after(
+                promptAt,
+                Effect.gen(function* () {
+                  yield* manager.prompt(id, text("two"))
+                  if (then === "cancel") yield* manager.cancel(id)
+                  if (then === "close") yield* manager.close(id)
+                  if (then === "another change") yield* manager.setConfig(id, "model", "opus")
+                })
+              )
+            ])
+            if (then === "nothing" || then === "another change") {
+              while (turnsIn(driver, checkout.path).length < 2) yield* Effect.yieldNow
+            }
+            yield* quiet
+            const ran = turnsIn(driver, checkout.path).map(({ prompt }) => prompt)
+            assert.deepStrictEqual(
+              ran,
+              ran.length === 1 ? [text("one")] : [text("one"), text("two")]
+            )
+            const lines = yield* transcript(id)
+            assert.isFalse(
+              lines.some((line) => line.startsWith("error") || line === "idle: error"),
+              lines.join("\n")
+            )
+            assert.isFalse(driver.overlapped)
+            ways.add(
+              `${then}: ${ran.length === 1 ? "dropped" : agent.turns.length === 2 ? "old" : "new"}`
+            )
+            if (then !== "close") {
+              yield* manager.cancel(id)
+              yield* manager.prompt(id, text("last"))
+              while (turnsIn(driver, checkout.path).length === ran.length) yield* Effect.yieldNow
+              assert.deepStrictEqual(turnsIn(driver, checkout.path).at(-1)?.prompt, text("last"))
+              yield* manager.close(id)
+            }
+            // `startTurn` takes the next process opened, so use up this one's.
+            for (const { options } of driver.sessions) {
+              if (options.cwd === checkout.path && options !== agent.options) {
+                yield* driver.nextSession
+              }
+            }
+          }
+        }
+        // The sweep covers a prompt that the old process ran and one it did not.
+        assert.includeMembers([...ways], ["nothing: old", "nothing: new"])
+      }),
+    120_000
   )
 })
 

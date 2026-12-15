@@ -220,6 +220,10 @@ over WebSocket, its SQLite store, and the browser UI.
   - The stored config is the one in effect, by the agent's last word: what
     `setConfig` returns, or a later `config_changed`. Never store what was asked
     for while an agent runs.
+  - A driver that sends `retired` needs a new process before the next turn. The
+    runner lets a running turn end, ends the process as when it is idle, and
+    opens the next one when a prompt waits. No prompt is dispatched while the
+    agent takes a config (`starting`), since that may retire it.
   - Prompts that a cancel or a close could not drop are held until it can, or
     until the user sends another.
   - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
