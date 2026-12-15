@@ -35,6 +35,8 @@ export const migrations = Migrator.fromRecord({
   // store (decision 0007). `interrupted_at` is set when a restart finds the
   // session mid-turn, and `memory_lost_at` when the agent turns out to have
   // lost the native session, both until the agent has been told.
+  // `running_agent` is the kind of agent that was started for the session, from
+  // before its process starts until all that it left has been ended.
   "0002_sessions": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
@@ -50,6 +52,7 @@ export const migrations = Migrator.fromRecord({
         native_session_id TEXT,
         interrupted_at INTEGER,
         memory_lost_at INTEGER,
+        running_agent TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT

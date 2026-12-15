@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
-import { type Session, ToolCallId } from "@kunkodo/protocol"
+import { type Session, SessionId, ToolCallId } from "@kunkodo/protocol"
 import { Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -529,6 +529,32 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       })
       // Not a change to the public session.
       assert.deepStrictEqual(yield* sessions.get(session.id), session)
+    })
+  )
+
+  it.effect("remembers which sessions may have an agent running, whatever else is in them", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const [one, closed, never] = [
+        yield* seedSession(project.id),
+        yield* seedSession(project.id),
+        yield* seedSession(project.id)
+      ]
+      yield* sessions.setRunningAgent(one.id, "codex")
+      yield* sessions.setRunningAgent(closed.id, "claude")
+      yield* sql`UPDATE sessions SET agent = 'gemini', config = '' WHERE id = ${one.id}`
+      yield* sessions.close(closed.id)
+      assert.deepStrictEqual(yield* sessions.listWithRunningAgent, [one.id, closed.id])
+      assert.strictEqual(yield* sessions.runningAgent(one.id), "codex")
+      assert.isNull(yield* sessions.runningAgent(never.id))
+      yield* sessions.setRunningAgent(one.id, null)
+      assert.deepStrictEqual(yield* sessions.listWithRunningAgent, [closed.id])
+
+      const missing = SessionId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
+      for (const call of [sessions.runningAgent(missing), sessions.setRunningAgent(missing, null)])
+        assert.strictEqual((yield* Effect.flip(call))._tag, "SessionNotFound")
     })
   )
 

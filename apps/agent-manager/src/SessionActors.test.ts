@@ -735,6 +735,22 @@ layer(TestManager, { buildPerTest: true })("SessionActors: close", (it) => {
       yield* projects.remove(projectId)
     })
   )
+
+  it.effect("ends what is left of a session before it is closed", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      yield* manager.close((yield* newSession()).id)
+      assert.lengthOf(driver.leftovers, 0)
+      yield* startTurn(id)
+      yield* manager.close(id)
+      assert.lengthOf(driver.leftovers, 2)
+      // Nothing is left to try.
+      yield* manager.close(id)
+      assert.lengthOf(driver.leftovers, 2)
+    })
+  )
 })
 
 layer(TestManager, { buildPerTest: true })("SessionActors: idle shutdown", (it) => {
@@ -884,6 +900,11 @@ layer(TestManager, { buildPerTest: true })("SessionActors: the agent exits", (it
       assert.deepStrictEqual(
         driver.opens.map((options) => options.nativeSessionId),
         [undefined, "native_1", "native_1", undefined]
+      )
+      // Each of them after a clean-up, since a failed one may leave a process.
+      assert.deepStrictEqual(
+        driver.leftovers.map(({ opens }) => opens),
+        [0, 1, 2, 3]
       )
       assert.match(second.turns[0]?.context ?? "", /could not be resumed/)
       assert.deepStrictEqual((yield* transcript(id)).slice(-2), [
@@ -2006,15 +2027,15 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
   it.effect("ends what a killed one left running before it recovers or starts anything", () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir
-      const cutOff = yield* Effect.gen(function* () {
+      const [cutOff, idle] = yield* Effect.gen(function* () {
         const { id } = yield* newSession()
         yield* startTurn(id)
-        // Idle when it stops, so nothing of it was cut off.
+        // Idle when it stops, so nothing of it was cut off. It has a process too.
         const other = yield* newSession()
         const agent = yield* startTurn(other.id)
         agent.emit(ended)
         yield* logged(other.id, "idle: end_turn")
-        return id
+        return [id, other.id] as const
       }).pipe(Effect.provide(managerAt(dataDir)))
 
       const release = yield* Deferred.make<void>()
@@ -2041,10 +2062,13 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
       yield* Effect.gen(function* () {
         const manager = yield* SessionManager
         const driver = yield* FakeDriver
-        assert.deepStrictEqual(driver.leftovers, [{ sessionId: cutOff, opens: 0 }])
+        assert.deepStrictEqual(driver.leftovers, [
+          { sessionId: cutOff, opens: 0 },
+          { sessionId: idle, opens: 0 }
+        ])
         assert.strictEqual((yield* manager.get(cutOff)).state, "idle")
         yield* startTurn(cutOff)
-        assert.deepStrictEqual(driver.leftovers.slice(1), [{ sessionId: cutOff, opens: 0 }])
+        assert.deepStrictEqual(driver.leftovers.slice(2), [{ sessionId: cutOff, opens: 0 }])
       }).pipe(Effect.provide(context))
       yield* Scope.close(scope, Exit.void)
     })
@@ -2083,6 +2107,53 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
           )
         )
       )
+    })
+  )
+
+  it.effect("remembers what a killed one left running until it has been ended", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const failure = new AgentError({ agent: "claude", message: "It will not end." })
+      const id = yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const session = yield* newSession()
+        yield* startTurn(session.id)
+        // It can be ended all the same.
+        yield* sql`UPDATE sessions SET config = 'unreadable' WHERE id = ${session.id}`
+        return session.id
+      }).pipe(Effect.provide(managerAt(dataDir)))
+
+      /** The clean-ups of one run, whose first one fails if it is to. */
+      const run = <A, E>(fails: boolean, self: Effect.Effect<A, E, SessionManager | FakeDriver>) =>
+        Effect.gen(function* () {
+          yield* self
+          return (yield* FakeDriver).leftovers.map(({ sessionId }) => sessionId)
+        }).pipe(
+          Effect.provide(
+            managerAt(
+              dataDir,
+              Effect.gen(function* () {
+                if (fails) (yield* FakeDriver).failEndLeftovers = failure
+              })
+            )
+          )
+        )
+      assert.deepStrictEqual(yield* run(true, Effect.void), [id])
+      // Idle by now, and tried again all the same, also when it is closed.
+      const close = Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        driver.failEndLeftovers = failure
+        // It is closed, and cannot be shown.
+        yield* Effect.flip((yield* SessionManager).close(id))
+      })
+      assert.deepStrictEqual(yield* run(true, close), [id, id])
+      assert.deepStrictEqual(yield* run(true, Effect.void), [id])
+      // Closing it once more tries once more.
+      const again = Effect.gen(function* () {
+        yield* Effect.flip((yield* SessionManager).close(id))
+      })
+      assert.deepStrictEqual(yield* run(true, again), [id, id])
+      assert.deepStrictEqual(yield* run(false, Effect.void), [])
     })
   )
 

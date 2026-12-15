@@ -526,6 +526,19 @@ export const makeSessionActors = Effect.gen(function* () {
     yield* sessions.markAgentTold(actor.id).pipe(Effect.ignore({ log: true }))
   })
 
+  /**
+   * Ends what earlier agent processes of a session left running, if it had any
+   * since this last succeeded: the store remembers, however the Agent Manager
+   * ends. Only for a session that has no process now.
+   */
+  const endLeftovers = Effect.fnUntraced(function* (actor: Actor) {
+    const agent = yield* sessions.runningAgent(actor.id)
+    if (agent === null) return
+    const driver = yield* drivers.get(agent)
+    yield* driver.endLeftovers(actor.id).pipe(Effect.timeout(settings.endTimeout))
+    yield* locked(actor)(sessions.setRunningAgent(actor.id, null))
+  })
+
   /** Starts the agent process, which `process` then owns. */
   const openAgent = Effect.fnUntraced(function* (
     actor: Actor,
@@ -534,21 +547,23 @@ export const makeSessionActors = Effect.gen(function* () {
     { process, calls }: ProcessScopes
   ) {
     const { kind } = driver
-    // Also what the last process of this run may have left, so that no two
-    // agents ever work in the folder at once.
-    yield* call(
-      { kind, calls },
-      driver.endLeftovers(actor.id),
-      settings.endTimeout,
-      "What an earlier agent process left running did not end in time."
-    )
-    const open = (options: OpenOptions) =>
-      call(
+    const open = Effect.fnUntraced(function* (options: OpenOptions) {
+      // Also what the last process of this run may have left, or one that could
+      // not resume, so that no two agents ever work in the folder at once.
+      yield* call(
+        { kind, calls },
+        driver.endLeftovers(actor.id),
+        settings.endTimeout,
+        "What an earlier agent process left running did not end in time."
+      )
+      yield* locked(actor)(sessions.setRunningAgent(actor.id, kind))
+      return yield* call(
         { kind, calls },
         driver.open(options).pipe(Scope.provide(process)),
         settings.startTimeout,
         "The agent did not start in time."
       )
+    })
     const options = { sessionId: actor.id, cwd: session.checkout.path, config: session.config }
     const { nativeSessionId } = yield* sessions.resumeState(actor.id)
     const opened = yield* nativeSessionId === null
@@ -823,7 +838,12 @@ export const makeSessionActors = Effect.gen(function* () {
   const close = Effect.fn("SessionActors.close")(function* (sessionId: SessionId) {
     const actor = yield* find(sessionId)
     return yield* Effect.gen(function* () {
-      if (yield* sessions.isClosed(sessionId)) return yield* sessions.get(sessionId)
+      // If this fails, the next start tries again.
+      const cleanUp = endLeftovers(actor).pipe(Effect.ignore({ log: true }))
+      if (yield* sessions.isClosed(sessionId)) {
+        yield* cleanUp
+        return yield* sessions.get(sessionId)
+      }
       const turn = yield* Effect.gen(function* () {
         // From here on no prompt is accepted and none is dispatched.
         actor.closing = true
@@ -832,6 +852,7 @@ export const makeSessionActors = Effect.gen(function* () {
       if (turn !== undefined) yield* Deferred.await(turn.ended)
       // Ends the process, or its start.
       yield* FiberMap.remove(runners, sessionId)
+      yield* cleanUp
       const closed = yield* Effect.gen(function* () {
         yield* recoverIfCutOff(actor)
         return yield* sessions.close(sessionId)
@@ -973,31 +994,18 @@ export const makeSessionActors = Effect.gen(function* () {
               ),
               Effect.exit
             ),
-          // Together, because ending what an agent left takes seconds.
-          { discard: true, concurrency: "unbounded" }
+          // Several at once, because ending what an agent left takes seconds.
+          { discard: true, concurrency: 8 }
         )
       ),
       // Each session is also recovered when it is next used.
       Effect.ignore({ log: true })
     )
 
-  /**
-   * Ends the agent that a killed Agent Manager left in the middle of a turn. If
-   * that fails, the session's next agent is not started before it succeeds.
-   */
-  const endLeftovers = Effect.fnUntraced(function* (actor: Actor) {
-    const { agent } = yield* sessions.get(actor.id)
-    const driver = yield* drivers.get(agent)
-    yield* driver.endLeftovers(actor.id)
-  })
-
-  yield* eachOf(sessions.listUnfinished, (actor) =>
-    endLeftovers(actor).pipe(
-      Effect.timeout(settings.endTimeout),
-      Effect.ignore({ log: true }),
-      Effect.andThen(locked(actor)(recoverIfCutOff(actor)))
-    )
-  )
+  // First, so that no agent of a killed Agent Manager goes on with a turn that
+  // is settled here, or beside a new one.
+  yield* eachOf(sessions.listWithRunningAgent, endLeftovers)
+  yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
   yield* eachOf(sessions.listWithUndispatched, kick)
 
   return { prompt, cancel, close, setConfig, answer, removeWorktree }

@@ -251,6 +251,20 @@ export class SessionStore extends Context.Service<
      * turn was cut off and that the agent lost its memory.
      */
     markAgentTold(sessionId: SessionId): Effect.Effect<void, SessionNotFound | StoreError>
+    /**
+     * The kind of agent of which processes may still run for the session, open
+     * or closed, or null. Set it before one is started, and set null once none
+     * is left. Reads and writes nothing else of the session, as `isClosed` does.
+     */
+    runningAgent(
+      sessionId: SessionId
+    ): Effect.Effect<AgentKind | null, SessionNotFound | StoreError>
+    setRunningAgent(
+      sessionId: SessionId,
+      agent: AgentKind | null
+    ): Effect.Effect<void, SessionNotFound | StoreError>
+    /** The ids of the sessions that have one, closed ones included. */
+    readonly listWithRunningAgent: Effect.Effect<ReadonlyArray<SessionId>, StoreError>
   }
 >()("kunkodo/agent-manager/SessionStore") {
   static readonly layer = Layer.effect(
@@ -420,6 +434,26 @@ export class SessionStore extends Context.Service<
             UPDATE sessions SET interrupted_at = NULL, memory_lost_at = NULL
             WHERE id = ${id} RETURNING id
           `
+      })
+
+      const findRunningAgent = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({ agent: Schema.NullOr(AgentKind) }),
+        execute: (id) => sql`SELECT running_agent AS agent FROM sessions WHERE id = ${id}`
+      })
+
+      const updateRunningAgent = SqlSchema.findOneOption({
+        Request: Schema.Struct({ id: SessionId, agent: Schema.NullOr(AgentKind) }),
+        Result: IdRow,
+        execute: ({ id, agent }) =>
+          sql`UPDATE sessions SET running_agent = ${agent} WHERE id = ${id} RETURNING id`
+      })
+
+      const findWithRunningAgent = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: IdRow,
+        execute: () =>
+          sql`SELECT id FROM sessions WHERE running_agent IS NOT NULL ORDER BY created_at, id`
       })
 
       const load = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -628,6 +662,26 @@ export class SessionStore extends Context.Service<
         Effect.catchTags(storeFailures("SessionStore.markAgentTold"))
       )
 
+      const runningAgent = Effect.fn("SessionStore.runningAgent")(
+        function* (sessionId: SessionId) {
+          return (yield* found(sessionId, yield* findRunningAgent(sessionId))).agent
+        },
+        Effect.catchTags(storeFailures("SessionStore.runningAgent"))
+      )
+
+      const setRunningAgent = Effect.fn("SessionStore.setRunningAgent")(
+        function* (sessionId: SessionId, agent: AgentKind | null) {
+          yield* found(sessionId, yield* updateRunningAgent({ id: sessionId, agent }))
+        },
+        Effect.catchTags(storeFailures("SessionStore.setRunningAgent"))
+      )
+
+      const listWithRunningAgent = findWithRunningAgent(undefined).pipe(
+        Effect.map((rows) => rows.map((row) => row.id)),
+        Effect.catchTags(storeFailures("SessionStore.listWithRunningAgent")),
+        Effect.withSpan("SessionStore.listWithRunningAgent")
+      )
+
       return SessionStore.of({
         create,
         get,
@@ -643,7 +697,10 @@ export class SessionStore extends Context.Service<
         listWithUndispatched,
         recover,
         loseMemory,
-        markAgentTold
+        markAgentTold,
+        runningAgent,
+        setRunningAgent,
+        listWithRunningAgent
       })
     })
   )
