@@ -241,6 +241,65 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
     })
   )
 
+  it.effect("keeps a worktree that a registered project is in", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const projects = yield* ProjectStore
+      const checkouts = yield* FakeCheckouts
+      const { id, checkout } = yield* newSession()
+      yield* manager.close(id)
+      const remove = manager.removeWorktree(id)
+      // Next to it, not in it.
+      yield* seedProject(`${checkout.path}-2`)
+
+      for (const path of [checkout.path, `${checkout.path}/packages/app`]) {
+        const project = yield* seedProject(path)
+        const other = yield* manager.create({
+          projectId: project.id,
+          agent: "claude",
+          checkout: "shared"
+        })
+        const refused = yield* Effect.flip(remove)
+        assert.strictEqual(refused._tag, "WorktreeError")
+        assert.include(refused.message, `"${project.name}" is registered at ${path}`)
+        assert.include(refused.message, "Remove that project first.")
+        assert.isTrue(checkouts.worktrees.has(checkout.path))
+
+        // Which the user cannot do while a session runs there.
+        const busy = yield* Effect.flip(projects.remove(project.id))
+        assert.strictEqual(busy._tag, "ProjectHasOpenSessions")
+        yield* manager.close(other.id)
+        yield* projects.remove(project.id)
+      }
+
+      yield* remove
+      assert.isFalse(checkouts.worktrees.has(checkout.path))
+      assert.deepStrictEqual(yield* transcript(id), ["closed", "info"])
+    })
+  )
+
+  it.effect("says so when a project was registered in the worktree as it was removed", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const { id, checkout } = yield* newSession()
+      yield* manager.close(id)
+      checkouts.holdRemove = Effect.suspend(() => Effect.orDie(lateProject))
+      const context = yield* Effect.context<ProjectStore | IdGenerator>()
+      const lateProject = seedProject(checkout.path).pipe(Effect.provideContext(context))
+
+      yield* manager.removeWorktree(id)
+
+      const removed = (yield* manager.get(id)).checkout
+      assert.isTrue(removed.type === "worktree" && removed.removed)
+      assert.deepStrictEqual(yield* transcript(id), [
+        "closed",
+        "info",
+        'warning: The folder of the project "kunkodo" is gone'
+      ])
+    })
+  )
+
   it.effect("can remove a worktree again when recording the removal failed", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

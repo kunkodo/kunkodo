@@ -15,7 +15,8 @@ import {
   SessionNotClosed,
   type SessionNotFound,
   type StoreError,
-  type ToolCallId
+  type ToolCallId,
+  WorktreeError
 } from "@kunkodo/protocol"
 import {
   Cause,
@@ -853,6 +854,21 @@ export const makeSessionActors = Effect.gen(function* () {
     }).pipe(locked(actor))
   })
 
+  /** The registered projects whose folder is the given one or lies inside it. */
+  const projectsIn = Effect.fnUntraced(function* (folder: string) {
+    return (yield* projects.list()).filter(
+      ({ path }) => path === folder || path.startsWith(`${folder}/`)
+    )
+  })
+
+  /**
+   * Refuses while a project is registered in the worktree: another session may
+   * be running there, on the shared checkout.
+   *
+   * Looks again once the removal is stored. Such a session needs the folder to
+   * start, so its project was registered before that, and is found by one of
+   * the two looks. It is too late then to keep the folder, but not to say so.
+   */
   const removeWorktree = Effect.fn("SessionActors.removeWorktree")(function* (
     sessionId: SessionId
   ) {
@@ -867,8 +883,28 @@ export const makeSessionActors = Effect.gen(function* () {
       const project = yield* projects
         .getIncludingRemoved(projectId)
         .pipe(Effect.catchTag("ProjectNotFound", Effect.die))
+      const [inside] = yield* projectsIn(checkout.path)
+      if (inside !== undefined) {
+        return yield* new WorktreeError({
+          message: `The project "${inside.name}" is registered at ${inside.path}, in this worktree. Remove that project first.`
+        })
+      }
       yield* checkouts.remove({ sessionId, projectPath: project.path, checkout })
       yield* locked(actor)(sessions.markWorktreeRemoved(sessionId))
+      yield* Effect.gen(function* () {
+        for (const { name, path } of yield* projectsIn(checkout.path)) {
+          yield* log.append(sessionId, {
+            sessionUpdate: "notice",
+            severity: "warning",
+            title: `The folder of the project "${name}" is gone`,
+            description: `${path} was registered while this worktree, which it was in, was being removed. Remove that project.`
+          })
+        }
+      }).pipe(
+        locked(actor),
+        // The worktree is gone and that is stored, so this did not fail.
+        Effect.ignore({ log: true })
+      )
     }).pipe(Effect.uninterruptible, command(actor))
   })
 
