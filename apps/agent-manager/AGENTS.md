@@ -72,6 +72,17 @@ over WebSocket, its SQLite store, and the browser UI.
     installed CLI and login in a temporary folder, spends model capacity and
     runs the engineer's configured hooks and MCP servers. Keep it out of CI and
     `pnpm test`.
+- **Git:** three services over the installed `git`, with errors of their own
+  that the RPC handlers map to the protocol's.
+  - `Git`: runs one command. Nothing else starts `git`. Read only plumbing or
+    `--porcelain` output.
+  - `Repositories`: finds the checkout a path belongs to. Store the path it
+    returns, not the one the client sent.
+  - `Worktrees`: a session's checkout, its own worktree or the shared one. Run
+    the `discard` that `create` returns if the session does not come to exist.
+    `remove` never loses work without failing first, except files the repository
+    ignores. Never run `git worktree prune`: it also drops the user's own
+    worktrees whose folders are away.
 
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
@@ -84,4 +95,5 @@ over WebSocket, its SQLite store, and the browser UI.
   accident, so tests of what happens when calls arrive together run them with
   `interleaved`, or with `meanwhile` to put one between two given statements of
   the other. `refuse` makes one kind of statement fail, to test that what came
-  before it rolls back.
+  before it rolls back. The git services run the real `git` on temporary
+  repositories, without the user's git config (`src/TestGit.ts`).
