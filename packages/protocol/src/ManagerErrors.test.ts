@@ -1,0 +1,66 @@
+import { describe, it } from "@effect/vitest"
+import { Schema } from "effect"
+import { assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
+import { PermissionRequestId, ProjectId, SessionId } from "./Ids.ts"
+import {
+  AgentCliMissing,
+  AgentCliTooOld,
+  AgentError,
+  InvalidConfigOption,
+  InvalidPermissionOption,
+  NotGitRepository,
+  PermissionAlreadyAnswered,
+  PermissionRequestNotFound,
+  ProjectHasOpenSessions,
+  ProjectNotFound,
+  SessionClosed,
+  SessionNotFound,
+  StoreError,
+  WorktreeError,
+  WorktreeHasUncommittedChanges
+} from "./ManagerErrors.ts"
+
+const projectId = ProjectId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
+const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
+const requestId = PermissionRequestId.make("01a27717-87aa-78f6-b04f-0728457e899e")
+const Errors = Schema.Union([
+  ProjectNotFound,
+  NotGitRepository,
+  ProjectHasOpenSessions,
+  SessionNotFound,
+  SessionClosed,
+  PermissionRequestNotFound,
+  PermissionAlreadyAnswered,
+  InvalidPermissionOption,
+  AgentCliMissing,
+  AgentCliTooOld,
+  InvalidConfigOption,
+  WorktreeHasUncommittedChanges,
+  WorktreeError,
+  AgentError,
+  StoreError
+])
+
+describe("Agent Manager errors", () => {
+  it.effect.each([
+    new ProjectNotFound({ projectId }),
+    new NotGitRepository({ path: "/repo" }),
+    new ProjectHasOpenSessions({ projectId }),
+    new SessionNotFound({ sessionId }),
+    new SessionClosed({ sessionId }),
+    new PermissionRequestNotFound({ requestId }),
+    new PermissionAlreadyAnswered({ requestId }),
+    new InvalidPermissionOption({ requestId, optionId: "invalid" }),
+    new AgentCliMissing({ agent: "claude", requiredVersion: "2.1.326" }),
+    new AgentCliTooOld({ agent: "codex", foundVersion: "0.177.3", requiredVersion: "0.177.4" }),
+    new InvalidConfigOption({ configId: "mode", value: "unsupported" }),
+    new WorktreeHasUncommittedChanges({ sessionId, path: "/tree" }),
+    new WorktreeError({ message: "Cannot create worktree" }),
+    new AgentError({ agent: "claude", message: "Login required" }),
+    new StoreError({ message: "Cannot save session" })
+  ])("round-trips $_tag", (error) => assertRoundTrip(Errors, error))
+
+  it.effect("requires both versions when an agent is too old", () =>
+    assertRejected(Errors, { _tag: "AgentCliTooOld", agent: "codex", requiredVersion: "0.177.4" })
+  )
+})

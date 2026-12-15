@@ -1,5 +1,5 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { ClientManagerRpcs } from "@kunkodo/protocol"
+import { ClientManagerHealthRpcs } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpStaticServer } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
@@ -10,7 +10,7 @@ import { DatabaseLive } from "./Database.ts"
 import { RpcHandlersLive } from "./RpcHandlers.ts"
 
 /** The client ↔ Agent Manager RPC group, over WebSocket at `/rpc`. */
-const RpcRoutes = RpcServer.layerHttp({ group: ClientManagerRpcs, path: "/rpc" }).pipe(
+const RpcRoutes = RpcServer.layerHttp({ group: ClientManagerHealthRpcs, path: "/rpc" }).pipe(
   Layer.provide([RpcHandlersLive, RpcSerialization.layerJson])
 )
 

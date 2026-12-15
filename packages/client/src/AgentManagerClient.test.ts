@@ -1,6 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { ClientManagerRpcs } from "@kunkodo/protocol"
+import { ClientManagerHealthRpcs } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import type * as NetAddress from "effect/net/NetAddress"
@@ -10,9 +10,11 @@ import { AgentManagerClient } from "./AgentManagerClient.ts"
 // A real HTTP server on a random port, serving the group over WebSocket, so
 // the round trip goes through the same transport the apps use.
 const ServerLive = HttpRouter.serve(
-  RpcServer.layerHttp({ group: ClientManagerRpcs, path: "/rpc" }).pipe(
+  RpcServer.layerHttp({ group: ClientManagerHealthRpcs, path: "/rpc" }).pipe(
     Layer.provide(
-      ClientManagerRpcs.toLayer({ Health: () => Effect.succeed({ status: "ok", version: "am" }) })
+      ClientManagerHealthRpcs.toLayer({
+        Health: () => Effect.succeed({ status: "ok", version: "am" })
+      })
     )
   ),
   { disableListenLog: true, disableLogger: true }
