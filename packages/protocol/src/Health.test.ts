@@ -1,5 +1,5 @@
 import { describe, it } from "@effect/vitest"
-import { assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
+import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import { HealthStatus } from "./Health.ts"
 
 describe("HealthStatus", () => {

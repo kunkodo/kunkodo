@@ -105,6 +105,8 @@ in `.reference/effect/`.
 ### Tests
 
 Each test file sits next to the file it tests: `src/Foo.ts` and
-`src/Foo.test.ts`. Test Effect code with Vitest and `@effect/vitest`
-(`it.effect`, `layer`), providing fake layers for services instead of real
-processes, databases or network. Use `TestClock` rather than real waits.
+`src/Foo.test.ts`. Fakes, test layers and helpers that test files share go in
+the package's `src/test/`, and only tests import from it. Test Effect code with
+Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake layers for
+services instead of real processes, databases or network. Use `TestClock` rather
+than real waits.

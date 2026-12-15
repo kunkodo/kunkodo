@@ -274,9 +274,6 @@ over WebSocket, its SQLite store, and the browser UI.
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
   `dist/server/main.js`, every dependency bundled). The server serves the UI
   from `../public` relative to its own file, so the two must stay side by side.
-- **Test support:** fakes, test layers and helpers shared between test files go
-  in `src/test/`. Only tests import from it. Tests themselves stay next to the
-  file they test.
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory
   (`src/test/TestStores.ts`). A store call is too short for two fibers to

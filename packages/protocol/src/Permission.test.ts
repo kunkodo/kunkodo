@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
+import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import { PermissionRequestId, SessionId, ToolCallId } from "./Ids.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
 

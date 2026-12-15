@@ -1,6 +1,6 @@
 import { describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { assertEncodeRejected, assertRejected, assertRoundTrip } from "../test/SchemaAssertions.ts"
+import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   IdempotencyKey,
   MessageId,
