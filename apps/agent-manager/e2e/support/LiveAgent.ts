@@ -1,0 +1,238 @@
+// Takes a real agent through turns with its driver. These run on the
+// engineer's machine, with their settings and their login, so nothing here may
+// print either. What an agent asks for is the model's choice: a turn allows the
+// one call that it names, once. Anything else is rejected, and fails the test.
+import { assert } from "@effect/vitest"
+import {
+  type AgentError,
+  SessionId,
+  type SessionConfig,
+  type ToolCallUpdate,
+  UserMessageId
+} from "@kunkodo/protocol"
+import { type Cause, Effect, Exit, Queue, Scope, Stream } from "effect"
+import { randomUUID } from "node:crypto"
+import type {
+  AgentDriver,
+  DriverEvent,
+  DriverUpdate,
+  OpenOptions,
+  TurnEnded
+} from "../../src/AgentDriver.ts"
+import type { FoundProcess } from "./Processes.ts"
+
+const uuid7 = () =>
+  randomUUID().replace(/^(.{14})4(....)./, (_, start, middle) => `${start}7${middle}8`)
+/** A word that no model says by chance. */
+export const word = () => randomUUID().slice(0, 8)
+
+/** A temporary project for one test. */
+export interface LiveProject {
+  readonly sessionId: SessionId
+  /** The session's working folder. */
+  readonly cwd: string
+  /** What the session has running. */
+  readonly processes: () => ReadonlyArray<FoundProcess>
+  /**
+   * Fails when something of this session was written to the engineer's
+   * settings. `offered` has the names of the "allow always" options so far.
+   */
+  readonly checkSettings: (offered: ReadonlySet<string>) => void
+}
+export const newSessionId = () => SessionId.make(uuid7())
+
+type Requested = Extract<DriverEvent, { type: "permission_requested" }>
+
+/** The one request that a turn has to make, and the answer to it. */
+export interface LiveRequest {
+  /** Whether it is for exactly what the prompt says, and nothing more. */
+  readonly exactly: (call: ToolCallUpdate) => boolean
+  readonly answer: "allow_once" | "allow_always" | "reject_once"
+  /** What "allow always" may be called, when it must not cover other calls. */
+  readonly grants?: RegExp
+}
+export interface LiveTurn {
+  readonly prompt: string
+  readonly context?: string
+  /** Without it, the turn may ask for nothing. */
+  readonly asks?: LiveRequest
+  /** When to interrupt it: at once, with its request open, or at some update. */
+  readonly interrupt?: "start" | "request" | ((update: DriverUpdate) => boolean)
+}
+
+/** Says in words what an engineer has to do before they can run these tests. */
+export const openDriver = (driver: AgentDriver, options: OpenOptions) => {
+  const name = driver.kind === "claude" ? "Claude Code" : "Codex"
+  const unusable = (why: string) =>
+    Effect.die(new Error(`${name} ${why}. The live tests need it installed and logged in.`))
+  return driver.open(options).pipe(
+    Effect.catchTags({
+      AgentCliMissing: () => unusable("is not installed"),
+      AgentCliTooOld: ({ requiredVersion }) => unusable(`is older than ${requiredVersion}`),
+      AgentNotLoggedIn: () => unusable("is logged out")
+    })
+  )
+}
+
+/** One agent process, as the session manager runs it. */
+export const openAgent = Effect.fn("openAgent")(function* (
+  driver: AgentDriver,
+  project: LiveProject,
+  config: SessionConfig,
+  resumed?: string
+) {
+  const { sessionId, cwd } = project
+  yield* driver.endLeftovers(sessionId)
+  assert.deepStrictEqual(project.processes(), [], "an earlier process is still running")
+  const scope = yield* Effect.acquireRelease(Scope.make(), (made) => Scope.close(made, Exit.void))
+  const session = yield* openDriver(driver, {
+    sessionId,
+    cwd,
+    config,
+    ...(resumed ? { nativeSessionId: resumed } : {})
+  }).pipe(Scope.provide(scope))
+
+  const events = yield* Queue.unbounded<DriverEvent, AgentError | Cause.Done>()
+  const offered = new Set<string>()
+  const told: DriverEvent[] = []
+  let nativeSessionId = resumed
+  let retired = false
+  yield* session.events.pipe(
+    Stream.runForEach((event) =>
+      Effect.sync(() => {
+        if (event.type === "native_session_id") {
+          nativeSessionId = event.nativeSessionId
+          return
+        }
+        told.push(event)
+        if (event.type === "retired") retired = true
+        else Queue.offerUnsafe(events, event)
+      })
+    ),
+    Effect.catchCause((cause) => Queue.failCause(events, cause)),
+    Effect.forkIn(scope, { startImmediately: true })
+  )
+
+  const check = () => {
+    // Codex has none to resume before its first turn.
+    if (nativeSessionId !== undefined) {
+      const gotOut = JSON.stringify(told).includes(nativeSessionId)
+      assert.isFalse(gotOut, "the native session id got out")
+    }
+    project.checkSettings(offered)
+  }
+
+  /** Runs a turn to its end. */
+  const take = Effect.fn("take")(function* (turn: LiveTurn) {
+    const updates: DriverUpdate[] = []
+    const requests: Requested[] = []
+    let withdrawn = 0
+    let interrupted = false
+    let end: TurnEnded | undefined
+    const interrupt = Effect.suspend(() => {
+      interrupted = true
+      return session.interrupt
+    })
+
+    const answer = Effect.fnUntraced(function* (request: Requested) {
+      requests.push(request)
+      for (const { kind, name } of request.options) if (kind === "allow_always") offered.add(name)
+      const { toolCall } = request.subject
+      const { asks } = turn
+      const expected = requests.length === 1 && asks?.exactly(toolCall) === true
+      if (expected && turn.interrupt === "request") return yield* interrupt
+      const option = expected
+        ? request.options.find(
+            ({ kind, name }) =>
+              kind === asks.answer &&
+              (kind !== "allow_always" || !asks.grants || asks.grants.test(name))
+          )
+        : undefined
+      yield* request.answer(
+        option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
+      )
+      assert.isTrue(expected, `rejected a request that was not expected: ${request.title}`)
+      assert.isDefined(option, `no option to ${asks?.answer}, or one that grants more`)
+    })
+
+    yield* session.startTurn({
+      messageId: UserMessageId.make(uuid7()),
+      prompt: [{ type: "text", text: turn.prompt }],
+      ...(turn.context ? { context: turn.context } : {})
+    })
+    if (turn.interrupt === "start") yield* interrupt
+    yield* Stream.fromQueue(events).pipe(
+      Stream.runForEachWhile(
+        Effect.fnUntraced(function* (event) {
+          if (event.type === "permission_withdrawn") withdrawn++
+          if (event.type === "permission_requested") yield* answer(event)
+          if (event.type === "update") {
+            updates.push(event.update)
+            if (
+              typeof turn.interrupt === "function" &&
+              !interrupted &&
+              turn.interrupt(event.update)
+            )
+              yield* interrupt
+          }
+          if (event.type === "turn_ended") end = event
+          return end === undefined
+        })
+      ),
+      Effect.timeout("3 minutes")
+    )
+    assert.strictEqual(end?.stopReason, turn.interrupt ? "cancelled" : "end_turn")
+    assert.strictEqual(requests.length, turn.asks ? 1 : 0, "permission requests")
+    assert.isNotEmpty(project.processes(), "the search for processes sees nothing")
+    assert.isDefined(nativeSessionId, "there is no id to resume it by")
+    check()
+    const chunks = updates.flatMap((update) =>
+      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+        ? [update.content.text]
+        : []
+    )
+    return { updates, requests, withdrawn, chunks, text: chunks.join("") }
+  })
+
+  /** Ends the process. Nothing that the session started may be left. */
+  const close = Effect.gen(function* () {
+    const started = Date.now()
+    yield* Scope.close(scope, Exit.void)
+    const seconds = (Date.now() - started) / 1000
+    assert.deepStrictEqual(project.processes(), [], "processes are left")
+    check()
+    return seconds
+  })
+
+  return {
+    setConfig: session.setConfig,
+    isRetired: () => retired,
+    nativeSessionId: () => nativeSessionId,
+    /** Every config that the agent has reported. */
+    configs: () => told.flatMap((event) => (event.type === "config_changed" ? [event.config] : [])),
+    take,
+    close
+  }
+})
+export type LiveAgent = Effect.Success<ReturnType<typeof openAgent>>
+
+/** The file change that a turn showed. */
+export const diffIn = (updates: ReadonlyArray<DriverUpdate>) => {
+  for (const update of updates)
+    if (update.sessionUpdate === "tool_call_content_chunk" && update.content.type === "diff")
+      return update.content
+  return undefined
+}
+
+/** The only things a status may say: none of them is about the account but the plan. */
+export const checkStatus = Effect.fn("checkStatus")(function* (driver: AgentDriver) {
+  const status = yield* driver.status
+  assert.isTrue(status.found, `${driver.kind} is not installed`)
+  assert.isTrue(status.loggedIn, `${driver.kind} is logged out`)
+  const allowed = ["found", "path", "version", "requiredVersion", "loggedIn", "plan"]
+  const others = Object.keys(status).filter((key) => !allowed.includes(key))
+  assert.deepStrictEqual(others, [], "the status says too much")
+})
+
+export const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")
+export const isText = (update: DriverUpdate) => update.sessionUpdate === "agent_message_chunk"

@@ -207,13 +207,8 @@ over WebSocket, its SQLite store, and the browser UI.
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
     `ClaudeDriver.layerWith` and a fake SDK, or `CodexDriver.layerWith` and a
     fake app-server.
-  - Run `pnpm --filter @kunkodo/agent-manager live:claude` after changing the
-    Claude driver. It bundles the driver with `vite.live.config.ts`, then uses
-    the installed CLI and login in a temporary folder. It approves only the
-    exact call a step expects: keep it so. It spends model capacity and runs the
-    engineer's hooks, so it takes minutes. Keep it out of CI and `pnpm test`.
-    `live:codex` is the same for the Codex driver. Run both after changing what
-    they share.
+  - Run the live tests of a driver after changing it, and of both after changing
+    what they share (see **Live tests**).
 - **Git:** three services over the installed `git`, with errors of their own.
   `SessionCheckouts` and the RPC handlers turn those into the protocol's, with
   messages that say what to do. What git and hooks write is logged and not sent
@@ -288,8 +283,37 @@ over WebSocket, its SQLite store, and the browser UI.
   agent and the real client (`src/test/TestServer.ts`). Effect builds a layer
   once per reference, so a test that replaces a service under another must build
   both itself.
-- **Live check:** run `pnpm --filter @kunkodo/agent-manager live:server [agent]`
-  by hand. It takes a real agent through a session on the built server, in
-  temporary folders, kills the server mid-turn and starts it again, and starts a
-  second one on the same data. It uses the installed CLI and login, and spends
-  model capacity.
+- **End-to-end tests** (`e2e/Server.test.ts`): `pnpm test:e2e` builds the server
+  and runs it as a process of its own, with the real client, git and database,
+  in an environment made from scratch. They are for what only shows between
+  processes: `kill -9`, signals, a second server, what an agent leaves running.
+  What one process can show belongs in `src/`. They run in CI.
+  - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
+    app-server's protocol and does what the prompt says: `say <text>`, `count`,
+    `run <command>` or `recall`. Anything it does not know fails. When
+    `CodexDriver` comes to use more of the protocol, add that to the fake too.
+  - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
+    by their working folder. Never use `ProcessTable` or the marks of
+    `AgentProcess` for it: those are what is tested. Assert that a process is
+    there before you assert that it is gone.
+  - Wait for a condition (`until`, `follow`), never for a time.
+  - Each test has its own folder and servers. Its end also ends every process
+    that works in that folder. When a test fails, it prints the server's log.
+- **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
+  runs the drivers, and one short journey per agent through the built server,
+  against the installed CLIs. Add a file's name (`CodexDriver`) or `-t "name"`
+  for a part. They spend model capacity and run the engineer's hooks, so they
+  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
+  after changing a driver, the process code or how the server recovers, and when
+  an agent's CLI has a new version.
+  - They run on the engineer's machine with their settings and login. A turn
+    allows the one call that the test names, exactly and once. Anything else is
+    rejected and fails the test: keep it so.
+  - Print nothing of the account or of the engineer's settings.
+  - Each test opens a session in a project of its own. Steps that depend on each
+    other stay in one test.
+  - Each test removes what the CLI keeps about its session. What the engineer's
+    own hooks record stays.
+  - Codex projects are in `/var/tmp`: its sandbox lets commands write in `/tmp`
+    and `TMPDIR`.
+  - A CLI that is missing or logged out fails the tests.

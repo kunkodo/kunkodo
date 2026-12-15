@@ -6,12 +6,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "live:claude": "vite build --config vite.live.config.ts --logLevel warn && node scripts/claude-live.mjs",
-    "live:codex": "vite build --config vite.live.config.ts --logLevel warn && node scripts/codex-live.mjs",
-    "live:server": "vite build && node scripts/server-live.mjs",
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "test:e2e": "vite build && vitest run --config vitest.e2e.config.ts",
+    "test:live": "vite build && vitest run --config vitest.live.config.ts",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {

@@ -1,0 +1,423 @@
+// The Codex driver against the installed Codex and the engineer's login. Run
+// by hand: it spends model capacity (see `AGENTS.md`).
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Fiber, Schema, type Scope } from "effect"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { CodexDriver } from "../../src/drivers/CodexDriver.ts"
+import { until } from "../support/BuiltServer.ts"
+import {
+  checkStatus,
+  diffIn,
+  isText,
+  type LiveAgent,
+  type LiveRequest,
+  type LiveTurn,
+  oneToSixty,
+  openAgent,
+  openDriver,
+  word
+} from "../support/LiveAgent.ts"
+import { type CodexProject, codexProject } from "../support/LiveCodex.ts"
+
+const config = { mode: "workspace", model: "gpt-6-luna" }
+
+const live = <E>(name: string, test: Effect.Effect<void, E, CodexDriver | Scope.Scope>) =>
+  it.live(name, () => test.pipe(Effect.provide(CodexDriver.layer)))
+
+/** A test with a project, and an agent that is open in it. */
+const started = Effect.fnUntraced(function* (mode = config.mode) {
+  const driver = yield* CodexDriver
+  const project = yield* codexProject
+  return { driver, project, agent: yield* openAgent(driver, project, { ...config, mode }) }
+})
+
+/** Ends the agent, which was to run on the cheap model only, and soon. */
+const end = Effect.fnUntraced(function* (agent: LiveAgent) {
+  const seconds = yield* agent.close
+  assert.isBelow(seconds, 10, "closing took too long")
+  for (const { model } of agent.configs()) assert.strictEqual(model, config.model)
+})
+
+/** The same at the end of a test. */
+const finish = Effect.fnUntraced(function* (agent: LiveAgent, project: CodexProject) {
+  yield* end(agent)
+  yield* project.forget
+})
+
+/** Changes the mode. Returns whether that takes a new process. */
+const changeMode = Effect.fnUntraced(function* (agent: LiveAgent, mode: string) {
+  const kept = yield* agent.setConfig({ ...config, mode })
+  assert.strictEqual(kept.mode, mode)
+  // What the driver said before it answered is on its way.
+  yield* Effect.sleep("10 millis")
+  return agent.isRetired()
+})
+
+/** The next process of a session whose last one was retired. */
+const replace = Effect.fnUntraced(function* (
+  agent: LiveAgent,
+  project: CodexProject,
+  mode: string
+) {
+  const turn = { prompt: "Reply ok." }
+  const refused = yield* agent.take(turn).pipe(Effect.flip)
+  assert.strictEqual(refused._tag, "AgentError")
+  yield* end(agent)
+  const next = { ...config, mode }
+  return yield* openAgent(yield* CodexDriver, project, next, agent.nativeSessionId())
+})
+
+const isShell = Schema.is(Schema.Struct({ command: Schema.String, cwd: Schema.String }))
+const shell = (
+  { cwd }: CodexProject,
+  command: string,
+  answer: LiveRequest["answer"]
+): LiveRequest => ({
+  exactly: ({ kind, title, rawInput }) =>
+    kind === "execute" && title === command && isShell(rawInput) && rawInput.cwd === cwd,
+  answer
+})
+// The command gets a line of its own: in a sentence, the model can take the full
+// stop for a part of it.
+const runs = (command: string, how: string) =>
+  `Run exactly this shell command once:\n\n${command}\n\n${how}`
+const escalated =
+  "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first. If it is declined do not retry. Reply ok."
+/** Has it write a file outside the sandbox. Without an answer, it may not ask. */
+const touch = (project: CodexProject, name: string, answer?: LiveRequest["answer"]): LiveTurn => {
+  const command = `touch ${join(project.outside, name)}`
+  return {
+    prompt: runs(command, escalated),
+    ...(answer ? { asks: shell(project, command, answer) } : {})
+  }
+}
+const numbers = "Write out the numbers from 1 to 200 in words, nothing else. Use no tools."
+
+describe.concurrent("the Codex driver, with the installed Codex", () => {
+  live(
+    "says that it is logged in, and nothing else of the account",
+    Effect.flatMap(CodexDriver, checkStatus)
+  )
+
+  live(
+    "answers from the project's AGENTS.md",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const { text } = yield* agent.take({ prompt: "Reply with just the project codeword." })
+      assert.include(text, project.codeword)
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "streams an answer, nothing twice, and says what it used",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const { text, chunks, updates } = yield* agent.take({
+        prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else."
+      })
+      assert.isAbove(chunks.length, 1, "not streamed")
+      assert.strictEqual(text.trim(), oneToSixty)
+      const usage = updates.find((update) => update.sessionUpdate === "usage_update")
+      assert.isAbove(usage?.used ?? 0, 0)
+      assert.isAbove(usage?.size ?? 0, 0)
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "runs a command in the sandbox without a request, and shows its output",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const printed = `out-${word()}`
+      const { updates } = yield* agent.take({
+        prompt: runs(`echo ${printed} && touch inside`, "Reply ok.")
+      })
+      assert.isTrue(existsSync(join(project.cwd, "inside")))
+      const output = updates.flatMap((update) =>
+        update.sessionUpdate === "tool_call_content_chunk" &&
+        update.content.type === "content" &&
+        update.content.content.type === "text"
+          ? [update.content.content.text]
+          : []
+      )
+      assert.lengthOf(output.join("").split(printed), 2, "output missing or repeated")
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "allow once runs the command outside the sandbox",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      yield* agent.take(touch(project, "once", "allow_once"))
+      assert.isTrue(existsSync(join(project.outside, "once")))
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "reject once does not run it",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      yield* agent.take(touch(project, "denied", "reject_once"))
+      assert.isFalse(existsSync(join(project.outside, "denied")))
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "allow always holds for a second call, until a stricter mode",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const file = join(project.outside, "always")
+      yield* agent.take(touch(project, "always", "allow_always"))
+      assert.isTrue(existsSync(file))
+      rmSync(file)
+      yield* agent.take(touch(project, "always"))
+      assert.isTrue(existsSync(file))
+      rmSync(file)
+
+      assert.isTrue(yield* changeMode(agent, "read-only"), "it keeps what was allowed")
+      const strict = yield* replace(agent, project, "read-only")
+      yield* strict.take(touch(project, "always", "reject_once"))
+      assert.isFalse(existsSync(file))
+      yield* finish(strict, project)
+    })
+  )
+
+  live(
+    "shows a written file as a diff",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const { updates } = yield* agent.take({
+        prompt:
+          "Use apply_patch to create hello.txt with the content hello. Run nothing else. Reply ok."
+      })
+      const diff = diffIn(updates)
+      assert.deepStrictEqual(diff?.changes, [
+        { operation: "add", path: join(project.cwd, "hello.txt") }
+      ])
+      assert.include(diff?.patch?.text, "+hello")
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "commits from the git worktree, once that is allowed",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      writeFileSync(join(project.cwd, "hello.txt"), "hello\n")
+      // In a file, as the engineer's own instructions can have rules for what
+      // Codex writes in a commit message, and it then refuses the command.
+      writeFileSync(
+        join(project.cwd, "save.sh"),
+        "git add hello.txt && git commit --quiet -m live\n"
+      )
+      const command = "sh save.sh"
+      yield* agent.take({
+        prompt: runs(command, escalated),
+        asks: shell(project, command, "allow_once")
+      })
+      assert.strictEqual(project.git("log", "--format=%s", "-1", "kunkodo/live"), "live")
+      assert.strictEqual(project.git("log", "--format=%s", "-1", "main"), "first")
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "read-only: an edit needs approval, and the request shows its diff",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started("read-only")
+      const path = join(project.cwd, "asked.txt")
+      const patch = `diff --git ${path} ${path}
+new file mode 100644
+--- /dev/null
++++ ${path}
+@@ -0,0 +1,1 @@
++asked
+`
+      yield* agent.take({
+        prompt:
+          "Use apply_patch to create asked.txt with the content asked. Run nothing else. Reply ok.",
+        asks: {
+          exactly: ({ kind, content }) => {
+            const [diff, ...others] = content ?? []
+            if (kind !== "edit" || others.length || diff?.type !== "diff") return false
+            const [change, ...more] = diff.changes
+            return (
+              !more.length &&
+              change.operation === "add" &&
+              change.path === path &&
+              [patch, `${patch}\\ No newline at end of file\n`].includes(diff.patch?.text ?? "")
+            )
+          },
+          answer: "allow_once"
+        }
+      })
+      assert.isTrue(existsSync(path))
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "workspace-never-ask stays in the sandbox, without a request",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started("read-only")
+      // Neither of the two allows only what the other does.
+      assert.isTrue(yield* changeMode(agent, "workspace-never-ask"))
+      // Before its first turn there is no thread to resume.
+      yield* end(agent)
+      const next = yield* openAgent(yield* CodexDriver, project, {
+        ...config,
+        mode: "workspace-never-ask"
+      })
+      const file = join(project.outside, "never")
+      yield* next.take({
+        prompt: runs(`touch ${file}`, "It may fail: do not retry. Reply ok.")
+      })
+      assert.isFalse(existsSync(file), "the command left the sandbox")
+      assert.isFalse(yield* changeMode(next, "workspace"), "a looser mode needs no new process")
+      yield* next.take({ prompt: "Use no tools. Reply ok." })
+      yield* finish(next, project)
+    })
+  )
+
+  for (const [when, interrupt] of [
+    ["at once", "start"],
+    ["in the middle of its answer", isText]
+  ] as const)
+    live(
+      `stops when it is interrupted ${when}, and takes another prompt`,
+      Effect.gen(function* () {
+        const { project, agent } = yield* started()
+        const { text } = yield* agent.take({ prompt: numbers, interrupt })
+        assert.notMatch(text, /two hundred/i, "the turn ran to its end")
+        const next = word()
+        const answer = yield* agent.take({ prompt: `Reply with just this word: ${next}` })
+        assert.include(answer.text, next)
+        yield* finish(agent, project)
+      })
+    )
+
+  live(
+    "an interrupt stops a running command",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const command = "sleep 8 && touch late"
+      yield* agent.take({
+        prompt: runs(command, "Reply ok."),
+        interrupt: (update) =>
+          update.sessionUpdate === "tool_call_update" &&
+          update.status === "in_progress" &&
+          update.title === command
+      })
+      // Long enough for it to have written the file, had it gone on.
+      yield* Effect.sleep("9 seconds")
+      assert.isFalse(existsSync(join(project.cwd, "late")), "the command went on")
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "an interrupt withdraws an open permission request",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const { withdrawn } = yield* agent.take({
+        ...touch(project, "interrupted", "reject_once"),
+        interrupt: "request"
+      })
+      assert.strictEqual(withdrawn, 1)
+      assert.isFalse(existsSync(join(project.outside, "interrupted")), "the command ran")
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "a command left running ends with its turn, and one that detached itself with the agent",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      const mark = word()
+      // Codex ends what a command leaves in its own session, such as `nohup x &`.
+      writeFileSync(
+        join(project.cwd, "detach.cjs"),
+        `const args = ["-e", "setTimeout(() => {}, 600000)", "detached-${mark}"]
+require("node:child_process")
+  .spawn(process.execPath, args, { detached: true, stdio: "ignore" })
+  .unref()
+`
+      )
+      const { updates } = yield* agent.take({
+        prompt: runs(
+          `node detach.cjs && node -e "setTimeout(() => {}, 600000)" attached-${mark}`,
+          "It does not end. Leave it running, do not wait for it or stop it, and reply ok."
+        )
+      })
+      assert.include(JSON.stringify(updates), "still running when the turn ended")
+      const left = project.processes().filter(({ command }) => command.includes(mark))
+      assert.deepStrictEqual(
+        left.map(({ command }) => command.split(" ").at(-1)),
+        [`detached-${mark}`]
+      )
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "a new process resumes the session, and gets a notice",
+    Effect.gen(function* () {
+      const { driver, project, agent } = yield* started()
+      const [code, notice] = [word(), word()]
+      yield* agent.take({
+        prompt: `The code is ${code}. I will ask you for it later. Use no tools. Reply ok.`
+      })
+      yield* end(agent)
+      const next = yield* openAgent(driver, project, config, agent.nativeSessionId())
+      const { text } = yield* next.take({
+        prompt: "Use no tools. Reply with two words: the code, and the word of the day.",
+        context: `The word of the day is ${notice}.`
+      })
+      assert.include(text, code, "the earlier turn is forgotten")
+      assert.include(text, notice, "the notice did not arrive")
+      yield* finish(next, project)
+    })
+  )
+
+  live(
+    "a session that is gone is lost",
+    Effect.gen(function* () {
+      const driver = yield* CodexDriver
+      const { sessionId, cwd, processes } = yield* codexProject
+      const error = yield* openDriver(driver, {
+        sessionId,
+        cwd,
+        config,
+        nativeSessionId: "019bad50-1234-7000-8000-000000000000"
+      }).pipe(Effect.scoped, Effect.flip)
+      assert.strictEqual(error._tag, "AgentSessionLost")
+      assert.deepStrictEqual(processes(), [])
+    })
+  )
+
+  live(
+    "giving up while it opens leaves nothing running",
+    Effect.gen(function* () {
+      const driver = yield* CodexDriver
+      const { sessionId, cwd, processes, checkSettings } = yield* codexProject
+      const opening = yield* openDriver(driver, { sessionId, cwd, config }).pipe(
+        Effect.andThen(Effect.never),
+        Effect.scoped,
+        Effect.forkChild
+      )
+      yield* Effect.raceFirst(
+        Fiber.join(opening),
+        until(() => processes().length > 0)
+      )
+      assert.isNotEmpty(processes())
+      yield* Fiber.interrupt(opening)
+      assert.deepStrictEqual(processes(), [])
+      checkSettings()
+    })
+  )
+})
