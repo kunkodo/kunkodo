@@ -28,9 +28,10 @@ links:
   place.
 - The modes offered are `default`, `acceptEdits`, `plan` and `dontAsk`. If
   Claude switches itself to another mode, it is set back, with a notice.
-- "Allow always" is offered only for a specific rule of the same tool, names
-  that rule, and lasts for the session. It never writes to a settings file. An
-  edit may therefore not offer it, because Claude suggests a whole folder there.
+- "Allow always" is offered only for a rule narrower than the whole tool, names
+  that rule, and lasts for the session. It never writes to a settings file.
+  Edits, MCP tools and web searches usually get no such offer, because the rules
+  Claude suggests for them cover a whole folder or tool.
 - A plan is shown but cannot be approved. The user leaves plan mode by changing
   the mode.
 - Questions from the agent to the user, background commands, scheduled work and
@@ -47,6 +48,8 @@ links:
 - The agent is asked to exit first, then told to, then killed.
 - An agent left behind by a killed Agent Manager is ended before its session
   opens a new one.
+- If ending one cannot be confirmed, the session remembers it, and it is tried
+  again at the next start, before the next open and on closing.
 - Helpers started by the engineer's own hooks are left running.
 
 ## Options rejected

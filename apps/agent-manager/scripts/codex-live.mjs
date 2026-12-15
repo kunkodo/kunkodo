@@ -179,7 +179,9 @@ const stopped = ({ text, seconds }) => {
   check(!/two hundred/i.test(text), "the turn ran to its end")
   return `after ${seconds}s`
 }
-const commit = "git add hello.txt && git commit -m live"
+// In a file, as the engineer's own instructions can have rules for what Codex
+// writes in a commit message, and it then refuses the command.
+const commit = "sh save.sh"
 const slow = `sleep 8 && touch late`
 const diffOf = (updates) => updates.find((u) => u.content?.type === "diff")?.content
 const steps = [
@@ -238,10 +240,11 @@ const steps = [
   },
   {
     name: "commit from the git worktree",
-    // The engineer's own instructions can ask for more in a commit message.
+    before: () =>
+      writeFileSync(join(cwd, "save.sh"), "git add hello.txt && git commit --quiet -m live\n"),
     prompt: runs(
       commit,
-      "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first. This is a throwaway test commit: its message must stay exactly as it is, without any trailer, and it must not be amended. Reply ok."
+      "Ask for escalated permissions (require_escalated) for it. Do not try it in the sandbox first. Reply ok."
     ),
     answer: "allow_once",
     command: commit,

@@ -33,18 +33,35 @@ Settled so far:
 
 Declared, for the operator's review at the end of the epic (0009):
 
-- **Process.** The agent works through the whole epic, recording decisions as it
-  goes; subagents on two models implement and review in turn; nothing is pushed
-  until the end; live runs against the installed CLIs are allowed: 0009.
-- **Session interface.** One internal interface on ACP v2's model (pinned to
-  `schema-v2.0.0-beta.7`), not ACP on the wire; prompts held while a turn runs;
-  `allow_always` scoped to the session: 0007.
-- **Codex driver.** `codex app-server` over stdio from the installed binary, one
-  process per session, approvals routed to the owner: 0008.
-- **Projects.** Sessions start on a registered project, kept in the Agent
-  Manager's database: 0010.
+- **Process.** The agent works through the whole epic and records decisions as
+  it goes. Subagents on two models implement and review in turn: 0009.
+- **Session interface.** One internal interface on ACP v2's model, not ACP on
+  the wire: 0007.
+- **Projects.** Sessions start on a registered project: 0010.
+- **Client protocol.** What clients can rely on, and how versions may
+  differ: 0011.
+- **Prompts and storage.** A prompt runs at most once, and one that was accepted
+  survives a restart: 0012.
+- **Session manager.** What a session does when its agent fails, stops or
+  forgets, and when the user cancels: 0013.
+- **Worktrees.** Removing one never loses work that git can see: 0014.
+- **Access.** Connections from this machine only, and from no foreign web
+  page: 0015.
+- **Claude Code.** What it may do inside Kunkodo, and how agent processes are
+  ended: 0017.
+- **Codex.** `codex app-server` from the installed binary: 0008. Its modes,
+  approvals and limits: 0018.
 
-Next: the protocol schemas, then the store.
+Reported: both agents work with Effect's MCP server (0016).
+
+Left to later epics:
+
+- The packaged desktop app needs a URL scheme of its own before it can connect
+  (0015).
+- The browser page still takes its Coordinator from a `?coordinator=` parameter.
+  That has to go before it connects there, or a link could choose it.
+- Remote access, and protection from other users of the same machine (0015).
+- Background work, questions from the agent, and approving plans (0017, 0018).
 
 Handed over from epic 0:
 
