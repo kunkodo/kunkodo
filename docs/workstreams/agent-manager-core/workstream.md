@@ -31,7 +31,15 @@ Settled so far:
   minimum-version check; the SDK's bundled binary is not shipped: 0005, approved
   in 0006.
 
-Next: the session interface.
+Proposed, awaiting the operator's review:
+
+- **Session interface.** One internal interface on ACP v2's model (pinned to
+  `schema-v2.0.0-beta.7`), not ACP on the wire; prompts held while a turn runs;
+  `allow_always` scoped to the session: 0007.
+- **Codex driver.** `codex app-server` over stdio from the installed binary, one
+  process per session, approvals routed to the owner: 0008.
+
+Next, once 0007 and 0008 are reviewed: the session store and the Claude driver.
 
 Handed over from epic 0:
 
