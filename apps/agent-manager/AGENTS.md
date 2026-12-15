@@ -23,14 +23,18 @@ over WebSocket, its SQLite store, and the browser UI.
     Manager: the driver's own session id, and the mark on a session that a
     restart caught mid-turn. Rows are never deleted. Changing the config, the
     title or the checkout, or closing, also logs the update that announces it,
-    in the same transaction. Closing drops the prompts still waiting.
+    in the same transaction. What recovery and closing need (`isClosed`,
+    `listUnfinished`, `listWithUndispatched`, `recover`, `close`) works by id,
+    so a session whose row cannot be read can still be settled and closed.
+    `recover` settles a turn that was cut off, in one transaction.
   - `UpdateLog`: each session's transcript. `append` gives an update the
     session's next cursor (from 1, no gaps). Appending a `state_update` is the
     only way to set a session's `state`. It also holds the prompt queue:
     `appendUserMessage` accepts a prompt, with its idempotency key, and
     `dispatchNext` takes the oldest one waiting and sets the session `running`.
     Dispatch before handing the prompt to the driver: delivery is at most once,
-    and a crash in between is found as an interrupted turn.
+    and a crash in between is found as an interrupted turn. A waiting prompt
+    that cannot be read is dropped with a notice, and the next one is taken.
   - `PermissionStore`: pending and answered permission requests. A request is
     answered once. Recording and answering each log their update.
 
@@ -50,7 +54,9 @@ over WebSocket, its SQLite store, and the browser UI.
     transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
     once that is committed, so publish what it returns. Calling it inside
     another transaction is a defect. Where two writes have to be made together,
-    add a store method that makes both.
+    add a store method that makes both. Make the call, the publishing and the
+    use of the result uninterruptible as a whole: an interruption can land
+    between the commit and the return.
   - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
     `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
 
@@ -84,6 +90,24 @@ over WebSocket, its SQLite store, and the browser UI.
     `remove` never loses work without failing first, except files the repository
     ignores. Never run `git worktree prune`: it also drops the user's own
     worktrees whose folders are away.
+- **Sessions:** `SessionManager` has the session and permission operations of
+  `ClientManagerRpcs`, with their success and error types. It is not wired to
+  the RPC handlers yet.
+  - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
+    lock, and, once it has a prompt to run, one runner fiber, which alone opens
+    the agent process, starts turns and ends the process. Write to a session
+    only inside `locked`: it is uninterruptible and wakes the feed. Never call a
+    driver inside it.
+  - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
+    only woken, so nothing is queued for them.
+  - A driver is found by agent kind in `AgentDrivers`. Git work goes through
+    `SessionCheckouts`, whose real layer is still to be written.
+  - An agent that cannot start leaves its prompts waiting, with a notice. The
+    next prompt, config change or restart tries again; no timer does.
+  - Stopping the Agent Manager ends every process and writes nothing. A running
+    turn is found `running` by the next start, as after a crash.
+  - `KUNKODO_AGENT_IDLE_TIMEOUT` (`SessionSettings`, default 10 minutes): when
+    an idle agent process is ended. Its session stays open.
 
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
@@ -97,4 +121,7 @@ over WebSocket, its SQLite store, and the browser UI.
   `interleaved`, or with `meanwhile` to put one between two given statements of
   the other. `refuse` makes one kind of statement fail, to test that what came
   before it rolls back. The git services run the real `git` on temporary
-  repositories, without the user's git config (`src/TestGit.ts`).
+  repositories, without the user's git config (`src/TestGit.ts`). The session
+  manager runs on those stores with `FakeDriver` and `FakeCheckouts`
+  (`src/TestManager.ts`), and its races are swept over every step of the
+  operation they race with.

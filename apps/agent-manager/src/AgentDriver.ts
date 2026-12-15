@@ -14,7 +14,7 @@ import type {
   ToolCallId,
   UserMessageId
 } from "@kunkodo/protocol"
-import type { Effect, Scope, Stream } from "effect"
+import { type Effect, Schema, type Scope, type Stream } from "effect"
 
 export interface OpenOptions {
   readonly cwd: string
@@ -77,7 +77,24 @@ export interface DriverSession {
   ) => Effect.Effect<void, InvalidConfigOption | AgentError>
 }
 
-export type OpenError = AgentCliMissing | AgentCliTooOld | AgentNotLoggedIn | AgentError
+/**
+ * The agent no longer has the session `nativeSessionId` names, so it can only
+ * be opened without it. Fail with this for that case alone: the manager then
+ * starts the agent with no memory of the session. Any other failure to resume
+ * is an `AgentError`, which keeps the id for the next try. Internal to the
+ * Agent Manager.
+ */
+export class AgentSessionLost extends Schema.TaggedError<
+  AgentSessionLost,
+  { readonly brand: unique symbol }
+>()("AgentSessionLost", {}) {}
+
+export type OpenError =
+  | AgentCliMissing
+  | AgentCliTooOld
+  | AgentNotLoggedIn
+  | AgentError
+  | AgentSessionLost
 
 export interface AgentDriver {
   readonly kind: AgentKind

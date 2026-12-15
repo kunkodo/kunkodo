@@ -1,0 +1,252 @@
+import { assert, layer } from "@effect/vitest"
+import {
+  InvalidConfigOption,
+  WorktreeError,
+  WorktreeHasUncommittedChanges
+} from "@kunkodo/protocol"
+import { Deferred, Effect, Fiber } from "effect"
+import { FakeCheckouts } from "./FakeCheckouts.ts"
+import { FakeDriver } from "./FakeDriver.ts"
+import { IdGenerator } from "./IdGenerator.ts"
+import { ProjectStore } from "./ProjectStore.ts"
+import { SessionManager } from "./SessionManager.ts"
+import { newSession, quiet, TestManager, transcript } from "./TestManager.ts"
+import { allow, refuse, seedProject } from "./TestStores.ts"
+
+layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
+  it.effect("creates a session on a worktree of its own, and starts no agent", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+
+      const session = yield* manager.create({ projectId: project.id, agent: "claude" })
+
+      assert.deepStrictEqual(session.checkout, {
+        type: "worktree",
+        path: `/data/worktrees/${session.id}`,
+        branch: `kunkodo/${session.id}`,
+        removed: false
+      })
+      assert.deepStrictEqual(session.config, driver.defaultConfig)
+      assert.strictEqual(session.state, "idle")
+      assert.deepStrictEqual(yield* manager.get(session.id), session)
+      assert.deepStrictEqual(yield* manager.list(), [session])
+      assert.deepStrictEqual([...checkouts.worktrees], [session.checkout.path])
+      yield* quiet
+      assert.strictEqual(driver.opens.length, 0)
+    })
+  )
+
+  it.effect("creates a session with everything chosen, on the shared checkout", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const project = yield* seedProject()
+
+      const session = yield* manager.create({
+        projectId: project.id,
+        agent: "claude",
+        title: "Fix the build",
+        checkout: "shared",
+        model: "opus",
+        mode: "plan"
+      })
+
+      assert.strictEqual(session.title, "Fix the build")
+      assert.deepStrictEqual(session.checkout, { type: "shared", path: project.path })
+      assert.deepStrictEqual(session.config, { model: "opus", mode: "plan" })
+      assert.strictEqual(checkouts.worktrees.size, 0)
+    })
+  )
+
+  it.effect("checks what it can before it makes anything", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const projects = yield* ProjectStore
+      const checkouts = yield* FakeCheckouts
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+      const removed = yield* seedProject("/repos/removed")
+      yield* projects.remove(removed.id)
+      const options = { projectId: project.id, agent: "claude" } as const
+      const tagOf = (attempt: ReturnType<typeof manager.create>) =>
+        Effect.map(Effect.flip(attempt), ({ _tag }) => _tag)
+
+      assert.strictEqual(
+        yield* tagOf(manager.create({ ...options, projectId: removed.id })),
+        "ProjectNotFound"
+      )
+      assert.strictEqual(yield* tagOf(manager.create({ ...options, agent: "codex" })), "AgentError")
+      driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "yolo" })
+      assert.strictEqual(
+        yield* tagOf(manager.create({ ...options, mode: "yolo" })),
+        "InvalidConfigOption"
+      )
+
+      const found = { found: true, path: "/bin/claude", requiredVersion: "2.1.326" } as const
+      for (const [status, tag] of [
+        [{ found: false, requiredVersion: "2.1.326", loggedIn: false }, "AgentCliMissing"],
+        [{ ...found, version: "2.1.99", loggedIn: true }, "AgentCliTooOld"],
+        [{ ...found, version: "2.1.326", loggedIn: false }, "AgentNotLoggedIn"]
+      ] as const) {
+        driver.agentStatus = status
+        assert.strictEqual(yield* tagOf(manager.create(options)), tag)
+        assert.deepStrictEqual(yield* manager.agentStatus("claude"), status)
+      }
+
+      assert.strictEqual(checkouts.worktrees.size, 0)
+      assert.deepStrictEqual(yield* manager.list(), [])
+      driver.agentStatus = { ...found, version: "2.10.0", loggedIn: true }
+      yield* manager.create(options)
+    })
+  )
+
+  it.effect("leaves no worktree and no session when creating one fails part-way", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const projects = yield* ProjectStore
+      const checkouts = yield* FakeCheckouts
+      const project = yield* seedProject()
+      const create = manager.create({ projectId: project.id, agent: "claude" })
+      const nothingLeft = Effect.gen(function* () {
+        assert.strictEqual(checkouts.worktrees.size, 0)
+        assert.deepStrictEqual(yield* manager.list(), [])
+      })
+
+      checkouts.failCreate = new WorktreeError({ message: "disk full" })
+      assert.strictEqual((yield* Effect.flip(create))._tag, "WorktreeError")
+      yield* nothingLeft
+
+      // The project goes while git is at work.
+      checkouts.holdCreate = Effect.orDie(projects.remove(project.id))
+      assert.strictEqual((yield* Effect.flip(create))._tag, "ProjectNotFound")
+      yield* nothingLeft
+
+      delete checkouts.holdCreate
+      const other = yield* seedProject("/repos/other")
+      yield* refuse("INSERT ON sessions")
+      const refused = manager.create({ projectId: other.id, agent: "claude" })
+      assert.strictEqual((yield* Effect.flip(refused))._tag, "StoreError")
+      yield* nothingLeft
+    })
+  )
+
+  it.effect("finishes creating a session whose caller went away while git was at work", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const project = yield* seedProject()
+      const reached = yield* Deferred.make<void>()
+      const go = yield* Deferred.make<void>()
+      checkouts.holdCreate = Deferred.succeed(reached, undefined).pipe(
+        Effect.andThen(Deferred.await(go))
+      )
+
+      const caller = yield* Effect.forkChild(
+        manager.create({ projectId: project.id, agent: "claude" })
+      )
+      yield* Deferred.await(reached)
+      const gone = yield* Effect.forkChild(Fiber.interrupt(caller), { startImmediately: true })
+      yield* Deferred.succeed(go, undefined)
+      yield* Fiber.join(gone)
+
+      const [session] = yield* manager.list()
+      assert.deepStrictEqual([...checkouts.worktrees], [session?.checkout.path])
+    })
+  )
+
+  it.effect("tells the user when the repository's hook failed", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      checkouts.hookFailure = "npm: command not found"
+
+      const session = yield* newSession()
+
+      assert.deepStrictEqual(yield* transcript(session.id), [
+        "warning: The repository's post-checkout hook failed"
+      ])
+      assert.strictEqual(session.headCursor, 1)
+      assert.deepStrictEqual(yield* manager.get(session.id), session)
+    })
+  )
+
+  it.effect("lists one project's sessions, also once it is removed", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const manager = yield* SessionManager
+      const projects = yield* ProjectStore
+      const { id, projectId } = yield* newSession()
+      yield* newSession()
+      const closed = yield* manager.close(id)
+      yield* projects.remove(projectId)
+
+      assert.deepStrictEqual(yield* manager.list({ projectId }), [closed])
+      const unknown = manager.list({ projectId: yield* ids.projectId })
+      assert.strictEqual((yield* Effect.flip(unknown))._tag, "ProjectNotFound")
+    })
+  )
+
+  it.effect("removes a closed session's worktree, once", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const { id, checkout } = yield* newSession()
+      const remove = manager.removeWorktree(id)
+
+      assert.strictEqual((yield* Effect.flip(remove))._tag, "SessionNotClosed")
+      yield* manager.close(id)
+      checkouts.failRemove = new WorktreeHasUncommittedChanges({
+        sessionId: id,
+        path: checkout.path
+      })
+      assert.strictEqual((yield* Effect.flip(remove))._tag, "WorktreeHasUncommittedChanges")
+      assert.strictEqual(checkouts.worktrees.size, 1)
+
+      // Two clients at once: one removes it, the other is told it is gone.
+      const results = yield* Effect.all([Effect.result(remove), Effect.result(remove)], {
+        concurrency: "unbounded"
+      })
+      assert.deepStrictEqual(results.map(({ _tag }) => _tag).toSorted(), ["Failure", "Success"])
+      assert.strictEqual((yield* Effect.flip(remove))._tag, "SessionHasNoWorktree")
+      assert.strictEqual(checkouts.worktrees.size, 0)
+      assert.deepStrictEqual(yield* transcript(id), ["closed", "info"])
+    })
+  )
+
+  it.effect("can remove a worktree again when recording the removal failed", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      yield* manager.close(id)
+      yield* refuse("UPDATE OF checkout ON sessions")
+      assert.strictEqual((yield* Effect.flip(manager.removeWorktree(id)))._tag, "StoreError")
+      yield* allow
+      yield* manager.removeWorktree(id)
+      const { checkout } = yield* manager.get(id)
+      assert.isTrue(checkout.type === "worktree" && checkout.removed)
+    })
+  )
+
+  it.effect("fails with SessionNotFound for a session that does not exist", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdGenerator
+      const manager = yield* SessionManager
+      const id = yield* ids.sessionId
+      for (const attempt of [
+        Effect.flip(manager.get(id)),
+        Effect.flip(manager.prompt(id, [{ type: "text", text: "hello" }])),
+        Effect.flip(manager.cancel(id)),
+        Effect.flip(manager.close(id)),
+        Effect.flip(manager.setConfig(id, "mode", "plan")),
+        Effect.flip(manager.readUpdates(id, { limit: 1 })),
+        Effect.flip(manager.listPendingPermissions(id)),
+        Effect.flip(manager.removeWorktree(id))
+      ]) {
+        assert.strictEqual((yield* attempt)._tag, "SessionNotFound")
+      }
+    })
+  )
+})
