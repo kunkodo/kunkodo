@@ -1,0 +1,191 @@
+// What the stores share to write to a session's update log. Only the stores
+// use this: everything else goes through their services.
+import {
+  PermissionOutcome,
+  PermissionRequestId,
+  SessionId,
+  SessionNotFound,
+  SessionState,
+  SessionUpdate,
+  SessionUpdateEnvelope,
+  Timestamp,
+  UserMessageId
+} from "@kunkodo/protocol"
+import { Effect, Option, Schema } from "effect"
+import { SqlClient, SqlSchema } from "effect/sql"
+
+/** The `update_json` column: an update in its encoded form. */
+export const StoredUpdate = Schema.fromJsonString(SessionUpdate)
+
+/** The code of a turn's error that has none of its own: JSON-RPC's, as in ACP. */
+export const internalError = -32603
+
+/**
+ * Runs a store write in a transaction of its own, and dies inside another.
+ *
+ * Subscribers are woken, and a prompt is handed to a driver, as soon as a write
+ * returns, so it must be committed by then. Inside a caller's transaction it
+ * would only be a savepoint, which the caller could still roll back.
+ *
+ * A fiber forked inside a transaction keeps that context after the commit, so
+ * its writes die too. Fork such a worker outside the transaction.
+ */
+export const ownTransaction =
+  (sql: SqlClient.SqlClient) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    Effect.serviceOption(sql.transactionService).pipe(
+      Effect.flatMap((enclosing) =>
+        Option.isSome(enclosing)
+          ? Effect.die(new Error("A store write was called inside a transaction"))
+          : sql.withTransaction(self)
+      )
+    )
+
+/** The prompts a cancel or a close dropped, and the notice that says so. */
+export interface DroppedPrompts {
+  /** Oldest first. Their content is in the transcript. */
+  readonly droppedPrompts: ReadonlyArray<UserMessageId>
+  /** Empty when nothing was dropped. */
+  readonly envelopes: ReadonlyArray<SessionUpdateEnvelope>
+}
+
+/** A cancelled request, and the `permission_resolved` that was logged for it. */
+export interface CancelledPermission {
+  readonly requestId: PermissionRequestId
+  readonly envelope: SessionUpdateEnvelope
+}
+
+const cancelled: PermissionOutcome = { outcome: "cancelled" }
+
+const droppedNotice = (count: number): SessionUpdate => ({
+  sessionUpdate: "notice",
+  severity: "info",
+  title: count === 1 ? "1 waiting prompt was dropped" : `${count} waiting prompts were dropped`
+})
+
+/** Statements on the update log. Each runs in the calling store's transaction. */
+export const makeSessionLog = (sql: SqlClient.SqlClient) => {
+  // One statement reads the last cursor and inserts the next, and it
+  // inserts nothing when the session does not exist.
+  const insertNext = SqlSchema.findOneOption({
+    Request: Schema.Struct({ sessionId: SessionId, timestamp: Timestamp, update: StoredUpdate }),
+    Result: Schema.Struct({ ...SessionUpdateEnvelope.fields, update: StoredUpdate }),
+    execute: ({ sessionId, timestamp, update }) =>
+      sql`
+        INSERT INTO session_updates (session_id, cursor, timestamp, update_json)
+        SELECT s.id,
+               COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = s.id), 0) + 1,
+               ${timestamp}, ${update}
+        FROM sessions s
+        WHERE s.id = ${sessionId}
+        RETURNING cursor, timestamp, update_json AS "update"
+      `
+  })
+
+  const setSessionState = SqlSchema.void({
+    Request: Schema.Struct({ sessionId: SessionId, state: SessionState, at: Timestamp }),
+    execute: ({ sessionId, state, at }) =>
+      sql`UPDATE sessions SET state = ${state}, updated_at = ${at} WHERE id = ${sessionId}`
+  })
+
+  // Reads no content, so a prompt whose transcript entry is corrupt can
+  // still be dropped.
+  const dropWaiting = SqlSchema.findAll({
+    Request: Schema.Struct({ sessionId: SessionId, at: Timestamp }),
+    Result: Schema.Struct({ cursor: Schema.Natural, messageId: UserMessageId }),
+    execute: ({ sessionId, at }) =>
+      sql`
+        UPDATE prompts SET dropped_at = ${at}
+        WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+        RETURNING cursor, message_id AS "messageId"
+      `
+  })
+
+  /**
+   * Gives the update the session's next cursor. A `state_update` also sets the
+   * session's state, from the row as stored: the caller's object may have
+   * changed since it was encoded.
+   */
+  const append = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    update: SessionUpdate,
+    timestamp: number
+  ) {
+    const row = yield* insertNext({ sessionId, timestamp, update })
+    if (Option.isNone(row)) return yield* new SessionNotFound({ sessionId })
+    const stored = row.value.update
+    if (stored.sessionUpdate === "state_update") {
+      yield* setSessionState({ sessionId, state: stored.state, at: timestamp })
+    }
+    return row.value
+  })
+
+  /** `append` where a row the transaction has read already names the session. */
+  const appendExisting = (sessionId: SessionId, update: SessionUpdate, timestamp: number) =>
+    append(sessionId, update, timestamp).pipe(Effect.catchTag("SessionNotFound", Effect.die))
+
+  /** Drops every undispatched prompt, and logs a notice saying how many. */
+  const dropPrompts = Effect.fnUntraced(function* (sessionId: SessionId, at: number) {
+    const rows = yield* dropWaiting({ sessionId, at })
+    const dropped: DroppedPrompts = {
+      // RETURNING promises no order.
+      droppedPrompts: rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId),
+      envelopes:
+        rows.length === 0 ? [] : [yield* appendExisting(sessionId, droppedNotice(rows.length), at)]
+    }
+    return dropped
+  })
+
+  const findPendingIds = SqlSchema.findAll({
+    Request: SessionId,
+    Result: Schema.Struct({ id: PermissionRequestId }),
+    execute: (sessionId) =>
+      sql`
+        SELECT id FROM permission_requests
+        WHERE session_id = ${sessionId} AND outcome IS NULL
+        ORDER BY created_at, id
+      `
+  })
+
+  const updateOutcome = SqlSchema.void({
+    Request: Schema.Struct({
+      id: PermissionRequestId,
+      outcome: Schema.fromJsonString(PermissionOutcome),
+      answeredAt: Timestamp
+    }),
+    execute: ({ id, outcome, answeredAt }) =>
+      sql`
+        UPDATE permission_requests SET outcome = ${outcome}, answered_at = ${answeredAt}
+        WHERE id = ${id}
+      `
+  })
+
+  /** Answers a request that the transaction has found pending. */
+  const answerPermission = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    requestId: PermissionRequestId,
+    outcome: PermissionOutcome,
+    now: number
+  ) {
+    yield* updateOutcome({ id: requestId, outcome, answeredAt: now })
+    return yield* appendExisting(
+      sessionId,
+      { sessionUpdate: "permission_resolved", requestId, outcome },
+      now
+    )
+  })
+
+  /**
+   * Answers every pending request `cancelled`, oldest first. Works on ids
+   * alone, so a corrupt request cannot keep a session from being settled.
+   */
+  const cancelPermissions = Effect.fnUntraced(function* (sessionId: SessionId, now: number) {
+    return yield* Effect.forEach(yield* findPendingIds(sessionId), ({ id }) =>
+      answerPermission(sessionId, id, cancelled, now).pipe(
+        Effect.map((envelope): CancelledPermission => ({ requestId: id, envelope }))
+      )
+    )
+  })
+
+  return { append, appendExisting, dropPrompts, answerPermission, cancelPermissions }
+}

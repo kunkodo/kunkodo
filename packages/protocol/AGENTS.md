@@ -1,8 +1,7 @@
 # AGENTS.md: `@kunkodo/protocol`
 
 `@kunkodo/protocol` (`packages/protocol`): the contracts between Kunkodo's
-processes: Effect Schemas and the RPC groups for every boundary, and the data
-directory layout.
+processes: Effect Schemas and the RPC groups for every boundary.
 
 It owns the `effect/rpc` group definitions (decision 0021), each named after
 both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
@@ -11,4 +10,7 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 
 - **Boundary:** definitions only: no handlers, no transports. The main entry
   (`src/index.ts`) runs in browsers, so nothing in it may import Node.
+- **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
+  update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
+  while advancing the cursor.
 - **Tests:** each schema round-trips through JSON.

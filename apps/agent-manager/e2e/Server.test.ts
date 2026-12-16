@@ -1,0 +1,388 @@
+// The server as it is built, as a process of its own, with a fake Codex in
+// place of a model. What it starts is real: processes, worktrees, a database.
+// Who may connect is tested in `src/Server.test.ts`.
+import { assert, it } from "@effect/vitest"
+import type { PermissionRequest, SessionId, SessionUpdateEnvelope } from "@kunkodo/protocol"
+import { Effect, type Scope } from "effect"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
+import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
+import { isolatedGit } from "../src/test/TestGit.ts"
+import { brief, text } from "../src/test/TestManager.ts"
+import {
+  type Client,
+  connect,
+  endingAllIn,
+  follow,
+  isAnswer,
+  isEnd,
+  isRequest,
+  makeRepository,
+  makeServers,
+  temporaryFolder,
+  textOf,
+  until
+} from "./support/BuiltServer.ts"
+import { installFakeCodex } from "./support/FakeCodexHome.ts"
+import { processesIn } from "./support/Processes.ts"
+
+/** What a test has to itself. */
+interface Place {
+  readonly folder: string
+  readonly repository: ReturnType<typeof makeRepository>
+  readonly codex: ReturnType<typeof installFakeCodex>
+  readonly start: ReturnType<typeof makeServers>["start"]
+  /** What its servers have logged. */
+  readonly log: () => string
+}
+
+const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
+  it.live(name, () =>
+    Effect.gen(function* () {
+      const folder = yield* temporaryFolder(tmpdir())
+      // All of it is the test's own.
+      yield* endingAllIn(folder)
+      const [home, temp] = [join(folder, "home"), join(folder, "tmp")]
+      mkdirSync(home)
+      mkdirSync(temp)
+      const codex = installFakeCodex(folder)
+      // Nothing of the engineer's but PATH, which has git.
+      const { start, log } = makeServers(folder, {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: temp,
+        KUNKODO_CLAUDE_PATH: join(folder, "no claude"),
+        ...codex.environment,
+        ...isolatedGit
+      })
+      const repository = makeRepository(join(folder, "my project"))
+      const forbidden = () =>
+        codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
+      // At once: the driver copes with a refusal, or tries again for long.
+      const refused = until(() => forbidden().length > 0).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.die(new Error(`Forbidden by the fake Codex: ${forbidden().join(", ")}`))
+          )
+        )
+      )
+      yield* Effect.raceFirst(test({ folder, repository, codex, start, log }), refused).pipe(
+        Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            console.error(`The log of the servers in "${name}":\n${log()}`)
+          })
+        )
+      )
+    })
+  )
+
+/** A project and a session in it, with a worktree of its own. */
+const newSession = Effect.fnUntraced(function* (client: Client, { repository }: Place) {
+  const projects = yield* client.ListProjects({})
+  const project =
+    projects[0] ??
+    // A folder inside it does as well.
+    (yield* client.RegisterProject({ name: "project", path: join(repository.path, "src") }))
+  const session = yield* client.CreateSession({ projectId: project.id, agent: "codex" })
+  assert(session.checkout.type === "worktree")
+  return { project, sessionId: session.id, checkout: session.checkout }
+})
+
+const prompt = (client: Client, sessionId: SessionId, words: string) =>
+  client.PromptSession({ sessionId, prompt: text(words) })
+
+const allow = (client: Client, { id, options }: PermissionRequest) => {
+  const option = options.find(({ kind }) => kind === "allow_once")
+  assert.isDefined(option)
+  return client.AnswerPermissionRequest({
+    requestId: id,
+    outcome: { outcome: "selected", optionId: option.optionId }
+  })
+}
+
+const last = (entries: ReadonlyArray<SessionUpdateEnvelope>) => {
+  const entry = entries.at(-1)
+  assert.isDefined(entry)
+  return entry
+}
+const requestIn = (entries: ReadonlyArray<SessionUpdateEnvelope>) => {
+  const { update } = last(entries)
+  assert(update.sessionUpdate === "permission_request", `ended with: ${brief(update)}`)
+  return update.request
+}
+
+/** Sends `count` and waits until the agent does. Returns the cursor it has reached. */
+const startCounting = Effect.fnUntraced(function* (client: Client, sessionId: SessionId) {
+  const { headCursor } = yield* client.GetSession({ sessionId })
+  yield* prompt(client, sessionId, "count")
+  return last(yield* follow(client, sessionId, headCursor, isAnswer)).cursor
+})
+
+/** Has the agent run a command, and allows it. */
+const startCommand = Effect.fnUntraced(function* (
+  client: Client,
+  sessionId: SessionId,
+  command: string
+) {
+  const { headCursor } = yield* client.GetSession({ sessionId })
+  yield* prompt(client, sessionId, `run ${command}`)
+  const asked = yield* follow(
+    client,
+    sessionId,
+    headCursor,
+    (entry) => isRequest(entry) || isEnd(entry)
+  )
+  yield* allow(client, requestIn(asked))
+  return last(asked).cursor
+})
+
+// Node, because macOS shows nobody the environment of its own programs, by
+// which the Agent Manager finds a command that has detached itself.
+const node = `"${process.execPath}"`
+const waits = `-e "setTimeout(() => {}, 600000)"`
+/** Runs until it is ended. */
+const inFront = `exec ${node} ${waits} in-front`
+
+/** Has the agent leave a command running, in a session of the system's own, past its turn. */
+const leaveCommandBehind = Effect.fnUntraced(function* (
+  client: Client,
+  sessionId: SessionId,
+  { folder }: Place
+) {
+  const script = join(folder, "detach.cjs")
+  writeFileSync(
+    script,
+    `require("node:child_process")
+  .spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)", "left-behind"], {
+    detached: true,
+    stdio: "ignore"
+  })
+  .unref()
+`
+  )
+  const cursor = yield* startCommand(client, sessionId, `${node} "${script}"`)
+  yield* follow(client, sessionId, cursor, isEnd)
+})
+
+/** What runs in a folder, in words. */
+const runningIn = (folder: string) =>
+  processesIn(folder)
+    .map(({ command }) =>
+      command.includes("FakeCodex.ts")
+        ? "agent"
+        : command.endsWith(" in-front")
+          ? "command"
+          : command.endsWith(" left-behind")
+            ? "command left behind"
+            : command
+    )
+    .toSorted()
+
+e2e("takes a session from its project to the removal of its worktree", (place) =>
+  Effect.gen(function* () {
+    const { repository, codex, start } = place
+    const server = yield* start
+    assert.include(server.page, '<div id="root">')
+    const command = "echo hello > made.txt && cat made.txt"
+
+    // The first connection: it goes away while the agent waits for an answer.
+    const { project, sessionId, checkout, asked } = yield* Effect.gen(function* () {
+      const client = yield* connect(server)
+      assert.strictEqual((yield* client.Health()).status, "ok")
+      assert.deepStrictEqual(yield* client.GetAgentStatus({ agent: "codex" }), {
+        found: true,
+        path: codex.path,
+        version: codexVersion,
+        requiredVersion: codexVersion,
+        loggedIn: true,
+        plan: "plus"
+      })
+      assert.deepStrictEqual(yield* client.GetAgentStatus({ agent: "claude" }), {
+        found: false,
+        requiredVersion: claudeVersion,
+        loggedIn: false
+      })
+      const session = yield* newSession(client, place)
+      assert.strictEqual(session.project.path, repository.path)
+      assert.strictEqual(session.checkout.branch, `kunkodo/${session.sessionId}`)
+      yield* prompt(client, session.sessionId, "say hello to you")
+      const greeting = yield* follow(client, session.sessionId, 0, isEnd)
+      assert.strictEqual(textOf(greeting), "hello to you")
+      yield* prompt(client, session.sessionId, `run ${command}`)
+      const request = yield* follow(
+        client,
+        session.sessionId,
+        last(greeting).cursor,
+        (entry) => isRequest(entry) || isEnd(entry)
+      )
+      return { ...session, asked: [...greeting, ...request] }
+    }).pipe(Effect.scoped)
+    const request = requestIn(asked)
+    assert(request.subject.type === "tool_call")
+    assert.strictEqual(request.subject.toolCall.title, command)
+
+    yield* Effect.gen(function* () {
+      const client = yield* connect(server)
+      const made = join(checkout.path, "made.txt")
+      const pending = yield* client.ListPendingPermissionRequests({ sessionId })
+      assert.deepStrictEqual(pending, [request])
+      assert.isFalse(existsSync(made), "it ran before it was allowed")
+      yield* allow(client, request)
+      const rest = yield* follow(client, sessionId, last(asked).cursor, isEnd)
+      assert.strictEqual(brief(last(rest).update), "idle: end_turn")
+      assert.strictEqual(textOf(rest), "It exited with 0.")
+      assert.strictEqual(readFileSync(made, "utf8"), "hello\n")
+      assert.isFalse(existsSync(join(repository.path, "made.txt")), "it ran in the repository")
+
+      // Both connections together: nothing twice, nothing lost.
+      const seen = [...asked, ...rest]
+      assert.deepStrictEqual(
+        seen.map(({ cursor }) => cursor),
+        seen.map((_, index) => index + 1)
+      )
+      const log = yield* client.ReadSessionUpdates({ sessionId, limit: 1000 })
+      assert.deepStrictEqual(log.updates, seen)
+      // No trace of the agent's own id in anything a client can read.
+      const [opened] = codex.journal()
+      assert(opened?.event === "opened")
+      assert.notInclude(JSON.stringify([log, project]), opened.thread)
+
+      const counting = yield* startCounting(client, sessionId)
+      yield* client.CancelSession({ sessionId })
+      const stopped = yield* follow(client, sessionId, counting, isEnd)
+      assert.strictEqual(brief(last(stopped).update), "idle: cancelled")
+
+      assert.deepStrictEqual(runningIn(checkout.path), ["agent"])
+      assert.isDefined((yield* client.CloseSession({ sessionId })).closedAt)
+      assert.deepStrictEqual(runningIn(checkout.path), [])
+
+      const refused = yield* client.RemoveSessionWorktree({ sessionId }).pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "WorktreeHasUncommittedChanges")
+      assert.isTrue(existsSync(made))
+      rmSync(made)
+      yield* client.RemoveSessionWorktree({ sessionId })
+      assert.isFalse(existsSync(checkout.path))
+      assert.strictEqual(repository.git("branch", "--format=%(refname:short)"), "main")
+      yield* client.RemoveProject({ projectId: project.id })
+    }).pipe(Effect.scoped)
+  })
+)
+
+e2e("a second server on the same data refuses to start, and leaves the first one alone", (place) =>
+  Effect.gen(function* () {
+    const client = yield* connect(yield* place.start)
+    const { sessionId, checkout } = yield* newSession(client, place)
+    const counting = yield* startCounting(client, sessionId)
+    const before = processesIn(checkout.path)
+    assert.deepStrictEqual(runningIn(checkout.path), ["agent"])
+
+    const refused = yield* place.start.pipe(
+      Effect.andThen(Effect.die(new Error("The second server started."))),
+      Effect.flip
+    )
+    assert.strictEqual(refused.code, 1)
+    assert.include(place.log(), "KUNKODO_DATA_DIR")
+
+    assert.deepStrictEqual(processesIn(checkout.path), before)
+    const { headCursor, state } = yield* client.GetSession({ sessionId })
+    assert.strictEqual(state, "running")
+    // The same turn still gets somewhere.
+    yield* follow(client, sessionId, headCursor, isAnswer)
+    const entries = yield* client.ReadSessionUpdates({
+      sessionId,
+      afterCursor: counting,
+      limit: 1000
+    })
+    assert.deepStrictEqual([...new Set(entries.updates.map(isAnswer))], [true])
+  })
+)
+
+e2e("after kill -9 it ends what the agents left, and goes on with what waits", (place) =>
+  Effect.gen(function* () {
+    const { codex, start } = place
+    const first = yield* start
+    const { waiting, quiet, cut } = yield* Effect.gen(function* () {
+      const client = yield* connect(first)
+      const [one, other] = [yield* newSession(client, place), yield* newSession(client, place)]
+      yield* leaveCommandBehind(client, one.sessionId, place)
+      const cursors = {
+        waiting: yield* startCounting(client, one.sessionId),
+        quiet: yield* startCounting(client, other.sessionId)
+      }
+      yield* prompt(client, one.sessionId, "recall")
+      return { waiting: one, quiet: other, cut: cursors }
+    }).pipe(Effect.scoped)
+
+    first.signal("SIGKILL")
+    yield* first.exited
+    // Once they have noticed, and gone on all the same: nothing here may end by
+    // itself, or the rest would prove nothing.
+    yield* until(() => codex.journal().filter((e) => e.event === "output broken").length === 2)
+    assert.deepStrictEqual(runningIn(waiting.checkout.path), ["agent", "command left behind"])
+    assert.deepStrictEqual(runningIn(quiet.checkout.path), ["agent"])
+    const left = processesIn(place.folder).map(({ pid }) => pid)
+
+    const client = yield* connect(yield* start)
+    // Nobody has sent this one a prompt, so only the start can have ended it.
+    assert.deepStrictEqual(runningIn(quiet.checkout.path), [])
+    const ended = last(yield* follow(client, quiet.sessionId, cut.quiet, isEnd))
+    assert.strictEqual(brief(ended.update), "idle: error")
+
+    const { sessionId, checkout } = waiting
+    const recovered = yield* follow(client, sessionId, cut.waiting, isEnd)
+    assert.strictEqual(brief(last(recovered).update), "idle: error")
+    const next = yield* follow(client, sessionId, last(recovered).cursor, isEnd)
+    assert.strictEqual(brief(last(next).update), "idle: end_turn")
+    const recalled = textOf(next)
+    assert.match(recalled, /^prompt: run .+\nprompt: count\nnotice: /)
+    assert.include(recalled, "The Agent Manager restarted while your last turn was running.")
+
+    const openings = codex.journal().filter((entry) => entry.event === "opened")
+    assert.deepStrictEqual(
+      openings
+        .filter(({ cwd }) => cwd === checkout.path)
+        .map(({ resumed, others }) => ({ resumed, others })),
+      [
+        { resumed: false, others: [] },
+        // Everything had been ended before it came.
+        { resumed: true, others: [] }
+      ]
+    )
+    assert.deepStrictEqual(runningIn(checkout.path), ["agent"])
+    const now = processesIn(place.folder).map(({ pid }) => pid)
+    assert.deepStrictEqual(
+      now.filter((pid) => left.includes(pid)),
+      []
+    )
+  })
+)
+
+// Ctrl-C, a service manager, and a terminal that is closed.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  e2e(`${signal} during a turn ends all that runs, and the next start settles the turn`, (place) =>
+    Effect.gen(function* () {
+      const server = yield* place.start
+      const client = yield* connect(server)
+      const { sessionId, checkout } = yield* newSession(client, place)
+      yield* leaveCommandBehind(client, sessionId, place)
+      const cut = yield* startCommand(client, sessionId, inFront)
+      const all = ["agent", "command", "command left behind"]
+      yield* until(() => runningIn(checkout.path).length >= all.length)
+      assert.deepStrictEqual(runningIn(checkout.path), all)
+
+      server.signal(signal)
+      const exited = yield* server.exited
+      assert.deepStrictEqual(runningIn(checkout.path), [])
+      // By itself, after it had cleaned up: the signal alone did not end it.
+      assert.deepStrictEqual(exited, { code: 130, signal: null })
+
+      // It wrote nothing of the turn's end. The next start does.
+      const next = yield* connect(yield* place.start)
+      const ended = last(yield* follow(next, sessionId, cut, isEnd))
+      assert.strictEqual(brief(ended.update), "idle: error")
+      assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
+    })
+  )

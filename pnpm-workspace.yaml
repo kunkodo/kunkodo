@@ -1,3 +1,8 @@
 packages:
   - apps/*
   - packages/*
+
+# The Claude driver runs the engineer's installed Claude Code, never the
+# binary the Agent SDK bundles (decision 0005 in agent-manager-core).
+overrides:
+  "@anthropic-ai/claude-agent-sdk-*:optional": "-"

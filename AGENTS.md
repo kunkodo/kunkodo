@@ -41,6 +41,11 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
 - `pnpm format` / `pnpm format:check`: oxfmt
 - `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`)
 - `pnpm build`: every app's build
+- `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
+  against its build. They need no model and no login, and run in CI.
+- `pnpm --filter @kunkodo/agent-manager test:live`: the same against the
+  installed agents. By hand only: it spends model capacity. See its `AGENTS.md`
+  for when to run it.
 
 For Effect diagnostics in your editor, point its TypeScript server at
 `effect-tsgo tsc --lsp --stdio` (see `pnpm exec effect-tsgo setup --help`).
@@ -105,6 +110,9 @@ in `.reference/effect/`.
 ### Tests
 
 Each test file sits next to the file it tests: `src/Foo.ts` and
-`src/Foo.test.ts`. Test Effect code with Vitest and `@effect/vitest`
-(`it.effect`, `layer`), providing fake layers for services instead of real
-processes, databases or network. Use `TestClock` rather than real waits.
+`src/Foo.test.ts`. Fakes, test layers and helpers that test files share go in
+the package's `src/test/`, and only tests import from it. End-to-end tests are
+in the package's `e2e/`, and what they share is in `e2e/support/`. Test Effect
+code with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake
+layers for services instead of real processes, databases or network. Use
+`TestClock` rather than real waits.

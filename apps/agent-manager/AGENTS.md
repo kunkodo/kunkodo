@@ -8,13 +8,395 @@ over WebSocket, its SQLite store, and the browser UI.
 `packages/ui` (`src/browser/`). Settings come from `Config`
 (`AgentManagerConfig`).
 
+- **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
+  commands as the user, and no client has to say who it is.
+  - It listens on `127.0.0.1` only, with no setting to widen that. Clients can
+    use `127.0.0.1` or `localhost`. Remote access needs a design of its own.
+  - Every request and WebSocket upgrade passes the guard before any route, so
+    before any RPC is decoded. It refuses a `Host` other than the server's own
+    (DNS rebinding), and an `Origin` other than the server's own or one in
+    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A WebSocket with no `Origin` is not
+    from a web page, and passes. A plain request without one can be, so never
+    let a plain route change anything. Our pages cannot be put in a frame.
+  - `null` and `file://` are refused, and cannot be allowed: they do not say
+    which page is asking. The packaged desktop app loads its renderer with
+    `loadFile`, which sends `file://`, so it has to move to a scheme of its own
+    (such as `kunkodo://app`, which is sent as is) before it can connect. Its
+    development server needs its origin, such as `http://localhost:5173`, in the
+    list.
+  - It does **not** protect against other programs or other users on the same
+    machine. They can connect and send any header.
+- **Server** (`src/Server.ts`): it takes the port, then opens the database, then
+  recovers what the last run left, and answers 503 until that is done. The port
+  comes first so that a second start by mistake fails before it ends the turns
+  of the first. The database is opened in SQLite's exclusive mode
+  (`Database.ts`), so a second server on the same data directory fails too, and
+  so does any other program that queries it meanwhile. The lock goes with the
+  process, however that ends. The server stops in the reverse order, on SIGINT,
+  SIGTERM and SIGHUP.
+- **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
+  defect fails its own call, with a message that says nothing of what happened;
+  the log has that.
 - **Data:** its SQLite file is in the `agent-manager` folder of the Kunkodo data
   root: the OS app-data location, or `KUNKODO_DATA_DIR` (decision 0031,
   `@kunkodo/data-directory`). `SqliteMigrator` migrates it on startup from
-  `src/migrations.ts`, which is empty so far.
+  `src/migrations.ts`. Migrations only go forward: add the next id, never edit
+  one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
+  milliseconds, and JSON goes in TEXT columns decoded with Schema.
+- **Stores:** four services over that database, merged as `StoresLive`
+  (`src/Stores.ts`). Nothing else queries it.
+  - `ProjectStore`: registered projects (decision 0010). Removing a project
+    marks its row removed and keeps it, so its closed sessions still have a
+    project. It is refused while the project has an open session.
+  - `SessionStore`: sessions, and beside them what never leaves the Agent
+    Manager: the driver's own session id, and the mark on a session that a
+    restart caught mid-turn. Rows are never deleted. Changing the config, the
+    title or the checkout, or closing, also logs the update that announces it,
+    in the same transaction. What recovery and closing need (`isClosed`,
+    `listUnfinished`, `listWithUndispatched`, `recover`, `close`) works by id,
+    so a session whose row cannot be read can still be settled and closed.
+    `recover` settles a turn that was cut off, in one transaction.
+  - `UpdateLog`: each session's transcript. `append` gives an update the
+    session's next cursor (from 1, no gaps). Appending a `state_update` is the
+    only way to set a session's `state`. It also holds the prompt queue:
+    `appendUserMessage` accepts a prompt, with its idempotency key, and
+    `dispatchNext` takes the oldest one waiting and sets the session `running`.
+    Dispatch before handing the prompt to the driver: delivery is at most once,
+    and a crash in between is found as an interrupted turn. A waiting prompt
+    that cannot be read is dropped with a notice, and the next one is taken.
+  - `PermissionStore`: pending and answered permission requests. A request is
+    answered once. Recording and answering each log their update.
+
+  Rules they share:
+  - Rows are decoded and encoded with the protocol's schemas through
+    `SqlSchema`. What a write returns is the stored row, decoded, never the
+    caller's input.
+  - They fail with the protocol's errors: the specific one where the store can
+    tell (`SessionNotFound`, `ProjectHasOpenSessions`,
+    `PermissionAlreadyAnswered`), and `StoreError` for a database or schema
+    failure. `StoreError` carries the operation and the kind of failure; the
+    cause is logged here and not sent (`src/StoreFailure.ts`). A transcript
+    entry that cannot be decoded is replayed as an error `notice` instead, and
+    the lists of projects, sessions and pending permissions leave such a row
+    out, so that one bad row does not block the rest. Only its id is logged.
+  - A method that reads and then writes, or writes twice, does it in one
+    transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
+    once that is committed, so wake the subscribers then. Calling it inside
+    another transaction is a defect. Where two writes have to be made together,
+    add a store method that makes both. Make the call, the waking and the use of
+    the result uninterruptible as a whole: an interruption can land between the
+    commit and the return.
+  - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
+    `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
+
+- **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
+  (`src/Server.ts`). Anything asked of an agent that is not there fails with an
+  `AgentError`. The session manager owns prompt ordering, persistence,
+  permission ids and session state. Give each open process its own scope and
+  consume its events once. Match a withdrawn permission by tool call id. Keep
+  native session ids inside the manager.
+  - A driver that gives its process up during a turn sends `retired` before
+    `turn_ended`. The manager could otherwise hand the next prompt to it before
+    `events` fails.
+  - When `events` fails, the process is gone or given up: close its scope, which
+    also ends what it left behind.
+  - `ClaudeDriver.layer` runs the installed Claude Code, 2.1.326 or newer. Set
+    `KUNKODO_CLAUDE_PATH` to an absolute path to override the search of PATH and
+    the usual install locations. User, project and local settings, hooks, skills
+    and MCP servers load as in the CLI. "Allow always" lasts as long as the CLI
+    process. It names its rule, and is not offered for a rule that allows every
+    call of a tool.
+  - Claude modes: `default`, `acceptEdits`, `plan`, `dontAsk`, `auto` (a
+    classifier decides, and asks the user when it cannot) and
+    `bypassPermissions` (full access: nobody is asked). A session is in one of
+    the last two only because the user chose it, by the config or with a plan.
+    The user's latest choice wins, and it counts once the CLI has confirmed it
+    (`switchTo`). Until then the session keeps the mode it had. When the CLI
+    goes there for another reason, such as a hook or a choice that was dropped
+    meanwhile, it is set back, with a notice.
+  - Only a process that is opened in `bypassPermissions` gets
+    `allowDangerouslySkipPermissions`: with that flag, a CLI that runs as root
+    does not start, whatever its mode. So a change to that mode sends `retired`
+    when the CLI says that it lacks the flag (`lacksFlag`). Any other refusal is
+    final. A change away from that mode applies at once.
+  - What the engineer's settings, their plan or the model rule out keeps the old
+    mode, or the session from opening, with a text of ours (`unavailable`).
+  - In plan mode, the CLI's classifier also decides on commands, where there is
+    an `auto` mode. That is Claude Code's default (`useAutoModeDuringPlan`), and
+    the engineer can turn it off.
+  - `open` fails with `AgentSessionLost` only when the CLI finds no conversation
+    for the id, its transcript folders can be read, and none holds a transcript.
+    Anything else is an `AgentError`, which keeps the id. The CLI takes a
+    relative `CLAUDE_CONFIG_DIR` from the session's folder.
+  - `ClaudeDriver` takes everything the CLI sends through one inbox, in order,
+    permission requests and hooks included (`inOrder`). A change of mode or
+    model counts once the CLI has confirmed it. When it does not, the process is
+    given up. A mode that is not offered is set back, with a notice.
+  - A plan is shown as a `plan_update`, and `ExitPlanMode` becomes a permission
+    request with a choice for each mode that can follow (`ClaudePermissions`).
+    Every approval carries `default`, the mode that asks, as the CLI does not
+    check what it carries. The mode that was chosen follows as an ordinary
+    change (`follow`), once the result of `ExitPlanMode` is there. Not earlier:
+    the CLI can still put the approval's mode in its place. When that does not
+    work out, the session is in `default`, with a notice.
+  - That change is always asked for, `default` included, and so is a `setConfig`
+    that waited for an approval. Never skip one because the session already
+    shows the mode: the CLI's report of the approval can come after its result.
+    From the answer on, the driver trusts the order of the CLI's output: a
+    report of the approval that came even later would be taken as a new one.
+  - There is one way into every mode (`switchTo`), and one change at a time
+    (`changing`). Two rules leave nothing for a late message of the CLI to act
+    on. Do not handle such messages one by one.
+    - An approval holds that lock until `ExitPlanMode` has its result, however
+      long the engineer's hooks take. A `setConfig` that has waited 5 seconds
+      fails, and is no choice then. An interrupt does not wait.
+    - A turn leaves nothing unsettled behind (`settleMode`). When it ends with
+      an approval without a result, or a change of the mode without an answer,
+      the driver sends `retired` before `turn_ended`. From then on it takes
+      nothing that the process says of its mode, and a `setConfig` is for the
+      next one.
+  - A choice that came with a plan stands no longer than its turn (`stands`).
+    The next process gets it only if the CLI had confirmed it. What the user
+    chose with `setConfig` goes to the next process in any case.
+  - `opusplan` is refused as a model: it plans with Opus, and the CLI names only
+    the other model, which the session would then show and keep. When the
+    engineer's own settings choose it, there is a notice, and the session goes
+    on with the model that the CLI names. `haiku` also plans with another model.
+  - The mode that the CLI named last is the true one. The SDK answers control
+    messages ahead of the ordinary ones, so `sayModes` (`ClaudeOutput.ts`) puts
+    what they say of the mode into the CLI's output, in its place. Never take a
+    mode from what the SDK returns.
+  - The CLI also runs turns of its own. Only what it says is about the user's
+    message goes into the user's turn (`isOurs`). A turn ends by its result, or,
+    when none comes, by the report that its prompt is over.
+  - No notice or error has a text of the CLI's, since it can name the account:
+    `failures` in `ClaudeMessages.ts` has our texts for what failed, and the
+    CLI's own notices are dropped. Message and tool call ids are ours (`ownId`).
+  - `ClaudeDriver` turns off what epic 1 cannot show, as `CodexDriver` does:
+    goals, subagents, questions to the user, background commands and scheduled
+    work. Known limits: a skill with `context: fork` still runs as a subagent,
+    in the foreground, and no setting stops that. So messages with a
+    `parent_tool_use_id` still come. A user who types `/goal` still sets a goal.
+  - `CodexDriver.layer` runs `codex app-server` from the installed Codex,
+    0.177.4 or newer, one process per session. `KUNKODO_CODEX_PATH` overrides
+    the search. `CodexRpc` speaks the protocol, `CodexMessages` maps what Codex
+    reports, and `CodexApprovals` its requests. Print the installed version's
+    protocol with `codex app-server generate-ts --out <dir>`. Decode only what
+    is used, and ignore what is unknown.
+  - Codex modes: `workspace` (the default: works in the session's folder, asks
+    to go beyond it), `read-only` (asks before any change),
+    `workspace-never-ask` (what the sandbox stops fails), `auto` (as
+    `workspace`, but Codex's automatic reviewer answers) and `full-access` (no
+    sandbox, and nobody is asked). Only `auto` has that reviewer, and only
+    `full-access` has no sandbox. Nothing else differs between them. The driver
+    checks what Codex reports back, also while it opens, and ends a session that
+    has a looser mode (`within`) or settings that are none of these. A stricter
+    mode that Codex reports is the limit from then on. `auto` does not stand in
+    for `full-access`: its reviewer was not chosen. A report of the settings
+    that cannot be read ends the session too.
+  - The engineer's own Codex settings count in every mode, as they do in Codex.
+    What their rules, hooks and MCP settings allow runs without a request, also
+    outside the sandbox. So does what is allowed by a project that they told
+    Codex to trust, and a session's branch can change that. Never claim that the
+    user approves everything. Codex reports its own reviewer, so the transcript
+    shows that, except in `auto`, where the user asked for it. What the reviewer
+    refused is shown in every mode, with its reason. It does not report rules.
+    It reports a hook that allows just like one that leaves it to the user, so
+    the transcript names a hook only where nobody else can have allowed the
+    call.
+  - Codex keeps "allow for this session" as long as its process. So a mode that
+    does not allow all that the last one did needs a fresh process. The driver
+    sends `retired`, and the session manager opens the next one. A
+    `DriverSession` is one process for its whole life.
+  - A request to approve an MCP tool does not name the call. The driver asks the
+    user only when exactly one running call has the server, the tool and the
+    arguments of the request, and declines otherwise.
+  - A turn ends once its commands have. Codex itself leaves them running, after
+    an interrupt and after a normal end. `thread/backgroundTerminals/clean` has
+    it stop them. If they do not end, the driver ends the process. A process
+    that detaches itself into a session of its own lives until the agent process
+    is ended.
+  - Two things are from Codex's experimental API: that request, and
+    `allowedApprovalsReviewers` in `configRequirements/read`. Without the
+    second, a reviewer that is ruled out only shows once Codex reports another.
+  - The text of Codex's errors and warnings can name the account, also the one
+    for a failed MCP call. It goes to the debug log, and the user gets a fixed
+    text for its kind. What an MCP tool itself answers is shown.
+  - Never send `cwd` to `thread/start`: Codex would add the project to the
+    trusted ones in the engineer's `config.toml`. It uses the process's folder.
+    So a project's own `.codex` settings load only once the engineer trusts the
+    project in Codex.
+  - Codex's sandbox keeps git's own folder read-only, so a commit asks for
+    approval, and fails in `workspace-never-ask`. Do not make that folder
+    writable: git runs what its configuration and hooks say, outside the
+    sandbox.
+  - `CodexDriver` turns off goals, subagents and questions, and declines what no
+    client can answer yet, with a notice: forms of MCP servers, extra
+    permissions, and commands that managed settings keep for a person at Codex.
+    Codex asks for approval of an MCP tool through such a form too, and that one
+    becomes a permission request.
+  - Known limit: when the sandbox stops a command within moments, Codex reports
+    nothing. The transcript then shows neither the command nor what it did
+    before it was stopped. In `workspace-never-ask` that is most of them.
+  - Every driver starts its CLI with `startAgentProcess` (`AgentProcess.ts`),
+    passes it `agentEnvironment()`, and runs `end` from its scope's finalizer.
+    Nothing else may signal a process. `NativeIds` keeps the CLI's session ids
+    out of updates, streamed text included.
+  - `endProcesses` signals only what is proven to be the agent's at that moment,
+    in one reading of all processes: by the mark in its environment, or by
+    descent. A process group is no proof, and what has a hook's variable is
+    never signalled. When the processes cannot be read, it fails: that is not
+    the same as finding none.
+  - The session's mark stays the same over a restart, so `endLeftovers` finds
+    what a killed Agent Manager left. `SessionActors` calls it before every
+    `open`. The store remembers which sessions may have a process
+    (`running_agent`), until a clean-up at the next start, or when the session
+    is closed, has succeeded.
+  - Known limits of the process code:
+    - macOS does not say where an entry of an environment ends. A process that
+      has our whole mark, random id included, after a space inside another
+      variable counts as the agent's.
+    - macOS hides the environment of its own programs. One that detaches itself
+      before it was seen below the agent is left running.
+  - Known limits of `ClaudeDriver`:
+    - A CLI too old to say which prompt it answers can run a turn of its own
+      before the user's. What it writes there appears in the user's turn.
+    - When the CLI streams a later block of a message and not an earlier one,
+      the earlier one comes after it, since text can only be added at the end.
+  - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
+    its `nextTurn`, then emit events or fail the process with `exit`. Set
+    `failOpen` or `failStartTurn` for a single failure. Driver tests use
+    `ClaudeDriver.layerWith` and a fake SDK, or `CodexDriver.layerWith` and a
+    fake app-server.
+  - Run the live tests of a driver after changing it, and of both after changing
+    what they share (see **Live tests**).
+- **Git:** three services over the installed `git`, with errors of their own.
+  `SessionCheckouts` and the RPC handlers turn those into the protocol's, with
+  messages that say what to do. What git and hooks write is logged and not sent
+  (`src/GitFailure.ts`), except for what a failed `post-checkout` hook wrote.
+  - `Git`: runs one command. Nothing else starts `git`. Read only plumbing or
+    `--porcelain` output.
+  - `Repositories`: finds the checkout a path belongs to. Store the path it
+    returns, not the one the client sent.
+  - `Worktrees`: a session's checkout, its own worktree or the shared one. Run
+    the `discard` that `create` returns if the session does not come to exist. A
+    worktree or branch left behind is a nuisance; a deleted one is lost work.
+    So:
+    - The session id decides the path and the branch. `create` marks the
+      worktree, in the folder git keeps for it, and only a worktree with that
+      mark is removed.
+    - `git status` is not enough to say that nothing would be lost. `remove`
+      also compares every file with a new index, and looks through the folders
+      for other repositories. The first reads all the files: about 8 s for
+      50,000 files of 10 kB.
+    - Git removes it and is never forced to. Never use `--force`, a recursive
+      delete or `git worktree prune`, which also drops the user's own worktrees
+      whose folders are away.
+    - `remove` fails and says why when work could be lost. Only files that the
+      repository ignores go without a word.
+    - A new way to lose work gets a test in `src/Worktrees.test.ts`, against
+      real git.
+- **Sessions:** `SessionManager` has the session and permission operations of
+  `ClientManagerRpcs`, with their success and error types.
+  - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
+    lock, and, once it has a prompt to run, one runner fiber, which alone opens
+    the agent process, starts turns and ends the process. Write to a session
+    only inside `locked`: it is uninterruptible and wakes the feed. Never call a
+    driver inside it. Call one only through `call`, which has a time limit and
+    does not wait for a driver that cannot be interrupted.
+  - The stored config is the one in effect, by the agent's last word: what
+    `setConfig` returns, or a later `config_changed`. Never store what was asked
+    for while an agent runs. Claude takes a change at once. Codex takes it with
+    the next turn, so its driver logs a notice when a turn is running.
+  - A driver that sends `retired` needs a new process before the next turn. The
+    runner lets a running turn end, ends the process as when it is idle, and
+    opens the next one when a prompt waits. No prompt is dispatched while the
+    agent takes a config (`starting`), since that may retire it.
+  - Prompts that a cancel or a close could not drop are held until it can, or
+    until the user sends another.
+  - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
+    only woken, so nothing is queued for them.
+  - A driver is found by agent kind in `AgentDrivers`. Git work goes through
+    `SessionCheckouts`, which stops any of it after 2 minutes, so that a hook
+    that hangs does not block its repository.
+  - An agent that cannot start leaves its prompts waiting, with a notice. The
+    next prompt, config change or restart tries again; no timer does.
+  - Stopping the Agent Manager ends every process and writes nothing. A running
+    turn is found `running` by the next start, as after a crash.
+  - `KUNKODO_AGENT_IDLE_TIMEOUT` (`SessionSettings`, default 10 minutes): when
+    an idle agent process is ended. Its session stays open.
+
 - **Build:** one `vite.config.ts` with two environments, built together by
   `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
   `dist/server/main.js`, every dependency bundled). The server serves the UI
   from `../public` relative to its own file, so the two must stay side by side.
-- **Tests:** the RPC handlers with `RpcTest`, and the database (migrator and
-  bookkeeping table) on a temporary data directory.
+- **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
+  the stores with the real SQLite driver on a temporary data directory
+  (`src/test/TestStores.ts`). A store call is too short for two fibers to
+  overlap by accident, so tests of what happens when calls arrive together run
+  them with `interleaved`, or with `meanwhile` to put one between two given
+  statements of the other. `refuse` makes one kind of statement fail, to test
+  that what came before it rolls back. The git services run the real `git` on
+  temporary repositories, without the user's git config (`src/test/TestGit.ts`).
+  The session manager runs on those stores with `FakeDriver` and `FakeCheckouts`
+  (`src/test/TestManager.ts`), and its races are swept over every step of the
+  operation they race with. The whole server runs on a free port with a fake
+  agent and the real client (`src/test/TestServer.ts`). Effect builds a layer
+  once per reference, so a test that replaces a service under another must build
+  both itself.
+- **End-to-end tests** (`e2e/Server.test.ts`): `pnpm test:e2e` builds the server
+  and runs it as a process of its own, with the real client, git and database,
+  in an environment made from scratch. They are for what only shows between
+  processes: `kill -9`, signals, a second server, what an agent leaves running.
+  What one process can show belongs in `src/`. They run in CI.
+  - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
+    app-server's protocol and does what the prompt says: `say <text>`, `count`,
+    `run <command>` or `recall`. A request that it does not know, or one that
+    the driver must not make (`forbid`), fails the test. When `CodexDriver`
+    comes to use more of the protocol, add that to the fake too.
+  - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
+    by their working folder. Never use `ProcessTable` or the marks of
+    `AgentProcess` for it: those are what is tested. Assert that a process is
+    there before you assert that it is gone.
+  - Wait for a condition (`until`, `follow`), never for a time.
+  - Each test has its own folder and servers. Its end also ends every process
+    that works in that folder. When a test fails, it prints the server's log.
+  - `e2e/Support.test.ts` tests what keeps the live tests off the rest of the
+    engineer's machine. Change those guards only together with it.
+- **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
+  runs the drivers, and one short journey per agent through the built server,
+  against the installed CLIs. Add a file's name (`CodexDriver`) or `-t "name"`
+  for a part. They spend model capacity and run the engineer's hooks, so they
+  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
+  after changing a driver, the process code or how the server recovers, and when
+  an agent's CLI has a new version.
+  - They run on the engineer's machine with their settings and login. A turn
+    allows the calls that the test names, exactly and each once. Anything else
+    is rejected and fails the test: keep it so. Compare the raw command, never a
+    title. The exceptions:
+    - The tests of "allow always" allow later calls of that command as well,
+      with Claude also with arguments, until the session ends.
+    - In `auto` and with full access nobody is asked, so nothing can be
+      rejected. So there is one test for each agent and mode, with one prompt in
+      that mode, on the cheap model. The prompt has one command, which does
+      nothing but touch a file in the test's own folder, and nothing else. Never
+      add to it. With full access, the file is outside the session's folder.
+    - A plan may be approved whatever it says, as its text allows nothing. Into
+      `default`, each step still asks. For the tests into another mode, the
+      prompt has Claude plan and do nothing, and the one command comes with a
+      prompt of its own. Claude could still run something else there. The test
+      then fails, but only afterwards.
+  - A failure may say nothing of the engineer's. So never put in an assertion
+    what the agent said or asked for, a process's arguments or a setting. Assert
+    booleans, with a message of your own.
+  - End and delete only what is certain to be the test's: processes with the
+    driver's own `endLeftovers`, and threads of its folder and time. Leave the
+    rest alone.
+  - Each test opens a session in a project of its own. Steps that depend on each
+    other stay in one test.
+  - Each test removes what the CLI keeps about its session. What the engineer's
+    own hooks record stays.
+  - Projects are in `/var/tmp`: Codex's sandbox lets commands write in `/tmp`
+    and `TMPDIR`. Commands name paths in them without quotes, so `assertPlain`
+    checks that a shell cannot split the name.
+  - A CLI that is missing or logged out fails the tests.

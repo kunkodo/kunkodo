@@ -11,6 +11,7 @@
     "lint": "oxlint --deny-warnings",
     "setup:effect-reference": "node scripts/setup-effect-reference.mjs",
     "test": "vitest run",
+    "test:e2e": "pnpm --recursive --if-present run test:e2e",
     "typecheck": "pnpm --recursive --if-present run typecheck"
   },
   "devDependencies": {
