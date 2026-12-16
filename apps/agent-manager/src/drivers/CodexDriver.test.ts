@@ -1122,7 +1122,7 @@ test("an exit while idle fails the stream without inventing a turn", (codex, dri
     assert.ok(!error.message.includes("raw"))
     assert.deepEqual(
       events.map((e) => e.type),
-      ["config_changed"]
+      ["config_changed", "retired"]
     )
   }))
 
@@ -2138,36 +2138,52 @@ running("a report about the old config does not undo a change that waits", (code
   })
 )
 
-test("a turn whose commands have just ended retires a Codex that dies meanwhile", (codex, driver) =>
+test("a Codex that dies while its turn is being ended takes no other turn", (codex, driver) =>
   Effect.gen(function* () {
-    for (const how of ["dies", "loosens its settings"]) {
-      const session = yield* driver.open(openOptions)
-      yield* session.startTurn(turn)
-      codex.item("started", command)
-      codex.replies["thread/backgroundTerminals/clean"] = () => ({ result: {} })
-      // Ending a process takes longer than noticing that the command has ended.
-      codex.slowEnd = Effect.sleep("50 millis")
-      codex.complete()
-      yield* settle
-      codex.item("completed", { ...command, status: "completed", exitCode: 0 })
-      if (how === "dies") codex.output.close()
-      else
-        codex.notify(
-          "thread/settings/updated",
-          report({ sandboxPolicy: { type: "dangerFullAccess" } })
+    for (const how of ["dies", "loosens its settings"])
+      for (const gone of ["after the clean-up", "before the clean-up"]) {
+        const which = `${how}, its command ended ${gone}`
+        const session = yield* driver.open(openOptions)
+        yield* session.startTurn(turn)
+        const seen: string[] = []
+        const reading = yield* Effect.forkChild(
+          Effect.flip(
+            Stream.runForEach(session.events, (e) => Effect.sync(() => seen.push(e.type)))
+          ),
+          { startImmediately: true }
         )
-      yield* settle
-      yield* TestClock.adjust("20 millis")
-      yield* settle
-      yield* TestClock.adjust("1 second")
-      const { events } = yield* untilFailure(session)
-      assert.deepEqual(
-        events.slice(-2).map((e) => e.type),
-        ["retired", "turn_ended"],
-        how
-      )
-      codex.slowEnd = Effect.void
-    }
+        codex.item("started", command)
+        const ended = () =>
+          codex.item("completed", { ...command, status: "completed", exitCode: 0 })
+        codex.replies["thread/backgroundTerminals/clean"] = () => ({ result: {} })
+        // Ending a process takes longer than noticing that the command has ended.
+        codex.slowEnd = Effect.sleep("50 millis")
+        if (gone === "before the clean-up") ended()
+        codex.complete()
+        yield* settle
+        if (gone === "after the clean-up") ended()
+        if (how === "dies") codex.output.close()
+        else
+          codex.notify(
+            "thread/settings/updated",
+            report({ sandboxPolicy: { type: "dangerFullAccess" } })
+          )
+        yield* settle
+        yield* TestClock.adjust("20 millis")
+        yield* settle
+        // The manager knows while the process is still being ended. In the first
+        // case, the turn ends only after that.
+        assert.deepEqual(
+          seen.filter((type) => type === "retired" || type === "turn_ended"),
+          gone === "after the clean-up" ? ["retired"] : ["turn_ended", "retired"],
+          which
+        )
+        yield* TestClock.adjust("1 second")
+        yield* Fiber.join(reading)
+        assert.equal(seen.filter((type) => type === "retired").length, 1, which)
+        assert.equal(seen.filter((type) => type === "turn_ended").length, 1, which)
+        codex.slowEnd = Effect.void
+      }
   }))
 
 running("a turn that had ended keeps its end when Codex dies right after", (codex, session) =>

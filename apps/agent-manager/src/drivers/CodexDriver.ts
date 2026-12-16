@@ -375,9 +375,9 @@ const open = (cli: CodexCli) =>
       if (closed) return
       closed = true
       failure = error
-      // Before the turn ends: the manager could otherwise hand out the next
-      // prompt before it hears that the stream has failed.
-      if (turn) retire()
+      // At once, also when a turn has just ended: the manager could otherwise hand
+      // out the next prompt before it hears that the stream has failed.
+      if (ready) retire()
       yield* endProcess
       yield* end(
         turn?.result ?? {
