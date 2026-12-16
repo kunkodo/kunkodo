@@ -8,6 +8,8 @@ import { isDeepStrictEqual } from "node:util"
 import { CodexDriver } from "../../src/drivers/CodexDriver.ts"
 import { until } from "../support/BuiltServer.ts"
 import {
+  askToCount,
+  checkCount,
   assertNoProcesses,
   checkStatus,
   diffIn,
@@ -15,7 +17,6 @@ import {
   type LiveAgent,
   type LiveRequest,
   type LiveTurn,
-  oneToSixty,
   openAgent,
   openDriver,
   word
@@ -113,10 +114,10 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
     Effect.gen(function* () {
       const { project, agent } = yield* started()
       const { text, chunks, updates } = yield* agent.take({
-        prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else."
+        prompt: askToCount
       })
       assert.isTrue(chunks.length > 1, "not streamed")
-      assert.isTrue(text.trim() === oneToSixty, "text missing or repeated")
+      checkCount(text)
       const usage = updates.find((update) => update.sessionUpdate === "usage_update")
       assert.isTrue((usage?.used ?? 0) > 0 && (usage?.size ?? 0) > 0, "no token usage")
       yield* finish(agent, project)

@@ -375,10 +375,10 @@ const open = (cli: CodexCli) =>
       if (closed) return
       closed = true
       failure = error
-      yield* endProcess
-      // Before the end of the turn: the manager could otherwise hand out the
-      // next prompt before it hears that the stream has failed.
+      // Before the turn ends: the manager could otherwise hand out the next
+      // prompt before it hears that the stream has failed.
       if (turn) retire()
+      yield* endProcess
       yield* end(
         turn?.result ?? {
           type: "turn_ended",
@@ -433,7 +433,8 @@ const open = (cli: CodexCli) =>
         yield* rpc.request("thread/backgroundTerminals/clean", { threadId }, Nothing)
         // That only asks. Codex reports a command's end once it has ended.
         while (messages.commandRuns()) yield* Effect.sleep("20 millis")
-        if (turn === self && self.result) yield* end(self.result)
+        // One that is given up meanwhile ends its turn once the process is gone.
+        if (turn === self && self.result && !closed) yield* end(self.result)
       }).pipe(
         Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.fail(stuck()) }),
         Effect.catch(() => (turn === self ? fail(stuck()) : Effect.void))

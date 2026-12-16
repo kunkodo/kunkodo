@@ -61,6 +61,8 @@ class TestCodex implements CodexCli {
   turns = 0
   /** Takes no more input. */
   stuck = false
+  /** How long its process takes to end. */
+  slowEnd: Effect.Effect<void> = Effect.void
   /** No answer at all for undefined. */
   replies: Record<string, (params: Schema.JsonObject) => Reply> = {
     initialize: () => ({ result: { codexHome: "/home/.codex" } }),
@@ -115,7 +117,7 @@ class TestCodex implements CodexCli {
         }
         for (let i = 0; i < 5; i++) await setImmediate()
         this.calls.push("end")
-      }),
+      }).pipe(Effect.andThen(Effect.suspend(() => this.slowEnd))),
       write: async (text) => {
         if (this.stuck) return new Promise(() => {})
         const message = Schema.decodeSync(Message)(text)
@@ -2135,6 +2137,38 @@ running("a report about the old config does not undo a change that waits", (code
     assert.deepEqual(changes.at(-1), { type: "config_changed", config: kept })
   })
 )
+
+test("a turn whose commands have just ended retires a Codex that dies meanwhile", (codex, driver) =>
+  Effect.gen(function* () {
+    for (const how of ["dies", "loosens its settings"]) {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      codex.item("started", command)
+      codex.replies["thread/backgroundTerminals/clean"] = () => ({ result: {} })
+      // Ending a process takes longer than noticing that the command has ended.
+      codex.slowEnd = Effect.sleep("50 millis")
+      codex.complete()
+      yield* settle
+      codex.item("completed", { ...command, status: "completed", exitCode: 0 })
+      if (how === "dies") codex.output.close()
+      else
+        codex.notify(
+          "thread/settings/updated",
+          report({ sandboxPolicy: { type: "dangerFullAccess" } })
+        )
+      yield* settle
+      yield* TestClock.adjust("20 millis")
+      yield* settle
+      yield* TestClock.adjust("1 second")
+      const { events } = yield* untilFailure(session)
+      assert.deepEqual(
+        events.slice(-2).map((e) => e.type),
+        ["retired", "turn_ended"],
+        how
+      )
+      codex.slowEnd = Effect.void
+    }
+  }))
 
 running("a turn that had ended keeps its end when Codex dies right after", (codex, session) =>
   Effect.gen(function* () {

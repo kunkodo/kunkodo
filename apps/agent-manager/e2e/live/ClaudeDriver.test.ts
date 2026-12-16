@@ -10,13 +10,14 @@ import type { DriverUpdate } from "../../src/AgentDriver.ts"
 import { ClaudeDriver } from "../../src/drivers/ClaudeDriver.ts"
 import { until } from "../support/BuiltServer.ts"
 import {
+  askToCount,
+  checkCount,
   assertNoProcesses,
   checkStatus,
   diffIn,
   isText,
   type LiveAgent,
   type LiveRequest,
-  oneToSixty,
   openAgent,
   openDriver,
   word
@@ -86,10 +87,10 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
     Effect.gen(function* () {
       const { agent } = yield* started
       const { text, chunks } = yield* agent.take({
-        prompt: "Reply with the numbers 1 to 60 separated by spaces, nothing else."
+        prompt: askToCount
       })
       assert.isTrue(chunks.length > 1, "not streamed")
-      assert.isTrue(text.trim() === oneToSixty, "text missing or repeated")
+      checkCount(text)
       yield* agent.close
     })
   )

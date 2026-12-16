@@ -265,5 +265,14 @@ export const checkStatus = Effect.fn("checkStatus")(function* (driver: AgentDriv
   assert.isTrue(!others.length, "the status says too much")
 })
 
-export const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")
+const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")
+/** Asks for a long answer that shows whether a part of it is missing or repeated. */
+export const askToCount = "Reply with the numbers 1 to 60 separated by spaces, nothing else."
+export const checkCount = (text: string) => {
+  const numbers = (text.match(/\d+/g) ?? []).map(Number)
+  const words = text.match(/[a-z]+/gi) ?? []
+  // Not the text itself: it can be anything.
+  const said = `${numbers.length} numbers, ${new Set(numbers).size} different ones, ${words.length} words`
+  assert.isTrue(text.trim() === oneToSixty, `text missing or repeated: ${said}`)
+}
 export const isText = (update: DriverUpdate) => update.sessionUpdate === "agent_message_chunk"
