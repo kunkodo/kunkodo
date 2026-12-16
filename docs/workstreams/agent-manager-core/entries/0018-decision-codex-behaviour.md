@@ -49,7 +49,8 @@ What 0008 left open about Codex:
   can show or answer them.
 - **Codex is not told the session's folder when a thread starts,** because it
   would then mark the project as trusted in the engineer's own `config.toml`.
-  The process is started in that folder instead.
+  Instead, the Codex process itself is started in the session's folder: its
+  worktree, or the project's folder for a shared checkout.
 
 ## Options rejected
 

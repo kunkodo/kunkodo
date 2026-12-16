@@ -54,6 +54,15 @@ The protocol between clients and the Agent Manager
 
 - **Closed lists of values everywhere.** One new tool kind would end an older
   phone's stream, and it would fail again on every reconnect.
+- **The agents' own transcripts as the record.** Claude Code and Codex each keep
+  one, and the Agent Manager uses it only to give an agent its memory back. It
+  does not work as the record that clients read, for three reasons:
+  - It does not know what Kunkodo does: prompts that still wait, permission
+    requests that are open, notices, config changes, or a removed worktree.
+  - Each agent has a format of its own, for its own use. A new version can
+    change it, and the agent or the engineer can delete old ones.
+  - It is not a live feed. Clients need text as it streams, in one order for the
+    whole session, and a position to go on from.
 - **Permission requests only through their own list call.** A second request
   raised while the first is open changes no state, so a client would miss it and
   the turn would hang.
@@ -67,3 +76,13 @@ The protocol between clients and the Agent Manager
 0021 makes the cursor feed the way clients keep up, so everything a client has
 to know belongs in it. Clients and Agent Managers are updated separately, on
 different machines, so a difference in version is normal, not an error.
+
+The log carries permissions, config, title, checkout and closing because a
+client that has missed one shows something untrue: a request that was answered
+elsewhere, or a mode that the session is no longer in. With a feed of its own
+for each, a phone that was offline would have to catch up on several, with no
+order between them. They are a few small rows per session. The real cost is that
+the conversation is stored twice, here and by the agent.
+
+This log serves the clients of one Agent Manager. How a transcript gets to the
+Workstream Coordinator, to be attached to a workstream, is not decided here.

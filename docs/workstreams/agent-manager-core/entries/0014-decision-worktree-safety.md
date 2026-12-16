@@ -20,8 +20,9 @@ links:
 
 ## Choice
 
-**Creating.** A session's worktree starts from the project's current commit.
-Uncommitted changes in the project are not copied. The repository's own
+**Creating.** A session's worktree starts from the commit that is checked out in
+the project's folder at that moment, on whatever branch that is. Nothing is
+fetched first, and uncommitted changes are not copied. The repository's own
 `post-checkout` hook runs, and if it fails, the worktree is kept and the session
 shows a notice.
 
@@ -38,7 +39,8 @@ when in doubt keep it and say why.
 - Files that git ignores, such as `node_modules`, go with the worktree.
 - The session's branch is deleted only when another branch, remote branch or tag
   already has its commits.
-- A worktree left over from a crash stays on disk. Nothing cleans it up.
+- Nothing removes a worktree unless a client asks for it. One left over from a
+  crash stays on disk too.
 
 **Projects.** A linked worktree is a project of its own, so one repository can
 appear as two projects. Bare repositories are refused.

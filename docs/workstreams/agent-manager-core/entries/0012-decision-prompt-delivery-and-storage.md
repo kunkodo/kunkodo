@@ -29,6 +29,10 @@ links:
 - **Change and record together.** Every change that clients can see is written
   in one transaction with the update that announces it, and clients get it only
   after the commit.
+- **Replay is the Agent Manager's.** A client names the last update it has, and
+  gets every later one from the Agent Manager's log. No agent takes part, or has
+  to run. Giving an agent its memory back is another matter: Claude Code or
+  Codex loads its own copy of the conversation, and is never fed this log.
 - **Cursors** start at 1 for each session and have no gaps. The database assigns
   them.
 - **One damaged row does not block the rest.** An unreadable transcript entry is
