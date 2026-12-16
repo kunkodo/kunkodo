@@ -41,9 +41,9 @@ links:
   Edits, MCP tools and web searches usually get no such offer, because the rules
   Claude suggests for them cover a whole folder or tool.
 - A plan is shown, and approving it is a permission request (0019). The approval
-  itself leads only to a mode that asks. For `auto` or full access, the driver
-  asks Claude Code for that mode right afterwards. If it is refused, the session
-  stays in `default`, with a notice.
+  itself always leads to `default`. Any other mode that the user picked with it
+  follows as an ordinary change, which Claude Code has to confirm. If it does
+  not, the session stays in `default`, with a notice.
 - In plan mode, Claude Code's classifier may let a command run where `auto` is
   available. That is Claude Code's own default, and the engineer's to change.
 - Goals, subagents, questions from the agent to the user, background commands,
@@ -72,8 +72,9 @@ links:
 
 - **Finding out before a plan whether `auto` is available,** by switching to it
   and back. Work that Claude Code resumes by itself could run in between.
-- **Approving a plan straight into `auto`.** Claude Code does not check the mode
-  that an approval names, and takes it even where the engineer's settings
+- **Approving a plan straight into another mode.** The approval can land after a
+  later choice of the user's and undo it. Claude Code also does not check the
+  mode that an approval names, and takes it even where the engineer's settings
   disable it.
 - **Ending a whole process group.** A group's number can be reused, and it can
   hold helpers that the engineer's other sessions share.
