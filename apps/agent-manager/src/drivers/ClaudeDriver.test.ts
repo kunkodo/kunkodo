@@ -1092,11 +1092,17 @@ test("a plan's mode is the last word, also after a choice for the next process",
     assert.deepEqual(configs(yield* untilEnd(session)), ["bypassPermissions", "default"])
   }))
 
-test("turns off questions, background and scheduled work", (sdk, driver) =>
+test("turns off goals, subagents, questions, background and scheduled work", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
     assert.deepEqual(sdk.options.disallowedTools, [
       "AskUserQuestion",
+      "SetGoal",
+      "Agent",
+      "Task",
+      "ListAgents",
+      "SendMessage",
+      "SubagentHandback",
       "CronCreate",
       "CronDelete",
       "CronList",

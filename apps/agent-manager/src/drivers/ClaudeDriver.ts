@@ -101,13 +101,21 @@ const validateConfig = Effect.fn("ClaudeDriver.validateConfig")(function* (confi
   }
 })
 
-// Work that goes on after a turn has ended is not part of epic 1 (decision
-// 0007): nothing would show it, and nobody could answer its requests. The
-// environment variable keeps commands and subagents in the foreground, and
-// these tools only schedule or watch for something later. Questions need an
+// What epic 1 cannot show or answer (decision 0007) is off, as it is for Codex.
+// The environment variable keeps commands in the foreground. Questions need an
 // answer that no client can give yet, so the agent has to ask in its reply.
 const disallowedTools = [
   "AskUserQuestion",
+  // Goals keep a session working by itself.
+  "SetGoal",
+  // Subagents: what starts one, under its older name too, and what talks to one.
+  // A message also wakes one that has finished.
+  "Agent",
+  "Task",
+  "ListAgents",
+  "SendMessage",
+  "SubagentHandback",
+  // These only schedule or watch for something later.
   "CronCreate",
   "CronDelete",
   "CronList",
