@@ -178,6 +178,8 @@ interface Choice {
 /** An approval that the CLI was given, and has not given a result for. */
 interface Approval {
   readonly toolUseID: string
+  /** The mode that the user chose with it. */
+  readonly mode: Mode
   /** Completed with whether it has left plan mode. */
   readonly result: Deferred.Deferred<boolean>
 }
@@ -346,7 +348,7 @@ const open = (sdk: ClaudeSdk) =>
     let approval: Approval | undefined
     /** How many approvals hold the mode, or wait to. */
     let approvals = 0
-    /** A mode that came with a plan, from its approval until it is settled. */
+    /** A mode that came with a plan, from its result until it is settled. */
     let planned: Mode | undefined
     /** Completed once this process runs no turn any more. See `isDone`. */
     const finished = Deferred.makeUnsafe<void>()
@@ -415,15 +417,22 @@ const open = (sdk: ClaudeSdk) =>
      */
     const settleMode = () => {
       if (closed) return
-      const unanswered = switching !== undefined && counted !== switching
+      const confirmed = switching !== undefined && counted === switching
+      // A plan's mode counts from the approval's result on, before it is asked
+      // for: the next prompt would otherwise meet a process that is being asked.
+      const unanswered = (switching !== undefined || planned !== undefined) && !confirmed
       if (approval || unanswered || stray !== undefined) {
-        if (planned && unanswered) giveUpOn(planned)
+        // The next process starts in it, so there is nothing to tell.
+        if (planned === "default" && !stopped) changed({ ...config, mode: planned })
+        else if (planned && unanswered) giveUpOn(planned)
         if (!retired) emit({ type: "retired" })
         retired = true
       }
     }
     /** A plan's mode has not come about, and this process ends with the turn. */
     const giveUpOn = (mode: Mode) => {
+      // Once is enough: the end of the turn can follow from this.
+      planned = undefined
       changed({ ...config, mode: "default" })
       messages.notice(
         `Claude Code did not confirm the mode "${mode}"`,
@@ -793,6 +802,7 @@ const open = (sdk: ClaudeSdk) =>
           if (approval) {
             const result = resultOf(m, approval.toolUseID)
             if (object(result)) {
+              if (!result.is_error) planned = approval.mode
               Deferred.doneUnsafe(approval.result, Effect.succeed(!result.is_error))
               approval = undefined
             }
@@ -972,12 +982,11 @@ const open = (sdk: ClaudeSdk) =>
         return Effect.gen(function* () {
           if (!give()) return
           const result = Deferred.makeUnsafe<boolean>()
-          approval = { toolUseID, result }
+          approval = { toolUseID, mode: chosen.mode, result }
           asking = true
           const taken = yield* Deferred.await(result)
           yield* Effect.promise(() => inOrder(() => judge))
           if (!taken) return
-          planned = chosen.mode
           yield* follow(chosen)
           planned = undefined
         }).pipe(

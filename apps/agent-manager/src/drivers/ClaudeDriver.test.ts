@@ -1557,6 +1557,28 @@ test("a turn that ends with a change of the mode on its way retires the process"
         }
   }))
 
+test("a turn that ends together with an approval's result retires the process", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "auto"])
+      for (const end of [ok, { ...ok, terminal_reason: "aborted_tools" }]) {
+        const { session, approve, report } = yield* planning(sdk, driver)
+        const seen = yield* watch(session)
+        yield* approve(mode)
+        yield* report
+        // Nothing is asked of the CLI in between, so nothing is under way yet.
+        const content = [{ type: "tool_result", tool_use_id: "tool", content: "Approved." }]
+        sdk.output.enqueue({ type: "user", message: { content } })
+        sdk.output.enqueue(end)
+        yield* settle
+        assert.deepEqual(types(seen).slice(-2), ["retired", "turn_ended"], mode)
+        assert.equal(configs(seen).at(-1), "default", mode)
+        // The next process is in the mode that asks, as the user is told when
+        // they had chosen another.
+        assert.equal(noticed(seen).length, mode === "default" ? 0 : 1, mode)
+        assert.deepEqual(sdk.calls, [], mode)
+      }
+  }))
+
 test("a process with nothing unsettled goes on after its turn", (sdk, driver) =>
   Effect.gen(function* () {
     for (const mode of ["default", "acceptEdits", "auto"])
@@ -1696,21 +1718,6 @@ test("the mode of a plan whose turn was cancelled is default, also when nobody s
     yield* settle
     assert.deepEqual([plan.cli.mode, configs(seen)], ["default", ["default"]])
     assert.ok(!types(seen).includes("retired"))
-  }))
-
-test("asks for no mode of a plan whose turn has ended by then", (sdk, driver) =>
-  Effect.gen(function* () {
-    const { session, cli, approve } = yield* planning(sdk, driver)
-    const seen = yield* watch(session)
-    yield* approve("auto")
-    cli.mode = "default"
-    leavePlan(sdk, "default")
-    sdk.output.enqueue(ok)
-    yield* settle
-    assert.deepEqual([sdk.calls, cli.mode], [["default"], "default"])
-    assert.deepEqual(configs(seen), ["default"])
-    assert.ok(!types(seen).includes("retired"))
-    yield* session.startTurn(turn)
   }))
 
 test("a change that is confirmed right before the end of the turn is settled", (sdk, driver) =>
