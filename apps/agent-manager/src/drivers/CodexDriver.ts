@@ -91,14 +91,15 @@ const isMode = (value: string): value is Mode => Object.hasOwn(modes, value)
  * The modes that allow nothing a mode does not: itself, and the clearly
  * stricter ones. `read-only` and `workspace-never-ask` each allow something
  * that the other does not. `workspace` is stricter than `auto`: what goes beyond
- * the sandbox is the user's own decision there.
+ * the sandbox is the user's own decision there. `auto` is not an option for
+ * `full-access`: whoever chose that has not chosen the reviewer.
  */
 const within: Record<Mode, ReadonlyArray<Mode>> = {
   "read-only": ["read-only"],
   "workspace-never-ask": ["workspace-never-ask"],
   workspace: ["workspace", "read-only", "workspace-never-ask"],
   auto: ["auto", "workspace", "read-only", "workspace-never-ask"],
-  "full-access": ["full-access", "auto", "workspace", "read-only", "workspace-never-ask"]
+  "full-access": ["full-access", "workspace", "read-only", "workspace-never-ask"]
 }
 const same = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
 
@@ -380,16 +381,22 @@ const open = (cli: CodexCli) =>
       yield* Queue.fail(events, error)
     })
 
+    /**
+     * Codex keeps what the user allowed "for this session" as long as its
+     * process. So a mode that does not allow all that the process's mode did
+     * needs a fresh one, which the owner opens on the same thread.
+     */
+    const retireIfStricter = () => {
+      const { mode } = config
+      if (!ready || retired || !isMode(mode) || within[mode].includes(processMode)) return
+      retired = true
+      emit({ type: "retired" })
+    }
     const changed = (next: SessionConfig) => {
       if (same(config, next)) return
       config = next
       emit({ type: "config_changed", config })
-      // Codex keeps what the user allowed "for this session" as long as its
-      // process. So a mode that does not allow all that the process's mode did
-      // needs a fresh one, which the owner opens on the same thread.
-      if (!ready || retired || !isMode(next.mode) || within[next.mode].includes(processMode)) return
-      retired = true
-      emit({ type: "retired" })
+      retireIfStricter()
     }
     /**
      * Takes over the settings that Codex says it has. Returns false when they
@@ -448,7 +455,8 @@ const open = (cli: CodexCli) =>
           if (isResolved(params)) approvals.resolved(params.requestId)
           return
         case "thread/settings/updated": {
-          if (!isSettingsUpdated(params)) return
+          // What cannot be read cannot show that the limits still hold.
+          if (!isSettingsUpdated(params)) return yield* fail(overruled())
           const { sandboxPolicy, ...reported } = params.threadSettings
           if (!adopt(modeOf({ ...reported, sandbox: sandboxPolicy }), reported.model))
             yield* fail(overruled())
@@ -645,6 +653,8 @@ const open = (cli: CodexCli) =>
       self.config = wanted
       limit = mode
       processMode = mode
+      // The user can have gone back to a stricter one while this was on its way.
+      retireIfStricter()
       const { turn: started } = yield* rpc
         .request(
           "turn/start",

@@ -479,7 +479,8 @@ const stricterThan: Record<Mode, ReadonlyArray<Mode>> = {
   "workspace-never-ask": [],
   workspace: ["read-only", "workspace-never-ask"],
   auto: ["workspace", "read-only", "workspace-never-ask"],
-  "full-access": ["auto", "workspace", "read-only", "workspace-never-ask"]
+  // Not `auto`: whoever chose full access has not chosen that reviewer.
+  "full-access": ["workspace", "read-only", "workspace-never-ask"]
 }
 const retiring = (from: Mode, to: Mode) => from !== to && !stricterThan[to].includes(from)
 
@@ -518,6 +519,53 @@ test("runs in what Codex reports when that is stricter, and never when it is loo
         const changes = (yield* untilEnd(session)).filter((e) => e.type === "config_changed")
         assert.equal(changes.at(-1)?.config.mode, reported, which)
       }
+  }))
+
+test("a report of its settings that cannot be read ends the session", (codex, driver) =>
+  Effect.gen(function* () {
+    const whole = report({}).threadSettings
+    const { approvalsReviewer: _, ...lacking } = whole
+    for (const params of [
+      {},
+      { threadSettings: null },
+      { threadSettings: lacking },
+      { threadSettings: { ...whole, sandboxPolicy: "workspaceWrite" } }
+    ]) {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      // Another thread's are not about this session.
+      codex.notify("thread/settings/updated", params, "another")
+      yield* settle
+      assert.equal(codex.calls.at(-1), "start /codex /repo")
+      codex.notify("thread/settings/updated", params)
+      codex.complete()
+      const { events, error } = yield* untilFailure(session)
+      assert.match(error.message, /do not keep to this session's mode/)
+      assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+    }
+  }))
+
+test("a change back that crosses a looser turn retires the process", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
+    yield* session.setConfig({ mode: "workspace" })
+    const inject = codex.replies["thread/inject_items"]
+    codex.replies["thread/inject_items"] = () => undefined
+    const starting = yield* Effect.forkChild(session.startTurn({ ...turn, context: "notice" }), {
+      startImmediately: true
+    })
+    yield* settle
+    yield* session.setConfig({ mode: "read-only" })
+    const request = codex.received.find((m) => m.method === "thread/inject_items")
+    codex.print({ id: request?.id, ...inject?.({}) })
+    yield* Fiber.join(starting)
+    // It runs in the looser mode, where the user can allow things for good.
+    assert.partialDeepStrictEqual(codex.sent("turn/start"), [
+      { sandboxPolicy: { type: "workspaceWrite" } }
+    ])
+    codex.complete()
+    assert.equal(retirements(yield* untilEnd(session)), 1)
+    assert.match((yield* Effect.flip(session.startTurn(turn))).message, /new process/)
   }))
 
 test("no mode goes by a mixture of settings", (codex, driver) =>
