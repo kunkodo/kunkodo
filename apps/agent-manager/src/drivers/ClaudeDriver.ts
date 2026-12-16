@@ -344,6 +344,8 @@ const open = (sdk: ClaudeSdk) =>
     /** The one that it has confirmed last, while that still stood. */
     let counted: Choice | undefined
     let approval: Approval | undefined
+    /** How many approvals hold the mode, or wait to. */
+    let approvals = 0
     /** A mode that came with a plan, from its approval until it is settled. */
     let planned: Mode | undefined
     /** Completed once this process runs no turn any more. See `isDone`. */
@@ -397,6 +399,8 @@ const open = (sdk: ClaudeSdk) =>
       permissions.withdraw()
       messages.endTurn(cancelled || event.stopReason === "cancelled")
       turn = undefined
+      // For when the turn ends after the result of an approval, but before the
+      // request for the plan's mode goes out: it must not go out any more.
       current.over = true
       settleMode()
       emit(cancelled ? { type: "turn_ended", stopReason: "cancelled" } : event)
@@ -923,25 +927,31 @@ const open = (sdk: ClaudeSdk) =>
         )
       )
     /**
-     * Sees to the mode that was chosen with a plan. The approval has put the CLI
-     * in `default`, and that is where it is when this does not work out.
+     * Sees to the mode that was chosen with a plan, or to `default` if that does
+     * not stand any more. It always asks the CLI, also when the session already
+     * shows that mode: what it says of the approval can come after the result.
      */
-    const follow = Effect.fnUntraced(function* (wanted: Choice) {
-      if (!stands(wanted) || wanted.mode === "default") return
+    const follow = Effect.fnUntraced(function* (chosen: Choice) {
+      const wanted: Choice = stands(chosen) ? chosen : { mode: "default" }
       if (yield* Effect.orElseSucceed(switchTo(wanted), () => false)) return
       if (stopped || closed || isDone()) return
       const { mode: instead } = config
       if (instead !== "default") {
         yield* Effect.ignore(switchTo({ mode: "default" }))
         if (stopped || closed || isDone()) return
-        const switched = switchedTo(instead)
+        // "plan" only means that it has not said yet that it left that.
+        const left = instead === "plan"
         if (config.mode !== "default") {
           giveUpOn(wanted.mode)
-          return yield* fail(claudeError(`${switched}, and stayed in it. Its process was ended.`))
+          return yield* fail(
+            left
+              ? changeUnknown()
+              : claudeError(`${switchedTo(instead)}, and stayed in it. Its process was ended.`)
+          )
         }
-        messages.notice(`${switched}. It is back in "default".`)
+        if (!left) messages.notice(`${switchedTo(instead)}. It is back in "default".`)
       }
-      if (stands(wanted))
+      if (stands(wanted) && wanted.mode !== "default")
         messages.notice(
           `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${wanted.mode}"`} is not available here`,
           `Claude asks before each edit and command instead. ${ruledOut(wanted.mode)}`
@@ -950,11 +960,13 @@ const open = (sdk: ClaudeSdk) =>
     /**
      * Gives the CLI the approval of a plan. Until it has a result, nothing else
      * goes to the CLI, for as long as that takes: the CLI can put the approval's
-     * mode in the place of one that it has just confirmed.
+     * mode in the place of one that it has just confirmed. Then one request sees
+     * to the mode, and its answer is what counts.
      */
     const approve = (chosen: Choice, toolUseID: string, give: () => boolean) =>
       Effect.suspend(() => {
         choice = chosen
+        approvals++
         // It also takes the place of a mode that waits for the next process.
         changed(config, {})
         return Effect.gen(function* () {
@@ -962,15 +974,20 @@ const open = (sdk: ClaudeSdk) =>
           const result = Deferred.makeUnsafe<boolean>()
           approval = { toolUseID, result }
           asking = true
-          if (yield* Deferred.await(result)) {
-            planned = chosen.mode
-            yield* follow(chosen)
-            planned = undefined
-          }
+          const taken = yield* Deferred.await(result)
           yield* Effect.promise(() => inOrder(() => judge))
+          if (!taken) return
+          planned = chosen.mode
+          yield* follow(chosen)
+          planned = undefined
         }).pipe(
           changing.withPermit,
           Effect.raceFirst(Deferred.await(finished)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              approvals--
+            })
+          ),
           // Whoever gives the answer does not wait for all this.
           Effect.forkIn(scope, { startImmediately: true }),
           Effect.asVoid
@@ -1066,6 +1083,7 @@ const open = (sdk: ClaudeSdk) =>
       const wanted: Choice | undefined = chooses ? { mode } : undefined
       const before = choice
       if (wanted) choice = wanted
+      const waits = approvals > 0
       let begun = false
       const inTurn = Effect.gen(function* () {
         begun = true
@@ -1078,8 +1096,12 @@ const open = (sdk: ClaudeSdk) =>
           )
         // A model can rule out the mode that the session had, and the CLI then
         // takes another. That is the answer to a change of the model alone.
-        if (!wanted || shown().mode === mode) return
-        if (config.mode === mode) return changed(config, {})
+        if (!wanted) return
+        // After an approval, the mode that is shown can be behind.
+        if (!waits) {
+          if (shown().mode === mode) return
+          if (config.mode === mode) return changed(config, {})
+        }
         let refusal = ""
         const refused = (said: string) => {
           refusal = said
@@ -1111,7 +1133,7 @@ const open = (sdk: ClaudeSdk) =>
             if (begun) return Effect.never
             // It was no choice then. The plan's stands again.
             if (choice === wanted) choice = before
-            return Effect.fail(approval || planned ? stillApproving() : claudeError(configFailed))
+            return Effect.fail(approvals > 0 ? stillApproving() : claudeError(configFailed))
           })
         )
       )

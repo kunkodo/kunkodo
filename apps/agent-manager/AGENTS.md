@@ -136,6 +136,11 @@ over WebSocket, its SQLite store, and the browser UI.
     change (`follow`), once the result of `ExitPlanMode` is there. Not earlier:
     the CLI can still put the approval's mode in its place. When that does not
     work out, the session is in `default`, with a notice.
+  - That change is always asked for, `default` included, and so is a `setConfig`
+    that waited for an approval. Never skip one because the session already
+    shows the mode: the CLI's report of the approval can come after its result.
+    From the answer on, the driver trusts the order of the CLI's output: a
+    report of the approval that came even later would be taken as a new one.
   - There is one way into every mode (`switchTo`), and one change at a time
     (`changing`). Two rules leave nothing for a late message of the CLI to act
     on. Do not handle such messages one by one.

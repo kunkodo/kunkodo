@@ -930,12 +930,14 @@ test("a plan's mode is asked for once the CLI has left plan mode", (sdk, driver)
       assert.deepEqual(sdk.calls, [])
       leavePlan(sdk, "default")
       yield* settle
-      const follows = mode === "default" ? [] : [mode]
-      assert.deepEqual(sdk.calls, follows)
+      assert.deepEqual(sdk.calls, [mode])
       sdk.reports(mode)
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual([configs(events), noticed(events)], [["default", ...follows], []])
+      assert.deepEqual(
+        [configs(events), noticed(events)],
+        [mode === "default" ? [mode] : ["default", mode], []]
+      )
     }
   }))
 
@@ -1291,8 +1293,8 @@ test("no change of the mode crosses an approval", (sdk, driver) =>
     assert.deepEqual(sdk.calls, [])
     yield* result
     yield* Fiber.join(choosing)
-    // Nor is the plan's mode asked for any more.
-    assert.deepEqual(sdk.calls, ["dontAsk"])
+    // Nor is the plan's mode asked for any more, but the one that asks.
+    assert.deepEqual(sdk.calls, ["default", "dontAsk"])
     sdk.output.enqueue(ok)
     assert.deepEqual(configs(yield* untilEnd(session)), ["default", "dontAsk"])
   }))
@@ -1422,7 +1424,7 @@ test("a choice made while an approval is on its way counts once, and as confirme
     yield* result
     sdk.output.enqueue(ok)
     assert.deepEqual(configs(yield* untilEnd(session)), ["default"])
-    assert.deepEqual([cli.mode, sdk.calls], ["default", []])
+    assert.deepEqual([cli.mode, sdk.calls], ["default", ["default"]])
   }))
 
 test("a switch that nobody chose is judged once the approval is through", (sdk, driver) =>
@@ -1438,7 +1440,9 @@ test("a switch that nobody chose is judged once the approval is through", (sdk, 
       const content = [{ type: "tool_result", tool_use_id: "tool", is_error: failed, content: "" }]
       sdk.output.enqueue({ type: "user", message: { content } })
       yield* settle
-      assert.deepEqual([cli.mode, sdk.calls], ["default", ["default"]])
+      // Set back, and then asked for as after any approval.
+      const calls = failed ? ["default"] : ["default", "default"]
+      assert.deepEqual([cli.mode, sdk.calls], ["default", calls])
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
       assert.deepEqual([configs(events), noticed(events).length], [["default"], 1])
@@ -1579,7 +1583,122 @@ test("a process with nothing unsettled goes on after its turn", (sdk, driver) =>
       }
   }))
 
-test("a turn that ends right with the approval's result leaves nothing open", (sdk, driver) =>
+/** It takes the approval, and its result is there before it says so. */
+const resultFirst = Effect.fnUntraced(function* (
+  sdk: TestSdk,
+  { cli, result }: Effect.Success<ReturnType<typeof planning>>
+) {
+  cli.mode = "default"
+  const answer = sdk.setMode
+  sdk.setMode = async (mode) => {
+    sdk.setMode = answer
+    sdk.reports("default")
+    return answer(mode)
+  }
+  yield* result
+})
+
+test("every approval is followed by one request for the mode that was chosen", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "auto"])
+      for (const order of ["report first", "result first"]) {
+        const which = `${mode}, ${order}`
+        const plan = yield* planning(sdk, driver)
+        const seen = yield* watch(plan.session)
+        yield* plan.approve(mode)
+        if (order === "report first") yield* Effect.andThen(plan.report, plan.result)
+        else yield* resultFirst(sdk, plan)
+        yield* settle
+        assert.deepEqual([sdk.calls, plan.cli.mode], [[mode], mode], which)
+        assert.equal(configs(seen).at(-1), mode, which)
+        assert.deepEqual(noticed(seen), [], which)
+        // Once that is through, only a change is asked for, as ever.
+        yield* plan.session.setConfig({ mode })
+        assert.deepEqual(sdk.calls, [mode], which)
+      }
+  }))
+
+test("what is chosen during an approval is asked for, whatever is shown by then", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const option of ["default", "acceptEdits", "auto"])
+      for (const explicit of ["plan", "default", "acceptEdits"])
+        for (const order of ["report first", "result first"]) {
+          const which = `${explicit} after ${option}, ${order}`
+          const plan = yield* planning(sdk, driver)
+          const seen = yield* watch(plan.session)
+          yield* plan.approve(option)
+          const choosing = yield* Effect.forkChild(plan.session.setConfig({ mode: explicit }), {
+            startImmediately: true
+          })
+          if (order === "report first") yield* Effect.andThen(plan.report, plan.result)
+          else yield* resultFirst(sdk, plan)
+          assert.deepEqual(yield* Fiber.join(choosing), { mode: explicit }, which)
+          yield* settle
+          assert.deepEqual(sdk.calls, ["default", explicit], which)
+          assert.deepEqual([plan.cli.mode, configs(seen).at(-1)], [explicit, explicit], which)
+        }
+  }))
+
+test("a plan's mode that is refused before the CLI says it left the plan", (sdk, driver) =>
+  Effect.gen(function* () {
+    const plan = yield* planning(sdk, driver)
+    const seen = yield* watch(plan.session)
+    refusing(sdk, { auto: disabled("auto") })
+    yield* plan.approve("auto")
+    yield* plan.result
+    yield* settle
+    assert.deepEqual(sdk.calls, ["auto", "default"])
+    assert.deepEqual(configs(seen), ["default"])
+    // Claude has not switched to plan mode by itself.
+    assert.deepEqual(noticed(seen), ['The mode "auto" is not available here'])
+  }))
+
+test("a refusal of default changes nothing when the CLI has said that it is there", (sdk, driver) =>
+  Effect.gen(function* () {
+    const plan = yield* planning(sdk, driver)
+    const seen = yield* watch(plan.session)
+    refusing(sdk, { default: "refused" })
+    yield* plan.approve("default")
+    yield* Effect.andThen(plan.report, plan.result)
+    yield* settle
+    assert.deepEqual([sdk.calls, configs(seen), noticed(seen)], [["default"], ["default"], []])
+  }))
+
+test("a process that does not confirm the mode after an approval is given up", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const how of ["refused", "silent"]) {
+      const plan = yield* planning(sdk, driver)
+      if (how === "refused") refusing(sdk, { default: "refused" })
+      else sdk.setMode = never
+      yield* plan.approve("default")
+      yield* plan.result
+      yield* TestClock.adjust("15 seconds")
+      const { events } = yield* untilFailure(plan.session)
+      assert.deepEqual(
+        [configs(events), noticed(events)],
+        [["default"], ['Claude Code did not confirm the mode "default"']],
+        how
+      )
+      assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+    }
+  }))
+
+test("the mode of a plan whose turn was cancelled is default, also when nobody says so", (sdk, driver) =>
+  Effect.gen(function* () {
+    const plan = yield* planning(sdk, driver)
+    const seen = yield* watch(plan.session)
+    yield* plan.approve("auto")
+    yield* plan.session.interrupt
+    yield* resultFirst(sdk, plan)
+    yield* settle
+    assert.deepEqual(sdk.calls, ["interrupt", "default"])
+    sdk.output.enqueue(ok)
+    yield* settle
+    assert.deepEqual([plan.cli.mode, configs(seen)], ["default", ["default"]])
+    assert.ok(!types(seen).includes("retired"))
+  }))
+
+test("asks for no mode of a plan whose turn has ended by then", (sdk, driver) =>
   Effect.gen(function* () {
     const { session, cli, approve } = yield* planning(sdk, driver)
     const seen = yield* watch(session)
@@ -1588,9 +1707,10 @@ test("a turn that ends right with the approval's result leaves nothing open", (s
     leavePlan(sdk, "default")
     sdk.output.enqueue(ok)
     yield* settle
+    assert.deepEqual([sdk.calls, cli.mode], [["default"], "default"])
     assert.deepEqual(configs(seen), ["default"])
-    // If the CLI was asked for the mode just before that, the process is done.
-    assert.equal(types(seen).includes("retired"), sdk.calls.includes("auto"))
+    assert.ok(!types(seen).includes("retired"))
+    yield* session.startTurn(turn)
   }))
 
 test("a change that is confirmed right before the end of the turn is settled", (sdk, driver) =>
@@ -1600,8 +1720,9 @@ test("a change that is confirmed right before the end of the turn is settled", (
       const seen = yield* watch(session)
       yield* approve(by === "plan" ? "auto" : "default")
       yield* report
+      if (by === "config") yield* result
       sdk.afterMode = () => sdk.output.enqueue(ok)
-      yield* result
+      if (by === "plan") yield* result
       if (by === "config")
         assert.deepEqual(yield* session.setConfig({ mode: "auto" }), { mode: "auto" })
       yield* settle
