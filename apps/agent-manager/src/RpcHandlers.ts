@@ -92,6 +92,9 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       ResolvePermissionRequest: ({ requestId, outcome }) =>
         manager.answerPermission(requestId, outcome),
       SessionListUpdates: ({ after }) => manager.listUpdates(after),
+      ResolveQuestionRequest: ({ requestId, outcome }) =>
+        manager.answerQuestion(requestId, outcome),
+      ListPendingQuestionRequests: ({ sessionId }) => manager.listPendingQuestions(sessionId),
       ListPendingPermissionRequests: ({ sessionId }) => manager.listPendingPermissions(sessionId),
       RemoveSessionWorktree: ({ sessionId }) => manager.removeWorktree(sessionId)
     })

@@ -35,6 +35,28 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   guess until the session's feed has passed that cursor (repo-scaffolding 0022).
   `CancelSession` and `RemoveSessionWorktree` answer with nothing: what they did
   is in the feed.
+- **Questions from the agent** (`Question.ts`) have their own updates, so a
+  client from before them skips both. `question_request` carries a batch of
+  questions. `ResolveQuestionRequest` answers the whole batch once and returns
+  the cursor of its `question_resolved`. `ListPendingQuestionRequests` returns
+  `{ requests }`, oldest first. `SessionSummary.pendingQuestions` counts
+  batches.
+  - For `answered`, give one answer per question, in order. `selected` holds
+    zero-based option indices. `other` is free text, only where `allowOther` is
+    true. Give exactly one choice (including free text) unless `multiSelect` is
+    true, then at least one. `cancelled` dismisses the whole request.
+  - Answers go into the transcript. Never invite secrets. Display previews as
+    untrusted text. A question cannot grant a tool permission.
+  - A client from before questions sees the session in `requires_action` with no
+    pending permission, and can only cancel the turn. The desktop app checks the
+    Agent Manager's version, so this affects only other older clients.
+  - `toolCallId` differs by agent. Claude's names its `AskUserQuestion` tool
+    call, which the transcript also shows as `tool_call_update`s: a client that
+    shows the question card should hide that tool call. Codex's names an item
+    that never appears in the transcript.
+  - `preview` is optional, and only Claude has it. It may never be filled.
+  - `QuestionOutcome`, like `PermissionOutcome`, is a closed union: a later
+    outcome would need a new update kind or a new call.
 - **Modes and models are free strings** on the wire. `GetAgentOptions` lists
   what to offer, and `AgentMode.loosens` says which modes can do something
   without asking that the agent's standard mode asks about. In doubt it is true.

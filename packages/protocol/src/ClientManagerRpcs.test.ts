@@ -69,6 +69,13 @@ const expectedErrors = {
   AnswerPermissionRequest: answer,
   ResolvePermissionRequest: answer,
   ListPendingPermissionRequests: read,
+  ListPendingQuestionRequests: read,
+  ResolveQuestionRequest: [
+    "QuestionRequestNotFound",
+    "QuestionAlreadyAnswered",
+    "InvalidQuestionAnswer",
+    "StoreError"
+  ],
   SessionListUpdates: ["StoreError"],
   RemoveSessionWorktree: [
     ...read,

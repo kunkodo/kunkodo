@@ -4,7 +4,7 @@ import { Migrator, SqlClient } from "effect/sql"
 /**
  * The Agent Manager's schema migrations, run in id order on startup, all in
  * one transaction. They only go forward (decision 0020): never edit one that
- * has shipped, add the next id instead, as `"0008_<name>": Effect.gen(…)`.
+ * has shipped, add the next id instead, as `"0009_<name>": Effect.gen(…)`.
  *
  * Conventions: ids are TEXT UUIDv7, timestamps are INTEGER Unix milliseconds,
  * and JSON goes in TEXT columns decoded with Schema. Tables are STRICT, so
@@ -159,6 +159,26 @@ export const migrations = Migrator.fromRecord({
         mode TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT
+    `
+  }),
+
+  // As for prompts, keep the content in the log. An unanswered batch has no
+  // resolution cursor. Keep answered ids too, to distinguish a second answer.
+  "0008_question_requests": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE question_requests (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        cursor INTEGER NOT NULL,
+        resolved INTEGER,
+        FOREIGN KEY (session_id, cursor) REFERENCES session_updates (session_id, cursor),
+        FOREIGN KEY (session_id, resolved) REFERENCES session_updates (session_id, cursor)
+      ) STRICT
+    `
+    yield* sql`
+      CREATE INDEX question_requests_pending ON question_requests (session_id, cursor)
+        WHERE resolved IS NULL
     `
   })
 })

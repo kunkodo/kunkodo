@@ -143,12 +143,17 @@ class TestSdk implements ClaudeSdk {
       { signal: new AbortController().signal }
     )
   }
-  ask(opts: Partial<Parameters<CanUseTool>[2]> = {}, name = "Bash") {
-    return this.options.canUseTool(
-      name,
-      { command: "ls" },
-      { toolUseID: "tool", requestId: "request", signal: new AbortController().signal, ...opts }
-    )
+  ask(
+    opts: Partial<Parameters<CanUseTool>[2]> = {},
+    name = "Bash",
+    input: Record<string, unknown> = { command: "ls" }
+  ) {
+    return this.options.canUseTool(name, input, {
+      toolUseID: "tool",
+      requestId: "request",
+      signal: new AbortController().signal,
+      ...opts
+    })
   }
 }
 
@@ -1984,11 +1989,10 @@ test("only a process that lacks the flag hands full access to the next one", (sd
     }
   }))
 
-test("turns off goals, subagents, questions, background and scheduled work", (sdk, driver) =>
+test("turns off goals, subagents, background and scheduled work", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
     assert.deepEqual(sdk.options.disallowedTools, [
-      "AskUserQuestion",
       "SetGoal",
       "Agent",
       "Task",
@@ -2234,6 +2238,64 @@ test("what a hook says of id and mode is known before the request that follows",
     ])
     assert.ok(!JSON.stringify(events.slice(1)).includes("secret-id"))
     assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+  }))
+
+test("answers AskUserQuestion by original question and label, and honours withdrawal", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue(says("before", { session_id: "secret-id" }))
+    const options = [
+      { label: "A", description: "First" },
+      { label: "B secret-id", description: "Second", preview: "example" }
+    ]
+    const input = {
+      questions: [
+        { header: "First", question: "Which secret-id?", options, multiSelect: true },
+        { header: "Next", question: "What else?", options, multiSelect: false }
+      ]
+    }
+    for (const withdraw of [false, true]) {
+      const abort = new AbortController()
+      const reply = yield* asked(sdk, { signal: abort.signal }, "AskUserQuestion", input)
+      const event = (yield* session.events.pipe(
+        Stream.takeUntil((e) => e.type === "question_requested"),
+        Stream.runCollect
+      )).at(-1)
+      assert.ok(event?.type === "question_requested")
+      assert.equal(event.toolCallId, ownId("tool"))
+      assert.ok(!JSON.stringify(event).includes("secret-id"))
+      assert.partialDeepStrictEqual(event.questions, [
+        {
+          question: "Which [session]?",
+          options: [{ label: "A" }, { label: "B [session]", preview: "example" }],
+          multiSelect: true,
+          allowOther: true
+        },
+        { question: "What else?", multiSelect: false, allowOther: true }
+      ])
+      if (withdraw) abort.abort()
+      yield* event.answer({
+        outcome: "answered",
+        answers: [{ selected: [1, 0] }, { selected: [], other: "Custom" }]
+      })
+      yield* event.answer({ outcome: "cancelled" })
+      const result = yield* Fiber.join(reply)
+      if (withdraw) assert.equal(result?.behavior, "deny")
+      else
+        assert.deepEqual(result, {
+          behavior: "allow",
+          updatedInput: {
+            ...input,
+            answers: { "Which secret-id?": "B secret-id, A", "What else?": "Custom" }
+          }
+        })
+    }
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [
+      { type: "question_withdrawn", toolCallId: ownId("tool") },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 test("a request waits for the messages the CLI sent before it", (sdk, driver) =>

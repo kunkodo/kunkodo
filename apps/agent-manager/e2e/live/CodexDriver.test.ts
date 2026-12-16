@@ -12,6 +12,7 @@ import {
   checkCount,
   assertNoProcesses,
   checkModels,
+  checkQuestion,
   checkStatus,
   diffIn,
   isText,
@@ -95,6 +96,15 @@ const touch = (project: CodexProject, name: string, answer?: LiveRequest["answer
 const numbers = "Write out the numbers from 1 to 200 in words, nothing else. Use no tools."
 
 describe.concurrent("the Codex driver, with the installed Codex", () => {
+  live(
+    "asks one question and receives the answer",
+    Effect.gen(function* () {
+      const { agent, project } = yield* started()
+      yield* checkQuestion(agent, "request_user_input")
+      yield* finish(agent, project)
+    })
+  )
+
   live(
     "says that it is logged in, and nothing else of the account",
     Effect.flatMap(CodexDriver, checkStatus)

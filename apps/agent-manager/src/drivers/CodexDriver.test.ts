@@ -1019,6 +1019,113 @@ running("shows the change that a file approval is about, and needs to know it", 
   })
 )
 
+running("answers Codex questions once, with the original ids and labels", (codex, session) =>
+  Effect.gen(function* () {
+    const first = {
+      id: thread,
+      header: "One",
+      question: "Which?",
+      isOther: true,
+      isSecret: false,
+      options: [
+        { label: thread, description: "First" },
+        { label: "Second", description: "" }
+      ]
+    }
+    const method = "item/tool/requestUserInput"
+    codex.ask(42, method, {
+      itemId: "batch",
+      isBlocking: false,
+      questions: [first, { ...first, id: "custom", isOther: true, options: null, question: "Why?" }]
+    })
+    const event = (yield* session.events.pipe(
+      Stream.takeUntil((e) => e.type === "question_requested"),
+      Stream.runCollect
+    )).at(-1)
+    assert.ok(event?.type === "question_requested")
+    assert.ok(!JSON.stringify(event).includes(thread))
+    assert.deepEqual(event.questions, [
+      {
+        header: "One",
+        question: "Which?",
+        multiSelect: false,
+        allowOther: true,
+        options: [
+          { label: "[session]", description: "First" },
+          { label: "Second", description: "" }
+        ]
+      },
+      { header: "One", question: "Why?", multiSelect: false, allowOther: true, options: [] }
+    ])
+    yield* event.answer({
+      outcome: "answered",
+      answers: [{ selected: [0] }, { selected: [], other: "My reason" }]
+    })
+    yield* event.answer({ outcome: "cancelled" })
+    assert.deepEqual(yield* codex.answer(42), [
+      {
+        id: 42,
+        result: { answers: { [thread]: { answers: [thread] }, custom: { answers: ["My reason"] } } }
+      }
+    ])
+    codex.notify("serverRequest/resolved", { requestId: 42 })
+    codex.ask(43, method, { itemId: "again", questions: [first] })
+    codex.notify("serverRequest/resolved", { requestId: 43 })
+    codex.ask(44, method, { itemId: "secret", questions: [{ ...first, isSecret: true }] })
+    codex.ask(45, method, { itemId: "duplicate", questions: [first, first] })
+    codex.ask(46, method, { itemId: "foreign", questions: [first] }, "another")
+    for (const id of [44, 45, 46])
+      assert.deepEqual(yield* codex.answer(id), [{ id, result: { answers: {} } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["question_requested", "question_withdrawn", "update", "update", "turn_ended"]
+    )
+    assert.deepEqual(
+      updates(events).flatMap((u) => (u.sessionUpdate === "notice" ? [u.title] : [])),
+      [
+        "Codex asked for a secret, which Kunkodo declined: answers are kept in the transcript",
+        "Codex asked questions that Kunkodo cannot show"
+      ]
+    )
+    const [withdrawn] = events
+    assert.ok(withdrawn?.type === "question_requested")
+    yield* withdrawn.answer({ outcome: "answered", answers: [{ selected: [1] }] })
+    assert.ok(!codex.received.some((m) => m.id === 43))
+  })
+)
+
+running("never treats a fallback MCP approval as an agent question", (codex, session) =>
+  Effect.gen(function* () {
+    codex.ask(1, "item/tool/requestUserInput", {
+      itemId: "tool",
+      isBlocking: true,
+      questions: [
+        {
+          id: "mcp_tool_call_approval_tool",
+          header: "Approval",
+          question: "Run?",
+          isOther: false,
+          isSecret: false,
+          options: [
+            { label: "Allow", description: "Allow this call" },
+            { label: "Cancel", description: "" }
+          ]
+        }
+      ]
+    })
+    assert.deepEqual(yield* codex.answer(1), [{ id: 1, result: { answers: {} } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.ok(!events.some((e) => e.type === "question_requested"))
+    assert.deepEqual(
+      updates(events).flatMap((u) => (u.sessionUpdate === "notice" ? [u.title] : [])),
+      ["Codex asked for an approval or an install as a question, which Kunkodo declined"]
+    )
+  })
+)
+
 running("turns down everything it cannot show, and hangs on nothing", (codex, session) =>
   Effect.gen(function* () {
     codex.ask(1, "item/permissions/requestApproval", { permissions: { network: true } })
@@ -1093,6 +1200,37 @@ running("other threads' and other turns' ends do not end this turn", (codex, ses
     assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
   })
 )
+
+test("a question can be withdrawn before turn/start replies", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    codex.replies["turn/start"] = () => {
+      codex.ask(2, "item/tool/requestUserInput", {
+        turnId: "new",
+        itemId: "batch",
+        questions: [
+          {
+            id: "color",
+            question: "Which color?",
+            header: "Color",
+            options: null,
+            isOther: true,
+            isSecret: false
+          }
+        ]
+      })
+      codex.print({ method: "serverRequest/resolved", params: { threadId: thread, requestId: 2 } })
+      return { result: { turn: { id: "new" } } }
+    }
+    yield* session.startTurn(turn)
+    codex.complete("completed", undefined, "new")
+    const events = yield* untilEnd(session)
+    assert.deepEqual(
+      events.filter((e) => e.type.startsWith("question")).map((e) => e.type),
+      ["question_requested", "question_withdrawn"]
+    )
+    assert.ok(!codex.received.some((m) => m.method === undefined && m.id === 2))
+  }))
 
 test("a turn can end before Codex has said which one it is", (codex, driver) =>
   Effect.gen(function* () {
@@ -2136,7 +2274,7 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
       "features.goals": false,
       "agents.enabled": false,
       "features.multi_agent_v2": false,
-      "tools.experimental_request_user_input.enabled": false,
+      "features.default_mode_request_user_input": true,
       "features.exec_permission_approvals": false,
       "features.request_permissions_tool": false,
       "shell_environment_policy.set.MARK": "mark-1"

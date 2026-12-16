@@ -3,13 +3,15 @@ import { unknownType } from "./Extensible.ts"
 import { Session } from "./Session.ts"
 
 /**
- * What a list of sessions shows of one: the session, and how many permission
+ * What a list of sessions shows of one: the session, and how many permission and question
  * requests wait for an answer. `headCursor` is the log's head when this was
  * read. It moves on without a new summary: output alone does not send one.
  */
 export const SessionSummary = Schema.Struct({
   ...Session.fields,
-  pendingPermissions: Schema.Natural
+  pendingPermissions: Schema.Natural,
+  // Count requests, even when one asks several questions.
+  pendingQuestions: Schema.Natural
 })
 export type SessionSummary = typeof SessionSummary.Type
 

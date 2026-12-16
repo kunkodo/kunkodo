@@ -203,6 +203,48 @@ const runningIn = (folder: string) =>
     )
     .toSorted()
 
+e2e("answers a Codex question from a second client and replays the resolution", (place) =>
+  Effect.gen(function* () {
+    const server = yield* place.start
+    const first = yield* connect(server)
+    const { sessionId } = yield* newSession(first, place)
+    yield* prompt(first, sessionId, "ask")
+    const asked = yield* follow(
+      first,
+      sessionId,
+      0,
+      (e) =>
+        isEnd(e) ||
+        (e.update.sessionUpdate === "state_update" && e.update.state === "requires_action")
+    )
+    const question = asked.find((e) => e.update.sessionUpdate === "question_request")?.update
+    assert(question?.sessionUpdate === "question_request")
+    const { request } = question
+    assert.strictEqual(request.questions[0].question, "Which color?")
+    const client = yield* connect(server)
+    assert.deepStrictEqual(yield* client.ListPendingQuestionRequests({ sessionId }), {
+      requests: [request]
+    })
+    assert.deepStrictEqual(yield* client.ListPendingPermissionRequests({ sessionId }), [])
+    const waiting = yield* listed(client)
+    assert.strictEqual(waiting.sessions[0]?.pendingQuestions, 1)
+    const requestId = request.id
+    const outcome = { outcome: "answered", answers: [{ selected: [1] }] } as const
+    const { cursor } = yield* client.ResolveQuestionRequest({ requestId, outcome })
+    const rest = yield* follow(first, sessionId, last(asked).cursor, isEnd)
+    assert.deepStrictEqual(rest.find((e) => e.cursor === cursor)?.update, {
+      sessionUpdate: "question_resolved",
+      requestId,
+      outcome
+    })
+    assert.strictEqual(textOf(rest), "Blue")
+    assert.strictEqual((yield* listed(first, waiting.cursor)).sessions[0]?.pendingQuestions, 0)
+    const again = yield* Effect.flip(first.ResolveQuestionRequest({ requestId, outcome }))
+    assert.strictEqual(again._tag, "QuestionAlreadyAnswered")
+    yield* first.CloseSession({ sessionId })
+  })
+)
+
 e2e("takes a session from its project to the removal of its worktree", (place) =>
   Effect.gen(function* () {
     const { repository, codex, start } = place
@@ -423,7 +465,9 @@ e2e(
         // What a client has when it goes away, or the Agent Manager does.
         const seen = yield* listed(client)
         assert.isTrue(seen.snapshot)
-        assert.deepStrictEqual(seen.sessions, [{ ...renamed, pendingPermissions: 0 }])
+        assert.deepStrictEqual(seen.sessions, [
+          { ...renamed, pendingPermissions: 0, pendingQuestions: 0 }
+        ])
 
         const busy = yield* newSession(client, place)
         yield* startCounting(client, busy.sessionId)

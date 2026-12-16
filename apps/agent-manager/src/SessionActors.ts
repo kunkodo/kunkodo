@@ -7,6 +7,8 @@ import {
   type PermissionOutcome,
   type PermissionRequestId,
   type Prompt,
+  type QuestionOutcome,
+  type QuestionRequestId,
   type Session,
   SessionClosed,
   type SessionConfig,
@@ -47,6 +49,7 @@ import { AgentDrivers } from "./AgentDrivers.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { internalError } from "./SessionLog.ts"
 import { PermissionStore } from "./PermissionStore.ts"
+import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
@@ -89,6 +92,11 @@ interface Agent {
   context: string | undefined
 }
 
+interface Pending<Outcome> {
+  readonly toolCallId: ToolCallId
+  readonly tell: (outcome: Outcome) => Effect.Effect<unknown>
+}
+
 /** What is in memory for a session. Everything here can be lost: the stores have the rest. */
 interface Actor {
   readonly id: SessionId
@@ -99,13 +107,8 @@ interface Actor {
   /** Open when there may be a prompt to run. */
   readonly work: Latch.Latch
   /** Requests an agent is waiting on. */
-  readonly permissions: Map<
-    PermissionRequestId,
-    {
-      readonly toolCallId: ToolCallId
-      readonly tell: (outcome: PermissionOutcome) => Effect.Effect<unknown>
-    }
-  >
+  readonly permissions: Map<PermissionRequestId, Pending<PermissionOutcome>>
+  readonly questions: Map<QuestionRequestId, Pending<QuestionOutcome>>
   agent: Agent | undefined
   turn: Turn | undefined
   /** Whether the latest process has been given a turn. */
@@ -133,7 +136,8 @@ const agentNames = new Map<AgentKind, string>([
 ])
 const agentName = (kind: AgentKind) => agentNames.get(kind) ?? kind
 
-const cancelled: PermissionOutcome = { outcome: "cancelled" }
+const cancelled = { outcome: "cancelled" } as const
+const pendingCount = (actor: Actor) => actor.permissions.size + actor.questions.size
 
 const restartedContext =
   "The Agent Manager restarted while your last turn was running. Work from that turn may have " +
@@ -215,6 +219,7 @@ export const makeSessionActors = Effect.gen(function* () {
   const projects = yield* ProjectStore
   const log = yield* UpdateLog
   const permissions = yield* PermissionStore
+  const questions = yield* QuestionStore
   const feed = yield* UpdateFeed
   const ids = yield* IdGenerator
   const drivers = yield* AgentDrivers
@@ -235,6 +240,7 @@ export const makeSessionActors = Effect.gen(function* () {
       commands: yield* Semaphore.make(1),
       work: yield* Latch.make(),
       permissions: new Map(),
+      questions: new Map(),
       agent: undefined,
       turn: undefined,
       progress: false,
@@ -272,22 +278,27 @@ export const makeSessionActors = Effect.gen(function* () {
   // ── Steps that run under the lock ─────────────────────────────────────────
 
   /** Cancels what is pending, in the store and then with the agent. */
-  const cancelPermissions = Effect.fnUntraced(function* (actor: Actor) {
+  const cancelRequests = Effect.fnUntraced(function* (actor: Actor) {
     const requests = yield* permissions.cancelPending(actor.id)
     for (const [id, { tell }] of actor.permissions) {
       actor.permissions.delete(id)
       yield* tell(cancelled)
     }
-    return requests.length > 0
+    const batches = yield* questions.cancelPending(actor.id)
+    for (const [id, { tell }] of actor.questions) {
+      actor.questions.delete(id)
+      yield* tell(cancelled)
+    }
+    return requests.length + batches.length > 0
   })
 
   const endTurn = Effect.fnUntraced(function* (actor: Actor, turn: Turn, end: TurnEnded) {
-    yield* cancelPermissions(actor)
+    yield* cancelRequests(actor)
     yield* log.append(actor.id, {
       sessionUpdate: "state_update",
       state: "idle",
       // Whatever the agent called it: by then the cancel has dropped the
-      // prompts and the permission requests.
+      // prompts and the requests.
       ...(turn.stopping
         ? { stopReason: "cancelled" }
         : end.stopReason === "error"
@@ -365,7 +376,7 @@ export const makeSessionActors = Effect.gen(function* () {
     turn.stopping = true
     yield* Effect.gen(function* () {
       yield* dropPrompts(actor)
-      if (yield* cancelPermissions(actor)) {
+      if (yield* cancelRequests(actor)) {
         yield* log.append(actor.id, { sessionUpdate: "state_update", state: "running" })
       }
     }).pipe(Effect.ensuring(Deferred.succeed(turn.stop, undefined)))
@@ -374,10 +385,22 @@ export const makeSessionActors = Effect.gen(function* () {
 
   /** Back to `running` once the last request is answered. */
   const resumeTurn = Effect.fnUntraced(function* (actor: Actor) {
-    if (actor.permissions.size === 0 && actor.turn !== undefined) {
+    if (pendingCount(actor) === 0 && actor.turn !== undefined) {
       yield* log.append(actor.id, { sessionUpdate: "state_update", state: "running" })
     }
   })
+
+  // A driver can wait on its process when it answers. Give that work to the
+  // process's scope, so the session lock never waits on it.
+  const deliver =
+    <Outcome>(actor: Actor, agent: Agent, answer: (outcome: Outcome) => Effect.Effect<void>) =>
+    (outcome: Outcome) =>
+      answer(outcome).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logError(`Session ${actor.id}: an answer did not reach the agent`, cause)
+        ),
+        Effect.forkIn(agent.calls, { startImmediately: true })
+      )
 
   const onEvent = Effect.fnUntraced(function* (actor: Actor, agent: Agent, event: DriverEvent) {
     switch (event.type) {
@@ -391,25 +414,45 @@ export const makeSessionActors = Effect.gen(function* () {
         // agent has yet to be given stays, and is settled when it is.
         if (agent.wanted === undefined) yield* sessions.setConfig(actor.id, agent.config)
         return
+      case "question_requested":
       case "permission_requested": {
-        const { type: _, answer, ...request } = event
-        const tell = (outcome: PermissionOutcome) =>
-          answer(outcome).pipe(
-            Effect.tapCause((cause) =>
-              Effect.logError(`Session ${actor.id}: an answer did not reach the agent`, cause)
-            ),
-            Effect.forkIn(agent.calls, { startImmediately: true })
-          )
-        // Nobody is left to ask.
-        if (actor.turn === undefined || actor.turn.stopping) return yield* tell(cancelled)
-        const id = yield* ids.permissionRequestId
-        yield* permissions.record({ ...request, id, sessionId: actor.id })
-        actor.permissions.set(id, { toolCallId: request.subject.toolCall.toolCallId, tell })
-        if (actor.permissions.size === 1) {
+        if (actor.turn === undefined || actor.turn.stopping)
+          return yield* deliver<typeof cancelled>(actor, agent, event.answer)(cancelled)
+        if (event.type === "question_requested") {
+          const { toolCallId, questions: batch, answer } = event
+          const id = yield* ids.questionRequestId
+          yield* questions.record({ id, sessionId: actor.id, toolCallId, questions: batch })
+          actor.questions.set(id, { toolCallId, tell: deliver(actor, agent, answer) })
+        } else {
+          const { type: _, answer, ...request } = event
+          const id = yield* ids.permissionRequestId
+          yield* permissions.record({ ...request, id, sessionId: actor.id })
+          actor.permissions.set(id, {
+            toolCallId: request.subject.toolCall.toolCallId,
+            tell: deliver(actor, agent, answer)
+          })
+        }
+        if (pendingCount(actor) === 1) {
           yield* log.append(actor.id, { sessionUpdate: "state_update", state: "requires_action" })
         }
         return
       }
+      case "question_withdrawn":
+        for (const [id, { toolCallId }] of actor.questions) {
+          if (toolCallId !== event.toolCallId) continue
+          // Withdrawn: whether it was already answered, gone or no longer
+          // valid, the agent has stopped waiting, so there is nothing to undo.
+          yield* questions.resolve(id, cancelled).pipe(
+            Effect.catchTags({
+              QuestionRequestNotFound: () => Effect.void,
+              QuestionAlreadyAnswered: () => Effect.void,
+              InvalidQuestionAnswer: () => Effect.void
+            })
+          )
+          actor.questions.delete(id)
+          yield* resumeTurn(actor)
+        }
+        return
       case "permission_withdrawn":
         for (const [id, { toolCallId }] of actor.permissions) {
           if (toolCallId !== event.toolCallId) continue
@@ -466,6 +509,7 @@ export const makeSessionActors = Effect.gen(function* () {
           Effect.suspend(() => {
             actor.turn = undefined
             actor.permissions.clear()
+            actor.questions.clear()
             return Deferred.succeed(turn.ended, undefined)
           })
         )
@@ -938,6 +982,24 @@ export const makeSessionActors = Effect.gen(function* () {
     }).pipe(locked(actor))
   })
 
+  const answerQuestion = Effect.fn("SessionActors.answerQuestion")(function* (
+    requestId: QuestionRequestId,
+    outcome: QuestionOutcome
+  ) {
+    const actor = yield* actorOf(yield* questions.sessionOf(requestId))
+    return yield* Effect.gen(function* () {
+      const { cursor, update } = yield* questions.resolve(requestId, outcome)
+      const pending = actor.questions.get(requestId)
+      // Deliver exactly the answer that was logged.
+      if (pending && update.sessionUpdate === "question_resolved") {
+        actor.questions.delete(requestId)
+        yield* pending.tell(update.outcome)
+        yield* resumeTurn(actor).pipe(Effect.ignore({ log: true }))
+      }
+      return { cursor }
+    }).pipe(locked(actor))
+  })
+
   /** A closed session can be renamed too: its name is all a list shows of it. */
   const rename = Effect.fn("SessionActors.rename")(function* (sessionId: SessionId, title: string) {
     const actor = yield* find(sessionId)
@@ -1045,5 +1107,5 @@ export const makeSessionActors = Effect.gen(function* () {
   yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
   yield* eachOf(sessions.listWithUndispatched, kick)
 
-  return { prompt, cancel, close, setConfig, answer, rename, removeWorktree }
+  return { prompt, cancel, close, setConfig, answer, answerQuestion, rename, removeWorktree }
 })

@@ -120,11 +120,20 @@ export interface ListedSessions {
 const SummaryRow = Schema.Struct({
   ...SessionRow.fields,
   revision: Schema.Natural,
-  pendingPermissions: Schema.Natural
+  pendingPermissions: Schema.Natural,
+  pendingQuestions: Schema.Natural
 })
 
-const toListed = ({ revision, pendingPermissions, ...row }: typeof SummaryRow.Type) => {
-  const listed: ListedSession = { revision, session: { ...toSession(row), pendingPermissions } }
+const toListed = ({
+  revision,
+  pendingPermissions,
+  pendingQuestions,
+  ...row
+}: typeof SummaryRow.Type) => {
+  const listed: ListedSession = {
+    revision,
+    session: { ...toSession(row), pendingPermissions, pendingQuestions }
+  }
   return listed
 }
 
@@ -207,7 +216,7 @@ export class SessionStore extends Context.Service<
      *
      * Call it last. In order: stop accepting and dispatching prompts for the
      * session in memory, `UpdateLog.dropUndispatched`, interrupt the turn,
-     * cancel its pending permission requests, end the agent process, and only
+     * cancel its pending requests, end the agent process, and only
      * then this. Dropping the prompts first is what keeps them from running:
      * a turn that ends with prompts still waiting is followed by the next one,
      * even after a crash on the way here. Once they are dropped, a crash
@@ -245,7 +254,7 @@ export class SessionStore extends Context.Service<
     /**
      * The ids of the open sessions that are not idle. When the Agent Manager
      * starts, these are the sessions that were running a turn, or waiting on a
-     * permission request, when the last process ended. That includes a turn
+     * request, when the last process ended. That includes a turn
      * whose prompt was dispatched and may never have reached the agent. Call
      * `recover` for each.
      *
@@ -263,7 +272,7 @@ export class SessionStore extends Context.Service<
     /**
      * Settles a session whose turn was cut off, in one transaction: marks it
      * interrupted, so that the agent is told when it is next resumed, however
-     * many restarts later; answers its pending permission requests
+     * many restarts later; answers its pending requests
      * `cancelled`; and ends the turn with an error that tells the user. Works
      * by id, as `close` does. Returns the updates it logged, none when the
      * session is idle.
@@ -520,7 +529,9 @@ export class SessionStore extends Context.Service<
           sql`
             SELECT ${columns}, revision,
               (SELECT COUNT(*) FROM permission_requests p
-               WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions"
+               WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions",
+              (SELECT COUNT(*) FROM question_requests q
+               WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions"
             FROM sessions
             WHERE revision > ${afterRevision}
             ORDER BY revision
@@ -722,8 +733,9 @@ export class SessionStore extends Context.Service<
           const now = yield* Clock.currentTimeMillis
           yield* updateInterrupted({ id: sessionId, at: now })
           const cancelled = yield* log.cancelPermissions(sessionId, now)
+          const questions = yield* log.cancelQuestions(sessionId, now)
           const ended = yield* log.appendExisting(sessionId, cutOff, now)
-          return [...cancelled.map(({ envelope }) => envelope), ended]
+          return [...cancelled.map(({ envelope }) => envelope), ...questions, ended]
         },
         committed,
         Effect.catchTags(storeFailures("SessionStore.recover"))

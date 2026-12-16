@@ -21,6 +21,12 @@ import {
   type ProjectId,
   type ProjectNotFound,
   type Prompt,
+  type InvalidQuestionAnswer,
+  type QuestionAlreadyAnswered,
+  type QuestionRequestNotFound,
+  type QuestionRequestId,
+  type QuestionRequest,
+  type QuestionOutcome,
   type Session,
   type SessionClosed,
   type SessionConfig,
@@ -44,6 +50,7 @@ import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
+import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
@@ -92,7 +99,7 @@ const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver) {
 })
 
 /**
- * The session and permission operations of `ClientManagerRpcs`, with its
+ * The session, permission and question operations of `ClientManagerRpcs`, with its
  * success and error types. How sessions run is in `SessionActors.ts`.
  *
  * Building the layer recovers the sessions that the last Agent Manager left
@@ -201,6 +208,19 @@ export class SessionManager extends Context.Service<
       { readonly cursor: number },
       PermissionRequestNotFound | PermissionAlreadyAnswered | InvalidPermissionOption | StoreError
     >
+    answerQuestion(
+      requestId: QuestionRequestId,
+      outcome: QuestionOutcome
+    ): Effect.Effect<
+      { readonly cursor: number },
+      QuestionRequestNotFound | QuestionAlreadyAnswered | InvalidQuestionAnswer | StoreError
+    >
+    listPendingQuestions(
+      sessionId: SessionId
+    ): Effect.Effect<
+      { readonly requests: ReadonlyArray<QuestionRequest> },
+      SessionNotFound | StoreError
+    >
     /** See `UpdateFeed.subscribeList`. */
     listUpdates(after?: SessionListCursor): Stream.Stream<SessionListUpdate, StoreError>
     listPendingPermissions(
@@ -226,6 +246,7 @@ export class SessionManager extends Context.Service<
       const sessions = yield* SessionStore
       const log = yield* UpdateLog
       const permissions = yield* PermissionStore
+      const questions = yield* QuestionStore
       const ids = yield* IdGenerator
       const drivers = yield* AgentDrivers
       const checkouts = yield* SessionCheckouts
@@ -368,6 +389,13 @@ export class SessionManager extends Context.Service<
         return yield* sessions.list(options)
       })
 
+      const listPendingQuestions = Effect.fn("SessionManager.listPendingQuestions")(function* (
+        sessionId: SessionId
+      ) {
+        yield* sessions.get(sessionId)
+        return { requests: yield* questions.listPending(sessionId) }
+      })
+
       const listPendingPermissions = Effect.fn("SessionManager.listPendingPermissions")(function* (
         sessionId: SessionId
       ) {
@@ -398,6 +426,8 @@ export class SessionManager extends Context.Service<
         answerPermission: actors.answer,
         listUpdates: feed.subscribeList,
         listPendingPermissions,
+        answerQuestion: actors.answerQuestion,
+        listPendingQuestions,
         removeWorktree: actors.removeWorktree
       })
     })

@@ -2,6 +2,7 @@
 // app-server's protocol and does what the prompt says:
 //
 // - `say <text>`: answers with the text.
+// - `ask`: asks one question, then repeats the answer.
 // - `count`: counts until it is interrupted.
 // - `run <command>`: asks for approval, then really runs it with sh.
 // - `recall`: answers with the thread's earlier prompts and notices.
@@ -34,6 +35,7 @@ interface Message {
     readonly threadId?: string
     readonly turnId?: string
     readonly model?: string
+    readonly config?: Record<string, unknown>
     readonly approvalPolicy?: string
     readonly approvalsReviewer?: string
     readonly sandbox?: string
@@ -47,7 +49,10 @@ interface Message {
       readonly content?: ReadonlyArray<Text>
     }>
   }
-  readonly result?: { readonly decision?: string }
+  readonly result?: {
+    readonly decision?: string
+    readonly answers?: Record<string, { answers: string[] }>
+  }
 }
 type Params = NonNullable<Message["params"]>
 
@@ -93,6 +98,8 @@ let inputClosed = false
 /** How far the handshake is. */
 let greeted: "no" | "initialize" | "initialized" = "no"
 let experimental = false
+let questionsEnabled = false
+const questions = new Map<string, Turn>()
 /** The commands that run, by their item's id. They can outlive their turn. */
 const running = new Map<string, ChildProcess>()
 /** What was asked and is not answered, by the request's id. */
@@ -208,6 +215,36 @@ const textOf = (parts: ReadonlyArray<Text> | undefined, type: string) => {
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
+  if (verb === "ask" && !rest) {
+    if (!questionsEnabled) throw forbid("questions are not enabled")
+    const id = randomUUID()
+    questions.set(id, current)
+    print({
+      id,
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: thread,
+        turnId: current.id,
+        itemId: randomUUID(),
+        isBlocking: false,
+        autoResolutionMs: null,
+        questions: [
+          {
+            id: "color",
+            header: "Color",
+            question: "Which color?",
+            isOther: true,
+            isSecret: false,
+            options: [
+              { label: "Red", description: "Warm" },
+              { label: "Blue", description: "Cool" }
+            ]
+          }
+        ]
+      }
+    })
+    return
+  }
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
   if (verb === "say" && rest) answer(current, rest)
@@ -226,6 +263,8 @@ function open(id: string, resumed: boolean, params: Params) {
   // settings (entry 0018 of the workstream agent-manager-core).
   if ("cwd" in params) throw forbid("a cwd for the thread")
   if (params.approvalsReviewer !== "user") throw forbid("a reviewer other than the user")
+  questionsEnabled =
+    experimental && params.config?.["features.default_mode_request_user_input"] === true
   thread = id
   // What an earlier process left, if it was not ended before this one came.
   const others = processesIn(process.cwd()).filter(({ pid }) => pid !== process.pid)
@@ -361,6 +400,16 @@ function receive(line: string) {
     return
   }
   if (method === undefined) {
+    const current = typeof id === "string" ? questions.get(id) : undefined
+    if (current && typeof id === "string") {
+      questions.delete(id)
+      notify("serverRequest/resolved", { requestId: id })
+      if (current === turn) {
+        answer(current, result?.answers?.color?.answers.join(", ") ?? "Cancelled")
+        endTurn("completed")
+      }
+      return
+    }
     const decision = result?.decision ?? ""
     const decide = asked.get(id)
     asked.delete(id)

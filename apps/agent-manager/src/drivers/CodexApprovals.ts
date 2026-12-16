@@ -10,6 +10,50 @@ import type { DriverEvent } from "../AgentDriver.ts"
 import { type CodexMessages, shownCommand } from "./CodexMessages.ts"
 import type { RpcId } from "./CodexRpc.ts"
 import type { NativeIds } from "./NativeIds.ts"
+import { questionsFor } from "./Questions.ts"
+
+// Codex 0.177.4 sets isOther on every agent question
+// (request_user_input_spec.rs). Two prompts of its own use this same method
+// with isOther false: its fallback MCP tool approvals, used only when
+// `features.tool_call_mcp_elicitation` is off (mcp_tool_call.rs), and "Install
+// MCP servers?", whose answer writes to the engineer's global Codex config
+// (mcp_skill_dependencies.rs). Never present one of those as a question: an
+// answer to a question must never grant a tool or install anything. Decline
+// secrets too, since answers go into the transcript.
+const isAnyUserInput = Schema.is(
+  Schema.Struct({
+    questions: Schema.NonEmptyArray(
+      Schema.Struct({ isOther: Schema.Boolean, isSecret: Schema.Boolean })
+    )
+  })
+)
+const isUserInput = Schema.is(
+  Schema.Struct({
+    itemId: Schema.NonEmptyString,
+    questions: Schema.NonEmptyArray(
+      Schema.Struct({
+        id: Schema.NonEmptyString,
+        question: Schema.NonEmptyString,
+        header: Schema.String,
+        isOther: Schema.Literal(true),
+        isSecret: Schema.Literal(false),
+        options: Schema.NullOr(
+          Schema.Array(Schema.Struct({ label: Schema.NonEmptyString, description: Schema.String }))
+        )
+      })
+    )
+  })
+)
+
+/** Why a request for user input was declined, for the engineer's notice. */
+const declinedQuestions = (raw: Schema.Json) => {
+  if (!isAnyUserInput(raw)) return "Codex asked questions that Kunkodo cannot read"
+  if (raw.questions.some(({ isSecret }) => isSecret))
+    return "Codex asked for a secret, which Kunkodo declined: answers are kept in the transcript"
+  if (raw.questions.some(({ isOther }) => !isOther))
+    return "Codex asked for an approval or an install as a question, which Kunkodo declined"
+  return "Codex asked questions that Kunkodo cannot show"
+}
 
 const maybe = <S extends Schema.Constraint>(schema: S) => Schema.optionalKey(Schema.NullOr(schema))
 const common = {
@@ -51,6 +95,7 @@ const isToolApproval = Schema.is(
 
 /** A request that Codex waits on. */
 interface Pending {
+  readonly withdrawn: "permission_withdrawn" | "question_withdrawn"
   readonly toolCallId: ToolCallId
   readonly no: Schema.Json
 }
@@ -158,14 +203,15 @@ export class CodexApprovals {
         )
         return this.respond(id, elicitations.no)
       }
+      case "item/tool/requestUserInput":
+        if (ask && this.questions(id, raw)) return Effect.void
+        declined(declinedQuestions(raw))
+        return this.respond(id, { answers: {} })
       // No client can answer these yet. Each has an answer that means no, after
       // which the turn goes on.
       case "item/permissions/requestApproval":
         declined("Codex asked for more permissions, and Kunkodo declined")
         return this.respond(id, { permissions: {}, scope: "turn" })
-      case "item/tool/requestUserInput":
-        declined("Codex asked questions that Kunkodo cannot show")
-        return this.respond(id, { answers: {} })
       case "item/tool/call":
         return this.respond(id, {
           success: false,
@@ -174,6 +220,46 @@ export class CodexApprovals {
       default:
         return false
     }
+  }
+
+  private questions(id: RpcId, raw: Schema.Json) {
+    if (!isUserInput(raw)) return false
+    const batch = questionsFor(
+      this.ids,
+      raw.questions.map((q) => ({
+        key: q.id,
+        header: q.header,
+        question: q.question,
+        options: (q.options ?? []).map(({ label, description }) => ({ label, description })),
+        multiSelect: false,
+        allowOther: q.isOther
+      }))
+    )
+    if (!batch) return false
+    const toolCallId = ToolCallId.make(this.ids.text(raw.itemId))
+    // A withdrawal names the item. Never let one cancel two batches.
+    if (
+      [...this.pending.values()].some(
+        (p) => p.toolCallId === toolCallId && p.withdrawn === "question_withdrawn"
+      )
+    )
+      return false
+    const request: Pending = { toolCallId, no: { answers: {} }, withdrawn: "question_withdrawn" }
+    this.pending.set(id, request)
+    this.emit({
+      type: "question_requested",
+      toolCallId,
+      questions: batch.questions,
+      answer: (outcome) =>
+        Effect.suspend(() => {
+          if (this.pending.get(id) !== request) return Effect.void
+          this.pending.delete(id)
+          return this.respond(id, {
+            answers: batch.answers(outcome, (answers) => ({ answers })) ?? {}
+          })
+        })
+    })
+    return true
   }
 
   private command(params: Schema.Json): Question | undefined {
@@ -275,7 +361,7 @@ export class CodexApprovals {
     // tool call. So a second one at the same time gets an id of its own.
     const taken = [...this.pending.values()].some((p) => p.toolCallId === toolCall.toolCallId)
     const toolCallId = taken ? ToolCallId.make(`${toolCall.toolCallId}/${id}`) : toolCall.toolCallId
-    const request: Pending = { toolCallId, no: answers.no }
+    const request: Pending = { toolCallId, no: answers.no, withdrawn: "permission_withdrawn" }
     this.pending.set(id, request)
     const options: PermissionRequest["options"] = [
       { optionId: "reject_once", kind: "reject_once", name: "Reject" },
@@ -319,7 +405,7 @@ export class CodexApprovals {
     const request = this.pending.get(id)
     if (!request) return
     this.pending.delete(id)
-    this.emit({ type: "permission_withdrawn", toolCallId: request.toolCallId })
+    this.emit({ type: request.withdrawn, toolCallId: request.toolCallId })
   }
 
   /** Turns down whatever is open, because its turn stops or has ended. */

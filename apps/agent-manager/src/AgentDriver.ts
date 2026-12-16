@@ -8,6 +8,8 @@ import type {
   AgentNotLoggedIn,
   AgentStatus,
   InvalidConfigOption,
+  QuestionOutcome,
+  QuestionRequest,
   PermissionOutcome,
   PermissionRequest,
   ToolCallSubject,
@@ -59,7 +61,7 @@ export type TurnEnded = { readonly type: "turn_ended" } & (
     }
 )
 
-// The manager assigns and persists permission ids. Until then the subject's
+// The manager assigns and persists request ids. Until then the
 // toolCallId identifies a pending request within this driver session.
 export type DriverEvent =
   | { readonly type: "native_session_id"; readonly nativeSessionId: string }
@@ -70,6 +72,11 @@ export type DriverEvent =
       readonly answer: (outcome: PermissionOutcome) => Effect.Effect<void>
     })
   | { readonly type: "permission_withdrawn"; readonly toolCallId: ToolCallId }
+  | (Omit<QuestionRequest, "id" | "sessionId"> & {
+      readonly type: "question_requested"
+      readonly answer: (outcome: QuestionOutcome) => Effect.Effect<void>
+    })
+  | { readonly type: "question_withdrawn"; readonly toolCallId: ToolCallId }
   | TurnEnded
   /**
    * The config in effect changed, whoever changed it, with the whole config as

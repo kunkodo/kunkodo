@@ -1,9 +1,29 @@
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
-import { PlanId, ToolCallId, type PermissionRequest, type ToolCallUpdate } from "@kunkodo/protocol"
+import {
+  QuestionOption,
+  PlanId,
+  ToolCallId,
+  type PermissionRequest,
+  type ToolCallUpdate
+} from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { toolCall } from "./ClaudeMessages.ts"
 import { type NativeIds, ownId } from "./NativeIds.ts"
+import { questionsFor } from "./Questions.ts"
+
+const asksQuestions = Schema.is(
+  Schema.Struct({
+    questions: Schema.NonEmptyArray(
+      Schema.Struct({
+        header: Schema.String,
+        question: Schema.NonEmptyString,
+        options: Schema.NonEmptyArray(QuestionOption),
+        multiSelect: Schema.optionalKey(Schema.Boolean)
+      })
+    )
+  })
+)
 
 const allowRules = Schema.is(
   Schema.Array(
@@ -88,8 +108,46 @@ export class ClaudePermissions {
     const shown = this.ids.text(name)
     const id = ToolCallId.make(ownId(toolUseID))
     if (name === "ExitPlanMode") return this.plan(id, shown, input, options)
-    if (name === "AskUserQuestion")
-      return deny("Kunkodo cannot show questions here. Ask the user in your reply instead.")
+    if (name === "AskUserQuestion") {
+      const batch =
+        asksQuestions(raw) &&
+        questionsFor(
+          this.ids,
+          raw.questions.map((q) => ({
+            ...q,
+            key: q.question,
+            multiSelect: q.multiSelect ?? false,
+            allowOther: true
+          }))
+        )
+      if (!batch) {
+        this.emit({
+          type: "update",
+          update: {
+            sessionUpdate: "notice",
+            severity: "warning",
+            title: "Claude asked questions that Kunkodo cannot show"
+          }
+        })
+        return deny("Ask the user in your reply instead.")
+      }
+      return this.wait(id, signal, "question_withdrawn", (finish) => {
+        this.emit({
+          type: "question_requested",
+          toolCallId: id,
+          questions: batch.questions,
+          answer: (outcome) =>
+            Effect.sync(() => {
+              const answers = batch.answers(outcome, (labels) => labels.join(", "))
+              finish(
+                answers
+                  ? { behavior: "allow", updatedInput: { ...raw, answers } }
+                  : deny("Request cancelled.")
+              )
+            })
+        })
+      })
+    }
     // The CLI says this when its own window is the only place to answer: the
     // request needs an answer, or shows a disclosure, that has no place here. It
     // also says it of a call that its check in `auto` refused and left to a
@@ -248,9 +306,30 @@ export class ClaudePermissions {
     ) => Effect.Effect<void>
   ) {
     const { toolCallId: id } = call
+    return this.wait(id, signal, "permission_withdrawn", (finish, pending) => {
+      let answered = false
+      this.emit({
+        type: "permission_requested",
+        ...shown,
+        subject: { type: "tool_call", toolCall: { ...call, status: "paused" } },
+        answer: (outcome) =>
+          Effect.suspend(() => {
+            if (answered || !pending()) return Effect.void
+            answered = true
+            return decide(outcome.outcome === "selected" ? outcome.optionId : undefined, finish)
+          })
+      })
+    })
+  }
+
+  private wait(
+    id: ToolCallId,
+    signal: AbortSignal,
+    withdrawn: "permission_withdrawn" | "question_withdrawn",
+    ask: (finish: (result: PermissionResult) => boolean, pending: () => boolean) => void
+  ) {
     this.pending.get(id)?.()
     return new Promise<PermissionResult>((resolve) => {
-      let answered = false
       const finish = (result: PermissionResult) => {
         if (this.pending.get(id) !== cancel) return false
         this.pending.delete(id)
@@ -260,21 +339,11 @@ export class ClaudePermissions {
       }
       const cancel = () => {
         finish(deny("Request cancelled."))
-        this.emit({ type: "permission_withdrawn", toolCallId: id })
+        this.emit({ type: withdrawn, toolCallId: id })
       }
       this.pending.set(id, cancel)
       signal.addEventListener("abort", cancel, { once: true })
-      this.emit({
-        type: "permission_requested",
-        ...shown,
-        subject: { type: "tool_call", toolCall: { ...call, status: "paused" } },
-        answer: (outcome) =>
-          Effect.suspend(() => {
-            if (answered || this.pending.get(id) !== cancel) return Effect.void
-            answered = true
-            return decide(outcome.outcome === "selected" ? outcome.optionId : undefined, finish)
-          })
-      })
+      ask(finish, () => this.pending.get(id) === cancel)
     })
   }
 }

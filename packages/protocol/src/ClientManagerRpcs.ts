@@ -2,7 +2,14 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
-import { IdempotencyKey, PermissionRequestId, ProjectId, SessionId, UserMessageId } from "./Ids.ts"
+import {
+  IdempotencyKey,
+  PermissionRequestId,
+  QuestionRequestId,
+  ProjectId,
+  SessionId,
+  UserMessageId
+} from "./Ids.ts"
 import {
   AgentCliMissing,
   AgentCliTooOld,
@@ -11,6 +18,9 @@ import {
   GitError,
   InvalidConfigOption,
   InvalidPermissionOption,
+  InvalidQuestionAnswer,
+  QuestionAlreadyAnswered,
+  QuestionRequestNotFound,
   NotGitRepository,
   PermissionAlreadyAnswered,
   PermissionRequestNotFound,
@@ -26,6 +36,7 @@ import {
   WorktreeHasUncommittedChanges
 } from "./ManagerErrors.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
+import { QuestionOutcome, QuestionRequest } from "./Question.ts"
 import {
   AbsolutePath,
   AgentDefaults,
@@ -214,6 +225,21 @@ const SessionRpcs = RpcGroup.make(
   Rpc.make("ListPendingPermissionRequests", {
     payload: { sessionId: SessionId },
     success: Schema.Array(PermissionRequest),
+    error: ReadSessionError
+  }),
+  Rpc.make("ResolveQuestionRequest", {
+    payload: { requestId: QuestionRequestId, outcome: QuestionOutcome },
+    success: Logged,
+    error: Schema.Union([
+      QuestionRequestNotFound,
+      QuestionAlreadyAnswered,
+      InvalidQuestionAnswer,
+      StoreError
+    ])
+  }),
+  Rpc.make("ListPendingQuestionRequests", {
+    payload: { sessionId: SessionId },
+    success: Schema.Struct({ requests: Schema.Array(QuestionRequest) }),
     error: ReadSessionError
   }),
   // Every session of this Agent Manager, for a list: each one as it is, then

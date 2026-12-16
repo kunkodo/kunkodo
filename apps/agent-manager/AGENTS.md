@@ -43,7 +43,7 @@ over WebSocket, its SQLite store, and the browser UI.
   `src/migrations.ts`. Migrations only go forward: add the next id, never edit
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
-- **Stores:** five services over that database, merged as `StoresLive`
+- **Stores:** six services over that database, merged as `StoresLive`
   (`src/Stores.ts`). Nothing else queries it.
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
@@ -66,6 +66,10 @@ over WebSocket, its SQLite store, and the browser UI.
     that cannot be read is dropped with a notice, and the next one is taken.
   - `PermissionStore`: pending and answered permission requests. A request is
     answered once. Recording and answering each log their update.
+  - `QuestionStore`: one row per batch of questions, with the cursors of its
+    request and resolution in the log. A null resolution means it still waits.
+    Resolve once, validating every answer against the stored questions. Recovery
+    cancels by id even when a question cannot be read.
   - `AgentDefaultsStore`: the mode that the engineer chose for the new sessions
     of each agent. It keeps what it is given: the session manager checks it
     against the driver when it is set, and again each time it is used.
@@ -88,8 +92,8 @@ over WebSocket, its SQLite store, and the browser UI.
     failure. `StoreError` carries the operation and the kind of failure; the
     cause is logged here and not sent (`src/StoreFailure.ts`). A transcript
     entry that cannot be decoded is replayed as an error `notice` instead, and
-    the lists of projects, sessions and pending permissions leave such a row
-    out, so that one bad row does not block the rest. Only its id is logged.
+    the lists of projects, sessions and pending requests leave such a row out,
+    so that one bad row does not block the rest. Only its id is logged.
   - A method that reads and then writes, or writes twice, does it in one
     transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
     once that is committed, so wake the subscribers then. Calling it inside
@@ -102,10 +106,10 @@ over WebSocket, its SQLite store, and the browser UI.
 
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
-  `AgentError`. The session manager owns prompt ordering, persistence,
-  permission ids and session state. Give each open process its own scope and
-  consume its events once. Match a withdrawn permission by tool call id. Keep
-  native session ids inside the manager.
+  `AgentError`. The session manager owns prompt ordering, persistence, request
+  ids and session state. Give each open process its own scope and consume its
+  events once. Match a withdrawal by request kind and tool call id. Keep native
+  session ids inside the manager.
   - A driver that gives its process up during a turn sends `retired` before
     `turn_ended`. The manager could otherwise hand the next prompt to it before
     `events` fails.
@@ -183,11 +187,18 @@ over WebSocket, its SQLite store, and the browser UI.
   - No notice or error has a text of the CLI's, since it can name the account:
     `failures` in `ClaudeMessages.ts` has our texts for what failed, and the
     CLI's own notices are dropped. Message and tool call ids are ours (`ownId`).
+  - Questions (`drivers/Questions.ts`) use the same lifetime as permissions.
+    Show only redacted fields. Keep the original keys and option labels in the
+    driver so an answer by position gets back to the right question. Decline
+    duplicate keys and malformed batches with a notice.
+  - Claude's `AskUserQuestion` comes through `canUseTool`. Give the SDK the
+    original input with `answers` keyed by question text, multiple selections
+    joined with a comma and space. Withdrawal comes through the abort signal.
   - `ClaudeDriver` turns off what epic 1 cannot show, as `CodexDriver` does:
-    goals, subagents, questions to the user, background commands and scheduled
-    work. Known limits: a skill with `context: fork` still runs as a subagent,
-    in the foreground, and no setting stops that. So messages with a
-    `parent_tool_use_id` still come. A user who types `/goal` still sets a goal.
+    goals, subagents, background commands and scheduled work. Known limits: a
+    skill with `context: fork` still runs as a subagent, in the foreground, and
+    no setting stops that. So messages with a `parent_tool_use_id` still come. A
+    user who types `/goal` still sets a goal.
   - `CodexDriver.layer` runs `codex app-server` from the installed Codex,
     0.177.4 or newer, one process per session. `KUNKODO_CODEX_PATH` overrides
     the search. `CodexRpc` speaks the protocol, `CodexMessages` maps what Codex
@@ -227,9 +238,25 @@ over WebSocket, its SQLite store, and the browser UI.
     it stop them. If they do not end, the driver ends the process. A process
     that detaches itself into a session of its own lives until the agent process
     is ended.
-  - Two things are from Codex's experimental API: that request, and
-    `allowedApprovalsReviewers` in `configRequirements/read`. Without the
-    second, a reviewer that is ruled out only shows once Codex reports another.
+  - That request and `allowedApprovalsReviewers` in `configRequirements/read`
+    use Codex's experimental API. Without the latter, a reviewer that is ruled
+    out only shows once Codex reports another.
+  - Also experimental: `item/tool/requestUserInput`. Enable
+    `features.default_mode_request_user_input` for new and resumed threads; the
+    tool itself is on by default, and an engineer who turned it off keeps it
+    off. The feature is still under development: on a new Codex version, run the
+    live question test. Codex's collaboration mode stays Default in all our
+    permission modes. Answer once by question id, even for a request marked
+    nonblocking. Never auto-select an answer. `serverRequest/resolved` withdraws
+    it. Codex offers one choice per question, with free text. In 0.177.4 every
+    agent question has `isOther: true`. Decline any batch without that flag,
+    since a fallback MCP approval comes through this method with it false.
+    Decline a batch marked secret because answers go into the log, and the
+    "Install MCP servers?" prompt, which has it false too. Each decline gets its
+    own notice. Codex's separate async tool sends text with no pending request
+    to answer. In 0.177.4 `request_user_input` is offered only through Codex's
+    tool search, while the async tool is offered directly, so Codex may ask in
+    text instead.
   - The text of Codex's errors and warnings can name the account, also the one
     for a failed MCP call. It goes to the debug log, and the user gets a fixed
     text for its kind. What an MCP tool itself answers is shown.
@@ -241,11 +268,11 @@ over WebSocket, its SQLite store, and the browser UI.
     approval, and fails in `workspace-never-ask`. Do not make that folder
     writable: git runs what its configuration and hooks say, outside the
     sandbox.
-  - `CodexDriver` turns off goals, subagents and questions, and declines what no
-    client can answer yet, with a notice: forms of MCP servers, extra
-    permissions, and commands that managed settings keep for a person at Codex.
-    Codex asks for approval of an MCP tool through such a form too, and that one
-    becomes a permission request.
+  - `CodexDriver` turns off goals and subagents, and declines what no client can
+    answer yet, with a notice: forms of MCP servers, extra permissions, and
+    commands that managed settings keep for a person at Codex. Codex asks for
+    approval of an MCP tool through such a form too, and that one becomes a
+    permission request.
   - Known limit: when the sandbox stops a command within moments, Codex reports
     nothing. The transcript then shows neither the command nor what it did
     before it was stopped. In `workspace-never-ask` that is most of them.
@@ -335,8 +362,8 @@ over WebSocket, its SQLite store, and the browser UI.
       repository ignores go without a word.
     - A new way to lose work gets a test in `src/Worktrees.test.ts`, against
       real git.
-- **Sessions:** `SessionManager` has the session and permission operations of
-  `ClientManagerRpcs`, with their success and error types.
+- **Sessions:** `SessionManager` has the session, permission and question
+  operations of `ClientManagerRpcs`, with their success and error types.
   - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
     lock, and, once it has a prompt to run, one runner fiber, which alone opens
     the agent process, starts turns and ends the process. Write to a session
@@ -353,6 +380,9 @@ over WebSocket, its SQLite store, and the browser UI.
     agent takes a config (`starting`), since that may retire it.
   - Prompts that a cancel or a close could not drop are held until it can, or
     until the user sends another.
+  - `requires_action` lasts from the first pending permission or question to the
+    last answer or withdrawal. Cancel, close and turn end cancel both. Never
+    wait on a driver to take an answer while holding the session lock.
   - `UpdateFeed`: the live streams. Subscribers read the log themselves and are
     only woken, so nothing is queued for them. The list of sessions is a stream
     of the same kind, on the sessions' revisions: a wake looks up the highest
@@ -403,9 +433,10 @@ over WebSocket, its SQLite store, and the browser UI.
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `run <command>` or `recall`. It lists two models. A request that it does not
-    know, or one that the driver must not make (`forbid`), fails the test. When
-    `CodexDriver` comes to use more of the protocol, add that to the fake too.
+    `ask`, `run <command>` or `recall`. It lists two models. A request that it
+    does not know, or one that the driver must not make (`forbid`), fails the
+    test. When `CodexDriver` comes to use more of the protocol, add that to the
+    fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
@@ -438,6 +469,8 @@ over WebSocket, its SQLite store, and the browser UI.
       prompt has Claude plan and do nothing, and the one command comes with a
       prompt of its own. Claude could still run something else there. The test
       then fails, but only afterwards.
+  - The question test sends a random code only to its one expected question, and
+    checks that the reply repeats it. Other questions are declined.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.

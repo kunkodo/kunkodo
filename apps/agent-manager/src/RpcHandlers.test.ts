@@ -423,7 +423,11 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
       assert(end?.type === "caught_up")
       assert.isTrue(end.snapshot)
       assert.deepStrictEqual(all.slice(0, -1), [
-        { type: "session", revision: 1, session: { ...first, pendingPermissions: 0 } }
+        {
+          type: "session",
+          revision: 1,
+          session: { ...first, pendingPermissions: 0, pendingQuestions: 0 }
+        }
       ])
 
       // Live, from the cursor: a session that asks for something.

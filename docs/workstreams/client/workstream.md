@@ -44,6 +44,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   choice: 0009.
 - **The session list feed.** A revision per session and a durable cursor across
   restarts: 0010.
+- **Questions from the agent.** Their own updates and calls, answered by option
+  index; Codex's secret questions and its own prompts declined; the gaps between
+  the agents: 0011.
 
 ## Steps
 
@@ -85,6 +88,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   slow; the client joins them for now (0001).
 - Terminals, a separate diff-review pane, browser preview, a file tree,
   attachments and the phone app (0001).
+- **Codex asking in text.** Codex offers its question tool only through tool
+  search, and may use its asynchronous tool, which asks in text, instead. To
+  look at: telling Codex to prefer `request_user_input` (0011).
+- **MCP approvals for Codex** when the engineer turned
+  `features.tool_call_mcp_elicitation` off: they are declined (0011).
+- **Open outcome unions** for permissions and questions (0011).
 - **Projects in the session list feed,** and clearing a session's title (0008,
   0010).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme

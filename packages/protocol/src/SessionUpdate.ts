@@ -1,8 +1,16 @@
 import { Schema, SchemaGetter } from "effect"
 import { ContentBlock, ToolCallContent, ToolCallUpdate } from "./Content.ts"
 import { futureTag, openEnum, unknownType } from "./Extensible.ts"
-import { MessageId, PermissionRequestId, PlanId, ToolCallId, UserMessageId } from "./Ids.ts"
+import {
+  MessageId,
+  PermissionRequestId,
+  QuestionRequestId,
+  PlanId,
+  ToolCallId,
+  UserMessageId
+} from "./Ids.ts"
 import { PermissionOutcome, PermissionRequest } from "./Permission.ts"
+import { QuestionOutcome, QuestionRequest } from "./Question.ts"
 import { Checkout, DisplayName, SessionConfig, SessionState, Timestamp } from "./Session.ts"
 
 const KnownPlan = Schema.Union([
@@ -73,6 +81,12 @@ const KnownUpdate = Schema.Union([
     sessionUpdate: Schema.Literal("permission_resolved"),
     requestId: PermissionRequestId,
     outcome: PermissionOutcome
+  }),
+  Schema.Struct({ sessionUpdate: Schema.Literal("question_request"), request: QuestionRequest }),
+  Schema.Struct({
+    sessionUpdate: Schema.Literal("question_resolved"),
+    requestId: QuestionRequestId,
+    outcome: QuestionOutcome
   }),
   Schema.Struct({ sessionUpdate: Schema.Literal("config_option_update"), config: SessionConfig }),
   Schema.Struct({

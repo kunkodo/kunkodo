@@ -827,8 +827,8 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       const all = yield* sessions.listChanged({ afterRevision: 0, limit: 10 })
       assert.deepStrictEqual(all, {
         sessions: [
-          { revision: 1, session: { ...one, pendingPermissions: 0 } },
-          { revision: 2, session: { ...two, pendingPermissions: 0 } }
+          { revision: 1, session: { ...one, pendingPermissions: 0, pendingQuestions: 0 } },
+          { revision: 2, session: { ...two, pendingPermissions: 0, pendingQuestions: 0 } }
         ],
         revision: 2,
         more: false
@@ -886,8 +886,8 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       assert.deepStrictEqual(
         found.sessions.map(({ session }) => session),
         [
-          { ...(yield* sessions.get(id)), pendingPermissions: 0 },
-          { ...(yield* sessions.get(other.id)), pendingPermissions: 1 }
+          { ...(yield* sessions.get(id)), pendingPermissions: 0, pendingQuestions: 0 },
+          { ...(yield* sessions.get(other.id)), pendingPermissions: 1, pendingQuestions: 0 }
         ]
       )
     })

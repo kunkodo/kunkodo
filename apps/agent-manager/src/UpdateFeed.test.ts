@@ -216,7 +216,8 @@ layer(TestFeed, { buildPerTest: true })("UpdateFeed", (it) => {
       // The session as it is, not what changed about it.
       assert.deepStrictEqual(last.session, {
         ...(yield* sessions.get(one.id)),
-        pendingPermissions: 0
+        pendingPermissions: 0,
+        pendingQuestions: 0
       })
       assert.isDefined(last.session.closedAt)
     })

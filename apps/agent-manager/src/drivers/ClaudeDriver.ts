@@ -118,7 +118,7 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
   dontAsk: {
     name: "Don't ask",
     description:
-      "Never asks you: what your own Claude Code rules and hooks do not allow is refused.",
+      "Never asks for permission. What your own Claude Code rules and hooks do not allow is refused.",
     loosens: false
   },
   auto: {
@@ -129,7 +129,7 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
   },
   bypassPermissions: {
     name: "Full access",
-    description: "Asks nobody: edits and commands run without approval.",
+    description: "Edits and commands run without approval.",
     loosens: true
   }
 }
@@ -169,10 +169,8 @@ const validateConfig = Effect.fn("ClaudeDriver.validateConfig")(function* (confi
 })
 
 // What epic 1 cannot show or answer (decision 0007) is off, as it is for Codex.
-// The environment variable keeps commands in the foreground. Questions need an
-// answer that no client can give yet, so the agent has to ask in its reply.
+// The environment variable keeps commands in the foreground.
 const disallowedTools = [
-  "AskUserQuestion",
   // Goals keep a session working by itself.
   "SetGoal",
   // Subagents: what starts one, under its older name too, and what talks to one.

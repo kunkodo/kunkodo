@@ -3,6 +3,8 @@
 import {
   PermissionOutcome,
   PermissionRequestId,
+  type QuestionOutcome,
+  QuestionRequestId,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -41,6 +43,14 @@ export const ownTransaction =
       )
     )
 
+// The caller's value as it is now, checked and copied without yielding, so
+// that a later change to the object cannot reach the row, split a request's
+// ids, or swap an answer after it was checked.
+export const snapshot = <S extends Schema.Codec<unknown, string>>(json: S, value: S["Type"]) =>
+  Effect.fromResult(Schema.encodeResult(json)(value)).pipe(
+    Effect.flatMap(Schema.decodeEffect(json))
+  )
+
 /** The prompts a cancel or a close dropped, and the notice that says so. */
 export interface DroppedPrompts {
   /** Oldest first. Their content is in the transcript. */
@@ -65,7 +75,7 @@ const droppedNotice = (count: number): SessionUpdate => ({
 
 /**
  * The updates that announce a change to a session's summary (`SessionSummary`):
- * its state, its pending permission requests, its config, title, checkout and
+ * its state, its pending requests, its config, title, checkout and
  * closing. Everything else in a transcript, streamed output above all, leaves
  * the list of sessions as it is.
  */
@@ -73,6 +83,8 @@ const listed = new Set<SessionUpdate["sessionUpdate"]>([
   "state_update",
   "permission_request",
   "permission_resolved",
+  "question_request",
+  "question_resolved",
   "config_option_update",
   "session_info_update"
 ])
@@ -217,5 +229,51 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     )
   })
 
-  return { append, appendExisting, dropPrompts, answerPermission, cancelPermissions }
+  const resolveQuestion = SqlSchema.void({
+    Request: Schema.Struct({ id: QuestionRequestId, cursor: SessionUpdateEnvelope.fields.cursor }),
+    execute: ({ id, cursor }) =>
+      sql`UPDATE question_requests SET resolved = ${cursor} WHERE id = ${id}`
+  })
+
+  /** Only for a request this transaction found pending. */
+  const answerQuestion = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    requestId: QuestionRequestId,
+    outcome: QuestionOutcome,
+    now: number
+  ) {
+    const envelope = yield* appendExisting(
+      sessionId,
+      { sessionUpdate: "question_resolved", requestId, outcome },
+      now
+    )
+    yield* resolveQuestion({ id: requestId, cursor: envelope.cursor })
+    return envelope
+  })
+
+  const pendingQuestions = SqlSchema.findAll({
+    Request: SessionId,
+    Result: Schema.Struct({ id: QuestionRequestId }),
+    execute: (sessionId) => sql`
+      SELECT id FROM question_requests WHERE session_id = ${sessionId} AND resolved IS NULL
+      ORDER BY cursor
+    `
+  })
+
+  // Even a request whose content is unreadable can be cancelled.
+  const cancelQuestions = Effect.fnUntraced(function* (sessionId: SessionId, now: number) {
+    return yield* Effect.forEach(yield* pendingQuestions(sessionId), ({ id }) =>
+      answerQuestion(sessionId, id, { outcome: "cancelled" }, now)
+    )
+  })
+
+  return {
+    append,
+    appendExisting,
+    dropPrompts,
+    answerPermission,
+    cancelPermissions,
+    answerQuestion,
+    cancelQuestions
+  }
 }

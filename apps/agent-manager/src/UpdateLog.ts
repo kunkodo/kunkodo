@@ -21,7 +21,7 @@ import { readableRows, storeFailures } from "./StoreFailure.ts"
  * What `append` takes. The other updates record a change to something a store
  * keeps, so the method that makes the change logs them with it: prompts here
  * with `appendUserMessage`, config, title, closing and checkout in
- * `SessionStore`, and permission requests in `PermissionStore`.
+ * `SessionStore`, permissions in `PermissionStore` and questions in `QuestionStore`.
  */
 export type LoggedUpdate = Exclude<
   SessionUpdate,
@@ -32,6 +32,8 @@ export type LoggedUpdate = Exclude<
       | "session_info_update"
       | "permission_request"
       | "permission_resolved"
+      | "question_request"
+      | "question_resolved"
   }
 >
 

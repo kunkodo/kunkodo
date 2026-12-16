@@ -123,15 +123,16 @@ const shown: Record<Mode, Pick<AgentMode, "name" | "description">> = {
   "workspace-never-ask": {
     name: "Workspace, never ask",
     description:
-      "Works in the session's folder and never asks you: what the sandbox stops fails, usually a commit too. What your own Codex settings allow still runs."
+      "Works in the session's folder without permission prompts. What the sandbox stops fails, usually a commit too. What your own Codex settings allow still runs."
   },
   auto: {
     name: "Auto",
-    description: "As Workspace, but Codex's automatic reviewer answers its requests in your place."
+    description:
+      "As Workspace, but Codex's automatic reviewer answers permission requests in your place."
   },
   "full-access": {
     name: "Full access",
-    description: "No sandbox, and nobody is asked."
+    description: "No sandbox, and no permission prompts."
   }
 }
 /** What a client shows of each mode. One loosens if the standard mode does not allow all of it. */
@@ -153,15 +154,12 @@ const validateConfig = Effect.fn("CodexDriver.validateConfig")(function* (config
 // Work that goes on after a turn has ended is not part of epic 1 (decision
 // 0007): nothing would show it, and nobody could answer its requests. Goals
 // start turns of their own, and subagents can outlive the turn that started
-// them. Questions need an answer that no client can give yet, so Codex has to
-// ask in its reply. The last two would ask for permissions that a request does
-// not show.
+// them. The last two would ask for permissions that a request does not show.
 const turnedOff = {
   "features.goals": false,
   "agents.enabled": false,
   // This one wins over the line above.
   "features.multi_agent_v2": false,
-  "tools.experimental_request_user_input.enabled": false,
   "features.exec_permission_approvals": false,
   "features.request_permissions_tool": false
 }
@@ -608,8 +606,11 @@ const open = (cli: CodexCli) =>
       // Codex runs threads of its own, for a reviewer for example. Their
       // turns and messages are not this session's.
       if (raw.threadId !== threadId) return
-      const handled = handle(method, ids.json(raw), client)
-      const ofTurn = isTurnOf(raw) || method === "turn/completed"
+      // A withdrawal has no turn id, but can follow a request before turn/start
+      // replies. Keep the two in order and match the original RPC id.
+      const resolved = method === "serverRequest/resolved"
+      const handled = handle(method, resolved ? raw : ids.json(raw), client)
+      const ofTurn = isTurnOf(raw) || method === "turn/completed" || resolved
       if (turn && turn.id === undefined && ofTurn) return void turn.early.push(handled)
       yield* handled
     })
@@ -652,6 +653,12 @@ const open = (cli: CodexCli) =>
         ...(options.config.model ? { model: options.config.model } : {}),
         config: {
           ...turnedOff,
+          // Kunkodo's modes control permissions. Codex's collaboration mode
+          // stays Default, where questions need this opt-in. The tool itself
+          // is on by default; an engineer who turned it off keeps it off. The
+          // feature is still under development in Codex 0.177.4: check it,
+          // with the live question test, when Codex has a new version.
+          "features.default_mode_request_user_input": true,
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [
