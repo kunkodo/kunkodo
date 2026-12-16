@@ -252,7 +252,10 @@ const planned = Effect.fnUntraced(function* (
   const events: DriverEvent[] = []
   const permissions = new ClaudePermissions(ids, (e) => events.push(e), {
     modes: () => modes,
-    approved: (mode) => log.push(`approved ${mode}`)
+    approved: (mode, toolUseID) => {
+      log.push(`approved ${mode} with ${toolUseID}`)
+      return mode === "acceptEdits" ? mode : "default"
+    }
   })
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
@@ -315,7 +318,7 @@ it.effect("shows a plan, and asks for the mode to carry it out in", () =>
   })
 )
 
-it.effect("approves a plan only into the mode that the option names, in one step", () =>
+it.effect("approves a plan only with a mode that asks, in one step", () =>
   Effect.gen(function* () {
     for (const mode of all) {
       const { event, log, answer } = yield* planned(all)
@@ -324,10 +327,17 @@ it.effect("approves a plan only into the mode that the option names, in one step
       yield* answer
       // The driver hears of it first: the CLI reports the new mode at once.
       assert.deepStrictEqual(log, [
-        `approved ${mode}`,
+        `approved ${mode} with tool`,
         {
           behavior: "allow",
-          updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
+          // The CLI takes any mode from this unchecked, so never one that asks nobody.
+          updatedPermissions: [
+            {
+              type: "setMode",
+              mode: mode === "acceptEdits" ? mode : "default",
+              destination: "session"
+            }
+          ]
         }
       ])
     }

@@ -52,8 +52,11 @@ export type ModeAfterPlan = keyof typeof approvals
 export interface Plans {
   /** The modes that can follow a plan just now. */
   readonly modes: () => ReadonlyArray<ModeAfterPlan>
-  /** The user chose this one. Called before the CLI hears of it. */
-  readonly approved: (mode: ModeAfterPlan) => void
+  /**
+   * The user chose this one. Called before the CLI hears of it. Returns the
+   * mode that the approval itself may carry: the CLI does not check that one.
+   */
+  readonly approved: (mode: ModeAfterPlan, toolUseID: string) => "default" | "acceptEdits"
 }
 
 export class ClaudePermissions {
@@ -80,7 +83,7 @@ export class ClaudePermissions {
     if (!object(input)) return deny("Request cancelled.")
     const shown = this.ids.text(name)
     const id = ToolCallId.make(ownId(toolUseID))
-    if (name === "ExitPlanMode") return this.plan(id, shown, input, signal)
+    if (name === "ExitPlanMode") return this.plan(id, shown, input, options)
     if (name === "AskUserQuestion")
       return deny("Kunkodo cannot show questions here. Ask the user in your reply instead.")
     // The CLI says this when its own window is the only place to answer: the
@@ -169,7 +172,12 @@ export class ClaudePermissions {
   }
 
   /** Shows a plan, and asks whether Claude may leave plan mode, and for which mode. */
-  private plan(id: ToolCallId, name: string, input: Schema.JsonObject, signal: AbortSignal) {
+  private plan(
+    id: ToolCallId,
+    name: string,
+    input: Schema.JsonObject,
+    { signal, toolUseID }: AskOptions
+  ) {
     const plan = typeof input.plan === "string" ? input.plan : ""
     if (plan)
       this.emit({
@@ -197,15 +205,15 @@ export class ClaudePermissions {
       },
       signal,
       (optionId) => {
-        const mode = modes.find((offered) => offered === optionId)
-        if (!mode)
+        const chosen = modes.find((offered) => offered === optionId)
+        if (!chosen)
           return deny(
             "The user has seen this plan and wants to keep planning. You are still in plan mode. " +
               "End your turn now: the user will say what to change."
           )
-        this.plans.approved(mode)
         // In one step, so that nothing runs in between in a mode that the user
         // did not choose. Without it, the CLI would pick the mode itself.
+        const mode = this.plans.approved(chosen, toolUseID)
         return {
           behavior: "allow",
           updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
