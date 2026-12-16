@@ -113,7 +113,7 @@ export function resultEnd(m: Schema.JsonObject, failure?: string): TurnEnded {
 interface Tool {
   name: string
   input: Schema.JsonObject
-  /** Called by a subagent, whose todo list is not the session's. */
+  /** Called by a skill that runs as a subagent: its todo list is not the session's. */
   nested: boolean
 }
 interface Task {
@@ -155,6 +155,8 @@ export class ClaudeMessages {
    * blocks of a message, so an id can also be split between two of them.
    */
   private readonly held = new Map<string, { readonly text: Held; readonly thoughts: Held }>()
+  /** Calls that are shown as refused already. */
+  private readonly refusals = new Set<string>()
   private lastUsage: number | undefined
   private failure: string | undefined
 
@@ -208,8 +210,38 @@ export class ClaudeMessages {
   }
 
   /** The text has to be ours: the CLI's can name the account, or anything else. */
-  notice(title: string) {
-    this.update({ sessionUpdate: "notice", title, severity: "warning" })
+  notice(title: string, description?: string) {
+    this.update({
+      sessionUpdate: "notice",
+      title,
+      severity: "warning",
+      ...(description ? { description } : {})
+    })
+  }
+
+  /**
+   * A call that Claude Code refused without asking. Its classifier, in `auto`,
+   * gives a reason. The call's result only has that within instructions for the
+   * model, so this takes its place.
+   */
+  refused(m: Schema.JsonObject) {
+    if (m.decision_reason_type !== "classifier" || !text(m.tool_use_id)) return
+    const id = ToolCallId.make(ownId(m.tool_use_id))
+    const reason = text(m.decision_reason) ? `\n${this.ids.text(m.decision_reason)}` : ""
+    this.flush()
+    this.tools.delete(id)
+    this.refusals.add(id)
+    this.fail(id, `Claude's automatic check refused this call.${reason}`)
+  }
+
+  private fail(toolCallId: ToolCallId, why: string) {
+    this.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "failed",
+      rawOutput: why,
+      content: [{ type: "content", content: { type: "text", text: why } }]
+    })
   }
 
   partial(m: Schema.JsonObject) {
@@ -275,8 +307,8 @@ export class ClaudeMessages {
       }
       const thought = b.type === "thinking"
       const value = thought ? b.thinking : b.type === "text" ? b.text : undefined
-      // A subagent's words are for the agent that called it, not the user, and
-      // the CLI's about an error are replaced.
+      // The words of a skill that runs as a subagent are for the agent that
+      // called it, not the user, and the CLI's about an error are replaced.
       if (nested || m.error || typeof value !== "string") continue
       this.tell(msg.id, thought, this.unsent(msg.id, index, thought, value))
     }
@@ -297,6 +329,7 @@ export class ClaudeMessages {
       if (block.type !== "tool_result" || !text(raw.tool_use_id)) continue
       this.flush()
       const id = ToolCallId.make(ownId(raw.tool_use_id))
+      if (this.refusals.has(id) && block.is_error) continue
       const tool = this.tools.get(id)
       this.tools.delete(id)
       const parts = block.content
@@ -426,6 +459,7 @@ export class ClaudeMessages {
     this.streamed.clear()
     this.arrived.clear()
     this.held.clear()
+    this.refusals.clear()
     this.streaming = ""
     this.lastUsage = undefined
     this.failure = undefined

@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { PlanId, type PermissionOutcome as Outcome } from "@kunkodo/protocol"
 import { Effect, Fiber } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
-import { ClaudePermissions } from "./ClaudePermissions.ts"
+import { ClaudePermissions, type ModeAfterPlan } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
 
 const rule: PermissionUpdate = {
@@ -14,13 +14,14 @@ const rule: PermissionUpdate = {
 }
 const ids = new NativeIds()
 ids.add("native-id")
+const noPlans = { modes: () => [], approved: () => assert.fail("no plan was approved") }
 const request = Effect.fn("request")(function* (
   suggestions: PermissionUpdate[],
   name = "Bash",
   more: object = {}
 ) {
   const events: DriverEvent[] = []
-  const permissions = new ClaudePermissions(ids, (e) => events.push(e))
+  const permissions = new ClaudePermissions(ids, (e) => events.push(e), noPlans)
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
     Effect.tryPromise(() =>
@@ -103,7 +104,7 @@ it.effect(
 it.effect("names what allow always grants, and hides native ids in all that it shows", () =>
   Effect.gen(function* () {
     const events: DriverEvent[] = []
-    const permissions = new ClaudePermissions(ids, (e) => events.push(e))
+    const permissions = new ClaudePermissions(ids, (e) => events.push(e), noPlans)
     const answer = yield* Effect.forkChild(
       Effect.tryPromise((signal) =>
         permissions.ask(
@@ -214,27 +215,150 @@ it.effect("refuses what only the user in person may answer, and says so", () =>
   })
 )
 
-it.effect("shows a plan and never approves leaving plan mode", () =>
+it.effect("puts a call to the user that the classifier refused, with its reason", () =>
   Effect.gen(function* () {
-    const events: DriverEvent[] = []
-    const permissions = new ClaudePermissions(ids, (e) => events.push(e))
-    const result = yield* Effect.tryPromise((signal) =>
-      permissions.ask(
-        "ExitPlanMode",
-        { plan: "# Plan" },
-        { toolUseID: "tool", requestId: "req", signal }
-      )
-    )
-    assert.strictEqual(result?.behavior, "deny")
-    assert.deepStrictEqual(events, [
-      {
-        type: "update",
-        update: {
-          sessionUpdate: "plan_update",
-          plan: { type: "markdown", planId: PlanId.make("plan"), content: "# Plan" }
-        }
+    const decisionReason = "3 actions were blocked in native-id."
+    const refused = { decisionReasonType: "classifier", decisionReason, description: "Makes a" }
+    const r = yield* request([rule], "Bash", refused)
+    const [event] = r.events
+    if (event?.type !== "permission_requested") return assert.fail("not asked")
+    assert.strictEqual(event.description, "Makes a\n\n3 actions were blocked in [session].")
+    yield* r.respond(selected("allow_once"))
+    assert.strictEqual((yield* r.result)?.behavior, "allow")
+
+    // Only a person may answer this one, and for this call alone.
+    const forPerson = yield* request([rule], "Bash", { ...refused, ...inPerson })
+    assert.deepStrictEqual(forPerson.options, ["reject_once", "allow_once"])
+    yield* forPerson.respond(selected("allow_once"))
+    assert.strictEqual((yield* forPerson.result)?.behavior, "allow")
+
+    const unchecked = yield* request([rule], "Bash", { autoModeUnchecked: true })
+    const [asked] = unchecked.events
+    if (asked?.type !== "permission_requested") return assert.fail("not asked")
+    assert.match(asked.description ?? "", /could not look at this call/)
+    yield* unchecked.respond({ outcome: "cancelled" })
+  })
+)
+
+/** What the CLI always says of a plan, and the SDK leaves out of its types. */
+const inPerson: object = { requiresUserInteraction: true }
+/** A plan that is put to the user. */
+const planned = Effect.fnUntraced(function* (
+  modes: ReadonlyArray<ModeAfterPlan>,
+  input: Record<string, unknown> = { plan: "# Plan for native-id" }
+) {
+  // What happened, in its order.
+  const log: unknown[] = []
+  const events: DriverEvent[] = []
+  const permissions = new ClaudePermissions(ids, (e) => events.push(e), {
+    modes: () => modes,
+    approved: (mode) => log.push(`approved ${mode}`)
+  })
+  const abort = new AbortController()
+  const answer = yield* Effect.forkChild(
+    Effect.tryPromise(() =>
+      permissions
+        .ask("ExitPlanMode", input, {
+          toolUseID: "tool",
+          requestId: "req",
+          signal: abort.signal,
+          ...inPerson
+        })
+        .then((result) => {
+          log.push(result)
+          return result
+        })
+    ),
+    { startImmediately: true }
+  )
+  const event = events.at(-1)
+  if (event?.type !== "permission_requested") return assert.fail("not asked")
+  return { log, events, event, abort, permissions, answer: Fiber.join(answer) }
+})
+const all = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
+
+it.effect("shows a plan, and asks for the mode to carry it out in", () =>
+  Effect.gen(function* () {
+    const { events, event } = yield* planned(all)
+    const content = "# Plan for [session]"
+    assert.deepStrictEqual(events[0], {
+      type: "update",
+      update: {
+        sessionUpdate: "plan_update",
+        plan: { type: "markdown", planId: PlanId.make("plan"), content }
       }
+    })
+    assert.lengthOf(events, 2)
+    assert.strictEqual(event.subject.type, "tool_call")
+    assert.strictEqual(event.subject.toolCall.kind, "switch_mode")
+    assert.deepStrictEqual(event.subject.toolCall.content, [
+      { type: "content", content: { type: "text", text: content } }
     ])
+    assert.deepStrictEqual(
+      event.options.map(({ kind, name }) => [kind, name]),
+      [
+        ["reject_once", "Keep planning"],
+        ["allow_once", "Approve, and ask before edits and commands"],
+        ["allow_always", "Approve, and accept edits"],
+        ["allow_always", "Approve, and let Claude decide what needs approval"],
+        ["allow_always", "Approve, and go back to full access"]
+      ]
+    )
+    // Without a text there is still something to decide.
+    const empty = yield* planned(["default"], {})
+    assert.lengthOf(empty.events, 1)
+    assert.match(empty.event.description ?? "", /sent no plan/)
+    assert.deepStrictEqual(
+      empty.event.options.map(({ optionId }) => optionId),
+      ["reject_once", "default"]
+    )
+  })
+)
+
+it.effect("approves a plan only into the mode that the option names, in one step", () =>
+  Effect.gen(function* () {
+    for (const mode of all) {
+      const { event, log, answer } = yield* planned(all)
+      yield* event.answer(selected(mode))
+      yield* event.answer(selected("default"))
+      yield* answer
+      // The driver hears of it first: the CLI reports the new mode at once.
+      assert.deepStrictEqual(log, [
+        `approved ${mode}`,
+        {
+          behavior: "allow",
+          updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
+        }
+      ])
+    }
+  })
+)
+
+it.effect("approves nothing without an option that was offered", () =>
+  Effect.gen(function* () {
+    for (const outcome of [
+      selected("reject_once"),
+      selected("auto"),
+      selected("allow_once"),
+      selected("toString"),
+      { outcome: "cancelled" } as const
+    ]) {
+      const { event, log, answer } = yield* planned(["default", "acceptEdits"])
+      yield* event.answer(outcome)
+      const result = yield* answer
+      assert.strictEqual(result?.behavior, "deny")
+      if (result?.behavior === "deny") assert.match(result.message, /still in plan mode.*End your/)
+      assert.lengthOf(log, 1)
+    }
+    for (const how of ["abort", "withdraw"] as const) {
+      const { event, events, log, abort, permissions, answer } = yield* planned(all)
+      if (how === "abort") abort.abort()
+      else permissions.withdraw()
+      yield* event.answer(selected("auto"))
+      assert.strictEqual((yield* answer)?.behavior, "deny")
+      assert.strictEqual(events.at(-1)?.type, "permission_withdrawn")
+      assert.lengthOf(log, 1)
+    }
   })
 )
 

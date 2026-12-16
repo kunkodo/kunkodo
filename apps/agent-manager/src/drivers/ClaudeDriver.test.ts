@@ -211,15 +211,13 @@ test("uses the installed executable, sends context by hook and reuses one query"
         assert.equal((yield* sdk.received(2)).length, 2)
       })
     )
-    assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
+    // In plan mode it asks before a turn whether the CLI would go to `auto`.
+    assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "auto", "plan", "close"])
   }))
 
 test("rejects unknown modes and broken model names before control requests", (_, driver) =>
   Effect.gen(function* () {
-    assert.equal(
-      (yield* Effect.flip(driver.validateConfig({ mode: "bypassPermissions" }))).configId,
-      "mode"
-    )
+    assert.equal((yield* Effect.flip(driver.validateConfig({ mode: "yolo" }))).configId, "mode")
     assert.equal(
       (yield* Effect.flip(driver.validateConfig({ mode: "default", model: " " }))).configId,
       "model"
@@ -591,42 +589,46 @@ test("a message from before a change was confirmed does not undo it", (sdk, driv
 test("a change ends in the mode the CLI named last, whatever is handled first", (sdk, driver) =>
   Effect.gen(function* () {
     const reports = [undefined, "auto", "acceptEdits", "plan", "default"]
-    for (const before of reports)
-      for (const during of reports)
-        for (const after of reports)
-          for (const late of after ? [false, true] : [false]) {
-            const which = JSON.stringify({ before, during, after, late })
-            const session = yield* driver.open({ ...openOptions, config: { mode: "plan" } })
-            // The mode the CLI really is in.
-            let actual = "plan"
-            const report = (mode: string | undefined) => {
-              if (!mode) return
-              actual = mode
-              sdk.reports(mode)
-            }
-            let first = true
-            sdk.setMode = async (mode) => {
-              if (first) report(during)
-              actual = mode
-              return { mode }
-            }
-            sdk.afterMode = () => {
-              if (first && late) queueMicrotask(() => report(after))
-              else if (first) report(after)
-              first = false
-            }
-            report(before)
-            const taken = yield* session.setConfig({ mode: "default" })
-            yield* session.startTurn(turn)
-            sdk.output.enqueue(ok)
-            const modes = (yield* untilEnd(session)).flatMap((event) =>
-              event.type === "config_changed" ? [event.config.mode] : []
-            )
-            // Restoring can take the driver more than this one change.
-            assert.equal(modes.at(-1) ?? "plan", actual, which)
-            assert.notEqual(actual, "auto", which)
-            assert.equal(taken.mode, actual, which)
+    const sweep = ["default", "auto"].flatMap((to) =>
+      reports.flatMap((before) => reports.map((during) => ({ to, before, during })))
+    )
+    for (const { to, before, during } of sweep)
+      for (const after of reports)
+        for (const late of after ? [false, true] : [false]) {
+          const which = JSON.stringify({ to, before, during, after, late })
+          const session = yield* driver.open({ ...openOptions, config: { mode: "plan" } })
+          // The mode the CLI really is in.
+          let actual = "plan"
+          const report = (mode: string | undefined) => {
+            if (!mode) return
+            actual = mode
+            sdk.reports(mode)
           }
+          let first = true
+          sdk.setMode = async (mode) => {
+            if (first) report(during)
+            actual = mode
+            return { mode }
+          }
+          sdk.afterMode = () => {
+            if (first && late) queueMicrotask(() => report(after))
+            else if (first) report(after)
+            first = false
+          }
+          report(before)
+          const taken = yield* session.setConfig({ mode: to })
+          yield* session.startTurn(turn)
+          sdk.output.enqueue(ok)
+          const modes = (yield* untilEnd(session)).flatMap((event) =>
+            event.type === "config_changed" ? [event.config.mode] : []
+          )
+          // Restoring can take the driver more than this one change.
+          assert.equal(modes.at(-1) ?? "plan", actual, which)
+          // Only the user's choice leads there, and what the CLI says after it
+          // has confirmed that may lead away again.
+          assert.equal(actual === "auto", to === "auto" && (after ?? "auto") === "auto", which)
+          assert.equal(taken.mode, actual, which)
+        }
   }))
 
 test("gives up a process whose answer to a change never showed in its output", (sdk, driver) =>
@@ -696,6 +698,441 @@ test("a mode that is not offered, reported during a change, is set back after it
       model: "opus"
     })
     assert.deepEqual(sdk.calls.slice(3), ["plan", "default"])
+  }))
+
+// ── The modes that only the user chooses ────────────────────────────────────
+
+const unasked = ["auto", "bypassPermissions"] as const
+/** What the CLI answers when it was not started for full access. */
+const notLaunched =
+  "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"
+const disabled = (mode: string) =>
+  `Cannot set permission mode to ${mode}: it is disabled by settings`
+/** Has the CLI refuse some modes, in its own words. */
+const refusing = (sdk: TestSdk, refusals: Record<string, string>) => {
+  sdk.setMode = async (mode) => {
+    const refusal = refusals[mode]
+    if (refusal !== undefined) throw new Error(refusal)
+    return { mode }
+  }
+}
+const configs = (events: ReadonlyArray<DriverEvent>) =>
+  events.flatMap((e) => (e.type === "config_changed" ? [e.config.mode] : []))
+const noticed = (events: ReadonlyArray<DriverEvent>) =>
+  events.flatMap((e) =>
+    e.type === "update" && e.update.sessionUpdate === "notice" ? [e.update.title] : []
+  )
+
+test("takes the modes that ask nobody when the user chooses them", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of unasked) {
+      assert.equal(yield* driver.validateConfig({ mode }), undefined)
+      // By the config that a session starts with.
+      const session = yield* driver.open({ ...openOptions, config: { mode } })
+      assert.equal(sdk.options.permissionMode, mode)
+      yield* session.startTurn(turn)
+      sdk.output.enqueue({ type: "system", subtype: "init", permissionMode: mode })
+      sdk.output.enqueue(ok)
+      assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+      // And back, at once.
+      assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+      assert.deepEqual(yield* session.setConfig({ mode }), { mode })
+      yield* session.startTurn(turn)
+      sdk.output.enqueue(ok)
+      const events = yield* untilEnd(session)
+      assert.deepEqual(configs(events), ["default", mode])
+      assert.equal(events.length, 3)
+    }
+  }))
+
+test("a mode that asks nobody is undone when the user did not choose it", (sdk, driver) =>
+  Effect.gen(function* () {
+    const others = { auto: "bypassPermissions", bypassPermissions: "auto" } as const
+    for (const mode of unasked)
+      for (const from of ["default", "plan", others[mode]] as const)
+        for (const how of ["init", "status", "hook"]) {
+          const which = `${from} to ${mode} by ${how}`
+          const session = yield* driver.open({ ...openOptions, config: { mode: from } })
+          yield* session.startTurn(turn)
+          sdk.calls = []
+          if (how === "hook") yield* Effect.promise(() => sdk.hook({ permission_mode: mode }))
+          else sdk.output.enqueue({ type: "system", subtype: how, permissionMode: mode })
+          sdk.output.enqueue(ok)
+          const events = yield* untilEnd(session)
+          assert.deepEqual(sdk.calls, [from], which)
+          assert.deepEqual(configs(events), [], which)
+          assert.deepEqual(noticed(events), [
+            `Claude Code switched to the permission mode "${mode}", which you did not choose. It is back in "${from}".`
+          ])
+        }
+  }))
+
+test("a choice counts once: what comes after it is undone", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of unasked) {
+      const session = yield* driver.open({ ...openOptions, config: { mode: "bypassPermissions" } })
+      yield* session.setConfig({ mode })
+      yield* session.setConfig({ mode: "default" })
+      yield* session.startTurn(turn)
+      sdk.reports(mode)
+      sdk.output.enqueue(ok)
+      const events = yield* untilEnd(session)
+      assert.equal(configs(events).at(-1), "default")
+      assert.equal(noticed(events).length, 1)
+      // Nor does a choice count that the CLI refused.
+      refusing(sdk, { [mode]: disabled(mode) })
+      yield* Effect.flip(session.setConfig({ mode }))
+      refusing(sdk, {})
+      yield* session.startTurn(turn)
+      sdk.reports(mode)
+      sdk.output.enqueue(ok)
+      const after = yield* untilEnd(session)
+      assert.deepEqual([configs(after), noticed(after).length], [[], 1])
+    }
+  }))
+
+test("only a process that is opened for full access may go there", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "plan", "dontAsk", "auto"]) {
+      yield* driver.open({ ...openOptions, config: { mode } })
+      assert.ok(!("allowDangerouslySkipPermissions" in sdk.options), mode)
+    }
+    yield* driver.open({ ...openOptions, config: { mode: "bypassPermissions" } })
+    assert.equal(sdk.options.allowDangerouslySkipPermissions, true)
+  }))
+
+test("a change to full access waits for a new process", (sdk, driver) =>
+  Effect.gen(function* () {
+    const full = { mode: "bypassPermissions" }
+    refusing(sdk, { bypassPermissions: notLaunched })
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    assert.deepEqual(yield* session.setConfig(full), full)
+    assert.deepEqual(yield* session.setConfig(full), full)
+    // The running turn goes on in the mode it has, and this is not news.
+    sdk.reports("default")
+    sdk.output.enqueue(says("still here"))
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["config_changed", "retired", "update", "update", "turn_ended"]
+    )
+    assert.deepEqual([configs(events), texts(events)], [[full.mode], ["still here"]])
+    assert.deepEqual(noticed(events), ["The change applies from the next turn"])
+    assert.match((yield* Effect.flip(session.startTurn(turn))).message, /new process/)
+    assert.equal(sdk.inputs.length, 1)
+    // The user thinks again. The process stays retired.
+    assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+    assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
+    assert.deepEqual(yield* session.setConfig(full), full)
+    yield* Effect.flip(session.startTurn(turn))
+    sdk.output.close()
+    const rest = (yield* untilFailure(session)).events
+    assert.deepEqual(configs(rest), ["default", "plan", full.mode])
+    assert.equal(rest.length, 3)
+  }))
+
+test("keeps the mode when the next one is ruled out, and says so in fixed words", (sdk, driver) =>
+  Effect.gen(function* () {
+    refusing(sdk, { auto: disabled("auto"), bypassPermissions: disabled("bypassPermissions") })
+    const session = yield* driver.open({ ...openOptions, config: { mode: "acceptEdits" } })
+    for (const mode of unasked) {
+      const error = yield* Effect.flip(session.setConfig({ mode }))
+      assert.ok(error._tag === "AgentError")
+      assert.match(error.message, /does not allow .* here\..*rule it out/)
+      assert.ok(!error.message.includes("Cannot set"))
+    }
+    yield* session.startTurn(turn)
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+  }))
+
+test("returns the mode that is left when a new model rules out the old one", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "auto" } })
+    sdk.setModel = async () => sdk.reports("default")
+    const kept = { mode: "default", model: "old" }
+    assert.deepEqual(yield* session.setConfig({ mode: "auto", model: "old" }), kept)
+    assert.deepEqual(sdk.calls, ["query", "old"])
+  }))
+
+test("does not open in a mode that is ruled out, and says so in fixed words", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of unasked)
+      // The CLI starts in another one, which can be the one the engineer prefers.
+      for (const instead of ["default", "auto", "bypassPermissions"]) {
+        if (instead === mode) continue
+        sdk.handshake = { current_permission_mode: instead }
+        refusing(sdk, { [mode]: disabled(mode) })
+        const error = yield* Effect.flip(driver.open({ ...openOptions, config: { mode } }))
+        assert.ok(error._tag === "AgentError")
+        assert.match(error.message, /does not allow .* here\..*Choose another mode/)
+        assert.equal(sdk.calls.at(-1), "close")
+      }
+  }))
+
+test("says that full access does not start as root", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { getuid } = process
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (getuid) process.getuid = getuid
+      })
+    )
+    refuse(sdk, "Claude Code process exited with code 1")
+    for (const [uid, mode, says] of [
+      [0, "bypassPermissions", true],
+      [0, "default", false],
+      [501, "bypassPermissions", false]
+    ] as const) {
+      process.getuid = () => uid
+      const error = yield* Effect.flip(driver.open({ ...openOptions, config: { mode } }))
+      assert.ok(error._tag === "AgentError")
+      assert.equal(error.message.includes("as root"), says)
+    }
+  }))
+
+// ── Plans ───────────────────────────────────────────────────────────────────
+
+/** Has Claude hand in a plan, and takes what the session reports up to the request. */
+const submitPlan = Effect.fnUntraced(function* (sdk: TestSdk, session: DriverSession) {
+  const answer = yield* asked(sdk, { requiresUserInteraction: true } as object, "ExitPlanMode")
+  const events = yield* Stream.runCollect(
+    Stream.takeUntil(session.events, (e) => e.type === "permission_requested")
+  )
+  const request = events.at(-1)
+  if (request?.type !== "permission_requested") return assert.fail("not asked")
+  return { answer, events, request, modes: request.options.slice(1).map((o) => o.optionId) }
+})
+const inPlan = { ...openOptions, config: { mode: "plan" } }
+
+test("approving a plan changes the mode with the call, and shows it", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "auto"] as const) {
+      const session = yield* driver.open(inPlan)
+      yield* session.startTurn(turn)
+      const { answer, request } = yield* submitPlan(sdk, session)
+      sdk.calls = []
+      yield* request.answer({ outcome: "selected", optionId: mode })
+      assert.deepEqual(yield* Fiber.join(answer), {
+        behavior: "allow",
+        updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
+      })
+      // Not by a second request, which would leave a moment in between.
+      assert.deepEqual(sdk.calls, [])
+      sdk.reports(mode)
+      sdk.output.enqueue(ok)
+      assert.deepEqual(yield* untilEnd(session), [
+        { type: "config_changed", config: { mode } },
+        { type: "turn_ended", stopReason: "end_turn" }
+      ])
+    }
+  }))
+
+test("approving a plan into one mode allows no other, and only then", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const [optionId, then, kept] of [
+      ["default", "auto", "default"],
+      ["acceptEdits", "bypassPermissions", "acceptEdits"],
+      ["auto", "bypassPermissions", "auto"],
+      ["reject_once", "auto", "plan"]
+    ] as const) {
+      const session = yield* driver.open(inPlan)
+      yield* session.startTurn(turn)
+      const { request } = yield* submitPlan(sdk, session)
+      yield* request.answer({ outcome: "selected", optionId })
+      if (kept !== "plan") sdk.reports(kept)
+      sdk.reports(then)
+      sdk.output.enqueue(ok)
+      const events = yield* untilEnd(session)
+      assert.deepEqual(configs(events), kept === "plan" ? [] : [kept])
+      assert.match(noticed(events).join(), new RegExp(`"${then}", which you did not.*"${kept}"`))
+    }
+    // Nor does it allow the same one again, once the user has left it.
+    const left = yield* driver.open(inPlan)
+    yield* left.startTurn(turn)
+    const approval = (yield* submitPlan(sdk, left)).request
+    yield* approval.answer({ outcome: "selected", optionId: "auto" })
+    sdk.reports("auto")
+    yield* left.setConfig({ mode: "default" })
+    sdk.reports("auto")
+    sdk.output.enqueue(ok)
+    const since = yield* untilEnd(left)
+    assert.deepEqual([configs(since), noticed(since).length], [["auto", "default"], 1])
+    // A choice that led nowhere does not outlive its turn.
+    const session = yield* driver.open(inPlan)
+    yield* session.startTurn(turn)
+    const { request } = yield* submitPlan(sdk, session)
+    yield* request.answer({ outcome: "selected", optionId: "auto" })
+    sdk.output.enqueue(ok)
+    yield* untilEnd(session)
+    yield* session.startTurn(turn)
+    sdk.reports("auto")
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.deepEqual([configs(events), noticed(events).length], [[], 1])
+  }))
+
+const openIn = (driver: AgentDriver, mode: string) =>
+  driver.open({ ...openOptions, config: { mode } })
+test("offers a plan only the modes that there are", (sdk, driver) =>
+  Effect.gen(function* () {
+    const offered = Effect.fnUntraced(function* (
+      session: DriverSession,
+      more: Effect.Effect<unknown, unknown> = Effect.void
+    ) {
+      yield* session.startTurn(turn)
+      yield* more
+      const { modes, request } = yield* submitPlan(sdk, session)
+      yield* request.answer({ outcome: "cancelled" })
+      sdk.output.enqueue(ok)
+      yield* untilEnd(session)
+      return modes
+    })
+    const always = ["default", "acceptEdits"]
+    const toPlan = Effect.sync(() => sdk.reports("plan"))
+
+    assert.deepEqual(yield* offered(yield* openIn(driver, "plan")), [...always, "auto"])
+    // Claude goes to plan mode by itself, and the CLI was not asked before.
+    assert.deepEqual(yield* offered(yield* openIn(driver, "default"), toPlan), always)
+    // It was in `auto` before that, so there is one.
+    const fromAuto = Effect.sync(() => ["auto", "plan"].forEach((mode) => sdk.reports(mode)))
+    assert.deepEqual(yield* offered(yield* openIn(driver, "auto"), fromAuto), [...always, "auto"])
+
+    const full = yield* openIn(driver, "bypassPermissions")
+    yield* full.setConfig({ mode: "plan" })
+    assert.deepEqual(yield* offered(full), [...always, "auto", "bypassPermissions"])
+    // It was in another mode since.
+    yield* full.setConfig({ mode: "default" })
+    yield* full.setConfig({ mode: "plan" })
+    assert.deepEqual(yield* offered(full), [...always, "auto"])
+
+    // What rules a mode out can change, so it asks before each turn.
+    const session = yield* openIn(driver, "plan")
+    refusing(sdk, { auto: disabled("auto") })
+    assert.deepEqual(yield* offered(session), always)
+    refusing(sdk, {})
+    assert.deepEqual(yield* offered(session), [...always, "auto"])
+  }))
+
+test("asks whether there is auto without going there for long, or saying so", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(inPlan)
+    // As the CLI does: the answer, then a report.
+    sdk.afterMode = () => {
+      const mode = sdk.calls.at(-1)
+      if (mode) sdk.reports(mode)
+    }
+    yield* session.startTurn(turn)
+    assert.deepEqual(sdk.calls, ["query", "auto", "plan"])
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+
+    // A CLI that stays there gets no prompt.
+    for (const stays of [async () => ({ mode: "auto" as const }), never]) {
+      const stuck = yield* driver.open(inPlan)
+      const prompts = sdk.inputs.length
+      sdk.setMode = stays
+      sdk.afterMode = () => {}
+      const starting = yield* Effect.forkChild(Effect.flip(stuck.startTurn(turn)), {
+        startImmediately: true
+      })
+      yield* settle
+      yield* TestClock.adjust("15 seconds")
+      assert.equal((yield* Fiber.join(starting))._tag, "AgentError")
+      const { events } = yield* untilFailure(stuck)
+      assert.deepEqual(configs(events), [])
+      assert.equal(sdk.inputs.length, prompts)
+    }
+  }))
+
+test("a plan that is kept, cancelled or interrupted leaves the session in plan mode", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const how of ["keep", "cancel", "interrupt", "close"] as const) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* driver.open(inPlan)
+          yield* session.startTurn(turn)
+          const { answer, request } = yield* submitPlan(sdk, session)
+          if (how === "keep")
+            yield* request.answer({ outcome: "selected", optionId: "reject_once" })
+          if (how === "cancel") yield* request.answer({ outcome: "cancelled" })
+          if (how === "interrupt") yield* session.interrupt
+          if (how === "close") sdk.output.close()
+          else sdk.output.enqueue(ok)
+          const events = yield* how === "close"
+            ? Effect.map(untilFailure(session), (failed) => failed.events)
+            : untilEnd(session)
+          assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+          // Too late, or a second time.
+          yield* request.answer({ outcome: "selected", optionId: "auto" })
+          const ends = how === "interrupt" || how === "close"
+          assert.deepEqual(
+            events.map((e) => e.type),
+            [...(ends ? ["permission_withdrawn"] : []), "turn_ended"],
+            how
+          )
+          assert.deepEqual(configs(events), [])
+        })
+      )
+    }
+  }))
+
+test("a plan's mode is the last word, also after a choice for the next process", (sdk, driver) =>
+  Effect.gen(function* () {
+    refusing(sdk, { bypassPermissions: notLaunched })
+    const session = yield* driver.open(inPlan)
+    yield* session.startTurn(turn)
+    const { request } = yield* submitPlan(sdk, session)
+    yield* session.setConfig({ mode: "bypassPermissions" })
+    yield* request.answer({ outcome: "selected", optionId: "default" })
+    sdk.reports("default")
+    sdk.output.enqueue(ok)
+    assert.deepEqual(configs(yield* untilEnd(session)), ["bypassPermissions", "default"])
+  }))
+
+test("turns off questions, background and scheduled work", (sdk, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(openOptions)
+    assert.deepEqual(sdk.options.disallowedTools, [
+      "AskUserQuestion",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "Monitor",
+      "ScheduleWakeup",
+      "Workflow"
+    ])
+    assert.equal(sdk.options.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1")
+    assert.equal(sdk.options.askWhenAutoModeCannotCheck, true)
+  }))
+
+test("a call that the classifier refused does not read as running", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "auto" } })
+    yield* session.startTurn(turn)
+    const use = { type: "tool_use", id: "call", name: "Bash", input: { command: "rm a" } }
+    sdk.output.enqueue({ type: "assistant", message: { id: "reply", content: [use] } })
+    sdk.output.enqueue({
+      type: "system",
+      subtype: "permission_denied",
+      tool_use_id: "call",
+      decision_reason_type: "classifier",
+      decision_reason: "Deletes a."
+    })
+    sdk.output.enqueue(ok)
+    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+      { update: { toolCallId: ownId("call"), status: "in_progress" } },
+      {
+        update: {
+          toolCallId: ownId("call"),
+          status: "failed",
+          rawOutput: "Claude's automatic check refused this call.\nDeletes a."
+        }
+      },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 test("idle process exit fails the stream without inventing a turn", (sdk, driver) =>

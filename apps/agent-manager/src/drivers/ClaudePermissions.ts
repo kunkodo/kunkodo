@@ -1,10 +1,5 @@
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
-import {
-  PlanId,
-  ToolCallId,
-  type PermissionOutcome,
-  type PermissionRequest
-} from "@kunkodo/protocol"
+import { PlanId, ToolCallId, type PermissionRequest, type ToolCallUpdate } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { toolCall } from "./ClaudeMessages.ts"
@@ -33,21 +28,44 @@ const rules = (updates: PermissionUpdate[]) =>
     .join(", ")
 // The SDK passes these on without saying so in its types.
 const inPersonOnly = Schema.is(Schema.Struct({ requiresUserInteraction: Schema.Literal(true) }))
+const refusedByCheck = Schema.is(
+  Schema.Struct({ decisionReasonType: Schema.Literal("classifier") })
+)
 const askOnly = ["serverPolicyAskOnly", "planFloorAskOnly", "checkedCallAskOnly"]
-const grantsMayAnswer = (options: Parameters<CanUseTool>[2]) =>
+type AskOptions = Parameters<CanUseTool>[2]
+const grantsMayAnswer = (options: AskOptions) =>
+  !inPersonOnly(options) &&
   !options.suppressAlwaysAllowRule &&
   !options.autoModeUnchecked &&
   !Object.entries(options).some(([name, value]) => askOnly.includes(name) && value === true)
 const deny = (message: string): PermissionResult => ({ behavior: "deny", message })
 
+type Option = PermissionRequest["options"][number]
+/** What approving a plan can lead to: each choice names the mode that follows. */
+const approvals = {
+  default: { kind: "allow_once", name: "Approve, and ask before edits and commands" },
+  acceptEdits: { kind: "allow_always", name: "Approve, and accept edits" },
+  auto: { kind: "allow_always", name: "Approve, and let Claude decide what needs approval" },
+  bypassPermissions: { kind: "allow_always", name: "Approve, and go back to full access" }
+} as const
+export type ModeAfterPlan = keyof typeof approvals
+export interface Plans {
+  /** The modes that can follow a plan just now. */
+  readonly modes: () => ReadonlyArray<ModeAfterPlan>
+  /** The user chose this one. Called before the CLI hears of it. */
+  readonly approved: (mode: ModeAfterPlan) => void
+}
+
 export class ClaudePermissions {
   private readonly pending = new Map<string, () => void>()
   private readonly ids: NativeIds
   private readonly emit: (event: DriverEvent) => void
+  private readonly plans: Plans
 
-  constructor(ids: NativeIds, emit: (event: DriverEvent) => void) {
+  constructor(ids: NativeIds, emit: (event: DriverEvent) => void, plans: Plans) {
     this.ids = ids
     this.emit = emit
+    this.plans = plans
   }
 
   withdraw() {
@@ -61,25 +79,16 @@ export class ClaudePermissions {
     const input = this.ids.json(raw)
     if (!object(input)) return deny("Request cancelled.")
     const shown = this.ids.text(name)
-    if (name === "ExitPlanMode") {
-      if (typeof input.plan === "string" && input.plan)
-        this.emit({
-          type: "update",
-          update: {
-            sessionUpdate: "plan_update",
-            plan: { type: "markdown", planId: PlanId.make("plan"), content: input.plan }
-          }
-        })
-      return deny(
-        "Kunkodo has shown this plan to the user. It is not approved yet, and you cannot " +
-          "leave plan mode yourself: the user does that. End your turn now."
-      )
-    }
+    const id = ToolCallId.make(ownId(toolUseID))
+    if (name === "ExitPlanMode") return this.plan(id, shown, input, signal)
     if (name === "AskUserQuestion")
       return deny("Kunkodo cannot show questions here. Ask the user in your reply instead.")
     // The CLI says this when its own window is the only place to answer: the
-    // request needs an answer, or shows a disclosure, that has no place here.
-    if (inPersonOnly(options)) {
+    // request needs an answer, or shows a disclosure, that has no place here. It
+    // also says it of a call that its check in `auto` refused and left to a
+    // person. Here that is the user, who answers each request in person.
+    const refused = refusedByCheck(options)
+    if (inPersonOnly(options) && !refused) {
       this.emit({
         type: "update",
         update: {
@@ -95,7 +104,6 @@ export class ClaudePermissions {
           "has none. Do not try again. Tell the user what you wanted to do."
       )
     }
-    const id = ToolCallId.make(ownId(toolUseID))
     // The CLI may mix a specific allow rule with a directory grant and a
     // mode switch. Only the allow rule authorizes this particular tool. One for
     // the whole tool would also allow calls that look nothing like this one.
@@ -133,40 +141,111 @@ export class ClaudePermissions {
           ]
         : [])
     ]
+    const { description, decisionReason: why } = options
+    // In `auto`, why the user is asked after all.
+    const asksNow = options.autoModeUnchecked
+      ? "Claude's automatic check could not look at this call, so it is for you to decide."
+      : refused
+        ? why
+        : undefined
+    const about = asksNow
+      ? [description, asksNow].filter(Boolean).join("\n\n")
+      : (description ?? why)
+    return this.request(
+      {
+        title: this.ids.text(options.title || "Allow " + shown + "?"),
+        ...(about ? { description: this.ids.text(about) } : {}),
+        toolCall: toolCall(id, shown, input),
+        options: choices
+      },
+      signal,
+      (optionId) => {
+        if (optionId === "allow_once") return { behavior: "allow" }
+        if (optionId === "allow_always" && updates.length)
+          return { behavior: "allow", updatedPermissions: updates }
+        return deny("The user declined this tool call.")
+      }
+    )
+  }
+
+  /** Shows a plan, and asks whether Claude may leave plan mode, and for which mode. */
+  private plan(id: ToolCallId, name: string, input: Schema.JsonObject, signal: AbortSignal) {
+    const plan = typeof input.plan === "string" ? input.plan : ""
+    if (plan)
+      this.emit({
+        type: "update",
+        update: {
+          sessionUpdate: "plan_update",
+          plan: { type: "markdown", planId: PlanId.make("plan"), content: plan }
+        }
+      })
+    const modes = this.plans.modes()
+    return this.request(
+      {
+        title: "Approve this plan?",
+        description: plan
+          ? "Claude starts on it once you approve, in the mode that you choose."
+          : "Claude sent no plan with this request. It starts once you approve, in the mode that you choose.",
+        toolCall: {
+          ...toolCall(id, name, input),
+          ...(plan ? { content: [{ type: "content", content: { type: "text", text: plan } }] } : {})
+        },
+        options: [
+          { optionId: "reject_once", kind: "reject_once", name: "Keep planning" },
+          ...modes.map((mode): Option => ({ optionId: mode, ...approvals[mode] }))
+        ]
+      },
+      signal,
+      (optionId) => {
+        const mode = modes.find((offered) => offered === optionId)
+        if (!mode)
+          return deny(
+            "The user has seen this plan and wants to keep planning. You are still in plan mode. " +
+              "End your turn now: the user will say what to change."
+          )
+        this.plans.approved(mode)
+        // In one step, so that nothing runs in between in a mode that the user
+        // did not choose. Without it, the CLI would pick the mode itself.
+        return {
+          behavior: "allow",
+          updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
+        }
+      }
+    )
+  }
+
+  private request(
+    {
+      toolCall: call,
+      ...shown
+    }: Pick<PermissionRequest, "title" | "description" | "options"> & { toolCall: ToolCallUpdate },
+    signal: AbortSignal,
+    /** The answer for an option, or for none. */
+    decide: (optionId?: string) => PermissionResult
+  ) {
+    const { toolCallId: id } = call
     this.pending.get(id)?.()
     return new Promise<PermissionResult>((resolve) => {
-      const finish = (result: PermissionResult) => {
+      const finish = (answer: () => PermissionResult) => {
         if (this.pending.get(id) !== cancel) return
         this.pending.delete(id)
         signal.removeEventListener("abort", cancel)
-        resolve(result)
+        resolve(answer())
       }
       const cancel = () => {
-        finish(deny("Request cancelled."))
+        finish(() => deny("Request cancelled."))
         this.emit({ type: "permission_withdrawn", toolCallId: id })
       }
       this.pending.set(id, cancel)
       signal.addEventListener("abort", cancel, { once: true })
-      const description = options.description ?? options.decisionReason
-      const title = options.title || "Allow " + shown + "?"
       this.emit({
         type: "permission_requested",
-        title: this.ids.text(title),
-        ...(description ? { description: this.ids.text(description) } : {}),
-        subject: {
-          type: "tool_call",
-          toolCall: { ...toolCall(id, shown, input), status: "paused" }
-        },
-        options: choices,
-        answer: (outcome: PermissionOutcome) =>
-          Effect.sync(() => {
-            if (outcome.outcome === "selected") {
-              if (outcome.optionId === "allow_once") return finish({ behavior: "allow" })
-              if (outcome.optionId === "allow_always" && updates.length)
-                return finish({ behavior: "allow", updatedPermissions: updates })
-            }
-            finish(deny("The user declined this tool call."))
-          })
+        ...shown,
+        subject: { type: "tool_call", toolCall: { ...call, status: "paused" } },
+        answer: (outcome) =>
+          Effect.sync(() =>
+            finish(() => decide(outcome.outcome === "selected" ? outcome.optionId : undefined))
+          )
       })
     })
   }

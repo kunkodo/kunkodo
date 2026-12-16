@@ -331,7 +331,7 @@ it("hides a native id split between two pieces and keeps the text around it", ()
   )
 })
 
-it("keeps a subagent's words and todo list out of the session, but not its tool calls", () => {
+it("keeps the words and the todo list of a forked skill out of the session, but not its tool calls", () => {
   const { messages, updates } = setup()
   const sub = { parent_tool_use_id: "task" }
   messages.partial({ ...start("s"), ...sub })
@@ -351,6 +351,55 @@ it("keeps a subagent's words and todo list out of the session, but not its tool 
   assert.deepStrictEqual(
     updates.map((u) => u.sessionUpdate),
     ["tool_call_update", "tool_call_update"]
+  )
+})
+
+const bashUse = (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: "rm a" } })
+const refusal = (id: string, more: Schema.JsonObject) => ({
+  type: "system",
+  subtype: "permission_denied",
+  tool_name: "Bash",
+  tool_use_id: id,
+  message: "Instructions for the model.",
+  ...more
+})
+it("shows a call that the classifier refused as refused, with its reason and nothing else", () => {
+  const { messages, updates } = setup()
+  const result = (id: string, is_error: boolean, content: string) =>
+    messages.user({
+      message: { content: [{ type: "tool_result", tool_use_id: id, is_error, content }] }
+    })
+  messages.assistant({ message: { id: "m", content: ["a", "b", "c", "d"].map(bashUse) } })
+  const before = updates.length
+  messages.refused(
+    refusal("a", { decision_reason_type: "classifier", decision_reason: "Deletes native-id." })
+  )
+  messages.refused(refusal("b", { decision_reason_type: "classifier" }))
+  // Others are told by their result.
+  messages.refused(refusal("c", { decision_reason_type: "mode" }))
+  const said = [
+    ["a", "Claude's automatic check refused this call.\nDeletes [session]."],
+    ["b", "Claude's automatic check refused this call."]
+  ] as const
+  assert.deepStrictEqual(
+    updates.slice(before),
+    said.map(([id, why]) => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId: ownId(id),
+      status: "failed",
+      rawOutput: why,
+      content: [{ type: "content", content: { type: "text", text: why } }]
+    }))
+  )
+  const refused = updates.length
+  result("a", true, "Instructions for the model.")
+  messages.endTurn(true)
+  // Neither the result nor the end of the turn changes what is shown of the two.
+  assert.deepStrictEqual(
+    updates
+      .slice(refused)
+      .map((u) => ("toolCallId" in u ? [u.toolCallId, "status" in u && u.status] : [])),
+    ["c", "d"].map((id) => [ownId(id), "cancelled"])
   )
 })
 
