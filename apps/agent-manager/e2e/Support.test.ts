@@ -5,7 +5,7 @@ import { ToolCallId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { type ChildProcess, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { endAllIn, makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts"
@@ -61,10 +61,10 @@ const runs = (child: ChildProcess) => child.exitCode === null && child.signalCod
 it.live("the clean-up ends what is a session's own, and nothing else that works there", () =>
   Effect.gen(function* () {
     const folder = yield* temporaryFolder(tmpdir())
-    const start = (environment: NodeJS.ProcessEnv) =>
+    const start = (environment: NodeJS.ProcessEnv, ...args: ReadonlyArray<string>) =>
       Effect.acquireRelease(
         Effect.sync(() =>
-          spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], {
+          spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)", ...args], {
             cwd: folder,
             env: environment,
             stdio: "ignore"
@@ -79,13 +79,15 @@ it.live("the clean-up ends what is a session's own, and nothing else that works 
       // A helper of the engineer's, another session, and a hook of this one.
       yield* start({}),
       yield* start({ KUNKODO_SESSION: randomUUID() }),
-      yield* start({ ...mark, CLAUDE_PLUGIN_ROOT: "/plugin" })
+      yield* start({ ...mark, CLAUDE_PLUGIN_ROOT: "/plugin" }),
+      // One that only speaks of the session, as a search for it would.
+      yield* start({}, `KUNKODO_SESSION=${session}`, "after")
     ]
-    yield* until(() => processesIn(folder).length === 4)
+    yield* until(() => processesIn(folder).length === 5)
 
     yield* endAllIn(folder, isOfSession(session))
     yield* until(() => !runs(own))
-    assert.deepStrictEqual(others.map(runs), [true, true, true])
+    assert.deepStrictEqual(others.map(runs), [true, true, true, true])
 
     // Ours when it was found, and another's right before the signal.
     const [helper] = others
@@ -94,7 +96,7 @@ it.live("the clean-up ends what is a session's own, and nothing else that works 
     assert.isAbove(looks, 1)
     // It is still the one it was, so no signal was on its way either.
     yield* Effect.sleep("200 millis")
-    assert.deepStrictEqual(others.map(runs), [true, true, true])
+    assert.deepStrictEqual(others.map(runs), [true, true, true, true])
   })
 )
 
@@ -130,6 +132,15 @@ it.live("the clean-up deletes the test's threads, and no other that Codex lists"
     plant("engineer", "/home/engineer/project")
     yield* forget
     assert.deepStrictEqual(readdirSync(sessions), ["engineer.jsonl"])
+
+    // What Codex says when it refuses stays out of the failure.
+    cover(folder)
+    plant("own", folder)
+    writeFileSync(join(sessions, "..", "own.writer"), "")
+    const refused = String(yield* forget.pipe(Effect.sandbox, Effect.flip))
+    assert.include(refused, "CodexRefused")
+    assert.notInclude(refused, "active writer")
+    rmSync(join(sessions, "..", "own.writer"))
 
     // One that is too old is not even started.
     plant("own", folder)
@@ -171,3 +182,12 @@ it("only the very command is allowed, whatever it is called", () => {
   assert.isFalse(allowed(right, { name: "apply_patch" }))
   assert.isFalse(allowed(right, { kind: "edit" }))
 })
+
+it.live("a shell that the engineer's settings name by a relative path is not known", () =>
+  Effect.gen(function* () {
+    yield* withEnvironment({ SHELL: "/opt/shell/fish" })
+    assert.isTrue(allowed("/opt/shell/fish -lc 'touch proof'"))
+    yield* withEnvironment({ SHELL: "./local-shell" })
+    assert.isFalse(allowed("./local-shell -lc 'touch proof'"))
+  })
+)

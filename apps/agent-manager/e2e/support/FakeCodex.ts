@@ -320,9 +320,14 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
           })
         }
       }
-    case "thread/delete":
-      rmSync(fileOf(params.threadId ?? ""))
+    case "thread/delete": {
+      const id = params.threadId ?? ""
+      // As Codex says of one that another Codex has open.
+      if (existsSync(join(sessions, "..", `${id}.writer`)))
+        throw new Refused(`thread ${id} already has an active writer`)
+      rmSync(fileOf(id))
       return { result: {} }
+    }
     default:
       throw forbid(`the request ${method}, which the fake Codex does not know`)
   }

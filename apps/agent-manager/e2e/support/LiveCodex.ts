@@ -5,7 +5,7 @@ import type { ToolCallUpdate } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { atLeast } from "../../src/drivers/AgentCli.ts"
 import { installedCodex, requiredVersion } from "../../src/drivers/CodexCli.ts"
 import { makeCodexRpc } from "../../src/drivers/CodexRpc.ts"
@@ -16,12 +16,15 @@ import { isOfSession, processesIn } from "./Processes.ts"
 /** Not in /tmp or TMPDIR: Codex's sandbox lets commands write there. */
 export const outsideTemp = "/var/tmp"
 
-const shells = new Set([
-  ...["sh", "bash", "zsh"].flatMap((name) => [`/bin/${name}`, `/usr/bin/${name}`]),
-  // The engineer's own, which Codex uses.
-  userInfo().shell,
-  process.env.SHELL
-])
+const isKnownShell = (path: string) =>
+  // A relative one could be a file of the agent's own.
+  isAbsolute(path) &&
+  [
+    ...["sh", "bash", "zsh"].flatMap((name) => [`/bin/${name}`, `/usr/bin/${name}`]),
+    // The engineer's own, which Codex uses.
+    userInfo().shell,
+    process.env.SHELL
+  ].includes(path)
 const isInput = Schema.is(Schema.Struct({ command: Schema.String, cwd: Schema.String }))
 /**
  * Whether a call runs exactly this command in this folder. Goes by what Codex
@@ -36,7 +39,7 @@ export const isShellCall = (
   if (name !== "shell" || kind !== "execute" || !isInput(rawInput) || rawInput.cwd !== cwd)
     return false
   const [, shell, run] = /^(\S+) -lc '([^']*)'$/.exec(rawInput.command) ?? []
-  return shell !== undefined && shells.has(shell) && run === command
+  return shell !== undefined && isKnownShell(shell) && run === command
 }
 
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex")
@@ -153,7 +156,13 @@ export const codexRecords = Effect.gen(function* () {
       folder = cwd
     },
     forget: Effect.gen(function* () {
-      assert.isTrue((yield* deleted) > 0, "found no Codex thread, so one may be left")
+      const count = yield* deleted.pipe(
+        // Without Codex's own words, which can name anything of the engineer's.
+        Effect.catch(({ _tag }) =>
+          Effect.die(new Error(`Could not delete the Codex threads of a test: ${_tag}`))
+        )
+      )
+      assert.isTrue(count > 0, "found no Codex thread, so one may be left")
       folder = undefined
     })
   }

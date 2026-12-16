@@ -89,13 +89,21 @@ export function processesIn(folder: string): FoundProcess[] {
 }
 
 /**
- * The environment of a process, after its arguments on macOS. Empty when it has
- * ended or does not show it. It holds secrets: never print it.
+ * The environment of a process, or undefined when it has ended. Empty when it
+ * does not show it, as with macOS's own programs. It holds secrets: never print
+ * it.
  */
-const environmentOf = (pid: number) =>
-  (process.platform === "linux"
-    ? ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " "))
-    : printed("/bin/ps", ["-ww", "-E", "-o", "command=", "-p", String(pid)]).trim()) ?? ""
+function environmentOf(pid: number): string | undefined {
+  if (process.platform === "linux")
+    return ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " "))
+  const shown = (...more: ReadonlyArray<string>) =>
+    printed("/bin/ps", ["-ww", ...more, "-o", "command=", "-p", String(pid)]).trim()
+  // It comes after the arguments, and those can say anything.
+  const command = shown()
+  const both = shown("-E")
+  if (!command || !both) return undefined
+  return both.startsWith(command) ? both.slice(command.length) : ""
+}
 
 /**
  * Whether a process belongs to a hook or a plugin of the engineer's Claude
@@ -104,7 +112,7 @@ const environmentOf = (pid: number) =>
  */
 export function isHook({ pid }: FoundProcess): boolean {
   const environment = environmentOf(pid)
-  return !environment || /(?:^| )CLAUDE_(?:PROJECT_DIR|PLUGIN_ROOT)=/.test(environment)
+  return environment === undefined || /(?:^| )CLAUDE_(?:PROJECT_DIR|PLUGIN_ROOT)=/.test(environment)
 }
 
 /**

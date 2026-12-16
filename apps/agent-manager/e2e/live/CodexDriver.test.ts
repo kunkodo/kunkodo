@@ -205,11 +205,12 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
   live(
     "commits from the git worktree, once that is allowed",
     Effect.gen(function* () {
-      const { project, agent } = yield* started()
+      // Read-only, so that nothing can change the script before it is approved:
+      // the engineer's settings can make any folder writable in the other modes.
+      const { project, agent } = yield* started("read-only")
       writeFileSync(join(project.cwd, "hello.txt"), "hello\n")
       // In a file, as the engineer's own instructions can have rules for what
       // Codex writes in a commit message, and it then refuses the command.
-      // Outside its folder: it cannot change there what is then approved.
       const script = join(project.outside, "save.sh")
       writeFileSync(script, "git add hello.txt && git commit --quiet -m live\n")
       const command = `sh ${script}`
