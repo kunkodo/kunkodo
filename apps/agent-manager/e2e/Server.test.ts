@@ -43,7 +43,7 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
     Effect.gen(function* () {
       const folder = yield* temporaryFolder(tmpdir())
       // All of it is the test's own.
-      yield* endingAllIn(folder, () => true)
+      yield* endingAllIn(folder)
       const [home, temp] = [join(folder, "home"), join(folder, "tmp")]
       mkdirSync(home)
       mkdirSync(temp)

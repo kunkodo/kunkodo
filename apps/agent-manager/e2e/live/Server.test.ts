@@ -3,7 +3,6 @@
 // server itself, with a fake agent.
 import { assert, describe, it } from "@effect/vitest"
 import type {
-  AgentKind,
   PermissionRequest,
   SessionId,
   SessionUpdateEnvelope,
@@ -16,7 +15,6 @@ import { text } from "../../src/test/TestManager.ts"
 import {
   type Client,
   connect,
-  endingAllIn,
   follow,
   isAnswer,
   isEnd,
@@ -29,10 +27,11 @@ import {
 import { assertNoProcesses, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall, outsideTemp } from "../support/LiveCodex.ts"
-import { type FoundProcess, isHook, isOfSession, processesIn } from "../support/Processes.ts"
+import { endingSession } from "../support/LiveCleanUp.ts"
+import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
-  readonly agent: AgentKind
+  readonly agent: "claude" | "codex"
   readonly model: string
   /** How to ask for one command, so that it asks for permission. */
   readonly runs: (command: string) => string
@@ -104,9 +103,6 @@ const runningIn = (folder: string) => ({
   processes: () => processesIn(folder).filter((found) => !isHook(found))
 })
 
-/** Until there is a session, nothing in its folder is certain to be its own. */
-const nobodys: (found: FoundProcess) => boolean = () => false
-
 describe.concurrent("the built server, with the installed agents", () => {
   for (const { agent, model, runs, isCall, records } of journeys)
     it.live(`takes ${agent} through a session, and through kill -9`, () =>
@@ -115,8 +111,7 @@ describe.concurrent("the built server, with the installed agents", () => {
         // left of the agent, then its records, then the folder.
         const folder = yield* temporaryFolder(outsideTemp)
         const { cover, forget } = yield* records
-        let ours = nobodys
-        yield* endingAllIn(folder, (found) => ours(found))
+        const ending = yield* endingSession(agent)
         const { path, git } = makeRepository(join(folder, "project"))
         const { start } = makeServers(folder, process.env)
         const first = yield* start
@@ -128,7 +123,7 @@ describe.concurrent("the built server, with the installed agents", () => {
         const session = yield* before.CreateSession({ projectId, agent, model })
         const { id: sessionId, checkout } = session
         assert(checkout.type === "worktree")
-        ours = isOfSession(sessionId)
+        ending.cover(sessionId)
         cover(checkout.path)
 
         // A command that has to be allowed.

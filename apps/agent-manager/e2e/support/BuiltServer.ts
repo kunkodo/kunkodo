@@ -9,7 +9,7 @@ import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { fixtureGit } from "./Environment.ts"
-import { type FoundProcess, processesIn } from "./Processes.ts"
+import { processesIn } from "./Processes.ts"
 
 const program = fileURLToPath(new URL("../../dist/server/main.js", import.meta.url))
 
@@ -27,35 +27,18 @@ function kill(pid: number) {
 }
 
 /**
- * Ends what works in a folder and is `ours`. Looks at a process again right
- * before its signal: by then it can have ended, and its pid be another's.
+ * Has all that works in a folder ended when the scope closes. Only for a folder
+ * in which nothing of the engineer's can work. Call it after what must outlive
+ * those processes, such as the folder, and before what starts them.
  */
-export const endAllIn = Effect.fnUntraced(function* (
-  folder: string,
-  ours: (found: FoundProcess) => boolean
-) {
-  const left = () => processesIn(folder).filter(ours)
-  for (let found = left(); found.length; found = left()) {
-    for (const { pid } of found) if (left().some((now) => now.pid === pid)) kill(pid)
-    yield* Effect.sleep("50 millis")
-  }
-})
-
-/**
- * Has what is left in a folder ended when the scope closes. Call it after what
- * must outlive those processes, such as the folder, and before what starts them.
- */
-export const endingAllIn = (folder: string, ours: (found: FoundProcess) => boolean) =>
+export const endingAllIn = (folder: string) =>
   Effect.addFinalizer(() =>
-    endAllIn(folder, ours).pipe(
-      Effect.timeoutOption("20 seconds"),
-      Effect.andThen(
-        Effect.suspend(() => {
-          const { length } = processesIn(folder)
-          return length ? Effect.logWarning(`Left ${length} processes alone.`) : Effect.void
-        })
-      )
-    )
+    Effect.gen(function* () {
+      for (let found = processesIn(folder); found.length; found = processesIn(folder)) {
+        for (const { pid } of found) kill(pid)
+        yield* Effect.sleep("50 millis")
+      }
+    }).pipe(Effect.timeoutOption("20 seconds"))
   )
 
 /** A new folder, removed at the end. */

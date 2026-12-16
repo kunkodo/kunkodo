@@ -8,10 +8,12 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { endAllIn, makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts"
+import { makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts"
 import { installFakeCodex } from "./support/FakeCodexHome.ts"
+import { endingSession } from "./support/LiveCleanUp.ts"
+import { newSessionId } from "./support/LiveAgent.ts"
 import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
-import { isOfSession, processesIn } from "./support/Processes.ts"
+import { processesIn } from "./support/Processes.ts"
 
 /** Sets variables of this process for as long as the scope is open. */
 const withEnvironment = (variables: Record<string, string>) =>
@@ -72,7 +74,7 @@ it.live("the clean-up ends what is a session's own, and nothing else that works 
         ),
         (child) => Effect.sync(() => void child.kill("SIGKILL"))
       )
-    const session = randomUUID()
+    const session = newSessionId()
     const mark = { KUNKODO_SESSION: session }
     const own = yield* start(mark)
     const others = [
@@ -85,17 +87,8 @@ it.live("the clean-up ends what is a session's own, and nothing else that works 
     ]
     yield* until(() => processesIn(folder).length === 5)
 
-    yield* endAllIn(folder, isOfSession(session))
+    yield* Effect.scoped(Effect.map(endingSession("claude"), ({ cover }) => cover(session)))
     yield* until(() => !runs(own))
-    assert.deepStrictEqual(others.map(runs), [true, true, true, true])
-
-    // Ours when it was found, and another's right before the signal.
-    const [helper] = others
-    let looks = 0
-    yield* endAllIn(folder, ({ pid }) => pid === helper?.pid && looks++ === 0)
-    assert.isAbove(looks, 1)
-    // It is still the one it was, so no signal was on its way either.
-    yield* Effect.sleep("200 millis")
     assert.deepStrictEqual(others.map(runs), [true, true, true, true])
   })
 )

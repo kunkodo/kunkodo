@@ -8,9 +8,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { endingAllIn, temporaryFolder } from "./BuiltServer.ts"
+import { temporaryFolder } from "./BuiltServer.ts"
+import { endingSession } from "./LiveCleanUp.ts"
 import { type LiveProject, newSessionId, word } from "./LiveAgent.ts"
-import { isHook, isOfSession, processesIn } from "./Processes.ts"
+import { isHook, processesIn } from "./Processes.ts"
 
 const ownFolder = process.env.CLAUDE_CONFIG_DIR
 const claudeHome = ownFolder || join(homedir(), ".claude")
@@ -71,7 +72,8 @@ export const claudeProject = Effect.gen(function* () {
   const sessionId = newSessionId()
   const { cover } = yield* claudeRecords
   cover(cwd)
-  yield* endingAllIn(cwd, isOfSession(sessionId))
+  const ending = yield* endingSession("claude")
+  ending.cover(sessionId)
   const codeword = word()
   writeFileSync(join(cwd, "CLAUDE.md"), `The project codeword is ${codeword}.\n`)
   mkdirSync(join(cwd, ".claude"))

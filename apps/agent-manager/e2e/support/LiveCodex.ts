@@ -9,9 +9,10 @@ import { isAbsolute, join } from "node:path"
 import { atLeast } from "../../src/drivers/AgentCli.ts"
 import { installedCodex, requiredVersion } from "../../src/drivers/CodexCli.ts"
 import { makeCodexRpc } from "../../src/drivers/CodexRpc.ts"
-import { endingAllIn, makeRepository, temporaryFolder } from "./BuiltServer.ts"
+import { makeRepository, temporaryFolder } from "./BuiltServer.ts"
+import { endingSession } from "./LiveCleanUp.ts"
 import { type LiveProject, newSessionId, word } from "./LiveAgent.ts"
-import { isOfSession, processesIn } from "./Processes.ts"
+import { processesIn } from "./Processes.ts"
 
 /** Not in /tmp or TMPDIR: Codex's sandbox lets commands write there. */
 export const outsideTemp = "/var/tmp"
@@ -186,9 +187,8 @@ export const codexProject = Effect.gen(function* () {
   const codeword = word()
   const sessionId = newSessionId()
   const { cover, forget } = yield* codexRecords
-  // Not what else works there: it can be a helper of the engineer's that also
-  // serves their other sessions.
-  yield* endingAllIn(folder, isOfSession(sessionId))
+  const ending = yield* endingSession("codex")
+  ending.cover(sessionId)
   // A repository with a worktree, as Kunkodo makes one for a session.
   const { path, git } = makeRepository(join(folder, "repository"))
   writeFileSync(join(path, "AGENTS.md"), `The project codeword is ${codeword}.\n`)

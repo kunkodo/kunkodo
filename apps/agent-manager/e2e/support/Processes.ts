@@ -94,11 +94,14 @@ export function processesIn(folder: string): FoundProcess[] {
  * it.
  */
 function environmentOf(pid: number): string | undefined {
-  if (process.platform === "linux")
-    return ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", " "))
+  if (process.platform === "linux") {
+    const environment = ofProcess(() => readFileSync(`/proc/${pid}/environ`, "utf8"))
+    if (environment === undefined) return commands([pid]).size ? "" : undefined
+    return environment.replaceAll("\0", " ")
+  }
   const shown = (...more: ReadonlyArray<string>) =>
     printed("/bin/ps", ["-ww", ...more, "-o", "command=", "-p", String(pid)]).trim()
-  // It comes after the arguments, and those can say anything.
+  // It comes after the arguments.
   const command = shown()
   const both = shown("-E")
   if (!command || !both) return undefined
@@ -108,19 +111,9 @@ function environmentOf(pid: number): string | undefined {
 /**
  * Whether a process belongs to a hook or a plugin of the engineer's Claude
  * Code. Those outlive a session, and can serve others. True for one that has
- * ended in the meantime.
+ * ended in the meantime. For assertions only: what to end is not decided here.
  */
 export function isHook({ pid }: FoundProcess): boolean {
   const environment = environmentOf(pid)
   return environment === undefined || /(?:^| )CLAUDE_(?:PROJECT_DIR|PLUGIN_ROOT)=/.test(environment)
 }
-
-/**
- * Whether a process is certain to be of a session: it has the Agent Manager's
- * mark. For cleaning up only. An assertion that went by it would check the mark
- * against itself.
- */
-export const isOfSession =
-  (sessionId: string) =>
-  (found: FoundProcess): boolean =>
-    !isHook(found) && ` ${environmentOf(found.pid)} `.includes(` KUNKODO_SESSION=${sessionId} `)

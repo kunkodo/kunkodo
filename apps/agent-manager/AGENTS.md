@@ -318,8 +318,9 @@ over WebSocket, its SQLite store, and the browser UI.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.
-  - Signal and delete only what is certain to be the test's: a process with the
-    session's mark, a thread of its folder and time. Leave the rest alone.
+  - End and delete only what is certain to be the test's: processes with the
+    driver's own `endLeftovers`, and threads of its folder and time. Leave the
+    rest alone.
   - Each test opens a session in a project of its own. Steps that depend on each
     other stay in one test.
   - Each test removes what the CLI keeps about its session. What the engineer's
