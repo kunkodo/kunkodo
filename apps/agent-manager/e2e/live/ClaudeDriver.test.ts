@@ -49,6 +49,13 @@ const plan = (answer: "allow_once" | "reject_once"): LiveRequest => ({
   exactly: ({ name, kind }) => name === "ExitPlanMode" && kind === "switch_mode",
   answer
 })
+/** Into `auto`, only a plan that has the one command in it. */
+const planIntoAuto = (command: string): LiveRequest => ({
+  exactly: (call) =>
+    plan("allow_once").exactly(call) && JSON.stringify(call.content ?? []).includes(command),
+  answer: "allow_always",
+  grants: /^Approve, and let Claude decide/
+})
 const modes = (agent: LiveAgent) => agent.configs().map(({ mode }) => mode)
 const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
 
@@ -198,6 +205,24 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
       yield* agent.take({ prompt: runs("touch by-auto") })
       assert.isTrue(existsSync(join(project.cwd, "by-auto")))
       assert.isTrue(modes(agent).at(-1) === "auto", "it is in another mode")
+      yield* agent.close
+    })
+  )
+
+  live(
+    "an approved plan is carried out in auto, without another request",
+    Effect.gen(function* () {
+      const { project, agent } = yield* startedIn("plan")
+      const command = "touch by-planned-auto"
+      const { updates } = yield* agent.take({
+        prompt: plans(command),
+        asks: planIntoAuto(command)
+      })
+      assert.isTrue(existsSync(join(project.cwd, "by-planned-auto")))
+      // It went through the mode that asks.
+      assert.isTrue(isDeepStrictEqual(modes(agent).slice(-2), ["default", "auto"]))
+      const told = updates.some((update) => update.sessionUpdate === "notice")
+      assert.isFalse(told, "there is a notice")
       yield* agent.close
     })
   )

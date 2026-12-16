@@ -6,11 +6,11 @@ import type { ToolCallUpdate } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { temporaryFolder } from "./BuiltServer.ts"
 import { endingSession } from "./LiveCleanUp.ts"
-import { type LiveProject, newSessionId, word } from "./LiveAgent.ts"
+import { assertPlain, type LiveProject, newSessionId, outsideTemp, word } from "./LiveAgent.ts"
 import { isHook, processesIn } from "./Processes.ts"
 
 const ownFolder = process.env.CLAUDE_CONFIG_DIR
@@ -68,7 +68,9 @@ const projectRules = (project: string) => [
 ]
 
 export const claudeProject = Effect.gen(function* () {
-  const folder = yield* temporaryFolder(tmpdir())
+  // Commands name paths in it. This one has nothing that a shell would split.
+  const folder = yield* temporaryFolder(outsideTemp)
+  assertPlain(folder)
   const cwd = join(folder, "session")
   mkdirSync(cwd)
   const outside = join(folder, "outside")

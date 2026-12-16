@@ -11,11 +11,8 @@ import { installedCodex, requiredVersion } from "../../src/drivers/CodexCli.ts"
 import { makeCodexRpc } from "../../src/drivers/CodexRpc.ts"
 import { makeRepository, temporaryFolder } from "./BuiltServer.ts"
 import { endingSession } from "./LiveCleanUp.ts"
-import { type LiveProject, newSessionId, word } from "./LiveAgent.ts"
+import { assertPlain, type LiveProject, newSessionId, outsideTemp, word } from "./LiveAgent.ts"
 import { processesIn } from "./Processes.ts"
-
-/** Not in /tmp or TMPDIR: Codex's sandbox lets commands write there. */
-export const outsideTemp = "/var/tmp"
 
 const isKnownShell = (path: string) =>
   // A relative one could be a file of the agent's own.
@@ -184,6 +181,7 @@ const filesNaming = (folder: string, home = codexHome()) =>
 
 export const codexProject = Effect.gen(function* () {
   const folder = yield* temporaryFolder(outsideTemp)
+  assertPlain(folder)
   const codeword = word()
   const sessionId = newSessionId()
   const { cover, forget } = yield* codexRecords

@@ -107,12 +107,15 @@ over WebSocket, its SQLite store, and the browser UI.
     classifier decides, and asks the user when it cannot) and
     `bypassPermissions` (full access: nobody is asked). A session is in one of
     the last two only because the user chose it, by the config or with a plan.
-    When the CLI goes there for another reason, such as a hook, it is set back,
-    with a notice (`isUnasked`).
+    The user's latest choice wins, and it counts once the CLI has confirmed it
+    (`switchTo`). Until then the session keeps the mode it had. When the CLI
+    goes there for another reason, such as a hook or a choice that was dropped
+    meanwhile, it is set back, with a notice.
   - Only a process that is opened in `bypassPermissions` gets
     `allowDangerouslySkipPermissions`: with that flag, a CLI that runs as root
-    does not start, whatever its mode. So a change to that mode sends `retired`.
-    A change away from it applies at once.
+    does not start, whatever its mode. So a change to that mode sends `retired`
+    when the CLI says that it lacks the flag (`lacksFlag`). Any other refusal is
+    final. A change away from that mode applies at once.
   - What the engineer's settings, their plan or the model rule out keeps the old
     mode, or the session from opening, with a text of ours (`unavailable`).
   - In plan mode, the CLI's classifier also decides on commands, where there is
@@ -129,11 +132,15 @@ over WebSocket, its SQLite store, and the browser UI.
   - A plan is shown as a `plan_update`, and `ExitPlanMode` becomes a permission
     request with a choice for each mode that can follow (`ClaudePermissions`).
     The approval itself carries the mode, so that nothing runs in between. The
-    CLI does not check that mode: offer only one that it would take. It is asked
-    about `auto` before each turn that starts in plan mode (`seeAuto`). When
-    Claude goes to plan mode by itself, `auto` may be missing.
-  - The model that is shown is the one that the CLI names for the session. With
-    `opusplan` and `haiku`, it plans with another and does not say so there.
+    CLI does not check that mode, so it is only ever one that asks. For `auto`
+    and full access it is `default`, and the driver asks for the other mode once
+    the result of `ExitPlanMode` is there (`followPlan`). Not earlier: the CLI
+    can still put the approval's mode in its place. An interrupt drops the
+    choice.
+  - `opusplan` is refused as a model: it plans with Opus, and the CLI names only
+    the other model, which the session would then show and keep. When the
+    engineer's own settings choose it, there is a notice, and the session goes
+    on with the model that the CLI names. `haiku` also plans with another model.
   - The mode that the CLI named last is the true one. The SDK answers control
     messages ahead of the ordinary ones, so `sayModes` (`ClaudeOutput.ts`) puts
     what they say of the mode into the CLI's output, in its place. Never take a
@@ -163,7 +170,9 @@ over WebSocket, its SQLite store, and the browser UI.
     `full-access` has no sandbox. Nothing else differs between them. The driver
     checks what Codex reports back, also while it opens, and ends a session that
     has a looser mode (`within`) or settings that are none of these. A stricter
-    mode that Codex reports is the limit from then on.
+    mode that Codex reports is the limit from then on. `auto` does not stand in
+    for `full-access`: its reviewer was not chosen. A report of the settings
+    that cannot be read ends the session too.
   - The engineer's own Codex settings count in every mode, as they do in Codex.
     What their rules, hooks and MCP settings allow runs without a request, also
     outside the sandbox. So does what is allowed by a project that they told
@@ -352,7 +361,8 @@ over WebSocket, its SQLite store, and the browser UI.
       nothing but touch a file in the test's own folder, and nothing else. Never
       add to it. With full access, the file is outside the session's folder.
     - A plan may be approved whatever it says, but only into `default`, which
-      asks before each step.
+      asks before each step. Into `auto`, it has to have the one command in it,
+      and the rule above holds for the prompt.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.
@@ -363,6 +373,7 @@ over WebSocket, its SQLite store, and the browser UI.
     other stay in one test.
   - Each test removes what the CLI keeps about its session. What the engineer's
     own hooks record stays.
-  - Codex projects are in `/var/tmp`: its sandbox lets commands write in `/tmp`
-    and `TMPDIR`.
+  - Projects are in `/var/tmp`: Codex's sandbox lets commands write in `/tmp`
+    and `TMPDIR`. Commands name paths in them without quotes, so `assertPlain`
+    checks that a shell cannot split the name.
   - A CLI that is missing or logged out fails the tests.

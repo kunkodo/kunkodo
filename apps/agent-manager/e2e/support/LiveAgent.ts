@@ -35,6 +35,19 @@ const uuid7 = () =>
 /** A word that no model says by chance. */
 export const word = () => randomUUID().slice(0, 8)
 
+/**
+ * Where the projects of live tests are. Not /tmp or TMPDIR: Codex's sandbox lets
+ * commands write there, and TMPDIR can have any name.
+ */
+export const outsideTemp = "/var/tmp"
+/**
+ * Fails when a shell could take a path for more than one word, or for anything
+ * but itself. The commands of these tests name paths without quotes, as an agent
+ * can rewrite those, and some run without being asked about.
+ */
+export const assertPlain = (path: string) =>
+  assert.isTrue(/^\/[\w./-]+$/.test(path), "the test's folder has a name that a shell can split")
+
 /** A temporary project for one test. */
 export interface LiveProject {
   readonly sessionId: SessionId
