@@ -32,6 +32,11 @@ Settled at the start, and approved in 0006:
 - **Process.** As in epic 1: decisions recorded as the work goes, reviewed at
   the end. Storybook goes first, in its own pull request: 0005.
 
+Recorded as the epic goes, for the operator's review at the end (0005):
+
+- **Storybook setup.** The shadcn preset, the CLI kept out of the dependencies,
+  stories as browser tests, and Chromatic in both themes: 0007.
+
 ## Steps
 
 1. **Storybook** (its own pull request): Tailwind v4, shadcn/ui on Base UI,
@@ -72,5 +77,7 @@ Settled at the start, and approved in 0006:
   slow; the client joins them for now (0001).
 - Terminals, a separate diff-review pane, browser preview, a file tree,
   attachments and the phone app (0001).
+- **Accessibility checks in the dark theme.** Story tests run in the light theme
+  only; Chromatic shows both (0007).
 - The Workstream Coordinator listens on every interface and checks no `Origin`.
   It answers only Health today; epic 3 gives it the Agent Manager's guard.

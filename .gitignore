@@ -2,6 +2,9 @@ node_modules/
 dist/
 out/
 coverage/
+storybook-static/
+packages/ui/**/__screenshots__/
+*storybook.log
 *.tsbuildinfo
 .DS_Store
 

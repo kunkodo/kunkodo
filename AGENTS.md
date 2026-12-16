@@ -40,6 +40,11 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
 - `pnpm lint`: oxlint
 - `pnpm format` / `pnpm format:check`: oxfmt
 - `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`)
+- `pnpm test:storybook` runs the UI stories and accessibility checks in Chromium
+  (once:
+  `pnpm --filter @kunkodo/ui exec playwright install --only-shell chromium`).
+- `pnpm --filter @kunkodo/ui storybook` starts Storybook on port 6006. Use
+  `pnpm --filter @kunkodo/ui build-storybook` for the static site.
 - `pnpm build`: every app's build
 - `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
   against its build. They need no model and no login, and run in CI.
