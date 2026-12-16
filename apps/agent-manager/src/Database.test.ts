@@ -66,6 +66,8 @@ describe("Agent Manager database", () => {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       assert.isTrue(yield* fs.exists(path.join(config.dataDir, "agent-manager.sqlite")))
+      // For the engineer's own user alone: the transcripts are in there.
+      assert.strictEqual((yield* fs.stat(config.dataDir)).mode & 0o777, 0o700)
 
       assert.deepStrictEqual(yield* appliedMigrations, everyMigration)
       assert.deepStrictEqual(yield* tableNames, [
@@ -80,6 +82,24 @@ describe("Agent Manager database", () => {
         "store_identity"
       ])
     }).pipe(Effect.provide(TestLive))
+  )
+
+  it.effect("creates no database behind a link in place of the data directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const dataDir = yield* tempDataDir
+      // A directory of someone else's, which others may look into.
+      const target = path.join(dataDir, "..", "someone-elses")
+      yield* fs.makeDirectory(target, { recursive: true })
+      yield* fs.chmod(target, 0o755)
+      yield* fs.symlink(target, dataDir)
+
+      const error = yield* Effect.void.pipe(Effect.provide(databaseAt(dataDir)), Effect.flip)
+      assert.strictEqual(error._tag, "DataDirectoryNotOurs")
+      assert.deepStrictEqual(yield* fs.readDirectory(target), [])
+      assert.strictEqual((yield* fs.stat(target)).mode & 0o777, 0o755)
+    }).pipe(Effect.provide(NodeServices.layer))
   )
 
   // A database of epic 1, with its sessions, opened by this version.

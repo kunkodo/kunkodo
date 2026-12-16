@@ -47,6 +47,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Questions from the agent.** Their own updates and calls, answered by option
   index; Codex's secret questions and its own prompts declined; the gaps between
   the agents: 0011.
+- **Proof of possession.** The token never goes on the wire: client and Agent
+  Manager prove it to each other before any RPC; `127.0.0.1` only; the
+  placeholder page; two accepted risks: 0012.
 
 ## Steps
 
@@ -88,6 +91,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   slow; the client joins them for now (0001).
 - Terminals, a separate diff-review pane, browser preview, a file tree,
   attachments and the phone app (0001).
+- **Authenticating the WebSocket itself,** closing the gap between the challenge
+  and the socket (0012).
+- **macOS access control lists** on a custom data directory (0012).
 - **Codex asking in text.** Codex offers its question tool only through tool
   search, and may use its asynchronous tool, which asks in text, instead. To
   look at: telling Codex to prefer `request_user_input` (0011).

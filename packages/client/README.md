@@ -2,11 +2,14 @@
 
 The client side of Kunkodo's RPC (decisions 0021 and 0022):
 
-- `AgentManagerClient.layer(url)` and `CoordinatorClient.layer(url)`: typed
-  Effect RPC clients for the two client-facing groups in `@kunkodo/protocol`,
-  `ClientManagerRpcs` and `ClientCoordinatorRpcs`.
-- `layerWebSocketProtocol(url)`: the transport they share. It uses the global
-  `WebSocket` and JSON serialization, and reconnects with backoff.
+- `AgentManagerClient.layer({ url, token })` and `CoordinatorClient.layer(url)`:
+  typed Effect RPC clients for the two client-facing groups in
+  `@kunkodo/protocol`, `ClientManagerRpcs` and `ClientCoordinatorRpcs`. The
+  Agent Manager's client proves that it has the token (client decision 0004)
+  with every connection, once the Agent Manager has proved the same to it.
+- `layerWebSocketProtocol(url, subprotocols?)`: the transport they share. It
+  uses the global `WebSocket` and JSON serialization, and reconnects with
+  backoff.
 
 ## TODO: the TanStack DB adapter
 

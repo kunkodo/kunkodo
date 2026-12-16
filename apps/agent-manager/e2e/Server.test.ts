@@ -2,14 +2,16 @@
 // place of a model. What it starts is real: processes, worktrees, a database.
 // Who may connect is tested in `src/Server.test.ts`.
 import { assert, it } from "@effect/vitest"
-import type {
-  PermissionRequest,
-  SessionId,
-  SessionListCursor,
-  SessionUpdateEnvelope
+import { AgentManagerClient } from "@kunkodo/client"
+import { clientTokenPath } from "@kunkodo/data-directory"
+import {
+  type PermissionRequest,
+  type SessionId,
+  type SessionListCursor,
+  type SessionUpdateEnvelope
 } from "@kunkodo/protocol"
-import { Effect, type Scope, Stream } from "effect"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { Effect, Layer, Redacted, type Scope, Stream } from "effect"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
@@ -26,9 +28,13 @@ import {
   isRequest,
   makeRepository,
   makeServers,
+  opensFor,
+  proofFor,
   temporaryFolder,
   textOf,
-  until
+  tokenOf,
+  until,
+  urlOf
 } from "./support/BuiltServer.ts"
 import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { processesIn } from "./support/Processes.ts"
@@ -39,6 +45,8 @@ interface Place {
   readonly repository: ReturnType<typeof makeRepository>
   readonly codex: ReturnType<typeof installFakeCodex>
   readonly start: ReturnType<typeof makeServers>["start"]
+  /** On a port that the test names: the one that a client still tries. */
+  readonly startOn: ReturnType<typeof makeServers>["startOn"]
   /** What its servers have logged. */
   readonly log: () => string
 }
@@ -54,7 +62,7 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
       mkdirSync(temp)
       const codex = installFakeCodex(folder)
       // Nothing of the engineer's but PATH, which has git.
-      const { start, log } = makeServers(folder, {
+      const { start, startOn, log } = makeServers(folder, {
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: temp,
@@ -73,7 +81,10 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
           )
         )
       )
-      yield* Effect.raceFirst(test({ folder, repository, codex, start, log }), refused).pipe(
+      yield* Effect.raceFirst(
+        test({ folder, repository, codex, start, startOn, log }),
+        refused
+      ).pipe(
         Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
         Effect.onError(() =>
           Effect.sync(() => {
@@ -249,7 +260,9 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
   Effect.gen(function* () {
     const { repository, codex, start } = place
     const server = yield* start
-    assert.include(server.page, '<div id="root">')
+    // All that it serves a browser: no client, and nothing that runs.
+    assert.include(server.page, "The Kunkodo Agent Manager is running")
+    assert.notInclude(server.page, "<script")
     const command = "echo hello > made.txt && cat made.txt"
 
     // The first connection: it goes away while the agent waits for an answer.
@@ -355,6 +368,78 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
       yield* client.RemoveProject({ projectId: project.id })
     }).pipe(Effect.scoped)
   })
+)
+
+e2e(
+  "lets in only a client that proves the token, over a restart and after it was replaced",
+  (place) =>
+    Effect.gen(function* () {
+      const first = yield* place.start
+      // For the engineer's own user alone, the database beside it included.
+      const file = clientTokenPath(first.dataDir)
+      assert.strictEqual(statSync(file).mode & 0o777, 0o600)
+      assert.strictEqual(statSync(first.dataDir).mode & 0o777, 0o700)
+      const token = yield* tokenOf(first)
+
+      // By hand: the server proves the token to who has it, and opens for a
+      // proof of it, once.
+      const other = Redacted.make("a".repeat(43))
+      const right = yield* proofFor(first, token)
+      const wrong = yield* proofFor(first, other)
+      assert.isTrue(right.serverProved)
+      assert.isFalse(wrong.serverProved)
+      assert.isFalse(yield* opensFor(first, []))
+      assert.isFalse(yield* opensFor(first, wrong.subprotocols))
+      assert.isTrue(yield* opensFor(first, right.subprotocols))
+      assert.isFalse(yield* opensFor(first, right.subprotocols))
+
+      // A client that asks for the token with every connection, as the desktop
+      // app's does. It stays the same one to the end.
+      const client = yield* Layer.build(
+        AgentManagerClient.layer({ url: urlOf(first), token: tokenOf(first) })
+      ).pipe(Effect.map((context) => AgentManagerClient.pipe(Effect.provide(context))))
+      // After a restart it is told that the connection broke, until it has
+      // another.
+      const connected = Effect.gen(function* () {
+        const { Health } = yield* client
+        while ((yield* Effect.result(Health()))._tag === "Failure") yield* Effect.sleep("50 millis")
+      })
+      yield* connected
+
+      // The same token after a restart. A proof from before it opens nothing:
+      // the challenge that it answers went with the process.
+      const before = yield* proofFor(first, token)
+      first.signal("SIGTERM")
+      yield* first.exited
+      const second = yield* place.startOn(first.port)
+      assert.strictEqual(Redacted.value(yield* tokenOf(second)), Redacted.value(token))
+      assert.isFalse(yield* opensFor(second, before.subprotocols))
+      yield* connected
+
+      // The engineer deletes the file: the next start makes a new token, the old
+      // one proves nothing, and the client finds the new one by itself.
+      second.signal("SIGTERM")
+      yield* second.exited
+      rmSync(file)
+      const third = yield* place.startOn(first.port)
+      const renewed = yield* tokenOf(third)
+      assert.notStrictEqual(Redacted.value(renewed), Redacted.value(token))
+      assert.strictEqual(statSync(file).mode & 0o777, 0o600)
+      const old = yield* proofFor(third, token)
+      assert.isFalse(old.serverProved)
+      assert.isFalse(yield* opensFor(third, old.subprotocols))
+      assert.isTrue(yield* opensFor(third, (yield* proofFor(third, renewed)).subprotocols))
+      yield* connected
+
+      // Each of them refused a client, and none of them wrote down a token, or
+      // what a client offered.
+      assert.include(place.log(), "Refused a connection: its proof is wrong")
+      assert.include(place.log(), "Refused a connection: its proof is for no challenge")
+      for (const secret of [token, renewed, other]) {
+        assert.notInclude(place.log(), Redacted.value(secret))
+      }
+      assert.notInclude(place.log(), "kunkodo.proof")
+    })
 )
 
 e2e("a second server on the same data refuses to start, and leaves the first one alone", (place) =>

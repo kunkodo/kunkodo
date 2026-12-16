@@ -1,0 +1,154 @@
+import {
+  AccessChallenge,
+  accessKey,
+  authorityOf,
+  challengeUrl,
+  makeNonce,
+  proveClient,
+  subprotocolsWith,
+  verifyServer
+} from "@kunkodo/protocol"
+import { Effect, Redacted, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
+
+/**
+ * The Agent Manager's client token (client decision 0004), or how to get it.
+ *
+ * The Agent Manager keeps it in a file that only a program of the engineer's
+ * can read, so this package, which runs in pages too, is given it by its host:
+ * the desktop app's page gets it from its main process. Give an effect where
+ * the token can change, which it does only when the Agent Manager restarts:
+ * it is run again for every connection, so a client that was refused with an
+ * old token connects with the new one by itself.
+ */
+export type ClientToken<E = never> =
+  | Redacted.Redacted<string>
+  | Effect.Effect<Redacted.Redacted<string>, E>
+
+/**
+ * Why a connection to the Agent Manager was not tried, or not to the end.
+ * It says where the exchange stopped and nothing of what was in it: not the
+ * token, and not what the host or the listener answered.
+ */
+export class AccessUnproven extends Schema.TaggedError<
+  AccessUnproven,
+  { readonly brand: unique symbol }
+>()("AccessUnproven", {
+  step: Schema.Literals(["token", "challenge", "listener"])
+}) {
+  override get message() {
+    switch (this.step) {
+      case "token":
+        return "The client token could not be had from the host, or is not one."
+      case "challenge":
+        return "The Agent Manager did not answer the request for a challenge: it is not running, or something else listens at its address."
+      case "listener":
+        return "What listens at the Agent Manager's address did not prove that it has the client token. It was sent nothing but a random number."
+    }
+  }
+}
+
+/** How long a listener has to answer the challenge. */
+const challengeTimeout = "10 seconds"
+
+/**
+ * How much of an answer is read: a few times what a challenge takes. What
+ * answers has proved nothing yet, and could send any amount.
+ */
+const mostBytes = 512
+
+/**
+ * For the runtime's `fetch`: the listener's answer counts, and not that of a
+ * place it sends the client on to. Nothing of the page's goes with the
+ * request, and nothing of the answer is kept.
+ */
+const asAsked: RequestInit = { redirect: "error", credentials: "omit", cache: "no-store" }
+
+/**
+ * Reads the answer to a request for a challenge, and no more of it than a
+ * challenge can be: it stops at the first piece that takes it past that.
+ */
+const readChallenge = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse
+) {
+  // What it says of its length is no promise, so the bytes are counted too.
+  if (Number(response.headers["content-length"] ?? 0) > mostBytes) {
+    return yield* new AccessUnproven({ step: "challenge" })
+  }
+  const pieces = yield* response.stream.pipe(
+    Stream.mapAccum(
+      () => 0,
+      (before, bytes: Uint8Array) => {
+        const read = before + bytes.length
+        return [read, [{ read, bytes }]] as const
+      }
+    ),
+    Stream.takeUntil(({ read }) => read > mostBytes),
+    Stream.runCollect
+  )
+  const length = pieces.at(-1)?.read ?? 0
+  if (length > mostBytes) return yield* new AccessUnproven({ step: "challenge" })
+  const body = new Uint8Array(length)
+  for (const { read, bytes } of pieces) body.set(bytes, read - bytes.length)
+  return yield* Schema.decodeEffect(Schema.fromJsonString(AccessChallenge))(
+    new TextDecoder().decode(body)
+  )
+})
+
+/**
+ * Shows the client that the Agent Manager listens at a URL, and returns the
+ * subprotocols with which the client then proves itself to it
+ * (`ClientAccess.ts` in `@kunkodo/protocol` has the exchange).
+ *
+ * The token goes nowhere. What listens gets a random number, and has to answer
+ * with a proof that only a program with the token can make. Unless it does,
+ * this fails, and no WebSocket is opened: a program that took the Agent
+ * Manager's port while it was down learns nothing that it could use later.
+ *
+ * It can be interrupted at any point, as when its client goes away while the
+ * host or the listener takes its time.
+ *
+ * **What it does not show.** The proof is about what answered this request,
+ * not about what takes the WebSocket that is opened next: the two are separate
+ * connections. Should the Agent Manager die in the moments between them, and
+ * another program take its port, that program gets the WebSocket, and with it
+ * the calls that the client had waiting. It gets nothing to keep: the client's
+ * proof is for a nonce of the process that died, and opens nothing on the
+ * Agent Manager that starts next. That gap is accepted (client decision 0004).
+ */
+export const proveAccess = Effect.fn("proveAccess")(function* <E>(
+  url: string,
+  token: ClientToken<E>
+) {
+  const http = yield* HttpClient.HttpClient
+  const step = (name: AccessUnproven["step"]) => () => new AccessUnproven({ step: name })
+
+  // Without their causes: a host's failure and a runtime's can quote anything.
+  const current = yield* (Redacted.isRedacted(token) ? Effect.succeed(token) : token).pipe(
+    Effect.mapError(step("token"))
+  )
+  const key = yield* accessKey(current).pipe(Effect.mapError(step("token")))
+  const authority = authorityOf(url)
+  const clientNonce = yield* makeNonce
+
+  const challenge = yield* http.get(challengeUrl(url, clientNonce)).pipe(
+    Effect.flatMap(HttpClientResponse.filterStatusOk),
+    Effect.flatMap(readChallenge),
+    // A page may send no header of its own without the server's leave.
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    Effect.provideService(FetchHttpClient.RequestInit, asAsked),
+    Effect.timeoutOrElse({
+      duration: challengeTimeout,
+      orElse: () => Effect.fail(new AccessUnproven({ step: "challenge" }))
+    }),
+    Effect.mapError(step("challenge"))
+  )
+  const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
+  const proved = yield* verifyServer(key, exchange, challenge.proof).pipe(
+    Effect.mapError(step("listener"))
+  )
+  if (!proved) return yield* new AccessUnproven({ step: "listener" })
+
+  const proof = yield* proveClient(key, exchange).pipe(Effect.mapError(step("token")))
+  return subprotocolsWith(challenge.nonce, proof)
+})

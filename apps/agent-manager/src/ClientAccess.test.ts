@@ -1,0 +1,181 @@
+import { NodeServices } from "@effect/platform-node"
+import { assert, describe, it } from "@effect/vitest"
+import { clientTokenPath, readClientToken } from "@kunkodo/data-directory"
+import { accessKey, makeNonce, proveClient, verifyServer } from "@kunkodo/protocol"
+import { Effect, FileSystem, Layer, Redacted } from "effect"
+import { Mac, SecureRandom } from "effect/crypto"
+import { TestClock } from "effect/testing"
+import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+import { type AccessOptions, ClientAccess } from "./ClientAccess.ts"
+import { DatabaseLive } from "./Database.ts"
+import { tempDataDir } from "./test/TestStores.ts"
+
+const CryptoLive = Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))
+
+const token = Redacted.make("a-token_of-the-characters-that-one-is-made-of")
+const authority = "127.0.0.1:7420"
+
+/** The service for a known token, with the crypto that the tests prove with. */
+const accessWith = (options?: AccessOptions) =>
+  ClientAccess.layerWith(token, options).pipe(Layer.provideMerge(CryptoLive))
+
+/** As the server builds it: on the database of a data directory. */
+const accessAt = (dataDir: string) =>
+  ClientAccess.layer.pipe(
+    Layer.provide(DatabaseLive),
+    Layer.provide(
+      Layer.succeed(
+        AgentManagerConfig,
+        AgentManagerConfig.of({ port: 0, allowedOrigins: [], dataDir })
+      )
+    ),
+    Layer.provideMerge(CryptoLive)
+  )
+
+/** Asks for a challenge as a client with a token does, and works out its proof. */
+const prove = Effect.fnUntraced(function* (as: Redacted.Redacted<string> = token) {
+  const access = yield* ClientAccess
+  const clientNonce = yield* makeNonce
+  const challenge = yield* access.challenge(authority, clientNonce)
+  const key = yield* accessKey(as)
+  const proof = yield* proveClient(key, { authority, serverNonce: challenge.nonce })
+  return { clientNonce, challenge, key, presented: { nonce: challenge.nonce, proof } }
+})
+
+const admits = (presented: { readonly nonce: string; readonly proof: string }, at = authority) =>
+  Effect.gen(function* () {
+    const access = yield* ClientAccess
+    return yield* access.admits(at, presented)
+  })
+
+describe("ClientAccess", () => {
+  it.effect("proves the token to who asks, and admits who proves it back, once", () =>
+    Effect.gen(function* () {
+      const { clientNonce, challenge, key, presented } = yield* prove()
+      const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
+      assert.isTrue(yield* verifyServer(key, exchange, challenge.proof))
+      assert.strictEqual(yield* admits(presented), "admitted")
+      assert.strictEqual(yield* admits(presented), "unknown")
+    }).pipe(Effect.provide(accessWith()))
+  )
+
+  it.effect("admits no proof that is not the token's, and gives its nonce no second try", () =>
+    Effect.gen(function* () {
+      const foreign = yield* prove(Redacted.make("the-token-of-another-agent-manager_23456789"))
+      assert.strictEqual(yield* admits(foreign.presented), "wrong")
+      const { nonce } = foreign.presented
+      const right = yield* proveClient(yield* accessKey(token), { authority, serverNonce: nonce })
+      assert.strictEqual(yield* admits({ nonce, proof: right }), "unknown")
+
+      // The server's own proof, and one for another address.
+      const turned = yield* prove()
+      const back = { nonce: turned.challenge.nonce, proof: turned.challenge.proof }
+      assert.strictEqual(yield* admits(back), "wrong")
+      const elsewhere = yield* prove()
+      assert.strictEqual(yield* admits(elsewhere.presented, "127.0.0.1:7421"), "wrong")
+
+      // A nonce that was never made here, with the right proof over it.
+      const own = yield* makeNonce
+      const proof = yield* proveClient(yield* accessKey(token), { authority, serverNonce: own })
+      assert.strictEqual(yield* admits({ nonce: own, proof }), "unknown")
+    }).pipe(Effect.provide(accessWith()))
+  )
+
+  it.effect("admits a proof for half a minute after its challenge, and not after", () =>
+    Effect.gen(function* () {
+      const [early, late] = [yield* prove(), yield* prove()]
+      yield* TestClock.adjust("29999 millis")
+      assert.strictEqual(yield* admits(early.presented), "admitted")
+      yield* TestClock.adjust("1 millis")
+      assert.strictEqual(yield* admits(late.presented), "unknown")
+      // Nor ever after.
+      yield* TestClock.adjust("1 hour")
+      assert.strictEqual(yield* admits(late.presented), "unknown")
+      assert.strictEqual(yield* admits((yield* prove()).presented), "admitted")
+    }).pipe(Effect.provide(accessWith()))
+  )
+
+  it.effect("gives a proof no more time when the time of day is set back", () =>
+    Effect.gen(function* () {
+      const [waiting, later] = [yield* prove(), yield* prove()]
+      yield* TestClock.adjust("20 seconds")
+      // To long before the challenges were made.
+      yield* TestClock.setTime(0)
+      yield* TestClock.adjust("9 seconds")
+      assert.strictEqual(yield* admits(waiting.presented), "admitted")
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual(yield* admits(later.presented), "unknown")
+    }).pipe(Effect.provide(accessWith()))
+  )
+
+  it.effect("keeps only so many challenges waiting, the newest ones", () =>
+    Effect.gen(function* () {
+      const flood = []
+      for (let made = 0; made < 5; made++) flood.push(yield* prove())
+      const answers = []
+      for (const { presented } of flood) answers.push(yield* admits(presented))
+      assert.deepStrictEqual(answers, ["unknown", "unknown", "admitted", "admitted", "admitted"])
+
+      // Those that have run out make room by themselves.
+      for (let made = 0; made < 3; made++) yield* prove()
+      yield* TestClock.adjust("31 seconds")
+      const waiting = [yield* prove(), yield* prove(), yield* prove()]
+      for (const { presented } of waiting) {
+        assert.strictEqual(yield* admits(presented), "admitted")
+      }
+    }).pipe(Effect.provide(accessWith({ capacity: 3 })))
+  )
+
+  it.effect("goes by the token in the data directory's file, made at the first start", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dataDir = yield* tempDataDir
+      const first = yield* Effect.gen(function* () {
+        const written = yield* readClientToken(dataDir)
+        assert.strictEqual(yield* admits((yield* prove(written)).presented), "admitted")
+        assert.strictEqual(yield* admits((yield* prove(token)).presented), "wrong")
+        return written
+      }).pipe(Effect.provide(accessAt(dataDir)))
+      // For the user alone, like the directory, which the database is in too.
+      assert.strictEqual((yield* fs.stat(clientTokenPath(dataDir))).mode & 0o777, 0o600)
+      assert.strictEqual((yield* fs.stat(dataDir)).mode & 0o777, 0o700)
+
+      // The next start takes the same one. What waited for a proof is gone.
+      yield* Effect.gen(function* () {
+        assert.strictEqual(Redacted.value(yield* readClientToken(dataDir)), Redacted.value(first))
+        assert.strictEqual(yield* admits((yield* prove(first)).presented), "admitted")
+      }).pipe(Effect.provide(accessAt(dataDir)))
+
+      // Without the file, it makes another, and the old one opens nothing.
+      yield* fs.remove(clientTokenPath(dataDir))
+      yield* Effect.gen(function* () {
+        const renewed = yield* readClientToken(dataDir)
+        assert.notStrictEqual(Redacted.value(renewed), Redacted.value(first))
+        assert.strictEqual(yield* admits((yield* prove(renewed)).presented), "admitted")
+        assert.strictEqual(yield* admits((yield* prove(first)).presented), "wrong")
+      }).pipe(Effect.provide(accessAt(dataDir)))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("forgets the challenges of the last run", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const before = yield* Effect.gen(function* () {
+        return yield* prove(yield* readClientToken(dataDir))
+      }).pipe(Effect.provide(accessAt(dataDir)))
+      const answer = yield* admits(before.presented).pipe(Effect.provide(accessAt(dataDir)))
+      assert.strictEqual(answer, "unknown")
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("fails the start where the token's file cannot be used", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dataDir = yield* tempDataDir
+      yield* fs.makeDirectory(clientTokenPath(dataDir), { recursive: true })
+      const error = yield* Effect.void.pipe(Effect.provide(accessAt(dataDir)), Effect.flip)
+      assert.strictEqual(error._tag, "ClientTokenError")
+      assert.include(error.message, clientTokenPath(dataDir))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+})

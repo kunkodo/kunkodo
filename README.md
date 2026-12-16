@@ -41,7 +41,7 @@ pnpm test:e2e                # the built server, with a fake agent
 Run the services after building:
 
 ```sh
-pnpm --filter @kunkodo/agent-manager start           # http://localhost:7420
+pnpm --filter @kunkodo/agent-manager start           # http://127.0.0.1:7420
 pnpm --filter @kunkodo/workstream-coordinator start  # port 7430
 ```
 
@@ -49,6 +49,10 @@ Both keep their data in the OS app-data location, one folder per service
 (`~/Library/Application Support/Kunkodo` on macOS, `$XDG_DATA_HOME/kunkodo` on
 Linux, `%APPDATA%\Kunkodo` on Windows). Set `KUNKODO_DATA_DIR` to use another
 root, e.g. for a second instance.
+
+The Agent Manager's address shows a browser only that it is running. A client
+connects by proving that it has the token that the Agent Manager keeps in its
+folder (`agent-manager/client-token`), which only your own user can read.
 
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` to install without Electron's binary, as
 CI does. [`AGENTS.md`](AGENTS.md) describes the layout, and

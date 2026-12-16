@@ -1,31 +1,105 @@
 # AGENTS.md: `@kunkodo/agent-manager`
 
 `@kunkodo/agent-manager` (`apps/agent-manager`): the per-machine service: RPC
-over WebSocket, its SQLite store, and the browser UI.
+over WebSocket, and its SQLite store.
 
 `src/main.ts` runs `AgentManagerLive` with `NodeRuntime.runMain`. It serves
-`ClientManagerRpcs` over WebSocket at `/rpc` and its own browser bundle of
-`packages/ui` (`src/browser/`). Settings come from `Config`
+`ClientManagerRpcs` over WebSocket at `/rpc`. At `/` it serves one static page
+(`src/PlaceholderPage.ts`), which says that it runs and that the desktop app is
+its client (client decision 0002). Settings come from `Config`
 (`AgentManagerConfig`).
 
 - **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
-  commands as the user, and no client has to say who it is.
-  - It listens on `127.0.0.1` only, with no setting to widen that. Clients can
-    use `127.0.0.1` or `localhost`. Remote access needs a design of its own.
+  commands as the user.
+  - It listens on `127.0.0.1` only, with no setting to widen that. Remote access
+    needs a design of its own.
   - Every request and WebSocket upgrade passes the guard before any route, so
-    before any RPC is decoded. It refuses a `Host` other than the server's own
-    (DNS rebinding), and an `Origin` other than the server's own or one in
-    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A WebSocket with no `Origin` is not
-    from a web page, and passes. A plain request without one can be, so never
-    let a plain route change anything. Our pages cannot be put in a frame.
+    before any RPC is decoded.
+  - **The token** (client decision 0004, `src/ClientAccess.ts`) is what keeps
+    others out. Every request has to prove that it comes from a program that has
+    it, `Health` included. The exceptions are `GET /`, the placeholder page, and
+    `GET /access/challenge`, where a proof starts. A route that is added later
+    needs a proof too, unless the guard names it. Without one the answer is 401.
+    - The token is in the file `client-token` in the data directory, which only
+      the engineer's own user can read: mode 0600, in a directory of mode 0700
+      (`@kunkodo/data-directory`). Programs that they run read it there, as the
+      desktop app does. Other users of the machine cannot.
+    - It is 32 random bytes, made at the first start, and the same from then on.
+      A start makes a new one when there is no file, when the file holds no
+      token, and when other users could read the file. So the engineer gets a
+      new one by deleting the file and starting again. A file that cannot be
+      read at all fails the start, and so does a link in place of the file or of
+      the data directory: nothing is read, written or made private through a
+      link. A running Agent Manager never looks at the file again.
+    - The file holds the token and at most the end of its line. Anything else in
+      it, before or after, makes it no token, for a client too. A client takes
+      no token through a link in place of the file or of the directory either,
+      and none from a file that others can read.
+    - Only the modes are checked. An access control list can give other users
+      what the mode denies them, and on macOS a directory can pass one on to
+      what is made in it. The default data directory, under the user's own
+      `Library` or home, has no such list. A `KUNKODO_DATA_DIR` elsewhere is the
+      engineer's to check (accepted, client decision 0004).
+    - It is taken once the database is locked (`Database.ts`), so that a second
+      start by mistake cannot replace the token that the first one checks.
+    - **The token never travels.** A program that listens on the port while the
+      Agent Manager is down would be handed it. Each side proves that it has it,
+      in two requests (`ClientAccess.ts` in `@kunkodo/protocol`):
+      1. The client asks `GET /access/challenge?client=<its nonce>`. The answer
+         is a nonce of the Agent Manager's and its HMAC-SHA256 under the token
+         over both. A client that cannot verify it stops, and has sent nothing
+         but a random number.
+      2. The client opens the WebSocket with two subprotocols: `kunkodo.rpc`,
+         and `kunkodo.proof.<the nonce>.<its HMAC over the nonce>`. The server
+         answers with `kunkodo.rpc` and never with the other (`handleProtocols`
+         in `Server.ts`). Chromium and Node end a connection that gets no
+         answer.
+    - A nonce of the Agent Manager's is good for one try, for 30 seconds by the
+      clock that only runs forward, and only in the process that made it. At
+      most 1024 wait at a time; beyond that the oldest goes. Asking for a
+      challenge needs no proof, so keep what it costs small and bounded.
+    - Each proof covers a label for its direction, so neither side can be made
+      to write the other's, and the address that the client dialled, so a
+      program on another port cannot pass the exchange on. Proofs are verified
+      in constant time.
+    - Never log the token, a proof or the `Sec-WebSocket-Protocol` header. The
+      guard takes that header off the request before the routes see it, since
+      Effect logs a failed request with its headers, and names it among the
+      headers that Effect redacts (`SensitiveHeaders`). A refusal is logged
+      without it.
+    - A client cannot tell a refusal from a server that is not there: the
+      runtime only says that the WebSocket did not open. `@kunkodo/client` asks
+      its host for the token again with every connection.
+    - The Agent Manager's proof is about the answer to the challenge, not about
+      the WebSocket that follows. A program that takes the port between the two,
+      with the Agent Manager gone, gets that WebSocket and the client's waiting
+      calls. It gets no way in here: the proof it is shown is for a nonce that
+      went with the process. That gap is accepted (see
+      `packages/client/AGENTS.md`).
+  - `Host` and `Origin` are a second layer, about the web pages in the user's
+    browser (agent-manager-core 0015). The guard refuses an `Origin` other than
+    the desktop app's, `kunkodo://app`, or one in
+    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A request with no `Origin` is not
+    from a web page, and passes this one.
+  - The only `Host` that it takes is `127.0.0.1` with its port. That keeps out
+    DNS rebinding, and `localhost` too: another program can serve that name on
+    IPv6 at the same port, and pass a client's exchange on from there. So
+    clients dial `127.0.0.1`, never `localhost`.
   - `null` and `file://` are refused, and cannot be allowed: they do not say
-    which page is asking. The packaged desktop app loads its renderer with
-    `loadFile`, which sends `file://`, so it has to move to a scheme of its own
-    (such as `kunkodo://app`, which is sent as is) before it can connect. Its
-    development server needs its origin, such as `http://localhost:5173`, in the
-    list.
-  - It does **not** protect against other programs or other users on the same
-    machine. They can connect and send any header.
+    which page is asking. The Agent Manager's own origin is refused too: its
+    page has no script. The desktop app's development server needs its origin,
+    such as `http://localhost:5173`, in the list.
+  - A page asks for the challenge with `fetch`, from another origin, so that
+    answer names the page's origin (`Access-Control-Allow-Origin`) once the
+    guard has let it through. The page's own `Content-Security-Policy` has to
+    allow both requests: `connect-src http://127.0.0.1:* ws://127.0.0.1:*`. The
+    desktop page's allows only the second so far (step 6).
+  - Every response has a `Content-Security-Policy` that lets a page load and run
+    nothing but the placeholder's own style, and lets no site put it in a frame.
+    Keep the placeholder without scripts, and say nothing on it that only a
+    client with the token may know.
+  - It does **not** protect against other programs that the same user runs. They
+    can read the token, which is accepted (client decision 0004).
 - **Server** (`src/Server.ts`): it takes the port, then opens the database, then
   recovers what the last run left, and answers 503 until that is done. The port
   comes first so that a second start by mistake fails before it ends the turns
@@ -408,10 +482,9 @@ over WebSocket, its SQLite store, and the browser UI.
   - `KUNKODO_AGENT_IDLE_TIMEOUT` (`SessionSettings`, default 10 minutes): when
     an idle agent process is ended. Its session stays open.
 
-- **Build:** one `vite.config.ts` with two environments, built together by
-  `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
-  `dist/server/main.js`, every dependency bundled). The server serves the UI
-  from `../public` relative to its own file, so the two must stay side by side.
+- **Build:** `vite build` bundles the server, with every dependency, into
+  `dist/server/main.js`. There is no browser bundle: the web client waits
+  (client decision 0002).
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory
   (`src/test/TestStores.ts`). A store call is too short for two fibers to
@@ -423,9 +496,11 @@ over WebSocket, its SQLite store, and the browser UI.
   The session manager runs on those stores with `FakeDriver` and `FakeCheckouts`
   (`src/test/TestManager.ts`), and its races are swept over every step of the
   operation they race with. The whole server runs on a free port with a fake
-  agent and the real client (`src/test/TestServer.ts`). Effect builds a layer
-  once per reference, so a test that replaces a service under another must build
-  both itself.
+  agent and the real client (`src/test/TestServer.ts`). Its requests prove the
+  token of the test's own data directory, each over a challenge of its own,
+  unless a test gives them other subprotocols. Effect builds a layer once per
+  reference, so a test that replaces a service under another must build both
+  itself.
 - **End-to-end tests** (`e2e/Server.test.ts`): `pnpm test:e2e` builds the server
   and runs it as a process of its own, with the real client, git and database,
   in an environment made from scratch. They are for what only shows between
@@ -444,6 +519,9 @@ over WebSocket, its SQLite store, and the browser UI.
   - Wait for a condition (`until`, `follow`), never for a time.
   - Each test has its own folder and servers. Its end also ends every process
     that works in that folder. When a test fails, it prints the server's log.
+  - `connect` reads the client token from the server's own data directory, in
+    the test's folder, as a client does, and goes through both requests of the
+    exchange. Never from the engineer's.
   - `e2e/Support.test.ts` tests what keeps the live tests off the rest of the
     engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`

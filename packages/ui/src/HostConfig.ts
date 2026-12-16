@@ -5,9 +5,9 @@
 export interface DesktopCapabilities {}
 
 /**
- * What a host passes to the UI at boot (decision 0025). The Agent Manager's
- * browser bundle derives it from the page's location; the desktop shell
- * gets it from its preload script.
+ * What a host passes to the UI at boot (decision 0025). The desktop shell
+ * gets it from its preload script. A web client, when there is one again,
+ * derives it from the page's location.
  */
 export interface HostConfig {
   /** WebSocket URL of the Agent Manager's RPC endpoint. */

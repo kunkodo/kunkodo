@@ -10,16 +10,16 @@ entries in
 
 A pnpm workspace (decision 0025):
 
-- `apps/agent-manager`: the per-machine service. Also serves its own browser
-  bundle of `packages/ui`.
+- `apps/agent-manager`: the per-machine service. Clients prove that they have
+  its token to connect. It serves a browser one page, which says that it runs.
 - `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
   the rest of the repository (Apache-2.0).
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
   bundle of `packages/ui`.
 - `apps/mobile`: the Expo phone app.
 - `packages/protocol`: Effect Schemas and the RPC groups.
-- `packages/data-directory`: where the services keep their data (decision 0031).
-  Node-only.
+- `packages/data-directory`: where the services keep their data (decision 0031),
+  and the file with the Agent Manager's client token. Node-only.
 - `packages/client`: RPC clients (and, later, the TanStack DB adapter).
 - `packages/workflow`: the workflow engine wiring and interpreter.
 - `packages/ui`: the shared React application.

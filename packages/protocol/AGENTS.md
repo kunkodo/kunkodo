@@ -10,6 +10,15 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 
 - **Boundary:** definitions only: no handlers, no transports. The main entry
   (`src/index.ts`) runs in browsers, so nothing in it may import Node.
+- **Access** (`ClientAccess.ts`, client decision 0004): how a client and the
+  Agent Manager prove to each other that they have the client token, which never
+  travels. It has the path of the challenge, the names of the subprotocols, the
+  desktop app's origin, and the proofs themselves, so that both sides work them
+  out with the same code. A proof is an HMAC-SHA256 under the token over a label
+  for its direction, the address that the client dialled, and the nonces, one to
+  a line. Changing any of that locks out every client of another version, so it
+  needs a new label, and a server that takes both for a while. The token's file
+  is in `@kunkodo/data-directory`.
 - **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
   update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
   while advancing the cursor.
