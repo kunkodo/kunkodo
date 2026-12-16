@@ -137,10 +137,19 @@ over WebSocket, its SQLite store, and the browser UI.
     the CLI can still put the approval's mode in its place. When that does not
     work out, the session is in `default`, with a notice.
   - There is one way into every mode (`switchTo`), and one change at a time
-    (`changing`). An approval holds that lock until the CLI has left plan mode,
-    for 5 seconds at most. What the user chooses meanwhile waits, and so goes
-    last. A choice that came with a plan stands no longer than its turn
-    (`stands`).
+    (`changing`). Two rules leave nothing for a late message of the CLI to act
+    on. Do not handle such messages one by one.
+    - An approval holds that lock until `ExitPlanMode` has its result, however
+      long the engineer's hooks take. A `setConfig` that has waited 5 seconds
+      fails, and is no choice then. An interrupt does not wait.
+    - A turn leaves nothing unsettled behind (`settleMode`). When it ends with
+      an approval without a result, or a change of the mode without an answer,
+      the driver sends `retired` before `turn_ended`. From then on it takes
+      nothing that the process says of its mode, and a `setConfig` is for the
+      next one.
+  - A choice that came with a plan stands no longer than its turn (`stands`).
+    The next process gets it only if the CLI had confirmed it. What the user
+    chose with `setConfig` goes to the next process in any case.
   - `opusplan` is refused as a model: it plans with Opus, and the CLI names only
     the other model, which the session would then show and keep. When the
     engineer's own settings choose it, there is a notice, and the session goes

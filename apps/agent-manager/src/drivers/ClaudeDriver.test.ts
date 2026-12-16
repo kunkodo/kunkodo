@@ -1145,20 +1145,6 @@ test("a mode that asks nobody does not count before the CLI has confirmed it", (
       }
   }))
 
-test("a report of a plan's mode that was dropped is a switch nobody chose", (sdk, driver) =>
-  Effect.gen(function* () {
-    const session = yield* driver.open(inPlan)
-    yield* session.startTurn(turn)
-    const { request } = yield* submitPlan(sdk, session)
-    yield* request.answer({ outcome: "selected", optionId: "auto" })
-    yield* session.interrupt
-    sdk.reports("auto")
-    sdk.output.enqueue(ok)
-    const events = yield* untilEnd(session)
-    assert.deepEqual(configs(events), [])
-    assert.match(noticed(events).join(), /"auto", which you did not choose/)
-  }))
-
 test("a plan's mode that is dropped while the CLI is asked for it is undone", (sdk, driver) =>
   Effect.gen(function* () {
     for (const [how, kept] of [
@@ -1311,27 +1297,357 @@ test("no change of the mode crosses an approval", (sdk, driver) =>
     assert.deepEqual(configs(yield* untilEnd(session)), ["default", "dontAsk"])
   }))
 
-test("a plan whose result does not come holds up nothing for long", (sdk, driver) =>
+// ── Nothing is left for a late message to act on ────────────────────────────
+
+/**
+ * Everything that a session reports from now on, and why its stream failed. Not
+ * `untilEnd`: that loses what comes in one piece with the end of the turn.
+ */
+const watch = Effect.fnUntraced(function* (session: DriverSession) {
+  const seen: DriverEvent[] = []
+  yield* Effect.forkChild(
+    Effect.exit(Stream.runForEach(session.events, (e) => Effect.sync(() => seen.push(e)))),
+    { startImmediately: true }
+  )
+  return seen
+})
+
+/** Has the CLI leave a change unanswered until the test answers it. */
+const unanswered = (sdk: TestSdk, cli: { mode: string }, ...modes: ReadonlyArray<string>) => {
+  const answer = Promise.withResolvers<void>()
+  sdk.setMode = async (to) => {
+    if (modes.includes(to)) await answer.promise
+    cli.mode = to
+    return { mode: to }
+  }
+  return answer
+}
+
+test("an answer that follows the report that the prompt is over enables nothing", (sdk, driver) =>
   Effect.gen(function* () {
-    for (const how of ["time", "end"]) {
-      const { session, cli, approve, report } = yield* planning(sdk, driver)
-      yield* approve("acceptEdits")
-      const choosing = yield* Effect.forkChild(session.setConfig({ mode: "plan" }), {
+    for (const state of ["cancelled", "discarded", "completed"])
+      for (const mode of ["auto", "acceptEdits"] as const) {
+        const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+        const answer = unanswered(sdk, cli, mode)
+        const seen = yield* watch(session)
+        yield* approve(mode)
+        yield* report
+        yield* result
+        sdk.lifecycle(state)
+        yield* settle
+        yield* TestClock.adjust("100 millis")
+        answer.resolve()
+        yield* settle
+        yield* TestClock.adjust("2 seconds")
+        yield* settle
+        assert.ok(types(seen).includes("turn_ended"))
+        assert.equal(configs(seen).at(-1), "default", `${state} ${mode}`)
+        assert.ok(mode !== "auto" || !configs(seen).includes(mode))
+      }
+  }))
+
+test("a replaced choice that the CLI confirms after an aborted turn is not left on", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { session, approve, report, result } = yield* planning(sdk, driver)
+    const answer = Promise.withResolvers<{ mode: "acceptEdits" }>()
+    sdk.setMode = async (to) => {
+      if (to === "acceptEdits") return answer.promise
+      if (to === "plan") throw new Error("refused")
+      return { mode: to }
+    }
+    const seen = yield* watch(session)
+    yield* approve("acceptEdits")
+    yield* report
+    yield* result
+    const choosing = yield* Effect.forkChild(Effect.exit(session.setConfig({ mode: "plan" })), {
+      startImmediately: true
+    })
+    yield* settle
+    sdk.output.enqueue({ ...ok, terminal_reason: "aborted_streaming" })
+    yield* settle
+    answer.resolve({ mode: "acceptEdits" })
+    yield* Fiber.join(choosing)
+    yield* settle
+    assert.ok(types(seen).includes("turn_ended"))
+    assert.notEqual(configs(seen).at(-1), "acceptEdits")
+  }))
+
+test("a choice that could not wait for an approval does not come back", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const order of ["result first", "report first", "report and a failed result"]) {
+      const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+      const seen = yield* watch(session)
+      yield* approve("auto")
+      const choosing = yield* Effect.forkChild(Effect.exit(session.setConfig({ mode: "plan" })), {
         startImmediately: true
       })
       yield* settle
-      assert.equal(choosing.pollUnsafe(), undefined)
-      if (how === "time") yield* TestClock.adjust("5 seconds")
-      else sdk.output.enqueue(ok)
-      assert.deepEqual(yield* Fiber.join(choosing), { mode: "plan" })
-      // The CLI takes the approval after all, and is put into the later choice.
+      yield* TestClock.adjust("5 seconds")
+      const exit = yield* Fiber.join(choosing)
+      // Told to wait, rather than told that it has worked.
+      assert.equal(exit._tag, "Failure", order)
+      assert.match(JSON.stringify(exit), /still acting on the approved plan/)
+      if (order === "result first") yield* result
       yield* report
+      if (order === "report first") yield* result
+      if (order === "report and a failed result") {
+        const content = [{ type: "tool_result", tool_use_id: "tool", is_error: true, content: "" }]
+        sdk.output.enqueue({ type: "user", message: { content } })
+        yield* settle
+        assert.deepEqual([cli.mode, sdk.calls], ["default", []])
+      }
+      sdk.output.enqueue(ok)
       yield* settle
-      assert.deepEqual([cli.mode, sdk.calls], ["plan", ["plan"]], how)
-      if (how === "time") sdk.output.enqueue(ok)
-      yield* untilEnd(session)
-      assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
+      const last = configs(seen).at(-1)
+      if (order === "report first") assert.deepEqual([cli.mode, last], ["auto", "auto"])
+      else assert.equal(last, "default", order)
     }
+  }))
+
+test("a choice made while an approval is on its way counts once, and as confirmed", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+    yield* approve("default")
+    const choosing = yield* Effect.forkChild(Effect.exit(session.setConfig({ mode: "auto" })), {
+      startImmediately: true
+    })
+    yield* settle
+    yield* TestClock.adjust("5 seconds")
+    yield* Fiber.join(choosing)
+    sdk.setMode = async (to) => {
+      cli.mode = to === "auto" ? "dontAsk" : to
+      return { mode: to === "auto" ? "dontAsk" : to }
+    }
+    yield* report
+    yield* result
+    sdk.output.enqueue(ok)
+    assert.deepEqual(configs(yield* untilEnd(session)), ["default"])
+    assert.deepEqual([cli.mode, sdk.calls], ["default", []])
+  }))
+
+test("a switch that nobody chose is judged once the approval is through", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const failed of [false, true]) {
+      const { session, cli, approve, report } = yield* planning(sdk, driver)
+      yield* approve("default")
+      yield* report
+      cli.mode = "auto"
+      sdk.reports("auto")
+      yield* settle
+      assert.deepEqual(sdk.calls, [])
+      const content = [{ type: "tool_result", tool_use_id: "tool", is_error: failed, content: "" }]
+      sdk.output.enqueue({ type: "user", message: { content } })
+      yield* settle
+      assert.deepEqual([cli.mode, sdk.calls], ["default", ["default"]])
+      sdk.output.enqueue(ok)
+      const events = yield* untilEnd(session)
+      assert.deepEqual([configs(events), noticed(events).length], [["default"], 1])
+    }
+  }))
+
+/** Each way in which a turn can end, and what the CLI then says. */
+const endings: Record<string, (sdk: TestSdk, session: DriverSession) => Effect.Effect<unknown>> = {
+  "by its result": (sdk) => Effect.sync(() => sdk.output.enqueue(ok)),
+  aborted: (sdk) =>
+    Effect.sync(() => sdk.output.enqueue({ ...ok, terminal_reason: "aborted_tools" })),
+  "with an error": (sdk) =>
+    Effect.sync(() =>
+      sdk.output.enqueue({ ...ok, subtype: "error_during_execution", is_error: true })
+    ),
+  "reported as cancelled": (sdk) => Effect.sync(() => sdk.lifecycle("cancelled")),
+  "reported as discarded": (sdk) => Effect.sync(() => sdk.lifecycle("discarded")),
+  "by an interrupt": (sdk, session) =>
+    Effect.andThen(
+      Effect.ignore(session.interrupt),
+      Effect.sync(() => sdk.output.enqueue(ok))
+    ),
+  "by a crash": (sdk) => Effect.sync(() => sdk.output.close())
+}
+/** Ends the turn, and returns what is reported up to its end. */
+const endBy = Effect.fnUntraced(function* (
+  how: string,
+  sdk: TestSdk,
+  session: DriverSession,
+  seen: ReadonlyArray<DriverEvent>
+) {
+  yield* endings[how]?.(sdk, session) ?? Effect.void
+  yield* settle
+  yield* TestClock.adjust("2 seconds")
+  yield* settle
+  const end = types(seen).lastIndexOf("turn_ended")
+  assert.ok(end >= 0, how)
+  return seen.slice(0, end + 1)
+})
+const types = (events: ReadonlyArray<DriverEvent>) => events.map((e) => e.type)
+
+test("a turn that ends with an approval on its way retires the process", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "auto"])
+      for (const how of Object.keys(endings))
+        for (const reported of [false, true]) {
+          const which = JSON.stringify({ mode, how, reported })
+          const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+          const seen = yield* watch(session)
+          yield* approve(mode)
+          if (reported) yield* report
+          const events = yield* endBy(how, sdk, session, seen)
+          assert.deepEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
+          assert.equal(configs(events).at(-1) ?? "plan", reported ? "default" : "plan", which)
+          if (how !== "by a crash") {
+            if (!reported) yield* report
+            yield* result
+            sdk.reports("auto")
+          }
+          assert.deepEqual(
+            sdk.calls.filter((call) => call !== "interrupt"),
+            [],
+            which
+          )
+          assert.equal(cli.mode, reported || how !== "by a crash" ? "default" : "plan")
+          yield* settle
+          yield* TestClock.adjust("1 minute")
+          assert.deepEqual(seen.slice(events.length), [], which)
+          yield* Effect.flip(session.startTurn(turn))
+        }
+  }))
+
+test("a turn that ends with a change of the mode on its way retires the process", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["acceptEdits", "auto"] as const)
+      for (const how of Object.keys(endings))
+        for (const by of ["plan", "config"]) {
+          const which = JSON.stringify({ mode, how, by })
+          const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+          const answer = unanswered(sdk, cli, mode)
+          const seen = yield* watch(session)
+          yield* approve(by === "plan" ? mode : "default")
+          yield* report
+          yield* result
+          const choosing =
+            by === "plan"
+              ? undefined
+              : yield* Effect.forkChild(Effect.exit(session.setConfig({ mode })), {
+                  startImmediately: true
+                })
+          yield* settle
+          const events = yield* endBy(how, sdk, session, seen)
+          assert.deepEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
+          assert.equal(configs(events).at(-1), "default", which)
+          const said = `Claude Code did not confirm the mode "${mode}"`
+          assert.equal(noticed(events).includes(said), by === "plan", which)
+          const after: DriverEvent[] = []
+          if (choosing && how !== "by a crash") {
+            // The user chose it for the session, so the next process has it.
+            assert.deepEqual(yield* Fiber.join(choosing), Exit.succeed({ mode }), which)
+            after.push({ type: "config_changed", config: { mode } })
+          }
+          const calls = [...sdk.calls]
+          answer.resolve()
+          yield* settle
+          assert.deepEqual(sdk.calls, calls, which)
+          if (how !== "by a crash") sdk.reports("bypassPermissions")
+          yield* settle
+          yield* TestClock.adjust("1 minute")
+          assert.deepEqual(seen.slice(events.length), after, which)
+          yield* Effect.flip(session.startTurn(turn))
+        }
+  }))
+
+test("a process with nothing unsettled goes on after its turn", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "acceptEdits", "auto"])
+      for (const how of Object.keys(endings)) {
+        if (how === "by a crash") continue
+        const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+        const seen = yield* watch(session)
+        yield* approve(mode)
+        yield* report
+        yield* result
+        yield* endBy(how, sdk, session, seen)
+        assert.deepEqual([cli.mode, configs(seen).at(-1)], [mode, mode])
+        // So is a change that was refused, or undone.
+        const other = mode === "auto" ? "acceptEdits" : "auto"
+        refusing(sdk, { [other]: "refused" })
+        yield* session.startTurn(turn)
+        assert.equal((yield* Effect.exit(session.setConfig({ mode: other })))._tag, "Failure")
+        sdk.reports("bypassPermissions")
+        sdk.output.enqueue(ok)
+        yield* settle
+        yield* session.startTurn(turn)
+        assert.equal(types(seen).filter((type) => type === "turn_ended").length, 2)
+        assert.ok(!types(seen).includes("retired"), `${mode} ${how}`)
+      }
+  }))
+
+test("a turn that ends right with the approval's result leaves nothing open", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { session, cli, approve } = yield* planning(sdk, driver)
+    const seen = yield* watch(session)
+    yield* approve("auto")
+    cli.mode = "default"
+    leavePlan(sdk, "default")
+    sdk.output.enqueue(ok)
+    yield* settle
+    assert.deepEqual(configs(seen), ["default"])
+    // If the CLI was asked for the mode just before that, the process is done.
+    assert.equal(types(seen).includes("retired"), sdk.calls.includes("auto"))
+  }))
+
+test("a change that is confirmed right before the end of the turn is settled", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const by of ["plan", "config"]) {
+      const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+      const seen = yield* watch(session)
+      yield* approve(by === "plan" ? "auto" : "default")
+      yield* report
+      sdk.afterMode = () => sdk.output.enqueue(ok)
+      yield* result
+      if (by === "config")
+        assert.deepEqual(yield* session.setConfig({ mode: "auto" }), { mode: "auto" })
+      yield* settle
+      assert.deepEqual([cli.mode, configs(seen)], ["auto", ["default", "auto"]], by)
+      assert.deepEqual(types(seen).slice(-1), ["turn_ended"])
+      assert.ok(!types(seen).includes("retired"), by)
+      sdk.afterMode = () => {}
+    }
+  }))
+
+test("a config on a process that is done is only for the next one", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { session, approve } = yield* planning(sdk, driver)
+    const seen = yield* watch(session)
+    yield* approve("auto")
+    const waiting = yield* Effect.forkChild(session.setConfig({ mode: "acceptEdits" }), {
+      startImmediately: true
+    })
+    yield* settle
+    yield* endBy("aborted", sdk, session, seen)
+    // It had waited for the approval, and is not lost with it.
+    assert.deepEqual(yield* Fiber.join(waiting), { mode: "acceptEdits" })
+    const full = { mode: "bypassPermissions", model: "opus" }
+    assert.deepEqual(yield* session.setConfig(full), full)
+    assert.deepEqual(sdk.calls, [])
+    yield* settle
+    assert.deepEqual(configs(seen), ["acceptEdits", "bypassPermissions"])
+  }))
+
+test("an approval holds the mode for as long as it takes, and an interrupt does not wait", (sdk, driver) =>
+  Effect.gen(function* () {
+    const { session, cli, approve, report, result } = yield* planning(sdk, driver)
+    yield* approve("auto")
+    yield* report
+    // Such as by a hook of the engineer's.
+    yield* TestClock.adjust("5 minutes")
+    assert.deepEqual([sdk.calls, cli.mode], [[], "default"])
+    yield* result
+    assert.equal(cli.mode, "auto")
+    sdk.output.enqueue(ok)
+    yield* untilEnd(session)
+
+    const other = yield* planning(sdk, driver)
+    yield* other.approve("auto")
+    yield* other.session.interrupt
+    assert.deepEqual(sdk.calls, ["interrupt"])
   }))
 
 test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
@@ -1356,67 +1672,6 @@ test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
       )
       sdk.said = said
     }
-  }))
-
-test("a late approval is settled once, also when the later choice is not to be had", (sdk, driver) =>
-  Effect.gen(function* () {
-    const { session, cli, approve, report } = yield* planning(sdk, driver)
-    yield* approve("acceptEdits")
-    yield* TestClock.adjust("5 seconds")
-    sdk.setMode = async (to) => {
-      cli.mode = to === "acceptEdits" ? "dontAsk" : to
-      return { mode: to === "acceptEdits" ? "dontAsk" : to }
-    }
-    yield* report
-    yield* settle
-    assert.deepEqual([cli.mode, sdk.calls], ["default", ["acceptEdits", "default"]])
-    sdk.output.enqueue(ok)
-    assert.equal(configs(yield* untilEnd(session)).at(-1), "default")
-  }))
-
-const ends: Record<string, Schema.JsonObject> = {
-  "by itself": ok,
-  aborted: { ...ok, terminal_reason: "aborted_streaming" },
-  "with an error": { ...ok, subtype: "error_during_execution", is_error: true }
-}
-test("a plan's mode that is not confirmed when its turn ends is dropped", (sdk, driver) =>
-  Effect.gen(function* () {
-    for (const mode of ["auto", "acceptEdits"] as const)
-      for (const how of [...Object.keys(ends), "interrupt", "cancelled", "discarded"]) {
-        const { session, cli, approve, report, result } = yield* planning(sdk, driver)
-        const answer = Promise.withResolvers<void>()
-        sdk.setMode = async (to) => {
-          if (to === mode) await answer.promise
-          cli.mode = to
-          return { mode: to }
-        }
-        yield* approve(mode)
-        yield* report
-        yield* result
-        assert.deepEqual(sdk.calls, [mode])
-        if (how === "interrupt") yield* session.interrupt
-        const result_ = ends[how] ?? (how === "interrupt" ? ok : undefined)
-        if (result_) sdk.output.enqueue(result_)
-        else {
-          sdk.lifecycle(how)
-          yield* settle
-          yield* TestClock.adjust("2 seconds")
-        }
-        yield* settle
-        answer.resolve()
-        yield* settle
-        sdk.setMode = async (to) => {
-          cli.mode = to
-          return { mode: to }
-        }
-        // The next turn runs in the mode that asks.
-        yield* session.startTurn(turn)
-        assert.equal(cli.mode, "default", `${mode} ${how}`)
-        sdk.output.enqueue(ok)
-        const events = [...(yield* untilEnd(session)), ...(yield* untilEnd(session))]
-        assert.equal(configs(events).at(-1), "default", `${mode} ${how}`)
-        assert.ok(mode !== "auto" || !configs(events).includes(mode))
-      }
   }))
 
 test("a choice is not taken for an earlier one of the same mode", (sdk, driver) =>
@@ -1504,24 +1759,20 @@ test("when a plan's mode is not to be had, the session really is in default", (s
 
 test("says that a plan's mode was not confirmed before it gives the process up", (sdk, driver) =>
   Effect.gen(function* () {
-    for (const ended of [false, true])
-      for (const mode of ["auto", "acceptEdits"] as const) {
-        const { session, approve, report, result } = yield* planning(sdk, driver)
-        sdk.setMode = never
-        yield* approve(mode)
-        yield* report
-        yield* result
-        if (ended) sdk.output.enqueue(ok)
-        yield* settle
-        yield* TestClock.adjust("15 seconds")
-        const { events } = yield* untilFailure(session)
-        const title = `Claude Code did not confirm the mode "${mode}"`
-        assert.deepEqual([configs(events), noticed(events)], [["default"], [title]])
-        const last = events.at(-1)
-        // Nothing can follow the end of the stream.
-        if (ended) assert.ok(last?.type === "update" && last.update.sessionUpdate === "notice")
-        else assert.partialDeepStrictEqual(last, { type: "turn_ended", stopReason: "error" })
-      }
+    for (const mode of ["auto", "acceptEdits"] as const) {
+      const { session, approve, report, result } = yield* planning(sdk, driver)
+      sdk.setMode = never
+      yield* approve(mode)
+      yield* report
+      yield* result
+      yield* TestClock.adjust("15 seconds")
+      const { events } = yield* untilFailure(session)
+      assert.deepEqual(
+        [configs(events), noticed(events)],
+        [["default"], [`Claude Code did not confirm the mode "${mode}"`]]
+      )
+      assert.deepEqual(types(events).slice(-3), ["update", "retired", "turn_ended"])
+    }
   }))
 
 test("only a process that lacks the flag hands full access to the next one", (sdk, driver) =>
@@ -1957,7 +2208,7 @@ test("nothing the CLI writes itself gets into a notice or an error", (sdk, drive
     assert.ok(!/example|acct/.test(JSON.stringify([events, error])), JSON.stringify(events))
     assert.deepEqual(
       events.map((e) => (e.type === "update" ? e.update.sessionUpdate : e.type)),
-      ["notice", "notice", "notice", "turn_ended"]
+      ["notice", "notice", "notice", "retired", "turn_ended"]
     )
   }))
 
