@@ -95,6 +95,9 @@ over WebSocket, its SQLite store, and the browser UI.
   permission ids and session state. Give each open process its own scope and
   consume its events once. Match a withdrawn permission by tool call id. Keep
   native session ids inside the manager.
+  - A driver that gives its process up during a turn sends `retired` before
+    `turn_ended`. The manager could otherwise hand the next prompt to it before
+    `events` fails.
   - When `events` fails, the process is gone or given up: close its scope, which
     also ends what it left behind.
   - `ClaudeDriver.layer` runs the installed Claude Code, 2.1.326 or newer. Set

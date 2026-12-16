@@ -470,7 +470,7 @@ test("a CLI that does not answer an interrupt ends the turn and fails the stream
     yield* Effect.flip(
       Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event)))
     )
-    assert.deepEqual(events, [{ type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepEqual(events, [{ type: "retired" }, { type: "turn_ended", stopReason: "cancelled" }])
   }))
 
 test("giving up on an interrupt request does not end the process", (sdk, driver) =>
@@ -1095,7 +1095,11 @@ test("a plan that is kept, cancelled or interrupted leaves the session in plan m
           const ends = how === "interrupt" || how === "close"
           assert.deepEqual(
             events.map((e) => e.type),
-            [...(ends ? ["permission_withdrawn"] : []), "turn_ended"],
+            [
+              ...(ends ? ["permission_withdrawn"] : []),
+              ...(how === "close" ? ["retired"] : []),
+              "turn_ended"
+            ],
             how
           )
           assert.deepEqual(configs(events), [])
@@ -1577,6 +1581,28 @@ test("a turn that ends together with an approval's result retires the process", 
         assert.equal(noticed(seen).length, mode === "default" ? 0 : 1, mode)
         assert.deepEqual(sdk.calls, [], mode)
       }
+  }))
+
+test("a process that is given up takes no other turn, whatever it is given up for", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const how of ["no mode after a plan", "an interrupt without an answer"]) {
+      const { session, approve, result } = yield* planning(sdk, driver)
+      const seen = yield* watch(session)
+      if (how === "no mode after a plan") {
+        refusing(sdk, { auto: "refused", default: "refused" })
+        yield* approve("auto")
+        yield* result
+      } else {
+        sdk.interrupt = never
+        yield* Effect.forkChild(Effect.exit(session.interrupt), { startImmediately: true })
+        yield* TestClock.adjust("1 minute")
+      }
+      yield* settle
+      // The manager hands out the next prompt at the end of the turn. That can
+      // be before it hears that the process is gone.
+      assert.deepEqual(types(seen).slice(-2), ["retired", "turn_ended"], how)
+      yield* Effect.flip(session.startTurn(turn))
+    }
   }))
 
 test("a process with nothing unsettled goes on after its turn", (sdk, driver) =>
@@ -2419,6 +2445,7 @@ test("an interrupt that is answered but ends nothing gives up the process", (sdk
     yield* session.interrupt
     yield* TestClock.adjust("8 seconds")
     assert.deepEqual((yield* untilFailure(session)).events, [
+      { type: "retired" },
       { type: "turn_ended", stopReason: "cancelled" }
     ])
   }))

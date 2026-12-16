@@ -1089,7 +1089,10 @@ running("a Codex that does not stop ends the turn and fails the stream", (codex,
     yield* TestClock.adjust("15 seconds")
     assert.equal((yield* Fiber.join(stopping))._tag, "AgentError")
     const { events } = yield* untilFailure(session)
-    assert.deepEqual(events.slice(2), [{ type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepEqual(events.slice(2), [
+      { type: "retired" },
+      { type: "turn_ended", stopReason: "cancelled" }
+    ])
   })
 )
 
@@ -1099,7 +1102,11 @@ running("an exit ends the turn with an error and fails the stream", (codex, sess
     codex.output.close()
     const { events, error } = yield* untilFailure(session)
     assert.equal(error.message, "Codex exited unexpectedly.")
-    assert.partialDeepStrictEqual(events.slice(2), [{ type: "turn_ended", stopReason: "error" }])
+    // First, so that no waiting prompt goes to a process that is gone.
+    assert.partialDeepStrictEqual(events.slice(2), [
+      { type: "retired" },
+      { type: "turn_ended", stopReason: "error" }
+    ])
     assert.equal((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
     assert.equal((yield* Effect.flip(session.setConfig({ mode: "workspace" })))._tag, "AgentError")
   })
@@ -2136,7 +2143,10 @@ running("a turn that had ended keeps its end when Codex dies right after", (code
     yield* settle
     codex.output.close()
     const { events } = yield* untilFailure(session)
-    assert.deepEqual(events.slice(2), [{ type: "turn_ended", stopReason: "end_turn" }])
+    assert.deepEqual(events.slice(2), [
+      { type: "retired" },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   })
 )
 

@@ -80,6 +80,9 @@ export type DriverEvent =
    * turn that `startTurn` was given before still runs to its end. Afterwards
    * `startTurn` refuses, and the rest works as before.
    *
+   * A process that is given up during a turn sends it before `turn_ended`: the
+   * manager could start the next turn before it hears that `events` has failed.
+   *
    * Send it before `setConfig` returns, or during a turn. The manager starts no
    * turn meanwhile, so no prompt meets a process that has just been retired. At
    * any other time it can cross a prompt on its way, whose turn then fails, as

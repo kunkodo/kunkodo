@@ -362,6 +362,11 @@ const open = (cli: CodexCli) =>
       yield* Deferred.succeed(accepted, undefined)
       yield* Deferred.succeed(over, undefined)
     })
+    const retire = () => {
+      if (retired) return
+      retired = true
+      emit({ type: "retired" })
+    }
     /**
      * Gives the session up. The process is ended first: what is then reported
      * as ended or cancelled really is. The stream fails, rather than ends.
@@ -371,6 +376,9 @@ const open = (cli: CodexCli) =>
       closed = true
       failure = error
       yield* endProcess
+      // Before the end of the turn: the manager could otherwise hand out the
+      // next prompt before it hears that the stream has failed.
+      if (turn) retire()
       yield* end(
         turn?.result ?? {
           type: "turn_ended",
@@ -388,9 +396,8 @@ const open = (cli: CodexCli) =>
      */
     const retireIfStricter = () => {
       const { mode } = config
-      if (!ready || retired || !isMode(mode) || within[mode].includes(processMode)) return
-      retired = true
-      emit({ type: "retired" })
+      if (!ready || !isMode(mode) || within[mode].includes(processMode)) return
+      retire()
     }
     const changed = (next: SessionConfig) => {
       if (same(config, next)) return

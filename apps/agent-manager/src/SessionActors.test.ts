@@ -1317,6 +1317,31 @@ layer(TestManager, { buildPerTest: true })("SessionActors: a retired process", (
     })
   )
 
+  it.effect("gets no waiting prompt when it is given up at the end of a turn", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      yield* manager.prompt(id, text("two"))
+      // The end of the turn is there before the failure of the process is.
+      agent.emit({ type: "retired" })
+      agent.emit({
+        type: "turn_ended",
+        stopReason: "error",
+        error: { code: 1, message: "Given up" }
+      })
+      yield* quiet
+      yield* agent.exit
+      const next = yield* driver.nextSession
+      assert.deepStrictEqual((yield* next.nextTurn).prompt, text("two"))
+      assert.strictEqual(agent.turns.length, 1)
+      next.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      assert.strictEqual(next.turns.length, 1)
+    })
+  )
+
   it.effect("is replaced before the first turn, too", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

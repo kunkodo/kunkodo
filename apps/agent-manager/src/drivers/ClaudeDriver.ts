@@ -421,7 +421,9 @@ const open = (sdk: ClaudeSdk) =>
       // A plan's mode counts from the approval's result on, before it is asked
       // for: the next prompt would otherwise meet a process that is being asked.
       const unanswered = (switching !== undefined || planned !== undefined) && !confirmed
-      if (approval || unanswered || stray !== undefined) {
+      // Nor does one that is given up run another turn. The manager could hand out
+      // the next prompt before it hears of that.
+      if (stopped || approval || unanswered || stray !== undefined) {
         // The next process starts in it, so there is nothing to tell.
         if (planned === "default" && !stopped) changed({ ...config, mode: planned })
         else if (planned && unanswered) giveUpOn(planned)
