@@ -1,4 +1,5 @@
 import { Layer } from "effect"
+import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -9,5 +10,6 @@ export const StoresLive = Layer.mergeAll(
   ProjectStore.layer,
   SessionStore.layer,
   UpdateLog.layer,
-  PermissionStore.layer
+  PermissionStore.layer,
+  AgentDefaultsStore.layer
 )

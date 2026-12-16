@@ -3,6 +3,8 @@ import type {
   AgentCliTooOld,
   AgentError,
   AgentKind,
+  AgentMode,
+  AgentModel,
   AgentNotLoggedIn,
   AgentStatus,
   InvalidConfigOption,
@@ -129,6 +131,20 @@ export interface AgentDriver {
   readonly kind: AgentKind
   readonly defaultConfig: SessionConfig
   readonly validateConfig: (config: SessionConfig) => Effect.Effect<void, InvalidConfigOption>
+  /**
+   * Every mode that `validateConfig` takes, for a client to offer. `loosens`
+   * is true where the agent does, without asking the engineer, something that
+   * it asks about in the mode of `defaultConfig`.
+   */
+  readonly modes: ReadonlyArray<AgentMode>
+  /**
+   * The models that the agent itself offers now, each one that `validateConfig`
+   * takes. It starts a process of the agent's CLI for this alone, without a
+   * session, and ends it. Fails when the agent cannot be asked.
+   */
+  readonly listModels: Effect.Effect<ReadonlyArray<AgentModel>, AgentError>
+  /** What to offer when the agent cannot be asked: names that it always takes. */
+  readonly fallbackModels: ReadonlyArray<AgentModel>
   readonly status: Effect.Effect<AgentStatus, AgentError>
   /**
    * Ends what earlier processes of a session left running, as when the Agent

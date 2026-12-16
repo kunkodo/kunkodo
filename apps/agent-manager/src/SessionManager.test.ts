@@ -5,14 +5,26 @@ import {
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Deferred, Effect, Fiber, References, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, References, Stream } from "effect"
+import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
+import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
-import { SessionManager } from "./SessionManager.ts"
-import { newSession, quiet, TestManager, text, transcript } from "./test/TestManager.ts"
-import { allow, refuse, seedProject } from "./test/TestStores.ts"
+import { fallbackKeptFor, modelsKeptFor, SessionManager } from "./SessionManager.ts"
+import {
+  asks,
+  ended,
+  newSession,
+  quiet,
+  startTurn,
+  TestManager,
+  text,
+  transcript
+} from "./test/TestManager.ts"
+import { allow, interleaved, refuse, seedProject } from "./test/TestStores.ts"
 
 layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
   it.effect("creates a session on a worktree of its own, and starts no agent", () =>
@@ -347,6 +359,7 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
         Effect.flip(manager.prompt(id, [{ type: "text", text: "hello" }])),
         Effect.flip(manager.cancel(id)),
         Effect.flip(manager.close(id)),
+        Effect.flip(manager.rename(id, "Name")),
         Effect.flip(manager.setConfig(id, "mode", "plan")),
         Effect.flip(manager.readUpdates(id, { limit: 1 })),
         Effect.flip(manager.listPendingPermissions(id)),
@@ -354,6 +367,297 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       ]) {
         assert.strictEqual((yield* attempt)._tag, "SessionNotFound")
       }
+    })
+  )
+
+  // ── Modes and models ──────────────────────────────────────────────────────
+
+  it.effect("offers the driver's modes, and the models that the agent itself lists", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+
+      const options = yield* manager.agentOptions("claude")
+      assert.deepStrictEqual(options, {
+        modes: driver.modes,
+        models: [{ id: "fake-large", name: "Large", isDefault: true }],
+        modelsFrom: "agent"
+      })
+      // A client has to be able to say which modes loosen permissions.
+      assert.deepStrictEqual(
+        options.modes.filter(({ loosens }) => loosens).map(({ id }) => id),
+        ["auto"]
+      )
+      assert.strictEqual((yield* Effect.flip(manager.agentOptions("codex")))._tag, "AgentError")
+    })
+  )
+
+  it.effect("asks the agent for its models once in a while, not for every caller", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const release = yield* Deferred.make<void>()
+      driver.holdListModels = Deferred.await(release)
+
+      // Several clients at once, as when a window opens.
+      const asked = yield* Effect.forEach(Array.from({ length: 3 }), () =>
+        manager.agentOptions("claude").pipe(Effect.forkChild({ startImmediately: true }))
+      )
+      yield* quiet
+      assert.strictEqual(driver.modelLists, 1)
+      yield* Deferred.succeed(release, undefined)
+      for (const fiber of asked) {
+        assert.strictEqual((yield* Fiber.join(fiber)).modelsFrom, "agent")
+      }
+      assert.strictEqual(driver.modelLists, 1)
+
+      // What it lists can change, with a new login or a new version.
+      driver.models = [{ id: "fake-small", name: "Small" }]
+      yield* TestClock.adjust(Duration.subtract(modelsKeptFor, Duration.seconds(1)))
+      assert.strictEqual((yield* manager.agentOptions("claude")).models[0]?.id, "fake-large")
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual((yield* manager.agentOptions("claude")).models, driver.models)
+      assert.strictEqual(driver.modelLists, 2)
+    })
+  )
+
+  it.effect("starts one listing for callers that arrive in the same breath", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const release = yield* Deferred.make<void>()
+      driver.holdListModels = Deferred.await(release)
+
+      // Each gets as far as it can between any two steps of the others.
+      const asked = yield* interleaved(
+        Array.from({ length: 3 }, () => manager.agentOptions("claude"))
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* quiet
+      yield* quiet
+      assert.strictEqual(driver.modelLists, 1)
+      yield* Deferred.succeed(release, undefined)
+      assert.deepStrictEqual(
+        (yield* Fiber.join(asked)).map(({ modelsFrom }) => modelsFrom),
+        ["agent", "agent", "agent"]
+      )
+      assert.strictEqual(driver.modelLists, 1)
+    })
+  )
+
+  it.effect("keeps a fallback from when the agent gave up, not from when it was asked", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      // Longer than a fallback is kept for.
+      driver.holdListModels = Effect.never
+      const ask = manager.agentOptions("claude").pipe(Effect.forkChild({ startImmediately: true }))
+      const first = yield* ask
+      const queued = yield* ask
+      yield* TestClock.adjust("1 minute")
+      yield* quiet
+
+      // The one that waited behind it does not wait for the agent once more.
+      assert.strictEqual(first.pollUnsafe() !== undefined, true)
+      assert.strictEqual(queued.pollUnsafe() !== undefined, true)
+      assert.strictEqual((yield* Fiber.join(queued)).modelsFrom, "fallback")
+      // Nor does one that comes right after.
+      const next = yield* ask
+      yield* quiet
+      assert.strictEqual(next.pollUnsafe() !== undefined, true)
+      assert.strictEqual(driver.modelLists, 1)
+
+      yield* TestClock.adjust(fallbackKeptFor)
+      const later = yield* ask
+      yield* quiet
+      assert.strictEqual(driver.modelLists, 2)
+      yield* Fiber.interrupt(later)
+    })
+  )
+
+  it.effect("falls back on names the agent always takes when it cannot be asked", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const fallback = {
+        modes: driver.modes,
+        models: driver.fallbackModels,
+        modelsFrom: "fallback"
+      }
+
+      driver.failListModels = new AgentError({ agent: "claude", message: "not installed" })
+      assert.deepStrictEqual(yield* manager.agentOptions("claude"), fallback)
+      // Not asked again at once, and soon enough to notice that it is back.
+      assert.deepStrictEqual(yield* manager.agentOptions("claude"), fallback)
+      assert.strictEqual(driver.modelLists, 1)
+      yield* TestClock.adjust(fallbackKeptFor)
+      assert.strictEqual((yield* manager.agentOptions("claude")).modelsFrom, "agent")
+
+      // An agent that never answers does not keep the caller for ever.
+      yield* TestClock.adjust(modelsKeptFor)
+      driver.holdListModels = Effect.never
+      const stuck = yield* manager
+        .agentOptions("claude")
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(stuck), fallback)
+    })
+  )
+
+  // ── The default mode ──────────────────────────────────────────────────────
+
+  it.effect("creates a session in the engineer's default mode, unless it is given one", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const project = yield* seedProject()
+      const create = (mode?: string) =>
+        manager
+          .create({
+            projectId: project.id,
+            agent: "claude",
+            ...(mode === undefined ? {} : { mode })
+          })
+          .pipe(Effect.map(({ config }) => config.mode))
+      const standard = { mode: "default", standardMode: "default" }
+
+      assert.deepStrictEqual(yield* manager.agentDefaults("claude"), standard)
+      assert.strictEqual(yield* create(), "default")
+
+      // A mode that loosens permissions is the engineer's to choose (0019).
+      assert.deepStrictEqual(yield* manager.setAgentDefaultMode("claude", "auto"), {
+        ...standard,
+        mode: "auto"
+      })
+      assert.deepStrictEqual(yield* manager.agentDefaults("claude"), { ...standard, mode: "auto" })
+      assert.strictEqual(yield* create(), "auto")
+      assert.strictEqual(yield* create("plan"), "plan")
+
+      // Back to the agent's own, by choosing that.
+      yield* manager.setAgentDefaultMode("claude", "default")
+      assert.strictEqual(yield* create(), "default")
+    })
+  )
+
+  it.effect(
+    "takes only a mode of the driver's as the default, and leaves sessions as they are",
+    () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const session = yield* newSession()
+
+        driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "yolo" })
+        const refused = yield* Effect.flip(manager.setAgentDefaultMode("claude", "yolo"))
+        assert.strictEqual(refused._tag, "InvalidConfigOption")
+        assert.strictEqual((yield* manager.agentDefaults("claude")).mode, "default")
+
+        for (const attempt of [
+          manager.agentDefaults("codex"),
+          manager.setAgentDefaultMode("codex", "auto")
+        ]) {
+          assert.strictEqual((yield* Effect.flip(attempt))._tag, "AgentError")
+        }
+
+        yield* manager.setAgentDefaultMode("claude", "plan")
+        assert.deepStrictEqual(yield* manager.get(session.id), session)
+
+        // Two clients at once: each is told what it chose itself.
+        const modes = ["auto", "default", "plan"]
+        const chosen = yield* interleaved(
+          modes.map((mode) => manager.setAgentDefaultMode("claude", mode))
+        )
+        assert.deepStrictEqual(
+          chosen.map(({ mode }) => mode),
+          modes
+        )
+        yield* manager.setAgentDefaultMode("claude", "plan")
+
+        yield* refuse("INSERT ON agent_defaults")
+        const failed = yield* Effect.flip(manager.setAgentDefaultMode("claude", "auto"))
+        assert.strictEqual(failed._tag, "StoreError")
+        assert.strictEqual((yield* manager.agentDefaults("claude")).mode, "plan")
+      })
+  )
+
+  it.effect("uses the driver's own mode when it no longer offers the one that was chosen", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const defaults = yield* AgentDefaultsStore
+      // As a driver of an earlier version took it.
+      yield* defaults.setMode("claude", "a mode of last year")
+
+      driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "old" })
+      assert.strictEqual((yield* manager.agentDefaults("claude")).mode, "default")
+      driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "old" })
+      assert.strictEqual((yield* newSession()).config.mode, "default")
+
+      // A database that cannot say fails the call, and creates nothing.
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`ALTER TABLE agent_defaults RENAME TO gone`
+      assert.strictEqual((yield* Effect.flip(manager.agentDefaults("claude")))._tag, "StoreError")
+      assert.strictEqual((yield* Effect.flip(newSession()))._tag, "StoreError")
+      assert.strictEqual((yield* manager.list()).length, 1)
+    })
+  )
+
+  // ── The list of sessions ──────────────────────────────────────────────────
+
+  it.effect("shows a list of sessions what each is doing, in one stream", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const first = yield* newSession({ title: "First" })
+      const seen: Array<string> = []
+      const caughtUp = yield* Deferred.make<void>()
+      yield* manager.listUpdates().pipe(
+        Stream.runForEach((update) => {
+          if (update.type === "caught_up") return Deferred.succeed(caughtUp, undefined)
+          if (update.type !== "session") return Effect.void
+          const { title, state, pendingPermissions, closedAt, config } = update.session
+          const closed = closedAt === undefined ? "" : ", closed"
+          seen.push(`${title}: ${state}, ${pendingPermissions} waiting, ${config.mode}${closed}`)
+          return Effect.void
+        }),
+        Effect.forkChild({ startImmediately: true })
+      )
+      yield* Deferred.await(caughtUp)
+      assert.deepStrictEqual(seen.splice(0), ["First: idle, 0 waiting, default"])
+
+      // A session that is created while the list is watched.
+      const second = yield* newSession({ title: "Second", mode: "plan" })
+      yield* quiet
+      assert.deepStrictEqual(seen.splice(0), ["Second: idle, 0 waiting, plan"])
+
+      // One step at a time: changes that come together can be shown as one.
+      const agent = yield* startTurn(second.id)
+      yield* quiet
+      assert.deepStrictEqual(seen.splice(0), ["Second: running, 0 waiting, plan"])
+      agent.emit(asks("one"))
+      yield* quiet
+      assert.strictEqual(seen.splice(0).at(-1), "Second: requires_action, 1 waiting, plan")
+      agent.emit(asks("two"))
+      yield* quiet
+      assert.deepStrictEqual(seen.splice(0), ["Second: requires_action, 2 waiting, plan"])
+
+      const [request] = yield* manager.listPendingPermissions(second.id)
+      assert.isDefined(request)
+      yield* manager.answerPermission(request.id, { outcome: "selected", optionId: "yes" })
+      yield* quiet
+      assert.deepStrictEqual(seen.splice(0), ["Second: requires_action, 1 waiting, plan"])
+      yield* manager.rename(first.id, "First, renamed")
+      yield* quiet
+      assert.deepStrictEqual(seen.splice(0), ["First, renamed: idle, 0 waiting, default"])
+      agent.emit(ended)
+      yield* quiet
+      assert.strictEqual(seen.splice(0).at(-1), "Second: idle, 0 waiting, plan")
+
+      yield* manager.setConfig(second.id, "mode", "auto")
+      yield* quiet
+      yield* manager.close(first.id)
+      yield* quiet
+      assert.deepStrictEqual(seen, [
+        "Second: idle, 0 waiting, auto",
+        "First, renamed: idle, 0 waiting, default, closed"
+      ])
     })
   )
 })

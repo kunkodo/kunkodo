@@ -214,6 +214,42 @@ test("uses the installed executable, sends context by hook and reuses one query"
     assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
   }))
 
+test("lists the modes it takes, and says which of them loosen permissions", (_, driver) =>
+  Effect.gen(function* () {
+    assert.deepEqual(
+      driver.modes.map(({ id, loosens }) => [id, loosens]),
+      [
+        ["default", false],
+        ["acceptEdits", true],
+        // Where there is an `auto` mode, the classifier lets commands run.
+        ["plan", true],
+        // It refuses what the engineer's own rules do not allow.
+        ["dontAsk", false],
+        ["auto", true],
+        ["bypassPermissions", true]
+      ]
+    )
+    for (const { id, name, description } of driver.modes) {
+      assert.equal(yield* driver.validateConfig({ mode: id }), undefined)
+      assert.ok(name && description, id)
+      // No promise that the engineer is asked: their own rules and hooks can
+      // allow a call in every mode that asks (decision 0017).
+      assert.doesNotMatch(description, /\b(each|every|always|nothing|anything)\b/i, id)
+    }
+    for (const id of ["default", "acceptEdits", "dontAsk"]) {
+      const mode = driver.modes.find((offered) => offered.id === id)
+      assert.match(mode?.description ?? "", /[Yy]our own Claude Code rules (and|or) hooks/, id)
+    }
+    // What a session gets when nobody chose: a mode that asks.
+    assert.equal(driver.defaultConfig.mode, "default")
+    assert.deepEqual(
+      driver.fallbackModels.map(({ id }) => id),
+      ["sonnet", "opus", "haiku"]
+    )
+    for (const { id } of driver.fallbackModels)
+      assert.equal(yield* driver.validateConfig({ mode: "default", model: id }), undefined)
+  }))
+
 test("rejects unknown modes and broken model names before control requests", (_, driver) =>
   Effect.gen(function* () {
     assert.equal((yield* Effect.flip(driver.validateConfig({ mode: "yolo" }))).configId, "mode")

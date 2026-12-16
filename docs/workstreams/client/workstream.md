@@ -36,6 +36,14 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 
 - **Storybook setup.** The shadcn preset, the CLI kept out of the dependencies,
   stories as browser tests, and Chromatic in both themes: 0007.
+- **Cursors on actions and renaming.** Actions return the cursor of the update
+  they cause; a new call for answering permissions keeps older clients working;
+  the desktop app checks the Agent Manager's version: 0008.
+- **Modes, models and the default mode.** Asked of each agent, with `loosens` to
+  warn; Claude's `plan` counts as loosening; a default mode of the engineer's
+  choice: 0009.
+- **The session list feed.** A revision per session and a durable cursor across
+  restarts: 0010.
 
 ## Steps
 
@@ -77,6 +85,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   slow; the client joins them for now (0001).
 - Terminals, a separate diff-review pane, browser preview, a file tree,
   attachments and the phone app (0001).
+- **Projects in the session list feed,** and clearing a session's title (0008,
+  0010).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
   only; Chromatic shows both (0007).
 - The Workstream Coordinator listens on every interface and checks no `Origin`.

@@ -1,7 +1,22 @@
 import { assert, describe, it } from "@effect/vitest"
 import { NodeServices } from "@effect/platform-node"
-import type { PermissionOutcome, SessionId } from "@kunkodo/protocol"
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Stream } from "effect"
+import { layerWebSocketProtocol } from "@kunkodo/client"
+import {
+  AbsolutePath,
+  AgentKind,
+  DisplayName,
+  PermissionOutcome,
+  PermissionRequest,
+  PermissionRequestId,
+  Project,
+  ProjectId,
+  Prompt,
+  Session,
+  SessionId,
+  UserMessageId
+} from "@kunkodo/protocol"
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema, Stream } from "effect"
+import { Rpc, RpcClient, RpcGroup } from "effect/rpc"
 import { connect as connectTo } from "node:net"
 import { networkInterfaces } from "node:os"
 import { FakeDriver } from "./test/FakeDriver.ts"
@@ -199,7 +214,148 @@ describe("who may connect", () => {
   )
 })
 
+// The calls that have changed since epic 1, as a client of that time has
+// them, and the ones it needs to get there. Decision 0011: a newer Agent
+// Manager never breaks an older client.
+const EarlierRpcs = RpcGroup.make(
+  Rpc.make("RegisterProject", {
+    payload: { name: DisplayName, path: AbsolutePath },
+    success: Project
+  }),
+  Rpc.make("CreateSession", {
+    payload: { projectId: ProjectId, agent: AgentKind },
+    success: Session
+  }),
+  Rpc.make("PromptSession", {
+    payload: { sessionId: SessionId, prompt: Prompt },
+    success: Schema.Struct({ messageId: UserMessageId })
+  }),
+  Rpc.make("ListPendingPermissionRequests", {
+    payload: { sessionId: SessionId },
+    success: Schema.Array(PermissionRequest)
+  }),
+  Rpc.make("AnswerPermissionRequest", {
+    payload: { requestId: PermissionRequestId, outcome: PermissionOutcome },
+    success: Schema.Void
+  })
+)
+
 describe("the whole server", () => {
+  serverTest(
+    "serves a client from before the cursors, by the calls as it has them",
+    Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const { port } = yield* serverAddress
+      const protocol = yield* Layer.build(layerWebSocketProtocol(`ws://127.0.0.1:${port}/rpc`))
+      const earlier = yield* RpcClient.make(EarlierRpcs).pipe(Effect.provide(protocol))
+      const today = yield* connect()
+
+      const project = yield* earlier.RegisterProject({ name: "p", path: yield* seedRepository })
+      const session = yield* earlier.CreateSession({ projectId: project.id, agent: "claude" })
+      const sessionId = session.id
+      // It is told what it knows of, and what is new to it does it no harm.
+      const sent = yield* earlier.PromptSession({ sessionId, prompt: text("hello") })
+      assert.deepStrictEqual(Object.keys(sent), ["messageId"])
+      const agent = yield* driver.nextSession
+      assert.strictEqual((yield* agent.nextTurn).messageId, sent.messageId)
+
+      const answers: PermissionOutcome[] = []
+      agent.emit(asks("touch", answers))
+      yield* follow(today, sessionId, 0, "requires_action")
+      const [request] = yield* earlier.ListPendingPermissionRequests({ sessionId })
+      assert.isDefined(request)
+      const outcome = { outcome: "selected", optionId: "yes" } as const
+      assert.isUndefined(yield* earlier.AnswerPermissionRequest({ requestId: request.id, outcome }))
+      assert.deepStrictEqual(answers, [outcome])
+
+      // Today's client gets the cursors for the same two things.
+      const again = yield* today.PromptSession({ sessionId, prompt: text("more") })
+      assert.deepStrictEqual(yield* follow(today, sessionId, again.cursor - 1, "user: more"), [
+        `${again.cursor} user: more`
+      ])
+      agent.emit(asks("push", answers))
+      const asked = yield* follow(today, sessionId, again.cursor, "requires_action")
+      const [pending] = yield* today.ListPendingPermissionRequests({ sessionId })
+      assert.isDefined(pending)
+      const resolved = yield* today.ResolvePermissionRequest({ requestId: pending.id, outcome })
+      assert.strictEqual(resolved.cursor, again.cursor + asked.length + 1)
+      assert.deepStrictEqual(
+        yield* follow(today, sessionId, resolved.cursor - 1, "answered: yes"),
+        [`${resolved.cursor} answered: yes`]
+      )
+    }).pipe(Effect.scoped)
+  )
+
+  serverTest(
+    "shows one client the list of sessions while another works in them",
+    Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const client = yield* connect()
+      const watcher = yield* connect("localhost")
+      const project = yield* client.RegisterProject({ name: "p", path: yield* seedRepository })
+      const create = (title: string) =>
+        client.CreateSession({ projectId: project.id, agent: "claude", title })
+      const first = yield* create("First")
+
+      // Everything the watcher is sent, until the second session is closed.
+      const caughtUp = yield* Deferred.make<{ storeId: string; revision: number }>()
+      // Several changes to a session can come as one. The watcher is sure to
+      // see a step only if the next one waits until it has.
+      const created = yield* Deferred.make<void>()
+      const asked = yield* Deferred.make<void>()
+      const steps = new Map([
+        ["Second: idle, 0", created],
+        ["Second: requires_action, 1", asked]
+      ])
+      const watching = yield* watcher.SessionListUpdates({}).pipe(
+        Stream.tap((update) =>
+          update.type === "caught_up" ? Deferred.succeed(caughtUp, update.cursor) : Effect.void
+        ),
+        Stream.map((update) => {
+          if (update.type !== "session") return update.type
+          const { title, state, pendingPermissions, closedAt } = update.session
+          const closed = closedAt === undefined ? "" : ", closed"
+          return `${title}: ${state}, ${pendingPermissions}${closed}`
+        }),
+        Stream.tap((line) => {
+          const step = steps.get(line)
+          return step === undefined ? Effect.void : Deferred.succeed(step, undefined)
+        }),
+        Stream.takeUntil((line) => line === "Second: idle, 0, closed"),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true })
+      )
+      const cursor = yield* Deferred.await(caughtUp)
+
+      const second = yield* create("Second")
+      yield* Deferred.await(created)
+      yield* client.PromptSession({ sessionId: second.id, prompt: text("go") })
+      const agent = yield* driver.nextSession
+      yield* agent.nextTurn
+      agent.emit(asks("touch"))
+      yield* Deferred.await(asked)
+      yield* client.RenameSession({ sessionId: first.id, title: "First, renamed" })
+      yield* client.CloseSession({ sessionId: second.id })
+
+      const lines = yield* Fiber.join(watching)
+      assert.deepStrictEqual(lines.slice(0, 3), ["First: idle, 0", "caught_up", "Second: idle, 0"])
+      assert.include(lines, "First, renamed: idle, 0")
+      assert.strictEqual(lines.at(-1), "Second: idle, 0, closed")
+
+      // A client that comes back with its cursor gets each of them once.
+      const since = yield* client.SessionListUpdates({ after: cursor }).pipe(
+        Stream.takeUntil((update) => update.type === "caught_up"),
+        Stream.runCollect
+      )
+      assert.deepStrictEqual(
+        since.map((update) =>
+          update.type === "session" ? update.session.title : `${update.type}`
+        ),
+        ["First, renamed", "Second", "caught_up"]
+      )
+    }).pipe(Effect.scoped)
+  )
+
   serverTest(
     "takes a session from its project to the removal of its worktree",
     Effect.gen(function* () {

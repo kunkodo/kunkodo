@@ -1,6 +1,7 @@
 import {
   AgentError,
   type AgentKind,
+  type AgentModel,
   type AgentStatus,
   type InvalidConfigOption,
   type SessionConfig,
@@ -40,6 +41,12 @@ interface Controls {
   /** The sessions whose leftovers were ended, each with the opens before it. */
   readonly leftovers: ReadonlyArray<{ readonly sessionId: SessionId; readonly opens: number }>
   agentStatus: AgentStatus
+  /** What the agent lists, each time it is asked. */
+  models: ReadonlyArray<AgentModel>
+  /** How often it was asked for its models. */
+  readonly modelLists: number
+  failListModels?: AgentError
+  holdListModels?: Effect.Effect<void>
   failOpen?: OpenError
   failStartTurn?: AgentError
   failEndLeftovers?: AgentError
@@ -76,6 +83,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
         const opens: OpenOptions[] = []
         const leftovers: Array<{ readonly sessionId: SessionId; readonly opens: number }> = []
         let overlapped = false
+        let modelLists = 0
         const driver: AgentDriver & Controls = FakeDriver.of({
           kind,
           sessions,
@@ -96,6 +104,26 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
             loggedIn: true
           },
           defaultConfig: { mode: "default" },
+          modes: [
+            { id: "default", name: "Ask", loosens: false },
+            { id: "plan", name: "Plan", loosens: false },
+            { id: "auto", name: "Auto", description: "A reviewer decides.", loosens: true }
+          ],
+          models: [{ id: "fake-large", name: "Large", isDefault: true }],
+          fallbackModels: [{ id: "fake", name: "Fake" }],
+          get modelLists() {
+            return modelLists
+          },
+          listModels: Effect.gen(function* () {
+            modelLists++
+            if (driver.holdListModels) yield* driver.holdListModels
+            if (driver.failListModels) {
+              const error = driver.failListModels
+              delete driver.failListModels
+              return yield* error
+            }
+            return driver.models
+          }),
           validateConfig: () =>
             Effect.suspend(() => {
               const error = driver.failValidateConfig

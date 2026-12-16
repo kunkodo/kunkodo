@@ -63,6 +63,28 @@ const droppedNotice = (count: number): SessionUpdate => ({
   title: count === 1 ? "1 waiting prompt was dropped" : `${count} waiting prompts were dropped`
 })
 
+/**
+ * The updates that announce a change to a session's summary (`SessionSummary`):
+ * its state, its pending permission requests, its config, title, checkout and
+ * closing. Everything else in a transcript, streamed output above all, leaves
+ * the list of sessions as it is.
+ */
+const listed = new Set<SessionUpdate["sessionUpdate"]>([
+  "state_update",
+  "permission_request",
+  "permission_resolved",
+  "config_option_update",
+  "session_info_update"
+])
+
+/**
+ * The next revision in the list of sessions: one more than the highest so far.
+ * Writes run one at a time, so no two sessions get the same, and a reader that
+ * has seen a revision has seen every change before it.
+ */
+export const nextRevision = (sql: SqlClient.SqlClient) =>
+  sql`(SELECT COALESCE(MAX(revision), 0) + 1 FROM sessions)`
+
 /** Statements on the update log. Each runs in the calling store's transaction. */
 export const makeSessionLog = (sql: SqlClient.SqlClient) => {
   // One statement reads the last cursor and inserts the next, and it
@@ -101,10 +123,17 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       `
   })
 
+  const setRevision = SqlSchema.void({
+    Request: SessionId,
+    execute: (sessionId) =>
+      sql`UPDATE sessions SET revision = ${nextRevision(sql)} WHERE id = ${sessionId}`
+  })
+
   /**
    * Gives the update the session's next cursor. A `state_update` also sets the
    * session's state, from the row as stored: the caller's object may have
-   * changed since it was encoded.
+   * changed since it was encoded. An update that changes what a list of
+   * sessions shows gives the session its next revision.
    */
   const append = Effect.fnUntraced(function* (
     sessionId: SessionId,
@@ -117,6 +146,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     if (stored.sessionUpdate === "state_update") {
       yield* setSessionState({ sessionId, state: stored.state, at: timestamp })
     }
+    if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
     return row.value
   })
 

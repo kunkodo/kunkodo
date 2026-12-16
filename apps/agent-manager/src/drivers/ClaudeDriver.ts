@@ -11,6 +11,7 @@ import {
   AgentNotLoggedIn,
   InvalidConfigOption,
   type AgentError,
+  type AgentMode,
   type SessionConfig
 } from "@kunkodo/protocol"
 import {
@@ -38,8 +39,16 @@ import {
 import { agentEnvironment } from "./AgentEnvironment.ts"
 import { startAgentProcess } from "./AgentProcess.ts"
 import { endLeftoversOf } from "./AgentCli.ts"
-import { claudeCli, claudeError, status, supported, findTranscripts } from "./ClaudeCli.ts"
+import {
+  claudeCli,
+  claudeError,
+  hookVariables,
+  status,
+  supported,
+  findTranscripts
+} from "./ClaudeCli.ts"
 import { ClaudeMessages } from "./ClaudeMessages.ts"
+import { asSpawned, fallbackModels, listModels } from "./ClaudeModels.ts"
 import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
@@ -75,6 +84,55 @@ const isMode = Schema.is(Mode)
  * may be in one of them only because the user chose it.
  */
 const isUnasked = (mode: Mode) => mode === "auto" || mode === "bypassPermissions"
+/**
+ * What a client shows of each mode. No description promises that the engineer
+ * is asked: in every mode their own Claude Code rules and hooks can allow a
+ * call in their place (decision 0017).
+ *
+ * `loosens`: Claude can do something without asking the engineer that it asks
+ * about in `default`. `plan` counts, on the side of caution: where there is an
+ * `auto` mode, Claude Code's classifier decides on commands while it plans, by
+ * Claude Code's own default (`useAutoModeDuringPlan`), so a command can run
+ * that `default` would have asked about. `dontAsk` does not count: it refuses
+ * what the engineer's rules do not allow.
+ */
+const modes: Record<Mode, Omit<AgentMode, "id">> = {
+  default: {
+    name: "Ask",
+    description:
+      "Asks you before edits and commands. Your own Claude Code rules and hooks can still allow one without asking.",
+    loosens: false
+  },
+  acceptEdits: {
+    name: "Accept edits",
+    description:
+      "Changes files in the session's folder without asking. It asks before other commands, unless your own Claude Code rules or hooks allow them.",
+    loosens: true
+  },
+  plan: {
+    name: "Plan",
+    description:
+      "Reads and plans, and asks you to approve the plan before it changes files. Where Claude Code has an automatic mode, its classifier can let commands run meanwhile without asking you.",
+    loosens: true
+  },
+  dontAsk: {
+    name: "Don't ask",
+    description:
+      "Never asks you: what your own Claude Code rules and hooks do not allow is refused.",
+    loosens: false
+  },
+  auto: {
+    name: "Auto",
+    description:
+      "Claude Code's classifier decides in your place what may run, and asks you when it cannot decide.",
+    loosens: true
+  },
+  bypassPermissions: {
+    name: "Full access",
+    description: "Asks nobody: edits and commands run without approval.",
+    loosens: true
+  }
+}
 /** The CLI also calls the default mode "manual". The SDK knows, in some places. */
 const modeNamed = (said: unknown) => (said === "manual" ? "default" : said)
 const uuid = Schema.is(
@@ -133,8 +191,6 @@ const disallowedTools = [
   "ScheduleWakeup",
   "Workflow"
 ]
-// The CLI gives these only to hooks, plugins and their MCP servers.
-const hookVariables = ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT"]
 
 const object = Schema.is(Schema.JsonObject)
 
@@ -534,24 +590,7 @@ const open = (sdk: ClaudeSdk) =>
             systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
               agentProcess = startAgentProcess(command, options.sessionId, { keep: hookVariables })
-              const { child } = agentProcess
-              return {
-                stdin: child.stdin,
-                stdout: sayModes(child.stdout),
-                killed: false,
-                get exitCode() {
-                  return child.exitCode
-                },
-                get signalCode() {
-                  return child.signalCode
-                },
-                // The SDK would kill the CLI some time after closing the query.
-                // Leave that to the scope, which checks what it signals.
-                kill: () => false,
-                on: child.on.bind(child),
-                once: child.once.bind(child),
-                off: child.off.bind(child)
-              }
+              return asSpawned(agentProcess, sayModes(agentProcess.child.stdout))
             },
             ...(nativeSessionId ? { resume: nativeSessionId } : {}),
             ...(config.model ? { model: config.model } : {}),
@@ -1173,6 +1212,9 @@ export class ClaudeDriver extends Context.Service<ClaudeDriver, AgentDriver>()(
         kind: "claude",
         defaultConfig: { mode: "default" },
         validateConfig,
+        modes: Mode.literals.map((id) => ({ id, ...modes[id] })),
+        listModels: listModels(sdk, (model) => validateConfig({ mode: "default", model })),
+        fallbackModels,
         status: sdk.status,
         endLeftovers: sdk.endLeftovers,
         open: open(sdk)

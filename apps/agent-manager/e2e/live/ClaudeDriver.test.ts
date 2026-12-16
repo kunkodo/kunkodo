@@ -13,6 +13,7 @@ import {
   askToCount,
   checkCount,
   assertNoProcesses,
+  checkModels,
   checkStatus,
   diffIn,
   isText,
@@ -70,6 +71,11 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
   live(
     "says that it is logged in, and nothing else of the account",
     Effect.flatMap(ClaudeDriver, checkStatus)
+  )
+
+  live(
+    "lists the models that a session of it can run on",
+    Effect.flatMap(ClaudeDriver, checkModels)
   )
 
   live(

@@ -11,6 +11,7 @@ import {
   askToCount,
   checkCount,
   assertNoProcesses,
+  checkModels,
   checkStatus,
   diffIn,
   isText,
@@ -98,6 +99,8 @@ describe.concurrent("the Codex driver, with the installed Codex", () => {
     "says that it is logged in, and nothing else of the account",
     Effect.flatMap(CodexDriver, checkStatus)
   )
+
+  live("lists the models that a session of it can run on", Effect.flatMap(CodexDriver, checkModels))
 
   live(
     "answers from the project's AGENTS.md",

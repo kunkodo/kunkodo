@@ -48,13 +48,14 @@ export type NewUserMessage = typeof NewUserMessage.Type
  * What `appendUserMessage` did. A repeated key appends nothing and returns
  * the message id the key first inserted.
  */
-export type AppendedUserMessage =
-  | {
-      readonly duplicate: false
-      readonly messageId: UserMessageId
-      readonly envelope: SessionUpdateEnvelope
-    }
-  | { readonly duplicate: true; readonly messageId: UserMessageId }
+export type AppendedUserMessage = {
+  readonly messageId: UserMessageId
+  /** Of the message's `user_message`: for a repeated key, the first one's. */
+  readonly cursor: number
+} & (
+  | { readonly duplicate: false; readonly envelope: SessionUpdateEnvelope }
+  | { readonly duplicate: true }
+)
 
 /** An accepted prompt, as the driver's `startTurn` takes it. */
 export interface AcceptedPrompt {
@@ -300,10 +301,13 @@ export class UpdateLog extends Context.Service<
 
       const findByKey = SqlSchema.findOneOption({
         Request: Schema.Struct({ sessionId: SessionId, key: IdempotencyKey }),
-        Result: Schema.Struct({ messageId: UserMessageId }),
+        Result: Schema.Struct({
+          messageId: UserMessageId,
+          cursor: SessionUpdateEnvelope.fields.cursor
+        }),
         execute: ({ sessionId, key }) =>
           sql`
-            SELECT message_id AS "messageId" FROM prompts
+            SELECT message_id AS "messageId", cursor FROM prompts
             WHERE session_id = ${sessionId} AND idempotency_key = ${key}
           `
       })
@@ -403,10 +407,7 @@ export class UpdateLog extends Context.Service<
           if (key !== undefined) {
             const existing = yield* findByKey({ sessionId, key })
             if (Option.isSome(existing)) {
-              const repeated: AppendedUserMessage = {
-                duplicate: true,
-                messageId: existing.value.messageId
-              }
+              const repeated: AppendedUserMessage = { duplicate: true, ...existing.value }
               return repeated
             }
           }
@@ -429,7 +430,12 @@ export class UpdateLog extends Context.Service<
             messageId,
             key: key ?? null
           })
-          const appended: AppendedUserMessage = { duplicate: false, messageId, envelope }
+          const appended: AppendedUserMessage = {
+            duplicate: false,
+            messageId,
+            cursor: envelope.cursor,
+            envelope
+          }
           return appended
         },
         committed,

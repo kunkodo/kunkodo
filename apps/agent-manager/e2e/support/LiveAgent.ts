@@ -265,6 +265,18 @@ export const checkStatus = Effect.fn("checkStatus")(function* (driver: AgentDriv
   assert.isTrue(!others.length, "the status says too much")
 })
 
+/**
+ * The models that the installed CLI lists for this login. It takes no prompt,
+ * so it spends nothing. What they are is the engineer's, and not said.
+ */
+export const checkModels = Effect.fn("checkModels")(function* (driver: AgentDriver) {
+  const models = yield* driver.listModels
+  assert.isTrue(models.length > 0, `${driver.kind} listed no model`)
+  const named = models.every(({ id, name }) => id.trim().length > 0 && name.trim().length > 0)
+  assert.isTrue(named, "a model has no id or no name")
+  assert.isTrue(new Set(models.map(({ id }) => id)).size === models.length, "a model is twice")
+})
+
 const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")
 /** Asks for a long answer that shows whether a part of it is missing or repeated. */
 export const askToCount = "Reply with the numbers 1 to 60 separated by spaces, nothing else."

@@ -12,6 +12,7 @@ import {
   SessionNotClosed,
   SessionNotFound,
   SessionState,
+  SessionSummary,
   type SessionUpdate,
   type SessionUpdateEnvelope,
   type StoreError,
@@ -19,7 +20,13 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { type DroppedPrompts, internalError, makeSessionLog, ownTransaction } from "./SessionLog.ts"
+import {
+  type DroppedPrompts,
+  internalError,
+  makeSessionLog,
+  nextRevision,
+  ownTransaction
+} from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /** What `create` takes. A session starts idle and open. */
@@ -93,6 +100,35 @@ const toRow = (session: Session): SessionRow => ({
 })
 
 const unchanged = (session: Session): SessionChange => ({ session, envelopes: [] })
+
+/** A session's summary at a revision of the list of sessions. */
+export interface ListedSession {
+  readonly revision: number
+  readonly session: SessionSummary
+}
+
+/** What `listChanged` found after a revision. */
+export interface ListedSessions {
+  /** In the order of their revisions, without any that cannot be read. */
+  readonly sessions: ReadonlyArray<ListedSession>
+  /** The last revision looked at, readable or not: where to go on from. */
+  readonly revision: number
+  /** Whether the limit cut it short, so that there may be more. */
+  readonly more: boolean
+}
+
+const SummaryRow = Schema.Struct({
+  ...SessionRow.fields,
+  revision: Schema.Natural,
+  pendingPermissions: Schema.Natural
+})
+
+const toListed = ({ revision, pendingPermissions, ...row }: typeof SummaryRow.Type) => {
+  const listed: ListedSession = { revision, session: { ...toSession(row), pendingPermissions } }
+  return listed
+}
+
+const Revision = Schema.Struct({ revision: Schema.Natural })
 
 const Found = Schema.Struct({ found: Schema.Literal(1) })
 
@@ -265,6 +301,23 @@ export class SessionStore extends Context.Service<
     ): Effect.Effect<void, SessionNotFound | StoreError>
     /** The ids of the sessions that have one, closed ones included. */
     readonly listWithRunningAgent: Effect.Effect<ReadonlyArray<SessionId>, StoreError>
+    /**
+     * Up to `limit` sessions whose summary changed after a revision, each as it
+     * is now, in the order of those changes. Closed ones included. A session
+     * that changed several times comes once, at its last revision.
+     *
+     * Every change to a summary is announced by an update in the session's log
+     * (see `SessionLog.ts`), and creating a session counts as one. Streamed
+     * output is not one: `headCursor` is the head when this is read.
+     */
+    listChanged(options: {
+      readonly afterRevision: number
+      readonly limit: number
+    }): Effect.Effect<ListedSessions, StoreError>
+    /** The highest revision so far, or 0 without a session. */
+    readonly listRevision: Effect.Effect<number, StoreError>
+    /** The id of this database, which the revisions count in. */
+    readonly storeId: Effect.Effect<string, StoreError>
   }
 >()("kunkodo/agent-manager/SessionStore") {
   static readonly layer = Layer.effect(
@@ -296,10 +349,12 @@ export class SessionStore extends Context.Service<
         execute: (row) =>
           sql`
             INSERT INTO sessions
-              (id, project_id, agent, title, checkout, state, closed_at, config, created_at, updated_at)
+              (id, project_id, agent, title, checkout, state, closed_at, config, created_at, updated_at,
+               revision)
             VALUES
               (${row.id}, ${row.projectId}, ${row.agent}, ${row.title}, ${row.checkout},
-               ${row.state}, ${row.closedAt}, ${row.config}, ${row.createdAt}, ${row.updatedAt})
+               ${row.state}, ${row.closedAt}, ${row.config}, ${row.createdAt}, ${row.updatedAt},
+               ${nextRevision(sql)})
             RETURNING ${columns}
           `
       })
@@ -454,6 +509,35 @@ export class SessionStore extends Context.Service<
         Result: IdRow,
         execute: () =>
           sql`SELECT id FROM sessions WHERE running_agent IS NOT NULL ORDER BY created_at, id`
+      })
+
+      // Decoded one by one afterwards, so that a row that cannot be read is
+      // passed over, and its revision still counts.
+      const findChanged = SqlSchema.findAll({
+        Request: Schema.Struct({ afterRevision: Schema.Natural, limit: Schema.Natural }),
+        Result: Schema.Unknown,
+        execute: ({ afterRevision, limit }) =>
+          sql`
+            SELECT ${columns}, revision,
+              (SELECT COUNT(*) FROM permission_requests p
+               WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions"
+            FROM sessions
+            WHERE revision > ${afterRevision}
+            ORDER BY revision
+            LIMIT ${limit}
+          `
+      })
+
+      const findRevision = SqlSchema.findOne({
+        Request: Schema.Void,
+        Result: Revision,
+        execute: () => sql`SELECT COALESCE(MAX(revision), 0) AS revision FROM sessions`
+      })
+
+      const findStoreId = SqlSchema.findOne({
+        Request: Schema.Void,
+        Result: Schema.Struct({ id: Schema.NonEmptyString }),
+        execute: () => sql`SELECT id FROM store_identity`
       })
 
       const load = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -682,6 +766,39 @@ export class SessionStore extends Context.Service<
         Effect.withSpan("SessionStore.listWithRunningAgent")
       )
 
+      const listChanged = Effect.fn("SessionStore.listChanged")(
+        function* (options: { readonly afterRevision: number; readonly limit: number }) {
+          const rows = yield* findChanged(options)
+          const last = rows.at(-1)
+          const page: ListedSessions = {
+            sessions: (yield* readableRows("Session", SummaryRow)(rows)).map(toListed),
+            revision:
+              last === undefined
+                ? options.afterRevision
+                : (yield* Schema.decodeUnknownEffect(Revision)(last)).revision,
+            more: rows.length >= options.limit
+          }
+          return page
+        },
+        Effect.catchTags(storeFailures("SessionStore.listChanged"))
+      )
+
+      // A query that always has its one row.
+      const listRevision = findRevision(undefined).pipe(
+        Effect.map((row) => row.revision),
+        Effect.catchTag("NoSuchElementError", Effect.die),
+        Effect.catchTags(storeFailures("SessionStore.listRevision")),
+        Effect.withSpan("SessionStore.listRevision")
+      )
+
+      // The migration that made the table gave it its row.
+      const storeId = findStoreId(undefined).pipe(
+        Effect.map((row) => row.id),
+        Effect.catchTag("NoSuchElementError", Effect.die),
+        Effect.catchTags(storeFailures("SessionStore.storeId")),
+        Effect.withSpan("SessionStore.storeId")
+      )
+
       return SessionStore.of({
         create,
         get,
@@ -700,7 +817,10 @@ export class SessionStore extends Context.Service<
         markAgentTold,
         runningAgent,
         setRunningAgent,
-        listWithRunningAgent
+        listWithRunningAgent,
+        listChanged,
+        listRevision,
+        storeId
       })
     })
   )

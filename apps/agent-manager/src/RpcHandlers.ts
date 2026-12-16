@@ -71,6 +71,9 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       RemoveProject: ({ projectId }) => projects.remove(projectId),
 
       GetAgentStatus: ({ agent }) => manager.agentStatus(agent),
+      GetAgentOptions: ({ agent }) => manager.agentOptions(agent),
+      GetAgentDefaults: ({ agent }) => manager.agentDefaults(agent),
+      SetAgentDefaultMode: ({ agent, mode }) => manager.setAgentDefaultMode(agent, mode),
       CreateSession: (options) => manager.create(options),
       ListSessions: (options) => manager.list(options),
       GetSession: ({ sessionId }) => manager.get(sessionId),
@@ -78,13 +81,17 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
         manager.prompt(sessionId, prompt, idempotencyKey),
       CancelSession: ({ sessionId }) => manager.cancel(sessionId),
       CloseSession: ({ sessionId }) => manager.close(sessionId),
+      RenameSession: ({ sessionId, title }) => manager.rename(sessionId, title),
       SetSessionConfig: ({ sessionId, configId, value }) =>
         manager.setConfig(sessionId, configId, value),
       ReadSessionUpdates: ({ sessionId, limit, ...range }) =>
         manager.readUpdates(sessionId, { ...range, limit: Math.min(limit, maxPageSize) }),
       SessionUpdates: ({ sessionId, afterCursor }) => manager.updates(sessionId, afterCursor),
       AnswerPermissionRequest: ({ requestId, outcome }) =>
+        Effect.asVoid(manager.answerPermission(requestId, outcome)),
+      ResolvePermissionRequest: ({ requestId, outcome }) =>
         manager.answerPermission(requestId, outcome),
+      SessionListUpdates: ({ after }) => manager.listUpdates(after),
       ListPendingPermissionRequests: ({ sessionId }) => manager.listPendingPermissions(sessionId),
       RemoveSessionWorktree: ({ sessionId }) => manager.removeWorktree(sessionId)
     })

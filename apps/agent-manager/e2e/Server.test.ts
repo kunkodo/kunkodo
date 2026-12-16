@@ -2,8 +2,13 @@
 // place of a model. What it starts is real: processes, worktrees, a database.
 // Who may connect is tested in `src/Server.test.ts`.
 import { assert, it } from "@effect/vitest"
-import type { PermissionRequest, SessionId, SessionUpdateEnvelope } from "@kunkodo/protocol"
-import { Effect, type Scope } from "effect"
+import type {
+  PermissionRequest,
+  SessionId,
+  SessionListCursor,
+  SessionUpdateEnvelope
+} from "@kunkodo/protocol"
+import { Effect, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -94,14 +99,31 @@ const newSession = Effect.fnUntraced(function* (client: Client, { repository }: 
 const prompt = (client: Client, sessionId: SessionId, words: string) =>
   client.PromptSession({ sessionId, prompt: text(words) })
 
+/** Allows the call once, and returns the cursor of that answer. */
 const allow = (client: Client, { id, options }: PermissionRequest) => {
   const option = options.find(({ kind }) => kind === "allow_once")
   assert.isDefined(option)
-  return client.AnswerPermissionRequest({
+  return client.ResolvePermissionRequest({
     requestId: id,
     outcome: { outcome: "selected", optionId: option.optionId }
   })
 }
+
+/** The list of sessions after a cursor, up to where it has caught up. */
+const listed = (client: Client, after?: SessionListCursor) =>
+  client.SessionListUpdates(after === undefined ? {} : { after }).pipe(
+    Stream.takeUntil((update) => update.type === "caught_up"),
+    Stream.runCollect,
+    Effect.map((updates) => {
+      const end = updates.at(-1)
+      assert(end?.type === "caught_up")
+      return {
+        sessions: updates.flatMap((update) => (update.type === "session" ? [update.session] : [])),
+        cursor: end.cursor,
+        snapshot: end.snapshot
+      }
+    })
+  )
 
 const last = (entries: ReadonlyArray<SessionUpdateEnvelope>) => {
   const entry = entries.at(-1)
@@ -205,12 +227,32 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
         requiredVersion: claudeVersion,
         loggedIn: false
       })
+      // The models are the installed Codex's own. With no Claude Code to ask,
+      // the names that every one of them takes.
+      const codexOptions = yield* client.GetAgentOptions({ agent: "codex" })
+      assert.deepStrictEqual(
+        [codexOptions.models.map(({ id }) => id), codexOptions.modelsFrom],
+        [["fake-model", "fake-small"], "agent"]
+      )
+      assert.deepStrictEqual(
+        codexOptions.modes.filter(({ loosens }) => loosens).map(({ id }) => id),
+        ["auto", "full-access"]
+      )
+      const claudeOptions = yield* client.GetAgentOptions({ agent: "claude" })
+      assert.deepStrictEqual(
+        [claudeOptions.models.map(({ id }) => id), claudeOptions.modelsFrom],
+        [["sonnet", "opus", "haiku"], "fallback"]
+      )
       const session = yield* newSession(client, place)
       assert.strictEqual(session.project.path, repository.path)
       assert.strictEqual(session.checkout.branch, `kunkodo/${session.sessionId}`)
-      yield* prompt(client, session.sessionId, "say hello to you")
+      const said = yield* prompt(client, session.sessionId, "say hello to you")
       const greeting = yield* follow(client, session.sessionId, 0, isEnd)
       assert.strictEqual(textOf(greeting), "hello to you")
+      // The prompt is where the call said it would be.
+      const sent = greeting.find(({ cursor }) => cursor === said.cursor)
+      assert(sent?.update.sessionUpdate === "user_message")
+      assert.strictEqual(sent.update.messageId, said.messageId)
       yield* prompt(client, session.sessionId, `run ${command}`)
       const request = yield* follow(
         client,
@@ -230,9 +272,11 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
       const pending = yield* client.ListPendingPermissionRequests({ sessionId })
       assert.deepStrictEqual(pending, [request])
       assert.isFalse(existsSync(made), "it ran before it was allowed")
-      yield* allow(client, request)
+      const allowed = yield* allow(client, request)
       const rest = yield* follow(client, sessionId, last(asked).cursor, isEnd)
       assert.strictEqual(brief(last(rest).update), "idle: end_turn")
+      const answer = rest.find(({ cursor }) => cursor === allowed.cursor)
+      assert.strictEqual(answer && brief(answer.update), "answered: allow_once")
       assert.strictEqual(textOf(rest), "It exited with 0.")
       assert.strictEqual(readFileSync(made, "utf8"), "hello\n")
       assert.isFalse(existsSync(join(repository.path, "made.txt")), "it ran in the repository")
@@ -358,6 +402,62 @@ e2e("after kill -9 it ends what the agents left, and goes on with what waits", (
       []
     )
   })
+)
+
+e2e(
+  "after kill -9 a list of sessions goes on from its cursor, in the engineer's default mode",
+  (place) =>
+    Effect.gen(function* () {
+      const { codex, start } = place
+      const first = yield* start
+      const before = yield* Effect.gen(function* () {
+        const client = yield* connect(first)
+        const standard = yield* client.GetAgentDefaults({ agent: "codex" })
+        assert.deepStrictEqual(standard, { mode: "workspace", standardMode: "workspace" })
+        const chosen = yield* client.SetAgentDefaultMode({ agent: "codex", mode: "read-only" })
+        assert.deepStrictEqual(chosen, { mode: "read-only", standardMode: "workspace" })
+
+        const quiet = yield* newSession(client, place)
+        const renamed = yield* client.RenameSession({ sessionId: quiet.sessionId, title: "Quiet" })
+        assert.strictEqual(renamed.config.mode, "read-only")
+        // What a client has when it goes away, or the Agent Manager does.
+        const seen = yield* listed(client)
+        assert.isTrue(seen.snapshot)
+        assert.deepStrictEqual(seen.sessions, [{ ...renamed, pendingPermissions: 0 }])
+
+        const busy = yield* newSession(client, place)
+        yield* startCounting(client, busy.sessionId)
+        return { quiet, busy, cursor: seen.cursor }
+      }).pipe(Effect.scoped)
+
+      first.signal("SIGKILL")
+      yield* first.exited
+      yield* until(() => codex.journal().some((entry) => entry.event === "output broken"))
+
+      const client = yield* connect(yield* start)
+      assert.strictEqual((yield* client.GetAgentDefaults({ agent: "codex" })).mode, "read-only")
+      // Only what changed since: the session that was created, ran and was cut off.
+      const since = yield* listed(client, before.cursor)
+      assert.isFalse(since.snapshot)
+      assert.deepStrictEqual(
+        since.sessions.map(({ id, state, config }) => [id, state, config.mode]),
+        [[before.busy.sessionId, "idle", "read-only"]]
+      )
+      assert.strictEqual(since.cursor.storeId, before.cursor.storeId)
+      assert.isAbove(since.cursor.revision, before.cursor.revision)
+
+      // A cursor that is not of this database gets everything, and is told so.
+      const all = yield* listed(client, { storeId: "another", revision: since.cursor.revision })
+      assert.isTrue(all.snapshot)
+      assert.deepStrictEqual(
+        all.sessions.map(({ id, title }) => [id, title]),
+        [
+          [before.quiet.sessionId, "Quiet"],
+          [before.busy.sessionId, undefined]
+        ]
+      )
+      assert.deepStrictEqual(all.cursor, since.cursor)
+    })
 )
 
 // Ctrl-C, a service manager, and a terminal that is closed.

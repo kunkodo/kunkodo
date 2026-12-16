@@ -507,7 +507,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         content: [text("retry")],
         idempotencyKey: "k"
       })
-      assert.deepStrictEqual(retry, { duplicate: true, messageId })
+      assert.deepStrictEqual(retry, { duplicate: true, messageId, cursor: 1 })
       const error = yield* Effect.flip(
         log.appendUserMessage({
           sessionId,
@@ -540,7 +540,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         timestamp: start,
         update: { sessionUpdate: "user_message", messageId, content: [text("hello")] }
       }
-      assert.deepStrictEqual(result, { duplicate: false, messageId, envelope })
+      assert.deepStrictEqual(result, { duplicate: false, messageId, cursor: 1, envelope })
       assert.deepStrictEqual(yield* log.read(session.id, { limit: 10 }), [envelope])
     })
   )
@@ -571,7 +571,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
           content: [text("hello again")],
           idempotencyKey: "key-1"
         })
-        assert.deepStrictEqual(retry, { duplicate: true, messageId: firstId })
+        assert.deepStrictEqual(retry, { duplicate: true, messageId: firstId, cursor: 1 })
         assert.strictEqual(yield* log.latestCursor(session.id), 1)
 
         // Another key, and no key at all, each insert.
@@ -589,7 +589,17 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         })
         assert.isFalse(other.duplicate)
         assert.isFalse(unkeyed.duplicate)
+        assert.deepStrictEqual([other.cursor, unkeyed.cursor], [2, 3])
         assert.deepStrictEqual(cursors(yield* log.read(session.id, { limit: 10 })), [1, 2, 3])
+
+        // A retry names the cursor of its own message, not the log's head.
+        const later = yield* log.appendUserMessage({
+          sessionId: session.id,
+          messageId: yield* ids.userMessageId,
+          content: [text("next")],
+          idempotencyKey: "key-2"
+        })
+        assert.deepStrictEqual(later, { duplicate: true, messageId: otherId, cursor: 2 })
       })
   )
 
@@ -949,7 +959,7 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
         { ...first, messageId, idempotencyKey: "key-1" },
         { closing: true }
       )
-      assert.deepStrictEqual(retry, { duplicate: true, messageId: first.messageId })
+      assert.deepStrictEqual(retry, { duplicate: true, messageId: first.messageId, cursor: 1 })
       const refused = yield* Effect.flip(
         log.appendUserMessage({ ...first, messageId }, { closing: true })
       )
@@ -1196,7 +1206,7 @@ layer(NodeServices.layer)("UpdateLog on disk", (it) => {
           content: [text("hello")],
           idempotencyKey: "key-1"
         })
-        assert.deepStrictEqual(retry, { duplicate: true, messageId: before.messageId })
+        assert.deepStrictEqual(retry, { duplicate: true, messageId: before.messageId, cursor: 1 })
 
         const next = yield* log.append(sessionId, chunk("more"))
         assert.strictEqual(next.cursor, 4)

@@ -13,4 +13,50 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 - **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
   update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
   while advancing the cursor.
+- **A newer Agent Manager never breaks an older client** (agent-manager-core
+  0011). What that allows, as the tests in `ClientManagerRpcs.test.ts` show:
+  - A success that is a struct can get a field: an older client drops it.
+  - A success that is `Void` can never become anything else: a client that
+    expects nothing refuses any value. So a new call returns a struct, and a
+    call that needs a field it cannot get has a successor with a new name
+    (`ResolvePermissionRequest` for `AnswerPermissionRequest`). Keep the old
+    call.
+  - Values that an agent or a later version can extend are open
+    (`Extensible.ts`), and a kind of update that a client does not know decodes
+    to `unknown`.
+  - The other way round is not promised. A newer client cannot read the answer
+    of an older Agent Manager where a field that it requires is missing, as
+    `PromptSession`'s `cursor` is. So the desktop app looks at the Agent
+    Manager's version (`Health`) before it sends anything else, and starts a
+    newer one in place of an older one (epic 2, step 6).
+- **A call that changes a session says where the log has it.** It answers with
+  the cursor of the update that the change is logged as, as `cursor`, or with
+  the `Session`, whose `headCursor` is at or past it. A client shows its own
+  guess until the session's feed has passed that cursor (repo-scaffolding 0022).
+  `CancelSession` and `RemoveSessionWorktree` answer with nothing: what they did
+  is in the feed.
+- **Modes and models are free strings** on the wire. `GetAgentOptions` lists
+  what to offer, and `AgentMode.loosens` says which modes can do something
+  without asking that the agent's standard mode asks about. In doubt it is true.
+  A client says so before such a mode is chosen, for a session or as the default
+  (`SetAgentDefaultMode`). No mode's description promises that the engineer is
+  asked: their own settings for the agent count in every mode.
+- **What a model's entry carries.** `AgentModel.id` and `name` are passed on as
+  the agent has them. They are the engineer's own configuration and can name
+  their account: a model at a cloud provider is called by an ARN. The id is what
+  a session is given, so it cannot be cut or masked, and both go only to the
+  clients of the engineer's own Agent Manager. `description` is the line that
+  the agent's catalogue has for its own picker, cut to 200 characters. Nothing
+  else that an agent says of a model, or of itself, is passed on. Never log an
+  entry, and never send one anywhere else.
+- **The list of sessions** is one stream, `SessionListUpdates`
+  (`SessionList.ts`): each session as it is now, then `caught_up`, then each one
+  again when its summary changes. It is state, not a log: several changes come
+  as one, and streamed output sends nothing. A client keeps the cursor of
+  `caught_up` with the highest revision it has seen since, and resumes from
+  that. `caught_up` comes once the client has the list as it was when the stream
+  began: sessions that go on changing do not put it off. With `snapshot`, what
+  was sent before it is every session there is, and a client drops any other. A
+  session that changed while the client caught up can come right after
+  `caught_up` instead, so one that was dropped for it is back at once.
 - **Tests:** each schema round-trips through JSON.

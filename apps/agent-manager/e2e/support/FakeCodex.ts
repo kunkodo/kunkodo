@@ -38,6 +38,7 @@ interface Message {
     readonly approvalsReviewer?: string
     readonly sandbox?: string
     readonly cwd?: string
+    readonly cursor?: string | null
     readonly capabilities?: { readonly experimentalApi?: boolean } | null
     readonly input?: ReadonlyArray<Text>
     readonly items?: ReadonlyArray<{
@@ -238,6 +239,17 @@ function open(id: string, resumed: boolean, params: Params) {
   }
 }
 
+const model = (name: string, isDefault: boolean) => ({
+  id: name,
+  model: name,
+  displayName: name.replace("-", " "),
+  description: `The ${name} of the fake Codex.`,
+  hidden: false,
+  isDefault,
+  supportedReasoningEfforts: [],
+  defaultReasoningEffort: "medium"
+})
+
 /** Answers a request. What it returns as `afterwards` is run once the answer is out. */
 function handle(method: string, params: Params): { result: object; afterwards?: () => void } {
   const ours = () => {
@@ -260,6 +272,14 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
           account: { type: "chatgpt", email: "fake@example.com", planType: "plus" },
           requiresOpenaiAuth: true
         }
+      }
+    // As Codex answers: in pages, with more about each model than is used.
+    case "model/list":
+      if (thread) throw forbid("a list of models from a session's own process")
+      return {
+        result: params.cursor
+          ? { data: [model("fake-small", false)], nextCursor: null }
+          : { data: [model("fake-model", true)], nextCursor: "second-page" }
       }
     case "config/read":
       return { result: { config: {} } }

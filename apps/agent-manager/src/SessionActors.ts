@@ -795,8 +795,9 @@ export const makeSessionActors = Effect.gen(function* () {
   // ── Commands ──────────────────────────────────────────────────────────────
 
   /**
-   * Returns once the prompt is stored, without waiting for the agent. A retry
-   * of one that still waits makes a stopped runner try again.
+   * Returns once the prompt is stored, without waiting for the agent, with the
+   * cursor of its `user_message`. A retry of one that still waits makes a
+   * stopped runner try again.
    */
   const prompt = Effect.fn("SessionActors.prompt")(function* (
     sessionId: SessionId,
@@ -820,7 +821,7 @@ export const makeSessionActors = Effect.gen(function* () {
         actor.held = false
         yield* kick(actor)
       }
-      return { messageId: appended.messageId }
+      return { messageId: appended.messageId, cursor: appended.cursor }
     }).pipe(locked(actor))
   })
 
@@ -916,22 +917,32 @@ export const makeSessionActors = Effect.gen(function* () {
     }).pipe(command(actor))
   })
 
+  /** Returns the cursor of the `permission_resolved` that the answer was logged as. */
   const answer = Effect.fn("SessionActors.answer")(function* (
     requestId: PermissionRequestId,
     outcome: PermissionOutcome
   ) {
     const { request } = yield* permissions.get(requestId)
     const actor = yield* actorOf(request.sessionId)
-    yield* Effect.gen(function* () {
-      yield* permissions.resolve(requestId, outcome)
+    return yield* Effect.gen(function* () {
+      const { envelope } = yield* permissions.resolve(requestId, outcome)
+      const answered = { cursor: envelope.cursor }
       const pending = actor.permissions.get(requestId)
-      if (pending === undefined) return
+      if (pending === undefined) return answered
       actor.permissions.delete(requestId)
       yield* pending.tell(outcome)
       // The answer is stored and given, so the caller must not be told
       // that it failed. The turn's end sets the state again.
       yield* resumeTurn(actor).pipe(Effect.ignore({ log: true }))
+      return answered
     }).pipe(locked(actor))
+  })
+
+  /** A closed session can be renamed too: its name is all a list shows of it. */
+  const rename = Effect.fn("SessionActors.rename")(function* (sessionId: SessionId, title: string) {
+    const actor = yield* find(sessionId)
+    const { session } = yield* locked(actor)(sessions.setTitle(sessionId, title))
+    return session
   })
 
   /** The registered projects whose folder is the given one or lies inside it. */
@@ -1034,5 +1045,5 @@ export const makeSessionActors = Effect.gen(function* () {
   yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
   yield* eachOf(sessions.listWithUndispatched, kick)
 
-  return { prompt, cancel, close, setConfig, answer, removeWorktree }
+  return { prompt, cancel, close, setConfig, answer, rename, removeWorktree }
 })

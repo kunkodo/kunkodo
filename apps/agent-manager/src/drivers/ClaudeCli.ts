@@ -16,6 +16,9 @@ export const claudeCli: CliSpec = {
   folders: [".claude/local"],
   version: /^(\d+\.\d+\.\d+)(?:\s|$)/m
 }
+// The CLI gives these only to hooks, plugins and their MCP servers. What has
+// one is the engineer's own, and is never signalled (`AgentProcessOptions`).
+export const hookVariables = ["CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT"]
 export const claudeError = (message: string) => new AgentError({ agent: "claude", message })
 export const supported = (version: string) => atLeast(version, requiredVersion)
 

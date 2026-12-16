@@ -19,7 +19,8 @@ import {
   Fiber,
   Layer,
   References,
-  Scope
+  Scope,
+  Stream
 } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -32,6 +33,7 @@ import { SessionSettings } from "./SessionSettings.ts"
 import { SessionStore } from "./SessionStore.ts"
 import {
   asks,
+  brief,
   ended,
   logged,
   managerAt,
@@ -337,6 +339,112 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
         "idle: error",
         "running"
       ])
+    })
+  )
+})
+
+// What a client waits for before it shows the log's version of its own action
+// in place of its guess (decision 0022).
+layer(TestManager, { buildPerTest: true })("SessionActors: the cursor of an action", (it) => {
+  /** The update that the log has at a cursor, in brief. */
+  const at = Effect.fnUntraced(function* (sessionId: SessionId, cursor: number) {
+    const manager = yield* SessionManager
+    const { updates } = yield* manager.readUpdates(sessionId, {
+      afterCursor: cursor - 1,
+      limit: 1
+    })
+    return updates.map(({ update }) => brief(update))
+  })
+
+  it.effect("answers a prompt with the cursor of its message, and a retry with the same", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "first")
+
+      // Held behind the running turn, with output still coming in.
+      agent.emit(says("working"))
+      yield* logged(id, "agent: working")
+      const second = yield* manager.prompt(id, text("second"), "key")
+      assert.deepStrictEqual(yield* at(id, second.cursor), ["user: second"])
+
+      agent.emit(says("more"))
+      yield* logged(id, "agent: more")
+      assert.isAbove((yield* manager.get(id)).headCursor, second.cursor)
+      assert.deepStrictEqual(yield* manager.prompt(id, text("again"), "key"), second)
+    })
+  )
+
+  it.effect("answers a permission with the cursor of its resolution", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      agent.emit(asks("a"))
+      agent.emit(asks("b"))
+      yield* logged(id, "asked: Run b?")
+      const [a, b] = yield* pendingIds(id)
+      assert.isDefined(a)
+      assert.isDefined(b)
+
+      // Not the head: answering the last request also sets the state again.
+      const first = yield* manager.answerPermission(a, selected("yes"))
+      assert.deepStrictEqual(yield* at(id, first.cursor), ["answered: yes"])
+      const last = yield* manager.answerPermission(b, { outcome: "cancelled" })
+      assert.deepStrictEqual(yield* at(id, last.cursor), ["answered: cancelled"])
+      assert.strictEqual((yield* manager.get(id)).headCursor, last.cursor + 1)
+    })
+  )
+
+  it.effect("renames a session, open or closed, and says so in its log", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id, headCursor } = yield* newSession({ title: "Before" })
+      const live = yield* manager
+        .updates(id, headCursor)
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+
+      const renamed = yield* manager.rename(id, "After")
+      assert.strictEqual(renamed.title, "After")
+      // The session it returns has the cursor to wait for.
+      assert.strictEqual(renamed.headCursor, headCursor + 1)
+      assert.deepStrictEqual(yield* manager.get(id), renamed)
+      // The same name again changes nothing.
+      assert.deepStrictEqual(yield* manager.rename(id, "After"), renamed)
+
+      yield* manager.close(id)
+      const closed = yield* manager.rename(id, "Kept for the record")
+      assert.strictEqual(closed.title, "Kept for the record")
+      assert.isDefined(closed.closedAt)
+
+      // Those who follow the session are told as it happens.
+      const [first] = yield* Fiber.join(live)
+      assert.deepStrictEqual(first, {
+        cursor: renamed.headCursor,
+        timestamp: renamed.updatedAt,
+        update: { sessionUpdate: "session_info_update", title: "After" }
+      })
+      const titles = (yield* manager.readUpdates(id, { limit: 100 })).updates.flatMap(
+        ({ update }) =>
+          update.sessionUpdate === "session_info_update" && update.title !== undefined
+            ? [update.title]
+            : []
+      )
+      assert.deepStrictEqual(titles, ["After", "Kept for the record"])
+    })
+  )
+
+  it.effect("keeps the old name when the new one cannot be stored", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const session = yield* newSession({ title: "Before" })
+      yield* refuse("INSERT ON session_updates")
+      assert.strictEqual(
+        (yield* Effect.flip(manager.rename(session.id, "After")))._tag,
+        "StoreError"
+      )
+      yield* allow
+      assert.deepStrictEqual(yield* manager.get(session.id), session)
     })
   )
 })

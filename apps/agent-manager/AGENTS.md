@@ -43,7 +43,7 @@ over WebSocket, its SQLite store, and the browser UI.
   `src/migrations.ts`. Migrations only go forward: add the next id, never edit
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
-- **Stores:** four services over that database, merged as `StoresLive`
+- **Stores:** five services over that database, merged as `StoresLive`
   (`src/Stores.ts`). Nothing else queries it.
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
@@ -66,6 +66,17 @@ over WebSocket, its SQLite store, and the browser UI.
     that cannot be read is dropped with a notice, and the next one is taken.
   - `PermissionStore`: pending and answered permission requests. A request is
     answered once. Recording and answering each log their update.
+  - `AgentDefaultsStore`: the mode that the engineer chose for the new sessions
+    of each agent. It keeps what it is given: the session manager checks it
+    against the driver when it is set, and again each time it is used.
+
+  The list of sessions is read from `SessionStore` too (`listChanged`). Each
+  session has a `revision`: its place in the order in which the summaries of all
+  sessions last changed. `SessionLog.ts` names the updates that announce such a
+  change, and appending one gives the session the next revision, in the same
+  transaction. A new field in `SessionSummary` needs an update of one of those
+  kinds for every change to it, or lists go stale. The database has an id of its
+  own (`store_identity`), so that a cursor from another one is recognised.
 
   Rules they share:
   - Rows are decoded and encoded with the protocol's schemas through
@@ -268,6 +279,34 @@ over WebSocket, its SQLite store, and the browser UI.
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
     `ClaudeDriver.layerWith` and a fake SDK, or `CodexDriver.layerWith` and a
     fake app-server.
+  - A driver lists its modes (`modes`), each with whether it loosens
+    permissions: whether the agent can then do, without asking, something that
+    it asks about in the mode of `defaultConfig`. In doubt it does: Claude's
+    `plan` counts, since Claude Code's classifier can let commands run while it
+    plans. Add a mode there and in `validateConfig` together. A description
+    promises nothing that the engineer's own settings for the agent can undo: in
+    every mode their rules and hooks can allow a call in their place, and
+    Codex's settings can widen the sandbox (decisions 0017 and 0018).
+  - `listModels` asks the installed CLI which models it offers, in a process
+    started for that alone, and ended again, also when the caller goes away:
+    `codex app-server` with `model/list`, as for the status, and Claude Code for
+    its handshake (`ClaudeModels.ts`).
+    - Claude's gets no prompt, starts none of the engineer's MCP servers and
+      keeps no transcript. Their user settings load, since they can choose the
+      provider. Their own hooks are turned off, but hooks from managed settings
+      run all the same. So it is started with the same `keep` variables as a
+      session's process: what a hook starts is never signalled.
+    - Claude's is only started when Claude Code is logged in, as a session's
+      process is. Codex's is started without a look at the login, on purpose:
+      looking would cost another request and decide nothing. What Codex lists or
+      refuses without a login is Codex's to say, and a refusal is a failure like
+      any other.
+    - Of each model, the id and the display name are passed on as they are, and
+      the catalogue's description cut short (`AgentModels.ts`, and the
+      protocol's `AGENTS.md` for why). Never show another text of the CLI's,
+      also when it fails.
+    - `fallbackModels` are the names to offer when it cannot be asked: Claude's
+      aliases, and none for Codex, which has no names that every version takes.
   - Run the live tests of a driver after changing it, and of both after changing
     what they share (see **Live tests**).
 - **Git:** three services over the installed `git`, with errors of their own.
@@ -314,8 +353,21 @@ over WebSocket, its SQLite store, and the browser UI.
     agent takes a config (`starting`), since that may retire it.
   - Prompts that a cancel or a close could not drop are held until it can, or
     until the user sends another.
-  - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
-    only woken, so nothing is queued for them.
+  - `UpdateFeed`: the live streams. Subscribers read the log themselves and are
+    only woken, so nothing is queued for them. The list of sessions is a stream
+    of the same kind, on the sessions' revisions: a wake looks up the highest
+    one, once for all who watch the list, and wakes them only when it has grown.
+    Creating a session needs a wake too. A subscriber has caught up once it has
+    read as far as the list was when it subscribed, whatever changes meanwhile.
+  - A call that changes a session returns the cursor of the update it logged, or
+    the session as it is after it, for the client to wait for.
+  - `agentOptions` asks a driver for its models one caller at a time, and keeps
+    the answer for 5 minutes, or the fallback for 30 seconds, counted from when
+    the driver answered or gave up.
+  - A session that is created without a mode gets the engineer's default for its
+    agent (`setAgentDefaultMode`), or else the driver's. Any mode of the
+    driver's can be the default, also one that loosens permissions: choosing it
+    is the engineer's (decision 0019), and the client says what it means.
   - A driver is found by agent kind in `AgentDrivers`. Git work goes through
     `SessionCheckouts`, which stops any of it after 2 minutes, so that a hook
     that hangs does not block its repository.
@@ -351,9 +403,9 @@ over WebSocket, its SQLite store, and the browser UI.
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `run <command>` or `recall`. A request that it does not know, or one that
-    the driver must not make (`forbid`), fails the test. When `CodexDriver`
-    comes to use more of the protocol, add that to the fake too.
+    `run <command>` or `recall`. It lists two models. A request that it does not
+    know, or one that the driver must not make (`forbid`), fails the test. When
+    `CodexDriver` comes to use more of the protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
