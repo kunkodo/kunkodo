@@ -44,6 +44,10 @@ links:
   itself always leads to `default`. Any other mode that the user picked with it
   follows as an ordinary change, which Claude Code has to confirm. If it does
   not, the session stays in `default`, with a notice.
+- While an approved plan takes effect, no other change of the mode is sent. One
+  that has waited for 5 seconds fails, and is not shown.
+- If a turn ends with a change of the mode unsettled, the next turn gets a new
+  process, opened in the mode that the user chose last.
 - In plan mode, Claude Code's classifier may let a command run where `auto` is
   available. That is Claude Code's own default, and the engineer's to change.
 - Goals, subagents, questions from the agent to the user, background commands,
@@ -76,6 +80,8 @@ links:
   later choice of the user's and undo it. Claude Code also does not check the
   mode that an approval names, and takes it even where the engineer's settings
   disable it.
+- **Sorting out late messages about the mode, order by order.** Reviews kept
+  finding another order. A new process has none of them.
 - **Ending a whole process group.** A group's number can be reused, and it can
   hold helpers that the engineer's other sessions share.
 - **Recording process ids in the database.** An id can be reused after a
