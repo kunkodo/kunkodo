@@ -35,7 +35,9 @@ export const endingAllIn = (folder: string) =>
   Effect.addFinalizer(() =>
     Effect.gen(function* () {
       for (let found = processesIn(folder); found.length; found = processesIn(folder)) {
-        for (const { pid } of found) kill(pid)
+        for (const { pid } of found)
+          // By now it can have ended, and its pid be another's.
+          if (processesIn(folder).some((now) => now.pid === pid)) kill(pid)
         yield* Effect.sleep("50 millis")
       }
     }).pipe(Effect.timeoutOption("20 seconds"))
