@@ -14,7 +14,7 @@ const rule: PermissionUpdate = {
 }
 const ids = new NativeIds()
 ids.add("native-id")
-const noPlans = { modes: () => [], approved: () => assert.fail("no plan was approved") }
+const noPlans = { modes: () => [], approve: () => assert.fail("no plan was approved") }
 const request = Effect.fn("request")(function* (
   suggestions: PermissionUpdate[],
   name = "Bash",
@@ -249,13 +249,16 @@ const planned = Effect.fnUntraced(function* (
 ) {
   // What happened, in its order.
   const log: unknown[] = []
+  /** Gives an approval, when the driver gets to it. */
+  const later: Array<() => boolean> = []
   const events: DriverEvent[] = []
   const permissions = new ClaudePermissions(ids, (e) => events.push(e), {
     modes: () => modes,
-    approved: (mode, toolUseID) => {
-      log.push(`approved ${mode} with ${toolUseID}`)
-      return mode === "acceptEdits" ? mode : "default"
-    }
+    approve: (mode, toolUseID, give) =>
+      Effect.sync(() => {
+        log.push(`approved ${mode} with ${toolUseID}`)
+        later.push(give)
+      })
   })
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
@@ -276,7 +279,7 @@ const planned = Effect.fnUntraced(function* (
   )
   const event = events.at(-1)
   if (event?.type !== "permission_requested") return assert.fail("not asked")
-  return { log, events, event, abort, permissions, answer: Fiber.join(answer) }
+  return { log, later, events, event, abort, permissions, answer: Fiber.join(answer) }
 })
 const all = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
 
@@ -318,29 +321,33 @@ it.effect("shows a plan, and asks for the mode to carry it out in", () =>
   })
 )
 
-it.effect("approves a plan only with a mode that asks, in one step", () =>
+it.effect("approves a plan only with the mode that asks, once the driver says so", () =>
   Effect.gen(function* () {
     for (const mode of all) {
-      const { event, log, answer } = yield* planned(all)
+      const { event, events, log, later, abort, answer } = yield* planned(all)
       yield* event.answer(selected(mode))
       yield* event.answer(selected("default"))
-      yield* answer
-      // The driver hears of it first: the CLI reports the new mode at once.
-      assert.deepStrictEqual(log, [
-        `approved ${mode} with tool`,
-        {
-          behavior: "allow",
-          // The CLI takes any mode from this unchecked, so never one that asks nobody.
-          updatedPermissions: [
-            {
-              type: "setMode",
-              mode: mode === "acceptEdits" ? mode : "default",
-              destination: "session"
-            }
-          ]
-        }
-      ])
+      assert.deepStrictEqual(log, [`approved ${mode} with tool`])
+      assert.deepStrictEqual(
+        later.map((give) => give()),
+        [true]
+      )
+      assert.deepStrictEqual(yield* answer, {
+        behavior: "allow",
+        // The CLI takes any mode from this unchecked.
+        updatedPermissions: [{ type: "setMode", mode: "default", destination: "session" }]
+      })
+      abort.abort()
+      assert.isFalse(later[0]?.())
+      assert.lengthOf(events, 2)
     }
+    // Withdrawn after the user has answered, and before the driver got to it.
+    const { event, events, later, permissions, answer } = yield* planned(all)
+    yield* event.answer(selected("auto"))
+    permissions.withdraw()
+    assert.isFalse(later[0]?.())
+    assert.strictEqual((yield* answer)?.behavior, "deny")
+    assert.strictEqual(events.at(-1)?.type, "permission_withdrawn")
   })
 )
 

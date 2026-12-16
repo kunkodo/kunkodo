@@ -53,10 +53,14 @@ export interface Plans {
   /** The modes that can follow a plan just now. */
   readonly modes: () => ReadonlyArray<ModeAfterPlan>
   /**
-   * The user chose this one. Called before the CLI hears of it. Returns the
-   * mode that the approval itself may carry: the CLI does not check that one.
+   * The user chose this one. `give` gives the approval to the CLI. It returns
+   * false when nobody waits for that any more.
    */
-  readonly approved: (mode: ModeAfterPlan, toolUseID: string) => "default" | "acceptEdits"
+  readonly approve: (
+    mode: ModeAfterPlan,
+    toolUseID: string,
+    give: () => boolean
+  ) => Effect.Effect<void>
 }
 
 export class ClaudePermissions {
@@ -162,11 +166,15 @@ export class ClaudePermissions {
         options: choices
       },
       signal,
-      (optionId) => {
-        if (optionId === "allow_once") return { behavior: "allow" }
-        if (optionId === "allow_always" && updates.length)
-          return { behavior: "allow", updatedPermissions: updates }
-        return deny("The user declined this tool call.")
+      (optionId, finish) => {
+        finish(
+          optionId === "allow_once"
+            ? { behavior: "allow" }
+            : optionId === "allow_always" && updates.length
+              ? { behavior: "allow", updatedPermissions: updates }
+              : deny("The user declined this tool call.")
+        )
+        return Effect.void
       }
     )
   }
@@ -204,20 +212,25 @@ export class ClaudePermissions {
         ]
       },
       signal,
-      (optionId) => {
-        const chosen = modes.find((offered) => offered === optionId)
-        if (!chosen)
-          return deny(
+      (optionId, finish) => {
+        const mode = modes.find((offered) => offered === optionId)
+        if (mode)
+          // Says the mode, or the CLI would pick one itself. It does not check
+          // this one, and something else may have been chosen meanwhile. So it
+          // is always the one that asks, and the driver sees to the rest.
+          return this.plans.approve(mode, toolUseID, () =>
+            finish({
+              behavior: "allow",
+              updatedPermissions: [{ type: "setMode", mode: "default", destination: "session" }]
+            })
+          )
+        finish(
+          deny(
             "The user has seen this plan and wants to keep planning. You are still in plan mode. " +
               "End your turn now: the user will say what to change."
           )
-        // In one step, so that nothing runs in between in a mode that the user
-        // did not choose. Without it, the CLI would pick the mode itself.
-        const mode = this.plans.approved(chosen, toolUseID)
-        return {
-          behavior: "allow",
-          updatedPermissions: [{ type: "setMode", mode, destination: "session" }]
-        }
+        )
+        return Effect.void
       }
     )
   }
@@ -228,20 +241,25 @@ export class ClaudePermissions {
       ...shown
     }: Pick<PermissionRequest, "title" | "description" | "options"> & { toolCall: ToolCallUpdate },
     signal: AbortSignal,
-    /** The answer for an option, or for none. */
-    decide: (optionId?: string) => PermissionResult
+    /** Deals with the user's one answer: an option, or none. */
+    decide: (
+      optionId: string | undefined,
+      finish: (result: PermissionResult) => boolean
+    ) => Effect.Effect<void>
   ) {
     const { toolCallId: id } = call
     this.pending.get(id)?.()
     return new Promise<PermissionResult>((resolve) => {
-      const finish = (answer: () => PermissionResult) => {
-        if (this.pending.get(id) !== cancel) return
+      let answered = false
+      const finish = (result: PermissionResult) => {
+        if (this.pending.get(id) !== cancel) return false
         this.pending.delete(id)
         signal.removeEventListener("abort", cancel)
-        resolve(answer())
+        resolve(result)
+        return true
       }
       const cancel = () => {
-        finish(() => deny("Request cancelled."))
+        finish(deny("Request cancelled."))
         this.emit({ type: "permission_withdrawn", toolCallId: id })
       }
       this.pending.set(id, cancel)
@@ -251,9 +269,11 @@ export class ClaudePermissions {
         ...shown,
         subject: { type: "tool_call", toolCall: { ...call, status: "paused" } },
         answer: (outcome) =>
-          Effect.sync(() =>
-            finish(() => decide(outcome.outcome === "selected" ? outcome.optionId : undefined))
-          )
+          Effect.suspend(() => {
+            if (answered || this.pending.get(id) !== cancel) return Effect.void
+            answered = true
+            return decide(outcome.outcome === "selected" ? outcome.optionId : undefined, finish)
+          })
       })
     })
   }

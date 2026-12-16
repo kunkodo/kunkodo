@@ -169,11 +169,19 @@ const Handshake = Schema.Struct({
   resumes_deferred_tool: Schema.optionalKey(Schema.Boolean)
 })
 
-/** A mode that the user chose. It stands until they choose another. */
+/** A mode that the user chose. It stands until they choose again. */
 interface Choice {
   readonly mode: Mode
-  /** Chosen with a plan, so an interrupt of the turn drops it. */
-  readonly withPlan: boolean
+  /** The turn whose plan it came with. It stands no longer than that runs. */
+  readonly plannedIn?: Turn | undefined
+}
+/** An approval that the CLI was given. */
+interface Approval {
+  readonly toolUseID: string
+  /** Completed with whether the CLI has taken it, or once it cannot any more. */
+  readonly over: Deferred.Deferred<boolean>
+  /** Nobody waits for that any more, so the CLI can take it at any time. */
+  late: boolean
 }
 
 interface Turn {
@@ -238,6 +246,10 @@ const resultTime = "2 seconds"
 // How long a turn may take to end once the CLI has confirmed an interrupt. The
 // session manager gives a cancel 10 seconds in all.
 const endTime = "8 seconds"
+// How long the CLI may take to leave plan mode once it has the approval. It
+// does so within milliseconds, unless hooks of the engineer's run. The session
+// manager gives a change of the mode, which waits for this, 10 seconds in all.
+const approvalTime = "5 seconds"
 
 const exited = () => claudeError("Claude Code exited unexpectedly.")
 /**
@@ -266,11 +278,18 @@ const conversationMissing = (connection: Connection, refusal: string) =>
   )
 
 const configFailed = "Could not update the Claude Code configuration."
+/** It names the mode only if it is one of ours: the CLI can say anything. */
+const switchedTo = (mode: unknown) =>
+  isMode(mode)
+    ? `Claude Code switched to the permission mode "${mode}", which you did not choose`
+    : "Claude Code switched to a permission mode that Kunkodo does not offer"
 /** Why the CLI refuses a mode. Its own text can say more than we may show. */
 const ruledOut = (mode: Mode) =>
   mode === "auto"
     ? 'Claude Code does not allow the mode "auto" here. Its settings, your organization, your plan or the model rule it out.'
-    : "Claude Code does not allow full access here. Its settings or your organization rule it out."
+    : mode === "bypassPermissions"
+      ? "Claude Code does not allow full access here. Its settings or your organization rule it out."
+      : `Claude Code did not take the mode "${mode}".`
 const unavailable = (mode: Mode) =>
   isUnasked(mode) ? `${ruledOut(mode)} Choose another mode.` : configFailed
 /** The one refusal of full access that is only about how the process was started. */
@@ -310,10 +329,17 @@ const open = (sdk: ClaudeSdk) =>
     let retired = false
     /** What the CLI was in before it went to plan mode, if this process knows. */
     let beforePlan: string | undefined
-    /** The user's latest choice of a mode, if it has not been dropped. */
+    /** The user's latest choice of a mode. */
     let choice: Choice | undefined
-    /** A choice that the driver asks for once the CLI has left plan mode. */
-    let following: { readonly choice: Choice; readonly toolUseID: string } | undefined
+    const stands = (one: Choice) =>
+      one === choice &&
+      (one.plannedIn === undefined || (one.plannedIn === turn && !one.plannedIn.cancelled))
+    /** The choice that the CLI is being asked for. */
+    let switching: Choice | undefined
+    /** The one that it has confirmed last, while that still stood. */
+    let counted: Choice | undefined
+    /** The approval that the CLI may be taking. */
+    let approval: Approval | undefined
     const scope = yield* Effect.scope
     const events = yield* Queue.unbounded<DriverEvent, AgentError | Cause.Done>()
     const emit = (event: DriverEvent) => {
@@ -330,14 +356,7 @@ const open = (sdk: ClaudeSdk) =>
         "auto",
         ...(beforePlan === "bypassPermissions" ? (["bypassPermissions"] as const) : [])
       ],
-      approved: (mode, toolUseID) => {
-        choice = { mode, withPlan: true }
-        // It also takes the place of a mode that waits for the next process.
-        changed(config, {})
-        if (!isUnasked(mode)) return mode
-        following = { choice, toolUseID }
-        return "default"
-      }
+      approve: (mode, toolUseID, give) => approve({ mode, plannedIn: turn }, toolUseID, give)
     })
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
@@ -365,7 +384,7 @@ const open = (sdk: ClaudeSdk) =>
       permissions.withdraw()
       messages.endTurn(cancelled || event.stopReason === "cancelled")
       turn = undefined
-      following = undefined
+      if (approval) Deferred.doneUnsafe(approval.over, Effect.succeed(false))
       emit(cancelled ? { type: "turn_ended", stopReason: "cancelled" } : event)
       accept(current)
     }
@@ -543,9 +562,7 @@ const open = (sdk: ClaudeSdk) =>
     /** Puts the CLI back into the mode the session has, or fails. */
     const restoreMode = Effect.gen(function* () {
       const { mode } = config
-      const switched = isMode(stray)
-        ? `Claude Code switched to the permission mode "${stray}", which you did not choose`
-        : "Claude Code switched to a permission mode that Kunkodo does not offer"
+      const switched = switchedTo(stray)
       const answer = isMode(mode)
         ? yield* control(() => q.setPermissionMode(mode), configFailed).pipe(
             Effect.orElseSucceed(() => undefined)
@@ -559,16 +576,23 @@ const open = (sdk: ClaudeSdk) =>
       noticed = true
     })
     /** What the CLI says of itself. Runs in the inbox. */
-    const learn = Effect.fnUntraced(function* (id: unknown, said: unknown, model?: unknown) {
+    const learn = Effect.fnUntraced(function* (
+      id: unknown,
+      said: unknown,
+      { model, confirms = false }: { readonly model?: unknown; readonly confirms?: boolean } = {}
+    ) {
       if (typeof id === "string" && id && id !== nativeSessionId) {
         nativeSessionId = id
         ids.add(id)
         emit({ type: "native_session_id", nativeSessionId })
       }
       const mode = modeNamed(said)
+      const counts =
+        confirms && switching !== undefined && switching.mode === mode && stands(switching)
+      if (counts) counted = switching
       // One in which the user is not asked counts once the CLI has confirmed it
-      // for a choice that still stands (`switchTo`), and not before.
-      const allowed = isMode(mode) && (!isUnasked(mode) || mode === config.mode)
+      // for a choice that still stands, and not before.
+      const allowed = isMode(mode) && (!isUnasked(mode) || mode === config.mode || counts)
       changed({
         ...config,
         ...(allowed ? { mode } : {}),
@@ -577,6 +601,11 @@ const open = (sdk: ClaudeSdk) =>
       if (allowed) {
         stray = undefined
         noticed = false
+        if (approval?.late && mode === "default") {
+          // The CLI has taken it after all, maybe over what was chosen since.
+          approval = undefined
+          yield* Effect.forkIn(settleLate, scope)
+        }
       }
       if (allowed || typeof mode !== "string" || !mode) return
       // A hook of the engineer's can switch to any mode there is, also to one in
@@ -673,11 +702,11 @@ const open = (sdk: ClaudeSdk) =>
       if (!m) return yield* Effect.logDebug("Malformed Claude message")
       if (m.type === "kunkodo_mode") {
         if (m.confirmed) confirmed = modeNamed(m.mode)
-        return yield* learn(m.session_id, m.mode)
+        return yield* learn(m.session_id, m.mode, { confirms: m.confirmed === true })
       }
       const reportsMode = m.type === "system" && (m.subtype === "init" || m.subtype === "status")
       yield* reportsMode
-        ? learn(m.session_id, m.permissionMode, m.model)
+        ? learn(m.session_id, m.permissionMode, { model: m.model })
         : learn(m.session_id, undefined)
       const lifecycle = m.type === "command_lifecycle"
       if (
@@ -722,15 +751,12 @@ const open = (sdk: ClaudeSdk) =>
           return
         case "user":
           if (ours) messages.user(m)
-          // Only now has the CLI left plan mode for good. Before this, the mode
-          // of the approval can still take the place of one asked for after it.
-          if (following) {
-            const { choice: wanted, toolUseID } = following
-            const result = resultOf(m, toolUseID)
-            if (!object(result)) return
-            following = undefined
-            if (choice === wanted && !result.is_error)
-              yield* Effect.forkIn(followPlan(wanted), scope)
+          if (approval) {
+            const result = resultOf(m, approval.toolUseID)
+            if (object(result)) {
+              Deferred.doneUnsafe(approval.over, Effect.succeed(!result.is_error))
+              approval = undefined
+            }
           }
           return
         case "result":
@@ -803,7 +829,9 @@ const open = (sdk: ClaudeSdk) =>
     const change = Effect.fnUntraced(function* <A>(
       request: () => Promise<A>,
       record: (answer: A) => Effect.Effect<void, AgentError>,
-      refused = configFailed
+      refused = configFailed,
+      /** Runs before the process is given up, since nothing is reported after. */
+      lost: () => void = () => {}
     ) {
       asking = true
       confirmed = undefined
@@ -813,16 +841,20 @@ const open = (sdk: ClaudeSdk) =>
         !unknown &&
         (yield* Effect.promise(() =>
           inOrder(
-            Effect.fnUntraced(function* () {
-              asking = false
-              if (Result.isSuccess(answer) && answer.success !== "silent")
-                yield* record(answer.success)
-              if (stray) yield* restoreMode
-            })
+            Effect.fnUntraced(
+              function* () {
+                asking = false
+                if (Result.isSuccess(answer) && answer.success !== "silent")
+                  yield* record(answer.success)
+                if (stray) yield* restoreMode
+              },
+              Effect.tapError(() => Effect.sync(lost))
+            )
           )
         ))
       if (!recorded) {
         const error = changeUnknown()
+        if (!stopped && !closed) lost()
         yield* fail(error)
         return yield* error
       }
@@ -830,45 +862,98 @@ const open = (sdk: ClaudeSdk) =>
       if (Result.isFailure(answer)) return yield* answer.failure
     })
     /**
-     * Switches the CLI to a mode that the user chose. Fails when it refuses, and
-     * then calls `refused` with its words.
+     * Has the CLI switch to a mode that the user chose, and returns whether it
+     * has while the choice stood. The one way into every mode: what the CLI
+     * confirms is recorded at its place among what it says (`learn`). Fails when
+     * it refuses, and then calls `refused` with its words.
      */
-    const switchTo = (wanted: Choice, refused: (refusal: string) => void = () => {}) =>
-      change(
-        () =>
-          q.setPermissionMode(wanted.mode).catch((error: unknown) => {
-            refused(error instanceof Error ? error.message : "")
-            throw error
-          }),
-        // Any other mode is recorded already, at its place among what the CLI
-        // said. This one was held back until now. It counts if it is also the
-        // last one that the CLI named, and is undone if the choice was dropped.
-        (answer) =>
-          Effect.gen(function* () {
-            if (!answer || answer.mode !== confirmed) return yield* changeUnknown()
-            if (confirmed !== wanted.mode || stray !== wanted.mode || !stands(wanted)) return
-            stray = undefined
-            changed({ ...config, mode: wanted.mode })
-          }),
-        unavailable(wanted.mode)
+    const switchTo = (
+      wanted: Choice,
+      { refused, lost }: { refused?: (refusal: string) => void; lost?: () => void } = {}
+    ) =>
+      Effect.suspend(() => {
+        switching = wanted
+        return change(
+          () =>
+            q.setPermissionMode(wanted.mode).catch((error: unknown) => {
+              refused?.(error instanceof Error ? error.message : "")
+              throw error
+            }),
+          (answer) =>
+            answer && answer.mode === confirmed ? Effect.void : Effect.fail(changeUnknown()),
+          unavailable(wanted.mode),
+          lost
+        )
+      }).pipe(
+        Effect.map(() => counted === wanted),
+        Effect.ensuring(
+          Effect.sync(() => {
+            switching = undefined
+          })
+        )
       )
-    const stands = ({ mode }: Choice) => choice?.mode === mode
     /**
-     * After a plan was approved into a mode in which the user is not asked. The
-     * approval put the CLI in `default`, since it would take any mode from that,
-     * also one that the engineer's settings rule out. Here it checks.
+     * Sees to the mode that was chosen with a plan. The approval has put the CLI
+     * in `default`, and that is where it is when this does not work out.
      */
-    const followPlan = Effect.fnUntraced(function* (wanted: Choice) {
-      if (stopped || closed || !stands(wanted)) return
-      yield* Effect.ignore(switchTo(wanted))
+    const follow = Effect.fnUntraced(function* (wanted: Choice) {
       if (stopped || closed || !stands(wanted) || config.mode === wanted.mode) return
-      messages.notice(
-        wanted.mode === "auto"
-          ? 'The mode "auto" is not available here'
-          : "Full access is not available here",
-        `Claude asks before each edit and command instead. ${ruledOut(wanted.mode)}`
-      )
-    }, changing.withPermit)
+      const lost = () => {
+        changed({ ...config, mode: "default" })
+        messages.notice(
+          `Claude Code did not confirm the mode "${wanted.mode}"`,
+          'Its process was ended. The session goes on in "default", where Claude asks before each edit and command.'
+        )
+      }
+      if (yield* Effect.orElseSucceed(switchTo(wanted, { lost }), () => false)) return
+      // What was chosen since waits for its turn, and goes by what it finds.
+      if (stopped || closed || choice !== wanted) return
+      const { mode: instead } = config
+      if (instead !== "default") {
+        yield* Effect.ignore(switchTo({ mode: "default" }, { lost }))
+        if (stopped || closed) return
+        const switched = switchedTo(instead)
+        if (config.mode !== "default") {
+          lost()
+          return yield* fail(claudeError(`${switched}, and stayed in it. Its process was ended.`))
+        }
+        messages.notice(`${switched}. It is back in "default".`)
+      }
+      if (stands(wanted) && wanted.mode !== "default")
+        messages.notice(
+          `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${wanted.mode}"`} is not available here`,
+          `Claude asks before each edit and command instead. ${ruledOut(wanted.mode)}`
+        )
+    })
+    const settleLate = Effect.suspend(() =>
+      choice && shown().mode !== choice.mode ? follow(choice) : Effect.void
+    ).pipe(changing.withPermit)
+    /**
+     * Gives the CLI the approval of a plan. From then until it has left plan
+     * mode, no change of the mode may go to it: it can put the approval's mode
+     * in the place of one that it has just confirmed.
+     */
+    const approve = (chosen: Choice, toolUseID: string, give: () => boolean) =>
+      Effect.suspend(() => {
+        choice = chosen
+        // It also takes the place of a mode that waits for the next process.
+        changed(config, {})
+        const given: Approval = { toolUseID, over: Deferred.makeUnsafe(), late: false }
+        return Effect.gen(function* () {
+          if (!give()) return
+          approval = given
+          const taken = yield* Deferred.await(given.over).pipe(
+            Effect.timeoutOrElse({ duration: approvalTime, orElse: () => Effect.succeed(false) })
+          )
+          given.late = !taken
+          if (taken) yield* follow(chosen)
+        }).pipe(
+          changing.withPermit,
+          // Whoever gives the answer does not wait for all this.
+          Effect.forkIn(scope, { startImmediately: true }),
+          Effect.asVoid
+        )
+      })
 
     const startTurn = Effect.fn("ClaudeDriver.startTurn")(function* (next: DriverTurn) {
       const id: string = next.messageId
@@ -892,6 +977,8 @@ const open = (sdk: ClaudeSdk) =>
         if (turn) return yield* claudeError("A turn is already active.")
         if (retired)
           return yield* claudeError("This session needs a new process for its next turn.")
+        // It belonged to a turn that is over.
+        approval = undefined
         turn = current
         context = [context, next.context].filter(Boolean).join("\n")
         Queue.offerUnsafe(prompts, {
@@ -932,7 +1019,6 @@ const open = (sdk: ClaudeSdk) =>
       // wins the race owns the single end event. Never synthesize a second one
       // on the interrupt acknowledgement.
       current.cancelled = true
-      if (choice?.withPlan) choice = undefined
       permissions.withdraw()
       // A CLI that does not answer, or answers and goes on, cannot be trusted
       // to stop. Give it up.
@@ -956,7 +1042,7 @@ const open = (sdk: ClaudeSdk) =>
       // Counts from now on, not only once it is its turn. A change of the model
       // alone comes with the old mode, and is no choice of that.
       const chooses = isMode(mode) && (mode !== shown().mode || model === config.model)
-      const wanted: Choice | undefined = chooses ? { mode, withPlan: false } : undefined
+      const wanted: Choice | undefined = chooses ? { mode } : undefined
       if (wanted) choice = wanted
       yield* Effect.gen(function* () {
         if (stopped || closed) return yield* exited()
@@ -971,11 +1057,10 @@ const open = (sdk: ClaudeSdk) =>
         if (!wanted || shown().mode === mode) return
         if (config.mode === mode) return changed(config, {})
         let refusal = ""
-        const taken = yield* Effect.result(
-          switchTo(wanted, (said) => {
-            refusal = said
-          })
-        )
+        const refused = (said: string) => {
+          refusal = said
+        }
+        const taken = yield* Effect.result(switchTo(wanted, { refused }))
         if (Result.isSuccess(taken)) return changed(config, {})
         if (stopped || wanted.mode !== "bypassPermissions" || !lacksFlag(refusal))
           return yield* taken.failure
