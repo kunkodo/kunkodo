@@ -1,8 +1,10 @@
 // Takes a real agent through turns with its driver. These run on the
 // engineer's machine, with their settings and their login. What an agent asks
-// for is the model's choice: a turn allows the one call that it names, once.
-// Anything else is rejected, and fails the test. The one exception are the tests
-// of "allow always", which allow later calls of that session too.
+// for is the model's choice: a turn allows the calls that it names, each once.
+// Anything else is rejected, and fails the test. There are two exceptions: the
+// tests of "allow always", which allow later calls of that session too, and those
+// of the modes that ask nobody. Such a mode gets one prompt per test, for one
+// command that does nothing but touch a file in the test's own folder.
 //
 // A failure may say nothing of what the agent said or asked for, what runs, or
 // the settings: any of it can hold something of the engineer's. So assert
@@ -50,7 +52,7 @@ export const newSessionId = () => SessionId.make(uuid7())
 
 type Requested = Extract<DriverEvent, { type: "permission_requested" }>
 
-/** The one request that a turn has to make, and the answer to it. */
+/** A request that a turn has to make, and the answer to it. */
 export interface LiveRequest {
   /** Whether it is for exactly what the prompt says, and nothing more. */
   readonly exactly: (call: ToolCallUpdate) => boolean
@@ -61,8 +63,8 @@ export interface LiveRequest {
 export interface LiveTurn {
   readonly prompt: string
   readonly context?: string
-  /** Without it, the turn may ask for nothing. */
-  readonly asks?: LiveRequest
+  /** In this order. Without any, the turn may ask for nothing. */
+  readonly asks?: LiveRequest | ReadonlyArray<LiveRequest>
   /** When to interrupt it: at once, with its request open, or at some update. */
   readonly interrupt?: "start" | "request" | ((update: DriverUpdate) => boolean)
 }
@@ -138,6 +140,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
   /** Runs a turn to its end. */
   const take = Effect.fn("take")(function* (turn: LiveTurn) {
     const updates: DriverUpdate[] = []
+    const asks = [turn.asks ?? []].flat()
     const requests: Requested[] = []
     let withdrawn = 0
     let interrupted = false
@@ -148,24 +151,24 @@ export const openAgent = Effect.fn("openAgent")(function* (
     })
 
     const answer = Effect.fnUntraced(function* (request: Requested) {
+      const awaited = asks[requests.length]
       requests.push(request)
       for (const { kind, name } of request.options) if (kind === "allow_always") offered.add(name)
       const { toolCall } = request.subject
-      const { asks } = turn
-      const expected = requests.length === 1 && asks?.exactly(toolCall) === true
+      const expected = awaited?.exactly(toolCall) === true
       if (expected && turn.interrupt === "request") return yield* interrupt
       const option = expected
         ? request.options.find(
             ({ kind, name }) =>
-              kind === asks.answer &&
-              (kind !== "allow_always" || !asks.grants || asks.grants.test(name))
+              kind === awaited.answer &&
+              (kind !== "allow_always" || !awaited.grants || awaited.grants.test(name))
           )
         : undefined
       yield* request.answer(
         option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
       )
       assert.isTrue(expected, "rejected a request that was not expected")
-      assert.isDefined(option, `no option to ${asks?.answer}, or one that grants more`)
+      assert.isDefined(option, `no option to ${awaited?.answer}, or one that grants more`)
     })
 
     yield* session.startTurn({
@@ -195,7 +198,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
       Effect.timeout("3 minutes")
     )
     assert.strictEqual(end?.stopReason, turn.interrupt ? "cancelled" : "end_turn")
-    assert.strictEqual(requests.length, turn.asks ? 1 : 0, "permission requests")
+    assert.strictEqual(requests.length, asks.length, "permission requests")
     assert.isTrue(project.processes().length > 0, "the search for processes sees nothing")
     assert.isTrue(nativeSessionId !== undefined, "there is no id to resume it by")
     check()

@@ -68,7 +68,11 @@ const projectRules = (project: string) => [
 ]
 
 export const claudeProject = Effect.gen(function* () {
-  const cwd = yield* temporaryFolder(tmpdir())
+  const folder = yield* temporaryFolder(tmpdir())
+  const cwd = join(folder, "session")
+  mkdirSync(cwd)
+  const outside = join(folder, "outside")
+  mkdirSync(outside)
   const sessionId = newSessionId()
   const { cover } = yield* claudeRecords
   cover(cwd)
@@ -94,9 +98,11 @@ export const claudeProject = Effect.gen(function* () {
   return {
     sessionId,
     cwd,
+    /** Beside the session's folder, where Claude Code asks before it writes. */
+    outside,
     codeword,
     // What the engineer's hooks start can outlive a session.
-    processes: () => processesIn(cwd).filter((found) => !isHook(found)),
+    processes: () => processesIn(folder).filter((found) => !isHook(found)),
     checkSettings: (offered) => {
       assert.isTrue(
         !projectRules(cwd).length,
@@ -110,5 +116,5 @@ export const claudeProject = Effect.gen(function* () {
         "a permission rule of this session was written to the user's settings"
       )
     }
-  } satisfies LiveProject & { codeword: string }
+  } satisfies LiveProject & Record<string, unknown>
 })

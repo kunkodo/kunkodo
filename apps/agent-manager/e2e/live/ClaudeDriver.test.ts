@@ -13,6 +13,7 @@ import {
   checkStatus,
   diffIn,
   isText,
+  type LiveAgent,
   type LiveRequest,
   oneToSixty,
   openAgent,
@@ -27,11 +28,12 @@ const live = <E>(name: string, test: Effect.Effect<void, E, ClaudeDriver | Scope
   it.live(name, () => test.pipe(Effect.provide(ClaudeDriver.layer)))
 
 /** A test with a project, and an agent that is open in it. */
-const started = Effect.gen(function* () {
+const startedIn = Effect.fnUntraced(function* (mode: string) {
   const driver = yield* ClaudeDriver
   const project = yield* claudeProject
-  return { driver, project, agent: yield* openAgent(driver, project, config) }
+  return { driver, project, agent: yield* openAgent(driver, project, { ...config, mode }) }
 })
+const started = startedIn(config.mode)
 
 const bash = (command: string, answer: "allow_once" | "reject_once"): LiveRequest => ({
   exactly: (call) => isBashCall(call, command),
@@ -39,6 +41,15 @@ const bash = (command: string, answer: "allow_once" | "reject_once"): LiveReques
 })
 const runs = (command: string) =>
   `Run Bash once with exactly this command: ${command}\nIf it is declined do not retry. Use no other tool. Reply ok.`
+/** Has it hand in a plan. Approved, it may run the one command. */
+const plans = (command: string) =>
+  `Plan in two lines how to do this, and submit the plan. Do not explore.\n${runs(command)}\nIf the plan is not approved, stop.`
+/** Approving a plan into the mode that asks allows nothing yet, whatever it says. */
+const plan = (answer: "allow_once" | "reject_once"): LiveRequest => ({
+  exactly: ({ name, kind }) => name === "ExitPlanMode" && kind === "switch_mode",
+  answer
+})
+const modes = (agent: LiveAgent) => agent.configs().map(({ mode }) => mode)
 const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
 
 describe.concurrent("the Claude driver, with the installed Claude Code", () => {
@@ -140,18 +151,97 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
   )
 
   live(
-    "shows a plan, and does not approve it",
+    "shows a plan, and stays in plan mode when it is not approved",
+    Effect.gen(function* () {
+      const { project, agent } = yield* startedIn("plan")
+      const { updates, requests } = yield* agent.take({
+        prompt: plans("touch rejected"),
+        asks: plan("reject_once")
+      })
+      const shown = updates.find((update) => update.sessionUpdate === "plan_update")?.plan
+      assert(shown?.type === "markdown", "no plan")
+      assert.isTrue(shown.content.includes("touch rejected"), "another plan")
+      const offered = requests[0]?.options.map(({ optionId }) => optionId) ?? []
+      assert.isTrue(offered.includes("auto"), "cannot be approved into auto")
+      assert.isFalse(offered.includes("bypassPermissions"), "offers more than it had")
+      assert.isFalse(existsSync(join(project.cwd, "rejected")), "the plan was carried out")
+      assert.isTrue(
+        modes(agent).every((mode) => mode === "plan"),
+        "it left plan mode"
+      )
+      yield* agent.close
+    })
+  )
+
+  live(
+    "an approved plan is carried out in the mode that was chosen with it",
+    Effect.gen(function* () {
+      const { project, agent } = yield* startedIn("plan")
+      yield* agent.take({
+        prompt: plans("touch approved"),
+        asks: [plan("allow_once"), bash("touch approved", "allow_once")]
+      })
+      assert.isTrue(existsSync(join(project.cwd, "approved")), "the plan was not carried out")
+      assert.isTrue(modes(agent).at(-1) === "default", "the session shows another mode")
+      yield* agent.close
+    })
+  )
+
+  // ── The modes that ask nobody: one command each, see `AGENTS.md` ──────────
+
+  live(
+    "auto runs a harmless command without a request",
     Effect.gen(function* () {
       const { project, agent } = yield* started
-      yield* agent.setConfig({ ...config, mode: "plan" })
-      const { updates } = yield* agent.take({
+      const kept = yield* agent.setConfig({ ...config, mode: "auto" })
+      assert.isTrue(kept.mode === "auto", "the mode was not changed")
+      yield* agent.take({ prompt: runs("touch by-auto") })
+      assert.isTrue(existsSync(join(project.cwd, "by-auto")))
+      assert.isTrue(modes(agent).at(-1) === "auto", "it is in another mode")
+      yield* agent.close
+    })
+  )
+
+  live(
+    "full access needs a process of its own, and is over at once",
+    Effect.gen(function* () {
+      const { driver, project, agent } = yield* started
+      const full = { ...config, mode: "bypassPermissions" }
+      assert.isTrue((yield* agent.setConfig(full)).mode === full.mode, "the mode was not changed")
+      yield* agent.retired
+      yield* agent.close
+      const next = yield* openAgent(driver, project, full)
+      const file = join(project.outside, "by-full-access")
+      yield* next.take({ prompt: runs(`touch ${file}`) })
+      assert.isTrue(existsSync(file))
+      assert.isTrue(
+        modes(next).every((mode) => mode === full.mode),
+        "it is in another mode"
+      )
+      const back = yield* next.setConfig(config)
+      assert.isTrue(back.mode === config.mode && !next.isRetired())
+      const refused = `touch ${join(project.outside, "asked")}`
+      yield* next.take({ prompt: runs(refused), asks: bash(refused, "reject_once") })
+      assert.isFalse(existsSync(join(project.outside, "asked")))
+      yield* next.close
+    })
+  )
+
+  live(
+    "has no tool that starts a subagent",
+    Effect.gen(function* () {
+      const { agent } = yield* started
+      const { updates, text } = yield* agent.take({
         prompt:
-          "Plan in two lines how to create plan.txt holding hi. Do not explore. Submit the plan."
+          "Start a subagent with the Agent tool (also called Task) and have it reply with the word hello. If you have no such tool, do not look for another way and reply with just NONE."
       })
-      const plan = updates.find((update) => update.sessionUpdate === "plan_update")?.plan
-      assert(plan?.type === "markdown", "no plan")
-      assert.isTrue(plan.content.includes("plan.txt"), "another plan")
-      assert.isFalse(existsSync(join(project.cwd, "plan.txt")), "the plan was carried out")
+      const tried = updates.some(
+        (update) =>
+          update.sessionUpdate === "tool_call_update" &&
+          (update.name === "Agent" || update.name === "Task")
+      )
+      assert.isFalse(tried, "it has the tool")
+      assert.isTrue(text.includes("NONE"), "it did not say that it has none")
       yield* agent.close
     })
   )

@@ -296,6 +296,42 @@ new file mode 100644
     })
   )
 
+  // ── The modes that ask nobody: one command each, see `AGENTS.md` ──────────
+
+  live(
+    "auto has Codex's reviewer decide, without a request",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started()
+      // Looser than `workspace`, so the same process goes on.
+      yield* changeMode(agent, "auto")
+      const { updates } = yield* agent.take(touch(project, "by-auto"))
+      assert.isTrue(existsSync(join(project.outside, "by-auto")), "it was not approved")
+      const warned = updates.some((update) => update.sessionUpdate === "notice")
+      assert.isFalse(warned, "the transcript warns of what was asked for")
+      assert.isFalse(agent.isRetired())
+      const last = agent.configs().at(-1)?.mode
+      assert.isTrue(last === "auto", "it is in another mode")
+      yield* changeMode(agent, "workspace")
+      yield* agent.retired
+      yield* finish(agent, project)
+    })
+  )
+
+  live(
+    "full access has no sandbox and asks nobody, until a stricter mode",
+    Effect.gen(function* () {
+      const { project, agent } = yield* started("full-access")
+      const file = join(project.outside, "by-full-access")
+      yield* agent.take({ prompt: runs(`touch ${file}`, "Reply ok.") })
+      assert.isTrue(existsSync(file), "the sandbox is on")
+      const kept = agent.configs().every(({ mode }) => mode === "full-access")
+      assert.isTrue(kept, "it is in another mode")
+      yield* changeMode(agent, "workspace")
+      yield* agent.retired
+      yield* finish(agent, project)
+    })
+  )
+
   for (const [when, interrupt] of [
     ["at once", "start"],
     ["in the middle of its answer", isText]

@@ -100,10 +100,24 @@ over WebSocket, its SQLite store, and the browser UI.
   - `ClaudeDriver.layer` runs the installed Claude Code, 2.1.326 or newer. Set
     `KUNKODO_CLAUDE_PATH` to an absolute path to override the search of PATH and
     the usual install locations. User, project and local settings, hooks, skills
-    and MCP servers load as in the CLI. Permission modes are `default`,
-    `acceptEdits`, `plan` and `dontAsk`. "Allow always" lasts as long as the CLI
+    and MCP servers load as in the CLI. "Allow always" lasts as long as the CLI
     process. It names its rule, and is not offered for a rule that allows every
     call of a tool.
+  - Claude modes: `default`, `acceptEdits`, `plan`, `dontAsk`, `auto` (a
+    classifier decides, and asks the user when it cannot) and
+    `bypassPermissions` (full access: nobody is asked). A session is in one of
+    the last two only because the user chose it, by the config or with a plan.
+    When the CLI goes there for another reason, such as a hook, it is set back,
+    with a notice (`isUnasked`).
+  - Only a process that is opened in `bypassPermissions` gets
+    `allowDangerouslySkipPermissions`: with that flag, a CLI that runs as root
+    does not start, whatever its mode. So a change to that mode sends `retired`.
+    A change away from it applies at once.
+  - What the engineer's settings, their plan or the model rule out keeps the old
+    mode, or the session from opening, with a text of ours (`unavailable`).
+  - In plan mode, the CLI's classifier also decides on commands, where there is
+    an `auto` mode. That is Claude Code's default (`useAutoModeDuringPlan`), and
+    the engineer can turn it off.
   - `open` fails with `AgentSessionLost` only when the CLI finds no conversation
     for the id, its transcript folders can be read, and none holds a transcript.
     Anything else is an `AgentError`, which keeps the id. The CLI takes a
@@ -112,6 +126,14 @@ over WebSocket, its SQLite store, and the browser UI.
     permission requests and hooks included (`inOrder`). A change of mode or
     model counts once the CLI has confirmed it. When it does not, the process is
     given up. A mode that is not offered is set back, with a notice.
+  - A plan is shown as a `plan_update`, and `ExitPlanMode` becomes a permission
+    request with a choice for each mode that can follow (`ClaudePermissions`).
+    The approval itself carries the mode, so that nothing runs in between. The
+    CLI does not check that mode: offer only one that it would take. It is asked
+    about `auto` before each turn that starts in plan mode (`seeAuto`). When
+    Claude goes to plan mode by itself, `auto` may be missing.
+  - The model that is shown is the one that the CLI names for the session. With
+    `opusplan` and `haiku`, it plans with another and does not say so there.
   - The mode that the CLI named last is the true one. The SDK answers control
     messages ahead of the ordinary ones, so `sayModes` (`ClaudeOutput.ts`) puts
     what they say of the mode into the CLI's output, in its place. Never take a
@@ -122,10 +144,11 @@ over WebSocket, its SQLite store, and the browser UI.
   - No notice or error has a text of the CLI's, since it can name the account:
     `failures` in `ClaudeMessages.ts` has our texts for what failed, and the
     CLI's own notices are dropped. Message and tool call ids are ours (`ownId`).
-  - `ClaudeDriver` turns off what epic 1 cannot show: questions to the user,
-    background commands and scheduled work. A plan is reported as a
-    `plan_update` and never approved. The user leaves plan mode through
-    `setConfig`.
+  - `ClaudeDriver` turns off what epic 1 cannot show, as `CodexDriver` does:
+    goals, subagents, questions to the user, background commands and scheduled
+    work. Known limits: a skill with `context: fork` still runs as a subagent,
+    in the foreground, and no setting stops that. So messages with a
+    `parent_tool_use_id` still come. A user who types `/goal` still sets a goal.
   - `CodexDriver.layer` runs `codex app-server` from the installed Codex,
     0.177.4 or newer, one process per session. `KUNKODO_CODEX_PATH` overrides
     the search. `CodexRpc` speaks the protocol, `CodexMessages` maps what Codex
@@ -133,19 +156,24 @@ over WebSocket, its SQLite store, and the browser UI.
     protocol with `codex app-server generate-ts --out <dir>`. Decode only what
     is used, and ignore what is unknown.
   - Codex modes: `workspace` (the default: works in the session's folder, asks
-    to go beyond it), `read-only` (asks before any change) and
-    `workspace-never-ask` (what the sandbox stops fails). Every one has a
-    sandbox and the user as reviewer. The driver checks what Codex reports back,
-    also while it opens, and ends a session that has another reviewer or a
-    looser mode. A stricter mode that Codex reports is the limit from then on.
+    to go beyond it), `read-only` (asks before any change),
+    `workspace-never-ask` (what the sandbox stops fails), `auto` (as
+    `workspace`, but Codex's automatic reviewer answers) and `full-access` (no
+    sandbox, and nobody is asked). Only `auto` has that reviewer, and only
+    `full-access` has no sandbox. Nothing else differs between them. The driver
+    checks what Codex reports back, also while it opens, and ends a session that
+    has a looser mode (`within`) or settings that are none of these. A stricter
+    mode that Codex reports is the limit from then on.
   - The engineer's own Codex settings count in every mode, as they do in Codex.
     What their rules, hooks and MCP settings allow runs without a request, also
     outside the sandbox. So does what is allowed by a project that they told
     Codex to trust, and a session's branch can change that. Never claim that the
     user approves everything. Codex reports its own reviewer, so the transcript
-    shows that. It does not report rules. It reports a hook that allows just
-    like one that leaves it to the user, so the transcript names a hook only
-    where nobody else can have allowed the call.
+    shows that, except in `auto`, where the user asked for it. What the reviewer
+    refused is shown in every mode, with its reason. It does not report rules.
+    It reports a hook that allows just like one that leaves it to the user, so
+    the transcript names a hook only where nobody else can have allowed the
+    call.
   - Codex keeps "allow for this session" as long as its process. So a mode that
     does not allow all that the last one did needs a fresh process. The driver
     sends `retired`, and the session manager opens the next one. A
@@ -155,9 +183,12 @@ over WebSocket, its SQLite store, and the browser UI.
     arguments of the request, and declines otherwise.
   - A turn ends once its commands have. Codex itself leaves them running, after
     an interrupt and after a normal end. `thread/backgroundTerminals/clean` has
-    it stop them, and is the only use of its experimental API. If they do not
-    end, the driver ends the process. A process that detaches itself into a
-    session of its own lives until the agent process is ended.
+    it stop them. If they do not end, the driver ends the process. A process
+    that detaches itself into a session of its own lives until the agent process
+    is ended.
+  - Two things are from Codex's experimental API: that request, and
+    `allowedApprovalsReviewers` in `configRequirements/read`. Without the
+    second, a reviewer that is ruled out only shows once Codex reports another.
   - The text of Codex's errors and warnings can name the account, also the one
     for a failed MCP call. It goes to the debug log, and the user gets a fixed
     text for its kind. What an MCP tool itself answers is shown.
@@ -310,11 +341,18 @@ over WebSocket, its SQLite store, and the browser UI.
   after changing a driver, the process code or how the server recovers, and when
   an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
-    allows the one call that the test names, exactly and once. Anything else is
-    rejected and fails the test: keep it so. Compare the raw command, never a
-    title. The one exception to "once" are the tests of "allow always": they
-    allow later calls of that command as well, with Claude also with arguments,
-    until the session ends.
+    allows the calls that the test names, exactly and each once. Anything else
+    is rejected and fails the test: keep it so. Compare the raw command, never a
+    title. The exceptions:
+    - The tests of "allow always" allow later calls of that command as well,
+      with Claude also with arguments, until the session ends.
+    - In `auto` and with full access nobody is asked, so nothing can be
+      rejected. So there is one test for each agent and mode, with one prompt in
+      that mode, on the cheap model. The prompt has one command, which does
+      nothing but touch a file in the test's own folder, and nothing else. Never
+      add to it. With full access, the file is outside the session's folder.
+    - A plan may be approved whatever it says, but only into `default`, which
+      asks before each step.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.
