@@ -34,8 +34,9 @@ minimum is the version the driver was tested against, 0.177.4 today, because
 Codex documents no compatibility guarantee.
 
 Every thread is started with `approvalsReviewer: "user"`, so approval requests
-come to the Agent Manager and its owner. Otherwise "eligible OpenAI sessions"
-default to `auto_review`, where a subagent decides.
+come to the Agent Manager and its owner, unless the owner has chosen the `auto`
+mode (0019). Otherwise "eligible OpenAI sessions" default to `auto_review`,
+where a subagent decides.
 
 The mapping onto the session interface (0007):
 

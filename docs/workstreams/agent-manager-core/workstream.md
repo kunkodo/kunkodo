@@ -52,6 +52,8 @@ Declared, for the operator's review at the end of the epic (0009):
   ended: 0017.
 - **Codex.** `codex app-server` from the installed binary: 0008. Its modes,
   approvals and limits: 0018.
+- **Modes, plans and subagents.** Automatic and full-access modes, approving a
+  plan, and what is off for both agents: 0019.
 
 Reported: both agents work with Effect's MCP server (0016).
 
@@ -64,7 +66,22 @@ Left to later epics:
 - Joining the pieces of a streamed message in the stored transcript, which 0021
   asked for (0013).
 - Remote access, and protection from other users of the same machine (0015).
-- Background work, questions from the agent, and approving plans (0017, 0018).
+- **Starting a worktree from the remote.** An option when a session is created:
+  a fresh fetch of the remote's branch instead of what is checked out locally,
+  so that nobody has to keep their own checkout up to date (0014). To decide:
+  what happens offline.
+- **Cleaning up worktrees.** Removing one safely is there, and never loses work.
+  Missing are a policy for when it happens by itself, and a way to deal with
+  those that a crash left (0014).
+- **Questions from the agent,** for both agents. They come first, as they work
+  much like permission requests (0017, 0018).
+- **Subagents,** for both agents at once, and not only within a turn (0019).
+- **Goals, background work and scheduled work,** for both agents (0017, 0018).
+- A default mode of the engineer's own choice (0019).
+- **`opusplan`,** Claude Code's setting that plans with Opus and works with
+  Sonnet. It is refused for now. Claude Code reports Sonnet throughout, and the
+  session would save that over the choice. It needs the choice kept apart from
+  the model that answers (0019).
 
 Handed over from epic 0:
 

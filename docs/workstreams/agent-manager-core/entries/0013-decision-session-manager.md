@@ -34,7 +34,7 @@ never writes to the stores.
 - The config shown is the one in effect. A change that the agent does not
   confirm fails and is not stored. Codex takes a config only with a new turn, so
   a change during its turn is shown with a notice that the running turn keeps
-  the old one.
+  the old one. The same goes for a change of Claude Code to full access (0017).
 - Cancel waits for the turn to end, and after 10 seconds ends the agent's
   process. Every wait on an agent has a limit, so cancel, close and shutdown
   always return.

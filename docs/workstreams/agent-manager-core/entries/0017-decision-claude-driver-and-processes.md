@@ -17,6 +17,7 @@ links:
   - 0005-decision-installed-claude-code-only.md
   - 0007-decision-session-interface.md
   - 0013-decision-session-manager.md
+  - 0019-decision-modes-plans-and-subagents.md
 ---
 
 ## Choice
@@ -26,16 +27,28 @@ links:
 - The engineer's own settings, `CLAUDE.md`, hooks, skills and MCP servers load
   as they do in the CLI. Their allow rules and hooks can approve a tool in their
   place.
-- The modes offered are `default`, `acceptEdits`, `plan` and `dontAsk`. If
-  Claude switches itself to another mode, it is set back, with a notice.
+- The modes offered are Claude Code's own: `default`, `acceptEdits`, `plan`,
+  `dontAsk`, `auto` and `bypassPermissions` (0019). If Claude goes to one of the
+  last two, or to a mode that is not offered, without the user having chosen it,
+  it is set back, with a notice.
+- The user's latest choice of a mode wins. A running process counts as being in
+  `auto` or `bypassPermissions` only once Claude Code has confirmed it.
+- A change to `bypassPermissions` applies from the next turn, in a new process.
+  Only that process gets the flag which allows the mode, because with the flag
+  Claude Code refuses to run as root in any mode.
 - "Allow always" is offered only for a rule narrower than the whole tool, names
   that rule, and lasts for the session. It never writes to a settings file.
   Edits, MCP tools and web searches usually get no such offer, because the rules
   Claude suggests for them cover a whole folder or tool.
-- A plan is shown but cannot be approved. The user leaves plan mode by changing
-  the mode.
-- Questions from the agent to the user, background commands, scheduled work and
-  workflows are off, because nothing in epic 1 can show or answer them (0007).
+- A plan is shown, and approving it is a permission request (0019). The approval
+  itself leads only to a mode that asks. For `auto` or full access, the driver
+  asks Claude Code for that mode right afterwards. If it is refused, the session
+  stays in `default`, with a notice.
+- In plan mode, Claude Code's classifier may let a command run where `auto` is
+  available. That is Claude Code's own default, and the engineer's to change.
+- Goals, subagents, questions from the agent to the user, background commands,
+  scheduled work and workflows are off, because nothing in epic 1 can show or
+  answer them (0007, 0019).
 - Errors use fixed texts, so that no account detail reaches a transcript.
 - A conversation counts as lost only when Claude Code's transcript folders can
   be read and do not hold it.
@@ -57,10 +70,11 @@ links:
 
 ## Options rejected
 
-- **The modes `auto` and `bypassPermissions`.** Approvals belong to the
-  session's owner.
-- **Approving a plan through a permission request.** Approving it would also
-  change the mode.
+- **Finding out before a plan whether `auto` is available,** by switching to it
+  and back. Work that Claude Code resumes by itself could run in between.
+- **Approving a plan straight into `auto`.** Claude Code does not check the mode
+  that an approval names, and takes it even where the engineer's settings
+  disable it.
 - **Ending a whole process group.** A group's number can be reused, and it can
   hold helpers that the engineer's other sessions share.
 - **Recording process ids in the database.** An id can be reused after a
@@ -74,5 +88,7 @@ that the session shows.
 
 **Known limits:** on macOS, a program shipped with the system that detaches
 itself can be missed, and a foreign process that holds the session's full mark
-inside one of its own variables would be taken for ours. Only Claude Code
-2.1.346 was run live, not the minimum, 2.1.326.
+inside one of its own variables would be taken for ours. A skill with
+`context: fork` still runs as a subagent, within the turn, and a user who types
+`/goal` still sets a goal: no setting stops either. Only Claude Code 2.1.346 was
+run live, not the minimum, 2.1.326.

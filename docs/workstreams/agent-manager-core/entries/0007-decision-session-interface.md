@@ -58,8 +58,9 @@ not know.
 (the tool call), and offer options of the four v2 kinds: `allow_once`,
 `allow_always`, `reject_once` and `reject_always`. `allow_always` lasts for the
 session only and is never written to the agent's settings files. Rejecting
-declines the one call; the turn carries on. Only the session's owner answers
-(design doc, "Inbox and requests").
+declines the one call; the turn carries on, except for a plan, after which the
+agent ends its turn. Only the session's owner answers (design doc, "Inbox and
+requests"), unless they have chosen a mode that does not ask them (0019).
 
 **Prompt content** is `text` and `resource_link` in epic 1, the v2 baseline.
 
