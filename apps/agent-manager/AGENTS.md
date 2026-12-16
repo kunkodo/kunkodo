@@ -131,12 +131,16 @@ over WebSocket, its SQLite store, and the browser UI.
     given up. A mode that is not offered is set back, with a notice.
   - A plan is shown as a `plan_update`, and `ExitPlanMode` becomes a permission
     request with a choice for each mode that can follow (`ClaudePermissions`).
-    The approval itself carries the mode, so that nothing runs in between. The
-    CLI does not check that mode, so it is only ever one that asks. For `auto`
-    and full access it is `default`, and the driver asks for the other mode once
-    the result of `ExitPlanMode` is there (`followPlan`). Not earlier: the CLI
-    can still put the approval's mode in its place. An interrupt drops the
-    choice.
+    Every approval carries `default`, the mode that asks, as the CLI does not
+    check what it carries. The mode that was chosen follows as an ordinary
+    change (`follow`), once the result of `ExitPlanMode` is there. Not earlier:
+    the CLI can still put the approval's mode in its place. When that does not
+    work out, the session is in `default`, with a notice.
+  - There is one way into every mode (`switchTo`), and one change at a time
+    (`changing`). An approval holds that lock until the CLI has left plan mode,
+    for 5 seconds at most. What the user chooses meanwhile waits, and so goes
+    last. A choice that came with a plan stands no longer than its turn
+    (`stands`).
   - `opusplan` is refused as a model: it plans with Opus, and the CLI names only
     the other model, which the session would then show and keep. When the
     engineer's own settings choose it, there is a notice, and the session goes
@@ -360,9 +364,11 @@ over WebSocket, its SQLite store, and the browser UI.
       that mode, on the cheap model. The prompt has one command, which does
       nothing but touch a file in the test's own folder, and nothing else. Never
       add to it. With full access, the file is outside the session's folder.
-    - A plan may be approved whatever it says, but only into `default`, which
-      asks before each step. Into `auto`, it has to have the one command in it,
-      and the rule above holds for the prompt.
+    - A plan may be approved whatever it says, as its text allows nothing. Into
+      `default`, each step still asks. For the tests into another mode, the
+      prompt has Claude plan and do nothing, and the one command comes with a
+      prompt of its own. Claude could still run something else there. The test
+      then fails, but only afterwards.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import type { DriverUpdate } from "../../src/AgentDriver.ts"
 import { ClaudeDriver } from "../../src/drivers/ClaudeDriver.ts"
 import { until } from "../support/BuiltServer.ts"
 import {
@@ -49,13 +50,18 @@ const plan = (answer: "allow_once" | "reject_once"): LiveRequest => ({
   exactly: ({ name, kind }) => name === "ExitPlanMode" && kind === "switch_mode",
   answer
 })
-/** Into `auto`, only a plan that has the one command in it. */
-const planIntoAuto = (command: string): LiveRequest => ({
-  exactly: (call) =>
-    plan("allow_once").exactly(call) && JSON.stringify(call.content ?? []).includes(command),
-  answer: "allow_always",
-  grants: /^Approve, and let Claude decide/
+/** Approves a plan into another mode. The plan itself is to do nothing at all. */
+const planNothing = (option: RegExp) => ({
+  prompt:
+    "Submit a plan of one line, which is: reply ok. Do not explore. Once it is approved, use no tool. Reply ok.",
+  asks: { ...plan("allow_once"), answer: "allow_always", grants: option } satisfies LiveRequest
 })
+const planCall = (updates: ReadonlyArray<DriverUpdate>) =>
+  updates.flatMap((update) =>
+    update.sessionUpdate === "tool_call_update" && update.name === "ExitPlanMode"
+      ? [update.toolCallId]
+      : []
+  )[0]
 const modes = (agent: LiveAgent) => agent.configs().map(({ mode }) => mode)
 const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
 
@@ -209,23 +215,38 @@ describe.concurrent("the Claude driver, with the installed Claude Code", () => {
     })
   )
 
-  live(
-    "an approved plan is carried out in auto, without another request",
-    Effect.gen(function* () {
-      const { project, agent } = yield* startedIn("plan")
-      const command = "touch by-planned-auto"
-      const { updates } = yield* agent.take({
-        prompt: plans(command),
-        asks: planIntoAuto(command)
+  for (const [mode, option] of [
+    ["acceptEdits", /^Approve, and accept edits$/],
+    ["auto", /^Approve, and let Claude decide/]
+  ] as const)
+    live(
+      `an approved plan takes the session to ${mode}`,
+      Effect.gen(function* () {
+        const { project, agent } = yield* startedIn("plan")
+        const { updates } = yield* agent.take(planNothing(option))
+        // By way of the mode that asks.
+        const taken = isDeepStrictEqual(modes(agent).slice(-2), ["default", mode])
+        assert.isTrue(taken, "it went another way")
+        const told = updates.some((update) => update.sessionUpdate === "notice")
+        assert.isFalse(told, "there is a notice")
+        // Nothing can be rejected in `auto`, so see that nothing was tried.
+        const left = updates.findIndex(
+          (update) =>
+            update.sessionUpdate === "tool_call_update" &&
+            update.toolCallId === planCall(updates) &&
+            update.status === "completed"
+        )
+        const after = updates.slice(left + 1)
+        assert.isTrue(left >= 0, "the plan was not approved")
+        const tried = after.some((update) => update.sessionUpdate === "tool_call_update")
+        assert.isFalse(tried, "it did more than the plan")
+        if (mode === "auto") {
+          yield* agent.take({ prompt: runs("touch by-planned-auto") })
+          assert.isTrue(existsSync(join(project.cwd, "by-planned-auto")))
+        }
+        yield* agent.close
       })
-      assert.isTrue(existsSync(join(project.cwd, "by-planned-auto")))
-      // It went through the mode that asks.
-      assert.isTrue(isDeepStrictEqual(modes(agent).slice(-2), ["default", "auto"]))
-      const told = updates.some((update) => update.sessionUpdate === "notice")
-      assert.isFalse(told, "there is a notice")
-      yield* agent.close
-    })
-  )
+    )
 
   live(
     "full access needs a process of its own, and is over at once",
