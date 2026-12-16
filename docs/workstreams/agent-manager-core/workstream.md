@@ -32,7 +32,8 @@ Settled so far:
   minimum-version check; the SDK's bundled binary is not shipped: 0005, approved
   in 0006.
 
-Declared, for the operator's review at the end of the epic (0009):
+Reviewed by the operator at the end of the epic (0009), and approved in 0020 and
+0021:
 
 - **Process.** The agent works through the whole epic and records decisions as
   it goes. Subagents on two models implement and review in turn: 0009.
