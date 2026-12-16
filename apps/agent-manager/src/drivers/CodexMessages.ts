@@ -93,6 +93,12 @@ const isHook = Schema.is(
   })
 )
 const isReview = Schema.is(Schema.Struct({ targetItemId: Schema.NonEmptyString }))
+const Reviewed = Schema.Struct({
+  targetItemId: maybe(Schema.String),
+  review: Schema.Struct({ status: Schema.String, rationale: maybe(Schema.String) }),
+  action: maybe(Schema.Struct({ host: maybe(Schema.String) }))
+})
+const isReviewed = Schema.is(Reviewed)
 const isText = Schema.is(
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.NonEmptyString })
 )
@@ -256,6 +262,13 @@ const grants = (source: ToolItem): ReadonlyArray<string> =>
       ? source.changes.map(({ path }) => path)
       : []
 
+/** Why a call did not run that Codex's automatic reviewer had to approve. */
+const unapproved = (status: string, rationale: string | null | undefined) =>
+  (status === "denied"
+    ? "Codex's automatic reviewer refused this."
+    : "Codex's automatic reviewer came to no decision, so this was not allowed.") +
+  (rationale?.trim() ? `\nIt says: "${rationale.trim()}"` : "")
+
 const stoppedNote = "\n[Stopped, because it was still running when the turn ended.]\n"
 
 /** A text that arrives in pieces. */
@@ -276,6 +289,8 @@ export class CodexMessages {
   private readonly cwd: string
   private readonly ids: NativeIds
   private readonly update: (update: DriverUpdate) => void
+  /** Whether the user has chosen that Codex's automatic reviewer decides. */
+  private readonly reviewerChosen: () => boolean
   /** Tool calls that have not ended. */
   private readonly tools = new Map<string, ToolItem>()
   /** What has been sent of each text that arrives in pieces. */
@@ -290,10 +305,16 @@ export class CodexMessages {
   /** What the user has allowed for the session. As long as the process lives. */
   private readonly granted = new Set<string>()
 
-  constructor(cwd: string, ids: NativeIds, update: (update: DriverUpdate) => void) {
+  constructor(
+    cwd: string,
+    ids: NativeIds,
+    update: (update: DriverUpdate) => void,
+    reviewerChosen: () => boolean
+  ) {
     this.cwd = cwd
     this.ids = ids
     this.update = update
+    this.reviewerChosen = reviewerChosen
   }
 
   notice(severity: "info" | "warning", title: string, description?: string | null) {
@@ -455,11 +476,34 @@ export class CodexMessages {
         return true
       case "item/autoApprovalReview/started":
         if (isReview(params)) this.asked.add(params.targetItemId)
-        this.notice("warning", "Codex's automatic reviewer is deciding an approval instead of you")
+        if (!this.reviewerChosen())
+          this.notice(
+            "warning",
+            "Codex's automatic reviewer is deciding an approval instead of you"
+          )
+        return true
+      case "item/autoApprovalReview/completed":
+        if (isReviewed(params)) this.reviewed(params)
         return true
       default:
         return false
     }
+  }
+
+  /** Shows what the reviewer did not approve. What it did approve just runs. */
+  private reviewed({ targetItemId: id, review, action }: typeof Reviewed.Type) {
+    const { status, rationale } = review
+    if (status === "approved" || status === "inProgress") return
+    const why = unapproved(status, rationale)
+    // A review of a connection names no call.
+    if (id && this.tools.has(id)) return this.text("output", id, why)
+    this.notice(
+      "warning",
+      action?.host
+        ? `Codex was not allowed to connect to ${action.host}`
+        : "Codex was not allowed to do something",
+      why
+    )
   }
 
   /** The user is asked about a call, or it is turned down for them. */

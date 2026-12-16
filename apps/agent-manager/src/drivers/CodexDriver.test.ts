@@ -39,9 +39,13 @@ const opened = (params: Schema.JsonObject) => ({
     model: params.model ?? "default-model",
     approvalPolicy: params.approvalPolicy ?? null,
     approvalsReviewer: params.approvalsReviewer ?? null,
-    sandbox: { type: params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }
+    sandbox: { type: sandboxTypes[String(params.sandbox)] ?? "workspaceWrite" }
   }
 })
+const sandboxTypes: Record<string, string> = {
+  "read-only": "readOnly",
+  "danger-full-access": "dangerFullAccess"
+}
 
 /** A fake app-server: answers requests from `replies`, and prints what a test says. */
 class TestCodex implements CodexCli {
@@ -381,7 +385,7 @@ test("config changes apply to the next turn, and what is kept is returned", (cod
     })
     const session = yield* driver.open({ ...openOptions, config: { mode: "read-only" } })
     assert.equal(
-      (yield* Effect.flip(session.setConfig({ mode: "danger-full-access" })))._tag,
+      (yield* Effect.flip(session.setConfig({ mode: "yolo" })))._tag,
       "InvalidConfigOption"
     )
     const model = "default-model"
@@ -408,12 +412,150 @@ test("config changes apply to the next turn, and what is kept is returned", (cod
     })
   }))
 
-test("offers no mode that runs without a sandbox", (_, driver) =>
+test("offers its own modes and no other", (_, driver) =>
   Effect.gen(function* () {
+    for (const mode of allModes) assert.equal(yield* driver.validateConfig({ mode }), undefined)
     for (const mode of ["danger-full-access", "never", "toString", ""])
       assert.equal((yield* Effect.flip(driver.validateConfig({ mode }))).configId, "mode")
     const error = yield* Effect.flip(driver.validateConfig({ mode: "workspace", model: " " }))
     assert.equal(error.configId, "model")
+  }))
+
+/** What Codex is told in each mode, at its start and with a turn. */
+const settingsOf = {
+  "read-only": ["on-request", "user", "read-only", { type: "readOnly", networkAccess: false }],
+  workspace: ["on-request", "user", "workspace-write", { type: "workspaceWrite" }],
+  "workspace-never-ask": ["never", "user", "workspace-write", { type: "workspaceWrite" }],
+  auto: ["on-request", "auto_review", "workspace-write", { type: "workspaceWrite" }],
+  "full-access": ["never", "user", "danger-full-access", { type: "dangerFullAccess" }]
+} as const
+type Mode = keyof typeof settingsOf
+const allModes = Object.keys(settingsOf) as Mode[]
+/** The same, as Codex reports it. */
+const reportOf = (mode: Mode) => {
+  const [approvalPolicy, approvalsReviewer, , { type }] = settingsOf[mode]
+  return report({ approvalPolicy, approvalsReviewer, sandboxPolicy: { type } })
+}
+
+test("a mode sets the policy, the reviewer and the sandbox, and nothing else", (codex, driver) =>
+  Effect.gen(function* () {
+    const rest: unknown[] = []
+    for (const mode of allModes) {
+      const [approvalPolicy, approvalsReviewer, sandbox, sandboxPolicy] = settingsOf[mode]
+      for (const options of [openOptions, resume]) {
+        yield* driver.open({ ...options, config: { mode } })
+        const method = options === resume ? "thread/resume" : "thread/start"
+        const { threadId: _, excludeTurns: __, ...params } = codex.sent(method).at(-1) ?? {}
+        const { approvalPolicy: p, approvalsReviewer: r, sandbox: s, ...others } = params
+        assert.deepEqual([p, r, s], [approvalPolicy, approvalsReviewer, sandbox], mode)
+        // The marks that find its processes, what is turned off, and no folder.
+        rest.push(others)
+      }
+      // By a turn, from another mode.
+      const from = mode === "workspace" ? "read-only" : "workspace"
+      const session = yield* driver.open({ ...openOptions, config: { mode: from } })
+      yield* session.setConfig({ mode })
+      if (!retiring(from, mode)) {
+        yield* session.startTurn(turn)
+        assert.partialDeepStrictEqual(codex.sent("turn/start").at(-1), {
+          approvalPolicy,
+          approvalsReviewer,
+          sandboxPolicy
+        })
+        codex.item("started", command)
+        codex.complete()
+        yield* untilEnd(session)
+        // Without a sandbox too, what a turn leaves running is ended with it.
+        assert.equal(codex.commands.size, 0, mode)
+      }
+    }
+    for (const others of rest) assert.deepEqual(others, rest[0])
+    assert.ok(JSON.stringify(rest[0]).includes("mark-1") && !JSON.stringify(rest).includes('"cwd"'))
+  }))
+
+// From the strictest on. Two that stand side by side allow different things.
+const stricterThan: Record<Mode, ReadonlyArray<Mode>> = {
+  "read-only": [],
+  "workspace-never-ask": [],
+  workspace: ["read-only", "workspace-never-ask"],
+  auto: ["workspace", "read-only", "workspace-never-ask"],
+  "full-access": ["auto", "workspace", "read-only", "workspace-never-ask"]
+}
+const retiring = (from: Mode, to: Mode) => from !== to && !stricterThan[to].includes(from)
+
+test("runs in what Codex reports when that is stricter, and never when it is looser", (codex, driver) =>
+  Effect.gen(function* () {
+    for (const chosen of allModes)
+      for (const reported of allModes) {
+        const which = `${reported} for ${chosen}`
+        const runs = reported === chosen || stricterThan[chosen].includes(reported)
+        const [approvalPolicy, approvalsReviewer, sandbox] = settingsOf[reported]
+        const config = { mode: chosen }
+        // At the start.
+        codex.replies["thread/start"] = (params) =>
+          opened({ ...params, approvalPolicy, approvalsReviewer, sandbox })
+        const opening = yield* Effect.exit(driver.open({ ...openOptions, config }))
+        assert.equal(opening._tag, runs ? "Success" : "Failure", which)
+        if (opening._tag === "Success") {
+          yield* opening.value.startTurn(turn)
+          codex.complete()
+          const [first] = yield* untilEnd(opening.value)
+          assert.partialDeepStrictEqual(first, { config: { mode: reported } }, which)
+        }
+        // And later.
+        codex.replies["thread/start"] = opened
+        const session = yield* driver.open({ ...openOptions, config })
+        yield* session.startTurn(turn)
+        codex.notify("thread/settings/updated", reportOf(reported))
+        if (!runs) {
+          const { events, error } = yield* untilFailure(session)
+          assert.match(error.message, /do not keep to this session's mode/, which)
+          assert.equal(codex.calls.at(-1), "end")
+          assert.ok(!events.some((e) => e.type === "config_changed" && e.config.mode === reported))
+          continue
+        }
+        codex.complete()
+        const changes = (yield* untilEnd(session)).filter((e) => e.type === "config_changed")
+        assert.equal(changes.at(-1)?.config.mode, reported, which)
+      }
+  }))
+
+test("no mode goes by a mixture of settings", (codex, driver) =>
+  Effect.gen(function* () {
+    for (const mixture of [
+      // The reviewer is only there in `auto`, which has a sandbox and may ask.
+      { approvalsReviewer: "auto_review", sandbox: "read-only" },
+      { approvalsReviewer: "auto_review", sandbox: "danger-full-access" },
+      { approvalsReviewer: "auto_review", sandbox: "danger-full-access", approvalPolicy: "never" },
+      { approvalsReviewer: "auto_review", sandbox: "workspace-write", approvalPolicy: "never" },
+      { approvalsReviewer: "guardian_subagent" },
+      { approvalsReviewer: "user", approvalPolicy: "on-request", sandbox: "danger-full-access" }
+    ])
+      for (const mode of ["auto", "full-access"]) {
+        codex.replies["thread/start"] = (params) => opened({ ...params, ...mixture })
+        const error = yield* Effect.flip(driver.open({ ...openOptions, config: { mode } }))
+        assert.equal(error._tag, "AgentError", JSON.stringify({ mode, mixture }))
+      }
+  }))
+
+const rule = (codex: TestCodex, requirements: Schema.JsonObject) => {
+  codex.replies["configRequirements/read"] = () => ({ result: { requirements } })
+}
+test("keeps a mode that the machine's list of reviewers rules out", (codex, driver) =>
+  Effect.gen(function* () {
+    for (const [requirements, refused] of [
+      [{ allowedApprovalsReviewers: ["user"] }, "auto"],
+      [{ allowedSandboxModes: ["read-only", "workspace-write"] }, "full-access"],
+      [{ allowedApprovalPolicies: ["on-request"] }, "full-access"]
+    ] as const) {
+      rule(codex, requirements)
+      const session = yield* driver.open(openOptions)
+      assert.equal((yield* session.setConfig({ mode: refused })).mode, "workspace")
+    }
+    // Codex does not tell every client about reviewers.
+    rule(codex, { allowedSandboxModes: ["workspace-write"] })
+    const session = yield* driver.open(openOptions)
+    assert.equal((yield* session.setConfig({ mode: "auto" })).mode, "auto")
   }))
 
 running("gives up a session whose reviewer is changed under it", (codex, session) =>
@@ -1089,15 +1231,15 @@ test("no text of an error reaches a client, only its kind", (codex, driver) =>
 
 test("a mode that allows less retires the process after its turn", (codex, driver) =>
   Effect.gen(function* () {
-    for (const [from, to, retires] of [
-      ["workspace", "read-only", true],
-      ["workspace", "workspace-never-ask", true],
-      ["read-only", "workspace-never-ask", true],
-      ["workspace-never-ask", "read-only", true],
-      ["read-only", "workspace", false],
-      ["workspace-never-ask", "workspace", false],
-      ["workspace", "workspace", false]
-    ] as const) {
+    const changes = allModes.flatMap((from) =>
+      allModes.map((to) => [from, to, retiring(from, to)] as const)
+    )
+    // Looser ones need none, also where the automatic reviewer comes in.
+    assert.deepEqual(
+      changes.filter(([from, , retires]) => from === "workspace" && !retires).map(([, to]) => to),
+      ["workspace", "auto", "full-access"]
+    )
+    for (const [from, to, retires] of changes) {
       const session = yield* driver.open({ ...openOptions, config: { mode: from } })
       yield* session.startTurn(turn)
       const taken = yield* session.setConfig({ mode: to })
@@ -1123,7 +1265,7 @@ test("a mode that allows less retires the process after its turn", (codex, drive
     }
     // Never a process of its own making.
     assert.deepEqual(new Set(codex.calls), new Set(["start /codex /repo"]))
-    assert.equal(codex.calls.length, 7)
+    assert.equal(codex.calls.length, allModes.length ** 2)
   }))
 
 test("retires a process that a turn has loosened, also when Codex refused that turn", (codex, driver) =>
@@ -1623,6 +1765,67 @@ running("says that Codex's automatic reviewer decides instead of the user", (cod
     assert.ok(!JSON.stringify(events).includes("sk-"))
   })
 )
+
+const review = (targetItemId: string | null, status: string, more: object = {}) => ({
+  reviewId: "review",
+  targetItemId,
+  review: { status, riskLevel: null, rationale: null, ...more },
+  action: { type: "networkAccess", host: "example.com" }
+})
+test("shows in `auto` what the reviewer refused, and not that it decides", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open({ ...openOptions, config: { mode: "auto" } })
+    yield* session.startTurn(turn)
+    // The turn keeps its reviewer, whatever comes after it.
+    yield* session.setConfig({ mode: "read-only" })
+    for (const [id, status, rationale] of [
+      ["fine", "approved", "Harmless."],
+      ["bad", "denied", `Sends ${thread} away.`],
+      ["slow", "timedOut", null]
+    ] as const) {
+      codex.item("started", { ...command, id })
+      codex.notify("item/autoApprovalReview/started", review(id, "inProgress"))
+      codex.notify("item/autoApprovalReview/completed", review(id, status, { rationale }))
+      const ran = status === "approved"
+      codex.item("completed", {
+        ...command,
+        id,
+        status: ran ? "completed" : "declined",
+        exitCode: ran ? 0 : null
+      })
+    }
+    // A review of a connection names no call.
+    codex.notify("item/autoApprovalReview/started", review(null, "inProgress"))
+    codex.notify("item/autoApprovalReview/completed", review(null, "approved"))
+    codex.notify("item/autoApprovalReview/completed", review(null, "denied", { rationale: "No." }))
+    codex.complete()
+    const all = updates(yield* untilEnd(session))
+    const output = (id: string) =>
+      all.flatMap((u) =>
+        u.sessionUpdate === "tool_call_content_chunk" && u.toolCallId === id
+          ? [JSON.parse(JSON.stringify(u.content)).content.text]
+          : []
+      )
+    assert.deepEqual(output("fine"), [])
+    assert.deepEqual(output("bad"), [
+      `Codex's automatic reviewer refused this.\nIt says: "Sends [session] away."`
+    ])
+    assert.deepEqual(output("slow"), [
+      "Codex's automatic reviewer came to no decision, so this was not allowed."
+    ])
+    const status = all.flatMap((u) =>
+      u.sessionUpdate === "tool_call_update" && u.status !== "in_progress" ? [u.status] : []
+    )
+    assert.deepEqual(status, ["completed", "failed", "failed"])
+    const told = notices(all.map((update) => ({ type: "update", update })))
+    assert.deepEqual(told.map(({ title, description }) => [title, description]).slice(1), [
+      [
+        "Codex was not allowed to connect to example.com",
+        `Codex's automatic reviewer refused this.\nIt says: "No."`
+      ]
+    ])
+    assert.match(told[0]?.title ?? "", /next turn/)
+  }))
 
 running("says whose words they are, what always covers, and that hooks run too", (codex, session) =>
   Effect.gen(function* () {

@@ -58,7 +58,12 @@ it("shows every streamed text whole and in order, however it is cut up", () => {
     const ids = new NativeIds()
     ids.add(id)
     const updates: DriverUpdate[] = []
-    const messages = new CodexMessages("/repo", ids, (update) => updates.push(update))
+    const messages = new CodexMessages(
+      "/repo",
+      ids,
+      (update) => updates.push(update),
+      () => false
+    )
     const says = (method: string, params: Schema.Json) => messages.receive(method, ids.json(params))
     const shown = (of: string) => {
       let text = ""

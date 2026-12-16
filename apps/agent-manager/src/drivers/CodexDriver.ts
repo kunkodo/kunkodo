@@ -44,21 +44,45 @@ import {
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
 
-// Only the sandbox and whether Codex may ask differ. No mode runs without a
-// sandbox, and who answers is always the user. The engineer's own Codex settings
-// still count, as they do in Codex: what their rules, hooks and MCP settings
-// allow runs without a request, in every mode, also outside the sandbox. So do
-// the rules and hooks of a project they told Codex to trust.
+// Only the sandbox, whether Codex may ask and who answers differ. The engineer's
+// own Codex settings still count, as they do in Codex: what their rules, hooks
+// and MCP settings allow runs without a request, in every mode, also outside the
+// sandbox. So do the rules and hooks of a project they told Codex to trust.
 const modes = {
   /** Reads anything, and asks before it changes anything. */
-  "read-only": { approvalPolicy: "on-request", sandbox: "read-only", type: "readOnly" },
+  "read-only": {
+    approvalPolicy: "on-request",
+    reviewer: "user",
+    sandbox: "read-only",
+    type: "readOnly"
+  },
   /** Works freely in the session's folder, and asks to go beyond it. */
-  workspace: { approvalPolicy: "on-request", sandbox: "workspace-write", type: "workspaceWrite" },
+  workspace: {
+    approvalPolicy: "on-request",
+    reviewer: "user",
+    sandbox: "workspace-write",
+    type: "workspaceWrite"
+  },
   /** The same, but what the sandbox stops fails. It cannot commit. */
   "workspace-never-ask": {
     approvalPolicy: "never",
+    reviewer: "user",
     sandbox: "workspace-write",
     type: "workspaceWrite"
+  },
+  /** The same, but Codex's automatic reviewer answers what it asks. */
+  auto: {
+    approvalPolicy: "on-request",
+    reviewer: "auto_review",
+    sandbox: "workspace-write",
+    type: "workspaceWrite"
+  },
+  /** No sandbox, and nobody is asked. */
+  "full-access": {
+    approvalPolicy: "never",
+    reviewer: "user",
+    sandbox: "danger-full-access",
+    type: "dangerFullAccess"
   }
 } as const
 type Mode = keyof typeof modes
@@ -66,12 +90,15 @@ const isMode = (value: string): value is Mode => Object.hasOwn(modes, value)
 /**
  * The modes that allow nothing a mode does not: itself, and the clearly
  * stricter ones. `read-only` and `workspace-never-ask` each allow something
- * that the other does not.
+ * that the other does not. `workspace` is stricter than `auto`: what goes beyond
+ * the sandbox is the user's own decision there.
  */
 const within: Record<Mode, ReadonlyArray<Mode>> = {
   "read-only": ["read-only"],
+  "workspace-never-ask": ["workspace-never-ask"],
   workspace: ["workspace", "read-only", "workspace-never-ask"],
-  "workspace-never-ask": ["workspace-never-ask"]
+  auto: ["auto", "workspace", "read-only", "workspace-never-ask"],
+  "full-access": ["full-access", "auto", "workspace", "read-only", "workspace-never-ask"]
 }
 const same = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
 
@@ -120,6 +147,9 @@ const Requirements = Schema.Struct({
   requirements: maybe(
     Schema.Struct({
       allowedApprovalPolicies: maybe(Schema.Array(Schema.Json)),
+      // Only for clients that take the experimental API, so it can go away.
+      // Then Codex itself still says which reviewer it took.
+      allowedApprovalsReviewers: maybe(Schema.Array(Schema.Json)),
       allowedSandboxModes: maybe(Schema.Array(Schema.Json))
     })
   )
@@ -160,10 +190,10 @@ function modeOf(reported: {
   readonly approvalsReviewer: string
   readonly sandbox: typeof Sandbox.Type
 }): Mode | undefined {
-  if (reported.approvalsReviewer !== "user") return undefined
   return (Object.keys(modes) as Mode[]).find(
     (mode) =>
       modes[mode].approvalPolicy === reported.approvalPolicy &&
+      modes[mode].reviewer === reported.approvalsReviewer &&
       modes[mode].type === reported.sandbox.type
   )
 }
@@ -282,8 +312,12 @@ const open = (cli: CodexCli) =>
       Queue.offerUnsafe(events, event)
     }
     const ids = new NativeIds()
-    const messages = new CodexMessages(options.cwd, ids, (update) =>
-      emit({ type: "update", update })
+    const messages = new CodexMessages(
+      options.cwd,
+      ids,
+      (update) => emit({ type: "update", update }),
+      // What the running turn was given, whatever the user has chosen since.
+      () => turn?.config.mode === "auto"
     )
     /** The config for the next turn. */
     let config: SessionConfig = options.config
@@ -483,10 +517,10 @@ const open = (cli: CodexCli) =>
     const { thread, workspace, requirements } = yield* Effect.gen(function* () {
       const { loggedIn } = yield* readLogin(rpc)
       if (!loggedIn) return yield* new AgentNotLoggedIn({ agent })
-      const { approvalPolicy, sandbox } = modes[initialMode]
+      const { approvalPolicy, reviewer: approvalsReviewer, sandbox } = modes[initialMode]
       const shared = {
         approvalPolicy,
-        approvalsReviewer: "user",
+        approvalsReviewer,
         sandbox,
         ...(options.config.model ? { model: options.config.model } : {}),
         config: {
@@ -558,16 +592,21 @@ const open = (cli: CodexCli) =>
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
 
-    const sandboxPolicy = (type: "readOnly" | "workspaceWrite") => {
-      return type === "readOnly"
-        ? { type, networkAccess: false }
-        : {
+    const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
+      switch (type) {
+        case "dangerFullAccess":
+          return { type }
+        case "readOnly":
+          return { type, networkAccess: false }
+        case "workspaceWrite":
+          return {
             type,
             writableRoots: workspace?.writable_roots ?? [],
             networkAccess: workspace?.network_access ?? false,
             excludeTmpdirEnvVar: workspace?.exclude_tmpdir_env_var ?? false,
             excludeSlashTmp: workspace?.exclude_slash_tmp ?? false
           }
+      }
     }
 
     const submit = Effect.fnUntraced(function* (self: RunningTurn, next: DriverTurn) {
@@ -618,7 +657,7 @@ const open = (cli: CodexCli) =>
               text_elements: []
             })),
             approvalPolicy: modes[mode].approvalPolicy,
-            approvalsReviewer: "user",
+            approvalsReviewer: modes[mode].reviewer,
             ...(wanted.mode === previous?.mode
               ? {}
               : { sandboxPolicy: sandboxPolicy(modes[mode].type) }),
@@ -738,6 +777,7 @@ const open = (cli: CodexCli) =>
 
     const allowed = (next: Mode) =>
       (requirements?.allowedApprovalPolicies?.includes(modes[next].approvalPolicy) ?? true) &&
+      (requirements?.allowedApprovalsReviewers?.includes(modes[next].reviewer) ?? true) &&
       (requirements?.allowedSandboxModes?.includes(modes[next].sandbox) ?? true)
     const setConfig = Effect.fn("CodexDriver.setConfig")(function* (next: SessionConfig) {
       const requested = yield* validateConfig(next)
