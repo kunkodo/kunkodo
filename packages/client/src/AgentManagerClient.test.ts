@@ -238,7 +238,13 @@ describe("AgentManagerClient", () => {
           )
         )
         while (listener.asked.length === 0) yield* Effect.yieldNow
-        for (let seconds = 0; seconds < 60; seconds += 5) yield* TestClock.adjust("5 seconds")
+        // Each answer is checked with WebCrypto, which the test clock does not
+        // drive: time that passes during a check is lost to the next wait. So
+        // time moves on, and the test yields, until enough attempts are made.
+        for (let turns = 0; listener.asked.length <= 5 && turns < 100_000; turns++) {
+          yield* TestClock.adjust("5 seconds")
+          yield* Effect.yieldNow
+        }
         assert.isAbove(listener.asked.length, 5)
         assert.deepStrictEqual(webSockets.dialled, [])
         // All that it ever got: random numbers, a new one each time.
