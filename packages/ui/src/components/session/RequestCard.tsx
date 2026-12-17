@@ -7,6 +7,7 @@ import type {
   QuestionAnswer,
   QuestionOutcome
 } from "@kunkodo/protocol"
+import { Schema } from "effect"
 import { useId, useState } from "react"
 import {
   answerEntry,
@@ -17,7 +18,7 @@ import {
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 import { Markdown } from "./Markdown.tsx"
-import { RawText, ToolContents, ToolInput } from "./ToolCard.tsx"
+import { OtherArguments, RawText, ToolContents, ToolInput } from "./ToolCard.tsx"
 
 interface RequestProps {
   readonly pending: readonly PendingAction[]
@@ -47,6 +48,8 @@ function RequestStatus({
   }
   return null
 }
+
+const isJsonObject = Schema.is(Schema.JsonObject)
 
 const cardClass = "space-y-3 rounded-md border border-amber-600/45 bg-card px-3 py-3 text-sm"
 
@@ -81,7 +84,7 @@ export function PermissionCard({
     : undefined
   return (
     <section tabIndex={-1} aria-labelledby={id} className={cardClass}>
-      <h2 id={id} className="font-medium">
+      <h2 id={id} className="font-medium whitespace-pre-wrap wrap-anywhere">
         {request.title}
       </h2>
       {request.description && (
@@ -93,6 +96,15 @@ export function PermissionCard({
         ? !entry.resolution && (
             <>
               {plan && <Markdown text={plan} />}
+              {/* The plan argument is the text shown above. */}
+              <OtherArguments
+                value={tool?.rawInput}
+                shows={
+                  plan && isJsonObject(tool?.rawInput) && tool.rawInput.plan === plan
+                    ? ["plan"]
+                    : []
+                }
+              />
               <ToolContents
                 content={
                   tool?.content?.filter(

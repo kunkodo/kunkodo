@@ -117,18 +117,25 @@ export const mergePath = (
   return [...new Set(folders.filter((folder) => isAbsolute(folder)))].join(":")
 }
 
-/** Runs the shell with these arguments, and gives what it printed on stdout. */
+/**
+ * Runs the shell with these arguments, and gives what it printed on stdout.
+ * Calls `framed` once stdout holds a framed PATH: from then on, the run itself
+ * bounds how long the shell has to exit.
+ */
 export type RunShell = (
   shell: string,
   args: ReadonlyArray<string>,
   environment: Record<string, string>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  framed: () => void
 ) => Promise<string>
 
 /**
  * Asks the login shell for its PATH: interactive and login (`-i -l`), as a
  * terminal would start it, so that both kinds of profile run. A shell that
- * fails, prints no PATH or takes longer than `timeout` gives none.
+ * fails, or neither frames a PATH nor ends within `timeout`, gives none. The
+ * deadline is for the frame only: once framed, the run's own grace for the
+ * shell's exit applies, even past the deadline.
  */
 export const loginShellPath = Effect.fn("loginShellPath")(function* (
   run: RunShell,
@@ -136,10 +143,18 @@ export const loginShellPath = Effect.fn("loginShellPath")(function* (
   environment: Record<string, string>,
   timeout: Duration.Input
 ) {
-  const answer = yield* Effect.tryPromise({
-    try: (signal) => run(shell, ["-i", "-l", "-c", printPathCommand], environment, signal),
+  let framed = false
+  const asked = Effect.tryPromise({
+    try: (signal) =>
+      run(shell, ["-i", "-l", "-c", printPathCommand], environment, signal, () => {
+        framed = true
+      }),
     catch: (cause) => new LoginShellFailed({ shell, cause })
-  }).pipe(Effect.timeoutOption(timeout))
+  }).pipe(Effect.asSome)
+  const deadline = Effect.sleep(timeout).pipe(
+    Effect.andThen(Effect.suspend(() => (framed ? Effect.never : Effect.succeedNone)))
+  )
+  const answer = yield* Effect.raceFirst(asked, deadline)
   return Option.flatMap(answer, pathIn)
 })
 
@@ -236,7 +251,7 @@ export class ShellProcesses {
  */
 export const runShellWith =
   (spawn: Spawn, processes: ShellProcesses, grace = 1000): RunShell =>
-  (shell, args, environment, signal) =>
+  (shell, args, environment, signal, framed) =>
     new Promise((resolve, reject) => {
       const child = spawn(shell, args, {
         env: environment,
@@ -270,6 +285,7 @@ export const runShellWith =
         if (answered || Option.isNone(pathIn(output))) return
         answered = true
         stopReading()
+        framed()
         waiting = setTimeout(() => finish(output), grace)
       })
       child.on("error", (error) => {

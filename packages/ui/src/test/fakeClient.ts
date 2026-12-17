@@ -93,7 +93,7 @@ export function fakeChat(
   const entries = listOf("transcript", rows)
   const progress = settable<ReturnType<FakeChat["progress"]["getSnapshot"]>>({
     status: "live",
-    position: { history: 1, cursor: 0, inFlight: [], status: transcript }
+    position: { cursor: 0, inFlight: [], status: transcript }
   })
   const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
     status: "live",

@@ -72,7 +72,8 @@ describe("asking a login shell for its PATH", () => {
             shell,
             [...flags, "-c", printPathCommand],
             { PATH: "/one:/two", HOME: "/nonexistent" },
-            new AbortController().signal
+            new AbortController().signal,
+            () => {}
           )
         )
         assert.deepStrictEqual(pathIn(output), Option.some("/one:/two"))

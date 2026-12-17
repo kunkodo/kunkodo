@@ -61,7 +61,7 @@ function specialView(
       shows: cwd === undefined ? ["command"] : ["command", "cwd"],
       node: (
         <div className="space-y-1">
-          <p className="text-xs wrap-anywhere text-muted-foreground">
+          <p className="text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
             Command{cwd ? ` in ${cwd}` : ""}
           </p>
           <RawText>{value.command}</RawText>
@@ -83,11 +83,12 @@ function specialView(
         "file_path",
         key,
         ...(before === undefined ? [] : ["old_string"]),
-        ...(typeof value.replace_all === "boolean" ? ["replace_all"] : [])
+        // Only `true` is shown. Any other value is listed with the rest.
+        ...(value.replace_all === true ? ["replace_all"] : [])
       ],
       node: (
         <div className="space-y-2">
-          <p className="font-medium wrap-anywhere">{value.file_path}</p>
+          <p className="font-medium whitespace-pre-wrap wrap-anywhere">{value.file_path}</p>
           {value.replace_all === true && <p>Replace all occurrences.</p>}
           {before !== undefined && (
             <div>
@@ -112,6 +113,29 @@ function specialView(
   return undefined
 }
 
+/**
+ * The arguments that a view leaves out, as they are: every one, whatever its
+ * value. Text that is not an object of arguments is shown whole.
+ */
+export function OtherArguments({
+  value,
+  shows
+}: {
+  readonly value: ToolCallUpdate["rawInput"]
+  readonly shows: readonly string[]
+}) {
+  if (value == null) return null
+  if (!isJsonObject(value)) return <RawText>{raw(value) ?? ""}</RawText>
+  const rest = Object.entries(value).filter(([key]) => !shows.includes(key))
+  if (rest.length === 0) return null
+  return (
+    <div>
+      <p className="text-xs text-muted-foreground">Other arguments</p>
+      <RawText>{JSON.stringify(Object.fromEntries(rest), null, 2)}</RawText>
+    </div>
+  )
+}
+
 /** A tool's arguments. Every argument that no view shows is shown as it is. */
 export function ToolInput({
   value,
@@ -126,16 +150,10 @@ export function ToolInput({
   if (!isJsonObject(value)) return <RawText>{raw(value) ?? ""}</RawText>
   const view = specialView(value, name, hasDiff)
   if (!view) return <RawText>{raw(value) ?? ""}</RawText>
-  const rest = Object.entries(value).filter(([key]) => !view.shows.includes(key))
   return (
     <div className="space-y-2">
       {view.node}
-      {rest.length > 0 && (
-        <div>
-          <p className="text-xs text-muted-foreground">Other arguments</p>
-          <RawText>{JSON.stringify(Object.fromEntries(rest), null, 2)}</RawText>
-        </div>
-      )}
+      <OtherArguments value={value} shows={view.shows} />
     </div>
   )
 }
@@ -153,7 +171,7 @@ function ToolDiff({
     <div className="space-y-2">
       <ul aria-label="Changed paths" className="space-y-1 text-xs">
         {content.changes.map((change, index) => (
-          <li key={index} className="wrap-anywhere">
+          <li key={index} className="whitespace-pre-wrap wrap-anywhere">
             {words(change.operation)}{" "}
             {"oldPath" in change && typeof change.oldPath === "string" && <>{change.oldPath} → </>}
             {"path" in change && typeof change.path === "string" ? change.path : ""}
@@ -228,7 +246,9 @@ export function ToolCard({ call }: { readonly call: ToolCallEntry }) {
   const label = (
     <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-1 align-middle">
       <span className="text-xs text-muted-foreground">{kind}</span>
-      {title !== kind && <span className="font-medium wrap-anywhere">{title}</span>}
+      {title !== kind && (
+        <span className="font-medium whitespace-pre-wrap wrap-anywhere">{title}</span>
+      )}
       {status && (
         <span
           className={cn(
@@ -256,7 +276,7 @@ export function ToolCard({ call }: { readonly call: ToolCallEntry }) {
           {call.locations?.length ? (
             <ul aria-label="Tool locations" className="text-xs text-muted-foreground">
               {call.locations.map(({ path, line }, index) => (
-                <li key={index} className="wrap-anywhere">
+                <li key={index} className="whitespace-pre-wrap wrap-anywhere">
                   {path}
                   {line === undefined ? "" : `:${line}`}
                 </li>

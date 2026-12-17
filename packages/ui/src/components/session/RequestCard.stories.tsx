@@ -36,6 +36,11 @@ export const ClaudePlanApproval = meta.story({
           toolCall: {
             toolCallId: callId,
             name: "ExitPlanMode",
+            rawInput: {
+              plan: "**Update the settings screen.**",
+              allowedPrompts: [{ tool: "Bash", prompt: "run the tests" }],
+              planFilePath: ""
+            },
             content: [
               {
                 type: "content",
@@ -58,6 +63,10 @@ export const ClaudePlanApproval = meta.story({
   },
   async play({ canvas, userEvent, args }) {
     await expect(canvas.getByText("Update the settings screen.")).toBeVisible()
+    // Every argument but the plan, which is the text above, is listed.
+    await expect(canvas.getByText(/"prompt": "run the tests"/)).toBeVisible()
+    await expect(canvas.getByText(/"planFilePath": ""/)).toBeVisible()
+    await expect(canvas.queryByText(/"plan":/)).toBeNull()
     await expect(
       canvas.getByRole("button", { name: "Approve, and ask before edits and commands" })
     ).toBeEnabled()
@@ -257,6 +266,39 @@ export const ClaudeEditApproval = meta.story({
     await expect(canvas.getByText(/const old = 1/)).toBeVisible()
     await expect(canvas.getByText(/const changed = 1/)).toBeVisible()
     await expect(canvas.queryByText(/"old_string"/)).toBeNull()
+    // Not shown by the view, so listed: a false value too.
+    await expect(canvas.getByText(/"replace_all": false/)).toBeVisible()
+  }
+})
+
+/** The element whose own text is exactly this, whitespace and all. */
+const exactly = (text: string) => (_: string, element: Element | null) =>
+  element?.textContent === text && [...element.children].every((c) => c.textContent !== text)
+
+export const ClaudeWritePathWithSpaces = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Write /a  b?",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "Write",
+            kind: "edit",
+            rawInput: { file_path: "/a  b", content: "x" }
+          }
+        }
+      }
+    }
+  },
+  async play({ canvas }) {
+    // innerText is the text as laid out: collapsed spaces would be lost.
+    const path = canvas.getByText(exactly("/a  b"))
+    await expect(path.innerText).toBe("/a  b")
+    await expect(canvas.getByRole("heading").innerText).toBe("Write /a  b?")
   }
 })
 
@@ -327,6 +369,21 @@ export const ClaudeCommandArguments = meta.story({
     await expect(canvas.getByText("pnpm test", { exact: true })).toBeVisible()
     await expect(canvas.getByText(/"dangerouslyDisableSandbox": true/)).toBeVisible()
     await expect(canvas.getByText(/"description": "Run the tests"/)).toBeVisible()
+  }
+})
+
+export const CodexCommandInFolderWithSpaces = meta.story({
+  args: {
+    entry: toolPermission({
+      name: "shell",
+      kind: "execute",
+      rawInput: { command: "ls", cwd: "/my  project" }
+    }) as typeof permission
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText(exactly("Command in /my  project")).innerText).toBe(
+      "Command in /my  project"
+    )
   }
 })
 

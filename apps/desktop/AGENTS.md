@@ -163,11 +163,13 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     then exits with 0, or is still running 1 s later (it is then killed); a
     shell that exits non-zero gives no answer. A shell still running is killed
     at once when the app quits (`ShellProcesses`). Only absolute folders reach
-    the merged PATH. A shell that fails, or gives nothing in 5 s (then killed
-    with SIGKILL, since an interactive shell ignores SIGTERM), leaves the last
-    two. The shell sees `KUNKODO_RESOLVING_ENVIRONMENT=1`, which a profile can
-    test to skip slow work. Run from the repository, the app has a terminal's
-    PATH and asks no shell.
+    the merged PATH. A shell that fails, or neither frames a PATH nor exits in 5
+    s (then killed with SIGKILL, since an interactive shell ignores SIGTERM),
+    leaves the last two. The 5 s are for the frame only: a shell that framed its
+    PATH in time keeps its 1 s to exit, even past them. The shell sees
+    `KUNKODO_RESOLVING_ENVIRONMENT=1`, which a profile can test to skip slow
+    work. Run from the repository, the app has a terminal's PATH and asks no
+    shell.
 - **Tests:** the main process's parts with fakes (`src/test/`): the supervisor
   on a fake machine (`FakeMachine.ts`) and the test clock; the probe against a
   fake Agent Manager over HTTP in the process; IPC with a fake `ipcMain`. The

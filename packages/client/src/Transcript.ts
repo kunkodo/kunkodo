@@ -284,6 +284,7 @@ export const pendingPrompt = (
   updatedAt: now
 })
 
+export const userMessageEntryId = (messageId: string) => `user:${messageId}`
 export const permissionEntryId = (requestId: string) => `permission:${requestId}`
 export const questionEntryId = (requestId: string) => `question:${requestId}`
 
@@ -460,7 +461,7 @@ export class Transcript {
         break
       case "user_message": {
         this.settle()
-        const id = `user:${update.messageId}`
+        const id = userMessageEntryId(update.messageId)
         const before = this.finished.get(id)
         if (before !== undefined && before.through >= cursor) break
         if (!replayed && before === undefined) {

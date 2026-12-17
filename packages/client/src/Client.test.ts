@@ -764,7 +764,10 @@ describe("client lifecycle", () => {
           replacement,
           event(cursor, { sessionUpdate: "state_update", state: "running" })
         )
-      yield* until(() => session.progress.getSnapshot().position.cursor === 4 || settled)
+      yield* until(() => session.progress.getSnapshot().position.cursor === 4)
+      // The replacement log passes the reply's cursor, without the answer.
+      assert.isFalse(settled)
+      yield* TestClock.adjust("15 seconds")
       assert.deepEqual(yield* Fiber.join(action), {
         cursor: 4,
         confirmation: "sent-but-unconfirmed"
@@ -772,7 +775,7 @@ describe("client lifecycle", () => {
     })
   )
 
-  it.effect("remembers a cursor seen before cleanup when the reply arrives last", () =>
+  it.effect("leaves an answer unconfirmed when its view is cleaned up before the reply", () =>
     Effect.gen(function* () {
       const reply = yield* Deferred.make<{ cursor: number }>()
       const rows = yield* Queue.unbounded<SessionUpdateEnvelope>()
@@ -794,7 +797,11 @@ describe("client lifecycle", () => {
       yield* until(() => session.progress.getSnapshot().position.cursor === 2)
       yield* Effect.tryPromise(() => session.entries.cleanup())
       yield* Deferred.succeed(reply, { cursor: 2 })
-      assert.deepEqual(yield* Fiber.join(action), { cursor: 2, confirmation: "confirmed" })
+      // The view that showed the answer is gone: nothing shows it now.
+      assert.deepEqual(yield* Fiber.join(action), {
+        cursor: 2,
+        confirmation: "sent-but-unconfirmed"
+      })
     })
   )
 
@@ -887,6 +894,167 @@ describe("client lifecycle", () => {
       })
   )
 
+  it.effect(
+    "never confirms a prompt on a replacement store's unrelated update while the first log was still loading",
+    () =>
+      Effect.gen(function* () {
+        const lists = yield* Queue.unbounded<SessionListUpdate, StoreError>()
+        let listCalls = 0
+        let reads = 0
+        let received = false
+        const { session } = yield* fakeManager(
+          {
+            SessionListUpdates: () =>
+              ++listCalls === 1
+                ? Stream.fromQueue(lists)
+                : Stream.concat(Stream.succeed(listReady("b")), Stream.never),
+            // Store A's head never answers: the prompt is accepted meanwhile.
+            GetSession: () =>
+              ++reads === 1 ? Effect.never : Effect.succeed({ ...summary, headCursor: 1 }),
+            SessionUpdates: () => Stream.concat(Stream.succeed(event(1, idle)), Stream.never),
+            PromptSession: () => {
+              received = true
+              return Effect.succeed({ messageId: userId, cursor: 1 })
+            }
+          },
+          (options) => options
+        )
+        yield* Queue.offer(lists, listReady("a"))
+        session.entries.startSyncImmediate()
+        yield* until(() => reads === 1)
+        let settled = false
+        const action = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.prompt({ prompt: [text("hi")] })).pipe(
+            Effect.ensuring(Effect.sync(() => (settled = true)))
+          )
+        )
+        yield* until(() => received)
+        yield* Queue.fail(lists, offline)
+        yield* until(() => session.state.getSnapshot().status === "retrying")
+        yield* TestClock.adjust(250)
+        yield* until(() => session.entries.has("turn:1"))
+        assert.isFalse(settled)
+        yield* TestClock.adjust("15 seconds")
+        assert.deepEqual(yield* Fiber.join(action), {
+          messageId: userId,
+          cursor: 1,
+          confirmation: "sent-but-unconfirmed"
+        })
+        assert.isEmpty(session.pending.getSnapshot())
+      })
+  )
+
+  it.effect(
+    "confirms a prompt only by its own message, never by a previous store's further cursor",
+    () =>
+      Effect.gen(function* () {
+        const lists = yield* Queue.unbounded<SessionListUpdate, StoreError>()
+        const replacement = yield* Queue.unbounded<SessionUpdateEnvelope>()
+        const head = yield* Deferred.make<typeof summary>()
+        let listCalls = 0
+        let reads = 0
+        const { session } = yield* fakeManager(
+          {
+            SessionListUpdates: () =>
+              ++listCalls === 1
+                ? Stream.fromQueue(lists)
+                : Stream.concat(Stream.succeed(listReady("b")), Stream.never),
+            GetSession: () =>
+              ++reads === 1 ? Effect.succeed({ ...summary, headCursor: 2 }) : Deferred.await(head),
+            SessionUpdates: () =>
+              reads === 1
+                ? Stream.concat(
+                    Stream.make(
+                      event(1, idle),
+                      event(2, { sessionUpdate: "notice", severity: "info", title: "Saved" })
+                    ),
+                    Stream.never
+                  )
+                : Stream.fromQueue(replacement),
+            PromptSession: () => Effect.succeed({ messageId: userId, cursor: 1 })
+          },
+          (options) => options
+        )
+        yield* Queue.offer(lists, listReady("a"))
+        yield* Effect.tryPromise(() => session.entries.preload())
+        assert.strictEqual(session.progress.getSnapshot().position.cursor, 2)
+        yield* Queue.fail(lists, offline)
+        yield* until(() => session.state.getSnapshot().status === "retrying")
+        yield* TestClock.adjust(250)
+        // Store B's log is loading when it accepts the prompt at cursor 1.
+        yield* until(() => reads === 2)
+        let settled = false
+        const action = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.prompt({ prompt: [text("hi")] })).pipe(
+            Effect.ensuring(Effect.sync(() => (settled = true)))
+          ),
+          { startImmediately: true }
+        )
+        yield* until(() => session.pending.getSnapshot().length === 1)
+        yield* TestClock.adjust(1)
+        assert.isFalse(settled)
+        yield* Deferred.succeed(head, { ...summary, headCursor: 1 })
+        yield* until(() => !session.entries.has("notice:2"))
+        assert.isFalse(settled)
+        yield* Queue.offer(
+          replacement,
+          event(1, { sessionUpdate: "user_message", messageId: userId, content: [text("hi")] })
+        )
+        assert.deepEqual(yield* Fiber.join(action), {
+          messageId: userId,
+          cursor: 1,
+          confirmation: "confirmed"
+        })
+      })
+  )
+
+  // The desktop's SQLite wrapper starts the feed only once its metadata has
+  // loaded. This fake wrapper holds the start for as long as the test wants.
+  it.effect(
+    "resolves an accepted prompt as unconfirmed when its view is cleaned up before its feed starts",
+    () =>
+      Effect.gen(function* () {
+        const { session } = yield* fakeManager(
+          { PromptSession: () => Effect.succeed({ messageId: userId, cursor: 1 }) },
+          asyncListWrap(() => new Promise<void>(() => {}), undefined, "transcript:" + sessionId)
+        )
+        const action = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.prompt({ prompt: [text("hi")] }))
+        )
+        yield* awaitingConfirmation
+        yield* Effect.tryPromise(() => session.entries.cleanup())
+        assert.strictEqual(session.state.getSnapshot().status, "connecting")
+        assert.deepEqual(yield* Fiber.join(action), {
+          messageId: userId,
+          cursor: 1,
+          confirmation: "sent-but-unconfirmed"
+        })
+        assert.isEmpty(session.pending.getSnapshot())
+      })
+  )
+
+  it.effect(
+    "resolves an accepted prompt as unconfirmed when the runtime is disposed while it waits",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, session } = yield* fakeManager(
+          { PromptSession: () => Effect.succeed({ messageId: userId, cursor: 1 }) },
+          asyncListWrap(() => new Promise<void>(() => {}), undefined, "transcript:" + sessionId)
+        )
+        const action = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.prompt({ prompt: [text("hi")] }))
+        )
+        yield* awaitingConfirmation
+        yield* Effect.tryPromise(() => runtime.dispose())
+        assert.deepEqual(yield* Fiber.join(action), {
+          messageId: userId,
+          cursor: 1,
+          confirmation: "sent-but-unconfirmed"
+        })
+        assert.isEmpty(session.pending.getSnapshot())
+      })
+  )
+
   it.effect("refuses new prompts after a rejected commit without calling the server", () =>
     Effect.gen(function* () {
       let sent = 0
@@ -938,6 +1106,11 @@ describe("client lifecycle", () => {
     })
   )
 })
+
+/** Until an accepted action's confirmation bound is running: its reply is in. */
+const awaitingConfirmation = TestClock.testClockWith((clock) =>
+  until(() => clock.stateUnsafe().sleeps.some(([deadline]) => deadline === 15_000))
+)
 
 function asyncListWrap(
   beforeStart: () => Promise<void> = () => Promise.resolve(),

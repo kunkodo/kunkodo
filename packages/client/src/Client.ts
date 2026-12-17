@@ -23,7 +23,6 @@ import {
   FeedUnavailable,
   waitFor,
   type Store,
-  type FeedStatus,
   feed,
   store,
   type Batch,
@@ -34,7 +33,10 @@ import {
 import { notifySafely } from "./notifySafely.ts"
 import {
   pendingPrompt,
+  permissionEntryId,
+  questionEntryId,
   Transcript,
+  userMessageEntryId,
   type PendingPromptEntry,
   type TranscriptEntry,
   type TranscriptStatus
@@ -85,14 +87,12 @@ export function withPendingAnswer(
 }
 
 interface Position {
-  /** Which fold the cursor counts in; 0 before any. A new fold restarts the count. */
-  readonly history: number
   readonly cursor: number
   readonly status: TranscriptStatus
   readonly inFlight: readonly TranscriptEntry[]
 }
 
-/** How long an accepted action waits for the feed to reach its cursor. */
+/** How long an accepted action waits for its own update to show. */
 const confirmationTimeout = "15 seconds"
 
 // The cache holds decoded values, including the protocol's open unions.
@@ -125,20 +125,14 @@ const isCheckpoint = Schema.is(
   })
 )
 
-function terminal(status: FeedStatus) {
-  return status === "stopped" || status === "failed" || status === "missing"
-}
-
 function transcript(
   sessionId: SessionId,
   seed: unknown,
   rows: Iterable<TranscriptEntry>,
-  nextHistory: () => number,
   list?: ReturnType<typeof sessionList>
 ) {
   let log: Transcript | undefined
   let storeId: string | undefined
-  let history = 0
   return (rpc: Manager) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -180,14 +174,11 @@ function transcript(
             seed.cursor <= seed.head &&
             seed.head <= headCursor
           log = resume ? Transcript.from(seed, rows) : new Transcript()
-          history = nextHistory()
           snapshot = !resume
         }
         const active = log
-        const fold = history
         const checkpoint = () => ({ ...active.checkpoint(), storeId })
         const position = () => ({
-          history: fold,
           cursor: active.cursor,
           status: active.status,
           inFlight: active.inFlight
@@ -307,15 +298,13 @@ function sessionView(
   reconnect?: Store<number>
 ) {
   let retired = false
-  let histories = 0
   const { collection: entries, state: progress } = feed<TranscriptEntry, Position>({
     runtime,
     wrap,
     id: "transcript:" + sessionId,
     getKey: (row) => row.id,
-    initial: { history: 0, cursor: 0, inFlight: [], status: { plans: {} } },
-    makeSource: (seed, rows) =>
-      transcript(sessionId, seed, rows, () => ++histories, wrap ? list : undefined),
+    initial: { cursor: 0, inFlight: [], status: { plans: {} } },
+    makeSource: (seed, rows) => transcript(sessionId, seed, rows, wrap ? list : undefined),
     reconnect,
     retired: () => retired
   })
@@ -333,66 +322,57 @@ function sessionView(
       state.set({ status, transcript: position.status })
   })
   const pending = store<readonly PendingAction[]>([])
-  async function optimistic<A extends { readonly cursor: number }, E>(
+  // The view can no longer show an action's update.
+  const gone = () =>
+    retired ||
+    entries.status === "cleaned-up" ||
+    entries.status === "error" ||
+    entries.status === "crashed" ||
+    progress.getSnapshot().status === "failed" ||
+    progress.getSnapshot().status === "missing"
+  async function optimistic<A, E>(
     action: PendingAction,
-    send: (rpc: Manager) => Effect.Effect<A, E>
+    send: (rpc: Manager) => Effect.Effect<A, E>,
+    /** Whether the transcript shows this action's own update. */
+    shows: (answer: A) => boolean
   ) {
     // A persisting TanStack mutation can delay the very sync commit that
     // confirms it. Keep guesses separate and pin the feed until confirmation.
-    const unavailable = () =>
-      retired ||
-      terminal(progress.getSnapshot().status) ||
-      entries.status === "cleaned-up" ||
-      entries.status === "error" ||
-      entries.status === "crashed"
-    if (unavailable()) throw new FeedUnavailable()
-    const subscription = entries.subscribeChanges(() => {})
+    if (gone() || progress.getSnapshot().status === "stopped") throw new FeedUnavailable()
+    let accepted: { readonly answer: A } | undefined
     let sent = false
-    let accepted: A | undefined
-    let lost = false
-    // A cursor only counts in the fold it was seen in. A replacement store or
-    // a regressed log starts a new fold, whose cursors say nothing about this
-    // action. Cleanup resets the published position, so keep the evidence
-    // from this fold until a reply arriving after cleanup tells us which
-    // cursor to check.
-    const initial = progress.getSnapshot().position
-    let history = initial.history
-    let observed = initial.cursor
     const confirmation = Promise.withResolvers<"confirmed" | "sent-but-unconfirmed">()
+    // Only the action's own update confirms it: a cursor number says nothing
+    // about which store or log it counts in. Anything that ends the wait
+    // otherwise leaves the action unconfirmed. A promise resolves once.
     const check = () => {
-      if (unavailable()) lost = true
-      const { history: current, cursor } = progress.getSnapshot().position
-      if (!lost && current !== 0) {
-        if (history === 0) history = current
-        if (current === history) observed = Math.max(observed, cursor)
-        else lost = true
-      }
       if (!accepted) return
-      if (observed >= accepted.cursor) confirmation.resolve("confirmed")
-      else if (lost) confirmation.resolve("sent-but-unconfirmed")
+      if (shows(accepted.answer)) confirmation.resolve("confirmed")
+      else if (gone()) confirmation.resolve("sent-but-unconfirmed")
     }
-    // Stop waiting once the reply is in: a feed that keeps retrying, or that
-    // reaches the cursor late, must not hold the action open.
+    // Watch before dispatch: the update, or cleanup, can come before the reply.
+    const subscription = entries.subscribeChanges(check)
+    const unwatchStatus = entries.on("status:change", check)
+    const unwatchFeed = progress.subscribe(check)
     const timer = new AbortController()
-    // Watch before dispatch: cleanup can happen while the reply is in flight.
-    const unsubscribe = progress.subscribe(check)
     pending.set([...pending.view.getSnapshot(), action])
     try {
       const answer = await runtime.runPromise(
         Effect.gen(function* () {
           const rpc = yield* AgentManagerClient
-          if (lost || unavailable()) return yield* new FeedUnavailable()
+          if (gone()) return yield* new FeedUnavailable()
           sent = true
           return yield* send(rpc)
         })
       )
-      accepted = answer
+      accepted = { answer }
       check()
-      runtime.runPromise(Effect.sleep(confirmationTimeout), { signal: timer.signal }).then(
-        () => confirmation.resolve("sent-but-unconfirmed"),
-        // Aborted once the action settles: nothing is left to resolve.
-        () => {}
-      )
+      // The bound, and also the end of waiting when the runtime is disposed
+      // or the timer interrupted.
+      const unconfirmed = () => confirmation.resolve("sent-but-unconfirmed")
+      runtime
+        .runPromise(Effect.sleep(confirmationTimeout), { signal: timer.signal })
+        .then(unconfirmed, unconfirmed)
       return { ...answer, confirmation: await confirmation.promise }
     } catch (cause) {
       if (sent && action.type === "pending_prompt")
@@ -400,10 +380,18 @@ function sessionView(
       throw cause
     } finally {
       timer.abort()
-      unsubscribe()
+      unwatchFeed()
+      unwatchStatus()
       pending.set(pending.view.getSnapshot().filter((item) => item !== action))
       notifySafely(() => subscription.unsubscribe())
     }
+  }
+  const resolved = (id: string, cursor: number) => {
+    const entry = entries.get(id)
+    return (
+      (entry?.type === "permission" || entry?.type === "question") &&
+      entry.resolution?.cursor === cursor
+    )
   }
   return {
     entries,
@@ -413,17 +401,23 @@ function sessionView(
     prompt: (input: Omit<Input<"PromptSession">, "sessionId">) => {
       const key = input.idempotencyKey ?? crypto.randomUUID()
       const payload = { ...input, sessionId, idempotencyKey: key }
-      return optimistic(pendingPrompt(key, input.prompt, Date.now()), (rpc) =>
-        rpc.PromptSession(payload)
+      return optimistic(
+        pendingPrompt(key, input.prompt, Date.now()),
+        (rpc) => rpc.PromptSession(payload),
+        ({ messageId }) => entries.get(userMessageEntryId(messageId))?.type === "user_message"
       )
     },
     resolvePermission: (input: Input<"ResolvePermissionRequest">) =>
-      optimistic({ type: "permission", input, timestamp: Date.now() }, (rpc) =>
-        rpc.ResolvePermissionRequest(input)
+      optimistic(
+        { type: "permission", input, timestamp: Date.now() },
+        (rpc) => rpc.ResolvePermissionRequest(input),
+        ({ cursor }) => resolved(permissionEntryId(input.requestId), cursor)
       ),
     resolveQuestion: (input: Input<"ResolveQuestionRequest">) =>
-      optimistic({ type: "question", input, timestamp: Date.now() }, (rpc) =>
-        rpc.ResolveQuestionRequest(input)
+      optimistic(
+        { type: "question", input, timestamp: Date.now() },
+        (rpc) => rpc.ResolveQuestionRequest(input),
+        ({ cursor }) => resolved(questionEntryId(input.requestId), cursor)
       )
   }
 }

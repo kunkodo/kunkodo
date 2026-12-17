@@ -62,17 +62,21 @@ backoff), so the package runs in browsers, Electron and Node alike.
   independently of the list. If a replacement store contains the same session id
   and a head at or beyond the applied cursor, a reconnect can carry forward the
   previous store's in-memory fold. Reopening the view after cleanup starts a
-  fresh fold.
+  fresh fold. That fold cannot confirm an action wrongly: confirmation goes by
+  the action's own update, not by a cursor.
 - **Client.ts** keeps a session list snapshot private until `caught_up`. The
   session feed has no marker, so sample `GetSession.headCursor` once per
   subscription. A session log is contiguous, list revisions can skip. Keep
   guesses separate from sync writes. A TanStack transaction waiting for the
   stream can hold back the commit it is waiting for. Refuse stale views before
-  dispatch. Losing the feed after server acceptance affects confirmation only. A
-  cursor confirms only in the fold it was seen in: a replacement store or a
-  regressed log starts a new fold, and an accepted action then resolves
-  `sent-but-unconfirmed`, as it does after 15 seconds without its cursor. Keep
-  the key on a failed prompt so a lost reply can be retried safely.
+  dispatch. Losing the feed after server acceptance affects confirmation only.
+  An action is `confirmed` only when the view's transcript contains its own
+  update (the prompt's `user_message` by `messageId`, an answer's resolution by
+  `requestId` and cursor); a cursor number alone never confirms. Anything else
+  resolves it `sent-but-unconfirmed`, once: 15 seconds, cleanup or retirement of
+  the view (even before its feed started), a failed or missing feed, a disposed
+  runtime or an interrupted timer. Don't add cursor or fold bookkeeping back.
+  Keep the key on a failed prompt so a lost reply can be retried safely.
 - **Transcript.ts** is deterministic and independent of Effect and TanStack.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep

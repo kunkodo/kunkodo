@@ -68,12 +68,16 @@ How `packages/client` carries out repo-scaffolding 0022.
   protocol, which its source marks internal: it must be checked again on any
   upgrade.
 - **Optimistic actions** (prompt, answering a permission or a question) are kept
-  in a store of their own and confirmed once the feed passes the cursor the call
-  returned (0008). The client refuses to send when the feed cannot confirm. Once
-  the Agent Manager has accepted, an action resolves as confirmed or as sent but
-  unconfirmed, never as failed; a prompt that may have been lost in transit
-  fails with its idempotency key, so a retry cannot send it twice. Nothing is
-  retried for the caller.
+  in a store of their own and confirmed only by their own update in the
+  transcript the view shows: a prompt by its `user_message` id, an answer by its
+  request's resolution at the cursor the call returned (0008). A cursor alone
+  never confirms, since a replaced store or a log still loading can show another
+  history's cursor. The client refuses to send when the feed cannot confirm.
+  Once the Agent Manager has accepted, an action resolves once, as confirmed or
+  as sent but unconfirmed, never as failed: unconfirmed after 15 seconds, or
+  when the view is cleaned up or its runtime disposed; a prompt that may have
+  been lost in transit fails with its idempotency key, so a retry cannot send it
+  twice. Nothing is retried for the caller.
 - **The connection's state** is `connecting`, `live`, `retrying` (also when
   nothing answers) or `unproven` with the step that failed (a wrong token or
   proof, 0012). A subscriber that throws is logged and cannot break a feed or
@@ -87,6 +91,10 @@ How `packages/client` carries out repo-scaffolding 0022.
 
 ## Options rejected
 
+- **Confirming by cursor alone,** counting an action confirmed once the feed
+  passed its cursor. A review found three ways a replaced store, a log still
+  loading or a disposed view gave a false confirmation or none at all; tracking
+  each fold's history to patch that kept finding more.
 - **TanStack's own optimistic transactions.** With persistence, a pending
   transaction holds back the commit from the feed that would confirm it.
 - **Rejecting an action that the Agent Manager accepted** when the feed is lost

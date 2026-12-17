@@ -163,6 +163,33 @@ describe("LoginShellPath", () => {
     })
   )
 
+  it.effect("gives a shell that framed its PATH in time its grace to exit, past the deadline", () =>
+    Effect.gen(function* () {
+      const { stdout, exit, killed, run } = fakeShell()
+      let aborted = false
+      const fiber = yield* Effect.forkChild(
+        loginShellPath(
+          (shell, args, env, signal, framed) => {
+            signal.addEventListener("abort", () => (aborted = true))
+            return run(shell, args, env, signal, framed)
+          },
+          "/bin/zsh",
+          {},
+          "5 seconds"
+        ),
+        { startImmediately: true }
+      )
+      yield* TestClock.adjust("4400 millis")
+      stdout.write(marked("/opt/homebrew/bin:/usr/bin"))
+      // Past the deadline, and within the grace: the shell lingers.
+      yield* TestClock.adjust("1 second")
+      assert.isFalse(aborted)
+      assert.deepStrictEqual(killed, [])
+      exit(0)
+      assert.deepStrictEqual(yield* Fiber.join(fiber), Option.some("/opt/homebrew/bin:/usr/bin"))
+    })
+  )
+
   it.effect("fails with the shell's name when it cannot run", () =>
     Effect.gen(function* () {
       const error = yield* loginShellPath(
@@ -238,7 +265,7 @@ describe("LoginShellPath", () => {
 
     it("stops reading at the frame, and answers by killing a shell that goes on", async () => {
       const { stdout, killed, run } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write(`noise ${marked("/a:/b")}`)
       assert.isTrue(stdout.destroyed)
       assert.strictEqual(stdout.listenerCount("data"), 0)
@@ -251,7 +278,7 @@ describe("LoginShellPath", () => {
 
     it("leaves alone a shell that exits after its answer", async () => {
       const { stdout, killed, exit, run } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write(marked("/a"))
       exit(0)
       assert.deepStrictEqual(pathIn(await answer), Option.some("/a"))
@@ -262,7 +289,7 @@ describe("LoginShellPath", () => {
 
     it("answers when the shell exits, though a helper it left holds stdout", async () => {
       const { stdout, exit, run } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write("no frame here")
       exit(0)
       // The pipe never closes: its other writer lives on.
@@ -274,7 +301,7 @@ describe("LoginShellPath", () => {
 
     it("takes no answer from a shell that exits non-zero after printing one", async () => {
       const { stdout, exit, run } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write(marked("/bad-path"))
       exit(9)
       assert.isTrue(Option.isNone(pathIn(await answer)))
@@ -282,7 +309,7 @@ describe("LoginShellPath", () => {
 
     it("takes no answer after a failed exit, though a helper prints one", async () => {
       const { stdout, exit, run } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write("partial")
       exit(1)
       assert.strictEqual(await answer, "")
@@ -294,7 +321,7 @@ describe("LoginShellPath", () => {
 
     it("ends a shell that is still going when the app quits", async () => {
       const { stdout, killed, run, processes } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.write(marked("/a"))
       assert.strictEqual(processes.size, 1)
       // Quitting within the grace period.
@@ -308,7 +335,7 @@ describe("LoginShellPath", () => {
 
     it("answers at once when the shell exits and its pipe closes, and keeps no timer", async () => {
       const { stdout, exit, run, processes } = fakeShell()
-      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal, () => {})
       stdout.end("bye")
       exit(0)
       await vi.advanceTimersByTimeAsync(0)
@@ -319,7 +346,7 @@ describe("LoginShellPath", () => {
 
     it("fails when the shell cannot start", async () => {
       const { child, run } = fakeShell()
-      const answer = run("/bin/nosh", [], {}, new AbortController().signal)
+      const answer = run("/bin/nosh", [], {}, new AbortController().signal, () => {})
       child.emit("error", new Error("ENOENT"))
       const failure = await answer.then(
         () => undefined,
