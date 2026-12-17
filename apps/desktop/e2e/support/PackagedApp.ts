@@ -205,7 +205,11 @@ export const startPackagedApp = Effect.fn("startPackagedApp")(function* (
         const ended = yield* until(Effect.sync(() => !running(started))).pipe(
           Effect.timeoutOption("10 seconds")
         )
-        if (ended._tag === "None") started.kill("SIGKILL")
+        if (ended._tag === "None") {
+          started.kill("SIGKILL")
+          // Only once it has gone can it start nothing more.
+          yield* until(Effect.sync(() => !running(started))).pipe(Effect.timeoutOption("5 seconds"))
+        }
       })
   )
   return {
@@ -255,17 +259,3 @@ export const openPackagedApp = Effect.fn("openPackagedApp")(function* (
   )
   return { ...started, browser, page } satisfies RunningPackagedApp
 })
-
-/** The command lines of every process that this user can see. */
-export const processes = attempt(
-  "list the processes",
-  () =>
-    new Promise<ReadonlyArray<string>>((done, fail) => {
-      const ps = spawn("ps", ["-A", "-o", "args="], { stdio: ["ignore", "pipe", "ignore"] })
-      let listing = ""
-      ps.stdout.setEncoding("utf8")
-      ps.stdout.on("data", (chunk: string) => (listing += chunk))
-      ps.on("error", fail)
-      ps.on("close", () => done(listing.split("\n")))
-    })
-)

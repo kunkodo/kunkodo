@@ -27,8 +27,9 @@ How `packages/ui` builds the shell around the chat (0001).
 - **Routes** with TanStack Router 1.171.0, declared in code, on hash history:
   home, projects, a project's new session, a session, settings. TanStack Query
   5.108.7 serves the one-off calls (repo-scaffolding 0022); everything is asked
-  again when the connection comes back. Agent options, status and defaults are
-  prefetched only on entering the new-session and settings pages.
+  again when the connection comes back. Each agent's status is read by the shell
+  itself, for the warning that an agent cannot start sessions; options and
+  defaults are prefetched only on entering the new-session and settings pages.
 - **The sidebar** (resizable, its width remembered) lists projects by name and
   their sessions newest first, each as working, needs input or idle. Needs input
   means the session's state says so, or a permission or question is pending.
@@ -47,7 +48,9 @@ How `packages/ui` builds the shell around the chat (0001).
   and a click opens that session.
 - **The Agent Manager keeps each agent's status for 30 seconds,** with one check
   at a time per agent, since a status check of Codex starts its app-server.
-  Failures are not kept, and creating a session checks afresh.
+  Failures are not kept, and creating a session checks afresh. A model list from
+  the fallback, used when the agent cannot list its models, is kept 30 seconds
+  too, so that the next read tries the agent again.
 - **Focus:** after navigation the new page's heading takes the keyboard; a
   pending button keeps it; a session just created shows as loading for up to
   five seconds until the list brings its row, rather than as missing.
@@ -58,7 +61,7 @@ How `packages/ui` builds the shell around the chat (0001).
 - **On desktop,** a folder picker fills a project's path, through one narrow,
   sender-checked preload function.
 - **Version comparison** lives in `packages/protocol`, shared by the Agent
-  Manager and the page.
+  Manager, the desktop app and the page; nothing compares versions as strings.
 
 ## Options rejected
 

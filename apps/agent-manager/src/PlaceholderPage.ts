@@ -3,8 +3,8 @@ import { createHash } from "node:crypto"
 
 /**
  * What the Agent Manager shows a browser (client decision 0002): that it runs,
- * and that the desktop app is its client. It is all there is to see without
- * the token, so it says nothing of the engineer's work, and it runs nothing.
+ * and that the desktop app is its client. Anyone can load it, without the
+ * token, so it says nothing of the engineer's work, and it runs nothing.
  */
 
 const style = `
@@ -46,7 +46,7 @@ export const pageHtml = `<!doctype html>
 </html>
 `
 
-/** The only path that is served without the token (`ConnectionGuard`). */
+/** One of the two paths served without the token (`ConnectionGuard`); the other is the challenge's. */
 export const pagePath = "/"
 
 /**

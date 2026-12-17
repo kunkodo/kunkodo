@@ -919,10 +919,18 @@ const open = (cli: CodexCli) =>
       const requested = yield* validateConfig(next)
       if (closed) return yield* exited()
       const model = next.model ?? config.model
-      // Where the machine's managed settings rule a mode out, the old one stays.
+      // Where the machine's managed settings rule a mode out, the old one
+      // stays, and the session says so, as Claude's does.
       const before = config
+      const refused = !allowed(requested)
+      if (refused)
+        messages.notice(
+          "warning",
+          `The mode "${requested}" is not available here`,
+          `Codex stays in "${config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
+        )
       changed({
-        mode: allowed(requested) ? requested : config.mode,
+        mode: refused ? config.mode : requested,
         ...(model ? { model } : {})
       })
       // Codex takes a config with a turn. The user must not think that a

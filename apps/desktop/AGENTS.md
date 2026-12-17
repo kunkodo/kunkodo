@@ -70,22 +70,24 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   `readClientToken` each time. The page keeps it `Redacted`. Never log it.
 - **IPC** (`src/main/DesktopIpc.ts`, `src/shared/channels.ts`). Every handler
   takes requests only from a frame at `kunkodo://app`, and only of the shape
-  that the preload sends (Schema). The SQLite store's requests (`fromAppOnly`)
-  are checked as far as concerns us: one of the client's collection ids
-  (`projects`, `sessions`, `transcript:<uuid>`, `src/shared/collections.ts`),
-  the `sync-present` mode and the cache's version; the rest of them is
-  TanStack's protocol, which its package checks. The window stays
-  `contextIsolation: true`, `sandbox: true`; it navigates nowhere else, opens no
-  windows, and is granted no permission, by request or by check. The folder
-  picker (`pickFolder`) opens the system's dialog and returns only an absolute
-  path, or nothing. Two functions reach beyond the window, each after the page
-  asked the engineer to confirm: `openExternal` opens an `http:` or `https:`
-  address (no credentials, at most 2,081 characters, re-serialised by `URL`) in
-  the system's browser, loopback included, so that an agent's
-  `http://localhost:…` works; `copyText` writes at most 65,536 characters to the
-  clipboard. Neither grants the page a browser permission. Anything the context
-  bridge hands the page is a copy: a store that crosses it needs `bridgedStore`
-  before React reads it.
+  that the preload sends (Schema). The Agent Manager's status, as the main
+  process sees it, reaches the page as a store of the preload's: it asks for it
+  once (`agentManagerStatus`), and the main process sends each change
+  (`agentManagerStatusChanged`). The SQLite store's requests (`fromAppOnly`) are
+  checked as far as concerns us: one of the client's collection ids (`projects`,
+  `sessions`, `transcript:<uuid>`, `src/shared/collections.ts`), the
+  `sync-present` mode and the cache's version; the rest of them is TanStack's
+  protocol, which its package checks. The window stays `contextIsolation: true`,
+  `sandbox: true`; it navigates nowhere else, opens no windows, and is granted
+  no permission, by request or by check. The folder picker (`pickFolder`) opens
+  the system's dialog and returns only an absolute path, or nothing. Two
+  functions reach beyond the window, each after the page asked the engineer to
+  confirm: `openExternal` opens an `http:` or `https:` address (no credentials,
+  at most 2,081 characters, re-serialised by `URL`) in the system's browser,
+  loopback included, so that an agent's `http://localhost:…` works; `copyText`
+  writes at most 65,536 characters to the clipboard. Neither grants the page a
+  browser permission. Anything the context bridge hands the page is a copy: a
+  store that crosses it needs `bridgedStore` before React reads it.
 - **The SQLite store** (`src/main/CollectionStore.ts`). TanStack DB's
   persistence core over `node:sqlite` (`NodeSqliteDriver.ts`), no native module,
   in `desktop/collections.sqlite`. A file there that is no database is moved

@@ -59,8 +59,9 @@ export interface HostConfig {
   readonly agentManagerUrl: string
   /**
    * The client token (client decision 0004), asked for before each
-   * connection, since it changes when the Agent Manager restarts. It
-   * rejects when the host has none to give.
+   * connection: an Agent Manager that starts makes a new one when the file is
+   * missing, malformed or open to others. It rejects when the host has none
+   * to give.
    */
   readonly clientToken: () => Promise<string>
   /** Keeps the collections in a store of the host's, such as SQLite (client 0013). */

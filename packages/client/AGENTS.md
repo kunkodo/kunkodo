@@ -36,8 +36,8 @@ backoff), so the package runs in browsers, Electron and Node alike.
     dies in between and another program takes its port, that program gets the
     WebSocket and the calls that the client had waiting, with what they carry,
     such as a prompt. It cannot use the client's proof: that is for a nonce of
-    the process that died. Closing the gap needs the WebSocket itself to be
-    authenticated, which a page cannot do without TLS.
+    the process that died. Closing the gap needs a proof on the WebSocket
+    itself, from the Agent Manager, before the client sends any call on it.
 - **Connection state.** An unanswered challenge, timeout or failed socket
   reports `retrying`. A token failure, malformed response or wrong proof gives
   `unproven` with its step. Keep retrying in both cases. Report each attempt
@@ -55,11 +55,14 @@ backoff), so the package runs in browsers, Electron and Node alike.
   receipt. A disconnect keeps the fold alive. Cleanup interrupts the stream and
   a new sync run needs a new fold. Await baseline hydration before reading
   metadata. Check the store id against a live list before resuming a cached
-  transcript. Never retry a mutation automatically. **Accepted in-memory
-  limit.** Without a persistence wrapper the transcript can run independently of
-  the list. If a replacement store contains the same session id and a head at or
-  beyond the applied cursor, a reconnect can carry forward the previous store's
-  in-memory fold. Reopening the view after cleanup starts a fresh fold.
+  transcript. A rejected session-list or projects commit fails that sync run;
+  after the backoff, the feed reloads with a fresh snapshot. Transcripts wait
+  for the list meanwhile. Never retry a mutation automatically. **Accepted
+  in-memory limit.** Without a persistence wrapper the transcript can run
+  independently of the list. If a replacement store contains the same session id
+  and a head at or beyond the applied cursor, a reconnect can carry forward the
+  previous store's in-memory fold. Reopening the view after cleanup starts a
+  fresh fold.
 - **Client.ts** keeps a session list snapshot private until `caught_up`. The
   session feed has no marker, so sample `GetSession.headCursor` once per
   subscription. A session log is contiguous, list revisions can skip. Keep

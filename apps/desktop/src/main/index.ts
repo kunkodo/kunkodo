@@ -192,12 +192,17 @@ supervisor.status.subscribe(() => {
 const setMenu = () =>
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
-      menuTemplate(process.platform, app.getName(), {
-        // Each says in the status what went wrong; only a bug gets here.
-        stopAgentManager: () => void runtime.runPromise(supervisor.stop).catch(console.error),
-        startAgentManager: () => void runtime.runPromise(supervisor.start).catch(console.error),
-        quit: () => app.quit()
-      })
+      menuTemplate(
+        process.platform,
+        app.getName(),
+        {
+          // Each says in the status what went wrong; only a bug gets here.
+          stopAgentManager: () => void runtime.runPromise(supervisor.stop).catch(console.error),
+          startAgentManager: () => void runtime.runPromise(supervisor.start).catch(console.error),
+          quit: () => app.quit()
+        },
+        app.isPackaged
+      )
     )
   )
 

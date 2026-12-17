@@ -276,6 +276,7 @@ function sessionList(runtime: Runtime, wrap?: WrapCollection, reconnect?: Store<
     initial: undefined,
     makeSource: (seed) => (rpc, after) =>
       summaries(rpc, after ?? (Schema.is(SessionListCursor)(seed) ? seed : undefined)),
+    reloadOnCommitFailure: true,
     reconnect
   })
 }
@@ -441,6 +442,7 @@ export function clientFromRuntime(
         Stream.mapEffect(() => rpc.ListProjects({ includeRemoved: true })),
         Stream.map((rows) => ({ rows, position: null, ready: true, snapshot: true }))
       ),
+    reloadOnCommitFailure: true,
     reconnect
   })
   function call<A, E>(send: (rpc: Manager) => Effect.Effect<A, E>, signal?: AbortSignal) {

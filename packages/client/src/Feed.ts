@@ -103,6 +103,7 @@ interface FeedOptions<Row, Position> {
   ) => (rpc: Manager, after: Position) => Stream.Stream<Batch<Row, Position>, FeedError>
   reconnect?: Store<number> | undefined
   retired?: () => boolean
+  reloadOnCommitFailure?: boolean
 }
 
 const initialDelay = 250
@@ -116,12 +117,14 @@ export function feed<Row extends object, Position>({
   initial,
   makeSource,
   reconnect,
-  retired
+  retired,
+  reloadOnCommitFailure
 }: FeedOptions<Row, Position>) {
   const state = store<{ readonly status: FeedStatus; readonly position: Position }>({
     status: "connecting",
     position: initial
   })
+  let retryWithSnapshot: number | undefined
   const options: Options<Row> = {
     id,
     getKey,
@@ -138,11 +141,27 @@ export function feed<Row extends object, Position>({
         const persistence = metadata?.persistence
         let position = initial
         let ready = false
-        let delay = initialDelay
+        let delay = retryWithSnapshot ?? initialDelay
+        const freshSnapshot = retryWithSnapshot !== undefined
+        retryWithSnapshot = undefined
+        let attempt = reconnect?.getSnapshot()
         let syntheticReadyAt: bigint | undefined
         const disconnected = new FeedDisconnected()
         const publish = (status: FeedStatus) => state.set({ status, position })
         publish("connecting")
+
+        const backOff = Effect.gen(function* () {
+          if (reconnect) {
+            const wake = yield* waitFor(reconnect, (epoch) => epoch !== attempt).pipe(
+              Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.void })
+            )
+            if (wake !== undefined) {
+              delay = initialDelay
+              return
+            }
+          } else yield* Effect.sleep(delay)
+          delay = Math.min(delay * 2, 8000)
+        })
 
         const apply = Effect.fnUntraced(function* (batch: Batch<Row, Position>) {
           if (signal.aborted) return
@@ -187,6 +206,7 @@ export function feed<Row extends object, Position>({
             })
           const evidence = persistence?.resumeSnapshot
           const trusted =
+            !freshSnapshot &&
             (!evidence ||
               (evidence.getKeySetEvidence()?.status === "consistent" &&
                 evidence.getSourceProgressCompatible?.() !== false)) &&
@@ -196,7 +216,7 @@ export function feed<Row extends object, Position>({
             params.collection.base.values()
           )
           while (!signal.aborted) {
-            const attempt = reconnect?.getSnapshot()
+            attempt = reconnect?.getSnapshot()
             syntheticReadyAt = undefined
             const result = yield* Stream.runForEach(open(rpc, position), apply).pipe(Effect.result)
             if (signal.aborted) return
@@ -220,18 +240,27 @@ export function feed<Row extends object, Position>({
             }
             if (ready) params.reportError(disconnected)
             publish("retrying")
-            if (reconnect) {
-              const wake = yield* waitFor(reconnect, (epoch) => epoch !== attempt).pipe(
-                Effect.timeoutOrElse({ duration: delay, orElse: () => Effect.void })
-              )
-              if (wake !== undefined) {
-                delay = initialDelay
-                continue
-              }
-            } else yield* Effect.sleep(delay)
-            delay = Math.min(delay * 2, 8000)
+            yield* backOff
           }
-        })
+        }).pipe(
+          Effect.catchTag(
+            "CommitFailed",
+            Effect.fnUntraced(function* (error) {
+              // Read afresh each time: the status can change while this waits.
+              const crashed = () => params.collection.status === "crashed"
+              if (!reloadOnCommitFailure || crashed()) return yield* error
+              // Stop this sync run. Its rows and checkpoint may disagree.
+              params.fail(error)
+              publish("failed")
+              yield* backOff
+              if (signal.aborted || crashed()) return
+              retryWithSnapshot = delay
+              // Reload retires this run and starts a new one. That run reports
+              // its own failure and decides whether to try again.
+              void params.collection.reload().catch(() => {})
+            })
+          )
+        )
         const running = runtime.runPromise(follow, { signal }).catch((error) => {
           if (signal.aborted) return
           publish(error instanceof SessionNotFound ? "missing" : "failed")

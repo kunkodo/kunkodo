@@ -53,19 +53,23 @@ How the session page shows and drives a session.
   cards answer a whole batch or dismiss it. Each answer shows as sending,
   confirmed, sent but unconfirmed, or failed (0013). A pending plan approval
   shows the plan once; Claude's `ExitPlanMode` and `AskUserQuestion` rows are
-  hidden where their card shows them.
+  hidden where their card shows them. Plan approval is Claude's alone for now:
+  Codex's plan mode asks for none, so a Codex plan shows without approve and
+  reject (planned).
 - **The message box** sends with an idempotency key; a failed prompt keeps its
   text and is retried with the same key. Prompts waiting for the turn are
   listed, rebuilt from the session's log and kept in the cache's checkpoint;
   cancelling says that it also drops them. The notices that report dropped
   prompts are defined once, in `packages/protocol`, for the Agent Manager and
-  the client.
+  the client. Their titles are protocol: changing one raises the Agent Manager's
+  minor version (0014).
 - **Links** in agent output: only `http:` and `https:` addresses are links. Each
   opens through a confirm dialog, then through a desktop function that opens it
   in the system's browser, loopback included, so that an agent's
-  `http://localhost:…` works. A second function copies a link. A link to
-  anything else keeps no target and does not look like a link. Raw HTML and
-  images are not rendered.
+  `http://localhost:…` works; addresses longer than 2,081 characters are
+  refused, Windows' limit for opening one. A second function copies a link. A
+  link to anything else keeps no target and does not look like a link. Raw HTML
+  and images are not rendered.
 - **Screen readers** hear, through one polite live region, a finished message, a
   new request or question, and notices; not history, not each token.
 - **The look** follows the system's light or dark setting. The chat is loaded
@@ -80,8 +84,10 @@ How the session page shows and drives a session.
 
 - **Highlighting an open block on every update.** In the built app a 330-line
   block kept the window frozen 98% of the time while it streamed.
-- **Highlighting in a Web Worker.** It moves tokenizing off the main thread but
-  not rebuilding the highlighted DOM, which was most of the cost.
+- **Highlighting in a Web Worker** (0003 planned it if profiling showed the
+  need; profiling showed the cost elsewhere, so this replaces that). It moves
+  tokenizing off the main thread but not rebuilding the highlighted DOM, which
+  was most of the cost.
 - **`@pierre/diffs`' own components.** They bring their own highlighter and
   styling, which the strict content policy refuses.
 - **Applying a model or mode as soon as it is chosen.** A looser mode would take
@@ -89,8 +95,8 @@ How the session page shows and drives a session.
 - **A waiting list kept by the app from what it sent.** It would be lost on a
   reload, and miss prompts sent from another client.
 - **A new RPC for the waiting list.** A protocol change for what the log already
-  says; carrying the message id on the dispatching update is a cleaner later
-  step.
+  says; carrying the message id on the dispatching update, and the ids of
+  dropped prompts, is a cleaner later step.
 - **Streamdown's own link actions.** They use `window.open` and the browser's
   clipboard, which the desktop app rightly refuses, so both did nothing.
 - **Refusing loopback addresses.** An agent pointing at a dev server it started

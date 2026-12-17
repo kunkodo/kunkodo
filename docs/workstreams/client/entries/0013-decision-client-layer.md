@@ -33,9 +33,11 @@ How `packages/client` carries out repo-scaffolding 0022.
   `packages/ui`, which uses it.
 - **One adapter** turns an Effect stream into a TanStack collection: each batch
   is one `begin`/`write`/`commit`, and the cursor moves only once the commit is
-  confirmed. A rejected commit ends the feed until it is reloaded; anything else
-  is retried, waiting 250 ms doubling to 8 s, and at once when the connection
-  comes back. The wait shrinks back once a caught-up feed has stayed open.
+  confirmed. A rejected commit ends a transcript's feed until it is reloaded;
+  the session list and projects reload themselves from a fresh snapshot after
+  the same wait. Anything else is retried, waiting 250 ms doubling to 8 s, and
+  at once when the connection comes back. The wait shrinks back once a caught-up
+  feed has stayed open.
 - **Collections:** `projects`, `sessions` (the list feed, 0010) and
   `transcript:<sessionId>`, whose ids become SQLite tables in step 6.
 - **The session feed resumes after the last applied cursor,** without gaps or
@@ -46,7 +48,9 @@ How `packages/client` carries out repo-scaffolding 0022.
   once, as a snapshot (replacing every row) or as changes.
 - **Projects** are read whole when subscribed, on reconnecting and after the
   client's own project calls. There is no project feed (0010), so a change from
-  another client shows on the next reconnect.
+  another client shows on the next reconnect. A session that names a project the
+  client does not know does not refresh projects yet; it is planned, with the
+  project feed.
 - **The transcript** is one pure, incremental fold of a session's updates.
   Pieces are joined by message id, a message and a thought with the same id kept
   apart. A message is finished once the agent moves on to another message or a

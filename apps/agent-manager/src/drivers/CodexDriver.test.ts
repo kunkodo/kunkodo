@@ -754,7 +754,7 @@ test("no mode goes by a mixture of settings", (codex, driver) =>
 const rule = (codex: TestCodex, requirements: Schema.JsonObject) => {
   codex.replies["configRequirements/read"] = () => ({ result: { requirements } })
 }
-test("keeps a mode that the machine's list of reviewers rules out", (codex, driver) =>
+test("shows a notice and keeps the old mode when Codex requirements rule out a change", (codex, driver) =>
   Effect.gen(function* () {
     for (const [requirements, refused] of [
       [{ allowedApprovalsReviewers: ["user"] }, "auto"],
@@ -764,6 +764,17 @@ test("keeps a mode that the machine's list of reviewers rules out", (codex, driv
       rule(codex, requirements)
       const session = yield* driver.open(openOptions)
       assert.equal((yield* session.setConfig({ mode: refused })).mode, "workspace")
+      yield* session.startTurn(turn)
+      codex.complete()
+      assert.deepStrictEqual(notices(yield* untilEnd(session)), [
+        {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: `The mode "${refused}" is not available here`,
+          description:
+            'Codex stays in "workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
+        }
+      ])
     }
     // Codex does not tell every client about reviewers.
     rule(codex, { allowedSandboxModes: ["workspace-write"] })

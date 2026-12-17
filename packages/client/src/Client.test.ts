@@ -839,10 +839,11 @@ describe("client lifecycle", () => {
 
 function asyncListWrap(
   beforeStart: () => Promise<void> = () => Promise.resolve(),
-  rejectCommit: () => boolean = () => false
+  rejectCommit: () => boolean = () => false,
+  id = "sessions"
 ): WrapCollection {
   return (options) => {
-    if (options.id !== "sessions") return options
+    if (options.id !== id) return options
     return {
       ...options,
       sync: {
@@ -858,7 +859,7 @@ function asyncListWrap(
                 const receipt = params.commit(signal)
                 if (!rejectCommit()) return receipt
                 return Promise.resolve(receipt).then(() => {
-                  throw new Error("list write failed")
+                  throw new Error("collection write failed")
                 })
               }
             })
@@ -936,7 +937,7 @@ describe("resuming a collection", () => {
     })
   )
 
-  it.effect("recovers transcripts after a list commit is rejected and the list reloads", () =>
+  it.effect("recovers transcripts by retrying a rejected session-list commit", () =>
     Effect.gen(function* () {
       const updates = yield* Queue.unbounded<SessionListUpdate>()
       let lists = 0
@@ -972,11 +973,13 @@ describe("resuming a collection", () => {
 
       const waiting = client.session(SessionId.make("01960000-1111-7111-8111-111111111199"))
       waiting.entries.startSyncImmediate()
-      yield* TestClock.adjust(250)
+      yield* TestClock.adjust(249)
+      assert.strictEqual(lists, 1)
       assert.strictEqual(waiting.state.getSnapshot().status, "connecting")
       assert.strictEqual(session.state.getSnapshot().status, "retrying")
       reject = false
-      yield* Effect.tryPromise(() => client.sessions.reload())
+      yield* TestClock.adjust(1)
+      yield* until(() => lists === 2)
       yield* until(
         () =>
           session.state.getSnapshot().status === "live" &&
@@ -986,6 +989,31 @@ describe("resuming a collection", () => {
       for (const view of [session, waiting]) {
         assert.deepInclude(view.entries.base.get("message:answer"), { content: [text("new")] })
       }
+    })
+  )
+
+  it.effect("retries a failed projects sync with increasing backoff", () =>
+    Effect.gen(function* () {
+      let reads = 0
+      const { client } = yield* fakeManager(
+        {
+          ListProjects: () =>
+            Effect.succeed([{ id: projectId, name: String(++reads), path: "/src", createdAt: 0 }])
+        },
+        asyncListWrap(undefined, () => reads < 3, "projects")
+      )
+      client.projects.startSyncImmediate()
+      yield* until(() => client.projectState.getSnapshot().status === "failed")
+      yield* TestClock.adjust(249)
+      assert.strictEqual(reads, 1)
+      yield* TestClock.adjust(1)
+      yield* until(() => reads === 2 && client.projectState.getSnapshot().status === "failed")
+      yield* TestClock.adjust(499)
+      assert.strictEqual(reads, 2)
+      yield* TestClock.adjust(1)
+      yield* until(() => client.projectState.getSnapshot().status === "live")
+      assert.strictEqual(reads, 3)
+      assert.strictEqual(client.projects.get(projectId)?.name, "3")
     })
   )
 

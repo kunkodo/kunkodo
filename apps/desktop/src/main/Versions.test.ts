@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { atLeast } from "@kunkodo/protocol"
 import { isOlder } from "./Versions.ts"
 
 describe("isOlder", () => {
@@ -38,6 +39,20 @@ describe("isOlder", () => {
     // ASCII order, not a locale's: capitals come first.
     expect(isOlder("1.0.0-BETA", "1.0.0-alpha")).toBe(true)
     expect(isOlder("1.0.0-alpha", "1.0.0-BETA")).toBe(false)
+  })
+
+  it("agrees with the Agent Manager's check of a CLI's version", () => {
+    for (const [version, required] of [
+      ["2.1.326-beta", "2.1.326"],
+      ["2.1.327-beta", "2.1.326"],
+      ["2.1.326", "2.1.326"],
+      ["0.10.0", "0.9.0"],
+      ["0.9.0", "0.10.0"]
+    ] as const)
+      expect({ version, isOlder: isOlder(version, required) }).toEqual({
+        version,
+        isOlder: !atLeast(version, required)
+      })
   })
 
   it("ignores build metadata", () => {

@@ -9,7 +9,7 @@ import { Config, Context, Effect, Layer, Schema } from "effect"
  */
 export const AllowedOrigin = Schema.String.check(
   Schema.isPattern(/^(?!file:)[a-z][a-z0-9+.-]*:\/\/[^\s/A-Z]+$/, {
-    expected: "an origin such as http://localhost:5173, without a path, and not null or file://"
+    expected: "an origin such as https://client.example, without a path, and not null or file://"
   })
 )
 

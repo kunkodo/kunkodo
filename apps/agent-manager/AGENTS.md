@@ -87,8 +87,8 @@ its client (client decision 0002). Settings come from `Config`
     clients dial `127.0.0.1`, never `localhost`.
   - `null` and `file://` are refused, and cannot be allowed: they do not say
     which page is asking. The Agent Manager's own origin is refused too: its
-    page has no script. The desktop app's development server needs its origin,
-    such as `http://localhost:5173`, in the list.
+    page has no script. The desktop app's page is at `kunkodo://app` in
+    development too, so no other origin needs to be in the list for it.
   - A page asks for the challenge with `fetch`, from another origin, so that
     answer names the page's origin (`Access-Control-Allow-Origin`) once the
     guard has let it through. The page's own `Content-Security-Policy` has to

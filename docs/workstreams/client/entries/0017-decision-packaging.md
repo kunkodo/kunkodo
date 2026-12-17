@@ -33,7 +33,9 @@ build in CI).
   (not `build`, so the ordinary build stays fast). It makes a zip of
   `Kunkodo.app` for the Mac's own architecture, and on Linux a tarball. The
   archive holds only the built app; the Agent Manager's single-file build is
-  unpacked beside it, since Electron's Node runs it.
+  unpacked beside it, since Electron's Node runs it. electron-builder's
+  Windows-installer peer, electron-winstaller, may not run its install script,
+  which picks a 7-Zip binary for the host: nothing is packaged for Windows.
 - **Never signed:** no identity, and discovery of identities turned off, so the
   build cannot pick up a certificate in the engineer's keychain; the app is only
   ad hoc signed, as macOS on Apple silicon requires. A copy built on the Mac
@@ -44,6 +46,8 @@ build in CI).
   are off; the app loads only from its archive, and the archive's integrity is
   checked. Cookie encryption stays off: the app keeps no cookies, and on an
   unsigned app it would ask for the keychain after every rebuild.
+- **The packaged app's View menu** has no developer tools; a development build
+  keeps them. The desktop app's version follows the Agent Manager's, 0.1.0.
 - **Remote debugging is refused in the packaged app:** its switches are removed
   before Electron is ready, unless a test-only variable allows them. A debugging
   port on loopback would let another user of the machine drive the page that
@@ -54,7 +58,9 @@ build in CI).
   closed and the shell ended a second after it has answered, or after five
   seconds without an answer, also when the app quits meanwhile. The result goes
   first, then the app's own PATH and common folders such as Homebrew's; if the
-  shell fails, those remain. The Agent Manager, its agents and git get it.
+  shell fails, those remain. The Agent Manager, its agents and git get it. Only
+  PATH is taken: variables set in shell profiles, such as API keys or
+  `CODEX_HOME`, are not, so the agents see what launchd gives the app (backlog).
 - **Tests:** the packaged app is checked by a test that launches the real
   executable on a temporary data directory: the archive's contents, the fuses
   read from the binary, that it serves itself from `kunkodo://app` and runs the

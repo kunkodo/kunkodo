@@ -33,7 +33,9 @@ How the desktop app carries out 0002.
   checked after resolving links, so nothing outside the renderer is served.
   Every IPC handler checks that the sender is that page (scheme and host, since
   `URL.origin` is `"null"` for custom schemes), and validates what it receives.
-  Navigation, new windows and every permission are refused.
+  Navigation, new windows and every permission are refused, clipboard writes
+  from the page included; copying goes through the main process instead
+  (planned: allowing the page's own clipboard writes).
 - **In development** the scheme proxies to electron-vite's dev server, at a
   fixed local address, refusing redirects; the production build does not contain
   the proxy. An unpackaged app uses its own data root (`<default>-development`)
@@ -44,10 +46,10 @@ How the desktop app carries out 0002.
   nobody there; a slow answer is waited for.
 - **Starting it:** the Agent Manager bundled with the app, as a detached process
   run by Electron's own Node, so that it outlives the app, with its output in a
-  private log in its data directory. On Linux it is started through a shell that
-  first closes the descriptors Electron leaves open. One that exits because an
-  old one still holds the database is started again, up to five times, a second
-  apart.
+  private log in its data directory, with no size limit yet (planned). On Linux
+  it is started through a shell that first closes the descriptors Electron
+  leaves open. One that exits because an old one still holds the database is
+  started again, up to five times, a second apart.
 - **Replacing an older one** (0008): through a new authenticated `Shutdown` RPC,
   which stops it as SIGTERM does; then the app waits for the port to refuse
   connections. A running turn is cut off, and shows as interrupted at the next
@@ -71,7 +73,12 @@ How the desktop app carries out 0002.
   cache.
 - **Closing the window hides it,** on every platform, and a second launch shows
   it (one instance per data directory). Notifications and the dock badge are two
-  narrow preload functions. The menu has Stop and Start Agent Manager, and Quit.
+  narrow preload functions. On Linux and Windows there is no tray icon yet
+  (planned), so a hidden window is shown again only by launching the app a
+  second time. A third reads, and a push keeps current, what the main process is
+  doing about the Agent Manager (finding, starting, replacing, stopped, or
+  failed and why), so the page can say so while it cannot connect. The menu has
+  Stop and Start Agent Manager, and Quit.
 - **Bundling:** the main process and preload are bundled whole, and the Agent
   Manager's single-file build is copied into the app; step 9 must keep it
   unpacked from the archive and keep Electron's run-as-Node fuse on.

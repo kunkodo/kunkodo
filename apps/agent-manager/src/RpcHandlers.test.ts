@@ -220,12 +220,12 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
       assert.strictEqual(yield* fails, "InvalidConfigOption")
 
       const ready = driver.agentStatus
-      driver.agentStatus = { found: false, requiredVersion: "1", loggedIn: false }
+      driver.agentStatus = { found: false, requiredVersion: "1.0.0", loggedIn: false }
       assert.strictEqual(yield* fails, "AgentCliMissing")
-      const found = { found: true, path: "/fake/claude", requiredVersion: "2" } as const
-      driver.agentStatus = { ...found, version: "1", loggedIn: true }
+      const found = { found: true, path: "/fake/claude", requiredVersion: "2.0.0" } as const
+      driver.agentStatus = { ...found, version: "1.0.0", loggedIn: true }
       assert.strictEqual(yield* fails, "AgentCliTooOld")
-      driver.agentStatus = { ...found, version: "2", loggedIn: false }
+      driver.agentStatus = { ...found, version: "2.0.0", loggedIn: false }
       assert.strictEqual(yield* fails, "AgentNotLoggedIn")
       driver.agentStatus = ready
 

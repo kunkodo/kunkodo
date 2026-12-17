@@ -135,5 +135,27 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   0010).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
   only; Chromatic shows both (0007).
+- **The login shell's other variables** for the packaged app: it takes only
+  PATH, so API keys, Bedrock settings or `CODEX_HOME` set in a shell profile do
+  not reach the agents when the app is opened from Finder (0017).
+- **Codex requests Kunkodo cannot ask about yet:** a request for more
+  permissions, a command that asks for more than it shows, and Codex's dynamic
+  tool calls are declined, with a notice for the first two. Claude has no
+  counterpart to these today; when Codex's are answerable, they get cards like
+  Claude's.
+- **Plan approval for Codex.** Claude's plan mode ends in a plan the engineer
+  approves; Codex's ends with a plan and no request, so its plan shows without
+  approve and reject (0016).
+- **Claude in CI's end-to-end tests.** CI drives a stand-in Codex app-server; a
+  stand-in for Claude's SDK would let the same flows run for both.
+- **Small fixes found by the final review:** a notice can miss changes merged
+  into one update; `ListPendingQuestionRequests` has no caller in the client
+  yet; Claude's `plan` mode description lacks Codex's caveat; a model
+  description cut at its length limit can split a surrogate pair; a stale
+  default mode warns on every read; a refused mode gets the driver's notice and
+  a second, generic one, for both agents; Codex's notice names the raw mode id;
+  a session list retry resuming from a failed commit's checkpoint is not caught
+  by a test. The agent-manager-core and repo-scaffolding backlogs still list
+  work this epic did.
 - The Workstream Coordinator listens on every interface and checks no `Origin`.
   It answers only Health today; epic 3 gives it the Agent Manager's guard.

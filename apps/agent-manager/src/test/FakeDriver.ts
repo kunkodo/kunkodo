@@ -40,6 +40,7 @@ interface Controls {
   readonly overlapped: boolean
   /** The sessions whose leftovers were ended, each with the opens before it. */
   readonly leftovers: ReadonlyArray<{ readonly sessionId: SessionId; readonly opens: number }>
+  /** What a status check finds: as it is when the check starts. */
   agentStatus: AgentStatus
   /** How often its status was checked. */
   readonly statusChecks: number
@@ -104,8 +105,8 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
           agentStatus: {
             found: true,
             path: "/fake/" + kind,
-            version: "1",
-            requiredVersion: "1",
+            version: "1.0.0",
+            requiredVersion: "1.0.0",
             loggedIn: true
           },
           defaultConfig: { mode: "default" },
@@ -140,13 +141,14 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
             }),
           status: Effect.gen(function* () {
             statusChecks++
+            const found = driver.agentStatus
             if (driver.holdStatus) yield* driver.holdStatus
             if (driver.failStatus) {
               const error = driver.failStatus
               delete driver.failStatus
               return yield* error
             }
-            return driver.agentStatus
+            return found
           }),
           endLeftovers: Effect.fn("FakeDriver.endLeftovers")(function* (sessionId: SessionId) {
             leftovers.push({ sessionId, opens: opens.length })

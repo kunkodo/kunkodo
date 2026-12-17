@@ -5,6 +5,7 @@ import {
   type AgentError,
   type AgentKind,
   AgentNotLoggedIn,
+  atLeast,
   type AgentOptions,
   type AgentStatus,
   type KnownCheckout,
@@ -98,7 +99,7 @@ const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver, status: Age
   const { kind: agent } = driver
   const { requiredVersion } = status
   if (!status.found) return yield* new AgentCliMissing({ agent, requiredVersion })
-  if (status.version.localeCompare(requiredVersion, "en", { numeric: true }) < 0) {
+  if (!atLeast(status.version, requiredVersion)) {
     return yield* new AgentCliTooOld({ agent, foundVersion: status.version, requiredVersion })
   }
   if (!status.loggedIn) return yield* new AgentNotLoggedIn({ agent })
@@ -268,12 +269,23 @@ export class SessionManager extends Context.Service<
         { readonly status: AgentStatus; readonly until: number }
       >()
       const checking = new Map<AgentKind, Semaphore.Semaphore>()
-      /** Checks the agent's status now, and keeps the answer for those who ask soon. */
-      const checkStatus = Effect.fnUntraced(function* (driver: AgentDriver) {
-        const status = yield* driver.status
-        const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(statusKeptFor)
-        knownStatus.set(driver.kind, { status, until })
-        return status
+      /** Checks one caller at a time per agent, sharing the answer unless a fresh one is needed. */
+      const checkStatus = Effect.fnUntraced(function* (driver: AgentDriver, fresh: boolean) {
+        const agent = driver.kind
+        const made = yield* Semaphore.make(1)
+        const one = checking.get(agent) ?? made
+        checking.set(agent, one)
+        return yield* one.withPermit(
+          Effect.gen(function* () {
+            const known = knownStatus.get(agent)
+            if (!fresh && known !== undefined && (yield* Clock.currentTimeMillis) < known.until)
+              return known.status
+            const status = yield* driver.status
+            const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(statusKeptFor)
+            knownStatus.set(agent, { status, until })
+            return status
+          })
+        )
       })
 
       /** The engineer's choice, unless this driver does not offer it (any more). */
@@ -364,7 +376,7 @@ export class SessionManager extends Context.Service<
         }
         yield* driver.validateConfig(config)
         // Fresh, not kept: the engineer may just have installed or logged in.
-        yield* checkAgent(driver, yield* checkStatus(driver))
+        yield* checkAgent(driver, yield* checkStatus(driver, true))
         const id = yield* ids.sessionId
         return yield* Effect.gen(function* () {
           const { checkout, hookFailure, discard } = yield* checkouts.create({
@@ -424,18 +436,7 @@ export class SessionManager extends Context.Service<
 
       const agentStatus = Effect.fn("SessionManager.agentStatus")(function* (agent: AgentKind) {
         const driver = yield* drivers.get(agent)
-        // One check at a time per agent; those who wait behind it take its answer.
-        const made = yield* Semaphore.make(1)
-        const one = checking.get(agent) ?? made
-        checking.set(agent, one)
-        return yield* one.withPermit(
-          Effect.gen(function* () {
-            const known = knownStatus.get(agent)
-            if (known !== undefined && (yield* Clock.currentTimeMillis) < known.until)
-              return known.status
-            return yield* checkStatus(driver)
-          })
-        )
+        return yield* checkStatus(driver, false)
       })
 
       return SessionManager.of({

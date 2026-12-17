@@ -15,8 +15,9 @@ It has three parts:
   approvals and reading.
 
 The Agent Manager runs Claude Code and Codex sessions and serves them to
-clients, on macOS and Linux. There is no interface for them yet; the other parts
-are scaffolds. The design is in [docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
+clients, on macOS and Linux. The desktop app (`apps/desktop`) is its client; the
+other parts are scaffolds. The design is in
+[docs/ideas/kunkodo.md](docs/ideas/kunkodo.md).
 
 ## Development
 
@@ -35,7 +36,7 @@ pnpm lint
 pnpm format:check            # or `pnpm format` to fix
 pnpm test
 pnpm build
-pnpm test:e2e                # the built server, with a fake agent
+pnpm test:e2e                # the built server and desktop app, no real agent
 ```
 
 Run the services after building:
@@ -55,5 +56,7 @@ connects by proving that it has the token that the Agent Manager keeps in its
 folder (`agent-manager/client-token`), which only your own user can read.
 
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` to install without Electron's binary, as
-CI does. [`AGENTS.md`](AGENTS.md) describes the layout, and
+the Chromatic workflow does. Without it, the desktop app's end-to-end tests and
+`pnpm --filter @kunkodo/desktop package` cannot run; CI's main workflow installs
+it. [`AGENTS.md`](AGENTS.md) describes the layout, and
 [`CONTRIBUTING.md`](CONTRIBUTING.md) the sign-off every commit needs.

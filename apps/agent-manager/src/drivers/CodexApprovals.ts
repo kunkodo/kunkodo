@@ -207,8 +207,9 @@ export class CodexApprovals {
         if (ask && this.questions(id, raw)) return Effect.void
         declined(declinedQuestions(raw))
         return this.respond(id, { answers: {} })
-      // No client can answer these yet. Each has an answer that means no, after
-      // which the turn goes on.
+      // Kunkodo cannot ask about these. Each gets the answer that means no,
+      // after which the turn goes on: more permissions are granted none (with
+      // a notice, when the user's turn runs), and a dynamic tool call fails.
       case "item/permissions/requestApproval":
         declined("Codex asked for more permissions, and Kunkodo declined")
         return this.respond(id, { permissions: {}, scope: "turn" })
@@ -266,8 +267,11 @@ export class CodexApprovals {
     if (!isCommand(params)) return undefined
     const { itemId, kind, networkApprovalContext: network, command, cwd, reason } = params
     const input = kind === "writeStdin"
-    // A command that only a person at Codex itself may approve, one that asks
-    // for more than it shows, or a kind that a newer version adds.
+    // Asked about: a command (of kind "command", or of none), a connection,
+    // and typing into a running command ("writeStdin"). Declined: any other
+    // kind, such as one that only a person at Codex itself may approve or one
+    // that a newer version adds, and a command that asks for more permissions
+    // than it shows.
     if ((kind && kind !== "command" && !input) || params.additionalPermissions) return undefined
     const toolCallId = ToolCallId.make(itemId)
     if (network)

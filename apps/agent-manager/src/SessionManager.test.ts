@@ -468,6 +468,70 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
     })
   )
 
+  it.effect("keeps the fresh status of a new session over a check that was already running", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+      const release = yield* Deferred.make<void>()
+      const found = {
+        found: true,
+        path: "/bin/claude",
+        version: "1.0.0",
+        requiredVersion: "1.0.0"
+      } as const
+
+      // A check starts before the engineer logs in, and takes a while.
+      driver.agentStatus = { ...found, loggedIn: false }
+      driver.holdStatus = Deferred.await(release)
+      const status = yield* manager
+        .agentStatus("claude")
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* quiet
+      delete driver.holdStatus
+      driver.agentStatus = { ...found, loggedIn: true }
+
+      // Creating a session checks afresh, after the check that runs.
+      const create = yield* manager
+        .create({ projectId: project.id, agent: "claude" })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* quiet
+      assert.strictEqual(driver.statusChecks, 1, "creation must wait for the running check")
+      yield* Deferred.succeed(release, undefined)
+      assert.isFalse((yield* Fiber.join(status)).loggedIn)
+      yield* Fiber.join(create)
+      assert.strictEqual(driver.statusChecks, 2)
+      // What is kept is the fresh answer, not the older one.
+      assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, 2)
+    })
+  )
+
+  it.effect("compares CLI versions by SemVer, as the drivers and the desktop app do", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+      const create = manager.create({ projectId: project.id, agent: "claude" })
+      const found = (version: string, requiredVersion: string) => {
+        driver.agentStatus = {
+          found: true,
+          path: "/bin/claude",
+          version,
+          requiredVersion,
+          loggedIn: true
+        }
+      }
+
+      found("0.10.0", "0.9.0")
+      yield* create
+      found("0.9.0", "0.10.0")
+      assert.strictEqual((yield* Effect.flip(create))._tag, "AgentCliTooOld")
+      found("0.10.0-preview.1", "0.10.0")
+      assert.strictEqual((yield* Effect.flip(create))._tag, "AgentCliTooOld")
+    })
+  )
+
   it.effect("starts one listing for callers that arrive in the same breath", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

@@ -16,7 +16,8 @@ export const menuIds = { stop: "stop-agent-manager", start: "start-agent-manager
 export const menuTemplate = (
   platform: NodeJS.Platform,
   appName: string,
-  actions: MenuActions
+  actions: MenuActions,
+  packaged: boolean
 ): Array<MenuItemConstructorOptions> => {
   const agentManager: Array<MenuItemConstructorOptions> = [
     { id: menuIds.stop, label: "Stop Agent Manager", click: actions.stopAgentManager },
@@ -47,5 +48,20 @@ export const menuTemplate = (
           label: "File",
           submenu: [...agentManager, { type: "separator" }, { role: "close" }, quit]
         }
-  return [first, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]
+  const view: MenuItemConstructorOptions = packaged
+    ? {
+        label: "View",
+        submenu: [
+          { role: "reload" },
+          { role: "forceReload" },
+          { type: "separator" },
+          { role: "resetZoom" },
+          { role: "zoomIn" },
+          { role: "zoomOut" },
+          { type: "separator" },
+          { role: "togglefullscreen" }
+        ]
+      }
+    : { role: "viewMenu" }
+  return [first, { role: "editMenu" }, view, { role: "windowMenu" }]
 }

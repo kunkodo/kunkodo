@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { createConnection } from "node:net"
 import { join } from "node:path"
 import {
+  agentManagersAt,
   answers,
   attempt,
   connect,
@@ -23,7 +24,6 @@ import {
   decoyDevServer,
   openPackagedApp,
   packagedApp,
-  processes,
   standInShell,
   startPackagedApp
 } from "../support/PackagedApp.ts"
@@ -177,10 +177,10 @@ describe("the packaged app", () => {
         assert.strictEqual(decoy.requests(), 0)
 
         // The Agent Manager is the bundled one, run from beside the archive.
-        const lines = yield* processes
+        const managers = yield* agentManagersAt(place)
         assert.isTrue(
-          lines.some((line) => line.includes(program)),
-          `no process runs ${program}`
+          managers.some(({ command }) => command.endsWith(program)),
+          `no process in the test's data directory runs ${program}`
         )
         const client = yield* connect(place)
         assert.strictEqual((yield* client.Health()).status, "ok")
