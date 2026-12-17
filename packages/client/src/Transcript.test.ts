@@ -1,5 +1,7 @@
 import { assert, describe, it } from "vitest"
 import {
+  droppedPromptsNotice,
+  unreadablePromptNotice,
   MessageId,
   PlanId,
   ToolCallId,
@@ -336,5 +338,54 @@ describe("Transcript", () => {
       )
     )
     assert.deepEqual(restored.entries(), log.entries())
+  })
+})
+
+describe("waiting prompts", () => {
+  it("rebuilds the queue across a checkpoint and does not dequeue when a turn resumes", () => {
+    const running = { sessionUpdate: "state_update", state: "running" } as const
+    const waiting = { sessionUpdate: "state_update", state: "requires_action" } as const
+    const other = { ...user, messageId: "second" as typeof userId }
+    const log = fold(user, running, piece("working"), other)
+    assert.deepEqual(log.status.waitingPrompts, [other.messageId])
+    const saved = log.checkpoint()
+    const restored = Transcript.from(
+      saved,
+      log.entries().filter((entry) => !log.inFlight.includes(entry))
+    )
+    // Replay from the cursor before the oldest unfinished entry through the
+    // checkpoint head. The checkpoint already included the queue change.
+    assert.equal(saved.cursor, 2)
+    assert.equal(saved.head, 4)
+    for (const { cursor, update } of [event(3, piece("working")), event(4, other)]) {
+      restored.apply(event(cursor, update))
+    }
+    assert.deepEqual(restored.status.waitingPrompts, [other.messageId])
+    const finish = { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" } as const
+    for (const transcript of [log, restored]) {
+      transcript.apply(event(5, waiting))
+      transcript.apply(event(6, running))
+      assert.deepEqual(transcript.status.waitingPrompts, [other.messageId])
+      transcript.apply(event(7, finish))
+      transcript.apply(event(8, running))
+      assert.deepEqual(transcript.status.waitingPrompts, [])
+    }
+  })
+
+  it("clears waiting entries when a cancel drops the queue", () => {
+    const log = fold(user, droppedPromptsNotice(1))
+    assert.deepEqual(log.status.waitingPrompts, [])
+    assert.deepEqual(
+      log.entries().map((entry) => entry.type),
+      ["user_message", "notice"]
+    )
+  })
+
+  it("removes one unreadable prompt and clears the remaining queue on close", () => {
+    const other = { ...user, messageId: "second" as typeof userId }
+    const log = fold(user, other, unreadablePromptNotice)
+    assert.deepEqual(log.status.waitingPrompts, [other.messageId])
+    log.apply(event(4, { sessionUpdate: "session_info_update", closedAt: 4 }))
+    assert.deepEqual(log.status.waitingPrompts, [])
   })
 })

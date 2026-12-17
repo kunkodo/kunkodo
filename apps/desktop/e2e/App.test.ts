@@ -1,6 +1,7 @@
 // The built app, as the engineer runs it: it starts its own Agent Manager on a
 // data directory of the test's own, its page connects, proves the token and
 // reads the session list, and the Agent Manager outlives the app.
+import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
 import { Effect, type Scope } from "effect"
 import { existsSync, mkdirSync } from "node:fs"
@@ -176,5 +177,163 @@ e2e("shows the shell: the sidebar, and the projects page that registers a projec
     yield* attempt("see the projects page again", () =>
       page.getByRole("heading", { name: "Projects", level: 1 }).waitFor({ timeout: 30_000 })
     )
+  })
+)
+
+e2e("chats with Codex in the built renderer under the production CSP", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, fake.environment)
+    yield* live(opened)
+    const { page } = opened
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const manager = yield* connect(place)
+    const project = yield* manager.RegisterProject({ path: repository, name: "Chat project" })
+    yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      title: "Codex chat",
+      checkout: "shared"
+    })
+
+    yield* attempt("open the session and track CSP violations", async () => {
+      await page.evaluate(() => {
+        document.addEventListener("securitypolicyviolation", (event) => {
+          const violations = document.documentElement.dataset.cspViolations ?? ""
+          document.documentElement.dataset.cspViolations = `${violations}${event.effectiveDirective} `
+        })
+      })
+      await page.getByRole("link", { name: /Codex chat/ }).click({ timeout: 30_000 })
+      await page.getByRole("heading", { name: "Codex chat", exact: true }).waitFor()
+    })
+    const send = (prompt: string) =>
+      attempt("send a prompt from the composer", async () => {
+        const box = page.getByRole("textbox", { name: "Message" })
+        await box.fill(prompt)
+        await box.press("Enter")
+        await page.getByText("Prompt confirmed", { exact: true }).waitFor()
+      })
+
+    yield* send("say ```ts\nconst answer = 42\n```")
+    yield* attempt("see highlighted Markdown and measured transcript rows", async () => {
+      const code = page.locator("[data-streamdown=code-block-body]")
+      await code.getByText("const", { exact: true }).waitFor({ state: "visible" })
+      const colors = await code
+        .locator("span")
+        .evaluateAll((spans) => [
+          ...new Set(
+            spans
+              .filter((node) => node.textContent?.trim())
+              .map((node) => getComputedStyle(node).color)
+          )
+        ])
+      assert.isAbove(colors.length, 1)
+      const rows = await page
+        .getByRole("list", { name: "Messages and activity" })
+        .locator("li[data-index]")
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
+      assert.isAbove(rows.length, 1)
+      assert.isAbove(new Set(rows).size, 1)
+    })
+
+    yield* attempt("follow the system theme and start measuring streaming", async () => {
+      await page.emulateMedia({ colorScheme: "dark" })
+      await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
+      await page.emulateMedia({ colorScheme: "light" })
+      await page.waitForFunction(() => !document.documentElement.classList.contains("dark"))
+      await page.evaluate(() => {
+        let since: number | undefined
+        const durations: PerformanceEntry[] = []
+        const performanceObserver = new PerformanceObserver((list) =>
+          durations.push(...list.getEntries())
+        )
+        performanceObserver.observe({ type: "longtask" })
+        const domObserver = new MutationObserver(() => {
+          const blocks = Array.from(document.querySelectorAll("[data-streamdown=code-block-body]"))
+          const block = blocks.find((candidate) => candidate.textContent?.includes("sample999"))
+          if (block?.tagName === "PRE") since ??= performance.now()
+          if (since === undefined || block?.tagName !== "DIV") return
+          const measured = durations.filter((entry) => entry.startTime >= since!)
+          document.documentElement.dataset.streamingMeasurement = JSON.stringify({
+            milliseconds: Math.round(performance.now() - since),
+            longTasks: measured.length,
+            longestMilliseconds: Math.round(Math.max(0, ...measured.map((entry) => entry.duration)))
+          })
+          performanceObserver.disconnect()
+          domObserver.disconnect()
+        })
+        domObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
+      })
+    })
+    yield* send("code")
+    yield* attempt(
+      "render a 1,000-line fence plain while streaming and highlighted once closed",
+      async () => {
+        const block = page
+          .locator("pre[data-streamdown=code-block-body]")
+          .filter({ hasText: "sample999" })
+        await block.waitFor()
+        assert.strictEqual(await block.locator("span").count(), 0)
+        const closed = page
+          .locator("div[data-streamdown=code-block-body]")
+          .filter({ hasText: "sample999" })
+        await closed.getByText("sample999", { exact: true }).waitFor()
+        const measurement = await page.evaluate(
+          () => document.documentElement.dataset.streamingMeasurement
+        )
+        console.info("Streaming code measurement", measurement)
+      }
+    )
+
+    yield* send("edit")
+    yield* attempt("see a highlighted Pierre diff", async () => {
+      await page.locator("summary").filter({ hasText: "Completed" }).last().click()
+      const diff = page.locator("figure").filter({ hasText: "fixture.ts" })
+      await diff.getByText("2", { exact: true }).waitFor()
+      const colors = await diff
+        .locator(".session-diff-token")
+        .evaluateAll((tokens) => new Set(tokens.map((token) => getComputedStyle(token).color)).size)
+      assert.isAbove(colors, 1)
+    })
+
+    yield* send("ask")
+    yield* attempt("answer a Codex question", async () => {
+      await page.getByRole("radio", { name: "Blue Cool" }).check()
+      await page.getByRole("button", { name: "Send answer" }).click()
+      await page.getByText("Confirmed", { exact: true }).waitFor()
+    })
+
+    yield* send("count")
+    yield* send("say that will wait")
+    yield* attempt("observe and cancel the queued prompt", async () => {
+      await page.getByText("You · Waiting for its turn", { exact: true }).waitFor()
+      await page.getByRole("button", { name: "Cancel turn and queue" }).click()
+      await page.getByText("1 waiting prompt was dropped", { exact: true }).waitFor()
+    })
+
+    yield* attempt("verify inline CSS is still refused", async () => {
+      assert.isUndefined(await page.evaluate(() => document.documentElement.dataset.cspViolations))
+      const styles = await page.evaluate(() => {
+        const target = document.createElement("span")
+        target.className = "csp-test-target"
+        const style = document.createElement("style")
+        style.textContent = ".csp-test-target { opacity: 0.17 }"
+        target.setAttribute("style", "letter-spacing: 99px")
+        document.head.append(style)
+        document.body.append(target)
+        const applied = getComputedStyle(target)
+        return { opacity: applied.opacity, spacing: applied.letterSpacing }
+      })
+      assert.deepEqual(styles, { opacity: "1", spacing: "normal" })
+      await page.waitForFunction(() => {
+        const violations = document.documentElement.dataset.cspViolations
+        return violations?.includes("style-src-elem") && violations.includes("style-src-attr")
+      })
+    })
+    assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
   })
 )

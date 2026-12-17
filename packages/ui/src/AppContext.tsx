@@ -12,6 +12,12 @@ export type AppClient = Pick<
   | "sessions"
   | "projects"
   | "createSession"
+  | "session"
+  | "renameSession"
+  | "closeSession"
+  | "setSessionConfig"
+  | "cancelSession"
+  | "removeSessionWorktree"
   | "registerProject"
   | "removeProject"
   | "getAgentStatus"
@@ -35,6 +41,9 @@ export const useApp = (): AppContextValue => {
   if (value === undefined) throw new Error("useApp is used outside App.")
   return value
 }
+
+/** Optional so Markdown can also run outside the app shell. */
+export const useDesktop = () => useContext(AppContext)?.config.desktop
 
 /** A client store, read by React. */
 export const useStore = <T,>(store: Store<T>): T =>

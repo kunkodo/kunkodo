@@ -4,7 +4,7 @@
  * when either changes shape: each collection then starts again from empty and
  * replays from the Agent Manager.
  */
-export const cacheSchemaVersion = 1
+export const cacheSchemaVersion = 2
 
 /**
  * The ids of `@kunkodo/client`'s collections, which name the cache's tables:

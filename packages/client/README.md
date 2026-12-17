@@ -79,7 +79,10 @@ Each store has `subscribe` and `getSnapshot`, suitable for
   batch. Its `position` includes the applied `cursor`, transcript `status` and
   `inFlight` entries. Merge in-flight and finished rows by id, **keeping the
   finished row** when both exist, and order by `compareEntries`. Hide tool calls
-  with a `questionId` when showing the question card.
+  with a `questionId` when showing the question card. The transcript metadata's
+  `waitingPrompts` lists the accepted user message IDs still in the queue.
+  Replay tracks dispatches and drop notices so the queue survives loading a
+  checkpoint or reconnecting.
 
 ## Acting
 

@@ -3,6 +3,8 @@
 @import "./shadcn.css";
 @import "@fontsource-variable/geist";
 
+@source "../node_modules/streamdown/dist/*.js";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -84,6 +86,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -139,4 +142,22 @@
 }
 .base-ui-disable-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Shiki's colors are set as DOM style properties by React. */
+.session-diff-token {
+  color: var(--shiki-light, inherit);
+}
+.dark .session-diff-token {
+  color: var(--shiki-dark, inherit);
+}
+
+/*
+ * A link in an agent's message that the desktop cannot open (a relative path,
+ * an anchor, mail) keeps no target, so it must not look like a link either.
+ */
+.session-markdown a:not([href]) {
+  color: inherit;
+  text-decoration: none;
+  cursor: text;
 }

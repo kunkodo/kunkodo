@@ -20,6 +20,8 @@ export interface PreloadApi {
   readonly setBadge: (count: number) => void
   /** The system's folder dialog: the chosen folder's absolute path, or undefined. */
   readonly pickFolder: () => Promise<string | undefined>
+  readonly openExternal: (url: string) => Promise<void>
+  readonly copyText: (text: string) => Promise<void>
   /** Calls `open` with a session's id when its notice is clicked; returns a function that stops. */
   readonly onOpenSession: (open: (sessionId: string) => void) => () => void
   readonly agentManagerStatus: Store<AgentManagerStatus>

@@ -1,5 +1,6 @@
 import type { Notice } from "@kunkodo/ui"
 import { describe, expect, it } from "vitest"
+import { cacheSchemaVersion } from "../shared/collections.ts"
 import { channels } from "../shared/channels.ts"
 import { fakeIpcMain } from "../test/FakeIpcMain.ts"
 import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
@@ -14,14 +15,22 @@ const registered = (
   const fake = fakeIpcMain()
   const notices: Array<Notice> = []
   const badges: Array<number> = []
+  const opened: string[] = []
+  const copied: string[] = []
   const dispose = registerDesktopIpc(fake.ipc, {
     clientToken: () => Promise.resolve("the-token"),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
     setBadge: (count) => badges.push(count),
-    pickFolder
+    pickFolder,
+    openExternal: async (url) => {
+      opened.push(url)
+    },
+    copyText: (text) => {
+      copied.push(text)
+    }
   })
-  return { ...fake, notices, badges, dispose }
+  return { ...fake, notices, badges, opened, copied, dispose }
 }
 
 describe("registerDesktopIpc", () => {
@@ -91,9 +100,44 @@ describe("registerDesktopIpc", () => {
     expect(await relative.invoke(app, channels.pickFolder)).toBeUndefined()
   })
 
+  it("opens only validated web addresses from the app page", async () => {
+    const { invoke, opened } = registered()
+    await invoke(app, channels.openExternal, "HTTPS://EXAMPLE.COM/notes")
+    await invoke(app, channels.openExternal, "http://example.test")
+    for (const url of [
+      "file:///tmp/a",
+      "javascript:void(0)",
+      "/notes",
+      "https://alice@example.test",
+      "https://?",
+      "https://example.test/" + "a".repeat(2081),
+      { href: "https://example.test" }
+    ]) {
+      await expect(invoke(app, channels.openExternal, url)).rejects.toThrow("Only HTTP and HTTPS")
+    }
+    for (const page of others) {
+      await expect(invoke(page, channels.openExternal, "https://example.test")).rejects.toThrow(
+        "Only the app"
+      )
+    }
+    expect(opened).toEqual(["https://example.com/notes", "http://example.test/"])
+  })
+
+  it("writes bounded text only from the app page", async () => {
+    const { invoke, copied } = registered()
+    await invoke(app, channels.copyText, "one\ntwo")
+    for (const input of ["a".repeat(65_537), ["text"], null]) {
+      await expect(invoke(app, channels.copyText, input)).rejects.toThrow("Clipboard text")
+    }
+    for (const page of others) {
+      await expect(invoke(page, channels.copyText, "wrong sender")).rejects.toThrow("Only the app")
+    }
+    expect(copied).toEqual(["one\ntwo"])
+  })
+
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels().length).toBe(5)
+    expect(registeredChannels().length).toBe(7)
     dispose()
     expect(registeredChannels()).toEqual([])
   })
@@ -111,7 +155,11 @@ describe("fromAppOnly", () => {
   it("passes on the app's page's requests about its collections", async () => {
     const { invoke } = handled()
     for (const collectionId of ["projects", "sessions", session]) {
-      const request = { v: 6, collectionId, resolution: { mode: "sync-present", schemaVersion: 1 } }
+      const request = {
+        v: 6,
+        collectionId,
+        resolution: { mode: "sync-present", schemaVersion: cacheSchemaVersion }
+      }
       expect(await invoke(app, channels.persistence, request)).toEqual(request)
     }
     expect(await invoke(app, channels.persistence, { collectionId: "sessions" })).toEqual({
@@ -131,7 +179,10 @@ describe("fromAppOnly", () => {
       { collectionId: 7 },
       "sessions",
       { collectionId: "sessions", resolution: { mode: "sync-absent" } },
-      { collectionId: "sessions", resolution: { mode: "sync-present", schemaVersion: 2 } }
+      {
+        collectionId: "sessions",
+        resolution: { mode: "sync-present", schemaVersion: cacheSchemaVersion - 1 }
+      }
     ])
       await expect(invoke(app, channels.persistence, request)).rejects.toThrow(
         "The app keeps no such collection"

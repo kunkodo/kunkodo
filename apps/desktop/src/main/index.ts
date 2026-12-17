@@ -6,13 +6,15 @@ import { Effect, Layer, ManagedRuntime, Redacted } from "effect"
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
   net,
   Notification,
   protocol,
-  session
+  session,
+  shell
 } from "electron"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -220,6 +222,8 @@ if (!app.requestSingleInstanceLock()) {
       setBadge: (count) => {
         app.setBadgeCount(count)
       },
+      openExternal: (url) => shell.openExternal(url),
+      copyText: (text) => clipboard.writeText(text),
       pickFolder: async () => {
         const options = {
           title: "Choose the project's folder",

@@ -1,6 +1,12 @@
 // A client of an Agent Manager that is not there, for tests and stories only:
 // live lists over in-memory collections, and calls answered from fixtures.
-import type { Connection, FeedStatus, Store } from "@kunkodo/client"
+import type {
+  Connection,
+  FeedStatus,
+  Store,
+  TranscriptEntry,
+  TranscriptStatus
+} from "@kunkodo/client"
 import type {
   AgentDefaults,
   AgentOptions,
@@ -74,6 +80,44 @@ const listOf = <T extends { readonly id: string }>(name: string, rows: ReadonlyA
   }
 }
 
+export type FakeChat = ReturnType<AppClient["session"]>
+
+const unavailable = async (): Promise<never> => {
+  throw new Error("This chat action is not faked here.")
+}
+
+export function fakeChat(
+  rows: readonly TranscriptEntry[] = [],
+  transcript: TranscriptStatus = { plans: {} }
+) {
+  const entries = listOf("transcript", rows)
+  const progress = settable<ReturnType<FakeChat["progress"]["getSnapshot"]>>({
+    status: "live",
+    position: { cursor: 0, inFlight: [], status: transcript }
+  })
+  const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
+    status: "live",
+    transcript
+  })
+  const chat: FakeChat = {
+    entries: entries.collection as unknown as FakeChat["entries"],
+    state: state.store,
+    progress: progress.store,
+    pending: fixed([]),
+    prompt: unavailable,
+    resolvePermission: unavailable,
+    resolveQuestion: unavailable
+  }
+  return {
+    chat,
+    putEntry: entries.put,
+    setProgress(next: ReturnType<FakeChat["progress"]["getSnapshot"]>) {
+      progress.set(next)
+      state.set({ status: next.status, transcript: next.position.status })
+    }
+  }
+}
+
 export interface FakeClientOptions {
   readonly projects?: ReadonlyArray<Project>
   readonly sessions?: ReadonlyArray<SessionSummary>
@@ -101,7 +145,43 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const status = { ...readyStatus, ...options.status }
   const agentOptions = { claude: claudeOptions, codex: codexOptions, ...options.options }
   const agentDefaults = { ...defaults, ...options.defaults }
+  const views = new Map<string, FakeChat>()
+  const getSession = (id: string) => {
+    const summary =
+      sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
+    if (!summary) throw new Error("No fixture for this session.")
+    return summary
+  }
   const client: AppClient = {
+    session: (id) => {
+      const existing = views.get(id)
+      if (existing) return existing
+      const { chat } = fakeChat()
+      views.set(id, chat)
+      return chat
+    },
+    renameSession: async ({ sessionId, title }) => {
+      const updated = { ...getSession(sessionId), title }
+      sessions.put(updated)
+      return updated
+    },
+    setSessionConfig: async ({ sessionId, configId, value }) => {
+      const previous = getSession(sessionId)
+      const updated = { ...previous, config: { ...previous.config, [configId]: value } }
+      sessions.put(updated)
+      return updated
+    },
+    closeSession: async ({ sessionId }) => {
+      const updated = { ...getSession(sessionId), closedAt: Date.now() }
+      sessions.put(updated)
+      return updated
+    },
+    removeSessionWorktree: async ({ sessionId }) => {
+      const previous = getSession(sessionId)
+      if (previous.checkout.type === "worktree")
+        sessions.put({ ...previous, checkout: { ...previous.checkout, removed: true } })
+    },
+    cancelSession: async () => {},
     connection: fixed(options.connection ?? { status: "live" }),
     listState: fixed({ status: options.list ?? "live", position: undefined }),
     projects: projects.collection as unknown as AppClient["projects"],

@@ -39,3 +39,28 @@ describe("describeError", () => {
     expect(describeError(undefined)).toBe("Something went wrong. Try again.")
   })
 })
+
+describe("session and request failures", () => {
+  it.each([
+    ["SessionNotFound", "The session no longer exists."],
+    ["SessionClosed", "The session is closed."],
+    ["SessionNotClosed", "Close the session before removing its worktree."],
+    ["SessionHasNoWorktree", "The session has no worktree to remove."],
+    [
+      "WorktreeHasUncommittedChanges",
+      "The worktree at /tmp/review has uncommitted or untracked files. Save or remove them before trying again."
+    ],
+    ["PermissionAlreadyAnswered", "This request was already answered."],
+    ["QuestionAlreadyAnswered", "This request was already answered."],
+    ["PermissionRequestNotFound", "The request is no longer available."],
+    ["QuestionRequestNotFound", "The request is no longer available."],
+    [
+      "InvalidQuestionAnswer",
+      "The agent declined these answers. Check each question and try again."
+    ],
+    ["FeedUnavailable", "The transcript is unavailable. Reopen the session before trying again."],
+    ["CommitFailed", "The transcript is unavailable. Reopen the session before trying again."]
+  ])("describes %s", (_tag, message) => {
+    expect(describeError({ _tag, path: "/tmp/review" })).toBe(message)
+  })
+})

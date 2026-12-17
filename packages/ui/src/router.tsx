@@ -4,6 +4,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   type RouterHistory
 } from "@tanstack/react-router"
 import type { AppClient } from "./AppContext.tsx"
@@ -14,7 +15,6 @@ import { HomePage } from "./pages/HomePage.tsx"
 import { NewSessionPage } from "./pages/NewSessionPage.tsx"
 import { NotFoundPage } from "./pages/NotFoundPage.tsx"
 import { ProjectsPage } from "./pages/ProjectsPage.tsx"
-import { SessionPage } from "./pages/SessionPage.tsx"
 import { SettingsPage } from "./pages/SettingsPage.tsx"
 
 /** What route loaders get: the client, and the cache of one-off calls. */
@@ -66,7 +66,7 @@ const newSessionRoute = createRoute({
 const sessionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/sessions/$sessionId",
-  component: SessionPage
+  component: lazyRouteComponent(() => import("./pages/SessionPage.tsx"), "SessionPage")
 })
 
 const settingsRoute = createRoute({

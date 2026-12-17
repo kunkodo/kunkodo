@@ -3,6 +3,8 @@
 //
 // - `say <text>`: answers with the text.
 // - `ask`: asks one question, then repeats the answer.
+// - `code`: streams a large fenced code block for Electron rendering tests.
+// - `edit`: reports a TypeScript file change without touching the checkout.
 // - `count`: counts until it is interrupted.
 // - `run <command>`: asks for approval, then really runs it with sh.
 // - `recall`: answers with the thread's earlier prompts and notices.
@@ -130,6 +132,27 @@ function answer(current: Turn, text: string) {
   say(current, "item/completed", { item: { type: "agentMessage", id, text } })
 }
 
+function streamCode(current: Turn) {
+  const id = randomUUID()
+  let text = "```ts\n"
+  const delta = (piece: string) => {
+    text += piece
+    say(current, "item/agentMessage/delta", { itemId: id, delta: piece })
+  }
+  say(current, "item/started", { item: { type: "agentMessage", id, text: "" } })
+  say(current, "item/agentMessage/delta", { itemId: id, delta: text })
+  delta(Array.from({ length: 1000 }, (_, i) => `const sample${i} = ${i}\n`).join(""))
+  let remaining = 30
+  const ticker = setInterval(() => {
+    if (turn !== current) return clearInterval(ticker)
+    if (remaining-- > 0) return delta("const streamedTail = 42\n")
+    clearInterval(ticker)
+    delta("```")
+    say(current, "item/completed", { item: { type: "agentMessage", id, text } })
+    endTurn("completed")
+  }, 40)
+}
+
 /** Counts for as long as the turn runs. */
 function count(current: Turn) {
   const id = randomUUID()
@@ -244,6 +267,23 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
       }
     })
     return
+  }
+  if (verb === "code" && !rest) return streamCode(current)
+  if (verb === "edit" && !rest) {
+    const item = {
+      type: "fileChange",
+      id: randomUUID(),
+      changes: [
+        {
+          path: "fixture.ts",
+          kind: { type: "update" },
+          diff: "@@ -1 +1 @@\n-const size = 1\n+const size = 2\n"
+        }
+      ]
+    }
+    say(current, "item/started", { item: { ...item, status: "inProgress" } })
+    say(current, "item/completed", { item: { ...item, status: "completed" } })
+    return endTurn("completed")
   }
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)

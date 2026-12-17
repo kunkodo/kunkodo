@@ -10,6 +10,7 @@ import {
   SessionUpdateRange,
   type StoreError,
   Timestamp,
+  unreadablePromptNotice,
   UserMessageId
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -63,12 +64,6 @@ export type AppendedUserMessage = {
 export interface AcceptedPrompt {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
-}
-
-const unreadablePrompt: SessionUpdate = {
-  sessionUpdate: "notice",
-  severity: "error",
-  title: "A waiting prompt could not be read, and was not sent"
 }
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
@@ -476,7 +471,7 @@ export class UpdateLog extends Context.Service<
                 `UpdateLog: the prompt at cursor ${cursor} of session ${sessionId} could not be read`
               )
               yield* markDropped({ sessionId, cursor, at })
-              yield* log.appendExisting(sessionId, unreadablePrompt, at)
+              yield* log.appendExisting(sessionId, unreadablePromptNotice, at)
               continue
             }
             yield* markDispatched({ sessionId, cursor, at })

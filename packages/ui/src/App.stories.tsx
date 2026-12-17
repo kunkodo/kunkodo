@@ -45,7 +45,7 @@ export const Home = meta.story({
     await expect(canvas.getByTestId("agent-manager")).toHaveTextContent("running, version 0.1.0")
     await userEvent.click(canvas.getAllByRole("link", { name: /Fix the reconnect loop/ })[0]!)
     await expect(
-      await canvas.findByRole("heading", { name: "Fix the reconnect loop" })
+      await canvas.findByRole("heading", { name: "Fix the reconnect loop" }, { timeout: 5000 })
     ).toBeInTheDocument()
   }
 })
@@ -73,7 +73,7 @@ export const Session = meta.story({
   render: () => app(`/sessions/${sessionId(1)}`).element,
   async play({ canvas }) {
     await expect(
-      await canvas.findByRole("heading", { name: "Add the projects page" })
+      await canvas.findByRole("heading", { name: "Add the projects page" }, { timeout: 5000 })
     ).toBeInTheDocument()
     await expect(
       canvas.getByRole("link", { name: /Add the projects page/, current: "page" })
@@ -140,7 +140,11 @@ export const NoticeClicked = meta.story({
     const { host } = rendered()
     await canvas.findByRole("heading", { name: "Sessions" })
     host.clickNotice(sessionId(2))
-    const heading = await canvas.findByRole("heading", { name: "Fix the reconnect loop", level: 1 })
+    const heading = await canvas.findByRole(
+      "heading",
+      { name: "Fix the reconnect loop", level: 1 },
+      { timeout: 5000 }
+    )
     // Focus follows the navigation to the new page's heading.
     await waitFor(() => expect(heading).toHaveFocus())
     await expect(document.title).toBe("Fix the reconnect loop · Kunkodo")

@@ -1,0 +1,411 @@
+import type { PendingAction, TranscriptEntry, TranscriptStatus } from "@kunkodo/client"
+import type {
+  AgentMode,
+  PermissionOutcome,
+  QuestionOutcome,
+  UserMessageId
+} from "@kunkodo/protocol"
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts"
+import { Button } from "../ui/button.tsx"
+import { Markdown } from "./Markdown.tsx"
+import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
+import { PlainContent, ToolCard } from "./ToolCard.tsx"
+
+interface TranscriptViewProps {
+  readonly items: readonly TranscriptEntry[]
+  readonly live?: boolean | undefined
+  readonly flowing: ReadonlySet<string>
+  readonly transcript: TranscriptStatus
+  readonly pending: readonly PendingAction[]
+  readonly feedback: Readonly<Record<string, AnswerFeedback>>
+  readonly modes?: readonly AgentMode[] | undefined
+  readonly disabled?: boolean | undefined
+  readonly onPermission: (
+    entry: Extract<TranscriptEntry, { type: "permission" }>,
+    outcome: PermissionOutcome
+  ) => void
+  readonly onQuestion: (
+    entry: Extract<TranscriptEntry, { type: "question" }>,
+    outcome: QuestionOutcome
+  ) => void
+}
+
+function PlanRow({
+  entry,
+  latest
+}: {
+  readonly entry: Extract<TranscriptEntry, { type: "plan" }>
+  readonly latest: boolean
+}) {
+  const { plan } = entry
+  if (plan.type === "unknown")
+    return <p className="text-muted-foreground">Plan ({plan.raw.type})</p>
+  return (
+    <details className="rounded-md border px-3 py-2" open={latest}>
+      <summary className="cursor-pointer font-medium">
+        {latest ? "Plan" : "Earlier plan revision"}
+      </summary>
+      <div className="space-y-2 pt-2">
+        {plan.type === "markdown" ? (
+          <>
+            {plan.path && (
+              <p className="text-xs wrap-anywhere text-muted-foreground">{plan.path}</p>
+            )}
+            <Markdown text={plan.content} />
+          </>
+        ) : (
+          <ol className="list-decimal space-y-1 pl-5">
+            {plan.entries.map((item, i) => (
+              <li key={i} className="wrap-anywhere">
+                {item.content}{" "}
+                <span className="text-xs text-muted-foreground">
+                  · {words(item.status)} · {words(item.priority)} priority
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </details>
+  )
+}
+
+function TranscriptRow({
+  entry,
+  flowing,
+  transcript,
+  waiting,
+  pending,
+  feedback,
+  modes,
+  disabled,
+  onPermission,
+  onQuestion
+}: Omit<TranscriptViewProps, "items"> & {
+  readonly entry: TranscriptEntry
+  readonly waiting: ReadonlySet<UserMessageId>
+}) {
+  switch (entry.type) {
+    case "pending_prompt":
+    case "user_message": {
+      const label =
+        entry.type === "pending_prompt"
+          ? "Sending…"
+          : waiting.has(entry.messageId)
+            ? "Waiting for its turn"
+            : undefined
+      return (
+        <div className="ml-auto w-fit max-w-full space-y-1 rounded-lg bg-muted px-3 py-2">
+          <p className="text-xs font-medium text-muted-foreground">You{label && ` · ${label}`}</p>
+          {entry.content === null ? (
+            <p className="text-xs text-muted-foreground">Message text unavailable</p>
+          ) : (
+            entry.content.map((block, index) => (
+              <div key={index}>
+                <PlainContent block={block} />
+              </div>
+            ))
+          )}
+        </div>
+      )
+    }
+    case "agent_message":
+    case "agent_thought": {
+      const streaming = flowing.has(entry.id)
+      const content = entry.content.map((block, index) =>
+        block.type === "text" ? (
+          <Markdown text={block.text} streaming={streaming} key={index} />
+        ) : (
+          <PlainContent block={block} key={index} />
+        )
+      )
+      return entry.type === "agent_thought" ? (
+        <details className="text-muted-foreground">
+          <summary className="w-fit cursor-pointer text-xs">
+            {streaming ? "Thinking…" : "Thoughts"}
+          </summary>
+          <div className="mt-2 border-l pl-3">{content}</div>
+        </details>
+      ) : (
+        <div className="min-w-0 space-y-2">{content}</div>
+      )
+    }
+    case "tool_call":
+      return <ToolCard call={entry} />
+    case "plan":
+      return (
+        <PlanRow
+          entry={entry}
+          latest={
+            entry.plan.type !== "unknown" &&
+            transcript.plans[entry.plan.planId]?.cursor === entry.cursor
+          }
+        />
+      )
+    case "permission":
+      return (
+        <PermissionCard
+          entry={entry}
+          pending={pending}
+          feedback={feedback[entry.id]}
+          modes={modes}
+          disabled={disabled}
+          onAnswer={(outcome) => onPermission(entry, outcome)}
+        />
+      )
+    case "question":
+      return (
+        <QuestionCard
+          entry={entry}
+          pending={pending}
+          feedback={feedback[entry.id]}
+          disabled={disabled}
+          onAnswer={(outcome) => onQuestion(entry, outcome)}
+        />
+      )
+    case "notice":
+      return (
+        <div
+          className={
+            entry.severity === "error"
+              ? "text-xs text-destructive"
+              : "text-xs text-muted-foreground"
+          }
+        >
+          <p className="font-medium wrap-anywhere">{entry.title}</p>
+          {entry.description && (
+            <p className="whitespace-pre-wrap wrap-anywhere">{entry.description}</p>
+          )}
+        </div>
+      )
+    case "config":
+      return (
+        <p className="text-xs wrap-anywhere text-muted-foreground">
+          {entry.previous === undefined ? (
+            `Session configuration · ${entry.config.mode} · ${entry.config.model ?? "Agent default"}`
+          ) : (
+            <>
+              {entry.previous.mode !== entry.config.mode && `Mode set to ${entry.config.mode}. `}
+              {entry.previous.model !== entry.config.model &&
+                `Model set to ${entry.config.model ?? "the agent's default"}.`}
+            </>
+          )}
+        </p>
+      )
+    case "session_info":
+      return (
+        <p className="text-xs wrap-anywhere text-muted-foreground">
+          {entry.title && `Session renamed to ${entry.title}. `}
+          {entry.closedAt !== undefined && "Session closed. "}
+          {entry.checkout?.type === "worktree" && entry.checkout.removed
+            ? "Worktree removed."
+            : entry.checkout?.type === "shared" || entry.checkout?.type === "worktree"
+              ? `Checkout set to ${entry.checkout.path}.`
+              : entry.checkout
+                ? "Checkout updated."
+                : ""}
+        </p>
+      )
+    case "turn_end":
+      return (
+        <p className="text-xs wrap-anywhere text-muted-foreground">
+          {entry.stopReason === "end_turn"
+            ? "Turn finished"
+            : `Turn ended · ${words(entry.stopReason)}`}
+          {entry.error && ` · ${entry.error.message}`}
+        </p>
+      )
+  }
+}
+
+const stickWithin = 20
+const estimateRow = () => 95
+
+function announcement(entry: TranscriptEntry, flowing: ReadonlySet<string>): string | undefined {
+  switch (entry.type) {
+    case "agent_message": {
+      if (flowing.has(entry.id)) return undefined
+      const text = entry.content.find((block) => block.type === "text")?.text.trim()
+      if (!text) return "New agent message."
+      return `New agent message. ${text.slice(0, 160).replace(/\s+/g, " ")}${text.length > 160 ? "…" : ""}`
+    }
+    case "notice":
+      return `Notice. ${entry.title}`
+    case "permission":
+      return entry.resolution ? undefined : `Permission request. ${entry.request.title}`
+    case "question":
+      return entry.resolution ? undefined : `New question. ${entry.request.questions[0].question}`
+  }
+}
+
+function TranscriptAnnouncements({
+  live,
+  items,
+  flowing
+}: Pick<TranscriptViewProps, "live" | "items" | "flowing">) {
+  const seen = useRef<Set<string> | undefined>(undefined)
+  const [spoken, setSpoken] = useState({ sequence: 0, text: "" })
+  useEffect(() => {
+    if (!live) return
+    const previous = seen.current
+    const ids = previous ?? new Set<string>()
+    const updates = []
+    for (const entry of items) {
+      if (ids.has(entry.id)) continue
+      const message = announcement(entry, flowing)
+      if (!message) continue
+      ids.add(entry.id)
+      updates.push(message)
+    }
+    seen.current = ids
+    if (previous && updates.length) {
+      const text =
+        updates.length <= 3
+          ? updates.join(" ")
+          : `${updates.slice(-3).join(" ")} ${updates.length - 3} more transcript updates.`
+      setSpoken(({ sequence }) => ({ sequence: sequence + 1, text }))
+    }
+  }, [live, items, flowing])
+  return (
+    <div aria-live="polite" aria-atomic="true" className="sr-only">
+      <span key={spoken.sequence}>{spoken.text}</span>
+    </div>
+  )
+}
+
+export function TranscriptView({ items, live = true, ...rowProps }: TranscriptViewProps) {
+  const scroll = useRef<HTMLDivElement>(null)
+  const initial = useRef(false)
+  const [focused, setFocused] = useState<string>()
+  const waiting = useMemo(
+    () => new Set(rowProps.transcript.waitingPrompts),
+    [rowProps.transcript.waitingPrompts]
+  )
+  // Keep unanswered forms mounted so their drafts survive scrolling. A
+  // keyboard-focused row also stays mounted until focus leaves it.
+  const active = useMemo(
+    () =>
+      items.flatMap((entry, index) =>
+        (entry.type === "permission" || entry.type === "question") && !entry.resolution
+          ? [index]
+          : []
+      ),
+    [items]
+  )
+  const firstRequest = active.find((index) => {
+    const entry = items[index]
+    return (
+      entry &&
+      (entry.type === "permission" || entry.type === "question") &&
+      !answerEntry(entry, rowProps.pending, rowProps.feedback[entry.id]).status
+    )
+  })
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const focusedIndex =
+        focused === undefined ? -1 : items.findIndex((entry) => entry.id === focused)
+      return [
+        ...new Set([
+          ...defaultRangeExtractor(range),
+          ...active,
+          ...(focusedIndex < 0 ? [] : [focusedIndex])
+        ])
+      ].toSorted((a, b) => a - b)
+    },
+    [items, active, focused]
+  )
+  // The virtualizer owns mutable measurements and updates this component.
+  // oxlint-disable-next-line react/incompatible-library
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
+    count: items.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: estimateRow,
+    getItemKey: useCallback((index: number) => items[index]?.id ?? index, [items]),
+    overscan: 5,
+    rangeExtractor,
+    anchorTo: "end",
+    followOnAppend: true,
+    scrollEndThreshold: stickWithin
+  })
+  useLayoutEffect(() => {
+    if (items.length !== 0 && !initial.current) {
+      initial.current = true
+      virtualizer.scrollToEnd()
+    }
+  }, [items.length, virtualizer])
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <TranscriptAnnouncements live={live} items={items} flowing={rowProps.flowing} />
+      <div
+        ref={scroll}
+        role="region"
+        aria-label="Transcript"
+        tabIndex={0}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      >
+        {items.length === 0 ? (
+          <p className="px-4 py-8 text-center text-sm text-muted-foreground">No messages yet.</p>
+        ) : (
+          <ol
+            aria-label="Messages and activity"
+            className="relative mx-auto max-w-4xl"
+            style={{ height: virtualizer.getTotalSize() }}
+          >
+            {virtualizer.getVirtualItems().map(({ key, index, start }) => {
+              const entry = items[index]
+              if (!entry) return null
+              return (
+                <li
+                  key={String(key)}
+                  data-index={index}
+                  data-entry-id={entry.id}
+                  ref={virtualizer.measureElement}
+                  aria-posinset={index + 1}
+                  aria-setsize={items.length}
+                  className="absolute inset-x-0 top-0 px-4 py-2 text-sm"
+                  style={{ transform: `translateY(${start}px)` }}
+                  onFocus={() => setFocused(entry.id)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
+                  }}
+                  tabIndex={-1}
+                >
+                  <TranscriptRow entry={entry} waiting={waiting} {...rowProps} />
+                </li>
+              )
+            })}
+          </ol>
+        )}
+      </div>
+      {items.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-1.5">
+          {firstRequest !== undefined && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                virtualizer.scrollToIndex(firstRequest, {
+                  align: "start",
+                  onSettled: () => {
+                    scroll.current
+                      ?.querySelector<HTMLElement>(`[data-index="${firstRequest}"]`)
+                      ?.focus({ preventScroll: true })
+                  }
+                })
+              }}
+            >
+              Go to request
+            </Button>
+          )}
+          <Button type="button" variant="ghost" size="xs" onClick={() => virtualizer.scrollToEnd()}>
+            Latest
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}

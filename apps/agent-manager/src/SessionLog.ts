@@ -1,6 +1,7 @@
 // What the stores share to write to a session's update log. Only the stores
 // use this: everything else goes through their services.
 import {
+  droppedPromptsNotice,
   PermissionOutcome,
   PermissionRequestId,
   type QuestionOutcome,
@@ -66,12 +67,6 @@ export interface CancelledPermission {
 }
 
 const cancelled: PermissionOutcome = { outcome: "cancelled" }
-
-const droppedNotice = (count: number): SessionUpdate => ({
-  sessionUpdate: "notice",
-  severity: "info",
-  title: count === 1 ? "1 waiting prompt was dropped" : `${count} waiting prompts were dropped`
-})
 
 /**
  * The updates that announce a change to a session's summary (`SessionSummary`):
@@ -173,7 +168,9 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       // RETURNING promises no order.
       droppedPrompts: rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId),
       envelopes:
-        rows.length === 0 ? [] : [yield* appendExisting(sessionId, droppedNotice(rows.length), at)]
+        rows.length === 0
+          ? []
+          : [yield* appendExisting(sessionId, droppedPromptsNotice(rows.length), at)]
     }
     return dropped
   })

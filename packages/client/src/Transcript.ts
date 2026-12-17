@@ -37,6 +37,7 @@
  * Each entry knows the last cursor that changed it (`through`), which is how a
  * piece that it already has is told from a new one.
  */
+import { isDroppedPromptsNotice, isUnreadablePromptNotice } from "@kunkodo/protocol"
 import type {
   Checkout,
   ContentBlock,
@@ -230,6 +231,8 @@ export interface TranscriptStatus {
   readonly closedAt?: number
   readonly checkout?: Checkout
   readonly usage?: Usage
+  /** Accepted user messages that are still waiting to be dispatched. */
+  readonly waitingPrompts?: ReadonlyArray<UserMessageId>
   /** By plan id. Each has an entry of its own at `cursor`, and older ones before it. */
   readonly plans: Readonly<Record<string, CurrentPlan>>
 }
@@ -460,6 +463,9 @@ export class Transcript {
         const id = `user:${update.messageId}`
         const before = this.finished.get(id)
         if (before !== undefined && before.through >= cursor) break
+        if (!replayed && before === undefined) {
+          this.say({ waitingPrompts: [...(this.current.waitingPrompts ?? []), update.messageId] })
+        }
         this.keep({
           id,
           type: "user_message",
@@ -561,6 +567,7 @@ export class Transcript {
             compact<Partial<TranscriptStatus>>({
               title: title ?? this.current.title,
               closedAt: closedAt ?? this.current.closedAt,
+              waitingPrompts: closedAt === undefined ? this.current.waitingPrompts : [],
               checkout: checkout ?? this.current.checkout
             })
           )
@@ -579,12 +586,31 @@ export class Transcript {
             compact<TurnEndEntry>({ ...stamp, type: "turn_end", stopReason, error })
           )
         }
-        if (!replayed && this.current.state !== state) this.say({ state })
+        if (!replayed && this.current.state !== state) {
+          const previous = this.current.state
+          const waiting = this.current.waitingPrompts
+          // Dispatch writes running from idle (or as the first state update).
+          // Running after requires_action only resumes the current turn.
+          if (
+            state === "running" &&
+            (previous === undefined || previous === "idle") &&
+            waiting?.length
+          ) {
+            this.say({ waitingPrompts: waiting.slice(1) })
+          }
+          this.say({ state })
+        }
         break
       }
       case "notice": {
         this.settle()
         const { severity, title, description } = update
+        if (!replayed && this.current.waitingPrompts?.length) {
+          if (isDroppedPromptsNotice(update)) this.say({ waitingPrompts: [] })
+          if (isUnreadablePromptNotice(update)) {
+            this.say({ waitingPrompts: this.current.waitingPrompts.slice(1) })
+          }
+        }
         this.once(`notice:${cursor}`, at, (stamp) =>
           compact<NoticeEntry>({ ...stamp, type: "notice", severity, title, description })
         )

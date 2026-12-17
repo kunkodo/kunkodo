@@ -104,7 +104,10 @@ export interface RunningApp {
  * `KUNKODO_E2E_NO_SANDBOX=1` turns it off (the page stays sandboxed from Node
  * all the same).
  */
-export const openApp = Effect.fn("openApp")(function* (place: Place) {
+export const openApp = Effect.fn("openApp")(function* (
+  place: Place,
+  agentEnvironment?: Record<string, string>
+) {
   const sandboxed = process.env["KUNKODO_E2E_NO_SANDBOX"] !== "1"
   // Closed with the scope however what follows goes.
   const app = yield* Effect.acquireRelease(
@@ -113,7 +116,7 @@ export const openApp = Effect.fn("openApp")(function* (place: Place) {
         executablePath: electronBinary,
         args: [...(sandboxed ? [] : ["--no-sandbox"]), main],
         chromiumSandbox: sandboxed,
-        env: environmentOf(place),
+        env: { ...environmentOf(place), ...agentEnvironment },
         cwd: place.folder
       })
     ),

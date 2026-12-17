@@ -34,6 +34,8 @@ const api: PreloadApi = {
   notify: (notice) => ipcRenderer.send(channels.notify, notice),
   setBadge: (count) => ipcRenderer.send(channels.setBadge, count),
   pickFolder: () => ipcRenderer.invoke(channels.pickFolder),
+  openExternal: (url) => ipcRenderer.invoke(channels.openExternal, url),
+  copyText: (text) => ipcRenderer.invoke(channels.copyText, text),
   onOpenSession: (open) => {
     const listener = (_event: unknown, sessionId: unknown) => {
       // The main process sends a session id it checked; take nothing else.

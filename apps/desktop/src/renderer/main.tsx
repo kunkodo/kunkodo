@@ -19,6 +19,11 @@ const persistence = createElectronSQLitePersistence({
   channel: channels.persistence
 })
 
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
+const applyTheme = () => document.documentElement.classList.toggle("dark", systemTheme.matches)
+applyTheme()
+systemTheme.addEventListener("change", applyTheme)
+
 const root = document.getElementById("root")
 if (root !== null)
   mount(root, {
@@ -30,6 +35,8 @@ if (root !== null)
       notify: kunkodo.notify,
       setBadge: kunkodo.setBadge,
       pickFolder: kunkodo.pickFolder,
+      openExternal: kunkodo.openExternal,
+      copyText: kunkodo.copyText,
       onOpenSession: kunkodo.onOpenSession,
       agentManager: bridgedStore(kunkodo.agentManagerStatus)
     }

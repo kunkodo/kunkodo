@@ -8,7 +8,8 @@ import {
   type SessionSummary,
   SessionListCursor,
   type SessionListUpdate,
-  type SessionUpdateEnvelope
+  type SessionUpdateEnvelope,
+  UserMessageId
 } from "@kunkodo/protocol"
 import { Effect, type Layer, ManagedRuntime, Queue, Schema, Stream } from "effect"
 import {
@@ -110,6 +111,7 @@ const isCheckpoint = Schema.is(
           )
         })
       ),
+      waitingPrompts: Schema.optionalKey(Schema.Array(UserMessageId)),
       plans: Schema.Record(
         Schema.String,
         Schema.Struct({ cursor: Schema.Natural, timestamp: Schema.Natural, plan: Plan })

@@ -31,6 +31,26 @@ const isNotice = Schema.is(NoticeSchema)
 /** Only an absolute path goes back to the page: the dialog gives nothing else. */
 const isFolder = Schema.is(AbsolutePath)
 const isBadge = Schema.is(BadgeSchema)
+const isClipboardText = Schema.is(Schema.String.check(Schema.isMaxLength(65_536)))
+const isWebAddress = Schema.is(Schema.String.check(Schema.isMaxLength(2081)))
+
+/** Pass a parsed, credential-free HTTP(S) URL to the operating system. */
+function externalUrl(input: unknown): string | undefined {
+  if (!isWebAddress(input) || !/^https?:\/\//i.test(input)) return undefined
+  try {
+    const url = new URL(input)
+    if (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      !url.username &&
+      !url.password &&
+      url.href.length <= 2081
+    )
+      return url.href
+  } catch {
+    // Invalid addresses have no system handler.
+  }
+  return undefined
+}
 
 export interface DesktopHandlers {
   /** The client token, or a rejection that says why there is none. */
@@ -40,6 +60,8 @@ export interface DesktopHandlers {
   readonly setBadge: (count: number) => void
   /** The system's folder dialog: an absolute path, or undefined when cancelled. */
   readonly pickFolder: () => Promise<string | undefined>
+  readonly openExternal: (url: string) => Promise<void>
+  readonly copyText: (text: string) => void
 }
 
 export class NotTheAppsPage extends Error {
@@ -69,6 +91,18 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
       ? handlers.pickFolder().then((path) => (isFolder(path) ? path : undefined))
       : Promise.reject(new NotTheAppsPage())
   )
+  ipc.handle(channels.openExternal, async (event, input) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    const url = externalUrl(input)
+    if (url === undefined) throw new Error("Only HTTP and HTTPS links can be opened.")
+    await handlers.openExternal(url)
+  })
+  ipc.handle(channels.copyText, async (event, input) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (!isClipboardText(input))
+      throw new Error("Clipboard text must be at most 65,536 characters.")
+    handlers.copyText(input)
+  })
   ipc.on(channels.notify, (event, notice) => {
     if (fromApp(event) && isNotice(notice))
       handlers.notify({
@@ -84,6 +118,8 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
     ipc.removeHandler(channels.clientToken)
     ipc.removeHandler(channels.agentManagerStatus)
     ipc.removeHandler(channels.pickFolder)
+    ipc.removeHandler(channels.openExternal)
+    ipc.removeHandler(channels.copyText)
     ipc.removeAllListeners(channels.notify)
     ipc.removeAllListeners(channels.setBadge)
   }

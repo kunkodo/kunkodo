@@ -18,6 +18,10 @@ export const channels = {
   setBadge: "kunkodo:set-badge",
   /** invoke → the folder the engineer chose in the system's dialog, or undefined. */
   pickFolder: "kunkodo:pick-folder",
+  /** invoke: open an http(s) address in the system browser, after the page confirmed it. */
+  openExternal: "kunkodo:open-external",
+  /** invoke: put text on the clipboard (at most 65,536 characters). */
+  copyText: "kunkodo:copy-text",
   /** invoke: TanStack DB's SQLite store (its own protocol, `@tanstack/electron-db-sqlite-persistence`). */
   persistence: "kunkodo:collections"
 } as const

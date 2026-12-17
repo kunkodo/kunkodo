@@ -41,6 +41,27 @@ export const describeError = (error: unknown): string => {
     case "WorktreeError":
     case "AgentError":
       return text(error["message"]) || "The Agent Manager could not do that."
+    case "SessionNotFound":
+      return "The session no longer exists."
+    case "SessionClosed":
+      return "The session is closed."
+    case "SessionNotClosed":
+      return "Close the session before removing its worktree."
+    case "SessionHasNoWorktree":
+      return "The session has no worktree to remove."
+    case "WorktreeHasUncommittedChanges":
+      return `The worktree at ${text(error["path"])} has uncommitted or untracked files. Save or remove them before trying again.`
+    case "PermissionAlreadyAnswered":
+    case "QuestionAlreadyAnswered":
+      return "This request was already answered."
+    case "PermissionRequestNotFound":
+    case "QuestionRequestNotFound":
+      return "The request is no longer available."
+    case "InvalidQuestionAnswer":
+      return "The agent declined these answers. Check each question and try again."
+    case "FeedUnavailable":
+    case "CommitFailed":
+      return "The transcript is unavailable. Reopen the session before trying again."
     case "StoreError":
       return "The Agent Manager could not read or write its data."
     case "RpcClientError":

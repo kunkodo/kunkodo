@@ -40,6 +40,8 @@ export interface DesktopCapabilities {
    * its absolute path, or `undefined` when they cancel.
    */
   readonly pickFolder?: () => Promise<string | undefined>
+  readonly openExternal?: (url: string) => Promise<void>
+  readonly copyText?: (text: string) => Promise<void>
   /**
    * Calls `open` with a session's id when the engineer clicks the notice
    * about it. Returns a function that stops listening.

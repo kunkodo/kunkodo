@@ -59,6 +59,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **The app shell.** Routes on hash history, the sidebar and its activity rule,
   the new-session and settings pages, notifications, and agent status kept 30 s
   in the Agent Manager: 0015.
+- **The chat.** The header, the virtualized transcript, plain text while a code
+  block streams, diffs on one highlighter, the cards, the waiting list, and
+  links through the system's browser: 0016.
 
 ## Steps
 
@@ -109,6 +112,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   with a stand-in CLI, not with Codex 0.177.4.
 - **Refreshing projects when a session names an unknown one,** so sessions of a
   project registered by another client show under it at once (0013).
+- **Carrying the message id on the update that dispatches a prompt,** and the
+  ids of dropped prompts, so the waiting list need not be inferred (0016).
+- **Keeping a failed prompt's draft** when the session page closes (0016).
 - **A size limit for the Agent Manager's log** (0014).
 - **A tray icon on Linux and Windows,** where a hidden window leaves the app
   with nothing to click (0014).

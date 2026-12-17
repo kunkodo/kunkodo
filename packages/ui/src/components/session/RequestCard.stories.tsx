@@ -1,0 +1,299 @@
+import { expect, fn } from "storybook/test"
+import preview from "../../../.storybook/preview.ts"
+import { callId, patch, permission, question } from "../../test/chatFixtures.ts"
+import { claudeOptions } from "../../test/fixtures.ts"
+import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
+
+const meta = preview.meta({
+  component: PermissionCard,
+  args: { entry: permission, pending: [], onAnswer: fn() }
+})
+
+export const PermissionOptions = meta.story({
+  async play({ canvas, userEvent, args }) {
+    await expect(canvas.getByText("pnpm test", { exact: true })).toBeVisible()
+    await expect(canvas.getByRole("button", { name: "Allow once" })).toBeEnabled()
+    await expect(canvas.getByRole("button", { name: "Deny once" })).toBeEnabled()
+    await expect(canvas.getByRole("button", { name: "Always deny tests" })).toBeEnabled()
+    await expect(canvas.getByRole("button", { name: "Ask another reviewer" })).toBeEnabled()
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Always allow tests (for this session)" })
+    )
+    await expect(args.onAnswer).toHaveBeenCalledWith({ outcome: "selected", optionId: "always" })
+  }
+})
+
+export const ClaudePlanApproval = meta.story({
+  args: {
+    modes: claudeOptions.modes,
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Approve this plan?",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "ExitPlanMode",
+            content: [
+              {
+                type: "content",
+                content: { type: "text", text: "**Update the settings screen.**" }
+              }
+            ]
+          }
+        },
+        options: [
+          { optionId: "reject_once", kind: "reject_once", name: "Keep planning" },
+          {
+            optionId: "default",
+            kind: "allow_once",
+            name: "Approve, and ask before edits and commands"
+          },
+          { optionId: "acceptEdits", kind: "allow_always", name: "Approve, and accept edits" }
+        ]
+      }
+    }
+  },
+  async play({ canvas, userEvent, args }) {
+    await expect(canvas.getByText("Update the settings screen.")).toBeVisible()
+    await expect(
+      canvas.getByRole("button", { name: "Approve, and ask before edits and commands" })
+    ).toBeEnabled()
+    await expect(
+      canvas.getByRole("button", { name: "Approve, and accept edits (loosens permissions)" })
+    ).toBeEnabled()
+    await userEvent.click(canvas.getByRole("button", { name: "Keep planning" }))
+    await expect(args.onAnswer).toHaveBeenCalledWith({
+      outcome: "selected",
+      optionId: "reject_once"
+    })
+  }
+})
+
+const action = {
+  type: "permission",
+  timestamp: 1,
+  input: { requestId: permission.request.id, outcome: { outcome: "selected", optionId: "once" } }
+} as const
+
+export const Sending = meta.story({
+  args: { pending: [action] },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("status")).toHaveTextContent("Sending answer…")
+  }
+})
+
+export const Sent = meta.story({
+  args: { feedback: { status: "sent-but-unconfirmed", action } },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("status")).toHaveTextContent("Sent, awaiting confirmation")
+    await expect(canvas.queryByRole("button", { name: "Allow once" })).toBeNull()
+  }
+})
+
+export const Failed = meta.story({
+  args: { feedback: { status: "failed", message: "The Agent Manager cannot be reached." } },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("alert")).toHaveTextContent("Could not send the answer.")
+    await expect(canvas.getByRole("button", { name: "Allow once" })).toBeEnabled()
+  }
+})
+
+export const Confirmed = meta.story({
+  args: {
+    entry: { ...permission, resolution: { outcome: action.input.outcome, timestamp: 2, cursor: 4 } }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("status")).toHaveTextContent("Confirmed")
+  }
+})
+
+export const CodexSingleSelect = meta.story({
+  render: () => <QuestionCard entry={question} pending={[]} onAnswer={single} />,
+  async play({ canvas, userEvent }) {
+    const red = canvas.getByRole("radio", { name: "Red Warm" })
+    await userEvent.click(red)
+    await userEvent.type(canvas.getByRole("textbox", { name: "Other answer" }), "Purple")
+    await expect(red).not.toBeChecked()
+    await userEvent.click(canvas.getByRole("button", { name: "Send answer" }))
+    await expect(single).toHaveBeenCalledWith({
+      outcome: "answered",
+      answers: [{ selected: [], other: "Purple" }]
+    })
+  }
+})
+const single = fn()
+
+const batch = fn()
+export const ClaudeQuestionBatch = meta.story({
+  render: () => (
+    <QuestionCard
+      entry={{
+        ...question,
+        request: {
+          ...question.request,
+          questions: [
+            {
+              ...question.request.questions[0],
+              multiSelect: true,
+              options: [
+                { label: "Red", description: "Warm", preview: "Red text preview" },
+                { label: "Blue", description: "" }
+              ]
+            },
+            {
+              header: "Name",
+              question: "Name the palette",
+              options: [],
+              multiSelect: false,
+              allowOther: true
+            }
+          ]
+        }
+      }}
+      pending={[]}
+      onAnswer={batch}
+    />
+  ),
+  async play({ canvas, userEvent }) {
+    const submit = canvas.getByRole("button", { name: "Send answers" })
+    await expect(submit).toBeDisabled()
+    await userEvent.click(canvas.getByText("Preview of Red"))
+    await expect(canvas.getByText("Red text preview")).toBeVisible()
+    await userEvent.click(canvas.getByRole("checkbox", { name: "Blue" }))
+    await userEvent.click(canvas.getByRole("checkbox", { name: "Red Warm" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Your answer" }), "Sunset")
+    await userEvent.click(submit)
+    await expect(batch).toHaveBeenCalledWith({
+      outcome: "answered",
+      answers: [{ selected: [1, 0] }, { selected: [], other: "Sunset" }]
+    })
+  }
+})
+
+export const Withdrawn = meta.story({
+  render: () => (
+    <QuestionCard
+      entry={{
+        ...question,
+        resolution: { outcome: { outcome: "cancelled" }, timestamp: 2, cursor: 5 }
+      }}
+      pending={[]}
+      onAnswer={fn()}
+    />
+  ),
+  async play({ canvas }) {
+    await expect(canvas.getByRole("status")).toHaveTextContent("Closed without an answer")
+    await expect(canvas.getByText("Which color?")).toBeVisible()
+  }
+})
+
+export const CodexFileChangeApproval = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Edit /project/src/config.ts?",
+        description: "Update the configuration.\nCodex wants to write in /project.",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "apply_patch",
+            kind: "edit",
+            status: "paused",
+            title: "/project/src/config.ts",
+            rawInput: { changes: [{ path: "/project/src/config.ts", operation: "modify" }] },
+            content: [
+              {
+                type: "diff",
+                changes: [{ path: "/project/src/config.ts", operation: "modify" }],
+                patch: { format: "git_patch", text: patch }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  async play({ canvas }) {
+    await expect(
+      await canvas.findByLabelText("Diff for /project/src/config.ts", undefined, { timeout: 5000 })
+    ).toHaveTextContent("export const color")
+    await expect(canvas.getByText(/Codex wants to write/)).toHaveClass("whitespace-pre-wrap")
+  }
+})
+
+export const ClaudeEditApproval = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Edit src/config.ts?",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "Edit",
+            kind: "edit",
+            rawInput: {
+              file_path: "/project/src/config.ts",
+              old_string: "const old = 1;\nconst preserved = 2",
+              new_string: "const changed = 1;\nconst preserved = 2",
+              replace_all: false
+            }
+          }
+        }
+      }
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Before", { exact: true })).toBeVisible()
+    await expect(canvas.getByText("After", { exact: true })).toBeVisible()
+    await expect(canvas.getByText(/const old = 1/)).toBeVisible()
+    await expect(canvas.getByText(/const changed = 1/)).toBeVisible()
+    await expect(canvas.queryByText(/"old_string"/)).toBeNull()
+  }
+})
+
+export const ClaudeWriteApproval = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Write src/config.ts?",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "Write",
+            kind: "edit",
+            rawInput: {
+              file_path: "/project/src/config.ts",
+              content: "const setting = true\nexport { setting }"
+            }
+          }
+        }
+      }
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("File contents")).toBeVisible()
+    await expect(canvas.getByText(/const setting = true/)).toBeVisible()
+  }
+})
+
+const dismiss = fn()
+export const Dismiss = meta.story({
+  render: () => <QuestionCard entry={question} pending={[]} onAnswer={dismiss} />,
+  async play({ canvas, userEvent }) {
+    await expect(canvas.getByRole("button", { name: "Send answer" })).toBeDisabled()
+    await userEvent.click(canvas.getByRole("button", { name: "Dismiss" }))
+    await expect(dismiss).toHaveBeenCalledWith({ outcome: "cancelled" })
+  }
+})

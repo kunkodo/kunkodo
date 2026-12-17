@@ -36,6 +36,10 @@ need not be installed. Update it when the pinned CLI version changes.
   that takes plain props, with its stories, and the route's component, which
   reads the data and passes it in.
 - `components/shell/`: the resizable layout and the sidebar.
+- `components/session/`: the session header, virtual transcript, request cards,
+  and composer. Streamdown keeps open and oversized fences plain. Closed fences
+  and Pierre's unified diff rows share the renderer's on-demand Shiki
+  highlighter. External link actions use the desktop host after confirmation.
 - `hooks/`: live lists from the client's collections (`useLiveQuery`), the
   TanStack Query options for one-off calls, and the badge and notifications.
 - `lib/`: logic without React, with unit tests.

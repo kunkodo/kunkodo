@@ -1,6 +1,8 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import {
+  isDroppedPromptsNotice,
+  isUnreadablePromptNotice,
   MessageId,
   PlanId,
   SessionUpdate,
@@ -784,6 +786,8 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const dropped = yield* log.dropUndispatched(id)
 
       assert.deepStrictEqual(dropped.droppedPrompts, [second, third])
+      const loggedDrop = dropped.envelopes[0]?.update
+      assert.isTrue(loggedDrop?.sessionUpdate === "notice" && isDroppedPromptsNotice(loggedDrop))
       assert.deepStrictEqual(dropped.envelopes, [
         {
           cursor: 5,
@@ -926,17 +930,21 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       const next = Option.getOrThrow(yield* log.dispatchNext(id))
 
       assert.strictEqual(next.messageId, second)
-      assert.deepStrictEqual(
-        (yield* log.read(id, { afterCursor: 2, limit: 10 })).map(({ update }) => update),
-        [
-          {
-            sessionUpdate: "notice",
-            severity: "error",
-            title: "A waiting prompt could not be read, and was not sent"
-          },
-          { sessionUpdate: "state_update", state: "running" }
-        ]
+      const updates = (yield* log.read(id, { afterCursor: 2, limit: 10 })).map(
+        ({ update }) => update
       )
+      const promptNotice = updates[0]
+      assert.isTrue(
+        promptNotice?.sessionUpdate === "notice" && isUnreadablePromptNotice(promptNotice)
+      )
+      assert.deepStrictEqual(updates, [
+        {
+          sessionUpdate: "notice",
+          severity: "error",
+          title: "A waiting prompt could not be read, and was not sent"
+        },
+        { sessionUpdate: "state_update", state: "running" }
+      ])
       assert.isFalse(yield* log.hasUndispatched(id))
     })
   )
