@@ -24,8 +24,14 @@ const routerOfOne = () =>
  * without the app's routes. The view goes through a context, so a story whose
  * args change renders again in the same router.
  */
-export function InRouter({ children }: { readonly children: ReactNode }) {
-  const [router] = useState(routerOfOne)
+export function InRouter({
+  children,
+  router: loaded
+}: {
+  readonly children: ReactNode
+  readonly router?: ReturnType<typeof routerOfOne>
+}) {
+  const [router] = useState(() => loaded ?? routerOfOne())
   return (
     <View.Provider value={children}>
       <RouterProvider router={router as never} />
@@ -33,9 +39,24 @@ export function InRouter({ children }: { readonly children: ReactNode }) {
   )
 }
 
-/** A story decorator: the story inside `InRouter`. */
-export const withRouter = (Story: ComponentType) => (
-  <InRouter>
+/**
+ * A story loader: a router that has already matched `/`. A router renders its
+ * first match only once it has loaded it, after React's first render, so a
+ * play function would query an empty canvas. With this loader the view is
+ * there when the story renders. Use it with `withRouter`.
+ */
+export const loadRouter = async () => {
+  const router = routerOfOne()
+  await router.load()
+  return { router }
+}
+
+/** A story decorator: the story inside `InRouter`, on `loadRouter`'s router. */
+export const withRouter = (
+  Story: ComponentType,
+  context?: { readonly loaded?: { readonly router?: ReturnType<typeof routerOfOne> } }
+) => (
+  <InRouter {...(context?.loaded?.router ? { router: context.loaded.router } : {})}>
     <Story />
   </InRouter>
 )

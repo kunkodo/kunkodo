@@ -1,12 +1,13 @@
 import { expect } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { session } from "../test/fixtures.ts"
-import { withRouter } from "../test/withRouter.tsx"
+import { loadRouter, withRouter } from "../test/withRouter.tsx"
 import { HomeView } from "./HomePage.tsx"
 
 const meta = preview.meta({
   component: HomeView,
   parameters: { layout: "fullscreen" },
+  loaders: [loadRouter],
   decorators: [withRouter],
   args: { projects: 2, waiting: [], ready: true }
 })

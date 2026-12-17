@@ -2,7 +2,7 @@ import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
-import { withRouter } from "../../test/withRouter.tsx"
+import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 
@@ -42,6 +42,7 @@ const footer = (
 
 const meta = preview.meta({
   component: Sidebar,
+  loaders: [loadRouter],
   decorators: [
     (Story) => (
       <div className="h-[36rem] w-72 border">

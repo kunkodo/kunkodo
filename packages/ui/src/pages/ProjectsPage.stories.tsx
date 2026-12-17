@@ -2,12 +2,13 @@ import { NotGitRepository, ProjectHasOpenSessions } from "@kunkodo/protocol"
 import { expect, fn, waitFor } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { project, projectId } from "../test/fixtures.ts"
-import { withRouter } from "../test/withRouter.tsx"
+import { loadRouter, withRouter } from "../test/withRouter.tsx"
 import { ProjectsView } from "./ProjectsPage.tsx"
 
 const meta = preview.meta({
   component: ProjectsView,
   parameters: { layout: "fullscreen" },
+  loaders: [loadRouter],
   decorators: [withRouter],
   args: {
     projects: [
