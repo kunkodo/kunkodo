@@ -8,8 +8,23 @@ import {
   clientTokenPath,
   ensureClientToken,
   ensurePrivateDirectory,
+  ensurePrivateDirectorySync,
+  openPrivateAppend,
   readClientToken
 } from "./ClientTokenFile.ts"
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync
+} from "node:fs"
+import { tmpdir } from "node:os"
 
 // A SecureRandom that counts up from zero, so its tokens are the same on every run.
 const seeded = () => {
@@ -408,6 +423,62 @@ describe.skipIf(platform === "win32")("the client token file", () => {
         yield* fs.readFileString(clientTokenPath(directory)),
         "SECRET but not a token"
       )
+    })
+  )
+})
+
+const inFolder = (use: (folder: string) => void) => () => {
+  const folder = mkdtempSync(join(tmpdir(), "kunkodo-private-"))
+  try {
+    use(folder)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+describe.skipIf(platform === "win32")("private directories and files, at once", () => {
+  it(
+    "makes a private directory, closes an open one, and refuses a link",
+    inFolder((folder) => {
+      const made = join(folder, "a", "desktop")
+      ensurePrivateDirectorySync(made)
+      assert.strictEqual(statSync(made).mode & 0o777, 0o700)
+
+      const open = join(folder, "open")
+      mkdirSync(open, { mode: 0o755 })
+      chmodSync(open, 0o755)
+      ensurePrivateDirectorySync(open)
+      assert.strictEqual(statSync(open).mode & 0o777, 0o700)
+
+      const link = join(folder, "link")
+      symlinkSync(open, link)
+      assert.throws(() => ensurePrivateDirectorySync(link), /is a link, or not a directory/)
+      writeFileSync(join(folder, "file"), "")
+      assert.throws(() => ensurePrivateDirectorySync(join(folder, "file")), /not a directory/)
+    })
+  )
+
+  it(
+    "appends to a file that only its owner can read, never through a link",
+    inFolder((folder) => {
+      const log = join(folder, "agent-manager.log")
+      const first = openPrivateAppend(log)
+      writeSync(first, "one\n")
+      closeSync(first)
+      assert.strictEqual(statSync(log).mode & 0o777, 0o600)
+
+      chmodSync(log, 0o644)
+      const second = openPrivateAppend(log)
+      writeSync(second, "two\n")
+      closeSync(second)
+      assert.strictEqual(statSync(log).mode & 0o777, 0o600)
+      assert.strictEqual(readFileSync(log, "utf8"), "one\ntwo\n")
+
+      const elsewhere = join(folder, "elsewhere")
+      writeFileSync(elsewhere, "")
+      symlinkSync(elsewhere, join(folder, "linked.log"))
+      assert.throws(() => openPrivateAppend(join(folder, "linked.log")), /is a link, or not a file/)
+      assert.strictEqual(readFileSync(elsewhere, "utf8"), "")
     })
   )
 })

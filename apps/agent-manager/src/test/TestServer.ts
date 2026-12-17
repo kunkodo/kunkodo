@@ -23,6 +23,7 @@ import { AgentManagerConfig } from "../AgentManagerConfig.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 import { Git } from "../Git.ts"
 import { AgentManagerServer } from "../Server.ts"
+import { Shutdown } from "../Shutdown.ts"
 import { isolatedGit } from "./TestGit.ts"
 
 /**
@@ -41,6 +42,7 @@ export const serverAt = (
   AgentManagerServer.pipe(
     Layer.provide(Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver])))),
     Layer.provideMerge(FakeDriver.layer),
+    Layer.provideMerge(Shutdown.layer),
     Layer.provideMerge(Git.layerWith(isolatedGit)),
     Layer.provideMerge(
       Layer.succeed(AgentManagerConfig, AgentManagerConfig.of({ port, allowedOrigins, dataDir }))

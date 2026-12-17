@@ -1,0 +1,169 @@
+// Runs the built app (`out/`) with Playwright's Electron support, on a data
+// directory of the test's own, never the engineer's.
+import { NodeFileSystem } from "@effect/platform-node"
+import { AgentManagerClient, rpcUrl } from "@kunkodo/client"
+import { readClientToken } from "@kunkodo/data-directory"
+import { Context, Effect, Layer, Schema } from "effect"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { _electron, type ElectronApplication, type Page } from "playwright"
+
+const main = fileURLToPath(new URL("../../out/main/index.js", import.meta.url))
+/** The `electron` package gives its binary's path to Node. */
+const electronBinary = createRequire(import.meta.url)("electron") as string
+
+/** A call of Playwright's, or of the app, that failed. */
+export class AppFailed extends Schema.TaggedError<AppFailed, { readonly brand: unique symbol }>()(
+  "AppFailed",
+  { action: Schema.String, cause: Schema.optional(Schema.Defect()) }
+) {
+  override get message() {
+    return `Could not ${this.action}.`
+  }
+}
+
+/** The Agent Manager that the test left running did not stop. */
+export class AgentManagerStillRunning extends Schema.TaggedError<
+  AgentManagerStillRunning,
+  { readonly brand: unique symbol }
+>()("AgentManagerStillRunning", { port: Schema.Number }) {
+  override get message() {
+    return `Something still answers at 127.0.0.1:${this.port} after the test asked its Agent Manager to stop.`
+  }
+}
+
+/** A promise of Playwright's, as an effect that fails with what it was for. */
+export const attempt = <A>(action: string, run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => new AppFailed({ action, cause }) })
+
+/** Waits in real time, for as long as the test has. */
+export const until = Effect.fn("until")(function* <E>(holds: Effect.Effect<boolean, E>) {
+  while (!(yield* holds)) yield* Effect.sleep("100 millis")
+})
+
+/** A folder of the test's own, with a home and a data root in it, removed at the end. */
+export const temporaryPlace = Effect.acquireRelease(
+  Effect.sync(() => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "kunkodo-desktop-e2e-")))
+    mkdirSync(join(folder, "home"))
+    return {
+      folder,
+      home: join(folder, "home"),
+      dataRoot: join(folder, "data"),
+      // Below the ports that systems hand out by themselves.
+      port: 20_000 + Math.floor(Math.random() * 20_000)
+    }
+  }),
+  ({ folder }) => Effect.sync(() => rmSync(folder, { recursive: true, force: true }))
+)
+export type Place = Effect.Success<typeof temporaryPlace>
+
+/** The app's environment: nothing of the engineer's but what Electron needs to run. */
+const environmentOf = (place: Place): Record<string, string> => {
+  const kept: Record<string, string> = {}
+  for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]) {
+    const value = process.env[name]
+    if (value !== undefined) kept[name] = value
+  }
+  return {
+    ...kept,
+    HOME: place.home,
+    KUNKODO_DATA_DIR: place.dataRoot,
+    KUNKODO_AGENT_MANAGER_PORT: String(place.port)
+  }
+}
+
+export type Row = "agent-manager" | "connection" | "session-list" | "sessions"
+
+export interface RunningApp {
+  readonly app: ElectronApplication
+  readonly page: Page
+  /** Whether Chromium's sandbox is on, as it is everywhere but as root. */
+  readonly sandboxed: boolean
+  /** What the page shows in one of its rows. */
+  readonly shows: (row: Row) => Effect.Effect<string, AppFailed>
+}
+
+/**
+ * Opens the app, until the scope closes. Chromium's sandbox stays on, as for
+ * the engineer: Playwright turns it off on Linux unless told not to. Only as
+ * root, as in a container, does Chromium refuse to start with it; there
+ * `KUNKODO_E2E_NO_SANDBOX=1` turns it off (the page stays sandboxed from Node
+ * all the same).
+ */
+export const openApp = Effect.fn("openApp")(function* (place: Place) {
+  const sandboxed = process.env["KUNKODO_E2E_NO_SANDBOX"] !== "1"
+  // Closed with the scope however what follows goes.
+  const app = yield* Effect.acquireRelease(
+    attempt("launch the app", () =>
+      _electron.launch({
+        executablePath: electronBinary,
+        args: [...(sandboxed ? [] : ["--no-sandbox"]), main],
+        chromiumSandbox: sandboxed,
+        env: environmentOf(place),
+        cwd: place.folder
+      })
+    ),
+    (opened) =>
+      // A second close, after the test's own, has nothing to do.
+      Effect.promise(() => opened.close().catch(() => undefined))
+  )
+  const page = yield* attempt("open the window", () => app.firstWindow())
+  const shows = (row: Row) =>
+    attempt(`read the ${row} row`, () => page.getByTestId(row).innerText({ timeout: 30_000 }))
+  return { app, page, sandboxed, shows } satisfies RunningApp
+})
+
+/** The Agent Manager's log, in the test's data directory. */
+export const logOf = (place: Place) => {
+  try {
+    return readFileSync(join(place.dataRoot, "agent-manager", "agent-manager.log"), "utf8")
+  } catch {
+    return ""
+  }
+}
+
+/** Whether anything answers HTTP at the Agent Manager's port. */
+export const answers = (place: Place) =>
+  Effect.promise(() =>
+    fetch(`http://127.0.0.1:${place.port}/`, { signal: AbortSignal.timeout(2000) }).then(
+      () => true,
+      () => false
+    )
+  )
+
+/** A client of the Agent Manager, as the page has: the token from its file, and the proof. */
+export const connect = Effect.fn("connect")(function* (place: Place) {
+  const token = yield* readClientToken(join(place.dataRoot, "agent-manager")).pipe(
+    Effect.provide(NodeFileSystem.layer)
+  )
+  const built = yield* Layer.build(
+    AgentManagerClient.layer({ url: rpcUrl(`http://127.0.0.1:${place.port}`), token })
+  )
+  return Context.get(built, AgentManagerClient)
+})
+
+/**
+ * Stops the Agent Manager that the app left running, as it does on purpose,
+ * and fails when it does not stop. Run it once the app has quit: an open app
+ * starts it again.
+ */
+export const stopAgentManager = Effect.fn("stopAgentManager")(function* (place: Place) {
+  if (!(yield* answers(place))) return
+  yield* Effect.gen(function* () {
+    const client = yield* connect(place)
+    yield* client.Shutdown()
+  }).pipe(
+    Effect.scoped,
+    Effect.timeoutOption("5 seconds"),
+    // Its answer can be lost as it stops; the port says whether it did.
+    Effect.ignore
+  )
+  const silent = yield* until(Effect.map(answers(place), (answering) => !answering)).pipe(
+    Effect.timeoutOption("20 seconds")
+  )
+  if (silent._tag === "None") return yield* new AgentManagerStillRunning({ port: place.port })
+})

@@ -258,10 +258,40 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@kunkodo/client':
+        specifier: workspace:*
+        version: link:../../packages/client
+      '@kunkodo/data-directory':
+        specifier: workspace:*
+        version: link:../../packages/data-directory
+      '@kunkodo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@kunkodo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(typescript@7.0.2)
+      '@tanstack/db-sqlite-persistence-core':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(typescript@7.0.2)
+      '@tanstack/electron-db-sqlite-persistence':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(typescript@7.0.2)
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
+      '@effect/vitest':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
+      '@kunkodo/agent-manager':
+        specifier: workspace:*
+        version: link:../agent-manager
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
@@ -274,12 +304,18 @@ importers:
       electron-vite:
         specifier: 6.0.0
         version: 6.0.0(supports-color@8.1.1)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
+      playwright:
+        specifier: 1.66.0
+        version: 1.66.0
       typescript:
         specifier: 7.0.2
         version: 7.0.2
       vite:
         specifier: 8.4.2
         version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
 
   apps/mobile:
     dependencies:
@@ -420,12 +456,18 @@ importers:
       '@fontsource-variable/geist':
         specifier: 5.3.1
         version: 5.3.1
+      '@kunkodo/client':
+        specifier: workspace:*
+        version: link:../client
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
       cn:
         specifier: 0.5.2
         version: 0.5.2
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
       lucide-react:
         specifier: 1.92.0
         version: 1.92.0(@types/react@19.3.3)(react@19.3.1)
@@ -457,6 +499,9 @@ importers:
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(typescript@7.0.2)
       '@types/react':
         specifier: 19.3.3
         version: 19.3.3
@@ -2480,8 +2525,24 @@ packages:
       typescript:
         optional: true
 
+  '@tanstack/db-sqlite-persistence-core@1.0.0-rc.1.8':
+    resolution: {integrity: sha512-tN/p1EhHqnq/8qH2iro6KpVA8NT8+7HdkDCcRwSL3JwPdXiMsZRxfRypnhQgkLEQRuyKzVL2ACsQHAA9OAXVvw==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   '@tanstack/db@1.0.0-rc.1.8':
     resolution: {integrity: sha512-DvYb2YwXb8/O+tNR7GTtyaRmxPil3xYHxEdcTx8xYJR87jqBbdL76ahjdjswlJXUyFDo/eByQuW/QIrNIPxj8w==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/electron-db-sqlite-persistence@1.0.0-rc.1.8':
+    resolution: {integrity: sha512-pqVH9kZ7x3hpE0UjdGgxgxWCtTcEZq4zUAF+okloGztG888hIJGDN526K5v8JyRbRciDRtEVIk3m6tdLCbfkwg==}
     peerDependencies:
       typescript: '>=4.7'
     peerDependenciesMeta:
@@ -6460,11 +6521,24 @@ snapshots:
     optionalDependencies:
       typescript: 7.0.2
 
+  '@tanstack/db-sqlite-persistence-core@1.0.0-rc.1.8(typescript@7.0.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      '@tanstack/db': 1.0.0-rc.1.8(typescript@7.0.2)
+    optionalDependencies:
+      typescript: 7.0.2
+
   '@tanstack/db@1.0.0-rc.1.8(typescript@7.0.2)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@tanstack/db-ivm': 1.0.0-rc.1.6(typescript@7.0.2)
       '@tanstack/pacer-lite': 0.3.0
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@tanstack/electron-db-sqlite-persistence@1.0.0-rc.1.8(typescript@7.0.2)':
+    dependencies:
+      '@tanstack/db-sqlite-persistence-core': 1.0.0-rc.1.8(typescript@7.0.2)
     optionalDependencies:
       typescript: 7.0.2
 

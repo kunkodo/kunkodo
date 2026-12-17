@@ -1,17 +1,52 @@
+import type { Store, WrapCollection } from "@kunkodo/client"
+
 /**
- * Capabilities only the desktop shell has. Empty until the desktop app
- * needs one (opening a folder, spawning the local services, ...).
+ * Where the desktop app's main process is with the Agent Manager: looking for
+ * one, starting one, or why it has none (client decision 0002). The page
+ * connects by itself; this says why it cannot.
  */
-export interface DesktopCapabilities {}
+export type AgentManagerStatus =
+  | { readonly state: "checking" }
+  | { readonly state: "starting" }
+  /** An older Agent Manager answered, and is being replaced by this app's. */
+  | { readonly state: "restarting"; readonly from: string }
+  | { readonly state: "running"; readonly version: string }
+  | { readonly state: "stopping" }
+  /** The engineer stopped it. It starts again when they ask for it. */
+  | { readonly state: "stopped" }
+  /** What the engineer has to know, or do, to get one. */
+  | { readonly state: "failed"; readonly problem: string }
+
+/** A notice for the operating system to show, as from the app. */
+export interface Notice {
+  readonly title: string
+  readonly body: string
+}
+
+/** Capabilities only the desktop shell has, each one narrow function of its preload. */
+export interface DesktopCapabilities {
+  readonly notify: (notice: Notice) => void
+  /** The number on the app's icon; 0 clears it. */
+  readonly setBadge: (count: number) => void
+  readonly agentManager: Store<AgentManagerStatus>
+}
 
 /**
  * What a host passes to the UI at boot (decision 0025). The desktop shell
- * gets it from its preload script. A web client, when there is one again,
+ * builds it from its preload script. A web client, when there is one again,
  * derives it from the page's location.
  */
 export interface HostConfig {
-  /** WebSocket URL of the Agent Manager's RPC endpoint. */
+  /** The Agent Manager's address, such as `http://127.0.0.1:7420`. Never `localhost`. */
   readonly agentManagerUrl: string
+  /**
+   * The client token (client decision 0004), asked for before each
+   * connection, since it changes when the Agent Manager restarts. It
+   * rejects when the host has none to give.
+   */
+  readonly clientToken: () => Promise<string>
+  /** Keeps the collections in a store of the host's, such as SQLite (client 0013). */
+  readonly wrapCollection?: WrapCollection
   /** WebSocket URL of the Coordinator's client RPC endpoint, if one is known. */
   readonly coordinatorUrl: string | null
   /** Present only when running inside the desktop shell. */

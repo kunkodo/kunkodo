@@ -53,6 +53,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **The client layer.** TanStack DB rc.1.8, feeds that resume from their cursor,
   the transcript fold, the cache seam for step 6, and optimistic actions that
   never report an accepted action as failed: 0013.
+- **The desktop shell.** `kunkodo://app`, finding, starting and replacing the
+  Agent Manager (a `Shutdown` RPC; version 0.1.0), the cache over `node:sqlite`,
+  and a desktop end-to-end test in CI: 0014.
 
 ## Steps
 
@@ -97,6 +100,11 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Authenticating the WebSocket itself,** closing the gap between the challenge
   and the socket (0012).
 - **macOS access control lists** on a custom data directory (0012).
+- **A size limit for the Agent Manager's log** (0014).
+- **A tray icon on Linux and Windows,** where a hidden window leaves the app
+  with nothing to click (0014).
+- **Clipboard writes from the page,** which the permission handler refuses
+  (0014).
 - **A project feed,** so that projects changed by another client show at once
   (0013).
 - **Codex asking in text.** Codex offers its question tool only through tool

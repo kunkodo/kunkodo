@@ -15,7 +15,11 @@ const chat = client.session(sessionId)
 
 Give `token` as a redacted string or an Effect that gets one from the host. The
 Effect runs again on every connection, including after a restart. Check the
-Agent Manager version in the host before connecting (client 0008).
+Agent Manager version in the host before connecting (client 0008). The desktop
+app's main process does it with `proveAccess(url, token)`, which is the first
+half of a connection on its own, then `Health`.
+`rpcUrl("http://127.0.0.1:7420")` gives the endpoint for an Agent Manager's
+address.
 
 The first call or collection subscription starts the shared ManagedRuntime. Read
 `client.projects`, `client.sessions` and `chat.entries` with TanStack DB live
@@ -108,7 +112,7 @@ Use the client's other promise methods with the corresponding RPC payloads.
 their second argument, for use in query functions. Warn before choosing a mode
 marked `loosens` and keep model information out of logs.
 
-## SQLite integration for step 6
+## SQLite integration
 
 Pass a `WrapCollection` as the second argument of either client factory to wrap
 its options in
@@ -135,8 +139,8 @@ session head restores finished rows and status via `Transcript.from`. Its cursor
 precedes the oldest unfinished entry, so replay rebuilds in-flight output even
 when that cursor is zero. Each finished row's `through` guards against duplicate
 pieces. A different store, a regressed head or an invalid checkpoint requires a
-fresh snapshot. Projects always start with a full read. Step 6 supplies the
-SQLite wrapper and host.
+fresh snapshot. Projects always start with a full read. The desktop app supplies
+the SQLite wrapper (`apps/desktop/src/renderer/wrapCollection.ts`).
 
 ## Lower level
 

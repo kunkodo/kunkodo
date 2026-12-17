@@ -8,17 +8,31 @@
   "scripts": {
     "build": "electron-vite build",
     "dev": "electron-vite dev",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @kunkodo/agent-manager build && electron-vite build && vitest run --config vitest.e2e.config.ts",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
-    "@kunkodo/ui": "workspace:*"
+    "@effect/platform-node": "4.2.1",
+    "@kunkodo/client": "workspace:*",
+    "@kunkodo/data-directory": "workspace:*",
+    "@kunkodo/protocol": "workspace:*",
+    "@kunkodo/ui": "workspace:*",
+    "@tanstack/db": "1.0.0-rc.1.8",
+    "@tanstack/db-sqlite-persistence-core": "1.0.0-rc.1.8",
+    "@tanstack/electron-db-sqlite-persistence": "1.0.0-rc.1.8",
+    "effect": "4.2.1"
   },
   "devDependencies": {
+    "@effect/vitest": "4.2.1",
+    "@kunkodo/agent-manager": "workspace:*",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.19.5",
     "electron": "45.7.0",
     "electron-vite": "6.0.0",
+    "playwright": "1.66.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   }
 }

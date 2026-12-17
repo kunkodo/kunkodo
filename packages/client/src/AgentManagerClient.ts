@@ -19,6 +19,16 @@ export interface AgentManagerOptions<E = never> {
   readonly onConnection?: (connection: Connection) => void
 }
 
+/**
+ * The Agent Manager's RPC endpoint at its address: `ws://127.0.0.1:7420/rpc`
+ * for `http://127.0.0.1:7420`. Hosts know the address; the client dials this.
+ */
+export const rpcUrl = (address: string): string => {
+  const url = new URL("/rpc", address)
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+  return url.href
+}
+
 /** The Web Crypto of browsers, Electron's pages and Node alike. */
 const CryptoLive = Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))
 

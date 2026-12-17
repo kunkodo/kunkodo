@@ -42,6 +42,7 @@ const answer = [
 ]
 const expectedErrors = {
   Health: [],
+  Shutdown: [],
   GetAgentStatus: ["AgentError"],
   GetAgentOptions: ["AgentError"],
   GetAgentDefaults: ["AgentError", "StoreError"],

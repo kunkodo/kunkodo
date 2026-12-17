@@ -15,12 +15,15 @@ A pnpm workspace (decision 0025):
 - `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
   the rest of the repository (Apache-2.0).
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
-  bundle of `packages/ui`.
+  bundle of `packages/ui`. Its page is the Agent Manager's client; its main
+  process starts the Agent Manager, hands the page the token and keeps the
+  SQLite cache.
 - `apps/mobile`: the Expo phone app.
 - `packages/protocol`: Effect Schemas and the RPC groups.
 - `packages/data-directory`: where the services keep their data (decision 0031),
   and the file with the Agent Manager's client token. Node-only.
-- `packages/client`: RPC clients (and, later, the TanStack DB adapter).
+- `packages/client`: RPC clients, the TanStack DB collections and the
+  transcript.
 - `packages/workflow`: the workflow engine wiring and interpreter.
 - `packages/ui`: the shared React application.
 
@@ -47,7 +50,8 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
   `pnpm --filter @kunkodo/ui build-storybook` for the static site.
 - `pnpm build`: every app's build
 - `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
-  against its build. They need no model and no login, and run in CI.
+  against its build. They need no model and no login, and run in CI. The desktop
+  app's run Electron, which needs a display on Linux (`xvfb-run`).
 - `pnpm --filter @kunkodo/agent-manager test:live`: the same against the
   installed agents. By hand only: it spends model capacity. See its `AGENTS.md`
   for when to run it.

@@ -1,0 +1,22 @@
+import type { Store } from "@kunkodo/client"
+import type { ElectronSQLitePersistenceOptions } from "@tanstack/electron-db-sqlite-persistence"
+import type { AgentManagerStatus, Notice } from "@kunkodo/ui"
+
+/** The argument by which the main process gives the preload the Agent Manager's address. */
+export const agentManagerUrlArgument = "--kunkodo-agent-manager-url="
+
+/**
+ * What the preload gives the page, as `window.kunkodo`: one narrow function
+ * for each job of the main process (client decision 0002), and nothing of
+ * Electron's own.
+ */
+export interface PreloadApi {
+  /** `http://127.0.0.1:<port>`. */
+  readonly agentManagerUrl: string
+  readonly clientToken: () => Promise<string>
+  /** TanStack DB's SQLite store, over its own protocol. */
+  readonly persistence: NonNullable<ElectronSQLitePersistenceOptions["invoke"]>
+  readonly notify: (notice: Notice) => void
+  readonly setBadge: (count: number) => void
+  readonly agentManagerStatus: Store<AgentManagerStatus>
+}

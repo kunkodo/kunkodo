@@ -23,7 +23,7 @@ import {
 import type * as NetAddress from "effect/net/NetAddress"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import { TestClock } from "effect/testing"
-import { AgentManagerClient, type Connection } from "./AgentManagerClient.ts"
+import { AgentManagerClient, type Connection, rpcUrl } from "./AgentManagerClient.ts"
 import { fakeListener } from "./test/FakeListener.ts"
 import { until } from "./test/FakeManager.ts"
 import { fakeWebSockets } from "./test/FakeWebSockets.ts"
@@ -98,6 +98,14 @@ const TestLive = ClientLive.pipe(
 )
 
 const url = "ws://127.0.0.1:7420/rpc"
+
+describe("rpcUrl", () => {
+  it("is the WebSocket endpoint at an Agent Manager's address", () => {
+    assert.strictEqual(rpcUrl("http://127.0.0.1:7420"), "ws://127.0.0.1:7420/rpc")
+    assert.strictEqual(rpcUrl("http://127.0.0.1:7421/"), "ws://127.0.0.1:7421/rpc")
+    assert.strictEqual(rpcUrl("https://example.com"), "wss://example.com/rpc")
+  })
+})
 
 describe("AgentManagerClient", () => {
   it.effect("reports only the failed proof step, then the connection and its loss", () =>

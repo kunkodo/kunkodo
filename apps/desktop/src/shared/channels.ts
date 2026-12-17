@@ -1,0 +1,30 @@
+/**
+ * The IPC channels between the page's preload and the main process. Each is
+ * one narrow function of the preload (client decision 0002); the main process
+ * takes them only from the app's own page.
+ */
+export const channels = {
+  /** invoke → the client token, once an Agent Manager of this version answers. */
+  clientToken: "kunkodo:client-token",
+  /** invoke → the main process's status of the Agent Manager. */
+  agentManagerStatus: "kunkodo:agent-manager-status",
+  /** main → page: the status changed. */
+  agentManagerStatusChanged: "kunkodo:agent-manager-status-changed",
+  /** send: a notice to show. */
+  notify: "kunkodo:notify",
+  /** send: the number on the app's icon. */
+  setBadge: "kunkodo:set-badge",
+  /** invoke: TanStack DB's SQLite store (its own protocol, `@tanstack/electron-db-sqlite-persistence`). */
+  persistence: "kunkodo:collections"
+} as const
+
+/** Where the app's page is served from (`kunkodo://app/`), by its URL. */
+export const isAppPage = (url: string | undefined): boolean => {
+  if (url === undefined) return false
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === "kunkodo:" && parsed.host === "app"
+  } catch {
+    return false
+  }
+}

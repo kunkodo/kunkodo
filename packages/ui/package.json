@@ -23,8 +23,10 @@
   "dependencies": {
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/geist": "5.3.1",
+    "@kunkodo/client": "workspace:*",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "effect": "4.2.1",
     "lucide-react": "1.92.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -37,6 +39,7 @@
     "@storybook/addon-vitest": "11.0.6",
     "@storybook/react-vite": "11.0.6",
     "@tailwindcss/vite": "4.3.5",
+    "@tanstack/db": "1.0.0-rc.1.8",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitest/browser-playwright": "5.1.2",

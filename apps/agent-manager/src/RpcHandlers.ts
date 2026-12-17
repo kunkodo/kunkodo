@@ -7,6 +7,7 @@ import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { Repositories } from "./Repositories.ts"
 import { SessionManager } from "./SessionManager.ts"
+import { Shutdown } from "./Shutdown.ts"
 
 /** The most updates one `ReadSessionUpdates` returns. The client asks again. */
 export const maxPageSize = 1000
@@ -47,6 +48,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
     const manager = yield* SessionManager
     const projects = yield* ProjectStore
     const repositories = yield* Repositories
+    const shutdown = yield* Shutdown
 
     const registerProject = Effect.fn("RegisterProject")(function* (name: string, given: string) {
       const gitFailed = (error: Parameters<typeof explainGitError>[0]) =>
@@ -65,6 +67,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
 
     return ServerRpcs.of({
       Health: () => Effect.succeed({ status: "ok", version: packageJson.version }),
+      Shutdown: () => Effect.as(shutdown.request, {}),
 
       RegisterProject: ({ name, path }) => registerProject(name, path),
       ListProjects: (options) => projects.list(options),

@@ -1,0 +1,114 @@
+import type { Notice } from "@kunkodo/ui"
+import { describe, expect, it } from "vitest"
+import { channels } from "../shared/channels.ts"
+import { fakeIpcMain } from "../test/FakeIpcMain.ts"
+import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
+
+const app = "kunkodo://app/"
+const others = ["https://example.com/", "file:///index.html", "kunkodo://elsewhere/", "null"]
+
+const registered = () => {
+  const fake = fakeIpcMain()
+  const notices: Array<Notice> = []
+  const badges: Array<number> = []
+  const dispose = registerDesktopIpc(fake.ipc, {
+    clientToken: () => Promise.resolve("the-token"),
+    status: () => ({ state: "running", version: "1.0.0" }),
+    notify: (notice) => notices.push(notice),
+    setBadge: (count) => badges.push(count)
+  })
+  return { ...fake, notices, badges, dispose }
+}
+
+describe("registerDesktopIpc", () => {
+  it("answers the app's page", async () => {
+    const { invoke, send, notices, badges } = registered()
+    expect(await invoke(app, channels.clientToken)).toBe("the-token")
+    expect(await invoke(app, channels.agentManagerStatus)).toEqual({
+      state: "running",
+      version: "1.0.0"
+    })
+    send(app, channels.notify, { title: "Done", body: "The turn ended." })
+    send(app, channels.setBadge, 3)
+    expect(notices).toEqual([{ title: "Done", body: "The turn ended." }])
+    expect(badges).toEqual([3])
+  })
+
+  it("answers no other page", async () => {
+    const { invoke, send, notices, badges } = registered()
+    for (const url of others) {
+      await expect(invoke(url, channels.clientToken)).rejects.toThrow("Only the app's own page")
+      await expect(invoke(url, channels.agentManagerStatus)).rejects.toThrow(
+        "Only the app's own page"
+      )
+      send(url, channels.notify, { title: "Phish", body: "" })
+      send(url, channels.setBadge, 1)
+    }
+    expect(notices).toEqual([])
+    expect(badges).toEqual([])
+  })
+
+  it("drops what is not of the shape the preload sends", () => {
+    const { send, notices, badges } = registered()
+    for (const notice of [
+      undefined,
+      "text",
+      { title: "", body: "" },
+      { title: "x".repeat(201), body: "" },
+      { title: "t", body: 1 },
+      { title: "t", body: "b", extra: { toString: () => "x" } }
+    ])
+      send(app, channels.notify, notice)
+    for (const count of [-1, 1.5, "2", Number.NaN, 100_000]) send(app, channels.setBadge, count)
+    // An extra key is dropped, not passed on.
+    expect(notices).toEqual([{ title: "t", body: "b" }])
+    expect(badges).toEqual([])
+  })
+
+  it("takes everything back when disposed", () => {
+    const { channels: registeredChannels, dispose } = registered()
+    expect(registeredChannels().length).toBe(4)
+    dispose()
+    expect(registeredChannels()).toEqual([])
+  })
+})
+
+const handled = () => {
+  const fake = fakeIpcMain()
+  fromAppOnly(fake.ipc).handle(channels.persistence, (_event, request) => Promise.resolve(request))
+  return fake
+}
+
+describe("fromAppOnly", () => {
+  const session = "transcript:01a27717-87aa-77b9-b018-a0168c7e899e"
+
+  it("passes on the app's page's requests about its collections", async () => {
+    const { invoke } = handled()
+    for (const collectionId of ["projects", "sessions", session]) {
+      const request = { v: 6, collectionId, resolution: { mode: "sync-present", schemaVersion: 1 } }
+      expect(await invoke(app, channels.persistence, request)).toEqual(request)
+    }
+    expect(await invoke(app, channels.persistence, { collectionId: "sessions" })).toEqual({
+      collectionId: "sessions"
+    })
+  })
+
+  it("refuses other pages, other collections, and another mode or cache version", async () => {
+    const { invoke } = handled()
+    await expect(
+      invoke(others[0]!, channels.persistence, { collectionId: "sessions" })
+    ).rejects.toThrow("Only the app's own page")
+    for (const request of [
+      { collectionId: "other" },
+      { collectionId: "transcript:../../x" },
+      { collectionId: `${session}x` },
+      { collectionId: 7 },
+      "sessions",
+      { collectionId: "sessions", resolution: { mode: "sync-absent" } },
+      { collectionId: "sessions", resolution: { mode: "sync-present", schemaVersion: 2 } }
+    ])
+      await expect(invoke(app, channels.persistence, request)).rejects.toThrow(
+        "The app keeps no such collection"
+      )
+  })
+})

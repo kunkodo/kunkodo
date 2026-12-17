@@ -1,8 +1,9 @@
-export { AccessUnproven, type ClientToken } from "./AccessProof.ts"
+export { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
 export {
   AgentManagerClient,
   type AgentManagerOptions,
-  type Connection
+  type Connection,
+  rpcUrl
 } from "./AgentManagerClient.ts"
 export { CoordinatorClient } from "./CoordinatorClient.ts"
 export { layerWebSocketProtocol, type Subprotocols } from "./WebSocketProtocol.ts"

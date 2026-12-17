@@ -31,11 +31,13 @@ import {
   text
 } from "./test/TestManager.ts"
 import { refuse, seedProject } from "./test/TestStores.ts"
+import { Shutdown } from "./Shutdown.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
 // The real handlers, manager and stores, with a fake agent and fake worktrees.
 const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(HideDefects.layer),
+  Layer.provideMerge(Shutdown.layer),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
   Layer.provideMerge(TestManager)
@@ -68,6 +70,17 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
         status: "ok",
         version: packageJson.version
       })
+    })
+  )
+
+  it.effect("Shutdown answers, and asks the server to stop", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const shutdown = yield* Shutdown
+      const waiting = yield* shutdown.requested.pipe(Effect.forkChild({ startImmediately: true }))
+      assert.isUndefined(waiting.pollUnsafe())
+      assert.deepStrictEqual(yield* client.Shutdown(), {})
+      yield* Fiber.join(waiting)
     })
   )
 

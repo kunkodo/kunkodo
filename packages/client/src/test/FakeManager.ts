@@ -30,6 +30,7 @@ const unused = () => Effect.die("Unexpected RPC")
 export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Handlers> = {}) {
   const layer = ClientManagerRpcs.toLayer({
     Health: unused,
+    Shutdown: unused,
     RegisterProject: unused,
     ListProjects: unused,
     RemoveProject: unused,

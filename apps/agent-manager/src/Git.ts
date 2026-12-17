@@ -9,6 +9,7 @@ import {
   Stream
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { launchSettings } from "./drivers/AgentEnvironment.ts"
 
 /** There is no `git` on the Agent Manager's PATH. */
 export class GitNotInstalled extends Schema.TaggedError<
@@ -50,6 +51,8 @@ export type GitError = GitNotInstalled | GitCommandFailed
  * variable is removed.
  */
 const gitEnvironment: Record<string, string | undefined> = {
+  // What only started the Agent Manager: git's hooks start programs too.
+  ...Object.fromEntries(launchSettings.map((name) => [name, undefined])),
   // Variables that point git at another repository than the one asked for, or
   // change its config. Git sets them for the hooks it runs, so they are there
   // if the Agent Manager was started from one. The list is git's own

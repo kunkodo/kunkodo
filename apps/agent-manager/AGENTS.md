@@ -92,8 +92,8 @@ its client (client decision 0002). Settings come from `Config`
   - A page asks for the challenge with `fetch`, from another origin, so that
     answer names the page's origin (`Access-Control-Allow-Origin`) once the
     guard has let it through. The page's own `Content-Security-Policy` has to
-    allow both requests: `connect-src http://127.0.0.1:* ws://127.0.0.1:*`. The
-    desktop page's allows only the second so far (step 6).
+    allow both requests: `connect-src http://127.0.0.1:* ws://127.0.0.1:*`, as
+    the desktop page's does.
   - Every response has a `Content-Security-Policy` that lets a page load and run
     nothing but the placeholder's own style, and lets no site put it in a frame.
     Keep the placeholder without scripts, and say nothing on it that only a
@@ -107,7 +107,12 @@ its client (client decision 0002). Settings come from `Config`
   (`Database.ts`), so a second server on the same data directory fails too, and
   so does any other program that queries it meanwhile. The lock goes with the
   process, however that ends. The server stops in the reverse order, on SIGINT,
-  SIGTERM and SIGHUP.
+  SIGTERM and SIGHUP, and when a client calls `Shutdown` (`src/Shutdown.ts`):
+  `main.ts` runs it until one of those. The desktop app calls it to replace an
+  older Agent Manager with its own, and for Stop Agent Manager (client decision
+  0008). It needs a proof like any call, and its answer can be lost as the
+  connections close. Keep `Health` and `Shutdown` as they are: newer clients
+  send them to older Agent Managers.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.
@@ -482,6 +487,19 @@ its client (client decision 0002). Settings come from `Config`
   - `KUNKODO_AGENT_IDLE_TIMEOUT` (`SessionSettings`, default 10 minutes): when
     an idle agent process is ended. Its session stays open.
 
+- **Version:** `version` in `package.json` is what `Health` reports, and what
+  the desktop app compares with the one that it brings: it replaces an older
+  Agent Manager with its own (client decision 0008). Raise the minor whenever
+  the protocol changes, or what the desktop app expects of the Agent Manager:
+  two builds with the same version are taken to be the same. 0.1.0 is the first
+  with action cursors, questions, the proof of access and `Shutdown`.
+- **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
+  Agent Manager's environment without the marks of another agent session and
+  without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
+  `KUNKODO_*` settings): a Kunkodo or an Electron app that an agent starts must
+  not take them. Git and its hooks go without the same list (`launchSettings`,
+  one list for both), and `main.ts` deletes `ELECTRON_RUN_AS_NODE` from its own
+  environment at once, so no child of any kind takes it.
 - **Build:** `vite build` bundles the server, with every dependency, into
   `dist/server/main.js`. There is no browser bundle: the web client waits
   (client decision 0002).

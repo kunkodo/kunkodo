@@ -1,5 +1,15 @@
 import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync
+} from "node:fs"
 import { join } from "node:path"
 import { platform } from "node:process"
 
@@ -113,6 +123,67 @@ export const ensurePrivateDirectory = Effect.fn("ensurePrivateDirectory")(functi
     `Other users of this machine could look into ${directory}. It is closed to them now.`
   )
 })
+
+/**
+ * `ensurePrivateDirectory` for a process that cannot wait, such as Electron's
+ * main process before it is ready: the same checks, done at once. It throws
+ * `DataDirectoryNotOurs` for a link or a file in the directory's place, and
+ * Node's own error when the directory can be neither made nor closed.
+ */
+export const ensurePrivateDirectorySync = (directory: string): void => {
+  let found: ReturnType<typeof lstatSync> | undefined
+  try {
+    found = lstatSync(directory)
+  } catch (cause) {
+    if ((cause as { code?: unknown }).code !== "ENOENT") throw cause
+    mkdirSync(directory, { recursive: true, mode: privateDirectory })
+    found = lstatSync(directory)
+  }
+  if (!found.isDirectory()) throw new DataDirectoryNotOurs({ path: directory })
+  if (!isPrivate(found.mode)) chmodSync(directory, privateDirectory)
+}
+
+/** What is to be a private file of ours is a link, or not a file. */
+export class PrivateFileNotOurs extends Schema.TaggedError<
+  PrivateFileNotOurs,
+  { readonly brand: unique symbol }
+>()("PrivateFileNotOurs", { path: Schema.String }) {
+  override get message() {
+    return `${this.path} is a link, or not a file. Kunkodo writes to no link: delete it.`
+  }
+}
+
+/**
+ * Opens a file to append to, as only the engineer may read it: made with mode
+ * 0600, never through a link, and closed to others if it was not. For a log,
+ * which can say what the agents did. It throws `PrivateFileNotOurs` for a link
+ * or what is not a file, and Node's own error otherwise. The caller closes
+ * the descriptor.
+ */
+export const openPrivateAppend = (path: string): number => {
+  const noFollow = platform === "win32" ? 0 : constants.O_NOFOLLOW
+  let descriptor: number
+  try {
+    descriptor = openSync(
+      path,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | noFollow,
+      privateFile
+    )
+  } catch (cause) {
+    // A link at the path: what O_NOFOLLOW refuses.
+    if ((cause as { code?: unknown }).code === "ELOOP") throw new PrivateFileNotOurs({ path })
+    throw cause
+  }
+  try {
+    const opened = fstatSync(descriptor)
+    if (!opened.isFile()) throw new PrivateFileNotOurs({ path })
+    if (!isPrivate(opened.mode)) fchmodSync(descriptor, privateFile)
+    return descriptor
+  } catch (cause) {
+    closeSync(descriptor)
+    throw cause
+  }
+}
 
 /**
  * Reads the file at a path, if it is the kind of file that a token is kept

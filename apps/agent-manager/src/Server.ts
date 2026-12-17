@@ -25,6 +25,7 @@ import { HideDefects, RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
+import { Shutdown } from "./Shutdown.ts"
 import { StoresLive } from "./Stores.ts"
 import { Worktrees } from "./Worktrees.ts"
 
@@ -92,7 +93,12 @@ const DriversLive = Layer.unwrap(
   ]).pipe(Effect.map(AgentDrivers.layer))
 )
 
+/**
+ * What `main.ts` runs. It also gives `Shutdown`, whose request ends the run
+ * (see `main.ts`).
+ */
 export const AgentManagerLive = AgentManagerServer.pipe(
   Layer.provide([DriversLive, Git.layer]),
+  Layer.provideMerge(Shutdown.layer),
   Layer.provide([AgentManagerConfig.layer, NodeServices.layer])
 )

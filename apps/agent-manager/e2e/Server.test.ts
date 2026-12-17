@@ -615,3 +615,31 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
       assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
     })
   )
+
+// How the desktop app stops an Agent Manager that it may not have started.
+e2e(
+  "Shutdown during a turn stops it as SIGTERM does, and the next start settles the turn",
+  (place) =>
+    Effect.gen(function* () {
+      const server = yield* place.start
+      const client = yield* connect(server)
+      const { sessionId, checkout } = yield* newSession(client, place)
+      yield* leaveCommandBehind(client, sessionId, place)
+      const cut = yield* startCommand(client, sessionId, inFront)
+      const all = ["agent", "command", "command left behind"]
+      yield* until(() => runningIn(checkout.path).length >= all.length)
+      assert.deepStrictEqual(runningIn(checkout.path), all)
+
+      // The answer can be lost as the server closes the connection.
+      yield* Effect.result(client.Shutdown())
+      const exited = yield* server.exited
+      assert.deepStrictEqual(runningIn(checkout.path), [])
+      assert.deepStrictEqual(exited, { code: 0, signal: null })
+      assert.include(place.log(), "A client asked the Agent Manager to stop.")
+
+      const next = yield* connect(yield* place.start)
+      const ended = last(yield* follow(next, sessionId, cut, isEnd))
+      assert.strictEqual(brief(ended.update), "idle: error")
+      assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
+    })
+)

@@ -61,8 +61,18 @@ import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./
 // refuses any value. So a new call returns a struct, even an empty one.
 const Logged = Schema.Struct({ cursor: SessionUpdateEnvelope.fields.cursor })
 
+// The Agent Manager itself. Its version comes first: a client reads it before
+// it sends anything else, and an older Agent Manager is asked to stop, so that
+// the newer one that the desktop app brings can start (client decision 0008).
+// Keep both calls as they are, since a newer client sends them to an older
+// Agent Manager.
 const HealthRpcs = RpcGroup.make(
-  Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never })
+  Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never }),
+  // It answers, then stops as on SIGTERM: the connections, then the agent
+  // processes, then the database. A running turn is cut off, and found
+  // interrupted at the next start. The answer can be lost as the connection
+  // closes, so a client waits for the port to stop answering instead.
+  Rpc.make("Shutdown", { payload: Schema.Void, success: Schema.Struct({}), error: Schema.Never })
 )
 
 const ProjectRpcs = RpcGroup.make(

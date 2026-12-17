@@ -16,9 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         node: [24, 26]
-    env:
-      # The desktop app is only built, never run, so skip Electron's binary.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    # Electron 45 has no install script: its binary is fetched when the desktop
+    # end-to-end tests first ask for it, on the Node 24 job only.
     steps:
       - uses: actions/checkout@v7
       # Installs the pnpm version in package.json's `packageManager`.
@@ -38,4 +37,19 @@ jobs:
       - if: matrix.node == 24
         run: pnpm test:storybook
       - run: pnpm build
-      - run: pnpm test:e2e
+      # The desktop app's end-to-end tests run Electron, on one job: both would
+      # run the same binary. It needs GTK and Chromium's libraries (the t64
+      # names of Ubuntu 24.04 and later), a display, and the user namespaces of
+      # Chromium's sandbox, which Ubuntu keeps from programs that AppArmor has
+      # no profile for. The tests keep the sandbox on.
+      - if: matrix.node == 24
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends
+          xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      - if: matrix.node == 24
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.node == 24
+        run: xvfb-run --auto-servernum pnpm test:e2e
+      - if: matrix.node != 24
+        run: pnpm --filter '!@kunkodo/desktop' --if-present run test:e2e
