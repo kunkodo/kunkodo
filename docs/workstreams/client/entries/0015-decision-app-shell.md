@@ -35,10 +35,13 @@ How `packages/ui` builds the shell around the chat (0001).
   means the session's state says so, or a permission or question is pending.
   Closed sessions are behind one toggle; a removed project shows only while it
   has open sessions, or with closed ones shown.
-- **A new session** sends a mode only when the engineer picks one; otherwise the
-  Agent Manager applies the engineer's default (0009). Each mode that loosens
-  permissions is marked with a warning, here and on the settings page. A model
-  list from the fallback says so.
+- **A new session** starts in the mode the form shows: the engineer's default
+  (0009) until they pick another, and the form sends it either way. Start is
+  enabled only once the default and the agent's modes are known, so a mode that
+  loosens permissions always shows its warning first. Whether a mode loosens
+  comes with the model listing (`GetAgentOptions`), so Start waits for that too.
+  Each loosening mode is marked, here and on the settings page. A model list
+  from the fallback says so, and the page asks again after 30 seconds.
 - **A project's name** defaults to its folder's name, shown as the placeholder
   of the name field and never written into it.
 - **Notifications:** the page asks the desktop host for a notice each time a
@@ -76,6 +79,11 @@ How `packages/ui` builds the shell around the chat (0001).
   app-server; hovering the sidebar would start several.
 - **Sending the standard mode when the default is not known yet.** It would
   override the engineer's own default whenever the page had not read it.
+- **Sending no mode and letting the Agent Manager apply its default.** A default
+  changed by another client meanwhile would start a session looser than the one
+  the form showed, without its warning.
+- **A mode list apart from the models,** so Start need not wait for model
+  discovery. It needs a protocol change; waiting is enough for now.
 - **Writing the folder's name into the name field.** Whatever the engineer typed
   next was appended to it.
 - **The page deciding whether to notify,** from `document.hasFocus()`. It does

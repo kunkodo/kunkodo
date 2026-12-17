@@ -135,6 +135,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   0010).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
   only; Chromatic shows both (0007).
+- **A mode list apart from the model listing,** so the new-session form need not
+  wait for model discovery before Start (0015).
 - **The login shell's other variables** for the packaged app: it takes only
   PATH, so API keys, Bedrock settings or `CODEX_HOME` set in a shell profile do
   not reach the agents when the app is opened from Finder (0017).
