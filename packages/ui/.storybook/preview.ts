@@ -15,7 +15,19 @@ export default definePreview({
     })
   ],
   parameters: {
-    a11y: { test: "error" },
+    a11y: {
+      test: "error",
+      config: {
+        rules: [
+          // Base UI's focus guards are focusable on purpose, and hidden: they
+          // move focus back into an open popup. Every other element is checked.
+          {
+            id: "aria-hidden-focus",
+            selector: '[aria-hidden="true"]:not([data-base-ui-focus-guard])'
+          }
+        ]
+      }
+    },
     backgrounds: { disable: true },
     // Chromatic snapshots every story in both themes.
     chromatic: {

@@ -56,6 +56,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **The desktop shell.** `kunkodo://app`, finding, starting and replacing the
   Agent Manager (a `Shutdown` RPC; version 0.1.0), the cache over `node:sqlite`,
   and a desktop end-to-end test in CI: 0014.
+- **The app shell.** Routes on hash history, the sidebar and its activity rule,
+  the new-session and settings pages, notifications, and agent status kept 30 s
+  in the Agent Manager: 0015.
 
 ## Steps
 
@@ -100,6 +103,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Authenticating the WebSocket itself,** closing the gap between the challenge
   and the socket (0012).
 - **macOS access control lists** on a custom data directory (0012).
+- **Ending a probe's helpers** (from epic 1): `endProcesses` can leave running a
+  helper of a status or model check that hides its environment and outlives the
+  CLI, since such a check ends before its processes count as proven by age. Seen
+  with a stand-in CLI, not with Codex 0.177.4.
+- **Refreshing projects when a session names an unknown one,** so sessions of a
+  project registered by another client show under it at once (0013).
 - **A size limit for the Agent Manager's log** (0014).
 - **A tray icon on Linux and Windows,** where a hidden window leaves the app
   with nothing to click (0014).

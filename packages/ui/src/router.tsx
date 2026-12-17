@@ -1,0 +1,106 @@
+import type { AgentKind } from "@kunkodo/protocol"
+import type { QueryClient } from "@tanstack/react-query"
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  type RouterHistory
+} from "@tanstack/react-router"
+import type { AppClient } from "./AppContext.tsx"
+import { AppShell } from "./components/shell/AppShell.tsx"
+import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "./hooks/queries.ts"
+import { agents } from "./lib/agents.ts"
+import { HomePage } from "./pages/HomePage.tsx"
+import { NewSessionPage } from "./pages/NewSessionPage.tsx"
+import { NotFoundPage } from "./pages/NotFoundPage.tsx"
+import { ProjectsPage } from "./pages/ProjectsPage.tsx"
+import { SessionPage } from "./pages/SessionPage.tsx"
+import { SettingsPage } from "./pages/SettingsPage.tsx"
+
+/** What route loaders get: the client, and the cache of one-off calls. */
+export interface RouterContext {
+  readonly client: AppClient
+  readonly queryClient: QueryClient
+}
+
+/**
+ * Starts reading what choosing a mode and a model needs, for both agents,
+ * without waiting: asking an agent for its models can take seconds, and the
+ * page shows what it has meanwhile. Only on entering the routes that need it:
+ * each call that is not cached runs an agent's CLI (Codex starts an
+ * app-server), so links do not preload on hover.
+ */
+export const prefetchAgentChoices = ({ client, queryClient }: RouterContext) => {
+  const prefetch = (agent: AgentKind) => {
+    void queryClient.prefetchQuery(agentOptionsQuery(client, agent))
+    void queryClient.prefetchQuery(agentDefaultsQuery(client, agent))
+    void queryClient.prefetchQuery(agentStatusQuery(client, agent))
+  }
+  agents.forEach(prefetch)
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  component: AppShell,
+  notFoundComponent: NotFoundPage
+})
+
+const homeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: HomePage
+})
+
+const projectsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects",
+  component: ProjectsPage
+})
+
+const newSessionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects/$projectId/new",
+  loader: ({ context }) => prefetchAgentChoices(context),
+  component: NewSessionPage
+})
+
+const sessionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/sessions/$sessionId",
+  component: SessionPage
+})
+
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings",
+  loader: ({ context }) => prefetchAgentChoices(context),
+  component: SettingsPage
+})
+
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  projectsRoute,
+  newSessionRoute,
+  sessionRoute,
+  settingsRoute
+])
+
+/**
+ * The application's routes, in code (client decision on routing). The host
+ * gives the history: the desktop page uses the hash, since it is served from
+ * `kunkodo://app/`, which has only the one page.
+ */
+export const createAppRouter = (context: RouterContext, history: RouterHistory) =>
+  createRouter({
+    routeTree,
+    history,
+    context,
+    defaultPreload: false
+  })
+
+export type AppRouter = ReturnType<typeof createAppRouter>
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: AppRouter
+  }
+}

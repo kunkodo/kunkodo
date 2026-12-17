@@ -21,14 +21,30 @@ export type AgentManagerStatus =
 export interface Notice {
   readonly title: string
   readonly body: string
+  /** The session it is about: clicking it opens that session (`onOpenSession`). */
+  readonly sessionId?: string
 }
 
 /** Capabilities only the desktop shell has, each one narrow function of its preload. */
 export interface DesktopCapabilities {
+  /**
+   * Shows a notice, unless the window has focus: the main process knows that
+   * of its own window, which the page cannot learn reliably.
+   */
   readonly notify: (notice: Notice) => void
   /** The number on the app's icon; 0 clears it. */
   readonly setBadge: (count: number) => void
   readonly agentManager: Store<AgentManagerStatus>
+  /**
+   * Asks the engineer for a folder with the system's own dialog. Resolves to
+   * its absolute path, or `undefined` when they cancel.
+   */
+  readonly pickFolder?: () => Promise<string | undefined>
+  /**
+   * Calls `open` with a session's id when the engineer clicks the notice
+   * about it. Returns a function that stops listening.
+   */
+  readonly onOpenSession?: (open: (sessionId: string) => void) => () => void
 }
 
 /**

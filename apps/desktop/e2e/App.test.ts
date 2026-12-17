@@ -3,8 +3,9 @@
 // reads the session list, and the Agent Manager outlives the app.
 import { assert, it } from "@effect/vitest"
 import { Effect, type Scope } from "effect"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
+import { execFileSync } from "node:child_process"
 import {
   answers,
   attempt,
@@ -37,12 +38,13 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
     })
   )
 
-const live = ({ shows }: RunningApp) =>
+/** Connected, with the session list read: the sidebar says there is nothing yet. */
+const live = ({ page, shows }: RunningApp) =>
   until(
     Effect.zipWith(
       shows("connection"),
-      shows("session-list"),
-      (connection, list) => connection === "live" && list === "live"
+      attempt("read the sidebar", () => page.getByTestId("session-sidebar").innerText()),
+      (connection, sidebar) => connection === "live" && sidebar.includes("No projects yet.")
     )
   )
 
@@ -53,10 +55,9 @@ e2e(
       assert.isFalse(yield* answers(place))
       const opened = yield* openApp(place)
       yield* live(opened)
-      assert.strictEqual(yield* opened.shows("sessions"), "0")
       assert.match(yield* opened.shows("agent-manager"), /^running, version \d+\.\d+\.\d+/)
-      // Served from its own scheme, never from a file.
-      assert.strictEqual(opened.page.url(), "kunkodo://app/")
+      // Served from its own scheme, never from a file; the routes are in the hash.
+      assert.match(opened.page.url(), /^kunkodo:\/\/app\/(#\/)?$/)
       // Chromium's sandbox is on unless the test turned it off.
       const argv = yield* attempt("read the app's arguments", () =>
         opened.app.evaluate(() => process.argv)
@@ -111,10 +112,69 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
     yield* click("stop-agent-manager")
     yield* until(Effect.map(opened.shows("agent-manager"), (shown) => shown === "stopped"))
     assert.isFalse(yield* answers(place))
-    yield* until(Effect.map(opened.shows("connection"), (shown) => shown !== "live"))
+    // Stopped on purpose: the footer says only that, not that the connection failed.
+    const connectionRows = yield* attempt("count the connection rows", () =>
+      opened.page.getByTestId("connection").count()
+    )
+    assert.strictEqual(connectionRows, 0)
 
     yield* click("start-agent-manager")
     yield* live(opened)
     assert.isTrue(yield* answers(place))
+  })
+)
+
+e2e("shows the shell: the sidebar, and the projects page that registers a project", (place) =>
+  Effect.gen(function* () {
+    const opened = yield* openApp(place)
+    const { page } = opened
+    yield* live(opened)
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    // Neither agent's CLI is there (`environmentOf`): both are warned about.
+    const warnings = sidebar.getByRole("list", { name: "Agent warnings" })
+    yield* attempt("see the agent warnings", () =>
+      warnings.getByText("Codex is not installed.", { exact: false }).waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("see Claude's warning", () =>
+      warnings.getByText("Claude is not installed.", { exact: false }).waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("open the projects page", () =>
+      sidebar.getByRole("link", { name: "Projects", exact: true }).click()
+    )
+    yield* attempt("see the projects page", () =>
+      page.getByRole("heading", { name: "Projects", level: 1 }).waitFor({ timeout: 30_000 })
+    )
+    assert.strictEqual(page.url(), "kunkodo://app/#/projects")
+
+    // A git repository of the test's own.
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    // As the engineer types: the folder, then into the name field, and a name of their own.
+    yield* attempt("register the project", async () => {
+      await page.getByRole("textbox", { name: "Folder", exact: true }).click()
+      await page.keyboard.type(repository)
+      await page.getByRole("textbox", { name: "Name", exact: true }).click()
+      await page.keyboard.type("e2e-project")
+      await page.getByRole("button", { name: "Register", exact: true }).click()
+    })
+    yield* attempt("see the project listed by the name typed", () =>
+      page
+        .getByTestId("project-list")
+        .getByText("e2e-project", { exact: true })
+        .waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("see the project in the sidebar", () =>
+      sidebar
+        .getByRole("heading", { name: "e2e-project", exact: true })
+        .waitFor({ timeout: 30_000 })
+    )
+    // A reload keeps the page: the hash holds the route, the scheme serves `/`.
+    yield* attempt("reload the page", () => page.reload())
+    yield* attempt("see the projects page again", () =>
+      page.getByRole("heading", { name: "Projects", level: 1 }).waitFor({ timeout: 30_000 })
+    )
   })
 )

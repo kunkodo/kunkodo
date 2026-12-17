@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest"
+import { now, projectId, session, sessionId } from "../test/fixtures.ts"
+import { NeedsInputAlerts } from "./needsInput.ts"
+
+const names = (id: string) => (id === projectId(1) ? "kunkodo" : undefined)
+
+/** A watcher that knows the name of project 1 only. */
+const alerts = () => {
+  const watcher = new NeedsInputAlerts()
+  return {
+    update: (sessions: Parameters<NeedsInputAlerts["update"]>[0]) => watcher.update(sessions, names)
+  }
+}
+
+describe("NeedsInputAlerts", () => {
+  it("sets the badge from the first list without announcing what already waits", () => {
+    const watcher = alerts()
+    expect(watcher.update([session(1, { state: "requires_action" }), session(2)])).toEqual({
+      badge: 1,
+      notices: []
+    })
+  })
+
+  it("announces a session that comes to need input, once, for either agent", () => {
+    const watcher = alerts()
+    watcher.update([session(1, { state: "running" }), session(2, { agent: "codex" })])
+    expect(
+      watcher.update([
+        session(1, { state: "requires_action", pendingPermissions: 1 }),
+        session(2, { agent: "codex", pendingQuestions: 1, projectId: projectId(5) })
+      ])
+    ).toEqual({
+      badge: 2,
+      notices: [
+        { title: "Claude needs input", body: "Session 1 (kunkodo)", sessionId: sessionId(1) },
+        { title: "Codex needs input", body: "Session 2", sessionId: sessionId(2) }
+      ]
+    })
+    // Still waiting: neither the badge nor a notice again.
+    expect(
+      watcher.update([
+        session(1, { state: "requires_action", pendingPermissions: 2 }),
+        session(2, { agent: "codex", pendingQuestions: 1 })
+      ])
+    ).toEqual({ notices: [] })
+  })
+
+  it("clears the badge once answered or closed, and announces a second need", () => {
+    const watcher = alerts()
+    watcher.update([session(1)])
+    watcher.update([session(1, { state: "requires_action" })])
+    expect(watcher.update([session(1, { state: "running" })])).toEqual({
+      badge: 0,
+      notices: []
+    })
+    expect(watcher.update([session(1, { state: "requires_action" })]).notices).toHaveLength(1)
+    expect(watcher.update([session(1, { state: "requires_action", closedAt: now })])).toEqual({
+      badge: 0,
+      notices: []
+    })
+  })
+
+  it("names an untitled session", () => {
+    const watcher = alerts()
+    watcher.update([])
+    const { title: _, ...untitled } = session(3, { state: "requires_action" })
+    expect(watcher.update([untitled]).notices).toEqual([
+      { title: "Claude needs input", body: "Untitled session (kunkodo)", sessionId: sessionId(3) }
+    ])
+  })
+
+  it("cuts a long title to what the desktop shell takes", () => {
+    const watcher = alerts()
+    watcher.update([])
+    const [notice] = watcher.update([
+      session(1, { state: "requires_action", title: "x".repeat(2000) })
+    ]).notices
+    expect(notice!.body).toHaveLength(1000)
+    expect(notice!.body.endsWith("…")).toBe(true)
+  })
+})

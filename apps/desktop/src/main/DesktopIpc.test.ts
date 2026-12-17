@@ -7,7 +7,10 @@ import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
 const app = "kunkodo://app/"
 const others = ["https://example.com/", "file:///index.html", "kunkodo://elsewhere/", "null"]
 
-const registered = () => {
+const registered = (
+  pickFolder: () => Promise<string | undefined> = () =>
+    Promise.resolve("/Users/engineer/code/kunkodo")
+) => {
   const fake = fakeIpcMain()
   const notices: Array<Notice> = []
   const badges: Array<number> = []
@@ -15,7 +18,8 @@ const registered = () => {
     clientToken: () => Promise.resolve("the-token"),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
-    setBadge: (count) => badges.push(count)
+    setBadge: (count) => badges.push(count),
+    pickFolder
   })
   return { ...fake, notices, badges, dispose }
 }
@@ -28,9 +32,22 @@ describe("registerDesktopIpc", () => {
       state: "running",
       version: "1.0.0"
     })
+    expect(await invoke(app, channels.pickFolder)).toBe("/Users/engineer/code/kunkodo")
+    send(app, channels.notify, {
+      title: "Needs input",
+      body: "Session 1",
+      sessionId: "01a28001-0000-7000-8000-000000000001"
+    })
     send(app, channels.notify, { title: "Done", body: "The turn ended." })
     send(app, channels.setBadge, 3)
-    expect(notices).toEqual([{ title: "Done", body: "The turn ended." }])
+    expect(notices).toEqual([
+      {
+        title: "Needs input",
+        body: "Session 1",
+        sessionId: "01a28001-0000-7000-8000-000000000001"
+      },
+      { title: "Done", body: "The turn ended." }
+    ])
     expect(badges).toEqual([3])
   })
 
@@ -41,6 +58,7 @@ describe("registerDesktopIpc", () => {
       await expect(invoke(url, channels.agentManagerStatus)).rejects.toThrow(
         "Only the app's own page"
       )
+      await expect(invoke(url, channels.pickFolder)).rejects.toThrow("Only the app's own page")
       send(url, channels.notify, { title: "Phish", body: "" })
       send(url, channels.setBadge, 1)
     }
@@ -56,6 +74,7 @@ describe("registerDesktopIpc", () => {
       { title: "", body: "" },
       { title: "x".repeat(201), body: "" },
       { title: "t", body: 1 },
+      { title: "t", body: "b", sessionId: "not-a-session" },
       { title: "t", body: "b", extra: { toString: () => "x" } }
     ])
       send(app, channels.notify, notice)
@@ -65,9 +84,16 @@ describe("registerDesktopIpc", () => {
     expect(badges).toEqual([])
   })
 
+  it("gives the page only an absolute path from the folder dialog", async () => {
+    const cancelled = registered(() => Promise.resolve(undefined))
+    expect(await cancelled.invoke(app, channels.pickFolder)).toBeUndefined()
+    const relative = registered(() => Promise.resolve("relative/path"))
+    expect(await relative.invoke(app, channels.pickFolder)).toBeUndefined()
+  })
+
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels().length).toBe(4)
+    expect(registeredChannels().length).toBe(5)
     dispose()
     expect(registeredChannels()).toEqual([])
   })

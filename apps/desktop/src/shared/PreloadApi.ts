@@ -18,5 +18,9 @@ export interface PreloadApi {
   readonly persistence: NonNullable<ElectronSQLitePersistenceOptions["invoke"]>
   readonly notify: (notice: Notice) => void
   readonly setBadge: (count: number) => void
+  /** The system's folder dialog: the chosen folder's absolute path, or undefined. */
+  readonly pickFolder: () => Promise<string | undefined>
+  /** Calls `open` with a session's id when its notice is clicked; returns a function that stops. */
+  readonly onOpenSession: (open: (sessionId: string) => void) => () => void
   readonly agentManagerStatus: Store<AgentManagerStatus>
 }

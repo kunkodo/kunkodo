@@ -13,7 +13,7 @@ import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
-import { fallbackKeptFor, modelsKeptFor, SessionManager } from "./SessionManager.ts"
+import { fallbackKeptFor, modelsKeptFor, SessionManager, statusKeptFor } from "./SessionManager.ts"
 import {
   asks,
   ended,
@@ -418,6 +418,53 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       yield* TestClock.adjust("1 second")
       assert.deepStrictEqual((yield* manager.agentOptions("claude")).models, driver.models)
       assert.strictEqual(driver.modelLists, 2)
+    })
+  )
+
+  it.effect("checks an agent's status once for callers at once, and keeps it briefly", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const release = yield* Deferred.make<void>()
+      driver.holdStatus = Deferred.await(release)
+
+      const asked = yield* Effect.forEach(Array.from({ length: 3 }), () =>
+        manager.agentStatus("claude").pipe(Effect.forkChild({ startImmediately: true }))
+      )
+      yield* quiet
+      assert.strictEqual(driver.statusChecks, 1)
+      yield* Deferred.succeed(release, undefined)
+      for (const fiber of asked) assert.isTrue((yield* Fiber.join(fiber)).loggedIn)
+      assert.strictEqual(driver.statusChecks, 1)
+      delete driver.holdStatus
+
+      // A login shows once the kept answer runs out.
+      driver.agentStatus = { ...driver.agentStatus, loggedIn: false }
+      yield* TestClock.adjust(Duration.subtract(statusKeptFor, Duration.seconds(1)))
+      assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
+      yield* TestClock.adjust("1 second")
+      assert.isFalse((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, 2)
+    })
+  )
+
+  it.effect("keeps no failed status check, and creating a session checks afresh", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+
+      driver.failStatus = new AgentError({ agent: "claude", message: "Could not check." })
+      assert.strictEqual((yield* Effect.flip(manager.agentStatus("claude")))._tag, "AgentError")
+      assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, 2)
+
+      // Kept, but a new session does not trust it, and refreshes it.
+      driver.agentStatus = { ...driver.agentStatus, loggedIn: false }
+      const refused = yield* Effect.flip(manager.create({ projectId: project.id, agent: "claude" }))
+      assert.strictEqual(refused._tag, "AgentNotLoggedIn")
+      assert.isFalse((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, 3)
     })
   )
 

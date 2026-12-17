@@ -1,13 +1,12 @@
 import type { Connection, FeedStatus } from "@kunkodo/client"
+import { cn } from "cn"
 import type { AgentManagerStatus } from "../../HostConfig.ts"
 
 export interface ConnectionStateProps {
   /** The page's own connection to the Agent Manager. */
   readonly connection: Connection
-  /** The session list's feed. */
+  /** The session list's feed. Shown only when it is not live. */
   readonly list: FeedStatus
-  /** How many sessions the list holds. */
-  readonly sessions: number
   /** What the desktop app's main process says, when there is one. */
   readonly agentManager?: AgentManagerStatus | undefined
 }
@@ -44,33 +43,82 @@ const agentManagerText = (status: AgentManagerStatus): string => {
   }
 }
 
+type Tone = "good" | "waiting" | "bad" | "off"
+
+const toneOf = (connection: Connection, agentManager: AgentManagerStatus | undefined): Tone => {
+  if (connection.status === "unproven" || agentManager?.state === "failed") return "bad"
+  if (connection.status === "live") return "good"
+  return "waiting"
+}
+
+const dot: Record<Tone, string> = {
+  good: "bg-emerald-500",
+  waiting: "bg-amber-500",
+  bad: "bg-destructive",
+  off: "bg-muted-foreground"
+}
+
 /**
- * Where the page is with the Agent Manager: enough to see that it connects,
- * proves the token and reads the session list. The real UI comes in step 7.
+ * Where the page is with the Agent Manager, in a line at the foot of the
+ * sidebar: the connection (connecting, live, retrying, or unproven with the
+ * step that failed), the session list when it is not live, and what the
+ * desktop app's main process says of the Agent Manager. Once the engineer
+ * has stopped the Agent Manager, only that.
  */
-export function ConnectionState({
-  connection,
-  list,
-  sessions,
-  agentManager
-}: ConnectionStateProps) {
+export function ConnectionState({ connection, list, agentManager }: ConnectionStateProps) {
+  // The engineer stopped it: nothing is wrong, and the connection has nothing
+  // to say (it fails to prove the token to nobody).
+  if (agentManager?.state === "stopped")
+    return (
+      <div
+        role="status"
+        aria-label="Connection to the Agent Manager"
+        className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      >
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot.off)} />
+        <span>Agent Manager</span>
+        <span data-testid="agent-manager" className="text-foreground">
+          stopped
+        </span>
+      </div>
+    )
+  const tone = toneOf(connection, agentManager)
   return (
-    <main className="mx-auto flex max-w-xl flex-col gap-4 p-8 text-sm">
-      <h1 className="text-lg font-semibold">Kunkodo</h1>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-        {agentManager === undefined ? null : (
+    <div
+      role="status"
+      aria-label="Connection to the Agent Manager"
+      className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+    >
+      <div className="flex items-center gap-1.5">
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot[tone])} />
+        <span>Connection</span>
+        <span data-testid="connection" className="text-foreground">
+          {connectionText(connection)}
+        </span>
+        {list === "live" ? null : (
           <>
-            <dt className="text-muted-foreground">Agent Manager</dt>
-            <dd data-testid="agent-manager">{agentManagerText(agentManager)}</dd>
+            <span aria-hidden>·</span>
+            <span>sessions</span>
+            <span data-testid="session-list" className="text-foreground">
+              {list}
+            </span>
           </>
         )}
-        <dt className="text-muted-foreground">Connection</dt>
-        <dd data-testid="connection">{connectionText(connection)}</dd>
-        <dt className="text-muted-foreground">Session list</dt>
-        <dd data-testid="session-list">{list}</dd>
-        <dt className="text-muted-foreground">Sessions</dt>
-        <dd data-testid="sessions">{sessions}</dd>
-      </dl>
-    </main>
+      </div>
+      {agentManager === undefined ? null : (
+        <div className="flex gap-1.5 pl-3">
+          <span className="shrink-0">Agent Manager</span>
+          <span
+            data-testid="agent-manager"
+            className={cn(
+              "min-w-0 break-words",
+              agentManager.state === "failed" ? "text-destructive" : "text-foreground"
+            )}
+          >
+            {agentManagerText(agentManager)}
+          </span>
+        </div>
+      )}
+    </div>
   )
 }

@@ -58,6 +58,9 @@ export default defineConfig({
   renderer: {
     // The renderer is the desktop app's own bundle of `packages/ui`.
     plugins: [tailwindcss(), devPolicy],
+    // React libraries mark modules "use client", which means nothing in a page
+    // that is all client; without this, every such module warns.
+    build: { rolldownOptions: { checks: { moduleLevelDirective: false } } },
     oxc: { jsx: { runtime: "automatic" } },
     server: {
       port: devPort,

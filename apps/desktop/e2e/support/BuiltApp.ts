@@ -61,7 +61,10 @@ export const temporaryPlace = Effect.acquireRelease(
 )
 export type Place = Effect.Success<typeof temporaryPlace>
 
-/** The app's environment: nothing of the engineer's but what Electron needs to run. */
+/**
+ * The app's environment: nothing of the engineer's but what Electron needs to
+ * run, and no agent CLI.
+ */
 const environmentOf = (place: Place): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]) {
@@ -72,18 +75,25 @@ const environmentOf = (place: Place): Record<string, string> => {
     ...kept,
     HOME: place.home,
     KUNKODO_DATA_DIR: place.dataRoot,
-    KUNKODO_AGENT_MANAGER_PORT: String(place.port)
+    KUNKODO_AGENT_MANAGER_PORT: String(place.port),
+    // The page asks about both agents. Point the Agent Manager at CLIs that are
+    // not there, so that it runs none of the engineer's (Codex's would write
+    // its state into the test's home, and fetch plugins) and every machine
+    // sees the same: neither installed.
+    KUNKODO_CLAUDE_PATH: join(place.folder, "no-claude"),
+    KUNKODO_CODEX_PATH: join(place.folder, "no-codex")
   }
 }
 
-export type Row = "agent-manager" | "connection" | "session-list" | "sessions"
+/** The connection's line at the foot of the sidebar. */
+export type Row = "agent-manager" | "connection"
 
 export interface RunningApp {
   readonly app: ElectronApplication
   readonly page: Page
   /** Whether Chromium's sandbox is on, as it is everywhere but as root. */
   readonly sandboxed: boolean
-  /** What the page shows in one of its rows. */
+  /** What the page shows in one of the connection's rows. */
   readonly shows: (row: Row) => Effect.Effect<string, AppFailed>
 }
 

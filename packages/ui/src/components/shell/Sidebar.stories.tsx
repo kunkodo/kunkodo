@@ -1,0 +1,123 @@
+import { expect, fn } from "storybook/test"
+import preview from "../../../.storybook/preview.ts"
+import { groupSessions } from "../../lib/sessions.ts"
+import { now, project, projectId, session } from "../../test/fixtures.ts"
+import { withRouter } from "../../test/withRouter.tsx"
+import { ConnectionState } from "../connection/ConnectionState.tsx"
+import { Sidebar } from "./Sidebar.tsx"
+
+const projects = [
+  project(1, { name: "kunkodo" }),
+  project(2, { name: "website" }),
+  project(3, { name: "old-tool", removedAt: now })
+]
+const sessions = [
+  session(1, { title: "Add the projects page", state: "running" }),
+  session(2, {
+    title: "Fix the reconnect loop",
+    agent: "codex",
+    state: "requires_action",
+    pendingPermissions: 1
+  }),
+  session(3, { title: "Write the sidebar stories" }),
+  session(4, { title: "Spike: Streamdown", closedAt: now }),
+  session(5, {
+    projectId: projectId(2),
+    title: "Update the pricing table",
+    agent: "codex",
+    pendingQuestions: 1
+  }),
+  session(6, { projectId: projectId(3), title: "Port to Effect 4", closedAt: now })
+]
+
+const { title: _title, ...untitled } = session(1)
+
+const footer = (
+  <ConnectionState
+    connection={{ status: "live" }}
+    list="live"
+    agentManager={{ state: "running", version: "0.1.0" }}
+  />
+)
+
+const meta = preview.meta({
+  component: Sidebar,
+  decorators: [
+    (Story) => (
+      <div className="h-[36rem] w-72 border">
+        <Story />
+      </div>
+    ),
+    withRouter
+  ],
+  args: {
+    groups: groupSessions(projects, sessions),
+    ready: true,
+    showClosed: false,
+    onShowClosedChange: fn(),
+    agentWarnings: [],
+    footer
+  }
+})
+
+export const Sessions = meta.story({
+  async play({ canvas, args, userEvent }) {
+    await expect(canvas.getByRole("heading", { name: "kunkodo" })).toBeInTheDocument()
+    await expect(canvas.getByRole("link", { name: /Fix the reconnect loop/ })).toHaveAttribute(
+      "data-activity",
+      "needs-input"
+    )
+    await expect(canvas.getByRole("link", { name: /Add the projects page/ })).toHaveAttribute(
+      "data-activity",
+      "working"
+    )
+    // Closed sessions, and a removed project's, wait behind the toggle.
+    await expect(canvas.queryByText("Spike: Streamdown")).toBeNull()
+    // A removed project with only closed sessions waits behind the toggle too.
+    await expect(canvas.queryByRole("heading", { name: /old-tool/ })).toBeNull()
+    await expect(canvas.getByRole("link", { name: "New session in kunkodo" })).toBeInTheDocument()
+    await expect(canvas.queryByRole("link", { name: "New session in old-tool" })).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: /Show closed sessions/ }))
+    await expect(args.onShowClosedChange).toHaveBeenCalledWith(true)
+  }
+})
+
+export const ClosedShown = meta.story({
+  args: { showClosed: true },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("link", { name: /Spike: Streamdown/ })).toHaveAttribute(
+      "data-activity",
+      "closed"
+    )
+    await expect(canvas.getByRole("heading", { name: "old-tool (removed)" })).toBeInTheDocument()
+    await expect(canvas.getByRole("button", { name: /Show closed sessions/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+  }
+})
+
+export const AgentWarnings = meta.story({
+  args: {
+    agentWarnings: [
+      { agent: "claude", message: "Claude 2.1.1 is too old. Version 2.1.326 or later is needed." },
+      { agent: "codex", message: "Codex is not logged in." }
+    ]
+  }
+})
+
+export const NoProjects = meta.story({
+  args: { groups: [] },
+  async play({ canvas }) {
+    await expect(canvas.getByText("No projects yet.")).toBeInTheDocument()
+    await expect(canvas.getByRole("link", { name: "Register a project" })).toBeInTheDocument()
+  }
+})
+
+export const Loading = meta.story({ args: { groups: [], ready: false } })
+
+export const Untitled = meta.story({
+  args: {
+    groups: groupSessions([project(1, { name: "kunkodo" })], [untitled])
+  }
+})

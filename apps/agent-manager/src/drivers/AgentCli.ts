@@ -59,16 +59,8 @@ export const endLeftoversOf =
       )
     )
 
-/** Compares dotted version numbers. One that is not all numbers never passes. */
-export function atLeast(version: string, required: string) {
-  const parts = version.split(".").map(Number)
-  for (const [index, min] of required.split(".").map(Number).entries()) {
-    const actual = parts[index]
-    if (actual === undefined || !Number.isInteger(actual)) return false
-    if (actual !== min) return actual > min
-  }
-  return true
-}
+// One comparison for the Agent Manager and its clients.
+export { atLeast } from "@kunkodo/protocol"
 
 export function candidates(spec: CliSpec, override: string, path: string, home: string) {
   if (override) return [override]

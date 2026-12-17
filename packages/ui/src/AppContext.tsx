@@ -1,0 +1,41 @@
+import type { createClient, Store } from "@kunkodo/client"
+import { createContext, useContext, useSyncExternalStore } from "react"
+import type { HostConfig } from "./HostConfig.ts"
+
+type Client = ReturnType<typeof createClient<never>>
+
+/** What the application uses of its client of the Agent Manager. */
+export type AppClient = Pick<
+  Client,
+  | "connection"
+  | "listState"
+  | "sessions"
+  | "projects"
+  | "createSession"
+  | "registerProject"
+  | "removeProject"
+  | "getAgentStatus"
+  | "getAgentOptions"
+  | "getAgentDefaults"
+  | "setAgentDefaultMode"
+>
+
+export interface AppContextValue {
+  readonly client: AppClient
+  readonly config: HostConfig
+}
+
+const AppContext = createContext<AppContextValue | undefined>(undefined)
+
+export const AppContextProvider = AppContext.Provider
+
+/** The client and the host's configuration, inside `App`. */
+export const useApp = (): AppContextValue => {
+  const value = useContext(AppContext)
+  if (value === undefined) throw new Error("useApp is used outside App.")
+  return value
+}
+
+/** A client store, read by React. */
+export const useStore = <T,>(store: Store<T>): T =>
+  useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)

@@ -1,4 +1,5 @@
 import type { Notice } from "@kunkodo/ui"
+import { AbsolutePath, SessionId } from "@kunkodo/protocol"
 import { Schema } from "effect"
 import { channels, isAppPage } from "../shared/channels.ts"
 import { cacheSchemaVersion, isCollectionId } from "../shared/collections.ts"
@@ -19,13 +20,16 @@ export interface IpcMainLike {
 /** What a page may have shown: short plain text, which the OS shows as such. */
 const NoticeSchema = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  body: Schema.String.check(Schema.isMaxLength(1000))
+  body: Schema.String.check(Schema.isMaxLength(1000)),
+  sessionId: Schema.optionalKey(SessionId)
 })
 const BadgeSchema = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(0),
   Schema.isLessThanOrEqualTo(99_999)
 )
 const isNotice = Schema.is(NoticeSchema)
+/** Only an absolute path goes back to the page: the dialog gives nothing else. */
+const isFolder = Schema.is(AbsolutePath)
 const isBadge = Schema.is(BadgeSchema)
 
 export interface DesktopHandlers {
@@ -34,6 +38,8 @@ export interface DesktopHandlers {
   readonly status: () => unknown
   readonly notify: (notice: Notice) => void
   readonly setBadge: (count: number) => void
+  /** The system's folder dialog: an absolute path, or undefined when cancelled. */
+  readonly pickFolder: () => Promise<string | undefined>
 }
 
 export class NotTheAppsPage extends Error {
@@ -58,9 +64,18 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   ipc.handle(channels.agentManagerStatus, (event) =>
     fromApp(event) ? handlers.status() : Promise.reject(new NotTheAppsPage())
   )
+  ipc.handle(channels.pickFolder, (event) =>
+    fromApp(event)
+      ? handlers.pickFolder().then((path) => (isFolder(path) ? path : undefined))
+      : Promise.reject(new NotTheAppsPage())
+  )
   ipc.on(channels.notify, (event, notice) => {
     if (fromApp(event) && isNotice(notice))
-      handlers.notify({ title: notice.title, body: notice.body })
+      handlers.notify({
+        title: notice.title,
+        body: notice.body,
+        ...(notice.sessionId === undefined ? {} : { sessionId: notice.sessionId })
+      })
   })
   ipc.on(channels.setBadge, (event, count) => {
     if (fromApp(event) && isBadge(count)) handlers.setBadge(count)
@@ -68,6 +83,7 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   return () => {
     ipc.removeHandler(channels.clientToken)
     ipc.removeHandler(channels.agentManagerStatus)
+    ipc.removeHandler(channels.pickFolder)
     ipc.removeAllListeners(channels.notify)
     ipc.removeAllListeners(channels.setBadge)
   }

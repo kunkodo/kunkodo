@@ -1,0 +1,51 @@
+import { agentName } from "./agents.ts"
+
+/** An error as a client call rejects with it: tagged, from the Agent Manager or the transport. */
+interface Tagged {
+  readonly _tag: string
+  readonly [field: string]: unknown
+}
+
+const isTagged = (error: unknown): error is Tagged =>
+  typeof error === "object" &&
+  error !== null &&
+  typeof (error as { _tag?: unknown })._tag === "string"
+
+const text = (value: unknown) => (typeof value === "string" ? value : "")
+
+/**
+ * One sentence for the engineer about a failed call: what the Agent Manager
+ * refused and why, or that it could not be reached. Never more of the error
+ * than its own fields meant for clients (agent-manager-core 0011).
+ */
+export const describeError = (error: unknown): string => {
+  if (!isTagged(error)) return "Something went wrong. Try again."
+  switch (error._tag) {
+    case "ProjectAlreadyRegistered":
+      return `A project at ${text(error["path"])} is already registered.`
+    case "NotGitRepository":
+      return `${text(error["path"])} is not a git repository.`
+    case "ProjectHasOpenSessions":
+      return "The project has open sessions. Close them first."
+    case "ProjectNotFound":
+      return "The project is no longer registered."
+    case "AgentCliMissing":
+      return `${agentName(text(error["agent"]))} is not installed. Version ${text(error["requiredVersion"])} or later is needed.`
+    case "AgentCliTooOld":
+      return `${agentName(text(error["agent"]))} ${text(error["foundVersion"])} is too old. Version ${text(error["requiredVersion"])} or later is needed.`
+    case "AgentNotLoggedIn":
+      return `${agentName(text(error["agent"]))} is not logged in.`
+    case "InvalidConfigOption":
+      return `The agent does not accept the ${text(error["configId"])} "${text(error["value"])}".`
+    case "GitError":
+    case "WorktreeError":
+    case "AgentError":
+      return text(error["message"]) || "The Agent Manager could not do that."
+    case "StoreError":
+      return "The Agent Manager could not read or write its data."
+    case "RpcClientError":
+      return "The Agent Manager cannot be reached. Try again once it is connected."
+    default:
+      return "Something went wrong. Try again."
+  }
+}

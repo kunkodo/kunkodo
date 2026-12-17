@@ -882,18 +882,20 @@ describe("the whole server", () => {
       yield* client.PromptSession({ sessionId, prompt: text("go") })
       yield* Deferred.await(started)
 
-      const { agentStatus } = driver
-      Object.defineProperty(driver, "agentStatus", {
+      // Listing models, which nothing has kept yet (a status would be: creating
+      // the session just checked it).
+      const { models } = driver
+      Object.defineProperty(driver, "models", {
         configurable: true,
         get() {
           throw new Error("secret")
         }
       })
-      const exit = yield* client.GetAgentStatus({ agent: "claude" }).pipe(Effect.exit)
+      const exit = yield* client.GetAgentOptions({ agent: "claude" }).pipe(Effect.exit)
       assert(Exit.isFailure(exit))
       assert.strictEqual(Cause.hasDies(exit.cause), true)
       assert.notMatch(Cause.pretty(exit.cause), /secret/)
-      Object.defineProperty(driver, "agentStatus", { value: agentStatus })
+      Object.defineProperty(driver, "models", { value: models, writable: true })
 
       const agent = yield* driver.nextSession
       yield* agent.nextTurn

@@ -33,6 +33,7 @@ import {
 import { openCollectionStore } from "./CollectionStore.ts"
 import { DesktopConfig, unpacked } from "./DesktopConfig.ts"
 import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
+import { noticesFor } from "./Notices.ts"
 import { Supervisor } from "./Supervisor.ts"
 import { TokenFile } from "./TokenFile.ts"
 
@@ -200,14 +201,35 @@ if (!app.requestSingleInstanceLock()) {
     const unregister = registerDesktopIpc(ipcMain, {
       clientToken: () => runtime.runPromise(Effect.map(supervisor.token, Redacted.value)),
       status: () => supervisor.status.getSnapshot(),
-      notify: ({ title, body }) => {
-        if (!Notification.isSupported()) return
-        const notice = new Notification({ title, body })
-        notice.on("click", show)
-        notice.show()
-      },
+      notify: noticesFor({
+        windowFocused: () =>
+          window !== undefined && !window.isDestroyed() && window.isVisible() && window.isFocused(),
+        show: (content, onClick) => {
+          if (!Notification.isSupported()) return
+          const notice = new Notification(content)
+          notice.on("click", onClick)
+          notice.show()
+        },
+        open: (sessionId) => {
+          show()
+          // Only to the app's own window, and only an id the IPC checked.
+          if (sessionId !== undefined && window !== undefined && !window.isDestroyed())
+            window.webContents.send(channels.openSession, sessionId)
+        }
+      }),
       setBadge: (count) => {
         app.setBadgeCount(count)
+      },
+      pickFolder: async () => {
+        const options = {
+          title: "Choose the project's folder",
+          properties: ["openDirectory" as const]
+        }
+        const owner = window !== undefined && !window.isDestroyed() ? window : undefined
+        const { canceled, filePaths } = await (owner === undefined
+          ? dialog.showOpenDialog(options)
+          : dialog.showOpenDialog(owner, options))
+        return canceled ? undefined : filePaths[0]
       }
     })
 

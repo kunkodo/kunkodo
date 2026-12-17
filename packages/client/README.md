@@ -23,8 +23,8 @@ address.
 
 The first call or collection subscription starts the shared ManagedRuntime. Read
 `client.projects`, `client.sessions` and `chat.entries` with TanStack DB live
-queries. In step 7 the UI package will own the matching `@tanstack/react-db`
-dependency. Its `useLiveQuery` hook can read a transcript like this.
+queries. The UI package owns the matching `@tanstack/react-db` dependency. Its
+`useLiveQuery` hook can read a transcript like this.
 
 ```ts
 const { data } = useLiveQuery((q) =>

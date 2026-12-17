@@ -12,8 +12,12 @@ export const channels = {
   agentManagerStatusChanged: "kunkodo:agent-manager-status-changed",
   /** send: a notice to show. */
   notify: "kunkodo:notify",
+  /** main → page: open this session (the engineer clicked its notice). */
+  openSession: "kunkodo:open-session",
   /** send: the number on the app's icon. */
   setBadge: "kunkodo:set-badge",
+  /** invoke → the folder the engineer chose in the system's dialog, or undefined. */
+  pickFolder: "kunkodo:pick-folder",
   /** invoke: TanStack DB's SQLite store (its own protocol, `@tanstack/electron-db-sqlite-persistence`). */
   persistence: "kunkodo:collections"
 } as const

@@ -11,6 +11,10 @@ const agentManagerUrl =
     .find((argument) => argument.startsWith(agentManagerUrlArgument))
     ?.slice(agentManagerUrlArgument.length) ?? ""
 
+// A session id is a lowercase UUIDv7 (`SessionId` in @kunkodo/protocol). The
+// preload runs sandboxed and bundles nothing heavy, so the shape is checked here.
+const sessionIdShape = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 let status: AgentManagerStatus = { state: "checking" }
 const listeners = new Set<() => void>()
 const update = (next: AgentManagerStatus) => {
@@ -29,6 +33,17 @@ const api: PreloadApi = {
   persistence: (_channel, request) => ipcRenderer.invoke(channels.persistence, request),
   notify: (notice) => ipcRenderer.send(channels.notify, notice),
   setBadge: (count) => ipcRenderer.send(channels.setBadge, count),
+  pickFolder: () => ipcRenderer.invoke(channels.pickFolder),
+  onOpenSession: (open) => {
+    const listener = (_event: unknown, sessionId: unknown) => {
+      // The main process sends a session id it checked; take nothing else.
+      if (typeof sessionId === "string" && sessionIdShape.test(sessionId)) open(sessionId)
+    }
+    ipcRenderer.on(channels.openSession, listener)
+    return () => {
+      ipcRenderer.removeListener(channels.openSession, listener)
+    }
+  },
   agentManagerStatus: {
     getSnapshot: () => status,
     subscribe: (notify) => {

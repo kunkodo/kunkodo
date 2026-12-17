@@ -41,6 +41,10 @@ interface Controls {
   /** The sessions whose leftovers were ended, each with the opens before it. */
   readonly leftovers: ReadonlyArray<{ readonly sessionId: SessionId; readonly opens: number }>
   agentStatus: AgentStatus
+  /** How often its status was checked. */
+  readonly statusChecks: number
+  failStatus?: AgentError
+  holdStatus?: Effect.Effect<void>
   /** What the agent lists, each time it is asked. */
   models: ReadonlyArray<AgentModel>
   /** How often it was asked for its models. */
@@ -84,6 +88,7 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
         const leftovers: Array<{ readonly sessionId: SessionId; readonly opens: number }> = []
         let overlapped = false
         let modelLists = 0
+        let statusChecks = 0
         const driver: AgentDriver & Controls = FakeDriver.of({
           kind,
           sessions,
@@ -114,6 +119,9 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
           get modelLists() {
             return modelLists
           },
+          get statusChecks() {
+            return statusChecks
+          },
           listModels: Effect.gen(function* () {
             modelLists++
             if (driver.holdListModels) yield* driver.holdListModels
@@ -130,7 +138,16 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
               delete driver.failValidateConfig
               return error === undefined ? Effect.void : Effect.fail(error)
             }),
-          status: Effect.sync(() => driver.agentStatus),
+          status: Effect.gen(function* () {
+            statusChecks++
+            if (driver.holdStatus) yield* driver.holdStatus
+            if (driver.failStatus) {
+              const error = driver.failStatus
+              delete driver.failStatus
+              return yield* error
+            }
+            return driver.agentStatus
+          }),
           endLeftovers: Effect.fn("FakeDriver.endLeftovers")(function* (sessionId: SessionId) {
             leftovers.push({ sessionId, opens: opens.length })
             if (driver.holdEndLeftovers) yield* driver.holdEndLeftovers

@@ -29,6 +29,8 @@ if (root !== null)
     desktop: {
       notify: kunkodo.notify,
       setBadge: kunkodo.setBadge,
+      pickFolder: kunkodo.pickFolder,
+      onOpenSession: kunkodo.onOpenSession,
       agentManager: bridgedStore(kunkodo.agentManagerStatus)
     }
   })

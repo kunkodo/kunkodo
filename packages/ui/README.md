@@ -15,9 +15,31 @@ Local changes to copied components, which the CLI would offer to overwrite:
 
 - `button.tsx`: `className` may also be a function of Base UI's state, as Base
   UI allows; the registry version only takes a string.
+- `select.tsx`: `SelectContent` puts `aria-label` and `aria-labelledby` on the
+  list, which Base UI leaves without a name, instead of on the popup.
+
+The theme in `src/styles.css` keeps the CLI's tokens but for two, darkened in
+the light theme so that small text passes the contrast check:
+`--muted-foreground` and `--destructive`. It also carries the rule that hides
+Base UI's scrollbars, since the app turns off Base UI's inline `<style>`
+elements (`CSPProvider` in `App.tsx`): the desktop page's policy refuses them.
 
 `src/shadcn.css` is a copy of the CLI's `shadcn/tailwind.css`, so that the CLI
 need not be installed. Update it when the pinned CLI version changes.
+
+## Layout
+
+- `App.tsx`: the providers and the router. `router.tsx` holds the routes, in
+  code, on the hash history by default (the desktop page is one file at
+  `kunkodo://app/`).
+- `pages/`: one file per route. Each exports a presentational `…View` (or form)
+  that takes plain props, with its stories, and the route's component, which
+  reads the data and passes it in.
+- `components/shell/`: the resizable layout and the sidebar.
+- `hooks/`: live lists from the client's collections (`useLiveQuery`), the
+  TanStack Query options for one-off calls, and the badge and notifications.
+- `lib/`: logic without React, with unit tests.
+- `src/test/`: fixtures, a fake client and a router for stories and tests only.
 
 ## Scripts
 

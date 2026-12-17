@@ -78,6 +78,13 @@ export interface CreateSession {
 export const modelsKeptFor = Duration.minutes(5)
 export const fallbackKeptFor = Duration.seconds(30)
 
+/**
+ * How long an agent's status is kept. Checking it runs the agent's CLI (Codex
+ * starts an app-server), and every window asks at launch and on reconnecting;
+ * a new login or install shows within this.
+ */
+export const statusKeptFor = Duration.seconds(30)
+
 interface KnownModels extends Pick<AgentOptions, "models" | "modelsFrom"> {
   readonly until: number
 }
@@ -87,9 +94,8 @@ interface KnownModels extends Pick<AgentOptions, "models" | "modelsFrom"> {
  * made for a session on it. `open` has the last word on the version: this
  * only compares the numbers in it.
  */
-const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver) {
+const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver, status: AgentStatus) {
   const { kind: agent } = driver
-  const status = yield* driver.status
   const { requiredVersion } = status
   if (!status.found) return yield* new AgentCliMissing({ agent, requiredVersion })
   if (status.version.localeCompare(requiredVersion, "en", { numeric: true }) < 0) {
@@ -257,6 +263,18 @@ export class SessionManager extends Context.Service<
 
       const knownModels = new Map<AgentKind, KnownModels>()
       const asking = new Map<AgentKind, Semaphore.Semaphore>()
+      const knownStatus = new Map<
+        AgentKind,
+        { readonly status: AgentStatus; readonly until: number }
+      >()
+      const checking = new Map<AgentKind, Semaphore.Semaphore>()
+      /** Checks the agent's status now, and keeps the answer for those who ask soon. */
+      const checkStatus = Effect.fnUntraced(function* (driver: AgentDriver) {
+        const status = yield* driver.status
+        const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(statusKeptFor)
+        knownStatus.set(driver.kind, { status, until })
+        return status
+      })
 
       /** The engineer's choice, unless this driver does not offer it (any more). */
       const defaultMode = Effect.fnUntraced(function* (driver: AgentDriver) {
@@ -345,7 +363,8 @@ export class SessionManager extends Context.Service<
           mode: mode ?? (yield* defaultMode(driver))
         }
         yield* driver.validateConfig(config)
-        yield* checkAgent(driver)
+        // Fresh, not kept: the engineer may just have installed or logged in.
+        yield* checkAgent(driver, yield* checkStatus(driver))
         const id = yield* ids.sessionId
         return yield* Effect.gen(function* () {
           const { checkout, hookFailure, discard } = yield* checkouts.create({
@@ -405,7 +424,18 @@ export class SessionManager extends Context.Service<
 
       const agentStatus = Effect.fn("SessionManager.agentStatus")(function* (agent: AgentKind) {
         const driver = yield* drivers.get(agent)
-        return yield* driver.status
+        // One check at a time per agent; those who wait behind it take its answer.
+        const made = yield* Semaphore.make(1)
+        const one = checking.get(agent) ?? made
+        checking.set(agent, one)
+        return yield* one.withPermit(
+          Effect.gen(function* () {
+            const known = knownStatus.get(agent)
+            if (known !== undefined && (yield* Clock.currentTimeMillis) < known.until)
+              return known.status
+            return yield* checkStatus(driver)
+          })
+        )
       })
 
       return SessionManager.of({

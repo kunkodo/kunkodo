@@ -473,6 +473,10 @@ its client (client decision 0002). Settings come from `Config`
   - `agentOptions` asks a driver for its models one caller at a time, and keeps
     the answer for 5 minutes, or the fallback for 30 seconds, counted from when
     the driver answered or gave up.
+  - `agentStatus` checks a driver one caller at a time and keeps a successful
+    answer for 30 seconds (`statusKeptFor`): each check runs the agent's CLI,
+    and every window asks at launch. Creating a session checks afresh, and keeps
+    that answer.
   - A session that is created without a mode gets the engineer's default for its
     agent (`setAgentDefaultMode`), or else the driver's. Any mode of the
     driver's can be the default, also one that loosens permissions: choosing it

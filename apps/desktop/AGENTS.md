@@ -76,9 +76,10 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   the `sync-present` mode and the cache's version; the rest of them is
   TanStack's protocol, which its package checks. The window stays
   `contextIsolation: true`, `sandbox: true`; it navigates nowhere else, opens no
-  windows, and is granted no permission, by request or by check. Anything the
-  context bridge hands the page is a copy: a store that crosses it needs
-  `bridgedStore` before React reads it.
+  windows, and is granted no permission, by request or by check. The folder
+  picker (`pickFolder`) opens the system's dialog and returns only an absolute
+  path, or nothing. Anything the context bridge hands the page is a copy: a
+  store that crosses it needs `bridgedStore` before React reads it.
 - **The SQLite store** (`src/main/CollectionStore.ts`). TanStack DB's
   persistence core over `node:sqlite` (`NodeSqliteDriver.ts`), no native module,
   in `desktop/collections.sqlite`. A file there that is no database is moved
@@ -91,7 +92,11 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   protocol: check it again on any TanStack upgrade (client decision 0013).
 - **Window:** closing hides it, so the page keeps following the sessions and can
   notify; quitting ends that. A second start shows the window. Notifications and
-  the badge come from the main process when the page asks.
+  the badge come from the main process when the page asks. The main process
+  decides whether to show a notice, by its own window's focus (`Notices.ts`);
+  clicking one about a session shows the window and sends the page that
+  session's id (`openSession`, checked by the IPC on the way in and by the
+  preload on the way out).
 - **Data:** `KUNKODO_DATA_DIR` (made absolute once) and
   `KUNKODO_AGENT_MANAGER_PORT`, as the Agent Manager reads them
   (`DesktopConfig.ts`). Electron's own data, with the cached transcripts, goes
