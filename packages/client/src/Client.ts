@@ -1,6 +1,8 @@
 import {
   Checkout,
+  PermissionOutcome,
   Plan,
+  QuestionOutcome,
   SessionConfig,
   SessionState,
   type Project,
@@ -386,11 +388,23 @@ function sessionView(
       notifySafely(() => subscription.unsubscribe())
     }
   }
-  const resolved = (id: string, cursor: number) => {
-    const entry = entries.get(id)
+  // An answer is confirmed by its request's resolution at the cursor the call
+  // returned, with the outcome it sent: a restored log can resolve the same
+  // request otherwise, as cancelled, at the same cursor.
+  const permissionResolved = (input: Input<"ResolvePermissionRequest">, cursor: number) => {
+    const entry = entries.get(permissionEntryId(input.requestId))
     return (
-      (entry?.type === "permission" || entry?.type === "question") &&
-      entry.resolution?.cursor === cursor
+      entry?.type === "permission" &&
+      entry.resolution?.cursor === cursor &&
+      samePermissionOutcome(entry.resolution.outcome, input.outcome)
+    )
+  }
+  const questionResolved = (input: Input<"ResolveQuestionRequest">, cursor: number) => {
+    const entry = entries.get(questionEntryId(input.requestId))
+    return (
+      entry?.type === "question" &&
+      entry.resolution?.cursor === cursor &&
+      sameQuestionOutcome(entry.resolution.outcome, input.outcome)
     )
   }
   return {
@@ -411,16 +425,19 @@ function sessionView(
       optimistic(
         { type: "permission", input, timestamp: Date.now() },
         (rpc) => rpc.ResolvePermissionRequest(input),
-        ({ cursor }) => resolved(permissionEntryId(input.requestId), cursor)
+        ({ cursor }) => permissionResolved(input, cursor)
       ),
     resolveQuestion: (input: Input<"ResolveQuestionRequest">) =>
       optimistic(
         { type: "question", input, timestamp: Date.now() },
         (rpc) => rpc.ResolveQuestionRequest(input),
-        ({ cursor }) => resolved(questionEntryId(input.requestId), cursor)
+        ({ cursor }) => questionResolved(input, cursor)
       )
   }
 }
+
+const samePermissionOutcome = Schema.toEquivalence(PermissionOutcome)
+const sameQuestionOutcome = Schema.toEquivalence(QuestionOutcome)
 
 export function clientFromRuntime(
   runtime: Runtime,

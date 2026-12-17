@@ -18,7 +18,7 @@ import {
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 import { Markdown } from "./Markdown.tsx"
-import { OtherArguments, RawText, ToolContents, ToolInput } from "./ToolCard.tsx"
+import { OtherArguments, RawText, showsPatch, ToolContents, ToolInput } from "./ToolCard.tsx"
 
 interface RequestProps {
   readonly pending: readonly PendingAction[]
@@ -120,7 +120,7 @@ export function PermissionCard({
               <ToolInput
                 value={tool.rawInput}
                 name={tool.name}
-                hasDiff={tool.content?.some((part) => part.type === "diff")}
+                hasDiff={tool.content?.some(showsPatch)}
               />
               <ToolContents content={tool.content ?? []} complete />
             </>
@@ -139,7 +139,7 @@ export function PermissionCard({
                 size="sm"
                 variant="outline"
                 className={cn(
-                  "h-auto min-h-7 max-w-full text-left whitespace-normal",
+                  "h-auto min-h-7 max-w-full text-left whitespace-pre-wrap",
                   loosens &&
                     "border-amber-600 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900"
                 )}
@@ -157,7 +157,7 @@ export function PermissionCard({
         </div>
       )}
       {outcome?.outcome === "selected" && (
-        <p className="wrap-anywhere">
+        <p className="whitespace-pre-wrap wrap-anywhere">
           {selected ? permissionLabel(selected, isPlan) : outcome.optionId}
         </p>
       )}

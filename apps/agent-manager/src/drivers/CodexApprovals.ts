@@ -137,8 +137,10 @@ const says = (reason: string | null | undefined) =>
 /** Whether a command makes git run the repository's hooks. */
 const runsHooks = (command: string) =>
   /\bgit\b[^|;&]*\b(?:am|cherry-pick|commit|merge|pull|push|rebase|revert)\b/.test(command)
+// One line, for a title: line breaks and tabs become spaces, but runs of spaces
+// stay, since they can be part of a path or a command.
 const line = (text: string) => {
-  const flat = text.trim().replace(/\s+/g, " ")
+  const flat = text.trim().replace(/[^\S ]+/g, " ")
   return flat.length > 100 ? flat.slice(0, 99) + "…" : flat
 }
 

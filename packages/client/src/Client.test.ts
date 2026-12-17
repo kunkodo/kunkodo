@@ -1055,6 +1055,75 @@ describe("client lifecycle", () => {
       })
   )
 
+  for (const [what, resolution] of [
+    ["another outcome at its cursor, as a restored log cancels it", { cursor: 3, cancelled: true }],
+    ["its outcome at another cursor", { cursor: 4, cancelled: false }]
+  ] as const) {
+    it.effect(`never confirms an answer by its request's resolution with ${what}`, () =>
+      Effect.gen(function* () {
+        const rows = yield* Queue.unbounded<SessionUpdateEnvelope>()
+        const { session } = yield* fakeManager({
+          SessionUpdates: () => Stream.fromQueue(rows),
+          ResolvePermissionRequest: () => Effect.succeed({ cursor: 3 }),
+          ResolveQuestionRequest: () => Effect.succeed({ cursor: 3 })
+        })
+        session.entries.startSyncImmediate()
+        yield* Queue.offer(
+          rows,
+          event(1, { sessionUpdate: "permission_request", request: permission })
+        )
+        yield* Queue.offer(rows, event(2, { sessionUpdate: "question_request", request: question }))
+        yield* until(() => session.progress.getSnapshot().position.cursor === 2)
+        const permissionAnswer = {
+          requestId: permission.id,
+          outcome: { outcome: "selected", optionId: "approve" }
+        } as const
+        const questionAnswer = {
+          requestId: question.id,
+          outcome: { outcome: "answered", answers: [{ selected: [0] }] }
+        } as const
+        const approving = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.resolvePermission(permissionAnswer)),
+          { startImmediately: true }
+        )
+        const answering = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.resolveQuestion(questionAnswer)),
+          { startImmediately: true }
+        )
+        yield* awaitingConfirmation
+        const cancelled = { outcome: "cancelled" } as const
+        if (resolution.cursor === 4)
+          yield* Queue.offer(rows, event(3, { sessionUpdate: "state_update", state: "running" }))
+        yield* Queue.offer(
+          rows,
+          event(resolution.cursor, {
+            sessionUpdate: "permission_resolved",
+            requestId: permission.id,
+            outcome: resolution.cancelled ? cancelled : permissionAnswer.outcome
+          })
+        )
+        yield* Queue.offer(
+          rows,
+          event(resolution.cursor + 1, {
+            sessionUpdate: "question_resolved",
+            requestId: question.id,
+            outcome: resolution.cancelled ? cancelled : questionAnswer.outcome
+          })
+        )
+        yield* until(() => session.progress.getSnapshot().position.cursor === resolution.cursor + 1)
+        yield* TestClock.adjust(15_000)
+        assert.deepEqual(yield* Fiber.join(approving), {
+          cursor: 3,
+          confirmation: "sent-but-unconfirmed"
+        })
+        assert.deepEqual(yield* Fiber.join(answering), {
+          cursor: 3,
+          confirmation: "sent-but-unconfirmed"
+        })
+      })
+    )
+  }
+
   it.effect("refuses new prompts after a rejected commit without calling the server", () =>
     Effect.gen(function* () {
       let sent = 0

@@ -77,7 +77,7 @@ function PatchFile({ file }: { readonly file: FileDiffMetadata }) {
   }, [file])
   return (
     <figure className="min-w-0 overflow-hidden rounded border">
-      <figcaption className="border-b bg-muted px-3 py-1.5 text-xs font-medium wrap-anywhere">
+      <figcaption className="border-b bg-muted px-3 py-1.5 text-xs font-medium whitespace-pre-wrap wrap-anywhere">
         {file.prevName ? `${file.prevName} → ` : ""}
         {file.name}
       </figcaption>

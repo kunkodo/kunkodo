@@ -964,6 +964,16 @@ running("puts a command to the user, each request under an id of its own", (code
   })
 )
 
+running("keeps the spaces of a command in its title, on one line", (codex, session) =>
+  Effect.gen(function* () {
+    const shellCommand = "/bin/zsh -lc 'touch \"/repo/a  b\"\necho done'"
+    codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: shellCommand })
+    codex.complete()
+    const [asked] = (yield* untilEnd(session)).filter((e) => e.type === "permission_requested")
+    assert.strictEqual(asked?.title, 'Run touch "/repo/a  b" echo done?')
+  })
+)
+
 test("answers a request once, as the user decided", (codex, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)

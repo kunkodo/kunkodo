@@ -137,6 +137,13 @@ export function OtherArguments({
 }
 
 /** A tool's arguments. Every argument that no view shows is shown as it is. */
+/**
+ * Whether a part of a tool call shows the change itself: a diff with patch
+ * text. A diff may name only its path, and then the arguments must show it.
+ */
+export const showsPatch = (part: { readonly type: string; readonly patch?: unknown }) =>
+  part.type === "diff" && part.patch != null
+
 export function ToolInput({
   value,
   name,
@@ -271,7 +278,7 @@ export function ToolCard({ call }: { readonly call: ToolCallEntry }) {
           <ToolInput
             value={call.rawInput}
             name={call.name}
-            hasDiff={call.content.some((part) => part.type === "diff")}
+            hasDiff={call.content.some(showsPatch)}
           />
           {call.locations?.length ? (
             <ul aria-label="Tool locations" className="text-xs text-muted-foreground">

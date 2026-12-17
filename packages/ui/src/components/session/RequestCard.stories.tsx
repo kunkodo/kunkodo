@@ -271,6 +271,39 @@ export const ClaudeEditApproval = meta.story({
   }
 })
 
+export const ClaudeEditWithPathOnlyDiff = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        title: "Edit src/config.ts?",
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: callId,
+            name: "Edit",
+            kind: "edit",
+            // A diff may name its path without the change.
+            content: [
+              { type: "diff", changes: [{ path: "/project/src/config.ts", operation: "modify" }] }
+            ],
+            rawInput: {
+              file_path: "/project/src/config.ts",
+              old_string: "const old = 1",
+              new_string: "const changed = 1"
+            }
+          }
+        }
+      }
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText(/const old = 1/)).toBeVisible()
+    await expect(canvas.getByText(/const changed = 1/)).toBeVisible()
+  }
+})
+
 /** The element whose own text is exactly this, whitespace and all. */
 const exactly = (text: string) => (_: string, element: Element | null) =>
   element?.textContent === text && [...element.children].every((c) => c.textContent !== text)
@@ -299,6 +332,34 @@ export const ClaudeWritePathWithSpaces = meta.story({
     const path = canvas.getByText(exactly("/a  b"))
     await expect(path.innerText).toBe("/a  b")
     await expect(canvas.getByRole("heading").innerText).toBe("Write /a  b?")
+  }
+})
+
+const spacedOptions = [
+  { optionId: "once", kind: "allow_once", name: "Allow once" },
+  { optionId: "always", kind: "allow_always", name: "Allow Read(//tmp/a  b) for this session" }
+] as const
+
+export const ChoiceWithSpaces = meta.story({
+  args: { entry: { ...permission, request: { ...permission.request, options: spacedOptions } } },
+  async play({ canvas }) {
+    // The rule a choice grants must read as it is, spaces included.
+    const choice = canvas.getByRole("button", { name: /Allow Read/ })
+    await expect(choice.innerText).toContain("Allow Read(//tmp/a  b) for this session")
+  }
+})
+
+export const ChosenWithSpaces = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: { ...permission.request, options: spacedOptions },
+      resolution: { outcome: { outcome: "selected", optionId: "always" }, timestamp: 2, cursor: 4 }
+    }
+  },
+  async play({ canvas }) {
+    const chosen = canvas.getByText(/Allow Read/)
+    await expect(chosen.innerText).toContain("Allow Read(//tmp/a  b) for this session")
   }
 })
 

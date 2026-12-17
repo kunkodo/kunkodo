@@ -19,3 +19,12 @@ export const UnsupportedPatch = meta.story({
     await expect(canvas.getByText("Binary files differ")).toBeVisible()
   }
 })
+
+export const NameWithSpaces = meta.story({
+  args: { patch: patch.replaceAll("/project/src/config.ts", "/project/src/a  b.ts") },
+  async play({ canvas }) {
+    // A path is shown as it is, spaces included.
+    const caption = canvas.getByText(/a {2}b\.ts|a b\.ts/, { selector: "figcaption" })
+    await expect(caption.innerText).toBe("/project/src/a  b.ts")
+  }
+})
