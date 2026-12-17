@@ -52,6 +52,17 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
 - `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
   against its build. They need no model and no login, and run in CI. The desktop
   app's run Electron, which needs a display on Linux (`xvfb-run`).
+- `pnpm --filter @kunkodo/desktop package`: the desktop app, unsigned, for this
+  machine, in `apps/desktop/dist/`: on macOS `Kunkodo-<version>-mac-<arch>.zip`
+  (and `mac-arm64/Kunkodo.app`), on Linux
+  `Kunkodo-<version>-linux-<arch>.tar.gz` (and `linux-unpacked/`). Built on the
+  Mac that runs it, the app opens as it is. A downloaded copy is blocked by
+  Gatekeeper: try to open it, then choose Open Anyway in System Settings,
+  Privacy & Security (for a copy you built yourself,
+  `xattr -dr com.apple.quarantine Kunkodo.app` works too). The Linux tarball
+  needs unprivileged user namespaces for Chromium's sandbox. Then
+  `pnpm --filter @kunkodo/desktop test:e2e:packaged` checks the package and runs
+  it.
 - `pnpm --filter @kunkodo/agent-manager test:live`: the same against the
   installed agents. By hand only: it spends model capacity. See its `AGENTS.md`
   for when to run it.

@@ -113,20 +113,82 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   development build never runs its Agent Manager on the engineer's real data.
 - **Build:** everything but Electron is bundled into `out/`
   (`externalizeDeps: false`), and `out/agent-manager/main.js` is the Agent
-  Manager: packaging (step 9) ships `out/`, and has to unpack
-  `out/agent-manager` from the archive (`index.ts` looks in
-  `app.asar.unpacked`).
+  Manager.
+- **Packaging** (`electron-builder.config.ts`, `pnpm package`): electron-builder
+  puts `out/` alone into `app.asar`, with no `node_modules`, and unpacks
+  `out/agent-manager` beside it (`app.asar.unpacked`, where `index.ts` looks),
+  since Electron's Node cannot run a file inside the archive. The output is in
+  `dist/`: on macOS a zip of `Kunkodo.app` for the host's architecture
+  (`dist/mac-arm64/Kunkodo.app` unzipped), on Linux a tarball of
+  `dist/linux-unpacked/`. Client decision 0001: unsigned, not released.
+  - Never signed: `mac.identity` is `null` (ad hoc, `"-"`, would first look in
+    the keychain for any identity with a `-` in its name), and the script sets
+    `CSC_IDENTITY_AUTO_DISCOVERY=false`. Flipping the fuses leaves an ad-hoc
+    signature, which Apple silicon needs. Built on the Mac that runs it, the app
+    carries no quarantine and opens as it is. Downloaded (from CI, a browser,
+    AirDrop), Gatekeeper blocks it, as Apple documents for apps from an
+    unidentified developer: try to open it, then System Settings, Privacy &
+    Security, Open Anyway, and confirm. For a copy you built yourself and moved
+    over, `xattr -dr com.apple.quarantine Kunkodo.app` removes the mark instead.
+  - The Linux tarball has no setuid `chrome-sandbox` (a tarball cannot carry
+    root's ownership), so Chromium's sandbox relies on unprivileged user
+    namespaces. A system that restricts them (Ubuntu 24.04's AppArmor rule, some
+    hardened kernels) refuses to start the app until they are allowed for it, or
+    until `chrome-sandbox` is made root's and setuid.
+  - No remote debugging (`RemoteDebugging.ts`): the packaged app drops
+    `--remote-debugging-port`, `--remote-debugging-pipe` and their companions
+    before `ready`, when Electron would start the listener, so nobody on the
+    machine can drive the page that holds the token (client decision 0004). Only
+    a test opts out, with `KUNKODO_ALLOW_REMOTE_DEBUGGING=1`; anything that can
+    set it runs as the engineer already, which 0004 leaves out of scope.
+  - The fuses: run-as-Node stays on, since the Agent Manager depends on it. Off:
+    `NODE_OPTIONS`, `--inspect` and the extra privileges of `file://`. On: load
+    only from `app.asar`, checked against its hash on macOS. Cookie encryption
+    stays off: the app keeps no cookies, and the key would sit in the keychain,
+    asked about again after every unsigned build. The packaged-app test reads
+    them from the binary.
+  - The packaged app's Agent Manager gets the login shell's PATH
+    (`LoginShellPath.ts`): opened from the Finder or a launcher, the app has the
+    system's minimal PATH, so the agents and git would not be found. Once, at
+    its first start, the app runs `$SHELL -i -l -c` with a fixed command that
+    prints `$PATH` framed by control characters, which `printf` makes from octal
+    escapes, so the command's own text, echoed, holds no frame. It takes the
+    first framed answer that is a PATH (no control characters, NUL among them;
+    only absolute folders), then puts that PATH first, its own next, and the
+    common folders (Homebrew, `/usr/local/bin`, `~/.local/bin`) last. At the
+    answer, or when the shell exits, it closes the shell's stdout, which a
+    helper the profile started can hold open, and kills a shell still running 1
+    s after its answer, or at once when the app quits (`ShellProcesses`). A
+    shell that exits non-zero gives no answer, and only absolute folders reach
+    the merged PATH. A shell that fails, or gives nothing in 5 s (then killed
+    with SIGKILL, since an interactive shell ignores SIGTERM), leaves the last
+    two. The shell sees `KUNKODO_RESOLVING_ENVIRONMENT=1`, which a profile can
+    test to skip slow work. Run from the repository, the app has a terminal's
+    PATH and asks no shell.
 - **Tests:** the main process's parts with fakes (`src/test/`): the supervisor
   on a fake machine (`FakeMachine.ts`) and the test clock; the probe against a
   fake Agent Manager over HTTP in the process; IPC with a fake `ipcMain`. The
   SQLite store runs TanStack's real core on `node:sqlite` in a temporary file,
   through the real IPC bridge: the seam is the database.
-- **End-to-end tests** (`e2e/`): `pnpm test:e2e` builds the Agent Manager and
-  the app, and runs the app with Playwright's Electron support on a data
-  directory and port of the test's own, with a home of its own. Each test stops
-  the Agent Manager that the app leaves running, after its apps have quit, and
-  fails if it does not stop. Chromium's sandbox stays on
+- **End-to-end tests** (`e2e/`): `LoginShell.test.ts` runs the PATH command in
+  the shells that are here, without their profiles, and stand-in login shells
+  that echo, hang or leave a helper writing. `pnpm test:e2e` builds the Agent
+  Manager and the app, and runs the app with Playwright's Electron support on a
+  data directory and port of the test's own, with a home of its own. Each test
+  stops the Agent Manager that the app leaves running, after its apps have quit,
+  and fails if it does not stop. Chromium's sandbox stays on
   (`chromiumSandbox: true`: Playwright turns it off on Linux otherwise), and a
   test checks the arguments that the app got. On Linux they need a display
   (`xvfb-run`); as root, as in a container, where Chromium refuses the sandbox,
   set `KUNKODO_E2E_NO_SANDBOX=1`.
+- **The packaged app's test** (`e2e/packaged/`, `pnpm test:e2e:packaged`, after
+  `pnpm package`): what the archive holds, the fuses, and the app started from
+  its own executable (or the one that `KUNKODO_PACKAGED_APP` names) on a data
+  directory of the test's own. It reaches the page over Chromium's DevTools
+  protocol, with `KUNKODO_ALLOW_REMOTE_DEBUGGING=1`, since Playwright's Electron
+  launcher needs the `--inspect` that the fuses turn off. It checks that the
+  page is served from `kunkodo://app`, not from the development server in
+  `ELECTRON_RENDERER_URL`, that the Agent Manager runs from `app.asar.unpacked`,
+  that it found Claude Code and Codex on the login shell's PATH only, and that
+  without the opt-in nothing listens on the debugging port. CI runs it on Linux
+  and on macOS.

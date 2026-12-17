@@ -62,6 +62,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **The chat.** The header, the virtualized transcript, plain text while a code
   block streams, diffs on one highlighter, the cards, the waiting list, and
   links through the system's browser: 0016.
+- **Packaging.** electron-builder, never signed, the fuses, remote debugging
+  refused, the login shell's PATH, and the packaged app tested in CI on Linux
+  and macOS: 0017.
 
 ## Steps
 

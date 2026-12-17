@@ -34,13 +34,15 @@ export type Spawn = (
 
 /**
  * What the Agent Manager is started with: this app's environment, without
- * Electron's own settings for this process, and with its data root and port.
+ * Electron's own settings for this process, and with its data root and port,
+ * and the PATH that the packaged app found for it (`LoginShellPath.ts`).
  * `ELECTRON_RUN_AS_NODE` makes Electron's binary a plain Node, the one that
  * Electron bundles (decision 0025).
  */
 export const environmentFor = (
   environment: Readonly<Record<string, string | undefined>>,
-  { dataRoot, port }: { readonly dataRoot: string; readonly port: number }
+  { dataRoot, port }: { readonly dataRoot: string; readonly port: number },
+  path?: string
 ): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const [name, value] of Object.entries(environment)) {
@@ -49,6 +51,7 @@ export const environmentFor = (
   }
   return {
     ...kept,
+    ...(path === undefined ? {} : { PATH: path }),
     ELECTRON_RUN_AS_NODE: "1",
     KUNKODO_DATA_DIR: dataRoot,
     KUNKODO_AGENT_MANAGER_PORT: String(port)
@@ -109,7 +112,8 @@ export class AgentManagerProcess extends Context.Service<
       execPath,
       environment,
       platform,
-      bash
+      bash,
+      path
     }: {
       /** Electron's binary. */
       readonly execPath: string
@@ -117,6 +121,11 @@ export class AgentManagerProcess extends Context.Service<
       readonly platform: NodeJS.Platform
       /** Bash's path, where there is one. */
       readonly bash: string | undefined
+      /**
+       * The Agent Manager's PATH, found once, at its first start; without it,
+       * the app's own.
+       */
+      readonly path?: Effect.Effect<string> | undefined
     }
   ) =>
     Layer.effect(
@@ -126,12 +135,16 @@ export class AgentManagerProcess extends Context.Service<
         const fs = yield* FileSystem.FileSystem
         const cannot = (cause?: unknown) =>
           new CannotStartAgentManager({ path: config.logFile, cause })
+        // Once: asking a login shell can take a while, and a restart needs no
+        // new answer.
+        const agentPath = path === undefined ? undefined : yield* Effect.cached(path)
 
         const start = Effect.gen(function* () {
           yield* ensurePrivateDirectory(config.agentManagerDir).pipe(
             Effect.catchTag("PlatformError", (cause) => Effect.fail(cannot(cause))),
             Effect.provideService(FileSystem.FileSystem, fs)
           )
+          const found = agentPath === undefined ? undefined : yield* agentPath
           return yield* Effect.try({
             try: () => {
               // Never through a link, and private: it can say what the agents did.
@@ -140,7 +153,7 @@ export class AgentManagerProcess extends Context.Service<
                 const { command, args } = launcherFor(platform, bash, execPath, config.program)
                 const child = spawn(command, args, {
                   cwd: config.agentManagerDir,
-                  env: environmentFor(environment, config),
+                  env: environmentFor(environment, config, found),
                   detached: true,
                   stdio: ["ignore", output, output],
                   windowsHide: true

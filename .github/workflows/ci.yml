@@ -51,5 +51,35 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: matrix.node == 24
         run: xvfb-run --auto-servernum pnpm test:e2e
+      # The Linux package (client decision 0001: built, not released), checked
+      # by running it, and kept a week for whoever wants to try it.
+      - if: matrix.node == 24
+        run: pnpm --filter @kunkodo/desktop package
+      - if: matrix.node == 24
+        run: xvfb-run --auto-servernum pnpm --filter @kunkodo/desktop test:e2e:packaged
+      - if: matrix.node == 24
+        uses: actions/upload-artifact@v7
+        with:
+          name: kunkodo-linux-x64
+          path: apps/desktop/dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
       - if: matrix.node != 24
         run: pnpm --filter '!@kunkodo/desktop' --if-present run test:e2e
+
+  # The unsigned macOS app, the build that engineers run (client decision
+  # 0001): packaged and run on macOS, where its fuses, the archive's integrity
+  # check and the ad-hoc signature apply. The checks above cover the rest.
+  macos:
+    name: macOS package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kunkodo/desktop package
+      - run: pnpm --filter @kunkodo/desktop test:e2e:packaged

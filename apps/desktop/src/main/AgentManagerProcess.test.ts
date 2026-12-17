@@ -21,7 +21,7 @@ interface Spawned {
   readonly child: EventEmitter & { unrefed: boolean }
 }
 
-const starting = (dataRoot: string) => {
+const starting = (dataRoot: string, path?: Effect.Effect<string>) => {
   const spawned: Array<Spawned> = []
   const layer = AgentManagerProcess.layerWith(
     (command, args, options) => {
@@ -39,7 +39,8 @@ const starting = (dataRoot: string) => {
       execPath: "/Applications/Kunkodo.app/Contents/MacOS/Kunkodo",
       environment: { PATH: "/usr/bin", ELECTRON_RENDERER_URL: "http://localhost:5173", HOME: "/h" },
       platform: "darwin",
-      bash: "/bin/bash"
+      bash: "/bin/bash",
+      path
     }
   ).pipe(
     Layer.provide(
@@ -99,6 +100,32 @@ describe("AgentManagerProcess", () => {
     })
   )
 
+  it.effect("gives it the PATH found for it, found once for every start", () =>
+    Effect.gen(function* () {
+      const folder = yield* temporaryFolder
+      let asked = 0
+      const { spawned, layer } = starting(
+        folder,
+        Effect.sync(() => {
+          asked++
+          return "/opt/homebrew/bin:/usr/bin"
+        })
+      )
+      yield* Effect.gen(function* () {
+        const process = yield* AgentManagerProcess
+        // Nothing is asked until it is started.
+        assert.strictEqual(asked, 0)
+        yield* process.start
+        yield* process.start
+      }).pipe(Effect.provide(layer))
+      assert.strictEqual(asked, 1)
+      assert.deepStrictEqual(
+        spawned.map(({ options }) => options.env?.["PATH"]),
+        ["/opt/homebrew/bin:/usr/bin", "/opt/homebrew/bin:/usr/bin"]
+      )
+    })
+  )
+
   it.effect("starts nothing in a data directory that is a link", () =>
     Effect.gen(function* () {
       const folder = yield* temporaryFolder
@@ -142,6 +169,11 @@ describe("AgentManagerProcess", () => {
         KUNKODO_DATA_DIR: "/data",
         KUNKODO_AGENT_MANAGER_PORT: "7420"
       }
+    )
+    assert.strictEqual(
+      environmentFor({ PATH: "/usr/bin" }, { dataRoot: "/data", port: 7420 }, "/opt/homebrew/bin")
+        .PATH,
+      "/opt/homebrew/bin"
     )
   })
 

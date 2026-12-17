@@ -65,7 +65,7 @@ export type Place = Effect.Success<typeof temporaryPlace>
  * The app's environment: nothing of the engineer's but what Electron needs to
  * run, and no agent CLI.
  */
-const environmentOf = (place: Place): Record<string, string> => {
+export const environmentOf = (place: Place): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]) {
     const value = process.env[name]

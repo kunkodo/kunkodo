@@ -18,6 +18,7 @@ import {
 } from "electron"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
+import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
 import { channels, isAppPage } from "../shared/channels.ts"
 import { agentManagerUrlArgument } from "../shared/PreloadApi.ts"
@@ -35,7 +36,9 @@ import {
 import { openCollectionStore } from "./CollectionStore.ts"
 import { DesktopConfig, unpacked } from "./DesktopConfig.ts"
 import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
+import { agentManagerPath, runShellWith, ShellProcesses } from "./LoginShellPath.ts"
 import { noticesFor } from "./Notices.ts"
+import { debuggingSwitchesToDrop } from "./RemoteDebugging.ts"
 import { Supervisor } from "./Supervisor.ts"
 import { TokenFile } from "./TokenFile.ts"
 
@@ -46,14 +49,50 @@ import { TokenFile } from "./TokenFile.ts"
 
 app.setName("Kunkodo")
 
+// Before `ready`, when Electron would start the DevTools listener.
+for (const name of debuggingSwitchesToDrop(app.isPackaged, process.env))
+  app.commandLine.removeSwitch(name)
+
 // The built Agent Manager, copied beside this file by the build. In a package
-// (step 9) it is unpacked from the archive, since Node cannot run it from there.
+// (`electron-builder.config.ts`) it is unpacked beside the archive, since
+// Node cannot run it from inside.
 const program = unpacked(join(import.meta.dirname, "../agent-manager/main.js"))
 const facts = {
   packaged: app.isPackaged,
   program,
   bundledVersion: agentManagerPackage.version
 }
+
+/** The account's shell, from the system's user database; none if it cannot be read. */
+const accountShell = (): string | undefined => {
+  try {
+    return userInfo().shell ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Opened from the Finder or a desktop launcher, the app has the system's
+// minimal PATH, and so would the agents: the packaged app asks the login
+// shell for the engineer's. Run from the repository, it was started from a
+// terminal, which has it already. Windows has no such split.
+// The login shell that is asked, and that can outlive its answer by a moment:
+// ended as the app quits, so that it never outlives the app.
+const shellProcesses = new ShellProcesses()
+app.on("will-quit", () => shellProcesses.killAll())
+process.once("exit", () => shellProcesses.killAll())
+
+const agentManagerPathOf =
+  app.isPackaged && process.platform !== "win32"
+    ? agentManagerPath({
+        run: runShellWith(spawn, shellProcesses),
+        environment: process.env,
+        accountShell: accountShell(),
+        home: homedir(),
+        platform: process.platform,
+        timeout: "5 seconds"
+      })
+    : undefined
 
 const runtime = ManagedRuntime.make(
   Supervisor.layer.pipe(
@@ -63,7 +102,8 @@ const runtime = ManagedRuntime.make(
         execPath: process.execPath,
         environment: process.env,
         platform: process.platform,
-        bash: existsSync("/bin/bash") ? "/bin/bash" : undefined
+        bash: existsSync("/bin/bash") ? "/bin/bash" : undefined,
+        path: agentManagerPathOf
       }),
       TokenFile.layer
     ]),
