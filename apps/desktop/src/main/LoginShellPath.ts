@@ -226,12 +226,13 @@ export class ShellProcesses {
  * since an interactive shell ignores SIGTERM, and tracked in `processes` until
  * it ends.
  *
- * Done at the first framed answer, or when the shell exits. Either way stdout
- * is then closed and no longer read: something that the profile left running
- * can hold the pipe open, and write to it, long after the shell ends. A shell
- * still running `grace` milliseconds after its answer is killed. After a
- * failed exit nothing more is read; after a successful one, only what reaches
- * stdout before it closes or `grace` passes.
+ * At the first framed answer, or when the shell exits, stdout is closed and no
+ * longer read: something that the profile left running can hold the pipe
+ * open, and write to it, long after the shell ends. The answer counts once
+ * the shell exits with 0, or if it is still running `grace` milliseconds
+ * later, when it is killed. A shell that exits otherwise gives nothing. After
+ * a successful exit without an answer, only what reaches stdout before it
+ * closes or `grace` passes is read.
  */
 export const runShellWith =
   (spawn: Spawn, processes: ShellProcesses, grace = 1000): RunShell =>
@@ -247,42 +248,44 @@ export const runShellWith =
       processes.track(child)
       const exited = () => child.exitCode !== null || child.signalCode !== null
       let output = ""
+      let answered = false
       let settled = false
-      let draining: ReturnType<typeof setTimeout> | undefined
+      let waiting: ReturnType<typeof setTimeout> | undefined
       const stopReading = () => {
-        clearTimeout(draining)
         child.stdout?.removeAllListeners("data")
         child.stdout?.destroy()
       }
-      const finish = () => {
+      const finish = (result: string) => {
         if (settled) return
         settled = true
+        clearTimeout(waiting)
         stopReading()
-        if (!exited()) {
-          const timer = setTimeout(() => {
-            if (!exited()) child.kill("SIGKILL")
-          }, grace)
-          child.once("exit", () => clearTimeout(timer))
-        }
-        resolve(output)
+        // Only after its answer, `grace` later: a shell that has not ended.
+        if (!exited()) child.kill("SIGKILL")
+        resolve(result)
       }
       child.stdout?.setEncoding("utf8")
       child.stdout?.on("data", (chunk: string) => {
         if (output.length < outputLimit) output += chunk
-        if (Option.isSome(pathIn(output))) finish()
+        if (answered || Option.isNone(pathIn(output))) return
+        answered = true
+        stopReading()
+        waiting = setTimeout(() => finish(output), grace)
       })
       child.on("error", (error) => {
         stopReading()
         if (settled) return
         settled = true
+        clearTimeout(waiting)
         reject(error)
       })
       child.once("exit", (code) => {
         // A failed shell's answer is no answer, and anything later is a helper's.
-        if (code !== 0 || child.stdout === null || child.stdout.closed) return finish()
+        if (code !== 0) return finish("")
+        if (answered || child.stdout === null || child.stdout.closed) return finish(output)
         // What is left in the pipe arrives before `close`, which never comes
         // while a helper holds the pipe: then `grace` after the exit is enough.
-        child.stdout.once("close", finish)
-        draining = setTimeout(finish, grace)
+        child.stdout.once("close", () => finish(output))
+        waiting = setTimeout(() => finish(output), grace)
       })
     })

@@ -97,6 +97,20 @@ describe("asking a login shell for its PATH", () => {
     })
   )
 
+  it.live("takes no answer from a shell that prints one, then exits non-zero", () =>
+    Effect.gen(function* () {
+      const where = yield* folder
+      const shell = script(where, "failing", `PATH=/bad-path\nexport PATH\n/bin/sh -c "$4"\nexit 9`)
+      const none = yield* loginShellPath(
+        runShellWith(spawn, new ShellProcesses()),
+        shell,
+        { PATH: "/usr/bin:/bin" },
+        "10 seconds"
+      )
+      assert.isTrue(Option.isNone(none))
+    })
+  )
+
   it.live("kills a shell that ignores SIGTERM and never answers", () =>
     Effect.gen(function* () {
       const where = yield* folder

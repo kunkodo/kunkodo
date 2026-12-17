@@ -25,6 +25,7 @@ import {
   writeSync
 } from "node:fs"
 import { tmpdir } from "node:os"
+import { execFileSync, spawnSync } from "node:child_process"
 
 // A SecureRandom that counts up from zero, so its tokens are the same on every run.
 const seeded = () => {
@@ -427,6 +428,8 @@ describe.skipIf(platform === "win32")("the client token file", () => {
   )
 })
 
+const hasMkfifo = platform !== "win32" && spawnSync("mkfifo", ["--help"]).error === undefined
+
 const inFolder = (use: (folder: string) => void) => () => {
   const folder = mkdtempSync(join(tmpdir(), "kunkodo-private-"))
   try {
@@ -479,6 +482,15 @@ describe.skipIf(platform === "win32")("private directories and files, at once", 
       symlinkSync(elsewhere, join(folder, "linked.log"))
       assert.throws(() => openPrivateAppend(join(folder, "linked.log")), /is a link, or not a file/)
       assert.strictEqual(readFileSync(elsewhere, "utf8"), "")
+    })
+  )
+
+  it.skipIf(!hasMkfifo)(
+    "refuses a pipe at once, without waiting for a reader",
+    inFolder((folder) => {
+      const pipe = join(folder, "agent-manager.log")
+      execFileSync("mkfifo", [pipe])
+      assert.throws(() => openPrivateAppend(pipe), /is a link, or not a file/)
     })
   )
 })

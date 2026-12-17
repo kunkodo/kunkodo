@@ -85,10 +85,15 @@ export function withPendingAnswer(
 }
 
 interface Position {
+  /** Which fold the cursor counts in; 0 before any. A new fold restarts the count. */
+  readonly history: number
   readonly cursor: number
   readonly status: TranscriptStatus
   readonly inFlight: readonly TranscriptEntry[]
 }
+
+/** How long an accepted action waits for the feed to reach its cursor. */
+const confirmationTimeout = "15 seconds"
 
 // The cache holds decoded values, including the protocol's open unions.
 const isCheckpoint = Schema.is(
@@ -128,10 +133,12 @@ function transcript(
   sessionId: SessionId,
   seed: unknown,
   rows: Iterable<TranscriptEntry>,
+  nextHistory: () => number,
   list?: ReturnType<typeof sessionList>
 ) {
   let log: Transcript | undefined
   let storeId: string | undefined
+  let history = 0
   return (rpc: Manager) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -173,11 +180,14 @@ function transcript(
             seed.cursor <= seed.head &&
             seed.head <= headCursor
           log = resume ? Transcript.from(seed, rows) : new Transcript()
+          history = nextHistory()
           snapshot = !resume
         }
         const active = log
+        const fold = history
         const checkpoint = () => ({ ...active.checkpoint(), storeId })
         const position = () => ({
+          history: fold,
           cursor: active.cursor,
           status: active.status,
           inFlight: active.inFlight
@@ -297,13 +307,15 @@ function sessionView(
   reconnect?: Store<number>
 ) {
   let retired = false
+  let histories = 0
   const { collection: entries, state: progress } = feed<TranscriptEntry, Position>({
     runtime,
     wrap,
     id: "transcript:" + sessionId,
     getKey: (row) => row.id,
-    initial: { cursor: 0, inFlight: [], status: { plans: {} } },
-    makeSource: (seed, rows) => transcript(sessionId, seed, rows, wrap ? list : undefined),
+    initial: { history: 0, cursor: 0, inFlight: [], status: { plans: {} } },
+    makeSource: (seed, rows) =>
+      transcript(sessionId, seed, rows, () => ++histories, wrap ? list : undefined),
     reconnect,
     retired: () => retired
   })
@@ -338,17 +350,30 @@ function sessionView(
     let sent = false
     let accepted: A | undefined
     let lost = false
-    // Cleanup resets the published position. Keep evidence from this run
-    // until a reply arriving after cleanup tells us which cursor to check.
-    let observed = progress.getSnapshot().position.cursor
+    // A cursor only counts in the fold it was seen in. A replacement store or
+    // a regressed log starts a new fold, whose cursors say nothing about this
+    // action. Cleanup resets the published position, so keep the evidence
+    // from this fold until a reply arriving after cleanup tells us which
+    // cursor to check.
+    const initial = progress.getSnapshot().position
+    let history = initial.history
+    let observed = initial.cursor
     const confirmation = Promise.withResolvers<"confirmed" | "sent-but-unconfirmed">()
     const check = () => {
       if (unavailable()) lost = true
-      if (!lost) observed = Math.max(observed, progress.getSnapshot().position.cursor)
+      const { history: current, cursor } = progress.getSnapshot().position
+      if (!lost && current !== 0) {
+        if (history === 0) history = current
+        if (current === history) observed = Math.max(observed, cursor)
+        else lost = true
+      }
       if (!accepted) return
       if (observed >= accepted.cursor) confirmation.resolve("confirmed")
       else if (lost) confirmation.resolve("sent-but-unconfirmed")
     }
+    // Stop waiting once the reply is in: a feed that keeps retrying, or that
+    // reaches the cursor late, must not hold the action open.
+    const timer = new AbortController()
     // Watch before dispatch: cleanup can happen while the reply is in flight.
     const unsubscribe = progress.subscribe(check)
     pending.set([...pending.view.getSnapshot(), action])
@@ -363,12 +388,18 @@ function sessionView(
       )
       accepted = answer
       check()
+      runtime.runPromise(Effect.sleep(confirmationTimeout), { signal: timer.signal }).then(
+        () => confirmation.resolve("sent-but-unconfirmed"),
+        // Aborted once the action settles: nothing is left to resolve.
+        () => {}
+      )
       return { ...answer, confirmation: await confirmation.promise }
     } catch (cause) {
       if (sent && action.type === "pending_prompt")
         throw new PromptFailed({ idempotencyKey: action.key, cause })
       throw cause
     } finally {
+      timer.abort()
       unsubscribe()
       pending.set(pending.view.getSnapshot().filter((item) => item !== action))
       notifySafely(() => subscription.unsubscribe())

@@ -76,7 +76,8 @@ Each store has `subscribe` and `getSnapshot`, suitable for
   subscription. Use `chat.state` for feed `status` and `transcript` metadata
   (state, usage, latest plans and other changes). The session summary supplies
   fields that the log has yet to mention. Use `chat.progress` to follow each
-  batch. Its `position` includes the applied `cursor`, transcript `status` and
+  batch. Its `position` includes the applied `cursor`, the `history` it counts
+  in (a new one for each new fold, 0 before any), transcript `status` and
   `inFlight` entries. Merge in-flight and finished rows by id, **keeping the
   finished row** when both exist, and order by `compareEntries`. Hide tool calls
   with a `questionId` when showing the question card. The transcript metadata's
@@ -97,8 +98,10 @@ identifies which sending item it confirms.
 The promise rejects with `FeedUnavailable` before sending if the feed has
 failed, stopped, gone missing or been cleaned up. An accepted RPC resolves with
 its result and a `confirmation` field. It is `"confirmed"` once the feed has
-applied at least the returned cursor, or `"sent-but-unconfirmed"` if the feed is
-lost first. In the latter case the server accepted the action. Check the log on
+applied at least the returned cursor in the same history (`position.history`),
+or `"sent-but-unconfirmed"` if the feed is lost first, the history is replaced
+(another store, or a log behind what was seen), or 15 seconds pass without the
+cursor. In the latter case the server accepted the action. Check the log on
 return before taking further action.
 
 Each settled call removes just its own optimistic entry. Answer failures reject

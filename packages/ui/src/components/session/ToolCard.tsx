@@ -1,8 +1,9 @@
 import type { ToolCallEntry } from "@kunkodo/client"
 import type { ContentBlock, ToolCallContent, ToolCallUpdate } from "@kunkodo/protocol"
 import { cn } from "cn"
+import { Schema } from "effect"
 import { words } from "../../lib/transcript.ts"
-import { lazy, Suspense, useState } from "react"
+import { lazy, type ReactNode, Suspense, useState } from "react"
 
 const LazyPatch = lazy(() => import("./Patch.tsx").then(({ Patch }) => ({ default: Patch })))
 
@@ -35,6 +36,83 @@ function raw(value: ToolCallUpdate["rawInput"]): string | undefined {
   return typeof value === "string" ? value || undefined : JSON.stringify(value, null, 2)
 }
 
+// Claude Code's `Bash` and Codex's command execution (named `shell` by the
+// driver). Any other tool's `command` is just one of its arguments.
+const shellTools = new Set(["Bash", "shell"])
+const editTools = new Set(["Edit", "Write"])
+
+const isJsonObject = Schema.is(Schema.JsonObject)
+type JsonObject = Schema.JsonObject
+
+/** A view of some of a tool's arguments, and which ones it shows. */
+interface View {
+  readonly node: ReactNode
+  readonly shows: readonly string[]
+}
+
+function specialView(
+  value: JsonObject,
+  name: string | null | undefined,
+  hasDiff: boolean | undefined
+): View | undefined {
+  if (name && shellTools.has(name) && typeof value.command === "string") {
+    const cwd = typeof value.cwd === "string" && value.cwd ? value.cwd : undefined
+    return {
+      shows: cwd === undefined ? ["command"] : ["command", "cwd"],
+      node: (
+        <div className="space-y-1">
+          <p className="text-xs wrap-anywhere text-muted-foreground">
+            Command{cwd ? ` in ${cwd}` : ""}
+          </p>
+          <RawText>{value.command}</RawText>
+        </div>
+      )
+    }
+  }
+  // The diff shows what these arguments change.
+  if (hasDiff && name === "apply_patch") return { node: null, shows: ["changes"] }
+  if (hasDiff && name && editTools.has(name))
+    return { node: null, shows: ["file_path", "old_string", "new_string", "content"] }
+  if (name && editTools.has(name) && typeof value.file_path === "string") {
+    const before = typeof value.old_string === "string" ? value.old_string : undefined
+    const key = name === "Write" ? "content" : "new_string"
+    const candidate = value[key]
+    if (typeof candidate !== "string") return undefined
+    return {
+      shows: [
+        "file_path",
+        key,
+        ...(before === undefined ? [] : ["old_string"]),
+        ...(typeof value.replace_all === "boolean" ? ["replace_all"] : [])
+      ],
+      node: (
+        <div className="space-y-2">
+          <p className="font-medium wrap-anywhere">{value.file_path}</p>
+          {value.replace_all === true && <p>Replace all occurrences.</p>}
+          {before !== undefined && (
+            <div>
+              <p className="text-xs text-muted-foreground">Before</p>
+              <RawText>{before}</RawText>
+            </div>
+          )}
+          <div>
+            <p className="text-xs text-muted-foreground">
+              {name === "Write" ? "File contents" : "After"}
+            </p>
+            {candidate ? (
+              <RawText>{candidate}</RawText>
+            ) : (
+              <p className="text-xs text-muted-foreground">Empty</p>
+            )}
+          </div>
+        </div>
+      )
+    }
+  }
+  return undefined
+}
+
+/** A tool's arguments. Every argument that no view shows is shown as it is. */
 export function ToolInput({
   value,
   name,
@@ -45,61 +123,21 @@ export function ToolInput({
   readonly hasDiff?: boolean | undefined
 }) {
   if (value == null) return null
-  if (typeof value === "object" && !Array.isArray(value)) {
-    if ("command" in value && typeof value.command === "string") {
-      const cwd = "cwd" in value && typeof value.cwd === "string" ? value.cwd : undefined
-      return (
-        <div className="space-y-1">
-          <p className="text-xs wrap-anywhere text-muted-foreground">
-            Command{cwd ? ` in ${cwd}` : ""}
-          </p>
-          <RawText>{value.command}</RawText>
+  if (!isJsonObject(value)) return <RawText>{raw(value) ?? ""}</RawText>
+  const view = specialView(value, name, hasDiff)
+  if (!view) return <RawText>{raw(value) ?? ""}</RawText>
+  const rest = Object.entries(value).filter(([key]) => !view.shows.includes(key))
+  return (
+    <div className="space-y-2">
+      {view.node}
+      {rest.length > 0 && (
+        <div>
+          <p className="text-xs text-muted-foreground">Other arguments</p>
+          <RawText>{JSON.stringify(Object.fromEntries(rest), null, 2)}</RawText>
         </div>
-      )
-    }
-    if (hasDiff && (name === "Edit" || name === "Write" || name === "apply_patch")) return null
-    if (
-      (name === "Edit" || name === "Write") &&
-      "file_path" in value &&
-      typeof value.file_path === "string"
-    ) {
-      const before =
-        "old_string" in value && typeof value.old_string === "string" ? value.old_string : undefined
-      const candidate =
-        name === "Write" && "content" in value
-          ? value.content
-          : "new_string" in value
-            ? value.new_string
-            : undefined
-      if (typeof candidate === "string") {
-        return (
-          <div className="space-y-2">
-            <p className="font-medium wrap-anywhere">{value.file_path}</p>
-            {"replace_all" in value && value.replace_all === true && (
-              <p>Replace all occurrences.</p>
-            )}
-            {before !== undefined && (
-              <div>
-                <p className="text-xs text-muted-foreground">Before</p>
-                <RawText>{before}</RawText>
-              </div>
-            )}
-            <div>
-              <p className="text-xs text-muted-foreground">
-                {name === "Write" ? "File contents" : "After"}
-              </p>
-              {candidate ? (
-                <RawText>{candidate}</RawText>
-              ) : (
-                <p className="text-xs text-muted-foreground">Empty</p>
-              )}
-            </div>
-          </div>
-        )
-      }
-    }
-  }
-  return <RawText>{raw(value) ?? ""}</RawText>
+      )}
+    </div>
+  )
 }
 
 type DiffContent = Extract<ToolCallContent, { type: "diff" }>

@@ -1,9 +1,10 @@
 import { CSPProvider } from "@base-ui/react/csp-provider"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { QueryClientProvider } from "@tanstack/react-query"
 import { createHashHistory, RouterProvider, type RouterHistory } from "@tanstack/react-router"
 import { useMemo, useState } from "react"
 import { type AppClient, AppContextProvider } from "./AppContext.tsx"
 import type { HostConfig } from "./HostConfig.ts"
+import { makeQueryClient } from "./hooks/queries.ts"
 import { useRefetchOnReconnect } from "./hooks/useRefetchOnReconnect.ts"
 import { createAppRouter } from "./router.tsx"
 
@@ -19,17 +20,6 @@ export interface AppProps {
    */
   readonly history?: RouterHistory
 }
-
-const makeQueryClient = () =>
-  new QueryClient({
-    defaultOptions: {
-      queries: {
-        // The page is the only window; focus says nothing about staleness.
-        refetchOnWindowFocus: false,
-        retry: 1
-      }
-    }
-  })
 
 /** The shared Kunkodo application: the shell, its pages, and their data. */
 export function App({ config, client, history }: AppProps) {

@@ -202,44 +202,43 @@ describe("AgentManagerProcess", () => {
     () =>
       Effect.gen(function* () {
         const folder = yield* temporaryFolder
-        // Writes to stderr, then stays a while, holding what it was given.
+        // Writes to stderr, then stays, holding what it was given, until its
+        // stdin ends: so a descriptor that closes before that was not passed on.
         const program = join(folder, "child.cjs")
         writeFileSync(
           program,
-          'process.stderr.write("to stderr\\n"); setTimeout(() => process.exit(0), 600)'
+          'process.stderr.write("to stderr\\n"); process.stdin.on("end", () => process.exit(0)).resume()'
         )
         const fds = existsSync("/proc/self/fd") ? "/proc/$$/fd" : "/dev/fd"
         const result = yield* Effect.promise(
           () =>
-            new Promise<{ stderr: string; extraClosedEarly: boolean }>((resolve) => {
+            new Promise<{ stderr: string; extraClosedWhileRunning: boolean }>((resolve) => {
               const child = spawn(
                 "/bin/bash",
                 ["-c", closeInheritedIn(fds), "launcher", process.execPath, program],
                 // A fourth descriptor, as Electron leaves open without close-on-exec.
-                { stdio: ["ignore", "ignore", "pipe", "pipe"] }
+                { stdio: ["pipe", "ignore", "pipe", "pipe"] }
               )
               let stderr = ""
-              let extraClosedAt: number | undefined
+              let exited = false
+              let extraClosedWhileRunning = false
               child.stderr?.on("data", (chunk) => (stderr += String(chunk)))
               const extra = child.stdio[3] as NodeJS.ReadableStream
               extra.on("data", () => undefined)
-              extra.on("end", () => (extraClosedAt = Date.now()))
-              child.on("exit", () => {
-                const exitedAt = Date.now()
-                setTimeout(
-                  () =>
-                    resolve({
-                      stderr,
-                      extraClosedEarly:
-                        extraClosedAt !== undefined && exitedAt - extraClosedAt > 300
-                    }),
-                  50
-                )
+              // Only then is the child told to go. Had it kept the descriptor,
+              // neither would end, and the test would time out.
+              extra.on("end", () => {
+                extraClosedWhileRunning = !exited
+                child.stdin?.end()
               })
+              child.on("exit", () => {
+                exited = true
+              })
+              child.on("close", () => resolve({ stderr, extraClosedWhileRunning }))
             })
         )
         assert.strictEqual(result.stderr, "to stderr\n")
-        assert.isTrue(result.extraClosedEarly)
+        assert.isTrue(result.extraClosedWhileRunning)
       })
   )
 })

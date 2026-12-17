@@ -98,8 +98,10 @@ export class Supervisor extends Context.Service<
       /** Waits until `done` gives a value, for as long as `waitLimit`. */
       const poll = <A, E>(attempt: Effect.Effect<A | undefined, E>, problem: string) =>
         Effect.gen(function* () {
-          const deadline = (yield* Clock.currentTimeMillis) + waitLimit
-          while ((yield* Clock.currentTimeMillis) < deadline) {
+          // A clock that only moves forward: a correction of the wall clock
+          // must not make this wait longer, or give up early.
+          const deadline = (yield* Clock.monotonicTimeNanos) + BigInt(waitLimit) * 1_000_000n
+          while ((yield* Clock.monotonicTimeNanos) < deadline) {
             yield* Effect.sleep(pollInterval)
             const done = yield* attempt
             if (done !== undefined) return done

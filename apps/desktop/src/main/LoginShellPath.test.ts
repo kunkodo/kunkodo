@@ -236,26 +236,28 @@ describe("LoginShellPath", () => {
       vi.useRealTimers()
     })
 
-    it("answers at the frame, stops reading, and kills a shell that goes on", async () => {
+    it("stops reading at the frame, and answers by killing a shell that goes on", async () => {
       const { stdout, killed, run } = fakeShell()
       const answer = run("/bin/zsh", [], {}, new AbortController().signal)
       stdout.write(`noise ${marked("/a:/b")}`)
-      assert.deepStrictEqual(pathIn(await answer), Option.some("/a:/b"))
       assert.isTrue(stdout.destroyed)
       assert.strictEqual(stdout.listenerCount("data"), 0)
+      await vi.advanceTimersByTimeAsync(999)
       assert.deepStrictEqual(killed, [])
-      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(1)
       assert.deepStrictEqual(killed, ["SIGKILL"])
+      assert.deepStrictEqual(pathIn(await answer), Option.some("/a:/b"))
     })
 
     it("leaves alone a shell that exits after its answer", async () => {
       const { stdout, killed, exit, run } = fakeShell()
       const answer = run("/bin/zsh", [], {}, new AbortController().signal)
       stdout.write(marked("/a"))
-      await answer
       exit(0)
+      assert.deepStrictEqual(pathIn(await answer), Option.some("/a"))
       await vi.advanceTimersByTimeAsync(5000)
       assert.deepStrictEqual(killed, [])
+      assert.strictEqual(vi.getTimerCount(), 0)
     })
 
     it("answers when the shell exits, though a helper it left holds stdout", async () => {
@@ -270,12 +272,20 @@ describe("LoginShellPath", () => {
       assert.strictEqual(stdout.listenerCount("data"), 0)
     })
 
+    it("takes no answer from a shell that exits non-zero after printing one", async () => {
+      const { stdout, exit, run } = fakeShell()
+      const answer = run("/bin/zsh", [], {}, new AbortController().signal)
+      stdout.write(marked("/bad-path"))
+      exit(9)
+      assert.isTrue(Option.isNone(pathIn(await answer)))
+    })
+
     it("takes no answer after a failed exit, though a helper prints one", async () => {
       const { stdout, exit, run } = fakeShell()
       const answer = run("/bin/zsh", [], {}, new AbortController().signal)
       stdout.write("partial")
       exit(1)
-      assert.strictEqual(await answer, "partial")
+      assert.strictEqual(await answer, "")
       assert.isTrue(stdout.destroyed)
       // Too late: no longer read.
       assert.isFalse(stdout.write(marked("/from/helper")))
@@ -286,13 +296,14 @@ describe("LoginShellPath", () => {
       const { stdout, killed, run, processes } = fakeShell()
       const answer = run("/bin/zsh", [], {}, new AbortController().signal)
       stdout.write(marked("/a"))
-      await answer
       assert.strictEqual(processes.size, 1)
       // Quitting within the grace period.
       await vi.advanceTimersByTimeAsync(180)
       processes.killAll()
       assert.deepStrictEqual(killed, ["SIGKILL"])
       assert.strictEqual(processes.size, 0)
+      // Not its own exit: no answer.
+      assert.strictEqual(await answer, "")
     })
 
     it("answers at once when the shell exits and its pipe closes, and keeps no timer", async () => {

@@ -37,6 +37,8 @@ export interface AgentChoices {
   /** Why the modes and models could not be read. */
   readonly optionsError?: unknown
   readonly defaults?: AgentDefaults | undefined
+  /** Why the default mode could not be read. */
+  readonly defaultsError?: unknown
 }
 
 export interface NewSession {
@@ -77,7 +79,7 @@ const modelsNote = (agent: KnownAgent, options: AgentOptions): string | undefine
  * Starting a session in a project: the agent, its model and mode (asked of
  * the agent, `GetAgentOptions`), and a worktree of its own or the project's
  * shared checkout. A mode that loosens permissions is warned about before
- * it is chosen.
+ * it is chosen, and a session starts only in a mode the form has shown.
  */
 export function NewSessionForm({ project, choices, onCreate }: NewSessionFormProps) {
   const id = useId()
@@ -90,12 +92,12 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
-  const { status, statusError, options, optionsError, defaults } = choices[agent]
+  const { status, statusError, options, optionsError, defaults, defaultsError } = choices[agent]
   const modes = options?.modes ?? []
   const models = options?.models ?? []
-  // Shown: the engineer's choice, else the agent's default once it is known.
-  // Sent: only the engineer's choice; without one the Agent Manager applies
-  // the default itself (client 0009), whatever this page has read of it.
+  // Shown and sent: the engineer's choice, else the agent's default once it
+  // is known. The default is sent too, so that a default changed elsewhere
+  // meanwhile cannot give the session another mode than the one shown.
   const modeId =
     mode ??
     (defaults !== undefined && modes.some((m) => m.id === defaults.mode)
@@ -103,6 +105,17 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
       : undefined)
   const chosenMode = modes.find((m) => m.id === modeId)
   const note = options === undefined ? undefined : modelsNote(agent, options)
+  // Whether a mode loosens permissions comes with the models (GetAgentOptions).
+  // Until the mode and that are known, the engineer has not seen what the
+  // session would be allowed, nor its warning.
+  const waitingFor =
+    chosenMode !== undefined
+      ? undefined
+      : options === undefined && optionsError === undefined
+        ? `Waiting for ${agentName(agent)}'s modes…`
+        : defaults === undefined && defaultsError === undefined
+          ? `Waiting for ${agentName(agent)}'s default mode…`
+          : `${agentName(agent)}'s mode is not known, so a session cannot be started.`
 
   const chooseAgent = (next: KnownAgent) => {
     setAgent(next)
@@ -111,6 +124,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (chosenMode === undefined) return
     setPending(true)
     setError(undefined)
     const trimmed = title.trim()
@@ -119,7 +133,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         agent,
         checkout,
         ...(model === null ? {} : { model }),
-        ...(mode === undefined ? {} : { mode }),
+        mode: chosenMode.id,
         ...(trimmed.length === 0 ? {} : { title: trimmed })
       })
     } catch (cause) {
@@ -168,8 +182,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
       {optionsError === undefined || options !== undefined ? null : (
         <Alert variant="destructive">
           <AlertDescription>
-            {agentName(agent)}'s modes and models could not be read: {describeError(optionsError)}{" "}
-            The session gets the default mode and model.
+            {agentName(agent)}'s modes and models could not be read: {describeError(optionsError)}
           </AlertDescription>
         </Alert>
       )}
@@ -281,15 +294,32 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         />
       </div>
 
+      {defaultsError === undefined || defaults !== undefined ? null : (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {agentName(agent)}'s default mode could not be read: {describeError(defaultsError)}
+          </AlertDescription>
+        </Alert>
+      )}
       {error === undefined ? null : (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <div>
-        <Button type="submit" disabled={pending} focusableWhenDisabled>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="submit"
+          disabled={pending || waitingFor !== undefined}
+          focusableWhenDisabled
+          aria-describedby={waitingFor === undefined ? undefined : `${id}-waiting`}
+        >
           {pending ? "Starting…" : `Start ${agentName(agent)} session`}
         </Button>
+        {waitingFor === undefined ? null : (
+          <p id={`${id}-waiting`} className="text-xs text-muted-foreground">
+            {waitingFor}
+          </p>
+        )}
       </div>
     </form>
   )
@@ -331,7 +361,8 @@ const useAgentChoices = (): Record<KnownAgent, AgentChoices> => {
       statusError: status?.error ?? undefined,
       options: options?.data as AgentOptions | undefined,
       optionsError: options?.error ?? undefined,
-      defaults: defaults?.data as AgentDefaults | undefined
+      defaults: defaults?.data as AgentDefaults | undefined,
+      defaultsError: defaults?.error ?? undefined
     }
   }
   return Object.fromEntries(agents.map((agent, index) => [agent, of(index)])) as Record<

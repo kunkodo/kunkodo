@@ -288,6 +288,63 @@ export const ClaudeWriteApproval = meta.story({
   }
 })
 
+const toolPermission = (toolCall: Record<string, unknown>) => ({
+  ...permission,
+  request: {
+    ...permission.request,
+    subject: { type: "tool_call", toolCall: { toolCallId: callId, ...toolCall } }
+  }
+})
+
+export const McpToolArguments = meta.story({
+  args: {
+    entry: toolPermission({
+      name: "mcp__example__deploy",
+      kind: "other",
+      title: "example: deploy",
+      rawInput: { command: "publish", target: "production" }
+    }) as typeof permission
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText(/"target": "production"/)).toBeVisible()
+    await expect(canvas.getByText(/"command": "publish"/)).toBeVisible()
+  }
+})
+
+export const ClaudeCommandArguments = meta.story({
+  args: {
+    entry: toolPermission({
+      name: "Bash",
+      kind: "execute",
+      rawInput: {
+        command: "pnpm test",
+        description: "Run the tests",
+        dangerouslyDisableSandbox: true
+      }
+    }) as typeof permission
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("pnpm test", { exact: true })).toBeVisible()
+    await expect(canvas.getByText(/"dangerouslyDisableSandbox": true/)).toBeVisible()
+    await expect(canvas.getByText(/"description": "Run the tests"/)).toBeVisible()
+  }
+})
+
+export const CodexCommandArguments = meta.story({
+  args: {
+    entry: toolPermission({
+      name: "shell",
+      kind: "execute",
+      rawInput: { command: "git push", cwd: "/project" }
+    }) as typeof permission
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Command in /project")).toBeVisible()
+    await expect(canvas.getByText("git push", { exact: true })).toBeVisible()
+    await expect(canvas.queryByText("Other arguments")).toBeNull()
+  }
+})
+
 const dismiss = fn()
 export const Dismiss = meta.story({
   render: () => <QuestionCard entry={question} pending={[]} onAnswer={dismiss} />,

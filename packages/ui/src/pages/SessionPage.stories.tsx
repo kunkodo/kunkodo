@@ -144,7 +144,12 @@ function ChatJourney() {
     const fake = fakeChat([permission, pending], { plans: {}, waitingPrompts: [userId] })
     fake.setProgress({
       status: "live",
-      position: { cursor: 1, inFlight: [], status: { plans: {}, waitingPrompts: [userId] } }
+      position: {
+        history: 1,
+        cursor: 1,
+        inFlight: [],
+        status: { plans: {}, waitingPrompts: [userId] }
+      }
     })
     let answer = 0
     return {
@@ -179,6 +184,7 @@ function ChatJourney() {
             fixture.fake.setProgress({
               status: "retrying",
               position: {
+                history: 1,
                 cursor: 5,
                 inFlight: [],
                 status: {
@@ -206,7 +212,7 @@ function ChatJourney() {
             )
             fixture.fake.setProgress({
               status: "live",
-              position: { cursor: 5, inFlight: [], status: { plans: {} } }
+              position: { history: 1, cursor: 5, inFlight: [], status: { plans: {} } }
             })
           }}
         >

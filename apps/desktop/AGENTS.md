@@ -159,9 +159,10 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     only absolute folders), then puts that PATH first, its own next, and the
     common folders (Homebrew, `/usr/local/bin`, `~/.local/bin`) last. At the
     answer, or when the shell exits, it closes the shell's stdout, which a
-    helper the profile started can hold open, and kills a shell still running 1
-    s after its answer, or at once when the app quits (`ShellProcesses`). A
-    shell that exits non-zero gives no answer, and only absolute folders reach
+    helper the profile started can hold open. The answer counts when the shell
+    then exits with 0, or is still running 1 s later (it is then killed); a
+    shell that exits non-zero gives no answer. A shell still running is killed
+    at once when the app quits (`ShellProcesses`). Only absolute folders reach
     the merged PATH. A shell that fails, or gives nothing in 5 s (then killed
     with SIGKILL, since an interactive shell ignores SIGTERM), leaves the last
     two. The shell sees `KUNKODO_RESOLVING_ENVIRONMENT=1`, which a profile can

@@ -5,7 +5,7 @@ import {
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Deferred, Duration, Effect, Fiber, References, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Fiber, References, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
@@ -445,6 +445,31 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       yield* TestClock.adjust("1 second")
       assert.isFalse((yield* manager.agentStatus("claude")).loggedIn)
       assert.strictEqual(driver.statusChecks, 2)
+    })
+  )
+
+  it.effect("keeps answers for a time that a correction of the wall clock does not move", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      // A wall clock set back as fast as time passes: it stands still.
+      const clock = yield* Clock.Clock
+      const stopped: Clock.Clock = {
+        ...clock,
+        currentTimeMillisUnsafe: () => 0,
+        currentTimeMillis: Effect.succeed(0),
+        currentTimeNanosUnsafe: () => 0n,
+        currentTimeNanos: Effect.succeed(0n)
+      }
+      const ask = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.provideService(effect, Clock.Clock, stopped)
+      yield* ask(manager.agentStatus("claude"))
+      yield* ask(manager.agentOptions("claude"))
+      driver.agentStatus = { ...driver.agentStatus, loggedIn: false }
+      driver.models = [{ id: "fake-small", name: "Small" }]
+      yield* TestClock.adjust(modelsKeptFor)
+      assert.isFalse((yield* ask(manager.agentStatus("claude"))).loggedIn)
+      assert.deepStrictEqual((yield* ask(manager.agentOptions("claude"))).models, driver.models)
     })
   )
 

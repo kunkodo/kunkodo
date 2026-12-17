@@ -159,19 +159,25 @@ export class PrivateFileNotOurs extends Schema.TaggedError<
  * which can say what the agents did. It throws `PrivateFileNotOurs` for a link
  * or what is not a file, and Node's own error otherwise. The caller closes
  * the descriptor.
+ *
+ * It opens without waiting (O_NONBLOCK): a pipe with no reader would
+ * otherwise hold the thread until one came. On a file the flag changes
+ * nothing.
  */
 export const openPrivateAppend = (path: string): number => {
-  const noFollow = platform === "win32" ? 0 : constants.O_NOFOLLOW
+  const flags = platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
   let descriptor: number
   try {
     descriptor = openSync(
       path,
-      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | noFollow,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | flags,
       privateFile
     )
   } catch (cause) {
-    // A link at the path: what O_NOFOLLOW refuses.
-    if ((cause as { code?: unknown }).code === "ELOOP") throw new PrivateFileNotOurs({ path })
+    // A link at the path, what O_NOFOLLOW refuses, or a pipe without a
+    // reader, which O_NONBLOCK does not wait for.
+    const code = (cause as { code?: unknown }).code
+    if (code === "ELOOP" || code === "ENXIO") throw new PrivateFileNotOurs({ path })
     throw cause
   }
   try {

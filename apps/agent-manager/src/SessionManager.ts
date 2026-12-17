@@ -87,8 +87,15 @@ export const fallbackKeptFor = Duration.seconds(30)
 export const statusKeptFor = Duration.seconds(30)
 
 interface KnownModels extends Pick<AgentOptions, "models" | "modelsFrom"> {
+  /** On `elapsed`'s scale. */
   readonly until: number
 }
+
+/**
+ * Milliseconds on a clock that only moves forward, for how long an answer is
+ * kept: a correction of the wall clock must not keep it longer, or drop it.
+ */
+const elapsed = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
 
 /**
  * Fails when the agent is known to be unable to start, before anything is
@@ -278,10 +285,9 @@ export class SessionManager extends Context.Service<
         return yield* one.withPermit(
           Effect.gen(function* () {
             const known = knownStatus.get(agent)
-            if (!fresh && known !== undefined && (yield* Clock.currentTimeMillis) < known.until)
-              return known.status
+            if (!fresh && known !== undefined && (yield* elapsed) < known.until) return known.status
             const status = yield* driver.status
-            const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(statusKeptFor)
+            const until = (yield* elapsed) + Duration.toMillis(statusKeptFor)
             knownStatus.set(agent, { status, until })
             return status
           })
@@ -328,7 +334,7 @@ export class SessionManager extends Context.Service<
 
       const askForModels = Effect.fnUntraced(function* (driver: AgentDriver) {
         const known = knownModels.get(driver.kind)
-        if (known !== undefined && (yield* Clock.currentTimeMillis) < known.until) return known
+        if (known !== undefined && (yield* elapsed) < known.until) return known
         const models = yield* driver.listModels.pipe(
           Effect.timeoutOption(settings.startTimeout),
           Effect.map(Option.getOrUndefined),
@@ -340,7 +346,7 @@ export class SessionManager extends Context.Service<
         )
         // From the answer on, not from the question: giving up on an agent
         // takes longer than a fallback is kept for.
-        const now = yield* Clock.currentTimeMillis
+        const now = yield* elapsed
         const answered: KnownModels =
           models === undefined
             ? {

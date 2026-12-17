@@ -22,7 +22,8 @@ export const Claude = meta.story({
   async play({ canvas, args, userEvent }) {
     await expect(canvas.getByRole("radiogroup", { name: "Agent" })).toBeInTheDocument()
     await expect(canvas.getByRole("radiogroup", { name: "Checkout" })).toBeInTheDocument()
-    // The default is shown, and left to the Agent Manager to apply.
+    // The default is shown, and sent: a default changed elsewhere meanwhile
+    // cannot change the mode of this session.
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Ask")
     await expect(canvas.getByRole("combobox", { name: "Model" })).toHaveTextContent(
       "Agent's default"
@@ -30,7 +31,8 @@ export const Claude = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
     await expect(args.onCreate).toHaveBeenCalledWith({
       agent: "claude",
-      checkout: "worktree"
+      checkout: "worktree",
+      mode: "default"
     })
     // Kept while the session starts.
     await expect(canvas.getByRole("button", { name: /Start/ })).toHaveFocus()
@@ -65,7 +67,8 @@ export const Codex = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
     await expect(args.onCreate).toHaveBeenCalledWith({
       agent: "codex",
-      checkout: "worktree"
+      checkout: "worktree",
+      mode: "workspace"
     })
   }
 })
@@ -135,6 +138,53 @@ export const AskingForModels = meta.story({
   async play({ canvas }) {
     await expect(canvas.getByText("Asking Claude for its models…")).toBeInTheDocument()
     await expect(canvas.getByRole("combobox", { name: "Model" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Start Claude session" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  }
+})
+
+export const LooseningDefaultWhileAskingForModels = meta.story({
+  args: {
+    choices: {
+      claude: {
+        status: readyStatus.claude,
+        defaults: { mode: "bypassPermissions", standardMode: "default" }
+      },
+      codex: {}
+    }
+  },
+  async play({ canvas, args, userEvent }) {
+    // Whether the default loosens permissions comes with the models: until
+    // then the engineer cannot be warned, so the session cannot start.
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAttribute("aria-disabled", "true")
+    await expect(canvas.getByText(/Waiting for Claude's modes/)).toBeInTheDocument()
+    await userEvent.click(start)
+    await expect(args.onCreate).not.toHaveBeenCalled()
+  }
+})
+
+export const OptionsUnknown = meta.story({
+  args: {
+    choices: {
+      claude: {
+        status: readyStatus.claude,
+        optionsError: { _tag: "AgentError", agent: "claude", message: "No answer." },
+        defaults: defaults.claude
+      },
+      codex: {}
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("alert")).toHaveTextContent(
+      "Claude's modes and models could not be read: No answer."
+    )
+    await expect(canvas.getByRole("button", { name: "Start Claude session" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -179,8 +229,11 @@ export const DefaultsUnknown = meta.story({
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent(
       "The agent's default"
     )
-    await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
-    await expect(args.onCreate).toHaveBeenCalledWith({ agent: "claude", checkout: "worktree" })
+    // Which the engineer has not seen, so the session cannot start yet.
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(start)
+    await expect(args.onCreate).not.toHaveBeenCalled()
   }
 })
 

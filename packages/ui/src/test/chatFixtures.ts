@@ -18,6 +18,7 @@ export const tool = (fields: Partial<ToolCallEntry> = {}): ToolCallEntry => ({
   ...stamp("tool"),
   type: "tool_call",
   toolCallId: callId,
+  name: "shell",
   kind: "execute",
   title: "Run the tests",
   status: "completed",
@@ -35,7 +36,7 @@ export const permission: PermissionEntry = {
     title: "Run tests?",
     subject: {
       type: "tool_call",
-      toolCall: { toolCallId: callId, rawInput: { command: "pnpm test" } }
+      toolCall: { toolCallId: callId, name: "Bash", rawInput: { command: "pnpm test" } }
     },
     options: [
       { optionId: "once", kind: "allow_once", name: "Allow once" },

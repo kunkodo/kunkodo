@@ -68,8 +68,11 @@ backoff), so the package runs in browsers, Electron and Node alike.
   subscription. A session log is contiguous, list revisions can skip. Keep
   guesses separate from sync writes. A TanStack transaction waiting for the
   stream can hold back the commit it is waiting for. Refuse stale views before
-  dispatch. Losing the feed after server acceptance affects confirmation only.
-  Keep the key on a failed prompt so a lost reply can be retried safely.
+  dispatch. Losing the feed after server acceptance affects confirmation only. A
+  cursor confirms only in the fold it was seen in: a replacement store or a
+  regressed log starts a new fold, and an accepted action then resolves
+  `sent-but-unconfirmed`, as it does after 15 seconds without its cursor. Keep
+  the key on a failed prompt so a lost reply can be retried safely.
 - **Transcript.ts** is deterministic and independent of Effect and TanStack.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep

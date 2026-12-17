@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { AgentManagerStatus } from "@kunkodo/ui"
-import { ConfigProvider, Effect, Fiber, Layer, Redacted, References } from "effect"
+import { Clock, ConfigProvider, Effect, Fiber, Layer, Redacted, References } from "effect"
 import { TestClock } from "effect/testing"
 import { machine, type Machine, onMachine } from "../test/FakeMachine.ts"
 import { DesktopConfig } from "./DesktopConfig.ts"
@@ -198,6 +198,25 @@ describe("Supervisor", () => {
         yield* problemOf.pipe(Effect.provide(supervising(failing))),
         "could not be started"
       )
+    })
+  )
+
+  it.effect("gives up after the time that passed, whatever the wall clock says", () =>
+    Effect.gen(function* () {
+      // A wall clock set back as fast as time passes: it stands still.
+      const clock = yield* Clock.Clock
+      const stopped: Clock.Clock = {
+        ...clock,
+        currentTimeMillisUnsafe: () => 0,
+        currentTimeMillis: Effect.succeed(0),
+        currentTimeNanosUnsafe: () => 0n,
+        currentTimeNanos: Effect.succeed(0n)
+      }
+      const problem = yield* problemOf.pipe(
+        Effect.provide(supervising(machine({ start: { comes: "never" } }))),
+        Effect.provideService(Clock.Clock, stopped)
+      )
+      assert.match(problem, /within 30 seconds/)
     })
   )
 

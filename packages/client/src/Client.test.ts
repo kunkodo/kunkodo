@@ -670,6 +670,108 @@ describe("client lifecycle", () => {
       })
   )
 
+  it.effect(
+    "stops waiting for an accepted prompt while the feed retries, and never confirms it on a replacement store",
+    () =>
+      Effect.gen(function* () {
+        const rows = yield* Queue.unbounded<SessionUpdateEnvelope, StoreError>()
+        const replacement = yield* Queue.unbounded<SessionUpdateEnvelope>()
+        let streams = 0
+        let reachable = true
+        const { session } = yield* fakeManager({
+          GetSession: () =>
+            reachable ? Effect.succeed({ ...summary, headCursor: 0 }) : Effect.fail(offline),
+          SessionUpdates: () => {
+            streams++
+            return streams === 1 ? Stream.fromQueue(rows) : Stream.fromQueue(replacement)
+          },
+          PromptSession: () =>
+            Effect.gen(function* () {
+              // The transcript disconnects before the prompt's row reaches it.
+              reachable = false
+              yield* Queue.fail(rows, offline)
+              return { messageId: userId, cursor: 1 }
+            })
+        })
+        yield* Effect.tryPromise(() => session.entries.preload())
+        let settled = false
+        const action = yield* Effect.forkChild(
+          Effect.tryPromise(() => session.prompt({ prompt: [text("hi")] })).pipe(
+            Effect.ensuring(Effect.sync(() => (settled = true)))
+          )
+        )
+        yield* until(() => session.state.getSnapshot().status === "retrying")
+        yield* TestClock.adjust("30 seconds")
+        yield* until(() => settled)
+        assert.isEmpty(session.pending.getSnapshot())
+        // A replacement store brings an unrelated update at the same cursor.
+        reachable = true
+        yield* TestClock.adjust("10 seconds")
+        yield* until(() => streams === 2)
+        yield* Queue.offer(replacement, event(1, idle))
+        yield* until(() => session.entries.has("turn:1"))
+        assert.deepEqual(yield* Fiber.join(action), {
+          messageId: userId,
+          cursor: 1,
+          confirmation: "sent-but-unconfirmed"
+        })
+      })
+  )
+
+  it.effect("resolves an accepted answer as unconfirmed when the feed's history regresses", () =>
+    Effect.gen(function* () {
+      const rows = yield* Queue.unbounded<SessionUpdateEnvelope, StoreError>()
+      const replacement = yield* Queue.unbounded<SessionUpdateEnvelope>()
+      let streams = 0
+      let head = 3
+      const { session } = yield* fakeManager({
+        GetSession: () => Effect.succeed({ ...summary, headCursor: head }),
+        SessionUpdates: () => {
+          streams++
+          return streams === 1 ? Stream.fromQueue(rows) : Stream.fromQueue(replacement)
+        },
+        ResolvePermissionRequest: () =>
+          Effect.gen(function* () {
+            // The Agent Manager comes back with an older copy of the log.
+            head = 1
+            yield* Queue.fail(rows, offline)
+            return { cursor: 4 }
+          })
+      })
+      session.entries.startSyncImmediate()
+      yield* Queue.offer(
+        rows,
+        event(1, { sessionUpdate: "permission_request", request: permission })
+      )
+      yield* Queue.offer(rows, event(2, { sessionUpdate: "state_update", state: "running" }))
+      yield* Queue.offer(rows, event(3, piece("a")))
+      yield* until(() => session.progress.getSnapshot().position.cursor === 3)
+      let settled = false
+      const action = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          session.resolvePermission({
+            requestId: permission.id,
+            outcome: { outcome: "cancelled" }
+          })
+        ).pipe(Effect.ensuring(Effect.sync(() => (settled = true))))
+      )
+      yield* until(() => session.state.getSnapshot().status === "retrying")
+      yield* TestClock.adjust("1 second")
+      yield* until(() => streams === 2)
+      yield* Queue.offer(replacement, event(1, idle))
+      for (const cursor of [2, 3, 4])
+        yield* Queue.offer(
+          replacement,
+          event(cursor, { sessionUpdate: "state_update", state: "running" })
+        )
+      yield* until(() => session.progress.getSnapshot().position.cursor === 4 || settled)
+      assert.deepEqual(yield* Fiber.join(action), {
+        cursor: 4,
+        confirmation: "sent-but-unconfirmed"
+      })
+    })
+  )
+
   it.effect("remembers a cursor seen before cleanup when the reply arrives last", () =>
     Effect.gen(function* () {
       const reply = yield* Deferred.make<{ cursor: number }>()
