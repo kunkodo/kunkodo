@@ -1,29 +1,145 @@
 # @kunkodo/client
 
-The client side of Kunkodo's RPC (decisions 0021 and 0022):
+One client for the window's page (client 0002, repo-scaffolding 0021 and 0022).
+It uses the runtime's WebSocket, fetch and Web Crypto. The host supplies the
+client token. See [AGENTS.md](AGENTS.md) for the proof of access.
 
-- `AgentManagerClient.layer({ url, token })` and `CoordinatorClient.layer(url)`:
-  typed Effect RPC clients for the two client-facing groups in
-  `@kunkodo/protocol`, `ClientManagerRpcs` and `ClientCoordinatorRpcs`. The
-  Agent Manager's client proves that it has the token (client decision 0004)
-  with every connection, once the Agent Manager has proved the same to it.
-- `layerWebSocketProtocol(url, subprotocols?)`: the transport they share. It
-  uses the global `WebSocket` and JSON serialization, and reconnects with
-  backoff.
+## Start and stop
 
-## TODO: the TanStack DB adapter
+```ts
+import { createClient } from "@kunkodo/client"
 
-Decision 0022 puts one generic adapter between Effect and TanStack DB: it runs
-an RPC cursor stream on the app's shared `ManagedRuntime`, writes each batch
-into a collection with `begin`/`write`/`commit`, stores the cursor itself, and
-interrupts the stream on cleanup.
+const client = createClient({ url: "ws://127.0.0.1:7420/rpc", token })
+const chat = client.session(sessionId)
+```
 
-It is not written yet, on purpose. Two things it depends on don't exist:
+Give `token` as a redacted string or an Effect that gets one from the host. The
+Effect runs again on every connection, including after a restart. Check the
+Agent Manager version in the host before connecting (client 0008).
 
-- **The feed itself.** No RPC group declares a cursor feed yet, so there is no
-  stream to run and no "caught up" marker telling the adapter when to call
-  `markReady`.
-- **How events become rows.** There are no real events or collections yet.
+The first call or collection subscription starts the shared ManagedRuntime. Read
+`client.projects`, `client.sessions` and `chat.entries` with TanStack DB live
+queries. In step 7 the UI package will own the matching `@tanstack/react-db`
+dependency. Its `useLiveQuery` hook can read a transcript like this.
 
-Write it together with the Coordinator's feed. Pin `@tanstack/db` and
-`@tanstack/react-db` exactly when adding them (0022 names `1.0.0-rc.1.8`).
+```ts
+const { data } = useLiveQuery((q) =>
+  q.from({ entry: chat.entries }).orderBy(({ entry }) => entry.cursor)
+)
+```
+
+A collection also starts on `preload()`. Asking for a session again shares its
+view until collection cleanup. Keep the list subscribed for notifications. After
+cleanup, reacquire the view with `client.session(sessionId)`. A retired view
+refuses to start another feed or send actions. Unmount the queries and await
+`client.dispose()` at shutdown.
+
+`createClient` owns the connection store, wakes retrying feeds and refreshes
+subscribed projects when the socket reconnects. Its optional third argument
+builds the Agent Manager layer from the options, for example in tests. With an
+existing ManagedRuntime, use `clientFromRuntime(runtime, wrap?, reconnect?)`.
+The optional third argument is a host-owned `Store<number>` with `getSnapshot`
+and `subscribe`. Initialize its value to zero. When the socket returns to `live`
+after a disconnect, increment the value before notifying subscribers. That wakes
+feeds immediately from retry backoff. Feeds also retry on their timers when the
+host omits the store. The host owns connection notifications and can call
+`client.refreshProjects()` on reconnect. Call `client.cleanup()` before
+disposing that runtime.
+
+## Following the manager
+
+Each store has `subscribe` and `getSnapshot`, suitable for
+`useSyncExternalStore(store.subscribe, store.getSnapshot)`.
+
+- With `createClient`, `client.connection` reports `connecting`, `live`,
+  `retrying` or `unproven`. Network failures and timeouts mean `retrying`. Only
+  `unproven` has a `step`. Check the host token for `token`, the challenge
+  response for `challenge` and the listener's proof for `listener`. The socket
+  keeps trying in either case.
+- `client.listState` and `client.projectState` give each feed's `status` and
+  `position`. A live socket can still have a feed catching up. Keep showing
+  existing rows during retries. A terminal `failed` feed needs `reload()`. A
+  rejected commit or failed hydration gives the collection a `CommitFailed`
+  error. A missing session reports `missing` and stops retrying.
+- The session list buffers a subscription's opening rows until `caught_up`, then
+  replaces the list on a snapshot or upserts the changes otherwise. A failed
+  partial snapshot leaves both rows and cursor alone. Live summaries advance the
+  revision in `position` for the same store.
+- Projects have no stream. Both factories read them on subscription and refresh
+  on `registerProject`, `removeProject` and `refreshProjects()`. Filter out rows
+  with `removedAt` when choosing a project. Closed sessions still refer to them.
+- A transcript catches up to the head sampled by `GetSession` before each
+  subscription. Use `chat.state` for feed `status` and `transcript` metadata
+  (state, usage, latest plans and other changes). The session summary supplies
+  fields that the log has yet to mention. Use `chat.progress` to follow each
+  batch. Its `position` includes the applied `cursor`, transcript `status` and
+  `inFlight` entries. Merge in-flight and finished rows by id, **keeping the
+  finished row** when both exist, and order by `compareEntries`. Hide tool calls
+  with a `questionId` when showing the question card.
+
+## Acting
+
+`chat.prompt({ prompt, idempotencyKey })`,
+`chat.resolvePermission({ requestId, outcome })` and
+`chat.resolveQuestion({ requestId, outcome })` publish to `chat.pending`
+immediately. Display its `pending_prompt` entries as sending and pass each card
+through `withPendingAnswer(entry, pending)`. An actual resolution wins. A prompt
+can reach the log before the RPC replies with its message id. Only the reply
+identifies which sending item it confirms.
+
+The promise rejects with `FeedUnavailable` before sending if the feed has
+failed, stopped, gone missing or been cleaned up. An accepted RPC resolves with
+its result and a `confirmation` field. It is `"confirmed"` once the feed has
+applied at least the returned cursor, or `"sent-but-unconfirmed"` if the feed is
+lost first. In the latter case the server accepted the action. Check the log on
+return before taking further action.
+
+Each settled call removes just its own optimistic entry. Answer failures reject
+with the original error. A prompt failure after dispatch rejects with
+`PromptFailed`, carrying the original `cause` and the `idempotencyKey`, even
+when the client generated it. A lost reply can mean the server already acted.
+Pass that same key and prompt on retry. No action retries automatically.
+
+Use the client's other promise methods with the corresponding RPC payloads.
+`createSession`, `closeSession`, `renameSession`, `setSessionConfig`,
+`cancelSession`, `removeSessionWorktree`, the project calls above and
+`setAgentDefaultMode` make no optimistic changes. `getAgentStatus`,
+`getAgentOptions` and `getAgentDefaults` also accept an optional AbortSignal as
+their second argument, for use in query functions. Warn before choosing a mode
+marked `loosens` and keep model information out of logs.
+
+## SQLite integration for step 6
+
+Pass a `WrapCollection` as the second argument of either client factory to wrap
+its options in
+[`persistedCollectionOptions`](https://tanstack.com/db/latest/docs/guides/sqlite-persistence).
+Keep the collection ids stable and version the cached row and checkpoint shapes
+together. Use eager hydration. The wrapper's `loadResumeSnapshot` reads the
+rows, metadata and key-set evidence together. Forward the wrapper's versioned
+`params.metadata.persistence` unchanged. The
+[custom sync adapter](https://tanstack.com/db/latest/docs/guides/collection-options-creator)
+waits for `hydrateBaseline()`, then checks the loaded row count, key-set
+evidence and any source progress evidence before trusting a checkpoint.
+
+The adapter writes `kunkodo.position` and `kunkodo.size` through
+`metadata.collection` in the same transaction as the rows. It binds the
+transaction to the current resume snapshot with `expectCurrentCommit()` and
+waits for the receipt before advancing its in-memory cursor. Token-only batches
+advance in memory. Neither pending actions nor in-flight pieces go to disk.
+
+The list resumes after its stored `{ storeId, revision }`. With a wrapper,
+transcripts wait for that shared list's `caught_up` to identify the store. If
+the list goes away, open transcripts keep their rows while retrying and follow
+the list again when it reaches `caught_up`. A matching checkpoint within the
+session head restores finished rows and status via `Transcript.from`. Its cursor
+precedes the oldest unfinished entry, so replay rebuilds in-flight output even
+when that cursor is zero. Each finished row's `through` guards against duplicate
+pieces. A different store, a regressed head or an invalid checkpoint requires a
+fresh snapshot. Projects always start with a full read. Step 6 supplies the
+SQLite wrapper and host.
+
+## Lower level
+
+`AgentManagerClient.layer({ url, token })` and `CoordinatorClient.layer(url)`
+provide the two typed Effect RPC clients. `layerWebSocketProtocol` is their
+shared JSON transport. A reconnect does not resume raw RPC streams.

@@ -1,7 +1,7 @@
 # AGENTS.md: `@kunkodo/client`
 
-`@kunkodo/client` (`packages/client`): typed RPC clients for the client-facing
-groups, over WebSocket.
+`@kunkodo/client` (`packages/client`): typed RPC clients over WebSocket, live
+collections and transcript assembly for the window's page.
 
 `AgentManagerClient` (for `ClientManagerRpcs`) and `CoordinatorClient` (for
 `ClientCoordinatorRpcs`) are services whose `layer` connects with
@@ -38,19 +38,42 @@ backoff), so the package runs in browsers, Electron and Node alike.
     such as a prompt. It cannot use the client's proof: that is for a nonce of
     the process that died. Closing the gap needs the WebSocket itself to be
     authenticated, which a page cannot do without TLS.
-- **A refused connection looks like a server that is not there.** The runtime
-  says only that the WebSocket did not open, and the exchange before it fails
-  the same way (`AccessUnproven` says at which step, and nothing else). The
-  client keeps trying either way, with backoff.
+- **Connection state.** An unanswered challenge, timeout or failed socket
+  reports `retrying`. A token failure, malformed response or wrong proof gives
+  `unproven` with its step. Keep retrying in both cases. Report each attempt
+  once. Isolate subscribers and never log what they threw.
 - **Calls wait or fail, by what came before.** Until the first connection is
   there, calls wait. Once a connection has broken, calls fail at once with an
   `RpcClientError`, until there is another: Effect's client keeps the error of
   the connection that broke. A caller that outlives a restart of the Agent
   Manager has to try again.
 - **Boundary:** it must not depend on Node.
-- **Not yet written:** the TanStack DB adapter from decision 0022 (see
-  `README.md`).
+- **One shared ManagedRuntime.** Keep Node, Electron and React out of the
+  transport and collection code. The host wraps collection options for SQLite.
+  See [README.md](README.md) for the consumer API and persistence boundary.
+- **Feed.ts** owns retries and the applied cursor. Only advance after a commit
+  receipt. A disconnect keeps the fold alive. Cleanup interrupts the stream and
+  a new sync run needs a new fold. Await baseline hydration before reading
+  metadata. Check the store id against a live list before resuming a cached
+  transcript. Never retry a mutation automatically. **Accepted in-memory
+  limit.** Without a persistence wrapper the transcript can run independently of
+  the list. If a replacement store contains the same session id and a head at or
+  beyond the applied cursor, a reconnect can carry forward the previous store's
+  in-memory fold. Reopening the view after cleanup starts a fresh fold.
+- **Client.ts** keeps a session list snapshot private until `caught_up`. The
+  session feed has no marker, so sample `GetSession.headCursor` once per
+  subscription. A session log is contiguous, list revisions can skip. Keep
+  guesses separate from sync writes. A TanStack transaction waiting for the
+  stream can hold back the commit it is waiting for. Refuse stale views before
+  dispatch. Losing the feed after server acceptance affects confirmation only.
+  Keep the key on a failed prompt so a lost reply can be retried safely.
+- **Transcript.ts** is deterministic and independent of Effect and TanStack.
+  Preserve message kind in keys. A terminal tool status can precede its diff. A
+  patch can change a finished row. Always test replay as well as live use. Keep
+  the checkpoint with the finished entries it describes.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the
-  fake WebSockets of `src/test/`.
+  fake WebSockets of `src/test/`. For feed and action tests use the in-memory
+  RPC layer in `src/test/FakeManager.ts` and real in-memory collections. The
+  shared runtime gets the test clock so backoff needs no wall-clock waits.

@@ -34,7 +34,8 @@ export class AccessUnproven extends Schema.TaggedError<
   AccessUnproven,
   { readonly brand: unique symbol }
 >()("AccessUnproven", {
-  step: Schema.Literals(["token", "challenge", "listener"])
+  step: Schema.Literals(["token", "challenge", "listener"]),
+  unreachable: Schema.optionalKey(Schema.Literal(true))
 }) {
   override get message() {
     switch (this.step) {
@@ -132,6 +133,7 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
   const clientNonce = yield* makeNonce
 
   const challenge = yield* http.get(challengeUrl(url, clientNonce)).pipe(
+    Effect.mapError(() => new AccessUnproven({ step: "challenge", unreachable: true })),
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap(readChallenge),
     // A page may send no header of its own without the server's leave.
@@ -139,9 +141,9 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
     Effect.provideService(FetchHttpClient.RequestInit, asAsked),
     Effect.timeoutOrElse({
       duration: challengeTimeout,
-      orElse: () => Effect.fail(new AccessUnproven({ step: "challenge" }))
+      orElse: () => Effect.fail(new AccessUnproven({ step: "challenge", unreachable: true }))
     }),
-    Effect.mapError(step("challenge"))
+    Effect.mapError((error) => (error instanceof AccessUnproven ? error : step("challenge")()))
   )
   const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
   const proved = yield* verifyServer(key, exchange, challenge.proof).pipe(

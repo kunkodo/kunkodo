@@ -345,6 +345,9 @@ importers:
       '@kunkodo/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(typescript@7.0.2)
       effect:
         specifier: 4.2.1
         version: 4.2.1
@@ -2285,6 +2288,9 @@ packages:
   '@sinclair/typebox@0.27.12':
     resolution: {integrity: sha512-hhyNJ+nbR6ZR7pToHvllEFun9TL0sbL+tk/ON75lo+Xas054uez98qRbsuNt7MBCyZKK4+8Yli/OAGZhmfBZ/g==}
 
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
   '@storybook/addon-a11y@11.0.6':
     resolution: {integrity: sha512-EV9D4GRcTvJKO3J84UjobnV3Uy3gcQP6Zxmmcqtpqe4B9tG+20D2Bi0elY26gCOr+P3aUwWV9olhmQ4+pKxeIA==}
     peerDependencies:
@@ -2465,6 +2471,26 @@ packages:
     resolution: {integrity: sha512-BCNiY0a1ZjdOHVqw7kyb7U72BwfMF3dfUuN+tQsLWky/J5JOI/r7abibglXfygrZhVO/3u3V+E25kkKTeMkXaQ==}
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
+
+  '@tanstack/db-ivm@1.0.0-rc.1.6':
+    resolution: {integrity: sha512-dMuXUsama1Cr1l2oC7Vyhzd6kxF3GUO6Cgz/Ur8KJ/ekX8M3UWSp8LsSpGes6N7HgGGqElbQigxAoHWFhSZasg==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/db@1.0.0-rc.1.8':
+    resolution: {integrity: sha512-DvYb2YwXb8/O+tNR7GTtyaRmxPil3xYHxEdcTx8xYJR87jqBbdL76ahjdjswlJXUyFDo/eByQuW/QIrNIPxj8w==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/pacer-lite@0.3.0':
+    resolution: {integrity: sha512-+YeHKWX5Zd1Irga2smwAolGtzOcf8VVYhM2QI5XEA5TN58iKKufTjhvrbTCEgLLglR1ynHMGVT/l4m5PkwOdaw==}
+    engines: {node: '>=20'}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -6291,6 +6317,8 @@ snapshots:
 
   '@sinclair/typebox@0.27.12': {}
 
+  '@standard-schema/spec@1.1.0': {}
+
   '@storybook/addon-a11y@11.0.6(storybook@11.0.6(@types/react@19.3.3)(react@19.3.1))':
     dependencies:
       axe-core: 4.14.1
@@ -6427,6 +6455,20 @@ snapshots:
       '@tailwindcss/oxide': 4.3.5
       tailwindcss: 4.3.5
       vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)
+
+  '@tanstack/db-ivm@1.0.0-rc.1.6(typescript@7.0.2)':
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@tanstack/db@1.0.0-rc.1.8(typescript@7.0.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      '@tanstack/db-ivm': 1.0.0-rc.1.6(typescript@7.0.2)
+      '@tanstack/pacer-lite': 0.3.0
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@tanstack/pacer-lite@0.3.0': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:

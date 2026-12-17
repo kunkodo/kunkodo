@@ -50,6 +50,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Proof of possession.** The token never goes on the wire: client and Agent
   Manager prove it to each other before any RPC; `127.0.0.1` only; the
   placeholder page; two accepted risks: 0012.
+- **The client layer.** TanStack DB rc.1.8, feeds that resume from their cursor,
+  the transcript fold, the cache seam for step 6, and optimistic actions that
+  never report an accepted action as failed: 0013.
 
 ## Steps
 
@@ -94,6 +97,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Authenticating the WebSocket itself,** closing the gap between the challenge
   and the socket (0012).
 - **macOS access control lists** on a custom data directory (0012).
+- **A project feed,** so that projects changed by another client show at once
+  (0013).
 - **Codex asking in text.** Codex offers its question tool only through tool
   search, and may use its asynchronous tool, which asks in text, instead. To
   look at: telling Codex to prefer `request_user_input` (0011).

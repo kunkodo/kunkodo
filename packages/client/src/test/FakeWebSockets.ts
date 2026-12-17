@@ -35,6 +35,10 @@ export class FakeWebSocket implements Socket.WebSocketLike {
   private fire(type: string, event: Socket.WebSocketEvent = {}) {
     for (const listener of this.listeners.get(type) ?? []) listener({ type, ...event })
   }
+  open() {
+    this.readyState = 1
+    this.fire("open")
+  }
   /** As a runtime reports a server that refused the handshake, or is not there. */
   refuse() {
     this.fire("error")

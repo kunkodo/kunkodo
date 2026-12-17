@@ -4,13 +4,19 @@ import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient, type HttpClient } from "effect/http"
 import { RpcClient, type RpcClientError, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
-import { type ClientToken, proveAccess } from "./AccessProof.ts"
+import { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
+import { notifySafely } from "./notifySafely.ts"
 import { cannotOpen, layerWebSocketProtocolNoDeps } from "./WebSocketProtocol.ts"
+
+export type Connection =
+  | { readonly status: "connecting" | "live" | "retrying" }
+  | { readonly status: "unproven"; readonly step: AccessUnproven["step"] }
 
 export interface AgentManagerOptions<E = never> {
   /** The Agent Manager's RPC endpoint, e.g. `ws://127.0.0.1:7420/rpc`. */
   readonly url: string
   readonly token: ClientToken<E>
+  readonly onConnection?: (connection: Connection) => void
 }
 
 /** The Web Crypto of browsers, Electron's pages and Node alike. */
@@ -36,18 +42,51 @@ export class AgentManagerClient extends Context.Service<
    */
   static readonly layerNoDeps = <E = never>({
     url,
-    token
+    token,
+    onConnection
   }: AgentManagerOptions<E>): Layer.Layer<
     AgentManagerClient,
     never,
     HttpClient.HttpClient | Socket.WebSocketConstructor
   > =>
-    Layer.effect(AgentManagerClient, RpcClient.make(ClientManagerRpcs)).pipe(
-      Layer.provide(
-        layerWebSocketProtocolNoDeps(url, proveAccess(url, token).pipe(Effect.mapError(cannotOpen)))
-      ),
-      Layer.provide(CryptoLive)
-    )
+    Layer.suspend(() => {
+      let connected = false
+      const report = (connection: Connection) => {
+        connected = connection.status === "live"
+        notifySafely(() => onConnection?.(connection))
+      }
+      return Layer.effect(AgentManagerClient, RpcClient.make(ClientManagerRpcs)).pipe(
+        Layer.provide(
+          layerWebSocketProtocolNoDeps(
+            url,
+            proveAccess(url, token).pipe(Effect.mapError(cannotOpen)),
+            ({ reason }) =>
+              Effect.sync(() => {
+                if (
+                  reason._tag === "SocketOpenError" &&
+                  reason.cause instanceof AccessUnproven &&
+                  !reason.cause.unreachable
+                ) {
+                  report({ status: "unproven", step: reason.cause.step })
+                } else report({ status: "retrying" })
+              })
+          )
+        ),
+        Layer.provide(
+          Layer.succeed(RpcClient.ConnectionHooks, {
+            onConnect: Effect.sync(() => {
+              report({ status: "live" })
+            }),
+            // Effect runs this even for failed opens. Only the transient
+            // error hook knows which step failed on those attempts.
+            onDisconnect: Effect.sync(() => {
+              if (connected) report({ status: "retrying" })
+            })
+          })
+        ),
+        Layer.provide(CryptoLive)
+      )
+    })
 
   /**
    * Connects to the Agent Manager, with the runtime's own `fetch` and

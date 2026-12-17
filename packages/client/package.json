@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@kunkodo/protocol": "workspace:*",
+    "@tanstack/db": "1.0.0-rc.1.8",
     "effect": "4.2.1"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 import { Effect, Layer } from "effect"
-import { RpcClient, RpcSerialization } from "effect/rpc"
+import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
 
 /**
@@ -48,9 +48,10 @@ export const makeWebSocket = <R = never>(url: string, subprotocols?: Subprotocol
 /** The transport, on any way of making a WebSocket. Tests give it a fake one. */
 export const layerWebSocketProtocolNoDeps = <R = never>(
   url: string,
-  subprotocols?: Subprotocols<R>
+  subprotocols?: Subprotocols<R>,
+  onTransientError?: (error: RpcClientError.RpcClientError) => Effect.Effect<void>
 ): Layer.Layer<RpcClient.Protocol, never, Socket.WebSocketConstructor | R> =>
-  RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(
+  RpcClient.layerProtocolSocket({ retryTransientErrors: true, onTransientError }).pipe(
     Layer.provide(Layer.effect(Socket.Socket, makeWebSocket(url, subprotocols))),
     Layer.provide(RpcSerialization.layerJson)
   )

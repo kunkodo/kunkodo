@@ -13,12 +13,19 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
-import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import {
+  FetchHttpClient,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse
+} from "effect/http"
 import type * as NetAddress from "effect/net/NetAddress"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import { TestClock } from "effect/testing"
-import { AgentManagerClient } from "./AgentManagerClient.ts"
+import { AgentManagerClient, type Connection } from "./AgentManagerClient.ts"
 import { fakeListener } from "./test/FakeListener.ts"
+import { until } from "./test/FakeManager.ts"
 import { fakeWebSockets } from "./test/FakeWebSockets.ts"
 
 // One call of `ClientManagerRpcs` is enough to test the transport. The Agent
@@ -93,6 +100,99 @@ const TestLive = ClientLive.pipe(
 const url = "ws://127.0.0.1:7420/rpc"
 
 describe("AgentManagerClient", () => {
+  it.effect("reports only the failed proof step, then the connection and its loss", () =>
+    Effect.gen(function* () {
+      const listener = fakeListener()
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      let attempt = 0
+      yield* Layer.build(
+        AgentManagerClient.layerNoDeps({
+          url,
+          token: Effect.suspend(() =>
+            ++attempt === 1
+              ? Effect.fail("private")
+              : Effect.succeed(Redacted.make(listener.state.token))
+          ),
+          onConnection: (next) => {
+            states.push(next)
+            throw new Error("subscriber")
+          }
+        }).pipe(Layer.provide([listener.layer, sockets.layer]))
+      )
+      yield* TestClock.adjust("400 millis")
+      assert.deepEqual(states, [{ status: "unproven", step: "token" }])
+      assert.notInclude(JSON.stringify(states), "private")
+      yield* TestClock.adjust("100 millis")
+      const socket = yield* sockets.dial(0)
+      socket.open()
+      yield* TestClock.adjust(1)
+      assert.deepEqual(states.at(-1), { status: "live" })
+      socket.refuse()
+      yield* TestClock.adjust(1)
+      assert.deepEqual(
+        states.map((s) => s.status),
+        ["unproven", "live", "retrying"]
+      )
+      yield* TestClock.adjust("1 second")
+      const next = yield* sockets.dial(1)
+      next.open()
+      yield* until(() => states.length === 4)
+      assert.deepEqual(states.at(-1), { status: "live" })
+    })
+  )
+
+  it.effect(
+    "reports a silent listener as retrying and a wrong proof as unproven once per attempt",
+    () =>
+      Effect.gen(function* () {
+        let silent = true
+        const listener = fakeListener(({ nonce }) =>
+          silent ? "never" : { body: { nonce, proof: "A".repeat(43) } }
+        )
+        const sockets = fakeWebSockets()
+        const states: Connection[] = []
+        yield* Layer.build(
+          AgentManagerClient.layerNoDeps({
+            url,
+            token,
+            onConnection: (next) => states.push(next)
+          }).pipe(Layer.provide([listener.layer, sockets.layer]))
+        )
+        yield* until(() => listener.asked.length === 1)
+        yield* TestClock.adjust("10 seconds")
+        assert.deepEqual(states, [{ status: "retrying" }])
+        silent = false
+        yield* TestClock.adjust(500)
+        yield* until(() => states.length === 2)
+        assert.deepEqual(states, [{ status: "retrying" }, { status: "unproven", step: "listener" }])
+        assert.isEmpty(sockets.dialled)
+      })
+  )
+
+  it.effect("retries a refused challenge connection before opening any WebSocket", () =>
+    Effect.gen(function* () {
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      yield* Layer.build(
+        AgentManagerClient.layerNoDeps({
+          url,
+          token,
+          onConnection: (next) => states.push(next)
+        }).pipe(Layer.provide([FetchHttpClient.layer, sockets.layer]))
+      )
+      yield* until(() => states.length === 1)
+      yield* TestClock.adjust(500)
+      yield* until(() => states.length === 2)
+      assert.deepEqual(states, [{ status: "retrying" }, { status: "retrying" }])
+      assert.isEmpty(sockets.dialled)
+    }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, () =>
+        Promise.reject(new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }))
+      )
+    )
+  )
+
   it.live("calls Health over a WebSocket that it opened with a proof of its token", () =>
     Effect.gen(function* () {
       const client = yield* AgentManagerClient

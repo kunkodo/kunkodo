@@ -238,6 +238,20 @@ describe("proveAccess", () => {
     )
   )
 
+  it.effect("marks a refused challenge connection as unreachable", () =>
+    Effect.gen(function* () {
+      const error = yield* proveAccess(url, token).pipe(
+        Effect.provide([FetchHttpClient.layer, CryptoLive]),
+        Effect.provideService(FetchHttpClient.Fetch, () =>
+          Promise.reject(new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }))
+        ),
+        Effect.flip
+      )
+      assert.strictEqual(error.step, "challenge")
+      assert.isTrue(error.unreachable)
+    })
+  )
+
   it.effect("gives up on a listener that takes too long, and can be given up on before", () =>
     Effect.gen(function* () {
       const listener = fakeListener(() => "never")
