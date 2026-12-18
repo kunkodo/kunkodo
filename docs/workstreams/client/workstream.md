@@ -133,6 +133,11 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Open outcome unions** for permissions and questions (0011).
 - **Projects in the session list feed,** and clearing a session's title (0008,
   0010).
+- **TypeScript 7.1,** once `@effect/tsgo` publishes a release that supports it
+  (0.78.0 stops at 7.1's release candidate). 7.1 has the compiler API that
+  Storybook's own docgen needs, so `react-docgen` (deprecated, and removed in
+  Storybook 12) can go, along with the hand-written variant and size lists in
+  `button.stories.tsx` that it can't infer from class-variance-authority (0007).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
   only; Chromatic shows both (0007).
 - **A mode list apart from the model listing,** so the new-session form need not
