@@ -139,7 +139,7 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   Storybook 12) can go, along with the hand-written variant and size lists in
   `button.stories.tsx` that it can't infer from class-variance-authority (0007).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
-  only; Chromatic shows both (0007).
+  only; Chromatic shows both.
 - **A mode list apart from the model listing,** so the new-session form need not
   wait for model discovery before Start (0015).
 - **The login shell's other variables** for the packaged app: it takes only
