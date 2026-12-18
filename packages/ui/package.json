@@ -14,11 +14,11 @@
     "./styles.css": "./src/styles.css"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run --project ui",
     "typecheck": "effect-tsgo tsc --noEmit",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
-    "test:storybook": "vitest run --config vitest.storybook.config.ts"
+    "test:storybook": "vitest run --project storybook"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

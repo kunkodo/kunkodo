@@ -35,9 +35,10 @@ How step 1 set up the toolchain that 0003 chose:
   Vitest addons, telemetry off, and `react-docgen` for prop tables while
   TypeScript is 7.0.
 - **Stories are tests** in Vitest's browser mode with Playwright's Chromium:
-  every story runs, and an accessibility violation fails it. They run with
-  `pnpm test:storybook`, a configuration of their own, so `pnpm test` needs no
-  browser. CI runs them on the Node 24 job only.
+  every story runs, and an accessibility violation fails it. They are a second
+  project in `packages/ui`'s one Vitest config, which `pnpm test` leaves out so
+  that it needs no browser; they run with `pnpm test:storybook`. CI runs them on
+  the Node 24 job only.
 - **Chromatic** publishes on every push to a branch, in light and dark, with
   TurboSnap, and does not fail the job on visual changes, which are reviewed in
   Chromatic. Without `CHROMATIC_PROJECT_TOKEN` every step is skipped and the job

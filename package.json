@@ -10,7 +10,7 @@
     "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
     "setup:effect-reference": "node scripts/setup-effect-reference.mjs",
-    "test": "vitest run",
+    "test": "vitest run --project '!@kunkodo/ui (storybook)'",
     "test:e2e": "pnpm --recursive --if-present run test:e2e",
     "test:storybook": "pnpm --filter @kunkodo/ui test:storybook",
     "typecheck": "pnpm --recursive --if-present run typecheck"
