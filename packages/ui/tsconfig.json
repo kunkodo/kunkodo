@@ -3,8 +3,7 @@
   "compilerOptions": {
     "lib": ["es2024", "dom", "dom.iterable"],
     "jsx": "react-jsx",
-    "types": ["vite/client"],
-    "resolvePackageJsonImports": true
+    "types": ["vite/client"]
   },
   "include": ["src", ".storybook/**/*", "*.config.ts"]
 }
