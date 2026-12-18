@@ -1,0 +1,40 @@
+name: Chromatic
+
+on:
+  push:
+    branches: ["**"]
+
+concurrency:
+  group: chromatic-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      HAS_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN != '' }}
+    steps:
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - if: env.HAS_TOKEN == 'true'
+        uses: pnpm/action-setup@v6
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: env.HAS_TOKEN == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: env.HAS_TOKEN == 'true'
+        uses: chromaui/action@v19.0.0
+        with:
+          projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+          workingDir: packages/ui
+          exitZeroOnChanges: true
+          onlyChanged: true

@@ -6,6 +6,7 @@
     "suspicious": "warn"
   },
   "rules": {
+    "import/no-unassigned-import": ["warn", { "allow": ["**/*.css"] }],
     "no-underscore-dangle": "off",
     "react/react-in-jsx-scope": "off"
   },
@@ -15,5 +16,5 @@
       "rules": { "react/style-prop-object": "off" }
     }
   ],
-  "ignorePatterns": ["**/dist/**", "**/out/**", ".reference/**"]
+  "ignorePatterns": ["**/dist/**", "**/out/**", "**/storybook-static/**", ".reference/**"]
 }

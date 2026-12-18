@@ -6,3 +6,7 @@ packages:
 # binary the Agent SDK bundles (decision 0005 in agent-manager-core).
 overrides:
   "@anthropic-ai/claude-agent-sdk-*:optional": "-"
+
+# Storybook uses esbuild's platform package directly. Skip the postinstall.
+allowBuilds:
+  esbuild: false

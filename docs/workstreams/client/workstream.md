@@ -1,0 +1,83 @@
+---
+id: 01a27fd9-fe7b-797e-9930-bc2155b1fece
+title: The client
+stage: active
+epic: 2 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../agent-manager-core/workstream.md
+  - ../repo-scaffolding/workstream.md
+sessions:
+  - id: 83c34824-7ce4-4a1f-9254-bbf656d6f76c
+    thread: 4e56cc7d-2b92-41ef-ac68-454d5975d8ef
+---
+
+Epic 2: build the first real client, the desktop app, on the Agent Manager that
+epic 1 built. It has to give the engineer sessions they can start, talk to,
+approve and stop, on Claude Code and Codex alike, and that survive the Agent
+Manager restarting. With epic 3 (the Workstream Coordinator core) after it,
+Kunkodo is then built inside itself.
+
+Settled at the start, and approved in 0006:
+
+- **Scope.** The desktop app first, as the smallest client the engineer would
+  use every day, plus what epic 1 left that it needs: 0001.
+- **Architecture.** The window's page is the only client of the Agent Manager.
+  Electron's main process starts the Agent Manager, serves the page at
+  `kunkodo://app`, holds the token and the cache, and shows notifications. The
+  web client waits: 0002.
+- **UI stack.** Tailwind v4, shadcn/ui on Base UI, TanStack Router, Streamdown
+  on Shiki, @pierre/diffs, and Storybook 11 with Chromatic for reviewing the
+  UI: 0003.
+- **Access.** Every client presents a token, local clients included: 0004.
+- **Process.** As in epic 1: decisions recorded as the work goes, reviewed at
+  the end. Storybook goes first, in its own pull request: 0005.
+
+Recorded as the epic goes, for the operator's review at the end (0005):
+
+- **Storybook setup.** The shadcn preset, the CLI kept out of the dependencies,
+  stories as browser tests, and Chromatic in both themes: 0007.
+
+## Steps
+
+1. **Storybook** (its own pull request): Tailwind v4, shadcn/ui on Base UI,
+   Storybook 11 with the docs, accessibility and Vitest addons, and the
+   Chromatic workflow. These workstream records go with it.
+2. **Protocol and Agent Manager:** actions return the cursor of the update they
+   cause; renaming a session; listing each agent's modes and models; a default
+   mode of the engineer's choice; a feed across all sessions.
+3. **Questions from the agent,** for Claude and Codex both.
+4. **Access:** the token (0004); the Agent Manager's placeholder page in place
+   of the `packages/ui` bundle; `?coordinator=` removed.
+5. **Client layer** (`packages/client`): feeds that resume from their cursor,
+   joining streamed pieces, the TanStack DB adapter and optimistic answers.
+6. **Desktop shell:** `kunkodo://app`, starting or finding the Agent Manager,
+   the token, TanStack DB's SQLite store, hiding on close, notifications, the
+   dock badge and stopping the Agent Manager.
+7. **App shell and sessions:** routes, the sidebar, projects, agent status and
+   creating a session.
+8. **The chat:** the transcript, tool calls and diffs, plans, the message box,
+   permission, plan and question cards, modes and models, and the session's own
+   actions.
+9. **Packaging:** an unsigned macOS build, and a Linux build in CI.
+10. **Finish:** live runs, a review of the whole branch, CI's steps in a Linux
+    container on Node 24 and 26, then the pull request.
+
+## Left to later epics
+
+- **The web client:** the Agent Manager serving `packages/ui` again, and its
+  sign-in link (0002, 0004).
+- **Remote access** to an Agent Manager on another machine, with pairing (0004).
+- **Signing, notarization and automatic updates** of the desktop app; Windows
+  and Linux builds that are released, not only built (0001).
+- **Visual design** beyond a dense, quiet default (0001).
+- From epic 1, still waiting: subagents; goals, background work and scheduled
+  work; `opusplan`; starting a worktree from the remote; cleaning up worktrees
+  by policy (0001).
+- **Joining streamed pieces on the server,** if replaying a long session proves
+  slow; the client joins them for now (0001).
+- Terminals, a separate diff-review pane, browser preview, a file tree,
+  attachments and the phone app (0001).
+- **Accessibility checks in the dark theme.** Story tests run in the light theme
+  only; Chromatic shows both (0007).
+- The Workstream Coordinator listens on every interface and checks no `Origin`.
+  It answers only Health today; epic 3 gives it the Agent Manager's guard.

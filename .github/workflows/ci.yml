@@ -32,5 +32,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm test
+      # Both jobs would run the same browser binary and stories.
+      - if: matrix.node == 24
+        run: pnpm --filter @kunkodo/ui exec playwright install --with-deps --only-shell chromium
+      - if: matrix.node == 24
+        run: pnpm test:storybook
       - run: pnpm build
       - run: pnpm test:e2e

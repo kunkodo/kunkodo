@@ -3,7 +3,7 @@
   "printWidth": 100,
   "semi": false,
   "trailingComma": "none",
-  "ignorePatterns": ["pnpm-lock.yaml"],
+  "ignorePatterns": ["pnpm-lock.yaml", "**/storybook-static/**"],
   "overrides": [
     {
       "files": ["**/*.md"],

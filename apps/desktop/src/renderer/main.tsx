@@ -1,4 +1,5 @@
 import { type HostConfig, mount } from "@kunkodo/ui"
+import "@kunkodo/ui/styles.css"
 
 declare global {
   interface Window {
