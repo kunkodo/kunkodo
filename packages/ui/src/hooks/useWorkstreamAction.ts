@@ -13,6 +13,12 @@ export type ActionState<Input, Answer = unknown> =
   | { readonly status: "unconfirmed"; readonly input: Input; readonly answer: Answer }
   | { readonly status: "failed"; readonly input: Input; readonly failure: ActionFailure }
 
+/**
+ * How one run ended for the code that started it: the Coordinator answered
+ * (the write is in its record, shown by the feed or not yet), or it did not.
+ */
+export type ActionOutcome = "answered" | "failed"
+
 interface Keyed {
   readonly idempotencyKey: string
 }
@@ -59,7 +65,7 @@ export const useWorkstreamAction = <Input extends Keyed, Answer>(
   }, [])
   const mine = (input: Input) => (previous: ActionState<Input, Answer> | undefined) =>
     previous?.input.idempotencyKey === input.idempotencyKey
-  const run = async (input: Input): Promise<void> => {
+  const run = async (input: Input): Promise<ActionOutcome> => {
     sentHere.current.add(input.idempotencyKey)
     latestHere.current = input.idempotencyKey
     setState({ status: "sending", input })
@@ -74,12 +80,14 @@ export const useWorkstreamAction = <Input extends Keyed, Answer>(
       )
       if (latestHere.current === input.idempotencyKey && confirmation === "confirmed")
         onDone?.(input, answer as Answer, mounted.current)
+      return "answered"
     } catch (error) {
       setState((previous) =>
         mine(input)(previous)
           ? { status: "failed", input, failure: actionFailure(error) }
           : previous
       )
+      return "failed"
     }
   }
   // A write the feed did not show in time settles once it does.

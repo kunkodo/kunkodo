@@ -64,7 +64,9 @@ How the desktop app's screens show and change workstreams.
   targets, and at most 100 links.
 - **An edit sends only the fields the engineer edited** in the editor, whatever
   their values, never a comparison with the record: a change the Coordinator
-  made meanwhile to any other field stays.
+  made meanwhile to any other field stays. The editor, with everything typed in
+  it, stays open until the Coordinator answers the save: after a refusal or a
+  lost reply the engineer corrects the field or retries, and loses nothing.
 - **Every pending action** keeps its state in the page's memory under its own
   key (a details edit and a stage change per workstream, a review per decision,
   a note per workstream, a membership per session), so leaving and coming back

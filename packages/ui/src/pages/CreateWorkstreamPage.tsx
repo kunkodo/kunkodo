@@ -162,7 +162,7 @@ export function CreateWorkstreamPage() {
       }
     }
   )
-  const send = (run: () => Promise<void>) => {
+  const send = (run: () => Promise<unknown>) => {
     elsewhere.current = false
     void run()
   }

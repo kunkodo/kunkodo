@@ -11,7 +11,7 @@ import {
 } from "@kunkodo/protocol"
 import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
-import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
+import { type ActionOutcome, useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   detectedKind,
   emptyLinkDraft,
@@ -265,6 +265,8 @@ export function WorkstreamDetails({
   readonly unavailable?: string | undefined
 }) {
   const [editing, setEditing] = useState(false)
+  // Read when a save is answered, which can be after Cancel.
+  const editorOpen = useRef(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const stageId = useId()
   // The row has reached the write's place in the log, or gone past it.
@@ -278,15 +280,28 @@ export function WorkstreamDetails({
   // The client's optimistic projection has one edit slot per workstream.
   // A stage choice can supersede another stage choice in that slot.
   const editUnavailable = unavailable ?? (stage.sending ? "Saving the stage…" : undefined)
+  // The editor's Save also waits for its own save to be answered.
+  const saveUnavailable =
+    editUnavailable ?? (edit.sending ? "Saving the workstream details…" : undefined)
   const stageUnavailable =
     unavailable ?? (edit.sending ? "Saving the workstream details…" : undefined)
   const shownStage =
     stage.state?.status === "sending" || stage.state?.status === "unconfirmed"
       ? stage.state.input.stage
       : workstream.stage
+  const open = () => {
+    editorOpen.current = true
+    setEditing(true)
+  }
   const close = () => {
+    editorOpen.current = false
     setEditing(false)
     requestAnimationFrame(() => editButton.current?.focus())
+  }
+  // The editor, and everything typed in it, stays until the Coordinator
+  // answers its save: a refusal or a lost reply leaves it to correct or retry.
+  const closeWhenAnswered = (outcome: ActionOutcome) => {
+    if (outcome === "answered" && editorOpen.current) close()
   }
   return (
     <section aria-label="About the workstream" className="flex flex-col gap-3">
@@ -335,7 +350,7 @@ export function WorkstreamDetails({
             disabled={edit.sending || unavailable !== undefined}
             focusableWhenDisabled
             title={unavailable}
-            onClick={() => setEditing(true)}
+            onClick={open}
           >
             Edit
           </Button>
@@ -350,12 +365,13 @@ export function WorkstreamDetails({
       {editing ? (
         <Editor
           workstream={workstream}
-          blocked={editUnavailable}
+          blocked={saveUnavailable}
           onCancel={close}
           onSave={(fields) => {
-            close()
-            if (Object.keys(fields).length === 0) return
-            void edit.run({ ...fields, idempotencyKey: crypto.randomUUID() })
+            if (Object.keys(fields).length === 0) return close()
+            void edit
+              .run({ ...fields, idempotencyKey: crypto.randomUUID() })
+              .then(closeWhenAnswered)
           }}
         />
       ) : (
@@ -371,7 +387,9 @@ export function WorkstreamDetails({
       <ActionFeedback
         state={edit.state}
         unavailable={editUnavailable}
-        onRetry={edit.retry === undefined ? undefined : () => void edit.retry?.()}
+        onRetry={
+          edit.retry === undefined ? undefined : () => void edit.retry?.().then(closeWhenAnswered)
+        }
         unconfirmed="Saved. The Workstream Coordinator's feed has not shown it yet."
       />
     </section>

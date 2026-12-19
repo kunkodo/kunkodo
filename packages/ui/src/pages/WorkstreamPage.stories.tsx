@@ -341,7 +341,7 @@ Editing.test(
   }
 )
 
-/** An edit waiting for the Coordinator's answer: shown over the record meanwhile. */
+/** An edit waiting for the Coordinator's answer: shown over the record, the editor open meanwhile. */
 export const EditPending = meta.story({
   ...appStory,
   parameters: { app: at({ handlers: { UpdateWorkstream: () => Effect.never } }) },
@@ -354,7 +354,7 @@ export const EditPending = meta.story({
   }
 })
 
-/** The Coordinator refused the edit: the record as it was, and why. */
+/** The Coordinator refused the edit: the record as it was, the editor with what was typed, and why. */
 export const EditRefused = meta.story({
   ...appStory,
   parameters: {
@@ -371,7 +371,54 @@ export const EditRefused = meta.story({
   }
 })
 
-/** The edit sent, its reply lost: Retry. */
+/**
+ * A link refused, with an entry's kind and no entry's id: the editor stays
+ * open with everything typed, and says why.
+ */
+export const EditLinkRefused = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "the feed decision"
+    )
+    await userEvent.click(canvas.getByRole("combobox", { name: "Link 3: kind" }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "Entry" })
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+EditLinkRefused.test(
+  "keeps every change typed, and saves them all once the link is corrected",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveValue(
+      `${coreWorkstream.brief} More.`
+    )
+    const target = canvas.getByRole("textbox", { name: "Link 3: address or path" })
+    await expect(target).toHaveValue("the feed decision")
+    await userEvent.clear(target)
+    await userEvent.type(target, entryId(8))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await within(links).findByRole("link", { name: "Follow the Coordinator's change feed" })
+    await expect(
+      canvas.getByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    ).toBeInTheDocument()
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+    await expect(canvas.queryByRole("alert")).toBeNull()
+  }
+)
+
+/** The edit sent, its reply lost: Retry, with the editor still open. */
 export const EditReplyLost = meta.story({
   ...appStory,
   parameters: { app: at({ intercept: loseReplies(["UpdateWorkstream"]) }) },
