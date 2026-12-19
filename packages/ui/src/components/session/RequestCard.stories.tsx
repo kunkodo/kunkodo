@@ -209,7 +209,11 @@ export const CodexFileChangeApproval = meta.story({
   },
   async play({ canvas }) {
     await expect(
-      await canvas.findByLabelText("Diff for /project/src/config.ts", undefined, { timeout: 5000 })
+      await canvas.findByRole(
+        "group",
+        { name: "Diff for /project/src/config.ts" },
+        { timeout: 5000 }
+      )
     ).toHaveTextContent("export const color")
     await expect(canvas.getByText(/Codex wants to write/)).toHaveClass("whitespace-pre-wrap")
   }

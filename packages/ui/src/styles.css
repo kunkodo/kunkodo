@@ -153,6 +153,14 @@
 }
 
 /*
+ * Streamdown numbers a fence's lines in half the muted grey, 2.1:1 on the
+ * light background and 2.7:1 on the dark one; the whole grey reads.
+ */
+.session-markdown [data-streamdown="code-block-body"] code > span::before {
+  color: var(--muted-foreground);
+}
+
+/*
  * A link in an agent's message that the desktop cannot open (a relative path,
  * an anchor, mail) keeps no target, so it must not look like a link either.
  */

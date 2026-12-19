@@ -3,6 +3,7 @@ import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { AppContextProvider } from "../../AppContext.tsx"
 import { fakeClient, fakeHost } from "../../test/fakeClient.ts"
+import { textContrast } from "../../test/contrast.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { Markdown } from "./Markdown.tsx"
 
@@ -52,6 +53,15 @@ Default.test(
   }
 )
 
+Default.test("numbers a fence's lines readably", noSnapshot, async ({ canvas }) => {
+  const block = canvas.getByRole("group", { name: "Code block" })
+  await waitFor(() => expect(block.querySelector("span[style]")).not.toBeNull())
+  // The numbers are generated content, which axe does not check.
+  const lines = block.querySelectorAll("code > span")
+  await expect(lines.length).toBeGreaterThan(0)
+  for (const line of lines) await expect(textContrast(line, "::before")).toBeGreaterThanOrEqual(4.5)
+})
+
 /** A long fence still being written: plain until it closes. */
 export const Streaming = meta.story({
   args: { text: fence, streaming: true },
@@ -82,7 +92,9 @@ Streaming.test(
   async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Close fence" }))
     await waitFor(() =>
-      expect(canvas.getByLabelText("Code block").querySelector("span[style]")).not.toBeNull()
+      expect(
+        canvas.getByRole("group", { name: "Code block" }).querySelector("span[style]")
+      ).not.toBeNull()
     )
   }
 )
@@ -174,5 +186,31 @@ ExternalLinkDialogOnDesktop.test(
     await userEvent.click(within(dialog).getByRole("button", { name: "Open link" }))
     await expect(openExternal).toHaveBeenCalledWith("https://example.test/notes")
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  }
+)
+
+ExternalLinkDialogOnDesktop.test(
+  "keeps the keyboard in the dialog",
+  noSnapshot,
+  async ({ userEvent }) => {
+    // The page behind is hidden from assistive technology but not inert, so
+    // axe asks for review: Tab and Shift+Tab must not leave the dialog.
+    const dialog = await linkDialog()
+    const names = async (keys: string) => {
+      const seen = []
+      for (let i = 0; i < 4; i++) {
+        await userEvent.keyboard(keys)
+        // Past either end, focus lands on a guard, which sends it back in.
+        await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+        seen.push(document.activeElement?.textContent)
+      }
+      return seen
+    }
+    await expect(await names("{Tab}")).toEqual(
+      expect.arrayContaining(["Close", "Copy link", "Open link"])
+    )
+    await expect(await names("{Shift>}{Tab}{/Shift}")).toEqual(
+      expect.arrayContaining(["Close", "Copy link", "Open link"])
+    )
   }
 )

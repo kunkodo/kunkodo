@@ -31,9 +31,13 @@ export const Diff = meta.story({
   async play({ canvas, userEvent }) {
     await expect(canvas.queryByLabelText("Changed paths")).toBeNull()
     await userEvent.click(canvas.getByText("Update config"))
-    const code = await canvas.findByLabelText("Diff for /project/src/config.ts", undefined, {
-      timeout: 5000
-    })
+    const code = await canvas.findByRole(
+      "group",
+      { name: "Diff for /project/src/config.ts" },
+      {
+        timeout: 5000
+      }
+    )
     await expect(code).toHaveTextContent("export const color")
     await waitFor(() => expect(code.querySelector(".session-diff-token")).not.toBeNull())
   }

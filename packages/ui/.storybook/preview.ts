@@ -5,6 +5,8 @@ import addonVitest from "@storybook/addon-vitest"
 import { definePreview, type ReactRenderer } from "@storybook/react-vite"
 import "../src/styles.css"
 
+const themes = { light: "", dark: "dark" }
+
 export default definePreview({
   addons: [addonDocs(), addonA11y(), addonThemes(), addonVitest()],
   tags: ["autodocs"],
@@ -15,14 +17,18 @@ export default definePreview({
     async () => {
       await document.fonts.load('12px "Geist Variable"')
       return {}
+    },
+    // The theme's class is on the root before the story first paints, as the
+    // app sets it before mounting. The decorator alone sets it in an effect,
+    // after that paint, so the page's transitions run from light to dark and
+    // the accessibility check after `play` measures colours halfway.
+    async ({ globals, parameters }) => {
+      const theme: unknown = parameters.themes?.themeOverride ?? globals.theme
+      document.documentElement.classList.toggle("dark", theme === "dark")
+      return {}
     }
   ],
-  decorators: [
-    withThemeByClassName<ReactRenderer>({
-      themes: { light: "", dark: "dark" },
-      defaultTheme: "light"
-    })
-  ],
+  decorators: [withThemeByClassName<ReactRenderer>({ themes, defaultTheme: "light" })],
   parameters: {
     a11y: {
       test: "error",

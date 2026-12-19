@@ -81,7 +81,10 @@ function PatchFile({ file }: { readonly file: FileDiffMetadata }) {
         {file.prevName ? `${file.prevName} → ` : ""}
         {file.name}
       </figcaption>
+      {/* A labelled box the keyboard can scroll: a group, not a landmark, since a
+          transcript can hold many. */}
       <pre
+        role="group"
         aria-label={`Diff for ${file.name}`}
         tabIndex={0}
         className="max-h-96 overflow-auto text-xs leading-5"
@@ -98,7 +101,15 @@ function PatchFile({ file }: { readonly file: FileDiffMetadata }) {
                     added && "bg-green-100 dark:bg-green-950"
                   )}
                 >
-                  <span aria-hidden="true" className="mr-2 inline-block w-20 text-muted-foreground">
+                  {/* On a light red or green row, the muted grey is too faint
+                      (4.3:1 on red): a darker one is used there. */}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "mr-2 inline-block w-20 text-muted-foreground",
+                      (removed || added) && "text-neutral-600 dark:text-muted-foreground"
+                    )}
+                  >
                     {String(before ?? "").padStart(5)} {String(after ?? "").padStart(5)}
                   </span>
                   {prefix}{" "}
