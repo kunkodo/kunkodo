@@ -82,9 +82,15 @@ export const fallbackKeptFor = Duration.seconds(30)
 /**
  * How long an agent's status is kept. Checking it runs the agent's CLI (Codex
  * starts an app-server), and every window asks at launch and on reconnecting;
- * a new login or install shows within this.
+ * a logout shows within this. Only a status that lets the agent start is kept:
+ * one that says it is missing, too old or logged out is what the engineer is
+ * fixing, so the next check (their "Check again") asks the agent again.
  */
 export const statusKeptFor = Duration.seconds(30)
+
+/** Whether a status lets the agent start a session: then it is kept. */
+const ready = (status: AgentStatus) =>
+  status.found && atLeast(status.version, status.requiredVersion) && status.loggedIn
 
 interface KnownModels extends Pick<AgentOptions, "models" | "modelsFrom"> {
   /** On `elapsed`'s scale. */
@@ -287,6 +293,10 @@ export class SessionManager extends Context.Service<
             const known = knownStatus.get(agent)
             if (!fresh && known !== undefined && (yield* elapsed) < known.until) return known.status
             const status = yield* driver.status
+            if (!ready(status)) {
+              knownStatus.delete(agent)
+              return status
+            }
             const until = (yield* elapsed) + Duration.toMillis(statusKeptFor)
             knownStatus.set(agent, { status, until })
             return status

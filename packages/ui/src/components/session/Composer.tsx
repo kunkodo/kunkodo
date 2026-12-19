@@ -1,55 +1,88 @@
 import { PromptFailed } from "@kunkodo/client"
-import type { Prompt } from "@kunkodo/protocol"
+import type { Prompt, UserMessageId } from "@kunkodo/protocol"
 import { useId, useRef, useState } from "react"
+import { useDraft } from "../../AppMemory.tsx"
 import { describeError } from "../../lib/errors.ts"
 import { Button } from "../ui/button.tsx"
 
 type Confirmation = "confirmed" | "sent-but-unconfirmed"
+
+/** What the box holds for a session: the text, and the key of a send that failed. */
+interface Draft {
+  readonly text: string
+  /** Retried with the same key, so a send whose reply was lost is not sent twice. */
+  readonly failure?: { readonly key: string; readonly message: string }
+}
+
+const empty: Draft = { text: "" }
+
 interface ComposerProps {
+  /** Where the draft is kept, such as the session's id: it outlives the page. */
+  readonly draftKey: string
+  /** Why nothing can be written, such as a closed session. */
   readonly disabledReason?: string | undefined
+  /** Why nothing can be sent now, though the draft can still be written. */
+  readonly blockedReason?: string | undefined
   readonly cancelLabel?: string | undefined
+  /** The prompts the transcript shows: one sent but unconfirmed is confirmed once it is there. */
+  readonly shown?: ReadonlySet<string> | undefined
   readonly onPrompt: (input: {
     prompt: Prompt
     idempotencyKey: string
-  }) => Promise<{ confirmation: Confirmation }>
+  }) => Promise<{ confirmation: Confirmation; messageId?: UserMessageId }>
   readonly onCancel: () => Promise<unknown>
 }
 
-export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: ComposerProps) {
+export function Composer({
+  draftKey,
+  disabledReason,
+  blockedReason,
+  cancelLabel,
+  shown,
+  onPrompt,
+  onCancel
+}: ComposerProps) {
   const id = useId()
-  const [draft, setDraft] = useState("")
-  const [failure, setFailure] = useState<{ key: string; message: string }>()
-  const [confirmation, setConfirmation] = useState<Confirmation>()
+  const [draft, setDraft] = useDraft<Draft>(`prompt:${draftKey}`, empty)
+  const { text, failure } = draft
+  const [unconfirmed, setUnconfirmed] = useState<string>()
   const [sending, setSending] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string>()
   const input = useRef<HTMLTextAreaElement>(null)
+  const blocked = disabledReason ?? blockedReason
 
   async function send() {
-    if (sending || disabledReason || !draft.trim()) return
+    if (sending || blocked || !text.trim()) return
     const key = failure?.key ?? crypto.randomUUID()
+    const sent = text
     setSending(true)
-    setFailure(undefined)
-    setConfirmation(undefined)
+    setUnconfirmed(undefined)
+    setDraft({ text: sent })
     try {
       const result = await onPrompt({
-        prompt: [{ type: "text", text: draft }],
+        prompt: [{ type: "text", text: sent }],
         idempotencyKey: key
       })
-      setDraft("")
-      setConfirmation(result.confirmation)
+      // Kept if the engineer has typed on meanwhile, as after leaving the page.
+      setDraft((current) => (current.text === sent ? empty : current))
+      // Confirmed: the transcript shows it, and that says enough.
+      if (result.confirmation === "sent-but-unconfirmed") setUnconfirmed(result.messageId ?? key)
     } catch (error) {
-      setFailure({
-        key: error instanceof PromptFailed ? error.idempotencyKey : key,
-        message: describeError(error instanceof PromptFailed ? error.cause : error)
-      })
+      setDraft((current) => ({
+        ...current,
+        failure: {
+          key: error instanceof PromptFailed ? error.idempotencyKey : key,
+          message: describeError(error instanceof PromptFailed ? error.cause : error)
+        }
+      }))
     } finally {
       setSending(false)
     }
   }
 
   async function cancel() {
-    if (cancelling) return
+    if (cancelling || blockedReason) return
     setCancelling(true)
     setCancelError(undefined)
     try {
@@ -61,9 +94,10 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
     }
   }
 
+  const awaiting = unconfirmed !== undefined && !shown?.has(unconfirmed)
   return (
     <form
-      aria-label="Message composer"
+      aria-label="Prompt the agent"
       className="shrink-0 border-t p-3"
       onSubmit={(event) => {
         event.preventDefault()
@@ -72,21 +106,21 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
     >
       <div className="mx-auto max-w-4xl space-y-2">
         <label htmlFor={id} className="sr-only">
-          Message
+          Prompt
         </label>
         <textarea
           id={id}
           ref={input}
           rows={2}
-          value={draft}
+          value={text}
           disabled={Boolean(disabledReason)}
           readOnly={sending || Boolean(failure)}
-          placeholder="Message the agent"
-          aria-describedby={disabledReason ? `${id}-reason` : undefined}
+          placeholder="Prompt the agent"
+          aria-describedby={`${id}-hint${blocked ? ` ${id}-reason` : ""}`}
           className="block max-h-48 min-h-14 w-full resize-y rounded-md border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:bg-muted"
           onChange={(event) => {
-            setDraft(event.currentTarget.value)
-            setConfirmation(undefined)
+            setDraft({ ...draft, text: event.currentTarget.value })
+            setUnconfirmed(undefined)
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
@@ -94,9 +128,9 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
             void send()
           }}
         />
-        {disabledReason && (
+        {blocked && (
           <p id={`${id}-reason`} className="text-xs text-muted-foreground">
-            {disabledReason}
+            {blocked}
           </p>
         )}
         {failure && (
@@ -104,25 +138,24 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
             Could not send the prompt. {failure.message}
           </p>
         )}
-        {confirmation && (
-          <p role="status" className="text-xs text-muted-foreground">
-            {confirmation === "confirmed"
-              ? "Prompt confirmed"
-              : "Prompt accepted, awaiting transcript confirmation"}
-          </p>
-        )}
+        <p role="status" className="text-xs text-muted-foreground empty:sr-only">
+          {awaiting ? "Prompt sent; waiting for the transcript to show it." : ""}
+        </p>
         {cancelError && (
           <p role="alert" className="text-sm text-destructive">
             Could not cancel. {cancelError}
           </p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <p id={`${id}-hint`} className="mr-auto text-xs text-muted-foreground">
+            Enter to send, Shift+Enter for a new line
+          </p>
           {cancelLabel && (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={cancelling}
+              disabled={cancelling || Boolean(blockedReason)}
               focusableWhenDisabled
               onClick={() => void cancel()}
             >
@@ -136,7 +169,7 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
               variant="ghost"
               disabled={Boolean(disabledReason)}
               onClick={() => {
-                setFailure(undefined)
+                setDraft({ text })
                 input.current?.focus()
               }}
             >
@@ -146,8 +179,8 @@ export function Composer({ disabledReason, cancelLabel, onPrompt, onCancel }: Co
           <Button
             type="submit"
             size="sm"
-            disabled={Boolean(disabledReason) || sending || !draft.trim()}
-            focusableWhenDisabled={sending}
+            disabled={Boolean(blocked) || sending || !text.trim()}
+            focusableWhenDisabled={sending || Boolean(blockedReason)}
           >
             {sending ? "Sending…" : failure ? "Retry prompt" : "Send"}
           </Button>

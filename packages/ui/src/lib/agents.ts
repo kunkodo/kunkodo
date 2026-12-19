@@ -29,15 +29,29 @@ export const agentProblem = (status: AgentStatus): AgentProblem | undefined => {
   return undefined
 }
 
-/** One sentence for a problem, naming the agent. */
+/** How to log the agent's CLI in, from a terminal. */
+const logIn: Record<KnownAgent, string> = {
+  claude: "Run `claude` in a terminal and log in",
+  codex: "Run `codex login` in a terminal"
+}
+
+/**
+ * What is wrong, naming the agent, and what to do about it: install, update or
+ * log in, then check again (the warnings' "Check again").
+ */
 export const describeProblem = (agent: AgentKind, problem: AgentProblem): string => {
   const name = agentName(agent)
   switch (problem.kind) {
     case "missing":
-      return `${name} is not installed. Version ${problem.requiredVersion} or later is needed.`
+      return `${name} is not installed. Install version ${problem.requiredVersion} or later, then check again.`
     case "too-old":
-      return `${name} ${problem.version} is too old. Version ${problem.requiredVersion} or later is needed.`
+      return `${name} ${problem.version} is too old. Update it to version ${problem.requiredVersion} or later, then check again.`
     case "logged-out":
-      return `${name} is not logged in.`
+      return `${name} is not logged in. ${
+        Object.hasOwn(logIn, agent) ? logIn[agent as KnownAgent] : "Log it in"
+      }, then check again.`
   }
 }
+
+/** Whether a status lets the agent start a session. */
+export const agentReady = (status: AgentStatus): boolean => agentProblem(status) === undefined

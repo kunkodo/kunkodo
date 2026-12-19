@@ -113,7 +113,9 @@ export const claudeOptions: AgentOptions = {
     }
   ],
   models: [
-    { id: "default", name: "Default", description: "The recommended model.", isDefault: true },
+    // Claude Code's picker: it does not say which model a session without one
+    // gets, since the engineer's own settings can choose it.
+    { id: "default", name: "Default (recommended)", description: "Opus for most work." },
     { id: "opus", name: "Opus", description: "The most capable model." },
     { id: "haiku", name: "Haiku", description: "The fastest model." }
   ],
@@ -158,7 +160,12 @@ export const codexOptions: AgentOptions = {
     }
   ],
   models: [
-    { id: "gpt-5.5-codex", name: "GPT-5.5 Codex", isDefault: true },
+    {
+      id: "gpt-5.5-codex",
+      name: "GPT-5.5 Codex",
+      description: "For most coding work.",
+      isDefault: true
+    },
     { id: "gpt-5.5-mini", name: "GPT-5.5 mini" }
   ],
   modelsFrom: "agent"

@@ -1,27 +1,30 @@
-import { useQueries } from "@tanstack/react-query"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
 import { useApp, useStore } from "../../AppContext.tsx"
-import type { AgentManagerStatus } from "../../HostConfig.ts"
 import { agentStatusQuery } from "../../hooks/queries.ts"
+import { recheckAgents, useRecheckOnFocus } from "../../hooks/useAgentStatus.ts"
+import { useAgentManagerStatus, useConnectionProblem } from "../../hooks/useConnection.ts"
 import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
 import { groupSessions } from "../../lib/sessions.ts"
-import type { Store } from "@kunkodo/client"
+import { ConnectionNotice } from "../connection/ConnectionNotice.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { type AgentWarning, Sidebar } from "./Sidebar.tsx"
 import { ShellLayout } from "./ShellLayout.tsx"
 
-const noStatus: Store<AgentManagerStatus | undefined> = {
-  getSnapshot: () => undefined,
-  subscribe: () => () => {}
-}
-
-/** A warning for each agent that cannot start sessions, Claude and Codex alike. */
-const useAgentWarnings = (live: boolean): ReadonlyArray<AgentWarning> => {
+/**
+ * A warning for each agent that cannot start sessions, Claude and Codex
+ * alike, and a way to check again: the status is asked again on demand, and
+ * each time the window comes back into focus for an agent that could not
+ * start (`useRecheckOnFocus`).
+ */
+const useAgentWarnings = (live: boolean) => {
   const { client } = useApp()
+  const queryClient = useQueryClient()
+  useRecheckOnFocus(queryClient)
   const results = useQueries({ queries: agents.map((agent) => agentStatusQuery(client, agent)) })
   const warnings: Array<AgentWarning> = []
   agents.forEach((agent, index) => {
@@ -37,7 +40,11 @@ const useAgentWarnings = (live: boolean): ReadonlyArray<AgentWarning> => {
       })
     }
   })
-  return warnings
+  return {
+    warnings,
+    checking: results.some((result) => result.isFetching),
+    checkAgain: () => void recheckAgents(queryClient)
+  }
 }
 
 /**
@@ -82,24 +89,28 @@ export function AppShell() {
   const { client, config } = useApp()
   const connection = useStore(client.connection)
   const list = useStore(client.listState).status
-  const agentManager = useStore(config.desktop?.agentManager ?? noStatus)
+  const agentManager = useAgentManagerStatus()
+  const problem = useConnectionProblem()
   const { sessions, ready: sessionsReady } = useSessionSummaries()
   const { projects, ready: projectsReady } = useProjects()
   const [showClosed, setShowClosed] = useState(false)
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
-  const agentWarnings = useAgentWarnings(connection.status === "live")
+  const agentStatus = useAgentWarnings(connection.status === "live")
   useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
   useOpenSessionFromNotices()
   useFocusOnNavigation()
   return (
     <ShellLayout
+      notice={<ConnectionNotice problem={problem} />}
       sidebar={
         <Sidebar
           groups={groups}
           ready={sessionsReady && projectsReady}
           showClosed={showClosed}
           onShowClosedChange={setShowClosed}
-          agentWarnings={agentWarnings}
+          agentWarnings={agentStatus.warnings}
+          checkingAgents={agentStatus.checking}
+          onCheckAgents={agentStatus.checkAgain}
           footer={
             <ConnectionState connection={connection} list={list} agentManager={agentManager} />
           }

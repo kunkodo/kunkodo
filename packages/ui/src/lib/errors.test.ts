@@ -1,13 +1,15 @@
 import {
   AgentCliTooOld,
   AgentError,
+  InvalidConfigOption,
   NotGitRepository,
   ProjectHasOpenSessions,
   StoreError
 } from "@kunkodo/protocol"
 import { describe, expect, it } from "vitest"
-import { projectId } from "../test/fixtures.ts"
+import { claudeOptions, projectId } from "../test/fixtures.ts"
 import { describeError } from "./errors.ts"
+import { configValueName } from "./options.ts"
 
 describe("describeError", () => {
   it("says what the Agent Manager refused", () => {
@@ -21,9 +23,17 @@ describe("describeError", () => {
       describeError(
         new AgentCliTooOld({ agent: "codex", foundVersion: "0.1.0", requiredVersion: "0.177.4" })
       )
-    ).toBe("Codex 0.1.0 is too old. Version 0.177.4 or later is needed.")
+    ).toBe("Codex 0.1.0 is too old. Update it to version 0.177.4 or later, then check again.")
     expect(describeError(new AgentError({ agent: "claude", message: "It exited." }))).toBe(
       "It exited."
+    )
+  })
+
+  it("names a refused mode or model where the page knows its name", () => {
+    const refused = new InvalidConfigOption({ configId: "mode", value: "acceptEdits" })
+    expect(describeError(refused)).toBe('The agent does not accept the mode "acceptEdits".')
+    expect(describeError(refused, configValueName(claudeOptions))).toBe(
+      'The agent does not accept the mode "Accept edits".'
     )
   })
 

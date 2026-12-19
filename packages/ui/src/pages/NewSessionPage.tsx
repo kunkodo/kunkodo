@@ -5,10 +5,10 @@ import type {
   Project,
   SessionId
 } from "@kunkodo/protocol"
-import { useQueries } from "@tanstack/react-query"
-import { useNavigate, useParams } from "@tanstack/react-router"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
+import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
 import { type FormEvent, useId, useState } from "react"
-import { AgentStatusWarning, LoosensWarning } from "../components/agents/Warnings.tsx"
+import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Input } from "../components/ui/input.tsx"
@@ -22,10 +22,21 @@ import {
   SelectValue
 } from "../components/ui/select.tsx"
 import { useApp } from "../AppContext.tsx"
+import { useAppMemory } from "../AppMemory.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hooks/queries.ts"
+import { recheckAgents } from "../hooks/useAgentStatus.ts"
+import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects } from "../hooks/useLists.ts"
-import { agentName, agentProblem, agents, type KnownAgent } from "../lib/agents.ts"
-import { describeError } from "../lib/errors.ts"
+import {
+  agentName,
+  agentProblem,
+  agentReady,
+  agents,
+  describeProblem,
+  type KnownAgent
+} from "../lib/agents.ts"
+import { describeError, isTagged } from "../lib/errors.ts"
+import { configValueName, defaultModel, defaultModelLabel } from "../lib/options.ts"
 import { Page } from "./Page.tsx"
 
 /** What the page knows of one agent, each part as it arrives. */
@@ -54,6 +65,14 @@ export interface NewSessionFormProps {
   readonly choices: Readonly<Record<KnownAgent, AgentChoices>>
   /** Creates the session; rejects with the Agent Manager's refusal. */
   readonly onCreate: (session: NewSession) => Promise<unknown>
+  /** Asks again for what could not be read of an agent: its status, modes, models or default. */
+  readonly onRetry?: ((agent: KnownAgent) => void) | undefined
+  /** Asks again for both agents' status, as after the engineer installed one or logged in. */
+  readonly onCheckAgain?: (() => void) | undefined
+  /** Whether the agents' status is being asked for. */
+  readonly checking?: boolean | undefined
+  /** Why no session can be started now, such as no connection to the Agent Manager. */
+  readonly unavailable?: string | undefined
 }
 
 const statusLine = ({ status, statusError }: AgentChoices): string => {
@@ -75,26 +94,67 @@ const modelsNote = (agent: KnownAgent, options: AgentOptions): string | undefine
     : `${agentName(agent)} could not be asked for its models. These are the names it is known to take.`
 }
 
+/** What the engineer chose of an agent's model and mode, kept per agent while the form is open. */
+interface Selection {
+  /** `null`: the agent's default model. */
+  readonly model: string | null
+  /** Unset: the engineer's default mode, once it is known. */
+  readonly mode?: string
+}
+
+const unchosen: Selection = { model: null }
+
+/** Whether the agent may be able to start a session: ready, or not known yet. */
+const mayStart = ({ status }: AgentChoices) => status === undefined || agentReady(status)
+
+function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }) {
+  if (onRetry === undefined) return null
+  return (
+    <Button type="button" variant="outline" size="xs" className="mt-1.5" onClick={onRetry}>
+      Retry
+    </Button>
+  )
+}
+
 /**
  * Starting a session in a project: the agent, its model and mode (asked of
  * the agent, `GetAgentOptions`), and a worktree of its own or the project's
- * shared checkout. A mode that loosens permissions is warned about before
- * it is chosen, and a session starts only in a mode the form has shown.
+ * shared checkout. A mode that loosens permissions is marked in the list and
+ * warned about once chosen, and a session starts only in a mode the form has
+ * shown. An agent that cannot start sessions cannot be chosen: the form says
+ * what to do, and checks again when asked (and the shell, when the window
+ * comes back into focus). The form starts on the first agent that can start.
  */
-export function NewSessionForm({ project, choices, onCreate }: NewSessionFormProps) {
+export function NewSessionForm({
+  project,
+  choices,
+  onCreate,
+  onRetry,
+  onCheckAgain,
+  checking = false,
+  unavailable
+}: NewSessionFormProps) {
   const id = useId()
-  const [agent, setAgent] = useState<KnownAgent>("claude")
-  // Unset until the engineer chooses: then the agent's own defaults apply.
-  const [model, setModel] = useState<string | null>(null)
-  const [mode, setMode] = useState<string | undefined>(undefined)
+  const [chosenAgent, setChosenAgent] = useState<KnownAgent | undefined>(undefined)
+  // Each agent's own, so that switching agent and back finds them again.
+  const [selections, setSelections] = useState<Readonly<Record<string, Selection>>>({})
   const [checkout, setCheckout] = useState<"worktree" | "shared">("worktree")
   const [title, setTitle] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
+  // The engineer's choice while it can start; else the first that may.
+  const agent: KnownAgent =
+    chosenAgent !== undefined && mayStart(choices[chosenAgent])
+      ? chosenAgent
+      : (agents.find((candidate) => mayStart(choices[candidate])) ?? chosenAgent ?? agents[0])
   const { status, statusError, options, optionsError, defaults, defaultsError } = choices[agent]
+  const { model, mode } = selections[agent] ?? unchosen
   const modes = options?.modes ?? []
-  const models = options?.models ?? []
+  // The default is offered as "no model named"; the model it is, once more,
+  // would say the same.
+  const defaultEntry = defaultModel(options)
+  const models = (options?.models ?? []).filter((m) => m !== defaultEntry)
   // Shown and sent: the engineer's choice, else the agent's default once it
   // is known. The default is sent too, so that a default changed elsewhere
   // meanwhile cannot give the session another mode than the one shown.
@@ -105,26 +165,39 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
       : undefined)
   const chosenMode = modes.find((m) => m.id === modeId)
   const note = options === undefined ? undefined : modelsNote(agent, options)
+  const problem = status === undefined ? undefined : agentProblem(status)
   // Whether a mode loosens permissions comes with the models (GetAgentOptions).
   // Until the mode and that are known, the engineer has not seen what the
   // session would be allowed, nor its warning.
+  const modeUnknown =
+    chosenMode === undefined &&
+    !(options === undefined && optionsError === undefined) &&
+    !(defaults === undefined && defaultsError === undefined)
   const waitingFor =
-    chosenMode !== undefined
-      ? undefined
-      : options === undefined && optionsError === undefined
-        ? `Waiting for ${agentName(agent)}'s modes…`
-        : defaults === undefined && defaultsError === undefined
-          ? `Waiting for ${agentName(agent)}'s default mode…`
-          : `${agentName(agent)}'s mode is not known, so a session cannot be started.`
+    unavailable ??
+    (problem !== undefined
+      ? describeProblem(agent, problem)
+      : chosenMode !== undefined
+        ? undefined
+        : options === undefined && optionsError === undefined
+          ? `Waiting for ${agentName(agent)}'s modes…`
+          : defaults === undefined && defaultsError === undefined
+            ? `Waiting for ${agentName(agent)}'s default mode…`
+            : `${agentName(agent)}'s mode is not known, so a session cannot be started.`)
+  const retry = onRetry === undefined ? undefined : () => onRetry(agent)
+  const modelDescription =
+    model === null
+      ? (defaultEntry?.description ??
+        `The model ${agentName(agent)} uses when none is named: its own setting, or else its recommended one.`)
+      : models.find((m) => m.id === model)?.description
 
-  const chooseAgent = (next: KnownAgent) => {
-    setAgent(next)
-    setModel(null)
-    setMode(undefined)
+  const select = (next: Partial<Selection>) => {
+    setError(undefined)
+    setSelections((before) => ({ ...before, [agent]: { ...(before[agent] ?? unchosen), ...next } }))
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (chosenMode === undefined) return
+    if (chosenMode === undefined || waitingFor !== undefined || pending) return
     setPending(true)
     setError(undefined)
     const trimmed = title.trim()
@@ -137,7 +210,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         ...(trimmed.length === 0 ? {} : { title: trimmed })
       })
     } catch (cause) {
-      setError(describeError(cause))
+      setError(describeError(cause, configValueName(options)))
       setPending(false)
     }
   }
@@ -151,15 +224,19 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         <RadioGroup
           aria-labelledby={`${id}-agent-label`}
           value={agent}
-          onValueChange={(value) => chooseAgent(value as KnownAgent)}
+          onValueChange={(value) => {
+            setError(undefined)
+            setChosenAgent(value as KnownAgent)
+          }}
+          disabled={pending}
           className="grid-cols-2"
         >
           {agents.map((candidate) => (
             <Label
               key={candidate}
-              className="items-start rounded-lg border p-2.5 has-data-checked:border-primary"
+              className="items-start rounded-lg border p-2.5 has-data-checked:border-primary has-data-disabled:opacity-60"
             >
-              <RadioGroupItem value={candidate} />
+              <RadioGroupItem value={candidate} disabled={!mayStart(choices[candidate])} />
               <span className="flex flex-col gap-1">
                 <span>{agentName(candidate)}</span>
                 <span className="text-xs font-normal text-muted-foreground">
@@ -169,11 +246,23 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
             </Label>
           ))}
         </RadioGroup>
-        {status === undefined ? null : <AgentStatusWarning agent={agent} status={status} />}
+        {agents.map((candidate) => {
+          const known = choices[candidate].status
+          return known === undefined ? null : (
+            <AgentStatusWarning
+              key={candidate}
+              agent={candidate}
+              status={known}
+              onCheckAgain={onCheckAgain}
+              checking={checking}
+            />
+          )
+        })}
         {status !== undefined || statusError === undefined ? null : (
           <Alert variant="destructive">
             <AlertDescription>
               {agentName(agent)} could not be checked: {describeError(statusError)}
+              <RetryButton onRetry={retry} />
             </AlertDescription>
           </Alert>
         )}
@@ -183,6 +272,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         <Alert variant="destructive">
           <AlertDescription>
             {agentName(agent)}'s modes and models could not be read: {describeError(optionsError)}
+            <RetryButton onRetry={retry} />
           </AlertDescription>
         </Alert>
       )}
@@ -193,19 +283,21 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
             Model
           </Label>
           <Select
+            // Each agent's own list: Base UI would take the other's value as a change.
+            key={agent}
             value={model}
-            onValueChange={(value) => setModel(value)}
+            onValueChange={(value) => select({ model: value })}
             items={[
-              { value: null, label: "Agent's default" },
+              { value: null, label: defaultModelLabel(options) },
               ...models.map((m) => ({ value: m.id, label: m.name }))
             ]}
-            disabled={options === undefined}
+            disabled={options === undefined || pending}
           >
             <SelectTrigger id={`${id}-model`} className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent aria-labelledby={`${id}-model-label`}>
-              <SelectItem value={null}>Agent's default</SelectItem>
+              <SelectItem value={null}>{defaultModelLabel(options)}</SelectItem>
               {models.map((m) => (
                 <SelectItem key={m.id} value={m.id}>
                   {m.name}
@@ -216,9 +308,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
           <p className="text-xs text-muted-foreground">
             {options === undefined && optionsError === undefined
               ? `Asking ${agentName(agent)} for its models…`
-              : (note ??
-                models.find((m) => m.id === model)?.description ??
-                "The model the agent picks when none is named.")}
+              : (note ?? modelDescription)}
           </p>
         </div>
         <div className="flex flex-col gap-1.5">
@@ -226,29 +316,30 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
             Mode
           </Label>
           <Select
+            key={agent}
             value={modeId ?? null}
             onValueChange={(value) => {
-              if (value !== null) setMode(value)
+              if (value !== null) select({ mode: value })
             }}
             items={modes.map((m) => ({ value: m.id, label: m.name }))}
-            disabled={modes.length === 0}
+            disabled={modes.length === 0 || pending}
           >
             <SelectTrigger id={`${id}-mode`} className="w-full">
-              <SelectValue placeholder="The agent's default" />
+              <SelectValue placeholder={modeUnknown ? "Unavailable" : "Loading…"} />
             </SelectTrigger>
             <SelectContent aria-labelledby={`${id}-mode-label`}>
               {modes.map((m) => (
                 <SelectItem key={m.id} value={m.id}>
-                  {m.name}
+                  <ModeOption mode={m} />
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">
             {chosenMode?.description ??
-              (defaults?.mode === modeId && modeId !== undefined
-                ? "The default mode."
-                : "The agent's default mode.")}
+              (modeUnknown
+                ? "The modes could not be read."
+                : `Asking for ${agentName(agent)}'s modes…`)}
           </p>
         </div>
       </div>
@@ -261,7 +352,11 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         <RadioGroup
           aria-labelledby={`${id}-checkout-label`}
           value={checkout}
-          onValueChange={(value) => setCheckout(value as "worktree" | "shared")}
+          onValueChange={(value) => {
+            setError(undefined)
+            setCheckout(value as "worktree" | "shared")
+          }}
+          disabled={pending}
         >
           <Label className="items-start font-normal">
             <RadioGroupItem value="worktree" />
@@ -276,7 +371,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
             <RadioGroupItem value="shared" />
             <span className="flex flex-col gap-1">
               <span className="font-medium">The project's checkout</span>
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs wrap-anywhere text-muted-foreground">
                 Works in {project.path}, beside you and other sessions.
               </span>
             </span>
@@ -289,7 +384,11 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         <Input
           id={`${id}-title`}
           value={title}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => {
+            setError(undefined)
+            setTitle(event.target.value)
+          }}
+          readOnly={pending}
           autoComplete="off"
         />
       </div>
@@ -298,6 +397,7 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
         <Alert variant="destructive">
           <AlertDescription>
             {agentName(agent)}'s default mode could not be read: {describeError(defaultsError)}
+            <RetryButton onRetry={retry} />
           </AlertDescription>
         </Alert>
       )}
@@ -320,6 +420,9 @@ export function NewSessionForm({ project, choices, onCreate }: NewSessionFormPro
             {waitingFor}
           </p>
         )}
+        {modeUnknown && problem === undefined && unavailable === undefined ? (
+          <RetryButton onRetry={retry} />
+        ) : null}
       </div>
     </form>
   )
@@ -345,7 +448,7 @@ export function NewSessionView({ project, ready, ...form }: NewSessionViewProps)
 }
 
 /** The choices for both agents, read with TanStack Query (prefetched by the route). */
-const useAgentChoices = (): Record<KnownAgent, AgentChoices> => {
+const useAgentChoices = () => {
   const { client } = useApp()
   const results = useQueries({
     queries: agents.flatMap((agent) => [
@@ -365,18 +468,28 @@ const useAgentChoices = (): Record<KnownAgent, AgentChoices> => {
       defaultsError: defaults?.error ?? undefined
     }
   }
-  return Object.fromEntries(agents.map((agent, index) => [agent, of(index)])) as Record<
-    KnownAgent,
-    AgentChoices
-  >
+  return {
+    choices: Object.fromEntries(agents.map((agent, index) => [agent, of(index)])) as Record<
+      KnownAgent,
+      AgentChoices
+    >,
+    checking: results.some((result, index) => index % 3 === 0 && result.isFetching)
+  }
 }
+
+/** Errors of `CreateSession` that say the agent's status has changed since it was read. */
+const agentRefusals = new Set(["AgentCliMissing", "AgentCliTooOld", "AgentNotLoggedIn"])
 
 export function NewSessionPage() {
   const { client } = useApp()
+  const memory = useAppMemory()
+  const queryClient = useQueryClient()
+  const router = useRouter()
   const { projectId } = useParams({ from: "/projects/$projectId/new" })
   const { projects, ready } = useProjects()
   const navigate = useNavigate()
-  const choices = useAgentChoices()
+  const { choices, checking } = useAgentChoices()
+  const unavailable = useNotConnected()
   const project = projects.find((candidate) => candidate.id === projectId)
   return (
     <NewSessionView
@@ -385,13 +498,36 @@ export function NewSessionPage() {
       project={project}
       ready={ready}
       choices={choices}
+      checking={checking}
+      unavailable={unavailable}
+      onCheckAgain={() => void recheckAgents(queryClient)}
+      onRetry={(agent) =>
+        void queryClient.refetchQueries({
+          queryKey: ["agent", agent],
+          predicate: (query) => query.state.status === "error"
+        })
+      }
       onCreate={async (input) => {
         if (project === undefined) return
-        const session = await client.createSession({ projectId: project.id, ...input })
-        await navigate({
-          to: "/sessions/$sessionId",
-          params: { sessionId: session.id satisfies SessionId }
-        })
+        const from = router.state.location.href
+        try {
+          const session = await client.createSession({ projectId: project.id, ...input })
+          // Shown at once, before the list brings it (`SessionPage`).
+          memory?.created.set(session.id, session)
+          // Only from the form: the engineer may have gone elsewhere meanwhile.
+          if (router.state.location.href !== from) return
+          await navigate({
+            to: "/sessions/$sessionId",
+            params: { sessionId: session.id satisfies SessionId }
+          })
+        } catch (cause) {
+          // The Agent Manager checked afresh: show what it found.
+          if (isTagged(cause) && agentRefusals.has(cause._tag))
+            void queryClient.refetchQueries({
+              queryKey: agentStatusQuery(client, input.agent).queryKey
+            })
+          throw cause
+        }
       }}
     />
   )

@@ -4,6 +4,8 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resi
 
 export interface ShellLayoutProps {
   readonly sidebar: ReactNode
+  /** A line above the page, such as why the Agent Manager is not connected. */
+  readonly notice?: ReactNode
   readonly children: ReactNode
 }
 
@@ -11,7 +13,7 @@ export interface ShellLayoutProps {
  * The window: a resizable sidebar beside the main area. The sidebar's width
  * is kept in the page's storage between launches.
  */
-export function ShellLayout({ sidebar, children }: ShellLayoutProps) {
+export function ShellLayout({ sidebar, notice, children }: ShellLayoutProps) {
   const layout = useDefaultLayout({ id: "kunkodo-shell", onlySaveAfterUserInteractions: true })
   return (
     <div className="h-svh">
@@ -28,7 +30,10 @@ export function ShellLayout({ sidebar, children }: ShellLayoutProps) {
         </ResizablePanel>
         <ResizableHandle aria-label="Resize the sidebar" />
         <ResizablePanel id="main">
-          <main className="h-full overflow-y-auto">{children}</main>
+          <main className="flex h-full flex-col">
+            {notice}
+            <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+          </main>
         </ResizablePanel>
       </ResizablePanelGroup>
     </div>

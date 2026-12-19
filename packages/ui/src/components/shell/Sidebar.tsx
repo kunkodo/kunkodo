@@ -1,7 +1,7 @@
 import type { AgentKind, SessionSummary } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
-import { FolderGit2, Plus, Settings, TriangleAlert } from "lucide-react"
+import { FolderGit2, Plus, RefreshCw, Settings, TriangleAlert } from "lucide-react"
 import type { ReactNode } from "react"
 import { agentName } from "../../lib/agents.ts"
 import { activityOf, type ProjectGroup, sessionTitle } from "../../lib/sessions.ts"
@@ -21,6 +21,10 @@ export interface SidebarProps {
   readonly onShowClosedChange: (show: boolean) => void
   /** An agent whose CLI is missing, too old or not logged in, one line each. */
   readonly agentWarnings: ReadonlyArray<AgentWarning>
+  /** Whether the agents' status is being asked for. */
+  readonly checkingAgents?: boolean
+  /** Asks for the agents' status again, as after the engineer installed one. */
+  readonly onCheckAgents?: () => void
   /** The connection's line, at the foot. */
   readonly footer: ReactNode
 }
@@ -119,6 +123,8 @@ export function Sidebar({
   showClosed,
   onShowClosedChange,
   agentWarnings,
+  checkingAgents = false,
+  onCheckAgents,
   footer
 }: SidebarProps) {
   const closed = groups.reduce((sum, group) => sum + group.closed.length, 0)
@@ -133,7 +139,14 @@ export function Sidebar({
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <nav aria-label="Pages" className="flex flex-col gap-px p-2">
-        <div className="px-2 pb-1 text-sm font-semibold">Kunkodo</div>
+        {/* Home: what waits for the engineer. */}
+        <Link
+          to="/"
+          activeOptions={{ exact: true }}
+          className="w-fit rounded-md px-2 pb-1 text-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        >
+          Kunkodo
+        </Link>
         <Link to="/projects" activeOptions={{ exact: true }} className={rowClass}>
           <FolderGit2 aria-hidden className="size-3.5 text-muted-foreground" />
           Projects
@@ -144,20 +157,35 @@ export function Sidebar({
         </Link>
       </nav>
       {agentWarnings.length === 0 ? null : (
-        <ul aria-label="Agent warnings" className="flex flex-col gap-1 px-2 pb-2">
-          {agentWarnings.map(({ agent, message }) => (
-            <li
-              key={agent}
-              className="flex gap-1.5 rounded-md border border-amber-500/40 px-2 py-1.5 text-xs"
+        <div className="flex flex-col gap-1 px-2 pb-2">
+          <ul aria-label="Agent warnings" className="flex flex-col gap-1">
+            {agentWarnings.map(({ agent, message }) => (
+              <li
+                key={agent}
+                className="flex gap-1.5 rounded-md border border-amber-500/40 px-2 py-1.5 text-xs"
+              >
+                <TriangleAlert
+                  aria-hidden
+                  className="mt-px size-3.5 shrink-0 text-amber-600 dark:text-amber-500"
+                />
+                <span>{message}</span>
+              </li>
+            ))}
+          </ul>
+          {onCheckAgents === undefined ? null : (
+            <Button
+              variant="outline"
+              size="xs"
+              className="self-start"
+              disabled={checkingAgents}
+              focusableWhenDisabled
+              onClick={onCheckAgents}
             >
-              <TriangleAlert
-                aria-hidden
-                className="mt-px size-3.5 shrink-0 text-amber-600 dark:text-amber-500"
-              />
-              <span>{message}</span>
-            </li>
-          ))}
-        </ul>
+              <RefreshCw aria-hidden />
+              {checkingAgents ? "Checking…" : "Check again"}
+            </Button>
+          )}
+        </div>
       )}
       <div
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto border-t border-sidebar-border p-2"

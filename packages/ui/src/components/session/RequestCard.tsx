@@ -8,7 +8,8 @@ import type {
   QuestionOutcome
 } from "@kunkodo/protocol"
 import { Schema } from "effect"
-import { useId, useState } from "react"
+import { useEffect, useId } from "react"
+import { useDraft } from "../../AppMemory.tsx"
 import {
   answerEntry,
   permissionLabel,
@@ -138,8 +139,10 @@ export function PermissionCard({
                 type="button"
                 size="sm"
                 variant="outline"
+                // Wrapped inside the button however long the rule it grants:
+                // its scope, at the end, stays in sight.
                 className={cn(
-                  "h-auto min-h-7 max-w-full text-left whitespace-pre-wrap",
+                  "h-auto min-h-7 max-w-full shrink flex-wrap justify-start py-1 text-left whitespace-normal",
                   loosens &&
                     "border-amber-600 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900"
                 )}
@@ -149,7 +152,9 @@ export function PermissionCard({
                   onAnswer({ outcome: "selected", optionId: option.optionId })
                 }}
               >
-                {permissionLabel(option, isPlan)}
+                <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+                  {permissionLabel(option, isPlan)}
+                </span>
                 {loosens && <span className="text-xs font-semibold">(loosens permissions)</span>}
               </Button>
             )
@@ -171,6 +176,7 @@ interface Draft {
   readonly text: string
 }
 const empty: Draft = { selected: [], text: "" }
+const noDrafts: Readonly<Record<number, Draft>> = {}
 
 function QuestionFields({
   question,
@@ -286,7 +292,16 @@ export function QuestionCard({
 }) {
   const id = useId()
   const { questions } = entry.request
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({})
+  // Kept above the page, so that leaving the session and coming back finds
+  // the answers begun; forgotten once the request is resolved.
+  const [drafts, setDrafts, forgetDrafts] = useDraft<Readonly<Record<number, Draft>>>(
+    `question:${entry.request.id}`,
+    noDrafts
+  )
+  const resolved = entry.resolution !== undefined
+  useEffect(() => {
+    if (resolved) forgetDrafts()
+  }, [resolved, forgetDrafts])
   const { entry: shown, status } = answerEntry(entry, pending, feedback)
   const outcome = shown.resolution?.outcome
   const [first, ...rest] = questions.map((question, i) => {

@@ -165,7 +165,8 @@ describe("the packaged app", () => {
           Effect.zipWith(
             shows("connection"),
             attempt("read the sidebar", () => page.getByTestId("session-sidebar").innerText()),
-            (connection, sidebar) => connection === "live" && sidebar.includes("No projects yet.")
+            (connection, sidebar) =>
+              connection === "Connected" && sidebar.includes("No projects yet.")
           )
         ).pipe(
           Effect.tapCause(() =>

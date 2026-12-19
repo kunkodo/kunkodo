@@ -447,6 +447,7 @@ describe("one-off calls", () => {
       const { client } = yield* fakeManager({
         CreateSession: ({ agent }) => Effect.succeed({ ...summary, agent }),
         RenameSession: ({ title }) => Effect.succeed({ ...summary, title }),
+        GetSession: ({ sessionId: id }) => Effect.succeed({ ...summary, id, title: "asked" }),
         SetSessionConfig: ({ value }) => Effect.succeed({ ...summary, config: { mode: value } }),
         CancelSession: () =>
           Effect.sync(() => {
@@ -472,6 +473,10 @@ describe("one-off calls", () => {
         (yield* Effect.tryPromise(() => client.renameSession({ sessionId, title: "renamed" })))
           .title,
         "renamed"
+      )
+      assert.strictEqual(
+        (yield* Effect.tryPromise(() => client.getSession({ sessionId }))).title,
+        "asked"
       )
       assert.deepEqual(
         (yield* Effect.tryPromise(() =>

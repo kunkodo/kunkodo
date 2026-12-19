@@ -20,7 +20,7 @@ const meta = preview.meta({
 
 export const Live = meta.story({
   async play({ canvas }) {
-    await expect(canvas.getByTestId("connection")).toHaveTextContent("live")
+    await expect(canvas.getByTestId("connection")).toHaveTextContent("Connected")
     await expect(canvas.queryByTestId("session-list")).toBeNull()
   }
 })
@@ -41,6 +41,11 @@ export const Unproven = meta.story({
       state: "failed",
       problem: "Something else listens at 127.0.0.1:7420. Stop it, or set another port."
     }
+  },
+  async play({ canvas }) {
+    // Plain words, not the client's own names for its states.
+    await expect(canvas.getByRole("status")).not.toHaveTextContent(/unproven|listener|retrying/)
+    await expect(canvas.getByTestId("connection")).toHaveTextContent("Cannot connect")
   }
 })
 

@@ -67,3 +67,18 @@ export const Disabled = meta.story({
     await expect(canvas.getByRole("button")).toBeDisabled()
   }
 })
+
+export const FocusableWhenDisabled = meta.story({
+  args: { disabled: true, focusableWhenDisabled: true },
+  async play({ args, canvas, userEvent }) {
+    const button = canvas.getByRole("button")
+    // Still in the tab order, so a screen reader finds it and why it waits…
+    await userEvent.tab()
+    await expect(button).toHaveFocus()
+    await expect(button).toHaveAttribute("aria-disabled", "true")
+    // …and it looks as disabled as a `disabled` one: a click does nothing.
+    await expect(getComputedStyle(button).opacity).toBe("0.5")
+    await userEvent.click(button)
+    await expect(args.onClick).not.toHaveBeenCalled()
+  }
+})

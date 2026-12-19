@@ -1,18 +1,22 @@
+import type { ConfigEntry } from "@kunkodo/client"
 import type { UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
 import { createMemoryHistory } from "@tanstack/react-router"
 import { expect, waitFor } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
-import { permission, stamp } from "../test/chatFixtures.ts"
+import { Composer } from "../components/session/Composer.tsx"
+import { SessionHeader } from "../components/session/SessionHeader.tsx"
+import { TranscriptView } from "../components/session/TranscriptView.tsx"
+import { permission, question, stamp } from "../test/chatFixtures.ts"
 import { fakeChat, fakeClient, fakeHost } from "../test/fakeClient.ts"
-import { now, project, session, sessionId } from "../test/fixtures.ts"
-import { SessionView } from "./SessionPage.tsx"
+import { claudeOptions, now, project, session, sessionId } from "../test/fixtures.ts"
+import { SessionLayout, SessionView } from "./SessionPage.tsx"
 
 const meta = preview.meta({
   component: SessionView,
   parameters: { layout: "fullscreen" },
-  args: { ready: true }
+  args: { shown: "missing" }
 })
 
 export const Claude = meta.story({
@@ -39,15 +43,20 @@ export const Claude = meta.story({
       await canvas.findByRole("heading", { name: "Add the projects page" })
     ).toBeInTheDocument()
     await expect(canvas.getByRole("group", { name: "Usage" })).toHaveTextContent("0.02 USD")
-    await userEvent.click(canvas.getByRole("button", { name: "Mode: default" }))
+    // Named from the start, not by its id until the editor opens.
+    await userEvent.click(await canvas.findByRole("button", { name: "Mode: Ask" }))
     const mode = await canvas.findByRole("combobox", { name: "New mode" })
+    // The keyboard is in the editor.
+    await expect(mode).toHaveFocus()
     await userEvent.selectOptions(mode, "acceptEdits")
     await expect(canvas.getByText("Accept edits loosens permissions")).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Mode: Ask" })).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     await expect(await canvas.findByRole("button", { name: "Mode: Accept edits" })).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Rename" }))
-    await userEvent.type(canvas.getByRole("textbox", { name: "Session name" }), " now")
+    // Into the field, without four Tabs.
+    await expect(canvas.getByRole("textbox", { name: "Session name" })).toHaveFocus()
+    await userEvent.keyboard("{End} now")
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     await expect(
       await canvas.findByRole("heading", { name: "Add the projects page now" })
@@ -86,7 +95,15 @@ export const Closed = meta.story({
   },
   async play({ canvas, userEvent }) {
     await canvas.findByRole("heading", { name: "Pricing table" })
-    await expect(canvas.getByRole("textbox", { name: "Message" })).toBeDisabled()
+    // Names, not ids, though no editor was opened.
+    await expect(
+      await canvas.findByRole("button", { name: "Model: GPT-5.5 Codex" })
+    ).toHaveAttribute("aria-disabled", "true")
+    await expect(canvas.getByRole("button", { name: "Mode: Workspace" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toBeDisabled()
     await expect(canvas.getByText("This session is closed.")).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Remove worktree" }))
     await userEvent.click(canvas.getByRole("button", { name: "Remove checkout" }))
@@ -97,7 +114,7 @@ export const Closed = meta.story({
 })
 
 export const Missing = meta.story({})
-export const Loading = meta.story({ args: { ready: false } })
+export const Loading = meta.story({ args: { shown: "loading" } })
 
 export const CloseSharedCheckout = meta.story({
   render: () => {
@@ -125,7 +142,7 @@ export const CloseSharedCheckout = meta.story({
     await canvas.findByRole("heading", { name: "Shared checkout" })
     await expect(canvas.getByText("/projects/kunkodo")).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
-    await expect(canvas.getByRole("textbox", { name: "Message" })).toBeEnabled()
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toBeEnabled()
     await userEvent.click(canvas.getByRole("button", { name: "Close permanently" }))
     await expect(await canvas.findByText("This session is closed.")).toBeVisible()
     await expect(canvas.queryByRole("button", { name: "Remove worktree" })).toBeNull()
@@ -241,11 +258,19 @@ export const ChatWiring = meta.story({
   async play({ canvas, userEvent }) {
     await canvas.findByRole("heading", { name: "Chat review" })
     await waitFor(() =>
-      expect(canvas.getByRole("button", { name: "Cancel turn and queue" })).toBeVisible()
+      expect(
+        canvas.getByRole("button", { name: "Cancel turn and drop waiting prompts" })
+      ).toBeVisible()
     )
+    // Closing says what it drops.
+    await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
+    await expect(canvas.getByRole("form", { name: "Close session" })).toHaveTextContent(
+      "The active turn will stop. The waiting prompt will be dropped."
+    )
+    await userEvent.keyboard("{Escape}")
     await userEvent.click(canvas.getByRole("button", { name: "Replay ahead of list" }))
     await expect(canvas.getByText("Reconnecting to the transcript…")).toBeVisible()
-    await expect(canvas.getByRole("button", { name: "Model: opus" })).toBeVisible()
+    await expect(canvas.getByRole("button", { name: "Model: Opus" })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Drop waiting prompts" })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Allow once" })).toBeDisabled()
     await userEvent.click(canvas.getByRole("button", { name: "List catches up" }))
@@ -257,5 +282,186 @@ export const ChatWiring = meta.story({
     await expect(await canvas.findByText("Sent, awaiting confirmation")).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Confirm from the log" }))
     await expect(await canvas.findByText("Confirmed", { exact: true })).toBeVisible()
+  }
+})
+
+// Two sessions, the first with a question waiting, to leave and come back to.
+let drafting: ReturnType<typeof fakeClient> | undefined
+export const DraftsKept = meta.story({
+  render: () => {
+    const { chat } = fakeChat([question], { plans: {} })
+    drafting = fakeClient({
+      projects: [project(1, { name: "kunkodo" })],
+      sessions: [
+        session(1, { title: "Ask about colors", pendingQuestions: 1 }),
+        session(2, { title: "Other work" })
+      ],
+      calls: { session: (id) => (id === sessionId(1) ? chat : fakeChat().chat) }
+    })
+    return (
+      <App
+        config={fakeHost().config}
+        client={drafting.client}
+        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
+      />
+    )
+  },
+  async play({ canvas, userEvent }) {
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Half a thought")
+    await userEvent.click(await canvas.findByRole("radio", { name: /Blue/ }))
+    // Elsewhere, and back.
+    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
+    await canvas.findByRole("heading", { name: "Other work", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
+    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("Half a thought")
+    await expect(await canvas.findByRole("radio", { name: /Blue/ })).toBeChecked()
+  }
+})
+
+/** A session's parts as the page lays them out, in a window of 700 by 500. */
+function SmallWindow() {
+  const [chat] = useState(() => fakeChat([], { plans: {}, waitingPrompts: [] }))
+  return (
+    <div data-testid="window" className="h-[500px] w-[700px] overflow-hidden border">
+      <SessionLayout
+        header={
+          <SessionHeader
+            session={session(1, {
+              title:
+                "A session whose title goes on and on, describing in great detail everything the engineer wanted the agent to do, so that it fills several lines of the header at this width",
+              state: "running"
+            })}
+            options={claudeOptions}
+            onOptions={() => {}}
+            onRename={async () => {}}
+            onConfig={async () => {}}
+            onClose={async () => {}}
+            onRemove={async () => {}}
+          />
+        }
+        transcript={
+          <TranscriptView
+            items={[permission]}
+            flowing={new Set()}
+            transcript={{ plans: {} }}
+            pending={[]}
+            feedback={{}}
+            onPermission={() => {}}
+            onQuestion={() => {}}
+          />
+        }
+        footer={
+          <Composer
+            draftKey="small"
+            onPrompt={chat.chat.prompt as never}
+            onCancel={async () => {}}
+          />
+        }
+      />
+    </div>
+  )
+}
+
+export const SmallWindowWithEditorOpen = meta.story({
+  render: () => <SmallWindow />,
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
+    await userEvent.selectOptions(canvas.getByRole("combobox", { name: "New mode" }), "plan")
+    await expect(canvas.getByText("Plan loosens permissions")).toBeInTheDocument()
+    // The transcript keeps a few lines; the header, and its editor, scroll.
+    const transcript = canvas.getByRole("region", { name: "Transcript" })
+    await expect(transcript.getBoundingClientRect().height).toBeGreaterThanOrEqual(100)
+    const window = canvas.getByTestId("window").getBoundingClientRect()
+    await expect(canvas.getByRole("banner").getBoundingClientRect().height).toBeLessThanOrEqual(
+      window.height / 2
+    )
+    // A long title is cut to two lines; the whole of it is its tooltip.
+    const title = canvas.getByRole("heading", { level: 1 })
+    await expect(title.getBoundingClientRect().height).toBeLessThan(60)
+    await expect(title).toHaveAttribute("title", expect.stringContaining("several lines"))
+  }
+})
+
+export const NamesInTheTranscript = meta.story({
+  render: () => {
+    const { chat } = fakeChat(
+      [
+        {
+          ...stamp("config-1", 1),
+          type: "config",
+          config: { mode: "default" }
+        },
+        {
+          ...stamp("config-2", 2),
+          type: "config",
+          config: { mode: "acceptEdits", model: "opus" },
+          previous: { mode: "default" }
+        }
+      ] satisfies ReadonlyArray<ConfigEntry>,
+      { plans: {} }
+    )
+    const { client } = fakeClient({
+      calls: { session: () => chat },
+      sessions: [session(1, { title: "Config rows" })]
+    })
+    return (
+      <App
+        config={fakeHost().config}
+        client={client}
+        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
+      />
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Config rows" })
+    await expect(
+      await canvas.findByText("Session configuration · Mode: Ask · Model: Default")
+    ).toBeInTheDocument()
+    await expect(
+      canvas.getByText(/Mode set to Accept edits\. Model set to Opus\./)
+    ).toBeInTheDocument()
+  }
+})
+
+export const NotConnected = meta.story({
+  render: () => {
+    const { client } = fakeClient({
+      connection: { status: "retrying" },
+      sessions: [session(1, { title: "Offline", state: "running" })]
+    })
+    return (
+      <App
+        config={fakeHost().config}
+        client={client}
+        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
+      />
+    )
+  },
+  async play({ canvas, userEvent }) {
+    await canvas.findByRole("heading", { name: "Offline", level: 1 })
+    // Why, in the main area, in plain words.
+    await expect(canvas.getByText("The Agent Manager does not answer.")).toBeVisible()
+    // Actions that need it wait, and say why; the draft can still be written.
+    await expect(canvas.getByRole("button", { name: "Rename" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(canvas.getByRole("button", { name: "Close session" })).toHaveAccessibleDescription(
+      /The Agent Manager does not answer\./
+    )
+    await expect(canvas.getByRole("button", { name: "Cancel turn" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    const prompt = canvas.getByRole("textbox", { name: "Prompt" })
+    await userEvent.type(prompt, "For later")
+    await expect(prompt).toHaveValue("For later")
+    await expect(canvas.getByRole("button", { name: "Send" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })

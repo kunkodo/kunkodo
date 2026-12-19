@@ -1,6 +1,7 @@
 import type { Connection, FeedStatus } from "@kunkodo/client"
 import { cn } from "cn"
 import type { AgentManagerStatus } from "../../HostConfig.ts"
+import { connectionWords } from "../../lib/connection.ts"
 
 export interface ConnectionStateProps {
   /** The page's own connection to the Agent Manager. */
@@ -11,17 +12,12 @@ export interface ConnectionStateProps {
   readonly agentManager?: AgentManagerStatus | undefined
 }
 
-const connectionText = (connection: Connection): string => {
-  switch (connection.status) {
-    case "connecting":
-      return "connecting"
-    case "live":
-      return "live"
-    case "retrying":
-      return "retrying"
-    case "unproven":
-      return `unproven (${connection.step})`
-  }
+const listWords: Record<Exclude<FeedStatus, "live">, string> = {
+  connecting: "loading…",
+  retrying: "reconnecting…",
+  failed: "could not be read",
+  stopped: "stopped",
+  missing: "unavailable"
 }
 
 const agentManagerText = (status: AgentManagerStatus): string => {
@@ -60,8 +56,8 @@ const dot: Record<Tone, string> = {
 
 /**
  * Where the page is with the Agent Manager, in a line at the foot of the
- * sidebar: the connection (connecting, live, retrying, or unproven with the
- * step that failed), the session list when it is not live, and what the
+ * sidebar, in plain words: the connection, the session list when it is not
+ * live, and what the
  * desktop app's main process says of the Agent Manager. Once the engineer
  * has stopped the Agent Manager, only that.
  */
@@ -91,16 +87,15 @@ export function ConnectionState({ connection, list, agentManager }: ConnectionSt
     >
       <div className="flex items-center gap-1.5">
         <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot[tone])} />
-        <span>Connection</span>
         <span data-testid="connection" className="text-foreground">
-          {connectionText(connection)}
+          {connectionWords(connection)}
         </span>
         {list === "live" ? null : (
           <>
             <span aria-hidden>·</span>
-            <span>sessions</span>
+            <span>session list</span>
             <span data-testid="session-list" className="text-foreground">
-              {list}
+              {listWords[list]}
             </span>
           </>
         )}

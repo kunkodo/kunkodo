@@ -15,7 +15,7 @@ describe("agentProblem", () => {
     const problem = agentProblem({ found: false, requiredVersion: "0.177.4", loggedIn: false })
     expect(problem).toEqual({ kind: "missing", requiredVersion: "0.177.4" })
     expect(describeProblem("codex", problem!)).toBe(
-      "Codex is not installed. Version 0.177.4 or later is needed."
+      "Codex is not installed. Install version 0.177.4 or later, then check again."
     )
   })
 
@@ -29,7 +29,7 @@ describe("agentProblem", () => {
     })
     expect(problem).toEqual({ kind: "too-old", version: "2.1.1", requiredVersion: "2.1.326" })
     expect(describeProblem("claude", problem!)).toBe(
-      "Claude 2.1.1 is too old. Version 2.1.326 or later is needed."
+      "Claude 2.1.1 is too old. Update it to version 2.1.326 or later, then check again."
     )
   })
 
@@ -42,7 +42,12 @@ describe("agentProblem", () => {
       loggedIn: false
     })
     expect(problem).toEqual({ kind: "logged-out" })
-    expect(describeProblem("codex", problem!)).toBe("Codex is not logged in.")
+    expect(describeProblem("codex", problem!)).toBe(
+      "Codex is not logged in. Run `codex login` in a terminal, then check again."
+    )
+    expect(describeProblem("claude", problem!)).toBe(
+      "Claude is not logged in. Run `claude` in a terminal and log in, then check again."
+    )
   })
 
   it("finds nothing wrong with a ready agent", () => {

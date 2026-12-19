@@ -14,7 +14,10 @@ new dependencies it adds exactly and run `pnpm install` to update the lockfile.
 Local changes to copied components, which the CLI would offer to overwrite:
 
 - `button.tsx`: `className` may also be a function of Base UI's state, as Base
-  UI allows; the registry version only takes a string.
+  UI allows; the registry version only takes a string. A button disabled with
+  `focusableWhenDisabled` (Base UI sets `aria-disabled`, not `disabled`, so it
+  keeps focus) is styled as a disabled one: faded, and it does not move when
+  pressed.
 - `select.tsx`: `SelectContent` puts `aria-label` and `aria-labelledby` on the
   list, which Base UI leaves without a name, instead of on the popup.
 
@@ -40,6 +43,9 @@ need not be installed. Update it when the pinned CLI version changes.
   and composer. Streamdown keeps open and oversized fences plain. Closed fences
   and Pierre's unified diff rows share the renderer's on-demand Shiki
   highlighter. External link actions use the desktop host after confirmation.
+- `AppMemory.tsx`: what the page keeps above the routes while it is open: drafts
+  (a session's prompt, a question card's answers, a setting not saved yet) and
+  the sessions it created, until the list brings them.
 - `hooks/`: live lists from the client's collections (`useLiveQuery`), the
   TanStack Query options for one-off calls, and the badge and notifications.
 - `lib/`: logic without React, with unit tests.

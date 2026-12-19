@@ -511,6 +511,9 @@ export function clientFromRuntime(
       ])
     },
     createSession: (input: Input<"CreateSession">) => call((rpc) => rpc.CreateSession(input)),
+    /** One session, as the Agent Manager has it now, whatever the list says yet. */
+    getSession: (input: Input<"GetSession">, signal?: AbortSignal) =>
+      call((rpc) => rpc.GetSession(input), signal),
     closeSession: (input: Input<"CloseSession">) => call((rpc) => rpc.CloseSession(input)),
     renameSession: (input: Input<"RenameSession">) => call((rpc) => rpc.RenameSession(input)),
     setSessionConfig: (input: Input<"SetSessionConfig">) =>

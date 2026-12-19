@@ -12,6 +12,7 @@ export type AppClient = Pick<
   | "sessions"
   | "projects"
   | "createSession"
+  | "getSession"
   | "session"
   | "renameSession"
   | "closeSession"

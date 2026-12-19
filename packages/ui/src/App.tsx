@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { createHashHistory, RouterProvider, type RouterHistory } from "@tanstack/react-router"
 import { useMemo, useState } from "react"
 import { type AppClient, AppContextProvider } from "./AppContext.tsx"
+import { AppMemoryProvider } from "./AppMemory.tsx"
 import type { HostConfig } from "./HostConfig.ts"
 import { makeQueryClient } from "./hooks/queries.ts"
 import { useRefetchOnReconnect } from "./hooks/useRefetchOnReconnect.ts"
@@ -33,9 +34,11 @@ export function App({ config, client, history }: AppProps) {
     // The desktop page's policy refuses inline <style> elements (styles.css).
     <CSPProvider disableStyleElements>
       <AppContextProvider value={context}>
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>
+        <AppMemoryProvider>
+          <QueryClientProvider client={queryClient}>
+            <RouterProvider router={router} />
+          </QueryClientProvider>
+        </AppMemoryProvider>
       </AppContextProvider>
     </CSPProvider>
   )

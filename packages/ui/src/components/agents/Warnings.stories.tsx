@@ -1,4 +1,4 @@
-import { expect } from "storybook/test"
+import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, readyStatus } from "../../test/fixtures.ts"
 import { AgentStatusWarning, LoosensWarning } from "./Warnings.tsx"
@@ -19,8 +19,21 @@ export const Missing = meta.story({
   args: { agent: "codex", status: { found: false, requiredVersion: "0.177.4", loggedIn: false } },
   async play({ canvas }) {
     await expect(canvas.getByRole("alert")).toHaveTextContent(
-      "Codex is not installed. Version 0.177.4 or later is needed."
+      "Codex is not installed. Install version 0.177.4 or later, then check again."
     )
+  }
+})
+
+export const CheckAgain = meta.story({
+  args: {
+    agent: "codex",
+    status: { ...readyStatus.codex, loggedIn: false },
+    onCheckAgain: fn()
+  },
+  async play({ canvas, args, userEvent }) {
+    await expect(canvas.getByRole("alert")).toHaveTextContent("Run `codex login` in a terminal")
+    await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
+    await expect(args.onCheckAgain).toHaveBeenCalledOnce()
   }
 })
 

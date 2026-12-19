@@ -349,6 +349,42 @@ export const ChoiceWithSpaces = meta.story({
   }
 })
 
+export const ChoiceWithSpacesNarrow = meta.story({
+  args: {
+    entry: {
+      ...permission,
+      request: {
+        ...permission.request,
+        options: [
+          spacedOptions[0],
+          {
+            optionId: "always",
+            kind: "allow_always",
+            name: "Allow Read(//Users/engineer/code/clients/acme/monorepo/packages/web/**) for this session"
+          }
+        ]
+      }
+    }
+  },
+  decorators: [
+    (Story) => (
+      <div data-testid="narrow" className="w-64">
+        <Story />
+      </div>
+    )
+  ],
+  async play({ canvas }) {
+    const card = canvas.getByTestId("narrow").getBoundingClientRect()
+    const choice = canvas.getByRole("button", { name: /Allow Read/ })
+    // Wrapped inside its button, which stays inside the card: the grant's
+    // scope, at its end, is in sight.
+    await expect(choice.scrollWidth).toBeLessThanOrEqual(choice.clientWidth)
+    await expect(choice.getBoundingClientRect().right).toBeLessThanOrEqual(card.right)
+    const scope = canvas.getByText(/for this session/)
+    await expect(scope.getBoundingClientRect().right).toBeLessThanOrEqual(card.right)
+  }
+})
+
 export const ChosenWithSpaces = meta.story({
   args: {
     entry: {

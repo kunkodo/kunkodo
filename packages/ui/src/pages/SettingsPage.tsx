@@ -1,7 +1,7 @@
 import type { AgentDefaults, AgentOptions, AgentStatus } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useId, useState } from "react"
-import { AgentStatusWarning, LoosensWarning } from "../components/agents/Warnings.tsx"
+import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Label } from "../components/ui/label.tsx"
@@ -13,9 +13,12 @@ import {
   SelectValue
 } from "../components/ui/select.tsx"
 import { useApp } from "../AppContext.tsx"
+import { useDraft } from "../AppMemory.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hooks/queries.ts"
+import { useNotConnected } from "../hooks/useConnection.ts"
 import { agentName, agents, type KnownAgent } from "../lib/agents.ts"
 import { describeError } from "../lib/errors.ts"
+import { configValueName } from "../lib/options.ts"
 import { Page } from "./Page.tsx"
 
 export interface AgentSettings {
@@ -32,6 +35,10 @@ export interface SettingsViewProps {
   readonly agents: Readonly<Record<KnownAgent, AgentSettings>>
   /** Makes a mode the agent's default; rejects with the Agent Manager's refusal. */
   readonly onSetDefaultMode: (agent: KnownAgent, mode: string) => Promise<unknown>
+  /** Asks again for what could not be read of an agent. */
+  readonly onRetry?: ((agent: KnownAgent) => void) | undefined
+  /** Why nothing can be saved now, such as no connection to the Agent Manager. */
+  readonly unavailable?: string | undefined
 }
 
 const statusText = (status: AgentStatus): string =>
@@ -46,35 +53,47 @@ const statusText = (status: AgentStatus): string =>
 function AgentSection({
   agent,
   settings,
-  onSetDefaultMode
+  onSetDefaultMode,
+  onRetry,
+  unavailable
 }: {
   readonly agent: KnownAgent
   readonly settings: AgentSettings
   readonly onSetDefaultMode: SettingsViewProps["onSetDefaultMode"]
+  readonly onRetry: SettingsViewProps["onRetry"]
+  readonly unavailable: string | undefined
 }) {
   const id = useId()
   const { status, statusError, options, defaults, error } = settings
-  const [chosen, setChosen] = useState<string | undefined>(undefined)
+  // A choice not saved yet outlives the page, until it is saved or undone.
+  const [chosen, setChosen, forget] = useDraft<string | undefined>(
+    `settings:${agent}:mode`,
+    undefined
+  )
   const [pending, setPending] = useState(false)
+  const [saved, setSaved] = useState(false)
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const modes = options?.modes ?? []
   const selected = chosen ?? defaults?.mode
   const mode = modes.find((m) => m.id === selected)
   const changed = defaults !== undefined && selected !== undefined && selected !== defaults.mode
   const save = async () => {
-    if (selected === undefined) return
+    if (selected === undefined || !changed || pending || unavailable !== undefined) return
     setPending(true)
+    setSaved(false)
     setFailure(undefined)
     try {
       await onSetDefaultMode(agent, selected)
-      setChosen(undefined)
+      forget()
+      setSaved(true)
     } catch (cause) {
-      setFailure(describeError(cause))
+      setFailure(describeError(cause, configValueName(options)))
     } finally {
       setPending(false)
     }
   }
   const name = agentName(agent)
+  const loading = (options === undefined || defaults === undefined) && error === undefined
   return (
     <section
       aria-labelledby={`${id}-heading`}
@@ -92,40 +111,68 @@ function AgentSection({
               : `Could not be checked: ${describeError(statusError)}`}
         </p>
       </div>
-      {status === undefined ? null : <AgentStatusWarning agent={agent} status={status} />}
-      {error === undefined ? null : (
+      {status === undefined ? null : (
+        <AgentStatusWarning agent={agent} status={status} onCheckAgain={retry(onRetry, agent)} />
+      )}
+      {error === undefined && statusError === undefined ? null : (
         <Alert variant="destructive">
-          <AlertDescription>{describeError(error)}</AlertDescription>
+          <AlertDescription className="flex flex-col items-start gap-1.5">
+            {error === undefined ? null : <span>{describeError(error)}</span>}
+            {onRetry === undefined ? null : (
+              <Button type="button" variant="outline" size="xs" onClick={() => onRetry(agent)}>
+                Retry
+              </Button>
+            )}
+          </AlertDescription>
         </Alert>
       )}
       <div className="flex flex-col gap-1.5">
         <Label id={`${id}-mode-label`} htmlFor={`${id}-mode`}>
           Default mode
         </Label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Select
             value={selected ?? null}
             onValueChange={(value) => {
-              if (value !== null) setChosen(value)
+              if (value === null) return
+              setSaved(false)
+              setFailure(undefined)
+              setChosen(value === defaults?.mode ? undefined : value)
             }}
             items={modes.map((m) => ({ value: m.id, label: m.name }))}
-            disabled={modes.length === 0 || defaults === undefined}
+            // Locked while saving: what is shown is what was sent.
+            disabled={modes.length === 0 || defaults === undefined || pending}
           >
             <SelectTrigger id={`${id}-mode`} className="w-56">
-              <SelectValue placeholder="Loading…" />
+              <SelectValue placeholder={loading ? "Loading…" : "Unavailable"} />
             </SelectTrigger>
             <SelectContent aria-labelledby={`${id}-mode-label`}>
               {modes.map((m) => (
                 <SelectItem key={m.id} value={m.id}>
-                  {m.name}
-                  {m.id === defaults?.standardMode ? " (standard)" : ""}
+                  <ModeOption mode={m} standard={m.id === defaults?.standardMode} />
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Button onClick={save} disabled={!changed || pending} focusableWhenDisabled>
+          <Button
+            onClick={save}
+            disabled={!changed || pending || unavailable !== undefined}
+            focusableWhenDisabled
+            aria-describedby={unavailable === undefined ? undefined : `${id}-waiting`}
+          >
             {pending ? "Saving…" : "Save"}
           </Button>
+          <p id={`${id}-waiting`} role="status" className="text-xs text-muted-foreground">
+            {pending
+              ? null
+              : unavailable !== undefined
+                ? unavailable
+                : changed
+                  ? "Not saved yet."
+                  : saved
+                    ? "Saved."
+                    : null}
+          </p>
         </div>
         <p className="text-xs text-muted-foreground">
           {mode?.description ?? `The mode of a new ${name} session unless you choose another.`}
@@ -141,12 +188,21 @@ function AgentSection({
   )
 }
 
+const retry = (onRetry: SettingsViewProps["onRetry"], agent: KnownAgent) =>
+  onRetry === undefined ? undefined : () => onRetry(agent)
+
 /**
  * Settings: for each agent, whether its CLI is ready, and the mode that a new
  * session gets when none is chosen (client 0009). A loosening mode may be
- * the default, with the warning shown.
+ * the default, with the warning shown. A choice not saved yet is marked, and
+ * kept while the page is open.
  */
-export function SettingsView({ agents: settings, onSetDefaultMode }: SettingsViewProps) {
+export function SettingsView({
+  agents: settings,
+  onSetDefaultMode,
+  onRetry,
+  unavailable
+}: SettingsViewProps) {
   return (
     <Page title="Settings" description="Each agent's CLI, and the mode its new sessions start in.">
       {agents.map((agent) => (
@@ -155,6 +211,8 @@ export function SettingsView({ agents: settings, onSetDefaultMode }: SettingsVie
           agent={agent}
           settings={settings[agent]}
           onSetDefaultMode={onSetDefaultMode}
+          onRetry={onRetry}
+          unavailable={unavailable}
         />
       ))}
     </Page>
@@ -164,6 +222,7 @@ export function SettingsView({ agents: settings, onSetDefaultMode }: SettingsVie
 export function SettingsPage() {
   const { client } = useApp()
   const queryClient = useQueryClient()
+  const unavailable = useNotConnected()
   const results = useQueries({
     queries: agents.flatMap((agent) => [
       agentStatusQuery(client, agent),
@@ -189,6 +248,13 @@ export function SettingsPage() {
   return (
     <SettingsView
       agents={settings}
+      unavailable={unavailable}
+      onRetry={(agent) =>
+        void queryClient.refetchQueries({
+          queryKey: ["agent", agent],
+          predicate: (query) => query.state.status === "error" || query.queryKey[2] === "status"
+        })
+      }
       onSetDefaultMode={async (agent, mode) => {
         const updated = await client.setAgentDefaultMode({ agent, mode })
         queryClient.setQueryData(agentDefaultsQuery(client, agent).queryKey, updated)

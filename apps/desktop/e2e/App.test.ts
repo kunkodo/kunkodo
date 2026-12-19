@@ -45,7 +45,7 @@ const live = ({ page, shows }: RunningApp) =>
     Effect.zipWith(
       shows("connection"),
       attempt("read the sidebar", () => page.getByTestId("session-sidebar").innerText()),
-      (connection, sidebar) => connection === "live" && sidebar.includes("No projects yet.")
+      (connection, sidebar) => connection === "Connected" && sidebar.includes("No projects yet.")
     )
   )
 
@@ -64,6 +64,14 @@ e2e(
         opened.app.evaluate(() => process.argv)
       )
       assert.strictEqual(argv.includes("--no-sandbox"), !opened.sandboxed)
+      // Small enough for a laptop beside a terminal, never so small that a
+      // session's transcript has no room.
+      const minimum = yield* attempt("read the window's minimum size", () =>
+        opened.app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0]?.getMinimumSize()
+        )
+      )
+      assert.deepStrictEqual(minimum, [720, 520])
 
       // Closing the window hides it; the app goes on.
       yield* attempt("close the window", () =>
@@ -73,7 +81,7 @@ e2e(
         opened.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible())
       )
       assert.isFalse(visible)
-      assert.strictEqual(yield* opened.shows("connection"), "live")
+      assert.strictEqual(yield* opened.shows("connection"), "Connected")
 
       // Quitting leaves the Agent Manager, which still proves the token.
       yield* attempt("quit the app", () => opened.app.close())
@@ -157,7 +165,7 @@ e2e("shows the shell: the sidebar, and the projects page that registers a projec
     yield* attempt("register the project", async () => {
       await page.getByRole("textbox", { name: "Folder", exact: true }).click()
       await page.keyboard.type(repository)
-      await page.getByRole("textbox", { name: "Name", exact: true }).click()
+      await page.getByRole("textbox", { name: "Name (optional)", exact: true }).click()
       await page.keyboard.type("e2e-project")
       await page.getByRole("button", { name: "Register", exact: true }).click()
     })
@@ -212,10 +220,17 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
     })
     const send = (prompt: string) =>
       attempt("send a prompt from the composer", async () => {
-        const box = page.getByRole("textbox", { name: "Message" })
+        const box = page.getByRole("textbox", { name: "Prompt" })
         await box.fill(prompt)
         await box.press("Enter")
-        await page.getByText("Prompt confirmed", { exact: true }).waitFor()
+        // Sent, and in the transcript: the box is empty, and says nothing more.
+        await page.waitForFunction(() => {
+          const form = document.querySelector("form[aria-label='Prompt the agent']")
+          return (
+            form?.querySelector("textarea")?.value === "" &&
+            form.querySelector("[role=status]")?.textContent === ""
+          )
+        })
       })
 
     yield* send("say ```ts\nconst answer = 42\n```")
@@ -314,7 +329,7 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
     yield* send("say that will wait")
     yield* attempt("observe and cancel the queued prompt", async () => {
       await page.getByText("You · Waiting for its turn", { exact: true }).waitFor()
-      await page.getByRole("button", { name: "Cancel turn and queue" }).click()
+      await page.getByRole("button", { name: "Cancel turn and drop waiting prompts" }).click()
       await page.getByText("1 waiting prompt was dropped", { exact: true }).waitFor()
     })
 

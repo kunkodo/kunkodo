@@ -15,6 +15,7 @@ import type {
   Session,
   SessionSummary
 } from "@kunkodo/protocol"
+import { SessionNotFound } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
@@ -142,7 +143,11 @@ const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string
 export const fakeClient = (options: FakeClientOptions = {}) => {
   const projects = listOf("projects", options.projects ?? [])
   const sessions = listOf("sessions", options.sessions ?? [])
-  const status = { ...readyStatus, ...options.status }
+  // A test may change it, as when the engineer installs or logs in.
+  const status: Partial<Record<"claude" | "codex", AgentStatus>> = {
+    ...readyStatus,
+    ...options.status
+  }
   const agentOptions = { claude: claudeOptions, codex: codexOptions, ...options.options }
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
@@ -182,6 +187,11 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
         sessions.put({ ...previous, checkout: { ...previous.checkout, removed: true } })
     },
     cancelSession: async () => {},
+    getSession: async ({ sessionId }) => {
+      const found = sessions.collection.get(sessionId)
+      if (found === undefined) throw new SessionNotFound({ sessionId })
+      return found
+    },
     connection: fixed(options.connection ?? { status: "live" }),
     listState: fixed({ status: options.list ?? "live", position: undefined }),
     projects: projects.collection as unknown as AppClient["projects"],
@@ -202,7 +212,14 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     },
     ...options.calls
   }
-  return { client, putSession: sessions.put }
+  return {
+    client,
+    putSession: sessions.put,
+    /** What `getAgentStatus` answers from now on. */
+    setStatus: (agent: "claude" | "codex", next: AgentStatus) => {
+      status[agent] = next
+    }
+  }
 }
 
 /** A host as the desktop shell makes it, recording what the page asks of it. */

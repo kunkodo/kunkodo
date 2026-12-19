@@ -153,6 +153,9 @@ function createWindow(): void {
   const created = new BrowserWindow({
     width: 1200,
     height: 800,
+    // Below this a session's header and prompt box leave its transcript no room.
+    minWidth: 720,
+    minHeight: 520,
     show: false,
     title: "Kunkodo",
     webPreferences: {

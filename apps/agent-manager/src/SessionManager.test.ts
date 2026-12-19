@@ -484,12 +484,39 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
       assert.strictEqual(driver.statusChecks, 2)
 
-      // Kept, but a new session does not trust it, and refreshes it.
+      // Kept, but a new session does not trust it, and refreshes it. The
+      // logged-out answer is not kept: the next read asks again.
       driver.agentStatus = { ...driver.agentStatus, loggedIn: false }
       const refused = yield* Effect.flip(manager.create({ projectId: project.id, agent: "claude" }))
       assert.strictEqual(refused._tag, "AgentNotLoggedIn")
-      assert.isFalse((yield* manager.agentStatus("claude")).loggedIn)
       assert.strictEqual(driver.statusChecks, 3)
+      assert.isFalse((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, 4)
+    })
+  )
+
+  it.effect("keeps no status that says the agent cannot start: the engineer may be fixing it", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const found = { found: true, path: "/bin/claude", requiredVersion: "2.1.326" } as const
+      for (const status of [
+        { found: false, requiredVersion: "2.1.326", loggedIn: false },
+        { ...found, version: "2.1.99", loggedIn: true },
+        { ...found, version: "2.1.326", loggedIn: false }
+      ] as const) {
+        driver.agentStatus = status
+        const before = driver.statusChecks
+        assert.deepStrictEqual(yield* manager.agentStatus("claude"), status)
+        assert.deepStrictEqual(yield* manager.agentStatus("claude"), status)
+        assert.strictEqual(driver.statusChecks, before + 2)
+      }
+      // Fixed: the next check says so, and that answer is kept.
+      driver.agentStatus = { ...found, version: "2.1.326", loggedIn: true }
+      const before = driver.statusChecks
+      assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
+      assert.isTrue((yield* manager.agentStatus("claude")).loggedIn)
+      assert.strictEqual(driver.statusChecks, before + 1)
     })
   )
 

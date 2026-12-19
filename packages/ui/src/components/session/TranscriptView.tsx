@@ -1,12 +1,13 @@
 import type { PendingAction, TranscriptEntry, TranscriptStatus } from "@kunkodo/client"
 import type {
-  AgentMode,
+  AgentOptions,
   PermissionOutcome,
   QuestionOutcome,
   UserMessageId
 } from "@kunkodo/protocol"
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { modeName, modelName } from "../../lib/options.ts"
 import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts"
 import { Button } from "../ui/button.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -20,7 +21,8 @@ interface TranscriptViewProps {
   readonly transcript: TranscriptStatus
   readonly pending: readonly PendingAction[]
   readonly feedback: Readonly<Record<string, AnswerFeedback>>
-  readonly modes?: readonly AgentMode[] | undefined
+  /** The agent's modes and models: rows name them, and plan approvals mark the looser ones. */
+  readonly options?: AgentOptions | undefined
   readonly disabled?: boolean | undefined
   readonly onPermission: (
     entry: Extract<TranscriptEntry, { type: "permission" }>,
@@ -79,7 +81,7 @@ function TranscriptRow({
   waiting,
   pending,
   feedback,
-  modes,
+  options,
   disabled,
   onPermission,
   onQuestion
@@ -100,7 +102,7 @@ function TranscriptRow({
         <div className="ml-auto w-fit max-w-full space-y-1 rounded-lg bg-muted px-3 py-2">
           <p className="text-xs font-medium text-muted-foreground">You{label && ` · ${label}`}</p>
           {entry.content === null ? (
-            <p className="text-xs text-muted-foreground">Message text unavailable</p>
+            <p className="text-xs text-muted-foreground">Prompt text unavailable</p>
           ) : (
             entry.content.map((block, index) => (
               <div key={index}>
@@ -150,7 +152,7 @@ function TranscriptRow({
           entry={entry}
           pending={pending}
           feedback={feedback[entry.id]}
-          modes={modes}
+          modes={options?.modes}
           disabled={disabled}
           onAnswer={(outcome) => onPermission(entry, outcome)}
         />
@@ -184,12 +186,13 @@ function TranscriptRow({
       return (
         <p className="text-xs wrap-anywhere text-muted-foreground">
           {entry.previous === undefined ? (
-            `Session configuration · ${entry.config.mode} · ${entry.config.model ?? "Agent default"}`
+            `Session configuration · Mode: ${modeName(options, entry.config.mode)} · Model: ${modelName(options, entry.config.model)}`
           ) : (
             <>
-              {entry.previous.mode !== entry.config.mode && `Mode set to ${entry.config.mode}. `}
+              {entry.previous.mode !== entry.config.mode &&
+                `Mode set to ${modeName(options, entry.config.mode)}. `}
               {entry.previous.model !== entry.config.model &&
-                `Model set to ${entry.config.model ?? "the agent's default"}.`}
+                `Model set to ${modelName(options, entry.config.model)}.`}
             </>
           )}
         </p>

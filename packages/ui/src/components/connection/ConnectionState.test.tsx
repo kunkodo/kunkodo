@@ -11,9 +11,10 @@ describe("ConnectionState", () => {
         agentManager={{ state: "failed", problem: "The data directory is a link." }}
       />
     )
-    expect(html).toContain("unproven (token)")
+    expect(html).toContain("Cannot connect")
+    expect(html).not.toContain("unproven")
     expect(html).toContain('data-testid="session-list"')
-    expect(html).toContain("retrying")
+    expect(html).toContain("reconnecting…")
     expect(html).toContain("The data directory is a link.")
   })
 
@@ -21,7 +22,7 @@ describe("ConnectionState", () => {
     const html = renderToString(<ConnectionState connection={{ status: "live" }} list="live" />)
     expect(html).not.toContain("agent-manager")
     expect(html).not.toContain("session-list")
-    expect(html).toContain('data-testid="connection" class="text-foreground">live<')
+    expect(html).toContain('data-testid="connection" class="text-foreground">Connected<')
   })
 
   it("says only that the Agent Manager is stopped, once the engineer stopped it", () => {

@@ -1,9 +1,9 @@
 import { createMemoryHistory } from "@tanstack/react-router"
-import { expect, waitFor } from "storybook/test"
+import { expect, waitFor, within } from "storybook/test"
 import preview from "../.storybook/preview.ts"
 import { App } from "./App.tsx"
 import { fakeClient, fakeHost } from "./test/fakeClient.ts"
-import { now, project, projectId, session, sessionId } from "./test/fixtures.ts"
+import { now, project, projectId, readyStatus, session, sessionId } from "./test/fixtures.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
 const sessions = [
@@ -15,11 +15,13 @@ const sessions = [
 
 /** The whole app over a fake client, at `path`. */
 const app = (path: string, options: Parameters<typeof fakeClient>[0] = { projects, sessions }) => {
-  const { client, putSession } = fakeClient(options)
+  const { client, putSession, setStatus } = fakeClient(options)
   const host = fakeHost()
   return {
     host,
+    client,
     putSession,
+    setStatus,
     element: (
       <App
         config={host.config}
@@ -41,7 +43,7 @@ export const Home = meta.story({
     const sidebar = await canvas.findByRole("complementary", { name: "Projects and sessions" })
     await expect(sidebar).toHaveTextContent("Add the projects page")
     await expect(await canvas.findByRole("heading", { name: "Sessions" })).toBeInTheDocument()
-    await expect(canvas.getByTestId("connection")).toHaveTextContent("live")
+    await expect(canvas.getByTestId("connection")).toHaveTextContent("Connected")
     await expect(canvas.getByTestId("agent-manager")).toHaveTextContent("running, version 0.1.0")
     await userEvent.click(canvas.getAllByRole("link", { name: /Fix the reconnect loop/ })[0]!)
     await expect(
@@ -88,18 +90,38 @@ export const Settings = meta.story({
   }
 })
 
+let firstRun: ReturnType<typeof app> | undefined
 export const FirstRun = meta.story({
-  render: () =>
-    app("/", {
-      status: { codex: { found: false, requiredVersion: "0.177.4", loggedIn: false } }
-    }).element,
-  async play({ canvas }) {
+  render: () => {
+    firstRun = app("/", {
+      status: {
+        codex: { found: false, requiredVersion: "0.177.4", loggedIn: false },
+        claude: { ...readyStatus.claude, loggedIn: false }
+      }
+    })
+    return firstRun.element
+  },
+  async play({ canvas, userEvent }) {
+    if (firstRun === undefined) throw new Error("The story has not rendered.")
     await expect(
       await canvas.findByRole("heading", { name: "Welcome to Kunkodo" })
     ).toBeInTheDocument()
-    await expect(await canvas.findByRole("list", { name: "Agent warnings" })).toHaveTextContent(
-      "Codex is not installed."
+    const warnings = await canvas.findByRole("list", { name: "Agent warnings" })
+    // What is wrong, and what to do about it.
+    await waitFor(() =>
+      expect(warnings).toHaveTextContent(
+        "Codex is not installed. Install version 0.177.4 or later, then check again."
+      )
     )
+    await expect(warnings).toHaveTextContent("Run `claude` in a terminal and log in")
+    // The engineer installs Codex in a terminal and comes back to the window.
+    firstRun.setStatus("codex", readyStatus.codex)
+    window.dispatchEvent(new Event("focus"))
+    await waitFor(() => expect(warnings).not.toHaveTextContent("Codex"))
+    // And logs Claude in, then asks.
+    firstRun.setStatus("claude", readyStatus.claude)
+    await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
+    await waitFor(() => expect(canvas.queryByRole("list", { name: "Agent warnings" })).toBeNull())
   }
 })
 
@@ -159,21 +181,163 @@ export const NotFound = meta.story({
 })
 
 // Creating a session navigates to it as soon as the Agent Manager answers; the
-// list feed brings its row a moment later.
+// list feed brings its row a moment later, or much later when it is slow.
 let created: ReturnType<typeof app> | undefined
 export const JustCreated = meta.story({
   render: () => {
-    created = app(`/sessions/${sessionId(5)}`, { projects, sessions })
+    created = app(`/projects/${projectId(1)}/new`, {
+      projects,
+      sessions,
+      calls: {
+        // Answered, but the list does not bring it.
+        createSession: async ({ title }) => {
+          const {
+            pendingPermissions: _p,
+            pendingQuestions: _q,
+            ...made
+          } = session(5, title === undefined ? {} : { title })
+          return made
+        },
+        getSession: () => new Promise<never>(() => {})
+      }
+    })
     return created.element
   },
-  async play({ canvas }) {
+  async play({ canvas, userEvent }) {
     if (created === undefined) throw new Error("The story has not rendered.")
-    const loading = await canvas.findByRole("heading", { name: "Loading the session…" })
-    await waitFor(() => expect(loading).toHaveFocus())
-    await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
-    created.putSession(session(5, { title: "Wire the chat" }))
+    await userEvent.type(
+      await canvas.findByRole("textbox", { name: "Title (optional)" }),
+      "Wire the chat"
+    )
+    const start = await canvas.findByRole("button", { name: "Start Claude session" })
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(start)
+    // Shown from the creation's answer, before the list has it.
     const heading = await canvas.findByRole("heading", { name: "Wire the chat", level: 1 })
-    // The heading was replaced; the keyboard stays on the page's heading.
-    await waitFor(() => expect(heading).toHaveFocus())
+    await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
+    created.putSession(session(5, { title: "Wire the chat", state: "running" }))
+    await waitFor(() => expect(heading).toHaveTextContent("Wire the chat"))
+  }
+})
+
+export const SessionNotListedYet = meta.story({
+  render: () =>
+    app(`/sessions/${sessionId(5)}`, {
+      projects,
+      sessions,
+      calls: {
+        getSession: async () => {
+          throw { _tag: "RpcClientError" }
+        }
+      }
+    }).element,
+  async play({ canvas }) {
+    const loading = await canvas.findByRole("heading", { name: "Loading the session…" })
+    // Not known to be missing: the Agent Manager could not be asked.
+    await waitFor(() =>
+      expect(loading.closest("[data-session-page]")).toHaveTextContent(
+        "the Agent Manager could not be asked"
+      )
+    )
+    await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
+  }
+})
+
+export const SessionMissing = meta.story({
+  render: () => app(`/sessions/${sessionId(9)}`).element,
+  async play({ canvas }) {
+    // The Agent Manager said so.
+    await expect(
+      await canvas.findByRole("heading", { name: "No such session" })
+    ).toBeInTheDocument()
+  }
+})
+
+let leaving: (ReturnType<typeof app> & { finish: () => void }) | undefined
+export const LeftWhileCreating = meta.story({
+  render: () => {
+    const answer = Promise.withResolvers<void>()
+    const opened = app(`/projects/${projectId(1)}/new`, {
+      projects,
+      sessions,
+      calls: {
+        createSession: async () => {
+          await answer.promise
+          const {
+            pendingPermissions: _p,
+            pendingQuestions: _q,
+            ...made
+          } = session(5, {
+            title: "Made meanwhile"
+          })
+          return made
+        }
+      }
+    })
+    leaving = { ...opened, finish: () => answer.resolve() }
+    return opened.element
+  },
+  async play({ canvas, userEvent }) {
+    if (leaving === undefined) throw new Error("The story has not rendered.")
+    const start = await canvas.findByRole("button", { name: "Start Claude session" })
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(start)
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await canvas.findByRole("heading", { name: "Settings", level: 1 })
+    leaving.finish()
+    // The engineer stays where they went.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await expect(canvas.getByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument()
+    await expect(canvas.queryByRole("heading", { name: "Made meanwhile" })).toBeNull()
+  }
+})
+
+export const UnsavedSettingsKept = meta.story({
+  render: () => app("/settings").element,
+  async play({ canvas, canvasElement, userEvent }) {
+    const page = within(canvasElement.ownerDocument.body)
+    const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
+    await waitFor(() =>
+      expect(codex().getByRole("combobox", { name: "Default mode" })).toHaveTextContent("Workspace")
+    )
+    await userEvent.click(codex().getByRole("combobox", { name: "Default mode" }))
+    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await canvas.findByRole("heading", { name: "Settings", level: 1 })
+    // Still chosen, and still marked.
+    await expect(codex().getByRole("combobox", { name: "Default mode" })).toHaveTextContent(
+      "Read only"
+    )
+    await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
+  }
+})
+
+export const AgentManagerStopped = meta.story({
+  render: () => {
+    const { client } = fakeClient({
+      projects,
+      sessions,
+      connection: { status: "unproven", step: "token" }
+    })
+    return (
+      <App
+        config={fakeHost({ state: "stopped" }).config}
+        client={client}
+        history={createMemoryHistory({ initialEntries: ["/projects"] })}
+      />
+    )
+  },
+  async play({ canvas }) {
+    // In the main area, with what to do.
+    const notice = await canvas.findByText("The Agent Manager is stopped.")
+    await expect(notice.closest("[role=status]")).toHaveTextContent(
+      "Choose Start Agent Manager in the app's menu to start it."
+    )
+    await expect(
+      await canvas.findByRole("button", { name: "Register" })
+    ).toHaveAccessibleDescription("Not connected to the Agent Manager.")
   }
 })

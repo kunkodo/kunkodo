@@ -2,9 +2,17 @@ import type { AgentOptions, ConfigId, Project, SessionSummary } from "@kunkodo/p
 import { useId, useLayoutEffect, useRef, useState } from "react"
 import { agentName } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
+import {
+  configValueName,
+  defaultModel,
+  defaultModelLabel,
+  modeName,
+  modelName
+} from "../../lib/options.ts"
 import { activityLabel, activityOf, sessionTitle } from "../../lib/sessions.ts"
 import { words } from "../../lib/transcript.ts"
-import { LoosensWarning } from "../agents/Warnings.tsx"
+import { LoosensWarning, modeOptionText } from "../agents/Warnings.tsx"
+import { connectionNoticeId } from "../connection/ConnectionNotice.tsx"
 import { ActivityIcon } from "../shell/ActivityIcon.tsx"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
@@ -14,14 +22,38 @@ export interface SessionHeaderProps {
   readonly project?: Project | undefined
   readonly options?: AgentOptions | undefined
   readonly optionsError?: unknown
+  /** Asks for the agent's modes and models (again, after a failure). */
   readonly onOptions: () => void
   readonly onRename: (title: string) => Promise<unknown>
   readonly onConfig: (key: ConfigId, value: string) => Promise<unknown>
   readonly onClose: () => Promise<unknown>
   readonly onRemove: () => Promise<unknown>
+  /** How many prompts wait for their turn: closing drops them. */
+  readonly waitingPrompts?: number | undefined
+  /** Why no change can be made now, such as no connection to the Agent Manager. */
+  readonly unavailable?: string | undefined
 }
 
 type Editor = ConfigId | "rename" | "close" | "remove"
+
+const formName: Record<Editor, string> = {
+  rename: "Rename session",
+  close: "Close session",
+  remove: "Remove worktree",
+  model: "Change model",
+  mode: "Change mode"
+}
+
+const pendingText: Record<Editor, string> = {
+  rename: "Saving…",
+  close: "Closing…",
+  remove: "Removing…",
+  model: "Saving…",
+  mode: "Saving…"
+}
+
+const prompts = (count: number) =>
+  count === 1 ? "The waiting prompt will be dropped." : `${count} waiting prompts will be dropped.`
 
 export function SessionHeader({
   session,
@@ -32,21 +64,31 @@ export function SessionHeader({
   onRename,
   onConfig,
   onClose,
-  onRemove
+  onRemove,
+  waitingPrompts = 0,
+  unavailable
 }: SessionHeaderProps) {
   const selectId = useId()
   const [editor, setEditor] = useState<Editor>()
   const heading = useRef<HTMLHeadingElement>(null)
+  const form = useRef<HTMLFormElement>(null)
   const opener = useRef<HTMLButtonElement | HTMLHeadingElement>(null)
   useLayoutEffect(() => {
-    if (editor !== undefined || !opener.current) return
+    if (editor !== undefined) {
+      // Into the editor: its field, or the choice that changes nothing.
+      form.current?.querySelector<HTMLElement>("input, select, [data-keep]")?.focus()
+      return
+    }
+    if (!opener.current) return
     const button = opener.current
     opener.current = null
     if (button.isConnected && !(button instanceof HTMLButtonElement && button.disabled))
       button.focus()
     else heading.current?.focus()
   }, [editor])
-  const [draft, setDraft] = useState("")
+  // The name being typed outlives switching to another action, until saved or dropped.
+  const [renameDraft, setRenameDraft] = useState<string>()
+  const [configDraft, setConfigDraft] = useState("")
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
   const { config, checkout } = session
@@ -55,37 +97,55 @@ export function SessionHeader({
   const title = sessionTitle(session)
   const stateLabel =
     activity === "idle" && session.state !== "idle" ? words(session.state) : activityLabel[activity]
-  const items = editor === "model" ? options?.models : options?.modes
+  const fallbackModel = defaultModel(options)
+  // The model in effect: none named is the default, where the agent says which.
+  const currentModel = config.model ?? fallbackModel?.id ?? ""
+  const items =
+    editor === "model"
+      ? options?.models.map((model) => ({
+          id: model.id,
+          name: model === fallbackModel ? defaultModelLabel(options) : model.name,
+          description: model.description
+        }))
+      : options?.modes.map((mode) => ({
+          id: mode.id,
+          name: modeOptionText(mode),
+          description: mode.description
+        }))
+  const current = editor === "model" ? currentModel : config.mode
   const chosenMode =
-    editor === "mode" ? options?.modes.find((mode) => mode.id === draft) : undefined
+    editor === "mode" ? options?.modes.find((mode) => mode.id === configDraft) : undefined
   const running = activity === "working" || activity === "needs-input"
-  const modeName = options?.modes.find((mode) => mode.id === config.mode)?.name ?? config.mode
-  const modelName =
-    options?.models.find((model) => model.id === config.model)?.name ??
-    config.model ??
-    "Agent default"
+  const renameValue = renameDraft ?? session.title ?? ""
 
-  const choose = (button: HTMLButtonElement, next: Editor, value = "") => {
+  const choose = (button: HTMLButtonElement, next: Editor) => {
     if (busy) return
     opener.current = button
     setFailure(undefined)
-    setDraft(value)
+    if (next === "model") setConfigDraft(currentModel)
+    if (next === "mode") setConfigDraft(config.mode)
     setEditor(next === editor ? undefined : next)
-    if (next === "mode" || next === "model") onOptions()
+    if ((next === "mode" || next === "model") && optionsError !== undefined) onOptions()
+  }
+  const dismiss = () => {
+    if (busy) return
+    if (editor === "rename") setRenameDraft(undefined)
+    setEditor(undefined)
   }
 
   async function save() {
-    if (!editor || busy) return
+    if (!editor || busy || unavailable !== undefined) return
     setBusy(true)
     setFailure(undefined)
     try {
       switch (editor) {
         case "rename":
-          await onRename(draft.trim())
+          await onRename(renameValue.trim())
+          setRenameDraft(undefined)
           break
         case "model":
         case "mode":
-          await onConfig(editor, draft)
+          await onConfig(editor, configDraft)
           break
         case "close":
           await onClose()
@@ -97,19 +157,43 @@ export function SessionHeader({
       if (editor === "close" || editor === "remove") opener.current = heading.current
       setEditor(undefined)
     } catch (error) {
-      setFailure(describeError(error))
+      setFailure(describeError(error, configValueName(options)))
     } finally {
       setBusy(false)
     }
   }
 
+  const unchanged =
+    editor === "rename"
+      ? !renameValue.trim() || renameValue.trim() === (session.title ?? "")
+      : editor === "model" || editor === "mode"
+        ? closed || configDraft === current || !items?.some(({ id }) => id === configDraft)
+        : false
+  const actionProps = {
+    type: "button",
+    size: "xs",
+    disabled: unavailable !== undefined,
+    focusableWhenDisabled: true,
+    "aria-describedby": unavailable === undefined ? undefined : connectionNoticeId
+  } as const
+
   return (
-    <header data-slot="session-header" className="shrink-0 border-b bg-background px-4 py-2">
+    <header
+      data-slot="session-header"
+      // Bounded, so that the transcript keeps its room in a small window.
+      className="max-h-[45%] shrink-0 overflow-y-auto border-b bg-background px-4 py-2"
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span aria-hidden="true">
           <ActivityIcon activity={activity} />
         </span>
-        <h1 ref={heading} tabIndex={-1} className="min-w-0 font-medium wrap-anywhere outline-none">
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          // Two lines at most; the whole title is its tooltip, and the rename field.
+          title={title}
+          className="line-clamp-2 min-w-0 font-medium wrap-anywhere outline-none"
+        >
           {title}
         </h1>
         <span className="text-xs text-muted-foreground">
@@ -118,18 +202,16 @@ export function SessionHeader({
         </span>
         <div className="flex flex-wrap gap-1 sm:ml-auto">
           <Button
-            type="button"
-            size="xs"
+            {...actionProps}
             variant="ghost"
             aria-expanded={editor === "rename"}
-            onClick={(event) => choose(event.currentTarget, "rename", session.title)}
+            onClick={(event) => choose(event.currentTarget, "rename")}
           >
             Rename
           </Button>
           {!closed && (
             <Button
-              type="button"
-              size="xs"
+              {...actionProps}
               variant="ghost"
               aria-expanded={editor === "close"}
               onClick={(event) => choose(event.currentTarget, "close")}
@@ -139,8 +221,7 @@ export function SessionHeader({
           )}
           {closed && checkout.type === "worktree" && !checkout.removed && (
             <Button
-              type="button"
-              size="xs"
+              {...actionProps}
               variant="ghost"
               aria-expanded={editor === "remove"}
               onClick={(event) => choose(event.currentTarget, "remove")}
@@ -152,24 +233,22 @@ export function SessionHeader({
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         <Button
-          type="button"
-          size="xs"
+          {...actionProps}
           variant="outline"
           aria-expanded={editor === "model"}
-          disabled={closed}
-          onClick={(event) => choose(event.currentTarget, "model", config.model)}
+          disabled={closed || unavailable !== undefined}
+          onClick={(event) => choose(event.currentTarget, "model")}
         >
-          Model: {modelName}
+          Model: {modelName(options, config.model)}
         </Button>
         <Button
-          type="button"
-          size="xs"
+          {...actionProps}
           variant="outline"
           aria-expanded={editor === "mode"}
-          disabled={closed}
-          onClick={(event) => choose(event.currentTarget, "mode", config.mode)}
+          disabled={closed || unavailable !== undefined}
+          onClick={(event) => choose(event.currentTarget, "mode")}
         >
-          Mode: {modeName}
+          Mode: {modeName(options, config.mode)}
         </Button>
         <span
           className="min-w-0 wrap-anywhere text-muted-foreground"
@@ -184,23 +263,25 @@ export function SessionHeader({
       </div>
       {editor && (
         <form
-          aria-label={
-            editor === "model" || editor === "mode"
-              ? `Change ${editor}`
-              : `${editor} session action`
-          }
+          ref={form}
+          aria-label={formName[editor]}
           className="mt-2 space-y-2 rounded-md border bg-card p-3 text-sm"
           onSubmit={(event) => {
             event.preventDefault()
             void save()
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return
+            event.preventDefault()
+            dismiss()
           }}
         >
           {editor === "rename" && (
             <label className="block space-y-1">
               <span>Session name</span>
               <Input
-                value={draft}
-                onChange={(event) => setDraft(event.currentTarget.value)}
+                value={renameValue}
+                onChange={(event) => setRenameDraft(event.currentTarget.value)}
                 required
                 readOnly={busy}
               />
@@ -213,14 +294,16 @@ export function SessionHeader({
               </label>
               <select
                 id={selectId}
-                value={draft}
+                value={configDraft}
                 disabled={busy || items === undefined || closed}
-                onChange={(event) => setDraft(event.currentTarget.value)}
+                onChange={(event) => setConfigDraft(event.currentTarget.value)}
                 className="block w-full rounded border bg-background px-2 py-1.5"
               >
-                {!items?.some(({ id }) => id === draft) && (
-                  <option value={draft} disabled>
-                    {draft || "Agent default"}
+                {!items?.some(({ id }) => id === configDraft) && (
+                  <option value={configDraft} disabled>
+                    {editor === "model"
+                      ? modelName(options, configDraft || undefined)
+                      : modeName(options, configDraft)}
                   </option>
                 )}
                 {items?.map((item) => (
@@ -230,16 +313,16 @@ export function SessionHeader({
                 ))}
               </select>
               <p className="text-xs text-muted-foreground">
-                {items?.find(({ id }) => id === draft)?.description}
+                {items?.find(({ id }) => id === configDraft)?.description}
               </p>
               {options === undefined && optionsError === undefined && (
-                <p role="status">Loading agent options…</p>
+                <p role="status">Loading the agent's modes and models…</p>
               )}
               {optionsError !== undefined && (
                 <p role="alert">
                   {describeError(optionsError)}{" "}
                   <Button type="button" variant="outline" size="xs" onClick={onOptions}>
-                    Retry options
+                    Retry
                   </Button>
                 </p>
               )}
@@ -254,7 +337,11 @@ export function SessionHeader({
             </>
           )}
           {editor === "close" && (
-            <p>Closing ends the session permanently.{running && " The active turn will stop."}</p>
+            <p>
+              Closing ends the session permanently.
+              {running && " The active turn will stop."}
+              {waitingPrompts > 0 && ` ${prompts(waitingPrompts)}`}
+            </p>
           )}
           {editor === "remove" && checkout.type === "worktree" && (
             <p className="wrap-anywhere">
@@ -267,21 +354,17 @@ export function SessionHeader({
               {failure}
             </p>
           )}
+          {unavailable && <p className="text-xs text-muted-foreground">{unavailable}</p>}
           <div className="flex flex-wrap gap-2">
             <Button
               type="submit"
               size="sm"
               variant={editor === "remove" || editor === "close" ? "destructive" : "default"}
-              focusableWhenDisabled={busy}
-              disabled={
-                busy ||
-                (editor === "rename" && !draft.trim()) ||
-                ((editor === "model" || editor === "mode") &&
-                  (closed || draft === config[editor] || !items?.some(({ id }) => id === draft)))
-              }
+              focusableWhenDisabled
+              disabled={busy || unchanged || unavailable !== undefined}
             >
               {busy
-                ? "Saving…"
+                ? pendingText[editor]
                 : editor === "close"
                   ? "Close permanently"
                   : editor === "remove"
@@ -292,8 +375,9 @@ export function SessionHeader({
               type="button"
               size="sm"
               variant="outline"
+              data-keep
               disabled={busy}
-              onClick={() => setEditor(undefined)}
+              onClick={dismiss}
             >
               Keep unchanged
             </Button>

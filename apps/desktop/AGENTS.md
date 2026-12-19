@@ -98,13 +98,14 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   `cacheSchemaVersion` (`src/shared/collections.ts`) whenever the client's rows
   or checkpoints change shape. The client relies on TanStack's internal resume
   protocol: check it again on any TanStack upgrade (client decision 0013).
-- **Window:** closing hides it, so the page keeps following the sessions and can
-  notify; quitting ends that. A second start shows the window. Notifications and
-  the badge come from the main process when the page asks. The main process
-  decides whether to show a notice, by its own window's focus (`Notices.ts`);
-  clicking one about a session shows the window and sends the page that
-  session's id (`openSession`, checked by the IPC on the way in and by the
-  preload on the way out).
+- **Window:** at least 720 by 520, so that a session's transcript keeps room
+  beside its header and prompt box. Closing hides it, so the page keeps
+  following the sessions and can notify; quitting ends that. A second start
+  shows the window. Notifications and the badge come from the main process when
+  the page asks. The main process decides whether to show a notice, by its own
+  window's focus (`Notices.ts`); clicking one about a session shows the window
+  and sends the page that session's id (`openSession`, checked by the IPC on the
+  way in and by the preload on the way out).
 - **Data:** `KUNKODO_DATA_DIR` (made absolute once) and
   `KUNKODO_AGENT_MANAGER_PORT`, as the Agent Manager reads them
   (`DesktopConfig.ts`). Electron's own data, with the cached transcripts, goes

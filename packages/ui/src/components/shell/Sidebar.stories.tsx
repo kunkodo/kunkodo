@@ -98,12 +98,39 @@ export const ClosedShown = meta.story({
   }
 })
 
+const warnings = [
+  {
+    agent: "claude",
+    message: "Claude 2.1.1 is too old. Update it to version 2.1.326 or later, then check again."
+  },
+  {
+    agent: "codex",
+    message: "Codex is not logged in. Run `codex login` in a terminal, then check again."
+  }
+] as const
+
 export const AgentWarnings = meta.story({
-  args: {
-    agentWarnings: [
-      { agent: "claude", message: "Claude 2.1.1 is too old. Version 2.1.326 or later is needed." },
-      { agent: "codex", message: "Codex is not logged in." }
-    ]
+  args: { agentWarnings: warnings, onCheckAgents: fn() },
+  async play({ canvas, args, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
+    await expect(args.onCheckAgents).toHaveBeenCalledOnce()
+  }
+})
+
+export const CheckingAgents = meta.story({
+  args: { agentWarnings: warnings, onCheckAgents: fn(), checkingAgents: true },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("button", { name: "Checking…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  }
+})
+
+export const HomeLink = meta.story({
+  async play({ canvas }) {
+    // The app's name leads home, to what waits for the engineer.
+    await expect(canvas.getByRole("link", { name: "Kunkodo" })).toHaveAttribute("href", "/")
   }
 })
 
