@@ -76,6 +76,31 @@ Refused.test("offers no Retry and keeps the text", noSnapshot, async ({ canvas }
   await expect(canvas.getByRole("textbox", { name: "Note" })).toHaveValue("Paging can wait.")
 })
 
+Refused.test(
+  "shows the validation message and keeps a note that could not be sent",
+  {
+    ...noSnapshot,
+    args: {
+      onWrite: fn(async (input: NoteInput): Promise<Answer> => {
+        throw new WorkstreamActionFailed({
+          idempotencyKey: input.idempotencyKey,
+          outcome: "invalid",
+          cause: new Error("Expected text with no unpaired surrogate and no NUL")
+        })
+      })
+    }
+  },
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("alert")).toHaveTextContent(
+      "Not sent: invalid input. Expected text with no unpaired surrogate and no NUL"
+    )
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+    const note = canvas.getByRole("textbox", { name: "Note" })
+    await expect(note).toHaveValue("Paging can wait.")
+    await expect(note).toHaveAttribute("maxlength", "100000")
+  }
+)
+
 /** Sent, and the reply lost: Retry, with the same note under the same key. */
 export const ReplyLost = meta.story({
   args: { onWrite: failing("reply-unconfirmed") },

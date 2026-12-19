@@ -110,7 +110,7 @@ const ListWorkstreams = Tool.make("list_workstreams", {
 const GetWorkstream = Tool.make("get_workstream", {
   ...common(),
   description:
-    "Reads a workstream: its brief, stage and links, the sessions in it, and its entries in order. Each decision has its status: declared, approved, disputed or superseded.",
+    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. For just your session's workstream id and summary, use get_session_workstream.",
   parameters: Schema.Struct({ workstreamId: WorkstreamId }),
   success: Schema.Struct({ workstream: Workstream, ...WorkstreamView })
 })
@@ -120,8 +120,8 @@ const GetWorkstream = Tool.make("get_workstream", {
 const GetSessionWorkstream = Tool.make("get_session_workstream", {
   ...common(),
   description:
-    "Reads the workstream that this session is in, as get_workstream does. `workstream` is null when the session is in none: create_workstream makes one for it.",
-  success: Schema.Struct({ workstream: Schema.NullOr(Workstream), ...WorkstreamView })
+    "Gets this session's workstream id, title, brief, stage and links without loading its history. Use get_workstream for entries. `workstream` is null when the session is in none: create_workstream makes one for it.",
+  success: Schema.Struct({ workstream: Schema.NullOr(Workstream) })
 })
   .annotate(Tool.Title, "Read this session's workstream")
   .annotateMerge(readOnly)
@@ -431,11 +431,9 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         read(
           Effect.gen(function* () {
             const { sessionId } = yield* McpCaller
-            const { workstream } = yield* coordinator.manager((client) =>
+            return yield* coordinator.manager((client) =>
               client.FindSessionWorkstream({ sessionId })
             )
-            if (workstream === null) return { workstream: null, sessions: [], entries: [] }
-            return yield* detail(sessionId, workstream.id)
           })
         ),
       write_note: (input) =>

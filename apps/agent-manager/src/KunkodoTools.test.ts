@@ -175,25 +175,22 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  it.effect("reads the session's own workstream, or says it is in none", () =>
+  it.effect("reads the session's workstream without requesting sessions or entries", () =>
     Effect.gen(function* () {
       const none = yield* client({
         FindSessionWorkstream: () => Effect.succeed({ workstream: null })
       })
       const empty = yield* none.callTool({ name: "get_session_workstream", arguments: {} })
-      assert.deepStrictEqual(empty.structuredContent, {
-        workstream: null,
-        sessions: [],
-        entries: []
-      })
+      assert.deepStrictEqual(empty.structuredContent, { workstream: null })
 
       const attached = yield* client({
-        FindSessionWorkstream: () => Effect.succeed({ workstream }),
-        GetWorkstream: () => Effect.succeed({ workstream, sessions: [] }),
-        ListEntries: () => Effect.succeed({ entries: [] })
+        FindSessionWorkstream: () => Effect.succeed({ workstream })
       })
       const found = yield* attached.callTool({ name: "get_session_workstream", arguments: {} })
-      assert.deepStrictEqual(found.structuredContent, { workstream, sessions: [], entries: [] })
+      assert.deepStrictEqual(found.structuredContent, { workstream })
+      assert.deepStrictEqual(found.content, [
+        { type: "text", text: JSON.stringify({ workstream }) }
+      ])
     })
   )
 

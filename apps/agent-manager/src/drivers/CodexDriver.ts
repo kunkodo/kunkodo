@@ -213,11 +213,13 @@ const TurnCompleted = Schema.Struct({ turn: Turn })
 const ofThread = Schema.is(Schema.Struct({ threadId: Schema.String }))
 const isConfigWarning = Schema.is(Schema.Struct({ summary: Schema.String }))
 /**
- * Codex's report that an MCP server did not start. Its model is never told
- * why a tool is missing (agent-manager-core 0016), so the engineer is.
+ * The startup states from Codex 0.177.4's app-server schema.
  */
-export const isKunkodoFailure = Schema.is(
-  Schema.Struct({ name: Schema.Literal(kunkodoServer), status: Schema.Literal("failed") })
+const isKunkodoStartup = Schema.is(
+  Schema.Struct({
+    name: Schema.Literal(kunkodoServer),
+    status: Schema.Literals(["starting", "ready", "failed", "cancelled"])
+  })
 )
 const isResolved = Schema.is(
   Schema.Struct({ requestId: Schema.Union([Schema.String, Schema.Finite]) })
@@ -460,8 +462,13 @@ const open = (cli: CodexCli) =>
     const early: Array<Effect.Effect<void>> = []
     // What Codex said about its settings as it started.
     const warnings: string[] = []
-    /** Whether Codex has said that Kunkodo's MCP server did not start. */
-    let mcpFailed = false
+    let mcpReady = false
+    let mcpWarned = false
+    const warnMcp = (description: string) => {
+      if (mcpWarned || closed) return
+      mcpWarned = true
+      messages.notice("warning", "Kunkodo's tools are not available to Codex", description)
+    }
 
     // Never wait for Codex to take an answer while reading what it prints: it
     // may itself be waiting for that to be read.
@@ -613,13 +620,12 @@ const open = (cli: CodexCli) =>
       }
       if (method === "mcpServer/startupStatus/updated") {
         // Of this process's own config, whichever thread it names, if any.
-        if (isKunkodoFailure(raw) && !mcpFailed) {
-          mcpFailed = true
-          messages.notice(
-            "warning",
-            "Kunkodo's tools are not available to Codex",
-            "Codex could not start the Agent Manager's MCP server. Codex cannot read or write workstreams until its next process, and it is not told why."
-          )
+        if (isKunkodoStartup(raw)) {
+          if (raw.status === "ready") mcpReady = true
+          if (raw.status === "failed" || raw.status === "cancelled")
+            warnMcp(
+              "Codex could not start the Agent Manager's MCP server. Its workstream tools may be missing."
+            )
         }
         return
       }
@@ -747,6 +753,16 @@ const open = (cli: CodexCli) =>
     )
     if (failure) return yield* failure
     ready = true
+    if (!mcpReady && !mcpWarned)
+      yield* inBackground(
+        Effect.gen(function* () {
+          yield* Effect.sleep("10 seconds")
+          if (!mcpReady)
+            warnMcp(
+              "Codex did not report that the Agent Manager's MCP server was ready within 10 seconds. Its workstream tools may be missing."
+            )
+        })
+      )
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
 

@@ -607,9 +607,8 @@ InWorkstream.test(
 )
 
 /**
- * A session opened from the sidebar while its start in a workstream is still
- * under way: the Agent Manager says unconfirmed, the Coordinator's feed has no
- * attachment yet. Not known, never in none.
+ * The Agent Manager could not confirm the start's outcome. The live feed has
+ * no attachment yet, so the engineer can choose a workstream.
  */
 export const StartingInWorkstream = meta.story({
   ...appStory,
@@ -634,17 +633,28 @@ export const StartingInWorkstream = meta.story({
 })
 
 StartingInWorkstream.test(
-  "offers nothing to change, and shows the workstream once the feed has it",
+  "allows an explicit choice while the start is unconfirmed, even if its attachment arrives",
   noSnapshot,
-  async ({ canvas, loaded }) => {
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
     const bar = within(canvas.getByRole("group", { name: "Workstream" }))
     await expect(bar.queryByText("None")).toBeNull()
-    await expect(bar.queryByRole("button", { name: /Add to a workstream/ })).toBeNull()
+    await userEvent.click(await bar.findByRole("button", { name: "Add to a workstream…" }))
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("option", {
+        name: /^Desktop packaging/
+      })
+    )
     loadedApp(loaded).coordinator?.append({
       type: "session_attached",
       attachment: { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
     })
     await bar.findByRole("link", { name: coreWorkstream.title })
+    await userEvent.click(bar.getByRole("button", { name: "Move" }))
+    await bar.findByRole("link", { name: "Desktop packaging" })
+    await waitFor(() => expect(bar.queryByText("Saving…")).toBeNull())
+    await expect(bar.queryByRole("alert")).toBeNull()
   }
 )
 
@@ -672,5 +682,6 @@ StartingInWorkstream.test(
     const bar = within(canvas.getByRole("group", { name: "Workstream" }))
     await expect(bar.getByText("Not known yet")).toBeInTheDocument()
     await expect(bar.queryByText("None")).toBeNull()
+    await expect(bar.queryByRole("button", { name: "Add to a workstream…" })).toBeNull()
   }
 )

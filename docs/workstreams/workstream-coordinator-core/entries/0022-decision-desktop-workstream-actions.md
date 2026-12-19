@@ -39,11 +39,12 @@ its own cursor. If the feed is lost while the write is pending or no
 confirmation arrives within 15 seconds, the answer is sent but unconfirmed. A
 late reply settles its own action while newer pending choices stay in place.
 
-A failed call says whether the Coordinator definitely rejected it (one of the
-RPC's own errors, such as `WorkstreamNotFound`, `IdempotencyKeyReused` or
-`StoreError`) or the reply is unconfirmed (the connection failed with no
-answer). The UI offers a retry, with the original input and key, only for an
-unconfirmed reply.
+The client checks each write against the RPC's payload schema before sending.
+Invalid input is shown with the schema's message and cannot be retried. A failed
+call says whether the Coordinator definitely rejected it (one of the RPC's own
+errors, such as `WorkstreamNotFound`, `IdempotencyKeyReused` or `StoreError`) or
+the reply is unconfirmed (the connection failed with no answer). The UI offers a
+retry, with the original input and key, only for an unconfirmed reply.
 
 After `CreateSession`, membership is read from the attachment feed with the
 reply in hand. An `attached` reply is unknown until the feed has reached its
@@ -51,7 +52,9 @@ cursor, then shows the session's current attachment. A failure that definitely
 wrote nothing (`token`, `challenge`, `listener`, `workstream_not_found`,
 `coordinator_rejected`) or no workstream choice is not attached unless the feed
 shows otherwise. `unconfirmed`, `session_already_attached`, and unfamiliar
-reasons or outcomes stay unknown until the feed shows the session (0016).
+reasons or outcomes stay unknown until the feed shows the session (0016). An
+`unconfirmed` start gets a distinct state when the feed is live and has no row,
+so the engineer can still attach or move it with one command.
 
 The New Session form includes its workstream choice in the creation key's input
 and sends it alongside the first prompt. The picker in step 7 supplies the

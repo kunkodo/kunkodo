@@ -212,6 +212,8 @@ its client (client decision 0002). Settings come from `Config`
   - Every call dials the Coordinator through `CoordinatorConnection.manager`,
     with 3 seconds to prove access and 10 for the calls, and retries nothing.
     Failures reach the model as tool errors with our own text (`explain`).
+    `get_session_workstream` returns the workstream with its id in one lookup.
+    `get_workstream` also loads the sessions and entry log.
   - How each agent gets it is in `src/AgentMcp.ts`, in the options of the
     session's own process only: Claude's `mcpServers` (with `alwaysLoad`) and
     `allowedTools` for the reads, Codex's thread config
@@ -220,9 +222,10 @@ its client (client decision 0002). Settings come from `Config`
     session's mode, as any other change, and are asked about in the same words
     for both agents (`kunkodoApproval`). Never write either agent's settings
     files. Each driver shows the engineer a notice, once per process, when the
-    agent reports that `kunkodo` did not connect; Claude's, still `pending` at
-    its first report, is asked about again a few times. A change to one agent's
-    wiring needs the same for the other.
+    agent reports that `kunkodo` did not connect or startup stays unconfirmed
+    for ten seconds. Claude polls when its first report says `pending`, and
+    Codex listens for startup notifications. A change to one agent's wiring
+    needs the same for the other.
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
@@ -542,7 +545,9 @@ its client (client decision 0002). Settings come from `Config`
   the protocol changes, or what the desktop app expects of the Agent Manager:
   two builds with the same version are taken to be the same. 0.1.0 is the first
   with action cursors, questions, the proof of access and `Shutdown`. 0.2.0 adds
-  service-specific proofs.
+  service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
+  to session creation. 0.4.0 adds the workstream start outcome to the session
+  list.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

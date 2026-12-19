@@ -411,7 +411,7 @@ function SessionWorkstreamBar({
   )
   const membership: Membership =
     shown === undefined
-      ? { state: "unknown" }
+      ? { state: committed === "start-unconfirmed" ? "start-unconfirmed" : "unknown" }
       : shown === null
         ? {
             state: "none",

@@ -124,14 +124,21 @@ const rejection = (cause: unknown): string => {
  * decision 0022): a definite rejection, a reply that was lost, or nothing sent.
  */
 export const actionFailure = (error: unknown): ActionFailure => {
-  if (isTagged(error) && error._tag === "WorkstreamActionFailed")
+  if (isTagged(error) && error._tag === "WorkstreamActionFailed") {
+    const cause = error["cause"]
+    if (error["outcome"] === "invalid")
+      return {
+        kind: "unsent",
+        message: `Not sent: invalid input.${cause instanceof Error ? ` ${cause.message}` : ""}`
+      }
     return error["outcome"] === "rejected"
-      ? { kind: "rejected", message: rejection(error["cause"]) }
+      ? { kind: "rejected", message: rejection(cause) }
       : {
           kind: "lost",
           message:
             "No reply came from the Workstream Coordinator, so it is not known whether it was saved."
         }
+  }
   return { kind: "unsent", message: coordinatorUnavailable }
 }
 

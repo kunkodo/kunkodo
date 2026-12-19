@@ -1,5 +1,6 @@
 import {
   Attachment,
+  ClientCoordinatorRpcs,
   type CreatedSession,
   Entry,
   type EntryId,
@@ -66,7 +67,7 @@ export class WorkstreamActionFailed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorkstreamActionFailed", {
   idempotencyKey: Schema.String,
-  outcome: Schema.Literals(["rejected", "reply-unconfirmed"]),
+  outcome: Schema.Literals(["invalid", "rejected", "reply-unconfirmed"]),
   cause: Schema.Unknown
 }) {}
 
@@ -139,6 +140,7 @@ export function workstreamClientFromRuntime(
 
   async function run<A extends { readonly cursor: number }, E>(
     action: Action,
+    method: keyof Coordinator,
     state: ProjectionState,
     send: (rpc: Coordinator) => Effect.Effect<A, E>,
     shows: (answer: A, through: number) => boolean
@@ -169,6 +171,17 @@ export function workstreamClientFromRuntime(
         .runPromise(
           Effect.gen(function* () {
             const rpc = yield* CoordinatorClient
+            const { payloadSchema } = ClientCoordinatorRpcs.requests.get(method)!
+            yield* Schema.encodeUnknownEffect(payloadSchema)(action.input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkstreamActionFailed({
+                    idempotencyKey: action.input.idempotencyKey,
+                    outcome: "invalid",
+                    cause
+                  })
+              )
+            )
             if (lost || !live()) return yield* new FeedUnavailable()
             sent = true
             return yield* send(rpc)
@@ -215,6 +228,7 @@ export function workstreamClientFromRuntime(
   const writeEntry = (input: Input<"WriteEntry">) =>
     run(
       { type: "entry", input },
+      "WriteEntry",
       entries.state,
       (rpc) => rpc.WriteEntry(input),
       ({ entry, cursor }, through) =>
@@ -249,17 +263,23 @@ export function workstreamClientFromRuntime(
       const row = membershipAt(sessionId, position?.last.cursor ?? 0)
       return row === null ? null : row?.attachment
     },
-    /** Read current membership once the feed can account for the creation reply. */
+    /** A live feed with no row can still leave the start's outcome unconfirmed. */
     membershipAfterCreate({
       id,
       workstream
-    }: Pick<CreatedSession, "id" | "workstream">): Attachment | null | undefined {
+    }: Pick<CreatedSession, "id" | "workstream">):
+      | Attachment
+      | "start-unconfirmed"
+      | null
+      | undefined {
       const { status, position } = attachments.state.getSnapshot()
       if (status !== "live") return undefined
       const through = position?.last.cursor ?? 0
       if (workstream?.type === "attached" && workstream.cursor > through) return undefined
       const row = membershipAt(id, through)
       if (row !== null) return row?.attachment
+      if (workstream?.type === "failed" && workstream.reason === "unconfirmed")
+        return "start-unconfirmed"
       if (workstream?.type === "unknown") return undefined
       if (workstream?.type === "failed" && !definiteAttachmentFailures.has(workstream.reason))
         return undefined
@@ -282,6 +302,7 @@ export function workstreamClientFromRuntime(
     createWorkstream: (input: Input<"CreateWorkstream">) =>
       run(
         { type: "create", input },
+        "CreateWorkstream",
         workstreams.state,
         (rpc) => rpc.CreateWorkstream(input),
         showsWorkstream
@@ -289,6 +310,7 @@ export function workstreamClientFromRuntime(
     updateWorkstream: (input: Input<"UpdateWorkstream">) =>
       run(
         { type: "edit", input },
+        "UpdateWorkstream",
         workstreams.state,
         (rpc) => rpc.UpdateWorkstream(input),
         showsWorkstream
@@ -308,6 +330,7 @@ export function workstreamClientFromRuntime(
     attachSession: (input: Input<"AttachSession">) =>
       run(
         { type: "attach", input },
+        "AttachSession",
         attachments.state,
         (rpc) => rpc.AttachSession(input),
         ({ attachment, cursor }, through) =>
@@ -322,6 +345,7 @@ export function workstreamClientFromRuntime(
     detachSession: (input: Input<"DetachSession">) =>
       run(
         { type: "detach", input },
+        "DetachSession",
         attachments.state,
         (rpc) => rpc.DetachSession(input),
         ({ cursor }, through) =>

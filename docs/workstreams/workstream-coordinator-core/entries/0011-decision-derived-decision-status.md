@@ -25,9 +25,9 @@ links:
 One pure function, `deriveDecisionStates` in `packages/protocol`, gives every
 decision among a workstream's entries its status (`declared`, `approved`,
 `disputed` or `superseded`), the decisions that supersede it, the reviews that
-target it, and whether its `needsReview` flag is still open. The server, the
-agents' tools and the UI all use it. It takes the entries in log order, which
-`ListEntries` keeps.
+target it, and whether its `needsReview` flag is still open. The agents' tools
+and the UI both use it. It takes the entries in log order, which `ListEntries`
+keeps.
 
 - **A decision by a person is born `approved`;** one by an agent is born
   `declared`. Every decision by a person counts, not only one that supersedes:

@@ -29,15 +29,17 @@ through the manager group of the step-4 Coordinator connection:
 - reads, annotated read-only, non-destructive, idempotent and closed-world:
   `list_workstreams`; `get_workstream`, with its sessions and entries in log
   order, each decision with its status from `deriveDecisionStates`;
-  `get_session_workstream`, the same for the session's own workstream, or
-  `workstream: null` and empty lists when it is in none;
+  `get_session_workstream`, the session's workstream id and metadata in one
+  lookup, or `workstream: null` when it is in none;
 - writes, annotated not read-only, non-destructive, idempotent and closed-world:
   `write_note`, `write_report`, `write_decision`, and `create_workstream` for a
   session in no workstream, which attaches it.
 
 No tool writes a review, changes a stage, or attaches, moves or detaches a
 session. A write names the workstream it means (0013): the agent reads its
-session's workstream and passes its id, and the Coordinator refuses any other.
+session's workstream with `get_session_workstream` and passes its id. The
+Coordinator refuses any other id. The agent can fetch the full record with
+`get_workstream` when it needs the entries.
 
 - **The turn** an entry is stamped with is Kunkodo's own, the same for both
   agents: how many of the session's prompts the Agent Manager has handed to its
@@ -69,6 +71,9 @@ session's workstream and passes its id, and the Coordinator refuses any other.
 - **One `write_entry` tool with a union of kinds.** A union's JSON Schema is
   harder for the models to fill in than three flat tools, and the tools can be
   allowed one by one.
+- **Loading the full log from both read tools.** An agent looking up an id for a
+  write has no need to load the complete record. Keep the history in
+  `get_workstream` and page it when the Coordinator can page `ListEntries`.
 - **The write going to whatever workstream the session is in now,** with no id.
   An agent that read one workstream and wrote after a move would record its work
   in the wrong place (0013).

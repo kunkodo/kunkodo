@@ -42,8 +42,11 @@ after the Agent Manager replies. The local transaction records that fallback up
 front. A retry returns the recorded outcome and does not send the workstream
 write again. The reply describes an operation at creation time. Clients read
 current membership from the Coordinator and treat `unconfirmed` as unknown
-membership. The reply keeps unfamiliar workstream outcomes and failure reasons,
-as the Agent Manager does for other values read from the wire.
+membership until the attachment feed shows a row. If the feed is live without a
+row, the bar still says "Not known yet" and offers Add. The engineer's explicit
+choice wins whether the Coordinator needs to attach or move the session. The
+reply keeps unfamiliar workstream outcomes and failure reasons, as the Agent
+Manager does for other values read from the wire.
 
 The session list carries the same outcome: each `SessionSummary` has an optional
 `workstreamStart`, the value the creation reply would give, read from the

@@ -1454,6 +1454,7 @@ running("an interrupt that is given up goes on, and ends nothing else", (codex, 
 
 running("a Codex that does not stop ends the turn and fails the stream", (codex, session) =>
   Effect.gen(function* () {
+    mcpStartup(codex, "ready")
     codex.replies["turn/interrupt"] = () => undefined
     const stopping = yield* Effect.forkChild(Effect.flip(session.interrupt), {
       startImmediately: true
@@ -2396,36 +2397,66 @@ test("gives a resumed thread Kunkodo's MCP server too, as overrides of the threa
     )
   }))
 
-test("shows the engineer, once, that Kunkodo's MCP server did not start", (codex, driver) =>
-  Effect.gen(function* () {
-    const session = yield* driver.open(openOptions)
-    const status = (name: string, state: string) =>
-      codex.print({
-        method: "mcpServer/startupStatus/updated",
-        params: {
-          threadId: null,
-          name,
-          environmentId: null,
-          status: state,
-          error: "secret",
-          failureReason: null
-        }
-      })
-    status("theirs", "failed")
-    status("kunkodo", "starting")
-    status("kunkodo", "failed")
-    status("kunkodo", "failed")
-    yield* session.startTurn(turn)
-    codex.complete()
-    const shown = updates(yield* untilEnd(session)).flatMap((update) =>
-      update.sessionUpdate === "notice" ? [update] : []
-    )
-    assert.deepEqual(
-      shown.map(({ title }) => title),
-      ["Kunkodo's tools are not available to Codex"]
-    )
-    assert.doesNotMatch(shown[0]?.description ?? "", /secret/)
-  }))
+const mcpStartup = (codex: TestCodex, status: string, name = "kunkodo") =>
+  codex.print({
+    method: "mcpServer/startupStatus/updated",
+    params: {
+      threadId: null,
+      name,
+      environmentId: null,
+      status,
+      error: "secret",
+      failureReason: status === "failed" ? "reauthenticationRequired" : null
+    }
+  })
+
+const mcpWarnings = (events: ReadonlyArray<DriverEvent>) =>
+  updates(events).filter(
+    (update) =>
+      update.sessionUpdate === "notice" &&
+      update.title === "Kunkodo's tools are not available to Codex"
+  )
+
+for (const status of ["failed", "cancelled"]) {
+  test(`warns once when Kunkodo's MCP startup is ${status}`, (codex, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      mcpStartup(codex, "failed", "theirs")
+      mcpStartup(codex, "starting")
+      mcpStartup(codex, status)
+      mcpStartup(codex, status)
+      yield* session.startTurn(turn)
+      codex.complete()
+      const shown = updates(yield* untilEnd(session)).filter(
+        (update) => update.sessionUpdate === "notice"
+      )
+      assert.deepEqual(
+        shown.map(({ title }) => title),
+        ["Kunkodo's tools are not available to Codex"]
+      )
+      assert.doesNotMatch(shown[0]?.description ?? "", /secret/)
+    }))
+}
+
+for (const status of ["starting", "missing", "ready"]) {
+  test(`checks a ${status} Kunkodo MCP startup after ten seconds`, (codex, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      if (status !== "missing") mcpStartup(codex, status)
+      mcpStartup(codex, "ready", "theirs")
+      yield* TestClock.adjust("9 seconds")
+      yield* session.startTurn(turn)
+      codex.complete()
+      assert.equal(mcpWarnings(yield* untilEnd(session)).length, 0)
+      yield* TestClock.adjust("1 second")
+      if (status !== "ready") mcpStartup(codex, "failed")
+      yield* session.startTurn(turn)
+      codex.complete()
+      const warnings = mcpWarnings(yield* untilEnd(session))
+      assert.equal(warnings.length, status === "ready" ? 0 : 1)
+      if (status !== "ready") assert.match(JSON.stringify(warnings[0]), /within 10 seconds/)
+    }))
+}
 
 test("keeps a mode that the machine's sandbox list rules out", (codex, driver) =>
   Effect.gen(function* () {

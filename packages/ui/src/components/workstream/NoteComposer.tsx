@@ -1,3 +1,4 @@
+import { maxTextLength } from "@kunkodo/protocol"
 import { type FormEvent, useId } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
@@ -58,6 +59,7 @@ export function NoteComposer({
         Note
       </label>
       <textarea
+        maxLength={maxTextLength}
         id={`${id}-note`}
         value={text}
         rows={3}

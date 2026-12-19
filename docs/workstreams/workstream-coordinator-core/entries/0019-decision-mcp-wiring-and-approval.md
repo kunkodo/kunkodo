@@ -87,8 +87,12 @@ a warning notice in our words (the agents' texts can name the account):
   managed settings can cause. A server still `pending` there is asked about
   again with `mcpServerStatus`, five times two seconds apart; a failure then, or
   no connection by the end, gets the notice too.
-- Codex: from `mcpServer/startupStatus/updated` with `status: "failed"` for
-  `kunkodo`, whatever thread it names.
+- Codex: from `mcpServer/startupStatus/updated` with `status: "failed"` or
+  `"cancelled"` for `kunkodo`, whatever thread it names. The generated
+  app-server schema from 0.177.4 also lists `"starting"` and `"ready"`, with
+  `reauthenticationRequired` as a failure reason. If Codex has reported no
+  `"ready"` within ten seconds of opening, the notice covers pending startup and
+  missing reports, including servers omitted by configuration.
 
 ## Options rejected
 
@@ -129,5 +133,5 @@ timeout, approvals and failure notice for both. Writes follow the mode the
 engineer chose, as every other change does, so the modes keep their promises.
 The notices close the gap 0016 found in Codex, where a missing tool is silent.
 
-**Known limit:** how Claude's Plan mode treats a Kunkodo write was not run live;
-step 8's live runs settle it.
+**Known limit:** how Claude's Plan mode treats a Kunkodo write still needs a
+live run.

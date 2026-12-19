@@ -20,12 +20,18 @@ export const maxListLength = 100
 
 /** The most UTF-16 code units in one text of an entry or a brief. */
 export const maxTextLength = 100_000
+export const maxWorkstreamTitleLength = 200
+export const maxLinkTargetLength = 2048
+export const maxLinkLabelLength = 200
 
 /** Text that a person or an agent writes: Markdown, shown as untrusted. */
 export const Markdown = Schema.String.check(wellFormed, Schema.isMaxLength(maxTextLength))
 export const NonEmptyMarkdown = Markdown.check(Schema.isNonEmpty())
 
-export const WorkstreamTitle = DisplayName.check(wellFormed, Schema.isMaxLength(200))
+export const WorkstreamTitle = DisplayName.check(
+  wellFormed,
+  Schema.isMaxLength(maxWorkstreamTitleLength)
+)
 
 /** The name an agent writes under, as the Agent Manager gives it. */
 export const AgentName = DisplayName.check(wellFormed, Schema.isMaxLength(200))
@@ -42,8 +48,8 @@ export const CoordinatorIdempotencyKey = IdempotencyKey.check(wellFormed)
  * can add to it.
  */
 export const Link = Schema.Struct({
-  target: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(2048)),
-  label: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(200)))
+  target: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength)),
+  label: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(maxLinkLabelLength)))
 })
 export type Link = typeof Link.Type
 

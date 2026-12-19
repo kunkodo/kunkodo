@@ -4,6 +4,7 @@ import {
   type Entry,
   EntryId,
   IdempotencyKeyReused,
+  maxTextLength,
   StoreError,
   type Workstream,
   WorkstreamId,
@@ -359,6 +360,44 @@ describe("workstream client", () => {
     })
   )
 
+  it.effect("reports invalid entry text before calling the RPC", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "workstream", workstream })
+      const called: unknown[] = []
+      const client = yield* fakeCoordinator(log, {}, undefined, (rpc) => ({
+        WriteEntry: (input, options) => {
+          called.push(input)
+          return rpc.WriteEntry(input, options)
+        }
+      }))
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const inputs = [
+        { text: "a".repeat(maxTextLength + 1), message: /100000/ },
+        { text: "a\u0000", message: /no NUL/ },
+        { text: "a\uD800", message: /no unpaired surrogate/ }
+      ]
+      for (const { text, message } of inputs) {
+        const { cause } = yield* Effect.flip(
+          Effect.tryPromise(() =>
+            client.writeEntry({
+              workstreamId: workstream.id,
+              entry: { type: "note", text },
+              idempotencyKey: "invalid-note"
+            })
+          )
+        )
+        assert.instanceOf(cause, WorkstreamActionFailed)
+        assert.strictEqual(cause.outcome, "invalid")
+        assert.instanceOf(cause.cause, Error)
+        assert.match(cause.cause.message, message)
+      }
+      assert.isEmpty(called)
+      assert.isEmpty(client.pending.getSnapshot())
+    })
+  )
+
   it.effect("confirms a detach that is followed by an attachment before the reply", () =>
     Effect.gen(function* () {
       const log = coordinatorLog()
@@ -386,7 +425,7 @@ describe("workstream client", () => {
   )
 
   it.effect(
-    "waits for the attachment position and keeps ambiguous creation outcomes unknown until a row arrives",
+    "distinguishes an unconfirmed start on a live feed from a feed that has yet to catch up",
     () =>
       Effect.gen(function* () {
         const log = coordinatorLog()
@@ -402,12 +441,13 @@ describe("workstream client", () => {
           workstream: { type: "failed", reason: "unconfirmed" }
         } as const
         assert.isUndefined(client.membershipAfterCreate(failed))
+        assert.isUndefined(client.membershipAfterCreate(unconfirmed))
         client.start()
         yield* until(() => client.attachmentState.getSnapshot().status === "live")
         assert.isNull(client.membershipAfterCreate(failed))
         assert.isNull(client.membershipAfterCreate({ id: sessionId }))
         assert.isUndefined(client.membershipAfterCreate(created))
-        assert.isUndefined(client.membershipAfterCreate(unconfirmed))
+        assert.strictEqual(client.membershipAfterCreate(unconfirmed), "start-unconfirmed")
         assert.isUndefined(
           client.membershipAfterCreate({
             id: sessionId,

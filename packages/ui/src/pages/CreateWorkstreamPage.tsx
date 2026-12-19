@@ -1,4 +1,4 @@
-import type { WorkstreamId } from "@kunkodo/protocol"
+import { maxTextLength, maxWorkstreamTitleLength, type WorkstreamId } from "@kunkodo/protocol"
 import { useNavigate, useRouter } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useRef } from "react"
 import { useDraft } from "../AppMemory.tsx"
@@ -69,7 +69,7 @@ export function CreateWorkstreamForm({
         <Input
           id={`${id}-title`}
           value={title}
-          maxLength={200}
+          maxLength={maxWorkstreamTitleLength}
           required
           readOnly={sending}
           autoComplete="off"
@@ -79,6 +79,7 @@ export function CreateWorkstreamForm({
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-brief`}>Brief (optional)</Label>
         <textarea
+          maxLength={maxTextLength}
           id={`${id}-brief`}
           value={brief}
           rows={6}

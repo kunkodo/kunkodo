@@ -47,27 +47,33 @@ How the desktop app's screens show and change workstreams.
   start's outcome: the one the session list carries (0016), else the creation
   reply, kept until the session closes (0022). A session the list does not have
   yet is not known. Attaching, moving and detaching are there. A start that
-  definitely wrote nothing says why under "None".
+  definitely wrote nothing says why under "None". An unconfirmed start with no
+  attachment on the live feed keeps "Not known yet" and offers "Add to a
+  workstream…". The same write attaches or moves to the engineer's choice.
 - **The New Session form** offers a new workstream (the default, with an
   optional title, else the session's), an existing one, or none. Choosing an
   existing one needs the Coordinator's list; a new one or none can be chosen
   while it is unavailable, and the outcome is read after the start. A host with
   no Coordinator offers no choice.
+- **Form limits** follow the protocol: 100,000 UTF-16 code units for notes,
+  dispute reasons and briefs, 200 for titles and link labels, 2,048 for link
+  targets, and at most 100 links.
 - **An edit sends only the fields the engineer edited** in the editor, whatever
   their values, never a comparison with the record: a change the Coordinator
   made meanwhile to any other field stays.
 - **Every pending action** keeps its state in the page's memory under its own
   key (an edit per workstream, a review per decision, a note per workstream, a
   membership per session), so leaving the page and coming back finds it. A reply
-  applies only while its idempotency key is the latest there. A refusal is shown
-  with the Coordinator's reason; a lost reply offers Retry with exactly the
-  input submitted and its key. An answer the feed has not shown within 15
-  seconds is kept, with the identity and cursor the Coordinator gave the write,
-  and settles once the feed shows it. Every way an action succeeds (at once,
-  after Retry, or shown late) goes through one path, which clears a draft only
-  if it still holds what was submitted (a new workstream's title and brief are
-  one draft), and opens a new workstream's page only from the form that asked,
-  while it is open and no navigation has begun since the submit or Retry.
+  applies only while its idempotency key is the latest there. Invalid input
+  shows the protocol's validation message. A refusal is shown with the
+  Coordinator's reason. A lost reply offers Retry with exactly the input
+  submitted and its key. An answer the feed has not shown within 15 seconds is
+  kept, with the identity and cursor the Coordinator gave the write, and settles
+  once the feed shows it. Every way an action succeeds (at once, after Retry, or
+  shown late) goes through one path, which clears a draft only if it still holds
+  what was submitted (a new workstream's title and brief are one draft), and
+  opens a new workstream's page only from the form that asked, while it is open
+  and no navigation has begun since the submit or Retry.
 - **Actions wait while the Coordinator is unreachable or its feeds catch up,**
   Save and Retry included, since the client needs a live feed to confirm a
   write; drafts and retry keys stay.

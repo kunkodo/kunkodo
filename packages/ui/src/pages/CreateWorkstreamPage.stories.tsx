@@ -57,8 +57,12 @@ Empty.test(
   "sends the trimmed title and the brief under a new key",
   noSnapshot,
   async ({ canvas, args, userEvent }) => {
-    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "  Inbox  ")
-    await userEvent.type(canvas.getByRole("textbox", { name: "Brief (optional)" }), "Triage.")
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    const brief = canvas.getByRole("textbox", { name: "Brief (optional)" })
+    await expect(title).toHaveAttribute("maxlength", "200")
+    await expect(brief).toHaveAttribute("maxlength", "100000")
+    await userEvent.type(title, "  Inbox  ")
+    await userEvent.type(brief, "Triage.")
     await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
     await expect(args.onCreate).toHaveBeenCalledWith({
       title: "Inbox",

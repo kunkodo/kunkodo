@@ -14,7 +14,7 @@ export type Membership =
   /** In none; `reason` says why a workstream chosen at its start did not take. */
   | { readonly state: "none"; readonly reason?: string | undefined }
   /** Not known yet: never shown as "in none" (decision 0016). */
-  | { readonly state: "unknown" }
+  | { readonly state: "unknown" | "start-unconfirmed" }
 
 /** One attach, move or detach: the same command attaches and moves (decision 0022). */
 export type MembershipInput =

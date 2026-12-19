@@ -1,5 +1,14 @@
 import type { WorkstreamRow } from "@kunkodo/client"
-import type { KnownWorkstreamStage, Link, Workstream } from "@kunkodo/protocol"
+import {
+  type KnownWorkstreamStage,
+  type Link,
+  maxLinkLabelLength,
+  maxLinkTargetLength,
+  maxListLength,
+  maxTextLength,
+  maxWorkstreamTitleLength,
+  type Workstream
+} from "@kunkodo/protocol"
 import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
@@ -98,7 +107,7 @@ function Editor({
           ref={titleField}
           id={`${id}-title`}
           value={title}
-          maxLength={200}
+          maxLength={maxWorkstreamTitleLength}
           required
           autoComplete="off"
           onChange={(event) => setTitle(event.target.value)}
@@ -125,6 +134,7 @@ function Editor({
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-brief`}>Brief</Label>
         <textarea
+          maxLength={maxTextLength}
           id={`${id}-brief`}
           value={brief}
           rows={6}
@@ -139,12 +149,14 @@ function Editor({
             <Input
               aria-label={`Link ${index + 1}: address or path`}
               value={link.target}
+              maxLength={maxLinkTargetLength}
               placeholder="https://… or a path"
               onChange={(event) => setLink(index, { target: event.target.value })}
             />
             <Input
               aria-label={`Link ${index + 1}: label`}
               value={link.label}
+              maxLength={maxLinkLabelLength}
               placeholder="Label (optional)"
               className="w-40 shrink-0"
               onChange={(event) => setLink(index, { label: event.target.value })}
@@ -165,6 +177,9 @@ function Editor({
           variant="outline"
           size="xs"
           className="self-start"
+          disabled={links.length >= maxListLength}
+          focusableWhenDisabled
+          title={links.length >= maxListLength ? `Maximum ${maxListLength} links` : undefined}
           onClick={() => setLinks((before) => [...before, { target: "", label: "" }])}
         >
           <Plus aria-hidden />

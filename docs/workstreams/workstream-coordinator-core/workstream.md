@@ -117,8 +117,10 @@ Recorded as the epic goes, for the operator's review at the end:
 7. **The UI:** workstreams in the sidebar, the workstream page, creating a
    workstream, the new-session form, attaching and moving sessions, approving
    and disputing, notes and reviews; a story for every state.
-8. **Finish:** live runs for both agents, an end-to-end test of the workstream
-   flow, a review of the whole branch, and the pull request made ready.
+8. **Finish:** live MCP runs for both agents (the cases in
+   `apps/agent-manager/e2e/live/Server.test.ts`), an end-to-end test of the
+   workstream flow, a review of the whole branch, and the pull request made
+   ready.
 
 ## Left to later epics
 
@@ -141,8 +143,8 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A stable change-log identity across restores**, with a projection resume
   protocol for long or divergent histories (0021).
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
-  returns them all. The client's cache and the workstream page also hold and
-  render every entry.
+  returns them all. Add paging to MCP's `get_workstream` alongside it. The
+  client's cache and the workstream page also hold and render every entry.
 - **More of the record in the app:** the engineer writing a decision (and
   superseding one), a review of several decisions at once, an approval with a
   comment, and attaching sessions from the workstream page (0023).
@@ -152,9 +154,10 @@ Recorded as the epic goes, for the operator's review at the end:
   (0005).
 - **Telling the agent's model why Kunkodo's tools are missing,** for both
   agents, beside the engineer's notice (0019).
-- **Live runs of the MCP tools** for both agents (the cases in
-  `apps/agent-manager/e2e/live/Server.test.ts`), with step 8's live runs; and
-  what Claude's Plan mode does with a Kunkodo write (0019).
+- **Claude Plan mode's handling of a Kunkodo write** still needs a live run
+  (0019).
+- **An unexplained live Codex MCP failure** occurred in one of six runs. The
+  error message was not captured.
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
   the stale status (0001).
 - **Epic 5:** finding, pointer and handoff entries derived from the tool log;

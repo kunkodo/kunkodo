@@ -39,8 +39,10 @@ The Agent Manager uses the original proof labels for clients that omit
 `service`. Agent Manager clients can verify the original server label in replies
 from 0.1, so the desktop app can still read its version and ask it to shut down.
 A Coordinator challenge always uses the Coordinator label, including when the
-query omits `service`. The new Agent Manager reports 0.2.0, and the Coordinator
-starts at 0.1.0.
+query omits `service`. This exchange first appeared in Agent Manager 0.2.0 and
+Coordinator 0.1.0. The workstream protocol raises the Coordinator to 0.2.0. The
+Agent Manager reports 0.4.0 with the session list's workstream start outcome
+(0016).
 
 ## Options rejected
 

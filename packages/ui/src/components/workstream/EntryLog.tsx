@@ -1,5 +1,11 @@
 import type { EntryRow } from "@kunkodo/client"
-import type { DecisionState, Entry, EntryId, SessionSummary } from "@kunkodo/protocol"
+import {
+  type DecisionState,
+  type Entry,
+  type EntryId,
+  maxTextLength,
+  type SessionSummary
+} from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react"
@@ -154,6 +160,7 @@ function ReviewControls({
             Why (optional)
           </label>
           <textarea
+            maxLength={maxTextLength}
             id={`${id}-reason`}
             value={reason}
             rows={2}

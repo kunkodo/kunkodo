@@ -26,8 +26,8 @@ interface Draft {
 /**
  * The state of every decision among the entries, which must be in log order:
  * the order of the Coordinator's change log, which `ListEntries` keeps
- * (workstream-coordinator-core 0011). The server, the agents' tools and the
- * UI all use this one function.
+ * (workstream-coordinator-core 0011). The agents' tools and the UI use this
+ * function.
  *
  * - A decision written by a person is born `approved`: they are the one who
  *   approves. One written by an agent is born `declared`.

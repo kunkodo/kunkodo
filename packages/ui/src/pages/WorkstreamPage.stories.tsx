@@ -134,6 +134,10 @@ Disputing.test(
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
     const declared = decision(canvasElement, 2)
+    await expect(canvas.getByRole("textbox", { name: "Why (optional)" })).toHaveAttribute(
+      "maxlength",
+      "100000"
+    )
     await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
     await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
     await canvas.findByText("Status belongs in a column.")
@@ -211,6 +215,43 @@ export const Editing = meta.story({
     await canvas.findByRole("form", { name: "Edit workstream" })
   }
 })
+
+Editing.test(
+  "limits the brief, link fields and number of links",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        workstreams: [
+          {
+            ...coreWorkstream,
+            links: Array.from({ length: 99 }, (_, i) => ({ target: `link-${i}` }))
+          },
+          ...workstreams.slice(1)
+        ]
+      })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveAttribute(
+      "maxlength",
+      "100000"
+    )
+    const add = canvas.getByRole("button", { name: "Add link" })
+    await userEvent.click(add)
+    await expect(add).toHaveAttribute("aria-disabled", "true")
+    await expect(
+      canvas.getByRole("textbox", { name: "Link 100: address or path" })
+    ).toHaveAttribute("maxlength", "2048")
+    await expect(canvas.getByRole("textbox", { name: "Link 100: label" })).toHaveAttribute(
+      "maxlength",
+      "200"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Remove link 100" }))
+    await expect(add).not.toHaveAttribute("aria-disabled", "true")
+  }
+)
 
 Editing.test(
   "saves only what changed, and the page and the sidebar follow",

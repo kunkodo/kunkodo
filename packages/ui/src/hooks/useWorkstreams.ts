@@ -134,9 +134,9 @@ export type KnownStart = SessionWorkstreamStart | "none" | undefined
 /**
  * The workstream a session is in, as the Coordinator's feed has it: `null`
  * in none, `undefined` while that is not known. The start's outcome is read
- * against the feed, so that a write still under way, unconfirmed, or that the
- * feed has yet to show is never taken for "not in one" (decisions 0016, 0022).
- * `shown` puts the engineer's pending attach, move or detach over it.
+ * against the feed (decisions 0016, 0022). A live feed with no row can leave
+ * the start unconfirmed while still allowing an explicit attachment.
+ * `shown` puts the engineer's pending attach, move or detach over that state.
  */
 export const useSessionMembership = (sessionId: SessionId, start: KnownStart) => {
   const coordinator = useCoordinator()
@@ -153,7 +153,11 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
         })
   return {
     committed,
-    shown: withPendingMembership(sessionId, committed, pending),
+    shown: withPendingMembership(
+      sessionId,
+      committed === "start-unconfirmed" ? undefined : committed,
+      pending
+    ),
     /** The attachment row's place in the log, to settle a change the feed showed late. */
     cursor: coordinator?.attachments.get(sessionId)?.cursor ?? 0
   }

@@ -482,7 +482,7 @@ e2e(
       const read = yield* statelessRequest(
         restarted.port,
         "tools/call",
-        { name: "get_session_workstream", arguments: {} },
+        { name: "get_workstream", arguments: { workstreamId: own } },
         headers
       )
       assert.include(JSON.stringify(read.message?.result?.structuredContent), "Found it")
