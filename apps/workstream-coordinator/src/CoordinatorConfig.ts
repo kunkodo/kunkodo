@@ -1,6 +1,16 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
+import { DisplayName } from "@kunkodo/protocol"
 import { Config, Context, Effect, Layer } from "effect"
+import { userInfo } from "node:os"
+
+// The name that the engineer's entries are written under when none is set.
+const osUserName = Effect.try(() => userInfo().username).pipe(
+  Effect.map((name) => (name === "" ? "engineer" : name)),
+  // Some systems have no user record for the process: the name only labels
+  // the engineer's own entries, so a placeholder will do.
+  Effect.orElseSucceed(() => "engineer")
+)
 
 /**
  * The Coordinator's settings, read from the environment:
@@ -11,6 +21,9 @@ import { Config, Context, Effect, Layer } from "effect"
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
  *   `workstream-coordinator` folder. Defaults to the OS app-data location
  *   (decision 0031, see `@kunkodo/data-directory`).
+ * - `KUNKODO_ENGINEER_NAME`: the name of the person who uses the desktop app,
+ *   written as the author of what they write and review
+ *   (workstream-coordinator-core 0014). Defaults to the OS user name.
  */
 export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,
@@ -18,6 +31,7 @@ export class CoordinatorConfig extends Context.Service<
     readonly port: number
     readonly allowedOrigins: ReadonlyArray<string>
     readonly dataDir: string
+    readonly engineerName: typeof DisplayName.Type
   }
 >()("kunkodo/workstream-coordinator/CoordinatorConfig") {
   static readonly layer = Layer.effect(
@@ -29,7 +43,10 @@ export class CoordinatorConfig extends Context.Service<
         "KUNKODO_COORDINATOR_ALLOWED_ORIGINS"
       ).pipe(Config.withDefault([]))
       const dataDir = yield* dataDirectory("workstream-coordinator")
-      return CoordinatorConfig.of({ port, allowedOrigins, dataDir })
+      const engineerName = yield* Config.schema(DisplayName, "KUNKODO_ENGINEER_NAME").pipe(
+        Config.withDefault(yield* osUserName)
+      )
+      return CoordinatorConfig.of({ port, allowedOrigins, dataDir, engineerName })
     })
   )
 }

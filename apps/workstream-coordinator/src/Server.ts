@@ -15,6 +15,7 @@ import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { DatabaseLive } from "./Database.ts"
+import { StoresLive } from "./Stores.ts"
 import {
   ClientRpcHandlersLive,
   ClientServerRpcs,
@@ -49,10 +50,11 @@ const PlaceholderPage = placeholderPage(
   placeholderHtml(serviceName, "Open the Kunkodo desktop app to work with your workstreams.")
 )
 
+// The database is locked and migrated before the token is taken.
 const AccessLive = ClientAccess.layer(
   "workstream-coordinator",
   Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
-).pipe(Layer.provide(DatabaseLive))
+).pipe(Layer.provideMerge(StoresLive.pipe(Layer.provideMerge(DatabaseLive))))
 
 /** Takes the port, locks and migrates the database, and then takes the token. */
 export const CoordinatorLive = HttpRouter.serve(

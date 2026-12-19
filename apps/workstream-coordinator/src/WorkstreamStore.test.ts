@@ -1,0 +1,390 @@
+import { assert, layer } from "@effect/vitest"
+import {
+  type AgentEntryInput,
+  type Change,
+  deriveDecisionStates,
+  type EntryId,
+  type PersonEntryInput,
+  WorkstreamId
+} from "@kunkodo/protocol"
+import { Effect } from "effect"
+import { TestClock } from "effect/testing"
+import { ChangeLog } from "./ChangeLog.ts"
+import { dialects } from "./test/Dialects.ts"
+import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
+
+const engineer = { type: "person", name: "Ada" } as const
+
+let keys = 0
+const fresh = (): Idempotency => ({ scope: { client: true }, key: `key-${++keys}` })
+
+const note = (text: string) => ({ type: "note", text }) as const
+
+const decision = (
+  options: { readonly supersedes?: ReadonlyArray<EntryId>; readonly needsReview?: boolean } = {}
+) =>
+  ({
+    type: "decision",
+    choice: "Use SQLite.",
+    optionsRejected: "- PGlite",
+    rationale: "Everywhere.",
+    authority: "own-call",
+    needsReview: options.needsReview ?? true,
+    supersedes: options.supersedes ?? [],
+    links: []
+  }) as const
+
+const review = (verdict: "approve" | "dispute", ...targets: [EntryId, ...Array<EntryId>]) =>
+  ({ type: "review", verdict, targets, text: "" }) as const
+
+/** Every change in the log, with its cursor. */
+const allChanges = Effect.gen(function* () {
+  const log = yield* ChangeLog
+  const page = yield* log.readPage({ limit: 1000 })
+  return page
+})
+
+const changeTypes = (changes: ReadonlyArray<{ readonly change: Change }>) =>
+  changes.map(({ change }) => change.type)
+
+for (const [name, client] of dialects) {
+  layer(storesOn(client), { buildPerTest: true, timeout: 30_000 })(name, (it) => {
+    it.effect("creates and edits workstreams, each change in the log with no gap", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        yield* TestClock.adjust(1_700_000_000_000)
+        const created = yield* store.createWorkstream(fresh(), { title: "Core" })
+        assert.strictEqual(created.cursor, 1)
+        assert.deepInclude(created.workstream, {
+          title: "Core",
+          brief: "",
+          stage: "backlog",
+          links: [],
+          createdAt: 1_700_000_000_000
+        })
+        yield* TestClock.adjust(5)
+        const edited = yield* store.updateWorkstream(fresh(), {
+          workstreamId: created.workstream.id,
+          stage: "done",
+          links: [{ target: "docs/x.md", label: "x" }]
+        })
+        assert.strictEqual(edited.cursor, 2)
+        assert.deepStrictEqual(edited.workstream, {
+          ...created.workstream,
+          stage: "done",
+          links: [{ target: "docs/x.md", label: "x" }],
+          updatedAt: 1_700_000_000_005
+        })
+        const second = yield* store.createWorkstream(fresh(), {
+          title: "Later",
+          brief: "# Brief",
+          stage: "active"
+        })
+        assert.deepStrictEqual(yield* store.listWorkstreams, [edited.workstream, second.workstream])
+
+        const page = yield* allChanges
+        assert.strictEqual(page.headCursor, 3)
+        assert.deepStrictEqual(
+          page.changes.map(({ cursor }) => cursor),
+          [1, 2, 3]
+        )
+        assert.deepStrictEqual(page.changes[1]?.change, {
+          type: "workstream",
+          workstream: edited.workstream
+        })
+        const missing = WorkstreamId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
+        const error = yield* store
+          .updateWorkstream(fresh(), { workstreamId: missing, title: "x" })
+          .pipe(Effect.flip)
+        assert.strictEqual(error._tag, "WorkstreamNotFound")
+        assert.strictEqual((yield* allChanges).headCursor, 3)
+      })
+    )
+
+    it.effect("answers a retry as the first call did, and writes nothing for it", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const key = fresh()
+        const first = yield* store.createWorkstream(key, { title: "Once" })
+        const again = yield* store.createWorkstream(key, { title: "Different" })
+        assert.deepStrictEqual(again, first)
+        assert.strictEqual((yield* store.listWorkstreams).length, 1)
+
+        // Answered even when the call would now fail, or answer otherwise.
+        const id = first.workstream.id
+        const entryKey = fresh()
+        const written = yield* store.writeEntry(entryKey, {
+          workstreamId: id,
+          author: engineer,
+          body: note("Hello")
+        })
+        assert.deepStrictEqual(
+          yield* store.writeEntry(entryKey, {
+            workstreamId: id,
+            author: engineer,
+            body: note("Hi")
+          }),
+          written
+        )
+        assert.strictEqual((yield* store.listEntries(id)).length, 1)
+
+        const reused = yield* store
+          .updateWorkstream(key, { workstreamId: id, title: "x" })
+          .pipe(Effect.flip)
+        assert.deepInclude(reused, {
+          _tag: "IdempotencyKeyReused",
+          operation: "CreateWorkstream"
+        })
+        assert.strictEqual((yield* allChanges).headCursor, 2)
+
+        // A session's keys are its own: the same key is new there.
+        const sessionId = newSessionId()
+        const started = yield* store.createSessionWorkstream(key.key, sessionId, { title: "S" })
+        assert.notStrictEqual(started.workstream.id, id)
+        const other = yield* store.createSessionWorkstream(key.key, newSessionId(), { title: "T" })
+        assert.notStrictEqual(other.workstream.id, started.workstream.id)
+      })
+    )
+
+    it.effect("appends entries in log order, as they were written, never changed", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+        const bodies: ReadonlyArray<PersonEntryInput> = [note("**one**"), decision()]
+        const written = []
+        for (const body of bodies) {
+          written.push(
+            yield* store.writeEntry(fresh(), {
+              workstreamId: workstream.id,
+              author: engineer,
+              body
+            })
+          )
+        }
+        const entries = yield* store.listEntries(workstream.id)
+        assert.deepStrictEqual(
+          entries,
+          written.map(({ entry }) => entry)
+        )
+        assert.deepStrictEqual(entries[0]?.author, engineer)
+        assert.isUndefined(entries[0]?.session)
+        const page = yield* allChanges
+        assert.deepStrictEqual(changeTypes(page.changes), ["workstream", "entry", "entry"])
+        assert.deepStrictEqual(page.changes[2]?.change, { type: "entry", entry: entries[1]! })
+        assert.deepStrictEqual(
+          written.map(({ cursor }) => cursor),
+          [2, 3]
+        )
+      })
+    )
+
+    it.effect("takes only decisions of the same workstream as targets and supersedes", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const a = (yield* store.createWorkstream(fresh(), { title: "A" })).workstream.id
+        const b = (yield* store.createWorkstream(fresh(), { title: "B" })).workstream.id
+        const write = (workstreamId: WorkstreamId, body: PersonEntryInput) =>
+          store.writeEntry(fresh(), { workstreamId, author: engineer, body })
+        const aNote = (yield* write(a, note("n"))).entry.id
+        const aDecision = (yield* write(a, decision())).entry.id
+        const bDecision = (yield* write(b, decision())).entry.id
+        const missing = "01a27717-87aa-7000-8000-00000000ffff" as EntryId
+        const head = (yield* allChanges).headCursor
+        for (const [body, entryId, problem] of [
+          [review("approve", aDecision, missing), missing, "missing"],
+          [review("dispute", aNote), aNote, "not_a_decision"],
+          [review("approve", bDecision), bDecision, "other_workstream"],
+          [decision({ supersedes: [aNote] }), aNote, "not_a_decision"],
+          [decision({ supersedes: [bDecision] }), bDecision, "other_workstream"]
+        ] as const) {
+          const error = yield* write(a, body).pipe(Effect.flip)
+          assert.deepInclude(error, { _tag: "InvalidDecisionReference", entryId, problem })
+        }
+        assert.strictEqual((yield* allChanges).headCursor, head)
+        yield* write(a, review("approve", aDecision))
+      })
+    )
+
+    it.effect("derives each decision's status from the entries it lists", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sessionId = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("k", sessionId, { title: "W" })
+        const byAgent = (body: AgentEntryInput, key: string) =>
+          store.writeSessionEntry(key, {
+            session: { id: sessionId, turn: 1 },
+            agent: "claude",
+            workstreamId: workstream.id,
+            body
+          })
+        const first = (yield* byAgent(decision(), "d1")).entry.id
+        const second = (yield* byAgent(decision(), "d2")).entry.id
+        const disputed = yield* store.writeEntry(fresh(), {
+          workstreamId: workstream.id,
+          author: engineer,
+          body: review("dispute", first, second)
+        })
+        yield* store.writeEntry(fresh(), {
+          workstreamId: workstream.id,
+          author: engineer,
+          body: review("approve", second)
+        })
+        const replacement = (yield* byAgent(decision({ supersedes: [first] }), "d3")).entry.id
+        const states = deriveDecisionStates(yield* store.listEntries(workstream.id))
+        assert.deepStrictEqual(states.get(first), {
+          status: "superseded",
+          supersededBy: [replacement],
+          reviewedBy: [disputed.entry.id],
+          needsReview: false
+        })
+        assert.strictEqual(states.get(second)?.status, "approved")
+        assert.deepStrictEqual(states.get(replacement), {
+          status: "declared",
+          supersededBy: [],
+          reviewedBy: [],
+          needsReview: true
+        })
+      })
+    )
+
+    it.effect("lets an agent write only to its session's workstream", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sessionId = newSessionId()
+        const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
+        const write = (workstreamId: WorkstreamId, key: string) =>
+          store.writeSessionEntry(key, {
+            session: { id: sessionId, turn: 4 },
+            agent: "codex",
+            workstreamId,
+            body: { type: "report", text: "Done." }
+          })
+
+        const unattached = yield* write(other, "a").pipe(Effect.flip)
+        assert.deepInclude(unattached, { _tag: "SessionNotAttached", sessionId })
+
+        const started = yield* store.createSessionWorkstream("b", sessionId, { title: "Mine" })
+        const own = started.workstream.id
+        const elsewhere = yield* write(other, "c").pipe(Effect.flip)
+        assert.deepInclude(elsewhere, {
+          _tag: "NotSessionWorkstream",
+          sessionId,
+          workstreamId: other,
+          current: own
+        })
+
+        const written = yield* write(own, "d")
+        assert.deepStrictEqual(written.entry.author, { type: "agent", name: "codex" })
+        assert.deepStrictEqual(written.entry.session, { id: sessionId, turn: 4 })
+        assert.deepStrictEqual(yield* store.listEntries(other), [])
+
+        // No second workstream for it, and no attaching it elsewhere.
+        const again = yield* store
+          .createSessionWorkstream("e", sessionId, { title: "Again" })
+          .pipe(Effect.flip)
+        assert.deepInclude(again, {
+          _tag: "SessionAlreadyAttached",
+          sessionId,
+          workstreamId: own
+        })
+        const moved = yield* store.attachStartedSession("f", sessionId, other).pipe(Effect.flip)
+        assert.deepInclude(moved, { _tag: "SessionAlreadyAttached", workstreamId: own })
+
+        // Moved by the engineer, it writes to where it is now. A retry of a
+        // write made before the move is answered as it was.
+        yield* store.attachSession(fresh(), sessionId, other)
+        assert.deepStrictEqual(yield* write(own, "d"), written)
+        const stale = yield* write(own, "g").pipe(Effect.flip)
+        assert.deepInclude(stale, { _tag: "NotSessionWorkstream", current: other })
+        yield* write(other, "h")
+      })
+    )
+
+    it.effect("makes a workstream active when a session starts in it, and only then", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        for (const stage of ["backlog", "done"] as const) {
+          const { workstream } = yield* store.createWorkstream(fresh(), { title: stage, stage })
+          const sessionId = newSessionId()
+          yield* TestClock.adjust(10)
+          const started = yield* store.attachStartedSession(
+            `start-${stage}`,
+            sessionId,
+            workstream.id
+          )
+          assert.strictEqual(started.workstream.stage, "active")
+          assert.deepStrictEqual(started.attachment, {
+            sessionId,
+            workstreamId: workstream.id,
+            attachedAt: started.workstream.updatedAt
+          })
+          const { workstream: read } = yield* store.getWorkstream(workstream.id)
+          assert.deepStrictEqual(read, started.workstream)
+          const page = yield* allChanges
+          assert.deepStrictEqual(changeTypes(page.changes.slice(-2)), [
+            "session_attached",
+            "workstream"
+          ])
+          assert.strictEqual(started.cursor, page.headCursor)
+        }
+
+        // The engineer attaching a session leaves the stage as it is.
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "Later" })
+        yield* store.attachSession(fresh(), newSessionId(), workstream.id)
+        assert.strictEqual((yield* store.getWorkstream(workstream.id)).workstream.stage, "backlog")
+
+        // An agent's new workstream is active, with its session in it.
+        const sessionId = newSessionId()
+        const created = yield* store.createSessionWorkstream("new", sessionId, { title: "New" })
+        assert.strictEqual(created.workstream.stage, "active")
+        assert.deepStrictEqual(yield* store.findSessionWorkstream(sessionId), created.workstream)
+      })
+    )
+
+    it.effect("attaches, moves and detaches a session, in one workstream at a time", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const a = (yield* store.createWorkstream(fresh(), { title: "A" })).workstream
+        const b = (yield* store.createWorkstream(fresh(), { title: "B" })).workstream
+        const sessionId = newSessionId()
+        assert.isNull(yield* store.findSessionWorkstream(sessionId))
+
+        const attached = yield* store.attachSession(fresh(), sessionId, a.id)
+        // Already there: nothing changes, and it answers with that cursor.
+        assert.deepStrictEqual(yield* store.attachSession(fresh(), sessionId, a.id), attached)
+        assert.strictEqual((yield* allChanges).headCursor, attached.cursor)
+
+        yield* TestClock.adjust(7)
+        const moved = yield* store.attachSession(fresh(), sessionId, b.id)
+        assert.deepStrictEqual(yield* store.findSessionWorkstream(sessionId), b)
+        assert.deepStrictEqual((yield* store.getWorkstream(a.id)).sessions, [])
+        assert.deepStrictEqual((yield* store.getWorkstream(b.id)).sessions, [moved.attachment])
+        const { changes } = yield* allChanges
+        assert.deepStrictEqual(changes.at(-1)?.change, {
+          type: "session_attached",
+          attachment: moved.attachment,
+          movedFrom: a.id
+        })
+
+        const detached = yield* store.detachSession(fresh(), sessionId)
+        assert.deepStrictEqual((yield* allChanges).changes.at(-1), {
+          cursor: detached.cursor,
+          timestamp: 7,
+          change: { type: "session_detached", sessionId, workstreamId: b.id }
+        })
+        assert.isNull(yield* store.findSessionWorkstream(sessionId))
+        const again = yield* store.detachSession(fresh(), sessionId).pipe(Effect.flip)
+        assert.deepInclude(again, { _tag: "SessionNotAttached", sessionId })
+
+        const missing = WorkstreamId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
+        for (const call of [
+          store.attachSession(fresh(), sessionId, missing),
+          store.attachStartedSession("x", sessionId, missing)
+        ]) {
+          assert.strictEqual((yield* Effect.flip(call))._tag, "WorkstreamNotFound")
+        }
+      })
+    )
+  })
+}

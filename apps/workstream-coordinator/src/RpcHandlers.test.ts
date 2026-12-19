@@ -1,43 +1,94 @@
+import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import packageJson from "../package.json" with { type: "json" }
+import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import {
   ClientRpcHandlersLive,
   ClientServerRpcs,
   ManagerRpcHandlersLive,
   ManagerServerRpcs
 } from "./RpcHandlers.ts"
+import { newSessionId, storesOn } from "./test/TestStores.ts"
 
 const expected = { status: "ok", version: packageJson.version }
 const defects = HideDefects.layer("Workstream Coordinator")
-const clientHandlers = ClientRpcHandlersLive.pipe(
+const config = Layer.succeed(
+  CoordinatorConfig,
+  CoordinatorConfig.of({ port: 0, allowedOrigins: [], dataDir: "/unused", engineerName: "Ada" })
+)
+const handlers = Layer.mergeAll(ClientRpcHandlersLive, ManagerRpcHandlersLive).pipe(
   Layer.provideMerge(Shutdown.layer("Workstream Coordinator")),
-  Layer.provideMerge(defects)
+  Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" }))),
+  Layer.provideMerge(Layer.mergeAll(defects, config))
 )
 
 describe("Coordinator RPC handlers", () => {
-  it.effect("Health on the client group", () =>
+  it.effect("Health on both groups, and Shutdown requests a stop", () =>
     Effect.gen(function* () {
       const client = yield* RpcTest.makeClient(ClientServerRpcs)
+      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
       assert.deepStrictEqual(yield* client.Health(), expected)
-    }).pipe(Effect.provide(clientHandlers))
-  )
-
-  it.effect("Health on the Agent Manager group", () =>
-    Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ManagerServerRpcs)
-      assert.deepStrictEqual(yield* client.Health(), expected)
-    }).pipe(Effect.provide([ManagerRpcHandlersLive, defects]))
-  )
-
-  it.effect("Shutdown requests a stop", () =>
-    Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ClientServerRpcs)
+      assert.deepStrictEqual(yield* manager.Health(), expected)
       const shutdown = yield* Shutdown
       assert.deepStrictEqual(yield* client.Shutdown(), {})
       yield* shutdown.requested
-    }).pipe(Effect.provide(clientHandlers))
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("writes as the engineer on the client group, and as the agent for a session", () =>
+    Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(ClientServerRpcs)
+      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const sessionId = newSessionId()
+      const started = yield* manager.CreateSessionWorkstream({
+        sessionId,
+        title: "From a session",
+        idempotencyKey: "k"
+      })
+      const workstreamId = started.workstream.id
+      const decision = yield* manager.WriteSessionEntry({
+        session: { id: sessionId, turn: 2 },
+        agent: "claude",
+        workstreamId,
+        entry: {
+          type: "decision",
+          choice: "c",
+          optionsRejected: "",
+          rationale: "r",
+          authority: "own-call",
+          needsReview: true,
+          supersedes: [],
+          links: []
+        },
+        idempotencyKey: "decide"
+      })
+      const approval = yield* client.WriteEntry({
+        workstreamId,
+        entry: { type: "review", verdict: "approve", targets: [decision.entry.id], text: "" },
+        idempotencyKey: "k"
+      })
+      assert.deepStrictEqual(approval.entry.author, { type: "person", name: "Ada" })
+      assert.deepStrictEqual(decision.entry.author, { type: "agent", name: "claude" })
+      const { entries } = yield* manager.ListEntries({ sessionId, workstreamId })
+      assert.deepStrictEqual(entries, [decision.entry, approval.entry])
+      assert.deepStrictEqual(yield* client.FindSessionWorkstream({ sessionId }), {
+        workstream: started.workstream
+      })
+
+      const page = yield* client.ReadChanges({ afterCursor: 1, limit: 5000 })
+      assert.strictEqual(page.headCursor, approval.cursor)
+      assert.deepStrictEqual(
+        page.changes.map(({ change }) => change.type),
+        ["session_attached", "entry", "entry"]
+      )
+      const live = yield* client.Changes({ afterCursor: 2 }).pipe(Stream.take(2), Stream.runCollect)
+      assert.deepStrictEqual(
+        [...live].map(({ cursor }) => cursor),
+        [3, 4]
+      )
+    }).pipe(Effect.provide(handlers))
   )
 })

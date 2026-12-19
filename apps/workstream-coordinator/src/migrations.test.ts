@@ -1,38 +1,62 @@
-import { PgliteClient } from "@effect/sql-pglite"
-import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, layer } from "@effect/vitest"
-import { Effect, type Layer, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { runMigrations } from "./migrations.ts"
-
-// The same migrations, on both of the Coordinator's dialects. PGlite runs
-// Postgres in-process, so this needs no Postgres server (decision 0020).
-const dialects: ReadonlyArray<readonly [string, Layer.Layer<SqlClient.SqlClient, unknown>]> = [
-  ["SQLite", SqliteClient.layer({ filename: ":memory:" })],
-  ["Postgres (PGlite)", PgliteClient.layer()]
-]
+import { dialects } from "./test/Dialects.ts"
 
 // The migrator's bookkeeping table: one row per applied migration.
 const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.String })
 
+// The same migrations, on both of the Coordinator's dialects.
 for (const [name, client] of dialects) {
   layer(client, { timeout: 30_000 })(name, (it) => {
-    it.effect("runs the migrator and creates its bookkeeping table", () =>
+    it.effect("applies every migration once", () =>
       Effect.gen(function* () {
-        // No migrations yet, so nothing is applied.
-        assert.deepStrictEqual(yield* runMigrations, [])
-
-        // The table exists (the query would fail otherwise) and is empty.
+        assert.deepStrictEqual(yield* runMigrations, [[1, "workstreams"]])
         const sql = yield* SqlClient.SqlClient
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
           Result: AppliedMigration,
           execute: () => sql`SELECT migration_id, name FROM effect_sql_migrations`
         })
-        assert.deepStrictEqual(yield* applied(undefined), [])
-
+        assert.deepStrictEqual(yield* applied(undefined), [
+          { migration_id: 1, name: "workstreams" }
+        ])
         // Running again is a no-op.
         assert.deepStrictEqual(yield* runMigrations, [])
+      })
+    )
+
+    it.effect("refuses to change or delete an entry or a change", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1700000000000, '{}')`
+        yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES ('w', 't', '', 'backlog', '[]', 1, 1)
+        `
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES ('e', 'w', 'note', 1, '{}')
+        `
+        for (const statement of [
+          sql`UPDATE entries SET entry_json = '[]'`,
+          sql`DELETE FROM entries`,
+          sql`UPDATE changes SET change_json = '[]'`,
+          sql`DELETE FROM changes`
+        ]) {
+          const error = yield* Effect.flip(statement)
+          assert.match(String(error.reason.cause), /rows are never changed/)
+        }
+        const Row = Schema.Struct({ created_at: Schema.Number, entry_json: Schema.String })
+        const rows = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Row,
+          execute: () =>
+            sql`SELECT c.created_at, e.entry_json FROM entries e JOIN changes c ON c.cursor = e.cursor`
+        })(undefined)
+        // A millisecond timestamp past 32 bits comes back as a number on both.
+        assert.deepStrictEqual(rows, [{ created_at: 1700000000000, entry_json: "{}" }])
       })
     )
   })

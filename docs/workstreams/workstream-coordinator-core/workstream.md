@@ -52,6 +52,19 @@ Recorded as the epic goes, for the operator's review at the end:
 
 - **Shared local server.** One Node package owns the guard and startup. The
   Agent Manager keeps its 0.1 proof exchange for older clients: 0009.
+- **Records on the wire.** Workstreams, entries with a body per kind, links as
+  structs, Markdown text; open values when read and closed when written; a
+  change log that carries full states: 0010.
+- **Derived decision status.** One pure function in the protocol; a person's
+  decision is born approved, the latest review by a person wins, superseded is
+  final: 0011.
+- **The Coordinator's store.** Millisecond BIGINT timestamps, one gapless change
+  log locked on Postgres, entries and changes refused updates by triggers,
+  idempotency keys scoped to the engineer or a session: 0012.
+- **Sessions and the agent's limits.** Only a session's start makes a workstream
+  active; an agent writes only to the workstream its session is in now, and
+  cannot move a session; references stay within a workstream: 0013.
+- **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014.
 
 ## Steps
 
@@ -93,6 +106,12 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A backup command for the Coordinator,** a consistent copy of its database
   through SQLite's `backup()`, since once the markdown is deleted that file is
   the only copy of the record.
+- **A done workstream made active again by a new prompt** to a session in it, if
+  the engineer wants it: the Coordinator needs to hear of the prompt (0013).
+- **Paging `ListEntries`** for a workstream with thousands of entries; it
+  returns them all.
+- **The engineer's name as a setting in the app,** stored by the Coordinator,
+  with a rule for entries written under an old name (0014).
 - **Session titles written by a model,** as a setting, for Claude and Codex both
   (0005).
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
@@ -101,4 +120,6 @@ Recorded as the epic goes, for the operator's review at the end:
   events and subscriptions; link metadata from integrations (0001).
 - **Epic 7:** the team Coordinator on Postgres, transcripts saved to the
   Coordinator, a Coordinator on another machine and how a remote Agent Manager
-  authenticates to it (0001, 0004).
+  authenticates to it (0001, 0004). On `@effect/sql-pg`, `pg` must parse `int8`
+  as a number, and the change log's lock serializes every write (0012); the
+  engineer becomes a real identity (0014).

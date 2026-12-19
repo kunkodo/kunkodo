@@ -9,9 +9,11 @@ import {
   ClientCoordinatorRpcs,
   desktopOrigin,
   ManagerCoordinatorRpcs,
-  rpcSubprotocol
+  deriveDecisionStates,
+  rpcSubprotocol,
+  SessionId
 } from "@kunkodo/protocol"
-import { Effect, FileSystem, Layer, Redacted } from "effect"
+import { Effect, Fiber, FileSystem, Layer, Redacted, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient } from "effect/rpc"
 import { Socket } from "effect/socket"
@@ -221,4 +223,87 @@ it.live("fails a second start on the database lock before recreating the token",
     const proof = yield* proofFor(first, token)
     assert.strictEqual((yield* requestTo(first, proof)).status, 101)
   }).pipe(Effect.provide([NodeFileSystem.layer, CryptoLive]))
+)
+
+it.live("keeps workstreams, entries and sessions, and feeds every change, across a restart", () =>
+  Effect.gen(function* () {
+    const root = yield* tempRoot
+    const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
+    const written = yield* Effect.gen(function* () {
+      const server = yield* start(root)
+      // A client of each group, each on its own connection.
+      return yield* Effect.gen(function* () {
+        const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+        return yield* Effect.gen(function* () {
+          const manager = yield* RpcClient.make(ManagerCoordinatorRpcs)
+          const { workstream } = yield* client.CreateWorkstream({
+            title: "End to end",
+            brief: "Through the *built* server.",
+            idempotencyKey: "create"
+          })
+          assert.strictEqual(workstream.stage, "backlog")
+          // The live feed, from the start, while the rest is written.
+          const feed = yield* client
+            .Changes({})
+            .pipe(Stream.take(4), Stream.runCollect, Effect.forkChild)
+          const started = yield* manager.AttachStartedSession({
+            sessionId,
+            workstreamId: workstream.id,
+            idempotencyKey: "start"
+          })
+          assert.strictEqual(started.workstream.stage, "active")
+          const decision = yield* manager.WriteSessionEntry({
+            session: { id: sessionId, turn: 1 },
+            agent: "codex",
+            workstreamId: workstream.id,
+            entry: {
+              type: "decision",
+              choice: "Keep it.",
+              optionsRejected: "",
+              rationale: "It works.",
+              authority: "own-call",
+              needsReview: true,
+              supersedes: [],
+              links: []
+            },
+            idempotencyKey: "decide"
+          })
+          const changes = [...(yield* Fiber.join(feed))]
+          assert.deepStrictEqual(
+            changes.map(({ cursor, change }) => [cursor, change.type]),
+            [
+              [1, "workstream"],
+              [2, "session_attached"],
+              [3, "workstream"],
+              [4, "entry"]
+            ]
+          )
+          return { workstreamId: workstream.id, decision: decision.entry }
+        }).pipe(Effect.provide(rpcOn(server, "/rpc/manager")))
+      }).pipe(Effect.provide(rpcOn(server, "/rpc/client")))
+      // Killed, not stopped: what was answered is on disk.
+    }).pipe(Effect.scoped)
+
+    // A second start reads what the first wrote, and goes on from it.
+    const server = yield* start(root)
+    yield* Effect.gen(function* () {
+      const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+      const review = yield* client.WriteEntry({
+        workstreamId: written.workstreamId,
+        entry: { type: "review", verdict: "approve", targets: [written.decision.id], text: "" },
+        idempotencyKey: "approve"
+      })
+      assert.strictEqual(review.cursor, 5)
+      const { entries } = yield* client.ListEntries({ workstreamId: written.workstreamId })
+      assert.deepStrictEqual(entries, [written.decision, review.entry])
+      const statuses = deriveDecisionStates(entries)
+      assert.strictEqual(statuses.get(written.decision.id)?.status, "approved")
+      const page = yield* client.ReadChanges({ afterCursor: 3, limit: 10 })
+      assert.deepStrictEqual(
+        page.changes.map(({ cursor }) => cursor),
+        [4, 5]
+      )
+      assert.strictEqual(page.headCursor, 5)
+    }).pipe(Effect.provide(rpcOn(server, "/rpc/client")), Effect.scoped)
+  })
 )

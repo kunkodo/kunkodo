@@ -92,4 +92,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   was sent before it is every session there is, and a client drops any other. A
   session that changed while the client caught up can come right after
   `caught_up` instead, so one that was dropped for it is back at once.
+- **Workstream Coordinator** (`Workstream.ts`, `DecisionStatus.ts`,
+  `CoordinatorErrors.ts`; workstream-coordinator-core 0010–0013): what is read
+  is open (an entry of an unknown kind or a change of an unknown type decodes to
+  `type: "unknown"`, which a client skips while advancing its cursor), and what
+  is written is closed (`PersonEntryInput`, `AgentEntryInput`). The change log
+  carries full states, so a client that reads it from 0 needs no other call.
+  Every write takes an idempotency key and answers with the cursor of its last
+  change. A decision's status is never sent: compute it with
+  `deriveDecisionStates`, from the entries in log order.
 - **Tests:** each schema round-trips through JSON.
