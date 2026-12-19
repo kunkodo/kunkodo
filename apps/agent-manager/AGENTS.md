@@ -579,11 +579,12 @@ its client (client decision 0002). Settings come from `Config`
     `ask`, `run <command>`, `recall`, or `mcp <tool> <json>`, which calls a tool
     of the MCP server in its thread config, with its headers, and answers with
     what the tool said. A tool that writes is first asked about, as Codex does
-    with approval mode `writes`, or refused under the approval policy `never`.
-    It refuses a thread without that server, starts it as Codex does, and
-    reports whether it did. It lists two models. A request that it does not
-    know, or one that the driver must not make (`forbid`), fails the test. When
-    `CodexDriver` comes to use more of the protocol, add that to the fake too.
+    with approval mode `writes`; under the approval policy `never` it is refused
+    in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
+    refuses a thread without that server, starts it as Codex does, and reports
+    whether it did. It lists two models. A request that it does not know, or one
+    that the driver must not make (`forbid`), fails the test. When `CodexDriver`
+    comes to use more of the protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is

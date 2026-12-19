@@ -30,6 +30,7 @@ import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
 import { endingSession } from "../support/LiveCleanUp.ts"
+import { isExpectedNote } from "../support/LiveMcp.ts"
 import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
@@ -278,10 +279,10 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const request = asked.at(-1)?.update
         yield* unexpectedQuestion(client, asked.at(-1))
         assert(request?.sessionUpdate === "permission_request", "the write did not ask")
-        const writes =
-          request.request.title === "Write a note in this session's workstream?"
-            ? request.request.options.find(({ kind }) => kind === "allow_once")
-            : undefined
+        // Only the very note asked for, never by its title alone.
+        const writes = isExpectedNote(request.request, workstreamId, code)
+          ? request.request.options.find(({ kind }) => kind === "allow_once")
+          : undefined
         yield* answer(client, request.request, writes?.optionId)
         assert.isTrue(writes !== undefined, "rejected a request that was not expected")
         const log = [

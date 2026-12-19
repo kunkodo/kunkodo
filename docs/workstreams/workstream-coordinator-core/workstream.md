@@ -133,8 +133,7 @@ Recorded as the epic goes, for the operator's review at the end:
   agents, beside the engineer's notice (0019).
 - **Live runs of the MCP tools** for both agents (the cases in
   `apps/agent-manager/e2e/live/Server.test.ts`), with step 8's live runs; and
-  what Codex's Full access and Claude's Plan mode do with a Kunkodo write
-  (0019).
+  what Claude's Plan mode does with a Kunkodo write (0019).
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
   the stale status (0001).
 - **Epic 5:** finding, pointer and handoff entries derived from the tool log;

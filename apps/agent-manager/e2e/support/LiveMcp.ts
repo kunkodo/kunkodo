@@ -6,6 +6,7 @@ import { Context, Effect, Layer, Redacted } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { HttpRouter, HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
+import type { PermissionRequest } from "@kunkodo/protocol"
 import { createServer } from "node:http"
 import { type KunkodoEndpoint, mcpPath } from "../../src/AgentMcp.ts"
 
@@ -28,3 +29,29 @@ export const emptyKunkodo = Effect.gen(function* () {
     token: Redacted.make("live-test")
   } satisfies KunkodoEndpoint
 })
+
+const noteFields = new Set(["workstreamId", "text", "idempotencyKey"])
+
+/**
+ * Whether a permission request is for exactly the note a live test asked for:
+ * Kunkodo's `write_note`, to that workstream, with that very text, and
+ * nothing else. Only such a request may be allowed: the call runs on the
+ * engineer's record. Both agents name the call `mcp__kunkodo__write_note`.
+ */
+export const isExpectedNote = (
+  { subject }: Pick<PermissionRequest, "subject">,
+  workstreamId: string,
+  text: string
+) => {
+  if (subject.type !== "tool_call") return false
+  const { name, rawInput } = subject.toolCall
+  if (name !== "mcp__kunkodo__write_note") return false
+  if (typeof rawInput !== "object" || rawInput === null || Array.isArray(rawInput)) return false
+  const input = rawInput as Record<string, unknown>
+  return (
+    Object.keys(input).every((key) => noteFields.has(key)) &&
+    input.workstreamId === workstreamId &&
+    input.text === text &&
+    (input.idempotencyKey === undefined || typeof input.idempotencyKey === "string")
+  )
+}

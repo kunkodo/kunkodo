@@ -439,6 +439,22 @@ e2e(
       assert.strictEqual(asked.length, before)
       assert.strictEqual((yield* coordinator.ListEntries({ workstreamId: own })).entries.length, 2)
 
+      // With full access nobody is asked, as Codex runs an MCP call under the
+      // policy `never` with no sandbox: the write runs.
+      yield* client.SetSessionConfig({
+        sessionId: session.id,
+        configId: "mode",
+        value: "full-access"
+      })
+      const unrestricted = yield* mcp("write_note", { workstreamId: own, text: "Full access" })
+      assert.notMatch(unrestricted, /^error:/)
+      assert.strictEqual(asked.length, before)
+      const afterAll = (yield* coordinator.ListEntries({ workstreamId: own })).entries
+      assert.deepStrictEqual(
+        afterAll.map(({ body }) => (body.type === "note" ? body.text : body.type)),
+        ["Found it", "decision", "Full access"]
+      )
+
       // The token it was given, which only its own process has.
       const opened = place.codex
         .journal()

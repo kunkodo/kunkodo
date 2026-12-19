@@ -12,7 +12,8 @@
 //   finds in its thread config, with the arguments, and answers with what the
 //   tool answered (`error: ` before it when the tool failed). As Codex does
 //   with the approval modes it is given, a tool that writes is first asked
-//   about, or refused under the approval policy `never`.
+//   about; under the approval policy `never` it is refused in a sandbox and
+//   runs unasked with full access.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -44,6 +45,7 @@ interface Message {
     readonly model?: string
     readonly config?: Record<string, unknown>
     readonly approvalPolicy?: string
+    readonly sandboxPolicy?: { readonly type?: string }
     readonly approvalsReviewer?: string
     readonly sandbox?: string
     readonly cwd?: string
@@ -123,6 +125,13 @@ interface Mcp {
 let mcp: Mcp | undefined
 /** The approval policy of the turn, as the driver last gave it. */
 let approvalPolicy: string | undefined
+/** The kind of sandbox, as the thread was opened with it or a turn changed it. */
+let sandbox: string | undefined
+const sandboxTypes: Record<string, string> = {
+  "read-only": "readOnly",
+  "workspace-write": "workspaceWrite",
+  "danger-full-access": "dangerFullAccess"
+}
 /** What Codex runs without asking, with the approval mode `writes` (0019). */
 const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
 
@@ -363,7 +372,13 @@ async function callTool(current: Turn, tool: string, args: string) {
   try {
     if (!mcp) throw new Error("There is no Kunkodo MCP server")
     let complete: ((said: string) => void) | undefined
-    if (!kunkodoReads.has(tool)) {
+    // As Codex 0.177.4 does: under `never` with no sandbox a call runs
+    // unasked (codex-mcp `mcp_permission_prompt_is_auto_approved`); under
+    // `never` in a sandbox, one that needs approval is refused.
+    if (
+      !kunkodoReads.has(tool) &&
+      !(approvalPolicy === "never" && sandbox === "dangerFullAccess")
+    ) {
       if (approvalPolicy === "never")
         throw new Error("MCP tool call requires approval, but approval policy is never")
       complete = await approved(current, tool, JSON.parse(args))
@@ -481,6 +496,7 @@ function open(id: string, resumed: boolean, params: Params) {
     if (params.config?.[`mcp_servers.kunkodo.tools.${tool}.approval_mode`] !== "approve")
       throw forbid(`Kunkodo's ${tool} left to ask for approval`)
   approvalPolicy = params.approvalPolicy
+  sandbox = sandboxTypes[params.sandbox ?? ""] ?? "workspaceWrite"
   mcp = { url, headers: headers as Record<string, string> }
   const server = mcp
   // As Codex reports the start of each server, after the thread has opened.
@@ -498,7 +514,7 @@ function open(id: string, resumed: boolean, params: Params) {
     model: params.model ?? "fake-model",
     approvalPolicy: params.approvalPolicy,
     approvalsReviewer: params.approvalsReviewer,
-    sandbox: { type: params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }
+    sandbox: { type: sandbox }
   }
 }
 
@@ -567,6 +583,7 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
       if (turn) throw forbid("a turn while another runs")
       if (params.approvalsReviewer !== "user") throw forbid("a reviewer other than the user")
       if (params.approvalPolicy) approvalPolicy = params.approvalPolicy
+      if (params.sandboxPolicy?.type) sandbox = params.sandboxPolicy.type
       const prompt = textOf(params.input, "text")
       const earlier = history(id)
       keep(id, { kind: "prompt", text: prompt })

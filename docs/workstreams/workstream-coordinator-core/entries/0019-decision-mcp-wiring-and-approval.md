@@ -48,7 +48,10 @@ before. The server is named `kunkodo` for both.
   written. What each approval mode does was read in Codex's source
   (`core/src/mcp_tool_call.rs` on `main`): `writes` asks for any tool not
   annotated read-only, `approve` never asks, and under the approval policy
-  `never` a call that needs approval is refused.
+  `never` a call that needs approval is refused, except with unrestricted disk
+  access, where it runs without asking (`mcp_permission_prompt_is_auto_approved`
+  in `codex-rs/codex-mcp/src/mcp/mod.rs`, and its caller in
+  `core/src/mcp_tool_call.rs`, at the tag `rust-v0.177.4`).
 
 **Only Kunkodo's reads are approved for the session, for both agents:**
 `list_workstreams`, `get_workstream` and `get_session_workstream`. Claude gets
@@ -65,7 +68,7 @@ for MCP tools that change something:
 | Claude Don't ask               | refused, unless the engineer's rules |
 | Codex Workspace, never ask     | refused (policy `never`)             |
 | Claude Full access             | runs                                 |
-| Codex Full access              | Codex's own rule for policy `never`  |
+| Codex Full access              | runs (policy `never`, no sandbox)    |
 
 Claude's modes treat an MCP tool outside `allowedTools` as they treat any tool;
 Codex asks through `writes` because the tools' own annotations (non-destructive,
@@ -126,7 +129,5 @@ timeout, approvals and failure notice for both. Writes follow the mode the
 engineer chose, as every other change does, so the modes keep their promises.
 The notices close the gap 0016 found in Codex, where a missing tool is silent.
 
-**Known limits:** in Codex's Full access, whether a write runs unasked depends
-on a rule of Codex's (`mcp_permission_prompt_is_auto_approved`) that was not
-read; Claude's Full access runs it. The live MCP runs of step 8 settle it. How
-Claude's Plan mode treats an MCP write was not run live either.
+**Known limit:** how Claude's Plan mode treats a Kunkodo write was not run live;
+step 8's live runs settle it.
