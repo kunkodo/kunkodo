@@ -101,4 +101,10 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   Every write takes an idempotency key and answers with the cursor of its last
   change. A decision's status is never sent: compute it with
   `deriveDecisionStates`, from the entries in log order.
+- **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
+  workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
+  and defaults to `url` or `path` for a link written without one; write it as
+  `LinkInput`, which reads a forge item's `forge` from the target and drops any
+  the client sent. Build one with `makeLink`, which recognises a GitHub or Gitea
+  address when no kind is given. Recognition is pure and fetches nothing.
 - **Tests:** each schema round-trips through JSON.

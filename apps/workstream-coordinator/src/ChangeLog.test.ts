@@ -19,7 +19,10 @@ const bytesOf = (value: unknown) => utf8.encode(JSON.stringify(value)).length
 
 // What JSON writes as six bytes, for each character.
 const worst = (length: number) => "\u0001".repeat(length)
+// A kind this version does not know is kept as written, so it may be as long
+// as the protocol allows; a forge item's repository is only ever ASCII.
 const links = Array.from({ length: maxListLength }, () => ({
+  kind: worst(100),
   target: worst(2048),
   label: worst(200)
 }))

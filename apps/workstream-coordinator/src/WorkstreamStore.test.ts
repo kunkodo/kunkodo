@@ -8,6 +8,7 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Layer, Stream } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
@@ -70,13 +71,27 @@ for (const [name, client] of dialects) {
         const edited = yield* store.updateWorkstream(fresh(), {
           workstreamId: created.workstream.id,
           stage: "done",
-          links: [{ target: "docs/x.md", label: "x" }]
+          links: [
+            { kind: "path", target: "docs/x.md", label: "x" },
+            {
+              kind: "pull-request",
+              target: "https://github.com/a/b/pull/3",
+              forge: { provider: "github", repo: "a/b", number: 3 }
+            }
+          ]
         })
         assert.strictEqual(edited.cursor, 2)
         assert.deepStrictEqual(edited.workstream, {
           ...created.workstream,
           stage: "done",
-          links: [{ target: "docs/x.md", label: "x" }],
+          links: [
+            { kind: "path", target: "docs/x.md", label: "x" },
+            {
+              kind: "pull-request",
+              target: "https://github.com/a/b/pull/3",
+              forge: { provider: "github", repo: "a/b", number: 3 }
+            }
+          ],
           updatedAt: 1_700_000_000_005
         })
         const second = yield* store.createWorkstream(fresh(), {
@@ -102,6 +117,24 @@ for (const [name, client] of dialects) {
           .pipe(Effect.flip)
         assert.strictEqual(error._tag, "WorkstreamNotFound")
         assert.strictEqual((yield* allChanges).headCursor, 3)
+      })
+    )
+
+    // 0026: no migration rewrites them; entries and changes cannot be rewritten.
+    it.effect("reads links stored before links had a kind as a url or a path", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sql = yield* SqlClient.SqlClient
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "Old" })
+        const old = JSON.stringify([
+          { target: "https://github.com/a/b/pull/3", label: "PR" },
+          { target: "docs/a.md" }
+        ])
+        yield* sql`UPDATE workstreams SET links_json = ${old} WHERE id = ${workstream.id}`
+        assert.deepStrictEqual((yield* store.getWorkstream(workstream.id)).workstream.links, [
+          { kind: "url", target: "https://github.com/a/b/pull/3", label: "PR" },
+          { kind: "path", target: "docs/a.md" }
+        ])
       })
     )
 

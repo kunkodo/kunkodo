@@ -1,5 +1,5 @@
 import type { CoordinatorClient } from "@kunkodo/client"
-import { StoreError } from "@kunkodo/protocol"
+import { makeLink, StoreError } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
@@ -17,6 +17,7 @@ import {
   workstream,
   workstreams
 } from "../test/workstreamFixtures.ts"
+import { workstreamId } from "../test/fakeCoordinator.ts"
 import { WorkstreamPage } from "./WorkstreamPage.tsx"
 
 const projects = [project(1, { name: "kunkodo" })]
@@ -256,7 +257,7 @@ Editing.test(
         workstreams: [
           {
             ...coreWorkstream,
-            links: Array.from({ length: 99 }, (_, i) => ({ target: `link-${i}` }))
+            links: Array.from({ length: 99 }, (_, i) => ({ kind: "path", target: `link-${i}` }))
           },
           ...workstreams.slice(1)
         ]
@@ -301,6 +302,42 @@ Editing.test(
     const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
     await within(sidebar).findByRole("link", { name: "Coordinator core" })
     await expect(stageControl(canvas)).toHaveTextContent("Active")
+  }
+)
+
+Editing.test(
+  "detects a link's kind from its address, and keeps a kind the engineer chose",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    const kind = canvas.getByRole("combobox", { name: "Link 3: kind" })
+    await expect(kind).toHaveTextContent("Detect")
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "https://gitea.example.test/team/app/pulls/9"
+    )
+    await expect(kind).toHaveTextContent("Detect: Pull request")
+    // A stored link that its address would detect as it is says Detect too.
+    await expect(canvas.getByRole("combobox", { name: "Link 1: kind" })).toHaveTextContent(
+      "Detect: Pull request"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 4: address or path" }),
+      "https://github.com/kunkodo/kunkodo/issues/3"
+    )
+    const chosen = canvas.getByRole("combobox", { name: "Link 4: kind" })
+    await userEvent.click(chosen)
+    await userEvent.click(
+      await within(chosen.ownerDocument.body).findByRole("option", { name: "Web page" })
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await expect(await within(links).findByText("team/app#9")).toHaveClass("font-mono")
+    // Kept as a web page: shown by its address, not as an issue.
+    await expect(
+      within(links).getByRole("button", { name: "https://github.com/kunkodo/kunkodo/issues/3" })
+    ).toBeInTheDocument()
   }
 )
 
@@ -586,6 +623,76 @@ StageUnconfirmedWhileFeedsCatchUp.test(
   }
 )
 
+const everyKind = {
+  ...coreWorkstream,
+  links: [
+    makeLink({ target: "https://github.com/kunkodo/kunkodo/pull/5", label: "The pull request" }),
+    makeLink({ target: "https://gitea.example.test/team/app/issues/12" }),
+    makeLink({ target: "https://github.com/kunkodo/kunkodo/commit/a314c78d0e2f" }),
+    makeLink({ target: "https://example.test/design", label: "Design notes" }),
+    makeLink({ target: "packages/protocol/src/Workstream.ts" }),
+    makeLink({ target: workstreams[4]!.id, kind: "workstream" }),
+    makeLink({ target: entryId(8), kind: "entry", label: "The feed decision" }),
+    makeLink({ target: entryId(3), kind: "entry" }),
+    // Not in this Coordinator's record: named by the end of its id.
+    makeLink({ target: workstreamId(99), kind: "workstream" }),
+    // Written before links had a kind: a web page, as it was then.
+    { kind: "url", target: "https://github.com/kunkodo/kunkodo/issues/4" },
+    // A kind from a later version: its label and target.
+    { kind: "dataset", target: "s3://benchmarks/runs/42", label: "Benchmark run" }
+  ]
+}
+
+/**
+ * A link of every kind, each with its icon: forge items by repository and
+ * number or short sha, a workstream and entries by their titles, one not
+ * known yet, an old link and a later version's kind by their targets.
+ */
+export const LinksOfEveryKind = meta.story({
+  ...appStory,
+  parameters: { app: at({ workstreams: [everyKind, ...workstreams.slice(1)] }) },
+  async play({ canvas }) {
+    await heading(canvas)
+    const links = canvas.getByRole("list", { name: "Links" })
+    await within(links).findByRole("link", { name: "The feed decision" })
+  }
+})
+
+LinksOfEveryKind.test(
+  "names each kind for a screen reader, and goes to a linked workstream and entry",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const links = canvas.getByRole("list", { name: "Links" })
+    const items = within(links).getAllByRole("listitem")
+    await expect(items.map((item) => item.textContent)).toEqual([
+      "Pull request: The pull requestkunkodo/kunkodo#5",
+      "Issue: team/app#12",
+      "Commit: kunkodo/kunkodo@a314c78",
+      "Web page: Design noteshttps://example.test/design",
+      "Path: packages/protocol/src/Workstream.ts",
+      "Workstream: Agent Manager core",
+      "Entry: The feed decisionFollow the Coordinator's change feed",
+      "Entry: Keep millisecond timestamps",
+      `Workstream: Workstream …${workstreamId(99).slice(-8)}`,
+      "Web page: https://github.com/kunkodo/kunkodo/issues/4",
+      "dataset: Benchmark runs3://benchmarks/runs/42"
+    ])
+    await expect(within(links).getByRole("link", { name: "The feed decision" })).toHaveAttribute(
+      "href",
+      `/workstreams/${coreWorkstream.id}#entry-${entryId(8)}`
+    )
+    await userEvent.click(within(links).getByRole("button", { name: "The pull request" }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", {
+      name: "Open external link?"
+    })
+    await expect(dialog).toHaveTextContent("https://github.com/kunkodo/kunkodo/pull/5")
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    await userEvent.click(within(links).getByRole("link", { name: "Agent Manager core" }))
+    await canvas.findByRole("heading", { name: "Agent Manager core", level: 1 })
+  }
+)
+
 /** A workstream just created: no sessions, nothing in the log. */
 export const Empty = meta.story({
   ...appStory,
@@ -772,7 +879,7 @@ LongTitle.test("wraps within the page's column", noSnapshot, async ({ canvas }) 
 const untidy = {
   ...coreWorkstream,
   title: `  ${coreWorkstream.title} `,
-  links: [{ target: "docs/a.md", label: "" }]
+  links: [{ kind: "path", target: "docs/a.md", label: "" }]
 }
 
 Editing.test(
@@ -790,7 +897,7 @@ Editing.test(
       workstream: {
         ...untidy,
         title: "Renamed elsewhere",
-        links: [{ target: "docs/b.md" }],
+        links: [{ kind: "path", target: "docs/b.md" }],
         updatedAt: now + 1
       }
     })

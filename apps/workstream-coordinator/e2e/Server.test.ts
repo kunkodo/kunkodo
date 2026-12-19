@@ -10,6 +10,7 @@ import {
   desktopOrigin,
   ManagerCoordinatorRpcs,
   deriveDecisionStates,
+  makeLink,
   rpcSubprotocol,
   SessionId
 } from "@kunkodo/protocol"
@@ -239,9 +240,23 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
           const { workstream } = yield* client.CreateWorkstream({
             title: "End to end",
             brief: "Through the *built* server.",
+            links: [
+              makeLink({ target: "https://gitea.test/team/app/pulls/7" }),
+              makeLink({ target: "docs/a.md", label: "design" })
+            ],
             idempotencyKey: "create"
           })
           assert.strictEqual(workstream.stage, "backlog")
+          // The forge item goes no further than the client: the server reads
+          // it from the target again (0026).
+          assert.deepStrictEqual(workstream.links, [
+            {
+              kind: "pull-request",
+              target: "https://gitea.test/team/app/pulls/7",
+              forge: { provider: "gitea", repo: "team/app", number: 7 }
+            },
+            { kind: "path", target: "docs/a.md", label: "design" }
+          ])
           // The live feed, from the start, while the rest is written.
           const feed = yield* client
             .Changes({})

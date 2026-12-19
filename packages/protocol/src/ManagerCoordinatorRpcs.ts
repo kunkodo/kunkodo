@@ -18,7 +18,7 @@ import {
   ChangeCursor,
   Entry,
   EntrySession,
-  Links,
+  LinkInputs,
   CoordinatorIdempotencyKey,
   Markdown,
   Workstream,
@@ -103,7 +103,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       sessionId: SessionId,
       title: WorkstreamTitle,
       brief: Schema.optionalKey(Markdown),
-      links: Schema.optionalKey(Links),
+      links: Schema.optionalKey(LinkInputs),
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Started,

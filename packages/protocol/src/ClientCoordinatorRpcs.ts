@@ -17,7 +17,7 @@ import {
   ChangeRange,
   Entry,
   KnownWorkstreamStage,
-  Links,
+  LinkInputs,
   CoordinatorIdempotencyKey,
   Markdown,
   PersonEntryInput,
@@ -41,7 +41,7 @@ const UpdateWorkstreamPayload = Schema.Struct({
   title: Schema.optionalKey(WorkstreamTitle),
   brief: Schema.optionalKey(Markdown),
   stage: Schema.optionalKey(KnownWorkstreamStage),
-  links: Schema.optionalKey(Links),
+  links: Schema.optionalKey(LinkInputs),
   idempotencyKey: CoordinatorIdempotencyKey
 }).check(
   Schema.makeFilter(
@@ -78,7 +78,7 @@ const WorkstreamRpcs = RpcGroup.make(
       title: WorkstreamTitle,
       brief: Schema.optionalKey(Markdown),
       stage: Schema.optionalKey(KnownWorkstreamStage),
-      links: Schema.optionalKey(Links),
+      links: Schema.optionalKey(LinkInputs),
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ workstream: Workstream, ...Logged }),

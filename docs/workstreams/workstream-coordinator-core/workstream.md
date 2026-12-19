@@ -99,6 +99,10 @@ Recorded as the epic goes, for the operator's review at the end:
   up: 0024.
 - **Workstream review details.** Foldable stages with project-filtered counts,
   an inline existing-workstream picker, and muted superseded decisions: 0025.
+- **Typed links.** An open kind on every link (`url`, `path`, `workstream`,
+  `entry`, `pull-request`, `issue`, `commit`), a forge item that the Coordinator
+  reads from a GitHub or Gitea address, and a missing kind read as a `url` or a
+  `path`: 0026.
 
 ## Steps
 
@@ -178,7 +182,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
   the stale status (0001).
 - **Epic 5:** finding, pointer and handoff entries derived from the tool log;
-  events and subscriptions; link metadata from integrations (0001).
+  events and subscriptions; link metadata from integrations (0001): a forge
+  item's title and state fetched from its provider, and subscriptions to its
+  changes, by the provider, repository and number or sha that 0026 reads from
+  its address; more forges (GitLab's merge requests) recognised.
 - **Epic 7:** the team Coordinator on Postgres, transcripts saved to the
   Coordinator, a Coordinator on another machine and how a remote Agent Manager
   authenticates to it (0001, 0004). On `@effect/sql-pg`, `pg` must parse `int8`

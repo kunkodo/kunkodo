@@ -1,5 +1,13 @@
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
+import {
+  forgeItemOf,
+  isWebAddress,
+  knownLinkKinds,
+  legacyLinkKind,
+  maxForgeRepoLength,
+  recogniseLink
+} from "./LinkRecognition.ts"
 import { EntryId, IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
 import { DisplayName, Timestamp } from "./Session.ts"
 
@@ -23,6 +31,7 @@ export const maxTextLength = 100_000
 export const maxWorkstreamTitleLength = 200
 export const maxLinkTargetLength = 2048
 export const maxLinkLabelLength = 200
+export const maxLinkKindLength = 100
 
 /** Text that a person or an agent writes: Markdown, shown as untrusted. */
 export const Markdown = Schema.String.check(wellFormed, Schema.isMaxLength(maxTextLength))
@@ -43,17 +52,141 @@ export const AgentName = DisplayName.check(wellFormed, Schema.isMaxLength(200))
 export const CoordinatorIdempotencyKey = IdempotencyKey.check(wellFormed)
 
 /**
- * A link to the work something concerns: a URL, or a path in a repository.
- * Plain data: nothing is fetched (0001). A struct, so that a later version
- * can add to it.
+ * What a link is to: a web address (`url`), a path in a repository (`path`),
+ * a Kunkodo workstream or entry by its id, or a pull request, issue or commit
+ * at a forge. Open (agent-manager-core 0011): a client shows a kind that a
+ * later version adds as its target and label.
  */
-export const Link = Schema.Struct({
+export const KnownLinkKind = Schema.Literals(knownLinkKinds)
+export type KnownLinkKind = typeof KnownLinkKind.Type
+export const LinkKind = openEnum(knownLinkKinds).check(
+  wellFormed,
+  Schema.isMaxLength(maxLinkKindLength)
+)
+export type LinkKind = typeof LinkKind.Type
+
+/** Open: a later version may recognise another forge. */
+export const ForgeProvider = openEnum(["github", "gitea"])
+
+/**
+ * The item at a forge that a link names, as read from its address: the
+ * repository as `owner/name`, and the number of a pull request or issue, or
+ * the sha of a commit. Never set by a client: the Coordinator reads it from
+ * the target (`LinkInput`).
+ */
+export const ForgeItem = Schema.Struct({
+  provider: ForgeProvider,
+  repo: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxForgeRepoLength)),
+  number: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  sha: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,64}$/)))
+})
+export type ForgeItem = typeof ForgeItem.Type
+
+const linkFields = {
   target: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength)),
   label: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(maxLinkLabelLength)))
+}
+
+const LinkType = Schema.Struct({
+  kind: LinkKind,
+  ...linkFields,
+  forge: Schema.optionalKey(ForgeItem)
 })
+
+/**
+ * A link to the work something concerns (0026). Plain data: nothing is
+ * fetched (0001). One struct for every kind, so that a client reads the
+ * target and label of a kind it does not know, and drops only fields it does
+ * not know. A link written before links had a kind reads as a `url` or a
+ * `path` (`legacyLinkKind`), and is written back with it.
+ *
+ * Read leniently: `forge` is there when the Coordinator recognised the item,
+ * and a client falls back to the target without it.
+ */
+export const Link = Schema.Struct({
+  kind: Schema.optionalKey(LinkKind),
+  ...linkFields,
+  forge: Schema.optionalKey(ForgeItem)
+}).pipe(
+  Schema.decodeTo(LinkType, {
+    decode: SchemaGetter.transform(({ kind, ...link }) => ({
+      ...link,
+      kind: kind ?? legacyLinkKind(link.target)
+    })),
+    encode: SchemaGetter.transform((link) => link)
+  })
+)
 export type Link = typeof Link.Type
 
 export const Links = Schema.Array(Link).check(Schema.isMaxLength(maxListLength))
+
+const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+const targetFitsKind = Schema.makeFilter(
+  ({ kind, target }: { readonly kind?: string; readonly target: string }) => {
+    switch (kind) {
+      case "url":
+      case "pull-request":
+      case "issue":
+      case "commit":
+        return (
+          isWebAddress(target) || `The target of a link of kind ${kind} is an http or https address`
+        )
+      case "workstream":
+      case "entry":
+        return uuidV7.test(target) || `The target of a link of kind ${kind} is the ${kind}'s id`
+      default:
+        return true
+    }
+  }
+)
+
+/**
+ * A link as it is written. A kind left out is a `url` or a `path`, as before
+ * links had one: a writer that wants a forge item recognised says so, or
+ * calls `makeLink`, which recognises one. Its forge item is read from its
+ * target, here, so a client cannot give one that disagrees with it, and a
+ * client that drops it loses nothing. A kind this version does not know is
+ * kept as it is, with no forge item: a client may write back the links of a
+ * newer Coordinator that it read.
+ */
+export const LinkInput = Schema.Struct({
+  kind: Schema.optionalKey(LinkKind),
+  ...linkFields
+})
+  .check(targetFitsKind)
+  .pipe(
+    Schema.decodeTo(LinkType, {
+      decode: SchemaGetter.transform(({ kind, ...link }) => {
+        const resolved = kind ?? legacyLinkKind(link.target)
+        const forge = forgeItemOf(resolved, link.target)
+        return { ...link, kind: resolved, ...(forge === undefined ? {} : { forge }) }
+      }),
+      encode: SchemaGetter.transform(({ forge: _forge, ...link }) => link)
+    })
+  )
+
+export const LinkInputs = Schema.Array(LinkInput).check(Schema.isMaxLength(maxListLength))
+
+/**
+ * A link from what a writer has: a kind given is kept; with none, the target
+ * is recognised (`recogniseLink`), so a GitHub or Gitea pull request, issue or
+ * commit address becomes that item.
+ */
+export const makeLink = (input: {
+  readonly target: string
+  readonly label?: string | undefined
+  readonly kind?: string | undefined
+}): Link => {
+  const kind = input.kind ?? recogniseLink(input.target).kind
+  const forge = forgeItemOf(kind, input.target)
+  return {
+    kind,
+    target: input.target,
+    ...(input.label === undefined ? {} : { label: input.label }),
+    ...(forge === undefined ? {} : { forge })
+  }
+}
 
 /** What a client may set a workstream's stage to. */
 export const KnownWorkstreamStage = Schema.Literals(["backlog", "active", "done"])
@@ -105,8 +238,7 @@ const decisionFields = {
   // How far the source of an externally informed decision is trusted.
   sourceTrust: Schema.optionalKey(Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200))),
   needsReview: Schema.Boolean,
-  supersedes: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
-  links: Links
+  supersedes: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength))
 }
 
 const trustedSource = Schema.makeFilter(
@@ -120,11 +252,14 @@ const trustedSource = Schema.makeFilter(
 
 const Decision = Schema.Struct({
   ...decisionFields,
-  authority: openEnum(KnownAuthority.literals)
+  authority: openEnum(KnownAuthority.literals),
+  links: Links
 }).check(trustedSource)
-const NewDecision = Schema.Struct({ ...decisionFields, authority: KnownAuthority }).check(
-  trustedSource
-)
+const NewDecision = Schema.Struct({
+  ...decisionFields,
+  authority: KnownAuthority,
+  links: LinkInputs
+}).check(trustedSource)
 
 const KnownVerdict = Schema.Literals(["approve", "dispute"])
 

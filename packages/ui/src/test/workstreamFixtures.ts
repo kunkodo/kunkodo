@@ -1,5 +1,5 @@
 // Workstreams and their entries as the Coordinator sends them, for stories only.
-import type { Attachment, Entry, SessionId } from "@kunkodo/protocol"
+import { type Attachment, type Entry, makeLink, type SessionId } from "@kunkodo/protocol"
 import { entryId, workstream, workstreamId } from "./fakeCoordinator.ts"
 import { now, sessionId } from "./fixtures.ts"
 
@@ -9,8 +9,8 @@ export const coreWorkstream = workstream(1, {
     "Build the **Workstream Coordinator**: workstreams, their log of entries, and the sessions in them.\n\nAgents write through the Agent Manager's MCP server.",
   stage: "active",
   links: [
-    { target: "https://github.com/kunkodo/kunkodo/pull/5", label: "Pull request" },
-    { target: "docs/workstreams/workstream-coordinator-core/workstream.md" }
+    makeLink({ target: "https://github.com/kunkodo/kunkodo/pull/5", label: "Pull request" }),
+    makeLink({ target: "docs/workstreams/workstream-coordinator-core/workstream.md" })
   ]
 })
 

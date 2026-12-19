@@ -266,6 +266,58 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
+  it.effect("takes links with a kind or leaves it to recognition", () =>
+    Effect.gen(function* () {
+      const { writes, handlers } = recording()
+      const mcp = yield* client(handlers)
+      const result = yield* mcp.callTool({
+        name: "write_decision",
+        arguments: {
+          workstreamId: own,
+          choice: "Link the work",
+          optionsRejected: "",
+          rationale: "0026",
+          authority: "own-call",
+          needsReview: false,
+          links: [
+            { target: "https://github.com/kunkodo/kunkodo/pull/5", label: "the PR" },
+            { target: "https://gitea.test/team/app/commit/abcdef1" },
+            { target: "docs/ideas/kunkodo.md" },
+            { target: "https://example.test/notes" },
+            { target: own, kind: "workstream" },
+            { target: "https://github.com/a/b/issues/9", kind: "url" }
+          ]
+        }
+      })
+      assert.isFalse(result.isError)
+      const written = writes[0]?.entry
+      assert.deepStrictEqual(written?.type === "decision" ? written.links : undefined, [
+        {
+          kind: "pull-request",
+          target: "https://github.com/kunkodo/kunkodo/pull/5",
+          label: "the PR",
+          forge: { provider: "github", repo: "kunkodo/kunkodo", number: 5 }
+        },
+        {
+          kind: "commit",
+          target: "https://gitea.test/team/app/commit/abcdef1",
+          forge: { provider: "gitea", repo: "team/app", sha: "abcdef1" }
+        },
+        { kind: "path", target: "docs/ideas/kunkodo.md" },
+        { kind: "url", target: "https://example.test/notes" },
+        { kind: "workstream", target: own },
+        { kind: "url", target: "https://github.com/a/b/issues/9" }
+      ])
+      // A target that does not fit the kind given is refused, in words.
+      const wrong = yield* mcp.callTool({
+        name: "create_workstream",
+        arguments: { title: "x", links: [{ target: "not-an-id", kind: "entry" }] }
+      })
+      assert.isTrue(wrong.isError)
+      assert.include(textOf(wrong), "The target of a link of kind entry is the entry's id")
+    })
+  )
+
   it.effect("refuses, in words, what the protocol would refuse, and writes nothing", () =>
     Effect.gen(function* () {
       const { writes, handlers } = recording()

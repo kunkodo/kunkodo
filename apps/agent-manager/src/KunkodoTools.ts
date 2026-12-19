@@ -14,14 +14,18 @@ import {
   deriveDecisionStates,
   Entry,
   EntryId,
-  Links,
+  KnownLinkKind,
+  LinkInputs,
   Markdown,
+  maxLinkLabelLength,
+  maxLinkTargetLength,
   maxListLength,
   NonEmptyMarkdown,
   SessionId,
   Workstream,
   WorkstreamId,
-  WorkstreamTitle
+  WorkstreamTitle,
+  recogniseLink
 } from "@kunkodo/protocol"
 import { Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
@@ -64,6 +68,43 @@ const workstreamId = WorkstreamId.annotate({
   description:
     "The id of your session's workstream, as get_session_workstream gives it. Writing anywhere else is refused."
 })
+
+/**
+ * A link as an agent gives it: its kind may be left to recognition, so a
+ * GitHub or Gitea pull request, issue or commit address becomes that item.
+ * The Coordinator reads the item's repository and number or sha from the
+ * address (workstream-coordinator-core 0026).
+ */
+const ToolLinks = Schema.Array(
+  Schema.Struct({
+    target: Schema.NonEmptyString.check(Schema.isMaxLength(maxLinkTargetLength)).annotate({
+      description:
+        "What it points to: an http(s) address, a path in the repository, or a Kunkodo workstream or entry id."
+    }),
+    label: Schema.optionalKey(
+      Schema.String.check(Schema.isMaxLength(maxLinkLabelLength)).annotate({
+        description: "Optional. What to show in place of the target."
+      })
+    ),
+    kind: Schema.optionalKey(
+      KnownLinkKind.annotate({
+        description:
+          "Optional. url: a web page. path: a path in a repository. workstream or entry: a Kunkodo id as the target. pull-request, issue or commit: an item at a forge, by its address. Left out, it is recognised from the target: a GitHub or Gitea pull request, issue or commit address is that item, another http(s) address a url, anything else a path. Give workstream or entry yourself: an id alone is not recognised."
+      })
+    )
+  })
+)
+  .check(Schema.isMaxLength(maxListLength))
+  .annotate({ description: "What it concerns." })
+type ToolLinks = typeof ToolLinks.Type
+
+/** The links as the Coordinator takes them, each with the kind given or recognised. */
+const linkInputs = (links: ToolLinks): typeof LinkInputs.Encoded =>
+  links.map(({ target, label, kind }) => ({
+    kind: kind ?? recogniseLink(target).kind,
+    target,
+    ...(label === undefined ? {} : { label })
+  }))
 
 const DecisionView = Schema.Struct({
   status: DecisionStatus,
@@ -180,9 +221,7 @@ const WriteDecision = Tool.make("write_decision", {
         .check(Schema.isMaxLength(maxListLength))
         .annotate({ description: "Decisions in this workstream that this one replaces." })
     ),
-    links: Schema.optionalKey(
-      Links.annotate({ description: "What it concerns: URLs, or paths in the repository." })
-    ),
+    links: Schema.optionalKey(ToolLinks),
     idempotencyKey
   }),
   success: Written
@@ -197,7 +236,7 @@ const CreateWorkstream = Tool.make("create_workstream", {
   parameters: Schema.Struct({
     title: WorkstreamTitle,
     brief: Schema.optionalKey(Markdown.annotate({ description: "What it is for. Markdown." })),
-    links: Schema.optionalKey(Links),
+    links: Schema.optionalKey(ToolLinks),
     idempotencyKey
   }),
   success: Schema.Struct({ workstream: Workstream })
@@ -329,7 +368,7 @@ const write = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
 const NewSessionWorkstream = Schema.Struct({
   title: WorkstreamTitle,
   brief: Schema.optionalKey(Markdown),
-  links: Schema.optionalKey(Links)
+  links: Schema.optionalKey(LinkInputs)
 })
 
 /**
@@ -395,7 +434,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
     const writeEntry = (tool: string) =>
       Effect.fn(`KunkodoTools.${tool}`)(function* (
         id: WorkstreamId,
-        entry: AgentEntryInput,
+        entry: typeof AgentEntryInput.Encoded,
         input: { readonly idempotencyKey?: string }
       ) {
         const { sessionId, agent } = yield* McpCaller
@@ -461,7 +500,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               ...(input.sourceTrust === undefined ? {} : { sourceTrust: input.sourceTrust }),
               needsReview: input.needsReview,
               supersedes: input.supersedes ?? [],
-              links: input.links ?? []
+              links: linkInputs(input.links ?? [])
             },
             input
           )
@@ -473,7 +512,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const asked = yield* checked(NewSessionWorkstream, {
               title: input.title,
               ...(input.brief === undefined ? {} : { brief: input.brief }),
-              ...(input.links === undefined ? {} : { links: input.links })
+              ...(input.links === undefined ? {} : { links: linkInputs(input.links) })
             })
             const turn = yield* currentTurn(sessionId)
             const { workstream } = yield* coordinator.manager((client) =>

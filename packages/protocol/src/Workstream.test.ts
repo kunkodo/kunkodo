@@ -3,6 +3,9 @@ import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   AgentEntryInput,
+  Link,
+  LinkInput,
+  makeLink,
   ChangeEnvelope,
   CoordinatorIdempotencyKey,
   Entry,
@@ -23,7 +26,15 @@ const workstream: Workstream = {
   title: "Workstream Coordinator core",
   brief: "Build the *core*.",
   stage: "active",
-  links: [{ target: "docs/ideas/kunkodo.md", label: "design" }, { target: "https://x.test" }],
+  links: [
+    { kind: "path", target: "docs/ideas/kunkodo.md", label: "design" },
+    { kind: "url", target: "https://x.test" },
+    {
+      kind: "pull-request",
+      target: "https://github.com/kunkodo/kunkodo/pull/5",
+      forge: { provider: "github", repo: "kunkodo/kunkodo", number: 5 }
+    }
+  ],
   createdAt: 1,
   updatedAt: 2
 }
@@ -163,4 +174,135 @@ describe("Workstream schemas", () => {
       yield* assertRejected(PersonEntryInput, { ...review, verdict: "abstain" })
     })
   )
+
+  describe("links", () => {
+    const wsId = "01a27717-87aa-71ce-9bc3-15f47b72d671"
+
+    it.effect("reads a link written before links had a kind as a url or a path", () =>
+      Effect.gen(function* () {
+        const read = yield* Schema.decodeUnknownEffect(Workstream)({
+          ...workstream,
+          links: [
+            { target: "https://github.com/kunkodo/kunkodo/pull/5", label: "PR" },
+            { target: "docs/ideas/kunkodo.md" }
+          ]
+        })
+        // Never recognised as a forge item: it reads as it was written.
+        assert.deepStrictEqual(read.links, [
+          { kind: "url", target: "https://github.com/kunkodo/kunkodo/pull/5", label: "PR" },
+          { kind: "path", target: "docs/ideas/kunkodo.md" }
+        ])
+        // And is written back with its kind.
+        const encoded = yield* Schema.encodeEffect(Link)(read.links[1]!)
+        assert.deepStrictEqual(encoded, { kind: "path", target: "docs/ideas/kunkodo.md" })
+      })
+    )
+
+    it.effect("keeps a kind from a later version, with fields it does not know dropped", () =>
+      Effect.gen(function* () {
+        const read = yield* Schema.decodeUnknownEffect(Link)({
+          kind: "merge-request",
+          target: "https://gitlab.test/a/b/-/merge_requests/3",
+          iid: 3
+        })
+        assert.deepStrictEqual(read, {
+          kind: "merge-request",
+          target: "https://gitlab.test/a/b/-/merge_requests/3"
+        })
+        yield* assertRoundTrip(Link, read)
+        // A forge kind whose item was not recognised reads with its target alone.
+        yield* assertRoundTrip(Link, { kind: "issue", target: "https://bugs.test/42" })
+      })
+    )
+
+    it.effect("reads a written link's forge item from its target, never from the writer", () =>
+      Effect.gen(function* () {
+        const decode = Schema.decodeUnknownEffect(LinkInput)
+        assert.deepStrictEqual(
+          yield* decode({
+            kind: "pull-request",
+            target: "https://gitea.test/team/app/pulls/12",
+            forge: { provider: "github", repo: "evil/repo", number: 1 }
+          }),
+          {
+            kind: "pull-request",
+            target: "https://gitea.test/team/app/pulls/12",
+            forge: { provider: "gitea", repo: "team/app", number: 12 }
+          }
+        )
+        // With no kind, as an older client or agent writes: a url or a path.
+        assert.deepStrictEqual(
+          yield* decode({ target: "https://github.com/a/b/issues/3", label: "bug" }),
+          { kind: "url", target: "https://github.com/a/b/issues/3", label: "bug" }
+        )
+        assert.deepStrictEqual(yield* decode({ target: "src/main.ts" }), {
+          kind: "path",
+          target: "src/main.ts"
+        })
+        // A kind given is kept, even where the target says another.
+        assert.deepStrictEqual(
+          yield* decode({ kind: "issue", target: "https://github.com/a/b/pull/3" }),
+          { kind: "issue", target: "https://github.com/a/b/pull/3" }
+        )
+        // A kind from a later version is kept as it is.
+        assert.deepStrictEqual(yield* decode({ kind: "dataset", target: "s3://bucket/x" }), {
+          kind: "dataset",
+          target: "s3://bucket/x"
+        })
+        assert.deepStrictEqual(yield* decode({ kind: "workstream", target: wsId }), {
+          kind: "workstream",
+          target: wsId
+        })
+        const link = makeLink({ target: "https://github.com/a/b/commit/ABCDEF1234" })
+        yield* assertRoundTrip(LinkInput, link)
+        assert.deepStrictEqual(yield* Schema.encodeEffect(LinkInput)(link), {
+          kind: "commit",
+          target: "https://github.com/a/b/commit/ABCDEF1234"
+        })
+      })
+    )
+
+    it.effect("refuses a target that does not fit its kind", () =>
+      Effect.gen(function* () {
+        for (const link of [
+          { kind: "url", target: "docs/x.md" },
+          { kind: "pull-request", target: "a/b#3" },
+          { kind: "commit", target: "abcdef1" },
+          { kind: "workstream", target: "not-an-id" },
+          { kind: "entry", target: wsId.toUpperCase() },
+          { target: "" },
+          { target: "x".repeat(2049) },
+          { kind: "k".repeat(101), target: "x" }
+        ]) {
+          yield* assertRejected(LinkInput, link)
+        }
+        yield* assertRejected(Link, {
+          kind: "commit",
+          target: "https://github.com/a/b/commit/abc",
+          forge: { provider: "github", repo: "a/b", sha: "ABC" }
+        })
+      })
+    )
+
+    it("makes a link, recognising its target unless a kind is given", () => {
+      assert.deepStrictEqual(makeLink({ target: "https://github.com/a/b/pull/7", label: "x" }), {
+        kind: "pull-request",
+        target: "https://github.com/a/b/pull/7",
+        label: "x",
+        forge: { provider: "github", repo: "a/b", number: 7 }
+      })
+      assert.deepStrictEqual(makeLink({ target: "https://example.test" }), {
+        kind: "url",
+        target: "https://example.test"
+      })
+      assert.deepStrictEqual(makeLink({ target: wsId, kind: "workstream" }), {
+        kind: "workstream",
+        target: wsId
+      })
+      assert.deepStrictEqual(makeLink({ target: "https://github.com/a/b/pull/7", kind: "url" }), {
+        kind: "url",
+        target: "https://github.com/a/b/pull/7"
+      })
+    })
+  })
 })

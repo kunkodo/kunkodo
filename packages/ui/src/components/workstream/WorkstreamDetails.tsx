@@ -12,6 +12,15 @@ import {
 import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
+import {
+  detectedKind,
+  isKnownLinkKind,
+  type LinkDraft,
+  linkDraft,
+  linkKindLabel,
+  linkKindOptions,
+  linksFromDrafts
+} from "../../lib/links.ts"
 import { stageLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
 import { Button } from "../ui/button.tsx"
@@ -41,9 +50,52 @@ const stageOptions = (["backlog", "active", "done"] as const).map((value) => ({
 
 type Field = "title" | "brief" | "links"
 
-interface LinkDraft {
-  readonly target: string
-  readonly label: string
+/**
+ * A link's kind: detected from its address by default, as the protocol
+ * recognises one (a GitHub or Gitea pull request, issue or commit, another
+ * web address, or a path), or one the engineer chooses. A kind from a later
+ * version stays offered while the link has it.
+ */
+function KindSelect({
+  index,
+  draft,
+  onChange
+}: {
+  readonly index: number
+  readonly draft: LinkDraft
+  readonly onChange: (kind: string) => void
+}) {
+  const detected =
+    draft.target.trim() === "" ? "Detect" : `Detect: ${linkKindLabel(detectedKind(draft.target))}`
+  const items = [
+    { value: "detect", label: detected },
+    ...linkKindOptions,
+    ...(draft.kind === "detect" || isKnownLinkKind(draft.kind)
+      ? []
+      : [{ value: draft.kind, label: draft.kind }])
+  ]
+  return (
+    <Select
+      items={items}
+      value={draft.kind}
+      onValueChange={(value) => {
+        if (typeof value === "string") onChange(value)
+      }}
+    >
+      <SelectTrigger aria-label={`Link ${index + 1}: kind`} size="sm" className="w-40 shrink-0">
+        <SelectValue>
+          {(value: string) => items.find((item) => item.value === value)?.label ?? value}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
 }
 
 function Editor({
@@ -66,9 +118,7 @@ function Editor({
     setTouched((before) => (before.has(field) ? before : new Set([...before, field])))
   const [title, setTitleDraft] = useState(workstream.title)
   const [brief, setBriefDraft] = useState(workstream.brief)
-  const [links, setLinksDraft] = useState<ReadonlyArray<LinkDraft>>(
-    workstream.links.map(({ target, label }) => ({ target, label: label ?? "" }))
-  )
+  const [links, setLinksDraft] = useState<ReadonlyArray<LinkDraft>>(workstream.links.map(linkDraft))
   const setTitle = (next: string) => {
     touch("title")
     setTitleDraft(next)
@@ -86,12 +136,7 @@ function Editor({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (title.trim() === "" || blocked !== undefined) return
-    const nextLinks = links
-      .filter((link) => link.target.trim() !== "")
-      .map(({ target, label }) => ({
-        target: target.trim(),
-        ...(label.trim() === "" ? {} : { label: label.trim() })
-      }))
+    const nextLinks = linksFromDrafts(links)
     onSave({
       ...(touched.has("title") ? { title: title.trim() } : {}),
       ...(touched.has("brief") ? { brief } : {}),
@@ -136,6 +181,7 @@ function Editor({
               placeholder="https://… or a path"
               onChange={(event) => setLink(index, { target: event.target.value })}
             />
+            <KindSelect index={index} draft={link} onChange={(kind) => setLink(index, { kind })} />
             <Input
               aria-label={`Link ${index + 1}: label`}
               value={link.label}
@@ -163,7 +209,9 @@ function Editor({
           disabled={links.length >= maxListLength}
           focusableWhenDisabled
           title={links.length >= maxListLength ? `Maximum ${maxListLength} links` : undefined}
-          onClick={() => setLinks((before) => [...before, { target: "", label: "" }])}
+          onClick={() =>
+            setLinks((before) => [...before, { target: "", label: "", kind: "detect" }])
+          }
         >
           <Plus aria-hidden />
           Add link
