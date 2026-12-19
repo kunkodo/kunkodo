@@ -15,12 +15,14 @@ import { text } from "../../src/test/TestManager.ts"
 import {
   type Client,
   connect,
+  connectCoordinator,
   follow,
   isAnswer,
   isEnd,
   isRequest,
   makeRepository,
   makeServers,
+  somePort,
   temporaryFolder,
   textOf
 } from "../support/BuiltServer.ts"
@@ -214,6 +216,82 @@ describe.concurrent("the built server, with the installed agents", () => {
 
         second.signal("SIGINT")
         yield* second.exited
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+})
+
+// Kunkodo's MCP server, with each agent: it writes a note into its session's
+// workstream, without asking, and the Coordinator has it with the session and
+// turn stamped (workstream-coordinator-core 0017 to 0019).
+describe.concurrent("the built server's MCP tools, with the installed agents", () => {
+  for (const { agent, model, records } of journeys)
+    it.live(`lets ${agent} write a note into its session's workstream`, () =>
+      Effect.gen(function* () {
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const coordinatorPort = somePort()
+        const environment = { ...process.env, KUNKODO_COORDINATOR_PORT: String(coordinatorPort) }
+        const coordinator = yield* connectCoordinator(
+          yield* makeServers(folder, environment, "workstream-coordinator").startOn(coordinatorPort)
+        )
+        const server = yield* makeServers(folder, environment).start
+        const client = yield* connect(server)
+        const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+        const code = word()
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          firstPrompt: {
+            prompt: text(
+              `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_note with that workstream's id and exactly this text: ${code}\nUse no other tools. Then reply with just ok.`
+            ),
+            idempotencyKey: "live-mcp",
+            workstream: { type: "new", title: "Live MCP" }
+          }
+        })
+        const { id: sessionId, checkout } = session
+        assert(checkout.type === "worktree")
+        ending.cover(sessionId)
+        cover(checkout.path)
+        assert.isTrue(session.workstream?.type === "attached", "the session is in no workstream")
+        const workstreamId =
+          session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
+        assert(workstreamId !== undefined)
+
+        // The tools are allowed for the session: nothing asks the engineer.
+        const log = yield* followQuietly(client, sessionId, 0, isEnd)
+        const ended = log.at(-1)?.update
+        assert.isTrue(
+          ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+          "the turn did not end well"
+        )
+        const noticed = log.some(({ update }) => update.sessionUpdate === "notice")
+        assert.isFalse(noticed, "there is a notice")
+
+        const { entries } = yield* coordinator.ListEntries({ workstreamId })
+        const notes = entries.filter(({ body }) => body.type === "note")
+        assert.isTrue(notes.length === 1, "not one note was written")
+        const [note] = notes
+        assert.isTrue(
+          note?.body.type === "note" && note.body.text.trim() === code,
+          "the note does not have the text"
+        )
+        assert.isTrue(
+          note?.session?.id === sessionId && note.session.turn === 1,
+          "the note is not stamped with the session and its first turn"
+        )
+        assert.isTrue(note?.author.type === "agent", "the note is not the agent's")
+
+        yield* client.CloseSession({ sessionId })
+        yield* client.RemoveSessionWorktree({ sessionId })
+        yield* client.RemoveProject({ projectId })
+        server.signal("SIGINT")
+        yield* server.exited
         assertNoProcesses(runningIn(folder))
         if (forget) yield* forget
       })

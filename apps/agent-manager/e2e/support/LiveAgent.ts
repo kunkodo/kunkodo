@@ -29,6 +29,7 @@ import type {
   TurnEnded
 } from "../../src/AgentDriver.ts"
 import { until } from "./BuiltServer.ts"
+import { emptyKunkodo } from "./LiveMcp.ts"
 import type { FoundProcess } from "./Processes.ts"
 
 const uuid7 = () =>
@@ -92,11 +93,12 @@ export function assertNoProcesses({ processes }: Pick<LiveProject, "processes">)
 }
 
 /** Says in words what an engineer has to do before they can run these tests. */
-export const openDriver = (driver: AgentDriver, options: OpenOptions) => {
+export const openDriver = (driver: AgentDriver, options: Omit<OpenOptions, "kunkodo">) => {
   const name = driver.kind === "claude" ? "Claude Code" : "Codex"
   const unusable = (why: string) =>
     Effect.die(new Error(`${name} ${why}. The live tests need it installed and logged in.`))
-  return driver.open(options).pipe(
+  return emptyKunkodo.pipe(
+    Effect.flatMap((kunkodo) => driver.open({ ...options, kunkodo })),
     Effect.catchTags({
       AgentCliMissing: () => unusable("is not installed"),
       AgentCliTooOld: ({ requiredVersion }) => unusable(`is older than ${requiredVersion}`),

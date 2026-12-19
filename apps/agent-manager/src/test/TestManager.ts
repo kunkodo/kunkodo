@@ -15,6 +15,7 @@ import { AgentDrivers } from "../AgentDrivers.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
+import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
 import { SessionSettings } from "../SessionSettings.ts"
@@ -31,10 +32,14 @@ const Settings = Layer.succeed(
   })
 )
 
+/** Where the agents would find the MCP server, which these tests do not run. */
+export const testMcpUrl = "http://127.0.0.1:9/mcp"
+
 // Claude alone, so that Codex is a kind without a driver.
 const Fakes = Layer.mergeAll(
   Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
   Layer.effect(SessionCheckouts, FakeCheckouts),
+  Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
   Settings
 ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layer, FakeCheckouts.layer)))
 

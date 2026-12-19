@@ -19,6 +19,7 @@ import { join } from "node:path"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
 import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
 import { isolatedGit } from "../src/test/TestGit.ts"
+import { statelessRequest } from "../src/test/McpHttp.ts"
 import { brief, text } from "../src/test/TestManager.ts"
 import {
   type Client,
@@ -307,6 +308,137 @@ e2e("reports a refusal to attach to a missing workstream and runs the first prom
     const coordinator = yield* connectCoordinator(running)
     assert.isNull((yield* coordinator.FindSessionWorkstream({ sessionId: session.id })).workstream)
   })
+)
+
+e2e(
+  "lets the fake Codex write a note and a decision into its session's workstream through MCP",
+  (place) =>
+    Effect.gen(function* () {
+      const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
+      const server = yield* place.start
+      const client = yield* connect(server)
+      const project = yield* client.RegisterProject({
+        name: "project",
+        path: place.repository.path
+      })
+      const session = yield* client.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        checkout: "shared",
+        firstPrompt: {
+          prompt: text("say ready"),
+          idempotencyKey: "mcp",
+          workstream: { type: "new", title: "Through MCP" }
+        }
+      })
+      assert(session.workstream?.type === "attached")
+      const own = session.workstream.workstreamId
+      let cursor = 0
+      /** Runs one prompt to its end, and returns what the agent answered. */
+      const ask = Effect.fnUntraced(function* (words: string) {
+        const { cursor: sent } = yield* prompt(client, session.id, words)
+        const log = yield* follow(client, session.id, Math.max(cursor, sent - 1), isEnd)
+        cursor = log.at(-1)?.cursor ?? cursor
+        return textOf(log)
+      })
+      const started = yield* follow(client, session.id, 0, isEnd)
+      cursor = started.at(-1)?.cursor ?? 0
+      // Codex has started the server: no notice says otherwise.
+      assert.deepStrictEqual(
+        started.flatMap(({ update }) => (update.sessionUpdate === "notice" ? [update.title] : [])),
+        []
+      )
+      const mcp = (tool: string, input: object) => ask(`mcp ${tool} ${JSON.stringify(input)}`)
+
+      // Turn 2: it finds its workstream.
+      assert.include(yield* mcp("get_session_workstream", {}), own)
+      // Turn 3 and 4: a note, written once although it was asked twice in its
+      // turn's way, and a decision.
+      const note = { workstreamId: own, text: "Found it", idempotencyKey: "found" }
+      assert.notMatch(yield* mcp("write_note", note), /^error:/)
+      assert.notMatch(yield* mcp("write_note", note), /^error:/)
+      assert.notMatch(
+        yield* mcp("write_decision", {
+          workstreamId: own,
+          choice: "Keep it",
+          optionsRejected: "",
+          rationale: "It works",
+          authority: "own-call",
+          needsReview: true
+        }),
+        /^error:/
+      )
+      const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
+      assert.deepStrictEqual(
+        entries.map(({ author, session: stamped, body }) => ({
+          author,
+          session: stamped,
+          type: body.type
+        })),
+        [
+          {
+            author: { type: "agent", name: "Codex" },
+            session: { id: session.id, turn: 3 },
+            type: "note"
+          },
+          {
+            author: { type: "agent", name: "Codex" },
+            session: { id: session.id, turn: 5 },
+            type: "decision"
+          }
+        ]
+      )
+
+      // Another workstream: the Coordinator refuses, and nothing is written.
+      const { workstream: other } = yield* coordinator.CreateWorkstream({
+        title: "Someone else's",
+        idempotencyKey: "other"
+      })
+      const refused = yield* mcp("write_note", { workstreamId: other.id, text: "Not mine" })
+      assert.match(refused, /^error: .*only to its own session's workstream/)
+      assert.deepStrictEqual(
+        (yield* coordinator.ListEntries({ workstreamId: other.id })).entries,
+        []
+      )
+
+      // The token it was given, which only its own process has.
+      const opened = place.codex
+        .journal()
+        .flatMap((entry) => (entry.event === "opened" ? [entry] : []))
+      const { url, headers } = opened.at(-1)?.mcp ?? assert.fail("The fake Codex opened no thread")
+      assert.strictEqual(url, `http://127.0.0.1:${server.port}/mcp`)
+      const status = (with_: Record<string, string>) =>
+        statelessRequest(server.port, "tools/list", {}, with_).pipe(
+          Effect.map((answer) => answer.status)
+        )
+      assert.strictEqual(yield* status(headers), 200)
+      assert.strictEqual(yield* status({}), 403)
+      assert.strictEqual(
+        yield* status(
+          Object.fromEntries(Object.keys(headers).map((name) => [name, "x".repeat(43)]))
+        ),
+        403
+      )
+
+      // It still opens the server after a restart of the Agent Manager.
+      server.signal("SIGTERM")
+      yield* server.exited
+      const restarted = yield* place.startOn(server.port)
+      assert.strictEqual(yield* status(headers), 200)
+      const read = yield* statelessRequest(
+        restarted.port,
+        "tools/call",
+        { name: "get_session_workstream", arguments: {} },
+        headers
+      )
+      assert.include(JSON.stringify(read.message?.result?.structuredContent), "Found it")
+
+      // And no longer once the session is closed.
+      const again = yield* connect(restarted)
+      yield* again.CloseSession({ sessionId: session.id })
+      assert.strictEqual(yield* status(headers), 403)
+      assert.notInclude(place.log(), Object.values(headers)[0] ?? "no token")
+    })
 )
 
 /** Allows the call once, and returns the cursor of that answer. */

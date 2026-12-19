@@ -194,5 +194,18 @@ export const migrations = Migrator.fromRecord({
         workstream_start TEXT
       ) STRICT, WITHOUT ROWID
     `
+  }),
+
+  // The token that the agent process of a session last started with sends to
+  // the MCP server (workstream-coordinator-core 0017). Only its SHA-256 is kept.
+  "0010_mcp_tokens": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE mcp_tokens (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        token_hash TEXT NOT NULL UNIQUE,
+        issued_at INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

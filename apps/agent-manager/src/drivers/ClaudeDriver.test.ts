@@ -1,7 +1,7 @@
 import type { CanUseTool, SDKUserMessage, Query } from "@anthropic-ai/claude-agent-sdk"
 import { assert, it } from "@effect/vitest"
 import { AgentError, SessionId, UserMessageId, type AgentStatus } from "@kunkodo/protocol"
-import { Effect, Exit, Fiber, type Schema, type Scope, Stream } from "effect"
+import { Effect, Exit, Fiber, Redacted, type Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
@@ -20,7 +20,8 @@ const turn: DriverTurn = {
   context: "restarted"
 }
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
-const openOptions = { sessionId, cwd: "/repo", config: { mode: "default" } }
+const kunkodo = { url: "http://127.0.0.1:7420/mcp", token: Redacted.make("session-token") }
+const openOptions = { sessionId, cwd: "/repo", config: { mode: "default" }, kunkodo }
 const status = {
   found: true,
   version: "2.1.346",
@@ -2103,6 +2104,80 @@ test("turns off goals, subagents, background and scheduled work", (sdk, driver) 
     ])
     assert.strictEqual(sdk.options.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1")
     assert.strictEqual(sdk.options.askWhenAutoModeCannotCheck, true)
+  }))
+
+test("gives Claude Kunkodo's MCP server and allows its tools, in this process alone", (sdk, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(openOptions)
+    assert.deepEqual(sdk.options.mcpServers, {
+      kunkodo: {
+        type: "http",
+        url: kunkodo.url,
+        headers: { "x-kunkodo-agent-token": "session-token" },
+        alwaysLoad: true,
+        timeout: 60_000
+      }
+    })
+    assert.deepEqual(sdk.options.allowedTools, [
+      "mcp__kunkodo__list_workstreams",
+      "mcp__kunkodo__get_workstream",
+      "mcp__kunkodo__get_session_workstream",
+      "mcp__kunkodo__write_note",
+      "mcp__kunkodo__write_report",
+      "mcp__kunkodo__write_decision",
+      "mcp__kunkodo__create_workstream"
+    ])
+    // The engineer's own servers load as before: nothing is made strict, and
+    // no settings file is named.
+    assert.equal(sdk.options.strictMcpConfig, undefined)
+    assert.equal(sdk.options.settings, undefined)
+    assert.deepEqual(sdk.options.settingSources, ["user", "project", "local"])
+  }))
+
+for (const [said, shown] of [
+  [{ name: "kunkodo", status: "failed", error: "secret detail" }, /could not connect.*it failed/],
+  [{ name: "kunkodo", status: "needs-auth" }, /asked for a login/],
+  [undefined, /did not load/]
+] as const)
+  test(`shows the engineer that Kunkodo's MCP server is ${said?.status ?? "missing"}, once`, (sdk, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      const init = {
+        type: "system",
+        subtype: "init",
+        permissionMode: "default",
+        mcp_servers: [{ name: "theirs", status: "connected" }, ...(said ? [said] : [])],
+        user_message_uuid: messageId
+      }
+      sdk.output.enqueue(init)
+      sdk.output.enqueue(init)
+      sdk.output.enqueue(ok)
+      const notices = (yield* untilEnd(session)).flatMap((event) =>
+        event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
+      )
+      assert.equal(notices.length, 1)
+      assert.equal(notices[0]?.title, "Kunkodo's tools are not available to Claude")
+      assert.match(notices[0]?.description ?? "", shown)
+      assert.doesNotMatch(notices[0]?.description ?? "", /secret/)
+    }))
+
+test("says nothing of Kunkodo's MCP server when it connected", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue({
+      type: "system",
+      subtype: "init",
+      permissionMode: "default",
+      mcp_servers: [{ name: "kunkodo", status: "connected" }],
+      user_message_uuid: messageId
+    })
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.ok(
+      !events.some((event) => event.type === "update" && event.update.sessionUpdate === "notice")
+    )
   }))
 
 test("a call that the classifier refused does not read as running", (sdk, driver) =>

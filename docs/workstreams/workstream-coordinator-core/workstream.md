@@ -69,6 +69,15 @@ Recorded as the epic goes, for the operator's review at the end:
   Agent Manager still accepts the old request: 0015.
 - **Workstream at session start.** Commit the session and prompt first, then
   record the Coordinator's attachment outcome: 0016.
+- **Who reaches the MCP server.** `/mcp` on the Agent Manager's port, no client
+  proof but no `Origin` either; a token per agent process in a header, kept as a
+  hash, good over a restart and until the session closes; 403, never 401: 0017.
+- **The MCP tools.** Three reads and four appends, annotated; the turn is the
+  Agent Manager's prompt count; a derived key writes a repeated call once;
+  bounded calls and tool errors in our words: 0018.
+- **Giving the agents the server.** Claude's `mcpServers`, Codex's thread
+  config, neither's settings files; Kunkodo's tools approved for the session; a
+  notice when the server did not connect: 0019.
 
 ## Steps
 
@@ -120,6 +129,13 @@ Recorded as the epic goes, for the operator's review at the end:
   with a rule for entries written under an old name (0014).
 - **Session titles written by a model,** as a setting, for Claude and Codex both
   (0005).
+- **Telling the agent's model why Kunkodo's tools are missing,** for both
+  agents, beside the engineer's notice (0019).
+- **A Kunkodo MCP server that Claude reports `pending` at first and that fails
+  later** is not noticed: Claude Code sends no later report of its own, and
+  asking it (`mcpServerStatus`) needs a poll (0019).
+- **Live runs of the MCP tools** for both agents (the cases in
+  `apps/agent-manager/e2e/live/Server.test.ts`), with step 8's live runs.
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
   the stale status (0001).
 - **Epic 5:** finding, pointer and handoff entries derived from the tool log;

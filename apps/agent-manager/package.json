@@ -9,7 +9,7 @@
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "test:e2e": "vite build && pnpm --filter @kunkodo/workstream-coordinator build --outDir ../agent-manager/dist/coordinator && vitest run --config vitest.e2e.config.ts",
-    "test:live": "vite build && vitest run --config vitest.live.config.ts",
+    "test:live": "vite build && pnpm --filter @kunkodo/workstream-coordinator build --outDir ../agent-manager/dist/coordinator && vitest run --config vitest.live.config.ts",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {

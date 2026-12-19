@@ -1,0 +1,467 @@
+import {
+  type AgentEntryInput,
+  AgentKind,
+  type IdempotencyKeyReused,
+  type InvalidDecisionReference,
+  type NotSessionWorkstream,
+  type SessionAlreadyAttached,
+  type SessionNotAttached,
+  type StoreError,
+  type WorkstreamNotFound,
+  Attachment,
+  CoordinatorIdempotencyKey,
+  DecisionStatus,
+  deriveDecisionStates,
+  Entry,
+  EntryId,
+  Links,
+  Markdown,
+  maxListLength,
+  NonEmptyMarkdown,
+  SessionId,
+  Workstream,
+  WorkstreamId,
+  WorkstreamTitle
+} from "@kunkodo/protocol"
+import { Context, Effect, Schema } from "effect"
+import { Tool, Toolkit } from "effect/ai"
+import { createHash } from "node:crypto"
+import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import { McpTokens } from "./McpTokens.ts"
+
+// The tools of Kunkodo's MCP server (workstream-coordinator-core 0003, 0018).
+// Every call is on behalf of the session whose token came with it, which the
+// Agent Manager names to the Coordinator; the agent cannot name another.
+
+/** The session that calls, known by its token (`KunkodoMcp.ts`). */
+export class McpCaller extends Context.Service<
+  McpCaller,
+  { readonly sessionId: SessionId; readonly agent: AgentKind }
+>()("kunkodo/agent-manager/McpCaller") {}
+
+/**
+ * Why a tool did nothing, in words for the model. Its message is all that the
+ * agent gets.
+ */
+export class KunkodoToolError extends Schema.TaggedError<KunkodoToolError>()("KunkodoToolError", {
+  message: Schema.String
+}) {}
+
+const fail = (message: string) => Effect.fail(new KunkodoToolError({ message }))
+
+/** What the engineer sees an agent called on what it writes. */
+const authorNames: Record<string, string> = { claude: "Claude", codex: "Codex" }
+
+/** Leaves room for the prefix that keeps it apart from the keys made here. */
+const AgentKey = CoordinatorIdempotencyKey.check(Schema.isMaxLength(200)).annotate({
+  description:
+    "Optional. A key of your own for this write. A repeated call with the same key returns the first entry instead of writing again. Without one, an identical call in the same turn is written once."
+})
+
+const idempotencyKey = Schema.optionalKey(AgentKey)
+
+const workstreamId = WorkstreamId.annotate({
+  description:
+    "The id of your session's workstream, as get_session_workstream gives it. Writing anywhere else is refused."
+})
+
+const DecisionView = Schema.Struct({
+  status: DecisionStatus,
+  supersededBy: Schema.Array(EntryId),
+  reviewedBy: Schema.Array(EntryId),
+  needsReview: Schema.Boolean
+})
+
+/** An entry, and for a decision its status as derived from the log. */
+const EntryView = Schema.Struct({ entry: Entry, decision: Schema.optionalKey(DecisionView) })
+
+const WorkstreamView = {
+  sessions: Schema.Array(Attachment),
+  entries: Schema.Array(EntryView)
+}
+
+/** It reads and changes nothing. */
+const readOnly = Context.make(Tool.Readonly, true).pipe(
+  Context.add(Tool.Destructive, false),
+  Context.add(Tool.Idempotent, true),
+  Context.add(Tool.OpenWorld, false)
+)
+
+/** It adds to the record and changes nothing in it; a repeat writes nothing more. */
+const appends = Context.make(Tool.Readonly, false).pipe(
+  Context.add(Tool.Destructive, false),
+  Context.add(Tool.Idempotent, true),
+  Context.add(Tool.OpenWorld, false)
+)
+
+const common = () => ({ failure: KunkodoToolError, dependencies: [McpCaller] })
+
+const Written = Schema.Struct({ entry: Entry })
+
+const ListWorkstreams = Tool.make("list_workstreams", {
+  ...common(),
+  description:
+    "Lists every workstream in Kunkodo's Workstream Coordinator: the record of what the engineer and agents are building, and why.",
+  success: Schema.Struct({ workstreams: Schema.Array(Workstream) })
+})
+  .annotate(Tool.Title, "List workstreams")
+  .annotateMerge(readOnly)
+
+const GetWorkstream = Tool.make("get_workstream", {
+  ...common(),
+  description:
+    "Reads a workstream: its brief, stage and links, the sessions in it, and its entries in order. Each decision has its status: declared, approved, disputed or superseded.",
+  parameters: Schema.Struct({ workstreamId: WorkstreamId }),
+  success: Schema.Struct({ workstream: Workstream, ...WorkstreamView })
+})
+  .annotate(Tool.Title, "Read a workstream")
+  .annotateMerge(readOnly)
+
+const GetSessionWorkstream = Tool.make("get_session_workstream", {
+  ...common(),
+  description:
+    "Reads the workstream that this session is in, as get_workstream does. `workstream` is null when the session is in none: create_workstream makes one for it.",
+  success: Schema.Struct({ workstream: Schema.NullOr(Workstream), ...WorkstreamView })
+})
+  .annotate(Tool.Title, "Read this session's workstream")
+  .annotateMerge(readOnly)
+
+const textEntry = <const Name extends string>(name: Name, description: string, title: string) =>
+  Tool.make(name, {
+    ...common(),
+    description,
+    parameters: Schema.Struct({
+      workstreamId,
+      text: NonEmptyMarkdown.annotate({ description: "Markdown." }),
+      idempotencyKey
+    }),
+    success: Written
+  })
+    .annotate(Tool.Title, title)
+    .annotateMerge(appends)
+
+const WriteNote = textEntry(
+  "write_note",
+  "Adds a note to this session's workstream: something worth keeping that is neither a decision nor a report. Entries are never changed afterwards.",
+  "Write a note"
+)
+
+const WriteReport = textEntry(
+  "write_report",
+  "Adds a report to this session's workstream: what was done or found, such as the outcome of a step or an investigation. Entries are never changed afterwards.",
+  "Write a report"
+)
+
+const WriteDecision = Tool.make("write_decision", {
+  ...common(),
+  description:
+    "Records a decision in this session's workstream: the choice, the options rejected with their reasons, and the rationale. It is declared until the engineer approves or disputes it. To replace an earlier decision, list it in `supersedes`. Entries are never changed afterwards.",
+  parameters: Schema.Struct({
+    workstreamId,
+    choice: NonEmptyMarkdown.annotate({ description: "What was decided. Markdown." }),
+    optionsRejected: Markdown.annotate({
+      description: "The options not taken, each with why. Markdown; empty if there were none."
+    }),
+    rationale: NonEmptyMarkdown.annotate({ description: "Why. Markdown." }),
+    authority: Schema.Literals(["instructed", "externally-informed", "own-call"]).annotate({
+      description:
+        "instructed: the engineer said so. externally-informed: it follows a source outside the session, named in sourceTrust. own-call: your own judgement."
+    }),
+    sourceTrust: Schema.optionalKey(
+      Schema.NonEmptyString.check(Schema.isMaxLength(200)).annotate({
+        description: "Only for externally-informed: the source, and how far it is trusted."
+      })
+    ),
+    needsReview: Schema.Boolean.annotate({
+      description: "Whether the engineer should review it before it is relied on."
+    }),
+    supersedes: Schema.optionalKey(
+      Schema.Array(EntryId)
+        .check(Schema.isMaxLength(maxListLength))
+        .annotate({ description: "Decisions in this workstream that this one replaces." })
+    ),
+    links: Schema.optionalKey(
+      Links.annotate({ description: "What it concerns: URLs, or paths in the repository." })
+    ),
+    idempotencyKey
+  }),
+  success: Written
+})
+  .annotate(Tool.Title, "Record a decision")
+  .annotateMerge(appends)
+
+const CreateWorkstream = Tool.make("create_workstream", {
+  ...common(),
+  description:
+    "Creates a workstream for this session, active at once, and puts the session in it. Only for a session that is in no workstream: the engineer moves sessions between workstreams.",
+  parameters: Schema.Struct({
+    title: WorkstreamTitle,
+    brief: Schema.optionalKey(Markdown.annotate({ description: "What it is for. Markdown." })),
+    links: Schema.optionalKey(Links),
+    idempotencyKey
+  }),
+  success: Schema.Struct({ workstream: Workstream })
+})
+  .annotate(Tool.Title, "Create a workstream for this session")
+  .annotateMerge(appends)
+
+export const KunkodoTools = Toolkit.make(
+  ListWorkstreams,
+  GetWorkstream,
+  GetSessionWorkstream,
+  WriteNote,
+  WriteReport,
+  WriteDecision,
+  CreateWorkstream
+)
+
+/** JSON with its keys sorted, so that equal values give one text. */
+const canonical = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : typeof value === "object" && value !== null
+      ? `{${Object.entries(value)
+          .filter(([, field]) => field !== undefined)
+          .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([key, field]) => `${JSON.stringify(key)}:${canonical(field)}`)
+          .join(",")}}`
+      : JSON.stringify(value)
+
+/**
+ * The Coordinator's key for a write (0018). The agent's own, apart from the
+ * others by its prefix. Otherwise one made from the turn, the tool and what it
+ * was given: a call that is repeated in the same turn, as after an answer that
+ * was lost, is written once, and the same words in a later turn are written
+ * again. Keys are scoped to the session by the Coordinator.
+ */
+export const writeKey = (
+  turn: number,
+  tool: string,
+  {
+    idempotencyKey: own,
+    ...input
+  }: {
+    readonly idempotencyKey?: string | undefined
+    readonly [field: string]: unknown
+  }
+) =>
+  own !== undefined
+    ? `agent:${own}`
+    : `call:${turn}:${tool}:${createHash("sha256").update(canonical(input)).digest("hex")}`
+
+type ToolFailure =
+  | KunkodoToolError
+  | CoordinatorConnectionError
+  | WorkstreamNotFound
+  | SessionNotAttached
+  | NotSessionWorkstream
+  | SessionAlreadyAttached
+  | InvalidDecisionReference
+  | IdempotencyKeyReused
+  | StoreError
+
+const coordinatorDown = {
+  token: "The Workstream Coordinator is not set up on this machine",
+  challenge: "The Workstream Coordinator did not answer",
+  listener: "The Workstream Coordinator is not running"
+} as const
+
+const referenceProblems = {
+  missing: "is not in the record",
+  not_a_decision: "is not a decision",
+  other_workstream: "is in another workstream"
+} as const
+
+/** What failed, in words for the model, which gets nothing else of it. */
+const explain =
+  (writes: boolean) =>
+  (error: ToolFailure): KunkodoToolError => {
+    const told = (message: string) => new KunkodoToolError({ message })
+    switch (error._tag) {
+      case "KunkodoToolError":
+        return error
+      case "CoordinatorConnectionError":
+        if (error.step === "unconfirmed")
+          return told(
+            writes
+              ? "The Workstream Coordinator did not confirm the write, which may have been recorded. Repeat the same call, with the same idempotencyKey if you gave one: it is not written twice."
+              : "The Workstream Coordinator did not answer in time. Try again."
+          )
+        return told(
+          `${coordinatorDown[error.step]}, so nothing was ${writes ? "written" : "read"}. The engineer can start it from the Kunkodo app.`
+        )
+      case "WorkstreamNotFound":
+        return told(`There is no workstream with the id ${error.workstreamId}.`)
+      case "SessionNotAttached":
+        return told(
+          "This session is in no workstream. create_workstream makes one for it, or the engineer can put the session in one."
+        )
+      case "NotSessionWorkstream":
+        return told(
+          `This session is in the workstream ${error.current}, not ${error.workstreamId}. An agent writes only to its own session's workstream.`
+        )
+      case "SessionAlreadyAttached":
+        return told(
+          `This session is in the workstream ${error.workstreamId} already. create_workstream is only for a session in none; the engineer moves sessions.`
+        )
+      case "InvalidDecisionReference":
+        return told(
+          `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
+        )
+      case "IdempotencyKeyReused":
+        return told(
+          "That idempotencyKey was used before, for another write in this session. Use a new one."
+        )
+      case "StoreError":
+        return told(
+          writes
+            ? "The Workstream Coordinator could not store this, so nothing was written. Try again."
+            : "The Workstream Coordinator could not read this. Try again."
+        )
+    }
+  }
+
+const read = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
+  Effect.mapError(effect, explain(false))
+const write = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
+  Effect.mapError(effect, explain(true))
+
+/** The handlers, for the session in `McpCaller`. */
+export const KunkodoToolsLive = KunkodoTools.toLayer(
+  Effect.gen(function* () {
+    const coordinator = yield* CoordinatorConnection
+    const tokens = yield* McpTokens
+
+    const detail = (sessionId: SessionId, id: WorkstreamId) =>
+      coordinator.manager((client) =>
+        Effect.all([
+          client.GetWorkstream({ sessionId, workstreamId: id }),
+          client.ListEntries({ sessionId, workstreamId: id })
+        ]).pipe(
+          Effect.map(([{ workstream, sessions }, { entries }]) => {
+            const states = deriveDecisionStates(entries)
+            return {
+              workstream,
+              sessions,
+              entries: entries.map((entry) => {
+                const state = states.get(entry.id)
+                return state === undefined
+                  ? { entry }
+                  : {
+                      entry,
+                      decision: {
+                        status: state.status,
+                        supersededBy: state.supersededBy,
+                        reviewedBy: state.reviewedBy,
+                        needsReview: state.needsReview
+                      }
+                    }
+              })
+            }
+          })
+        )
+      )
+
+    /** The session's turn now: the one that the call came in. */
+    const currentTurn = Effect.fn("KunkodoTools.currentTurn")(function* (sessionId: SessionId) {
+      const turn = yield* tokens.turnOf(sessionId)
+      if (turn === 0)
+        return yield* fail("This session has had no prompt yet, so nothing is written.")
+      return turn
+    })
+
+    const writeEntry = (tool: string) =>
+      Effect.fn(`KunkodoTools.${tool}`)(function* (
+        id: WorkstreamId,
+        entry: AgentEntryInput,
+        input: { readonly idempotencyKey?: string }
+      ) {
+        const { sessionId, agent } = yield* McpCaller
+        const turn = yield* currentTurn(sessionId)
+        return yield* coordinator.manager((client) =>
+          client.WriteSessionEntry({
+            session: { id: sessionId, turn },
+            agent: authorNames[agent] ?? agent,
+            workstreamId: id,
+            entry,
+            idempotencyKey: writeKey(turn, tool, input)
+          })
+        )
+      })
+
+    return KunkodoTools.of({
+      list_workstreams: () =>
+        read(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            return yield* coordinator.manager((client) => client.ListWorkstreams({ sessionId }))
+          })
+        ),
+      get_workstream: ({ workstreamId: id }) =>
+        read(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            return yield* detail(sessionId, id)
+          })
+        ),
+      get_session_workstream: () =>
+        read(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            const { workstream } = yield* coordinator.manager((client) =>
+              client.FindSessionWorkstream({ sessionId })
+            )
+            if (workstream === null) return { workstream: null, sessions: [], entries: [] }
+            return yield* detail(sessionId, workstream.id)
+          })
+        ),
+      write_note: (input) =>
+        write(
+          writeEntry("write_note")(input.workstreamId, { type: "note", text: input.text }, input)
+        ).pipe(Effect.map(({ entry }) => ({ entry }))),
+      write_report: (input) =>
+        write(
+          writeEntry("write_report")(
+            input.workstreamId,
+            { type: "report", text: input.text },
+            input
+          )
+        ).pipe(Effect.map(({ entry }) => ({ entry }))),
+      write_decision: (input) =>
+        write(
+          writeEntry("write_decision")(
+            input.workstreamId,
+            {
+              type: "decision",
+              choice: input.choice,
+              optionsRejected: input.optionsRejected,
+              rationale: input.rationale,
+              authority: input.authority,
+              ...(input.sourceTrust === undefined ? {} : { sourceTrust: input.sourceTrust }),
+              needsReview: input.needsReview,
+              supersedes: input.supersedes ?? [],
+              links: input.links ?? []
+            },
+            input
+          )
+        ).pipe(Effect.map(({ entry }) => ({ entry }))),
+      create_workstream: (input) =>
+        write(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            const turn = yield* currentTurn(sessionId)
+            const { workstream } = yield* coordinator.manager((client) =>
+              client.CreateSessionWorkstream({
+                sessionId,
+                title: input.title,
+                ...(input.brief === undefined ? {} : { brief: input.brief }),
+                ...(input.links === undefined ? {} : { links: input.links }),
+                idempotencyKey: writeKey(turn, "create_workstream", input)
+              })
+            )
+            return { workstream }
+          })
+        )
+    })
+  })
+)

@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest"
 import { SessionId, UserMessageId } from "@kunkodo/protocol"
-import { Effect, Fiber, Schema, type Scope, Stream } from "effect"
+import { Effect, Fiber, Redacted, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
@@ -19,7 +19,17 @@ const turn: DriverTurn = {
   ]
 }
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
-const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" } }
+const kunkodo = { url: "http://127.0.0.1:7420/mcp", token: Redacted.make("session-token") }
+const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" }, kunkodo }
+/** What the thread is told of Kunkodo's MCP server (`AgentMcp.ts`). */
+const kunkodoConfig = {
+  "mcp_servers.kunkodo.url": kunkodo.url,
+  "mcp_servers.kunkodo.http_headers": { "x-kunkodo-agent-token": "session-token" },
+  "mcp_servers.kunkodo.enabled": true,
+  "mcp_servers.kunkodo.required": false,
+  "mcp_servers.kunkodo.tool_timeout_sec": 60,
+  "mcp_servers.kunkodo.default_tools_approval_mode": "approve"
+}
 const resume = { ...openOptions, nativeSessionId: thread }
 
 const Message = Schema.fromJsonString(
@@ -2340,9 +2350,55 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
       "features.default_mode_request_user_input": true,
       "features.exec_permission_approvals": false,
       "features.request_permissions_tool": false,
-      "shell_environment_policy.set.MARK": "mark-1"
+      "shell_environment_policy.set.MARK": "mark-1",
+      ...kunkodoConfig
     })
     partialDeepStrictEqual(codex.sent("initialize"), [{ capabilities: { experimentalApi: true } }])
+  }))
+
+test("gives a resumed thread Kunkodo's MCP server too, as overrides of the thread alone", (codex, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(resume)
+    assert.partialDeepStrictEqual(codex.sent("thread/resume")[0]?.config, kunkodoConfig)
+    // Not a key of the engineer's own `config.toml` is written: there is no
+    // request that writes one.
+    assert.deepEqual(
+      codex.received.filter(
+        ({ method }) => method?.startsWith("config/") && method !== "config/read"
+      ),
+      []
+    )
+  }))
+
+test("shows the engineer, once, that Kunkodo's MCP server did not start", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    const status = (name: string, state: string) =>
+      codex.print({
+        method: "mcpServer/startupStatus/updated",
+        params: {
+          threadId: null,
+          name,
+          environmentId: null,
+          status: state,
+          error: "secret",
+          failureReason: null
+        }
+      })
+    status("theirs", "failed")
+    status("kunkodo", "starting")
+    status("kunkodo", "failed")
+    status("kunkodo", "failed")
+    yield* session.startTurn(turn)
+    codex.complete()
+    const shown = updates(yield* untilEnd(session)).flatMap((update) =>
+      update.sessionUpdate === "notice" ? [update] : []
+    )
+    assert.deepEqual(
+      shown.map(({ title }) => title),
+      ["Kunkodo's tools are not available to Codex"]
+    )
+    assert.doesNotMatch(shown[0]?.description ?? "", /secret/)
   }))
 
 test("keeps a mode that the machine's sandbox list rules out", (codex, driver) =>

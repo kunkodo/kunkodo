@@ -48,6 +48,8 @@ import type {
 } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { McpEndpoint } from "./KunkodoMcp.ts"
+import { McpTokens } from "./McpTokens.ts"
 import { internalError } from "./SessionLog.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
@@ -234,6 +236,8 @@ export const makeSessionActors = Effect.gen(function* () {
   const drivers = yield* AgentDrivers
   const checkouts = yield* SessionCheckouts
   const settings = yield* SessionSettings
+  const mcpTokens = yield* McpTokens
+  const mcpEndpoint = yield* McpEndpoint
 
   // Never removed from: it is one small record for each session used since
   // the Agent Manager started.
@@ -611,7 +615,7 @@ export const makeSessionActors = Effect.gen(function* () {
         message: `This version of the Agent Manager cannot run a session in a "${session.checkout.raw.type}" checkout.`
       })
     }
-    const open = Effect.fnUntraced(function* (options: OpenOptions) {
+    const open = Effect.fnUntraced(function* (options: Omit<OpenOptions, "kunkodo">) {
       // Also what the last process of this run may have left, or one that could
       // not resume, so that no two agents ever work in the folder at once.
       yield* call(
@@ -621,9 +625,13 @@ export const makeSessionActors = Effect.gen(function* () {
         "What an earlier agent process left running did not end in time."
       )
       yield* locked(actor)(sessions.setRunningAgent(actor.id, kind))
+      // A new token for each process, now that the last one has ended.
+      const token = yield* mcpTokens.issue(actor.id)
       return yield* call(
         { kind, calls },
-        driver.open(options).pipe(Scope.provide(process)),
+        driver
+          .open({ ...options, kunkodo: { url: mcpEndpoint.url, token } })
+          .pipe(Scope.provide(process)),
         settings.startTimeout,
         "The agent did not start in time."
       )

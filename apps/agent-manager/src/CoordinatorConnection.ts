@@ -6,20 +6,48 @@ import {
   type SessionId,
   type SessionWorkstreamStart
 } from "@kunkodo/protocol"
-import { Config, Context, Effect, FileSystem, Layer, Schedule, Schema } from "effect"
+import {
+  Config,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Predicate,
+  Schedule,
+  Schema,
+  type Scope
+} from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient } from "effect/http"
-import { RpcClient, RpcSerialization } from "effect/rpc"
+import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
+
+const isRpcClientError = (error: unknown): error is RpcClientError.RpcClientError =>
+  Predicate.isTagged(error, "RpcClientError")
 
 type WorkstreamChoice = Exclude<NonNullable<FirstPrompt["workstream"]>, { readonly type: "none" }>
 
-class CoordinatorConnectionError extends Schema.TaggedError<
+/**
+ * The Coordinator could not be asked, or did not answer: its token could not
+ * be read (`token`), it did not prove that it has it in time (`challenge`),
+ * nothing listens on its port (`listener`), or the call was sent and no answer
+ * came (`unconfirmed`), so a write may or may not have been made.
+ */
+export class CoordinatorConnectionError extends Schema.TaggedError<
   CoordinatorConnectionError,
   { readonly brand: unique symbol }
 >()("CoordinatorConnectionError", {
   step: Schema.Literals(["token", "challenge", "listener", "unconfirmed"])
 }) {}
+
+/** The manager group's client, as `manager` hands it over. */
+export type ManagerClient = RpcClient.FromGroup<
+  typeof ManagerCoordinatorRpcs,
+  RpcClientError.RpcClientError
+>
+
+/** How long one use of the manager group may take, once access is proved. */
+const managerCallTime = "10 seconds"
 
 /** The manager group on the local Workstream Coordinator. */
 export class CoordinatorConnection extends Context.Service<
@@ -30,6 +58,17 @@ export class CoordinatorConnection extends Context.Service<
       choice: WorkstreamChoice,
       title: string
     ): Effect.Effect<SessionWorkstreamStart>
+    /**
+     * Connects, runs `use` with the client, and disconnects. Every call dials
+     * again and reads the token again, as `start` does. Access has 3 seconds
+     * and `use` 10, so it never takes long, whatever the Coordinator does: an
+     * agent's tool call waits on it (workstream-coordinator-core 0018). A
+     * lost connection or answer fails with `CoordinatorConnectionError`, and
+     * nothing is sent again.
+     */
+    manager<A, E>(
+      use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>
+    ): Effect.Effect<A, Exclude<E, RpcClientError.RpcClientError> | CoordinatorConnectionError>
   }
 >()("kunkodo/agent-manager/CoordinatorConnection") {
   static readonly layer = Layer.effect(
@@ -50,20 +89,24 @@ export class CoordinatorConnection extends Context.Service<
         })
       )
 
+      // Dial on demand. Each call reconnects and reads the token again, so
+      // a missing token or an old connection cannot block startup.
+      const dial = Effect.gen(function* () {
+        const protocols = yield* prove
+        const socket = yield* makeWebSocket(url, Effect.succeed(protocols))
+        const protocol = yield* RpcClient.makeProtocolSocket({
+          // A lost reply can follow a committed write. Report that outcome
+          // rather than retrying it or reusing the single-use proof.
+          retryPolicy: Schedule.recurs(0)
+        }).pipe(Effect.provideService(Socket.Socket, socket))
+        return yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(
+          Effect.provideService(RpcClient.Protocol, protocol)
+        )
+      })
+
       const start = Effect.fn("CoordinatorConnection.start")(
         function* (sessionId: SessionId, choice: WorkstreamChoice, title: string) {
-          // Dial on demand. Each call reconnects and reads the token again, so
-          // a missing token or an old connection cannot block startup.
-          const protocols = yield* prove
-          const socket = yield* makeWebSocket(url, Effect.succeed(protocols))
-          const protocol = yield* RpcClient.makeProtocolSocket({
-            // A lost reply can follow a committed write. Report that outcome
-            // rather than retrying it or reusing the single-use proof.
-            retryPolicy: Schedule.recurs(0)
-          }).pipe(Effect.provideService(Socket.Socket, socket))
-          const client = yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(
-            Effect.provideService(RpcClient.Protocol, protocol)
-          )
+          const client = yield* dial
           // This key belongs to the creation-time write, in the session's
           // scope. It is independent of any later user or agent writes.
           const key = { sessionId, idempotencyKey: "session-start" }
@@ -108,10 +151,39 @@ export class CoordinatorConnection extends Context.Service<
           )
         )
       )
+      const manager = <A, E>(
+        use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>
+      ) =>
+        dial.pipe(
+          Effect.flatMap((client) =>
+            use(client).pipe(
+              Effect.timeoutOrElse({
+                duration: managerCallTime,
+                orElse: () => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
+              })
+            )
+          ),
+          Effect.scoped,
+          Effect.mapError((error) =>
+            isRpcClientError(error)
+              ? new CoordinatorConnectionError({
+                  step: error.reason._tag === "SocketOpenError" ? "listener" : "unconfirmed"
+                })
+              : error
+          ),
+          Effect.withSpan("CoordinatorConnection.manager")
+          // What `mapError` took out, the type still names.
+        ) as Effect.Effect<
+          A,
+          Exclude<E, RpcClientError.RpcClientError> | CoordinatorConnectionError,
+          Exclude<Effect.Services<typeof dial>, Scope.Scope>
+        >
+
       // Capture the platform layers for the scoped connections.
       const context = yield* Effect.context<Effect.Services<ReturnType<typeof start>>>()
       return CoordinatorConnection.of({
-        start: (...args) => Effect.provide(start(...args), context)
+        start: (...args) => Effect.provide(start(...args), context),
+        manager: (use) => Effect.provide(manager(use), context)
       })
     })
   ).pipe(

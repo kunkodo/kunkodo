@@ -15,7 +15,12 @@ const Journal = Schema.Array(
         thread: Schema.String,
         resumed: Schema.Boolean,
         /** What else worked in its folder when it opened its thread. */
-        others: Schema.Array(Schema.Struct({ pid: Schema.Int, command: Schema.String }))
+        others: Schema.Array(Schema.Struct({ pid: Schema.Int, command: Schema.String })),
+        /** Kunkodo's MCP server, as its thread config names it. */
+        mcp: Schema.Struct({
+          url: Schema.String,
+          headers: Schema.Record(Schema.String, Schema.String)
+        })
       }),
       /** It went on although nobody read what it printed. */
       Schema.Struct({

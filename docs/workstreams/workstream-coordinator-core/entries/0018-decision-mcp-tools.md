@@ -1,0 +1,90 @@
+---
+id: 01a28e75-d8a4-7b52-bd39-b68587ffb5ff
+kind: decision
+workstream: 01a28c92-e3d4-75c9-ad5b-5d05d75f3805
+created: 2026-12-19T13:20:17Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 4940a08d-ee10-404a-97f9-168080743cb9,
+    thread: "mcp:launch:0031b5dde4105094d392f7f536d164b9af168590ef7680f75da8841104cd7f42",
+    turn: 6
+  }
+authority: own-call
+needs_review: true
+supersedes: []
+links:
+  - 0003-decision-agents-and-the-coordinator.md
+  - 0011-decision-derived-decision-status.md
+  - 0013-decision-sessions-and-agent-limits.md
+  - apps/agent-manager/src/KunkodoTools.ts
+  - apps/agent-manager/src/CoordinatorConnection.ts
+---
+
+## Choice
+
+**Seven tools,** each on behalf of the session whose token came with the call,
+through the manager group of the step-4 Coordinator connection:
+
+- reads, annotated read-only, non-destructive, idempotent and closed-world:
+  `list_workstreams`; `get_workstream`, with its sessions and entries in log
+  order, each decision with its status from `deriveDecisionStates`;
+  `get_session_workstream`, the same for the session's own workstream, or
+  `workstream: null` and empty lists when it is in none;
+- writes, annotated not read-only, non-destructive, idempotent and closed-world:
+  `write_note`, `write_report`, `write_decision`, and `create_workstream` for a
+  session in no workstream, which attaches it.
+
+No tool writes a review, changes a stage, or attaches, moves or detaches a
+session. A write names the workstream it means (0013): the agent reads its
+session's workstream and passes its id, and the Coordinator refuses any other.
+
+- **The turn** an entry is stamped with is Kunkodo's own, the same for both
+  agents: how many of the session's prompts the Agent Manager has handed to its
+  agent, so the n-th prompt of the transcript is turn n. A call during a turn
+  has that turn's number; the manager never starts a turn while another runs.
+  Before the first prompt a write is refused.
+- **The author** is `{ type: agent, name: "Claude" | "Codex" }`.
+- **Idempotency.** A write takes an optional `idempotencyKey` of the agent's,
+  sent as `agent:<key>`. Without one the key is
+  `call:<turn>:<tool>:<SHA-256 of the arguments as canonical JSON>`, so a call
+  repeated in the same turn, as after an answer that was lost, is written once,
+  and the same words in a later turn are written again. The Coordinator scopes
+  keys to the session, and a repeat gets the first answer.
+- **Errors** reach the model as a tool error with our own text: the Coordinator
+  not set up, not running, or not answering; a write that may have been made
+  ("repeat the same call: it is not written twice"); another workstream; no
+  workstream; a reference to an entry that is not an earlier decision of the
+  workstream; a key used for another kind of write.
+- **Bounded.** Each call dials the Coordinator afresh, with 3 seconds to prove
+  access and 10 for the calls, and nothing is retried. Both agents are told 60
+  seconds per call, far under Codex's 300.
+
+## Options rejected
+
+- **One `write_entry` tool with a union of kinds.** A union's JSON Schema is
+  harder for the models to fill in than three flat tools, and the tools can be
+  allowed one by one.
+- **The write going to whatever workstream the session is in now,** with no id.
+  An agent that read one workstream and wrote after a move would record its work
+  in the wrong place (0013).
+- **The agent's own turn ids** (Claude's message ids, Codex's turn ids). They
+  are strings the Coordinator's integer turn cannot hold, they differ between
+  the agents, and Codex's change when a thread is resumed in a new process.
+- **A key derived from the arguments alone,** without the turn. The agent could
+  then never write the same note twice in a session, for instance a recurring
+  "tests pass" report.
+- **Only the agent's own keys.** A model that does not pass one would write a
+  repeated call twice; 0016's item 5 asks for idempotent writes regardless.
+- **`needsReview` defaulting to true.** Kept required: whether a decision needs
+  the engineer is the agent's call to state, and a default would hide it.
+- **Retrying a call that lost its answer.** The next try could cross a write
+  that committed; the agent repeats the call itself, and the key makes that
+  safe.
+
+## Rationale
+
+The tools are the limits of 0003 and no more, and the Coordinator enforces the
+same limits again (0013). Stamping the turn from the Agent Manager's own count
+keeps it the same for both agents and unforgeable by either, and the derived key
+turns the model's natural retry into a no-op.

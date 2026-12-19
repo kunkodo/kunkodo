@@ -34,6 +34,13 @@ export const AllowedOrigin = Schema.String.check(
 const proofHeader = "sec-websocket-protocol"
 
 /**
+ * The header in which an agent sends the token of its session to an agent
+ * route. Agents cannot make the client's proof: they send a static header,
+ * which the route checks itself (workstream-coordinator-core 0017).
+ */
+export const agentTokenHeader = "x-kunkodo-agent-token"
+
+/**
  * The headers that Effect leaves out when it prints a request: its own, and
  * the one with the proof. A proof opens nothing a second time, but it has no
  * business in a log either.
@@ -43,7 +50,8 @@ export const SensitiveHeaders = Layer.succeed(Headers.CurrentRedactedNames, [
   "cookie",
   "set-cookie",
   "x-api-key",
-  proofHeader
+  proofHeader,
+  agentTokenHeader
 ])
 
 const refuse = (status: 401 | 403, what: string, problem: string) =>
@@ -53,8 +61,9 @@ const refuse = (status: 401 | 403, what: string, problem: string) =>
 
 /** What anyone may ask for: the placeholder page and a challenge. */
 const open = new Set([pagePath, challengePath])
-const isOpen = ({ method, url }: HttpServerRequest.HttpServerRequest) =>
-  method === "GET" && open.has(url.split("?", 1)[0] ?? "")
+const pathOf = ({ url }: HttpServerRequest.HttpServerRequest) => url.split("?", 1)[0] ?? ""
+const isOpen = (request: HttpServerRequest.HttpServerRequest) =>
+  request.method === "GET" && open.has(pathOf(request))
 
 const isNonce = Schema.is(AccessNonce)
 
@@ -130,8 +139,19 @@ export const ChallengeRoute = Layer.unwrap(
  *   client dialled, so it is no use to one who was dialled by another name.
  * - **`Content-Security-Policy`.** Our page in a frame on another site could
  *   be used to trick the user into clicking in it.
+ *
+ * **Agent routes** (`agentRoutes`, workstream-coordinator-core 0017) are for
+ * the agents that the service runs, which cannot make the proof. They need
+ * none here: the route checks the token of the agent's session, which comes
+ * in `agentTokenHeader`. A request without that header is refused here, and
+ * so is any request with an `Origin`: no web page has a reason to call an
+ * agent route, whatever origins the settings allow. The `Host` check stays.
  */
-export const connectionGuard = (serviceName: string, allowedOrigins: ReadonlyArray<string>) =>
+export const connectionGuard = (
+  serviceName: string,
+  allowedOrigins: ReadonlyArray<string>,
+  agentRoutes: ReadonlyArray<string> = []
+) =>
   HttpRouter.middleware(
     Effect.gen(function* () {
       const access = yield* ClientAccess
@@ -142,6 +162,7 @@ export const connectionGuard = (serviceName: string, allowedOrigins: ReadonlyArr
       // As `URL` writes it: without the port when it is HTTP's own.
       const ownHost = new URL(`http://${listenAddress}:${address.port}`).host
       const origins = new Set([desktopOrigin, ...allowedOrigins.filter(Schema.is(AllowedOrigin))])
+      const forAgents = new Set(agentRoutes)
 
       return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
         Effect.gen(function* () {
@@ -160,10 +181,17 @@ export const connectionGuard = (serviceName: string, allowedOrigins: ReadonlyArr
           if (host !== ownHost) {
             return yield* refuse(403, "Host", host ?? "missing")
           }
-          if (origin !== undefined && !origins.has(origin)) {
+          const agentRoute = forAgents.has(pathOf(request))
+          if (origin !== undefined && (agentRoute || !origins.has(origin))) {
             return yield* refuse(403, "Origin", origin)
           }
-          if (!isOpen(request)) {
+          if (agentRoute) {
+            // 403 rather than 401: an MCP client takes a 401 as the start of
+            // an OAuth login, which no agent of ours can do.
+            if (request.headers[agentTokenHeader] === undefined) {
+              return yield* refuse(403, "agent token", "missing")
+            }
+          } else if (!isOpen(request)) {
             const presented = presentedProof(request.headers[proofHeader])
             if (presented === undefined) return yield* refuse(401, "proof", "missing")
             const answer = yield* access.admits(ownHost, presented)

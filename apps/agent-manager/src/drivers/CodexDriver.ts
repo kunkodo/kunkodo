@@ -46,6 +46,7 @@ import {
   type RpcId
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { codexMcpConfig, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
 // own Codex settings still count, as they do in Codex: what their rules, hooks
@@ -211,6 +212,13 @@ const TurnStarted = Schema.Struct({ turn: Schema.Struct({ id: Schema.NonEmptyStr
 const TurnCompleted = Schema.Struct({ turn: Turn })
 const ofThread = Schema.is(Schema.Struct({ threadId: Schema.String }))
 const isConfigWarning = Schema.is(Schema.Struct({ summary: Schema.String }))
+/**
+ * Codex's report that an MCP server did not start. Its model is never told
+ * why a tool is missing (agent-manager-core 0016), so the engineer is.
+ */
+export const isKunkodoFailure = Schema.is(
+  Schema.Struct({ name: Schema.Literal(kunkodoServer), status: Schema.Literal("failed") })
+)
 const isResolved = Schema.is(
   Schema.Struct({ requestId: Schema.Union([Schema.String, Schema.Finite]) })
 )
@@ -452,6 +460,8 @@ const open = (cli: CodexCli) =>
     const early: Array<Effect.Effect<void>> = []
     // What Codex said about its settings as it started.
     const warnings: string[] = []
+    /** Whether Codex has said that Kunkodo's MCP server did not start. */
+    let mcpFailed = false
 
     // Never wait for Codex to take an answer while reading what it prints: it
     // may itself be waiting for that to be read.
@@ -601,6 +611,18 @@ const open = (cli: CodexCli) =>
         )
         return
       }
+      if (method === "mcpServer/startupStatus/updated") {
+        // Of this process's own config, whichever thread it names, if any.
+        if (isKunkodoFailure(raw) && !mcpFailed) {
+          mcpFailed = true
+          messages.notice(
+            "warning",
+            "Kunkodo's tools are not available to Codex",
+            "Codex could not start the Agent Manager's MCP server. Codex cannot read or write workstreams until its next process, and it is not told why."
+          )
+        }
+        return
+      }
       if (!ofThread(raw)) return yield* Effect.logDebug("Codex notification", method)
       if (threadId === undefined || !client) return void early.push(notification(method, raw))
       // Codex runs threads of its own, for a reviewer for example. Their
@@ -659,6 +681,8 @@ const open = (cli: CodexCli) =>
           // feature is still under development in Codex 0.177.4: check it,
           // with the live question test, when Codex has a new version.
           "features.default_mode_request_user_input": true,
+          // Kunkodo's MCP server for this thread, beside the engineer's own.
+          ...codexMcpConfig(options.kunkodo),
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [

@@ -52,6 +52,7 @@ import { asSpawned, fallbackModels, listModels } from "./ClaudeModels.ts"
 import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
 
 type Connection = AsyncIterable<unknown> &
   Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close"> & {
@@ -193,6 +194,30 @@ const disallowedTools = [
 ]
 
 const object = Schema.is(Schema.JsonObject)
+
+const ServerStatus = Schema.Struct({ name: Schema.String, status: Schema.String })
+const isServerStatus = Schema.is(ServerStatus)
+
+/**
+ * What is wrong with Kunkodo's MCP server, from the list of servers in the
+ * CLI's first report, or nothing. `alwaysLoad` has the CLI connect before
+ * that report, so a server still `pending` is not taken for a failure.
+ */
+export const kunkodoProblem = (servers: unknown): string | undefined => {
+  if (!Array.isArray(servers)) return undefined
+  const ours = servers.find((server) => isServerStatus(server) && server.name === kunkodoServer)
+  if (!isServerStatus(ours)) return "missing"
+  return ours.status === "connected" || ours.status === "pending" ? undefined : ours.status
+}
+
+/** The notice for it, in our words: the CLI's can name the account. */
+const mcpNotice = (problem: string) =>
+  [
+    "Kunkodo's tools are not available to Claude",
+    problem === "missing"
+      ? "Claude Code did not load the Agent Manager's MCP server, which your Claude Code settings can rule out. Claude cannot read or write workstreams in this session until it does."
+      : `Claude Code could not connect to the Agent Manager's MCP server (${problem === "needs-auth" ? "it asked for a login" : problem === "disabled" ? "it is turned off" : "it failed"}). Claude cannot read or write workstreams until its next process.`
+  ] as const
 
 /** The client ids of the user messages that a message of the CLI is about. */
 function namedIn(m: Schema.JsonObject): ReadonlyArray<Schema.Json> | undefined {
@@ -433,6 +458,8 @@ const open = (sdk: ClaudeSdk) =>
     })
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
+    /** Whether the CLI has said if Kunkodo's MCP server connected. */
+    let mcpReported = false
     let turn: Turn | undefined
     // Whether the CLI says of each prompt when it has it and starts on it, as
     // newer versions do. The first message of any turn shows whether it does.
@@ -586,6 +613,8 @@ const open = (sdk: ClaudeSdk) =>
             includePartialMessages: true,
             canUseTool,
             disallowedTools,
+            // Kunkodo's MCP server for this process, beside the engineer's own.
+            ...claudeMcpOptions(options.kunkodo),
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
@@ -823,6 +852,11 @@ const open = (sdk: ClaudeSdk) =>
           )
       }
       const ours = turn && isOurs(turn)
+      if (m.type === "system" && m.subtype === "init" && !mcpReported) {
+        mcpReported = true
+        const problem = kunkodoProblem(m.mcp_servers)
+        if (problem) messages.notice(...mcpNotice(problem))
+      }
       switch (m.type) {
         case "system":
           if (reportsMode) return

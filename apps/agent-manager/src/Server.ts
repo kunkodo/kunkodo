@@ -20,6 +20,8 @@ import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
 import { CodexDriver } from "./drivers/CodexDriver.ts"
 import { Git } from "./Git.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { mcpPath } from "./AgentMcp.ts"
+import { KunkodoMcpRoutes, McpEndpoint } from "./KunkodoMcp.ts"
 import { PlaceholderPage } from "./PlaceholderPage.ts"
 import { Repositories } from "./Repositories.ts"
 import { RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
@@ -43,7 +45,8 @@ const HttpLive = Layer.unwrap(Effect.map(AgentManagerConfig, ({ port }) => layer
 
 const Guard = Layer.unwrap(
   Effect.map(AgentManagerConfig, ({ allowedOrigins }) =>
-    connectionGuard("Agent Manager", allowedOrigins)
+    // The agents' MCP server checks a token of its own (`KunkodoMcp.ts`).
+    connectionGuard("Agent Manager", allowedOrigins, [mcpPath])
   )
 )
 
@@ -55,6 +58,7 @@ const ServicesLive = SessionManager.layer.pipe(
     Layer.mergeAll(
       StoresLive,
       IdGenerator.layer,
+      McpEndpoint.layer,
       ClientAccess.layer(
         "agent-manager",
         Effect.map(AgentManagerConfig, ({ dataDir }) => dataDir)
@@ -76,7 +80,7 @@ const ServicesLive = SessionManager.layer.pipe(
  * then the database.
  */
 export const AgentManagerServer = HttpRouter.serve(
-  Layer.mergeAll(Guard, RpcRoutes, ChallengeRoute, PlaceholderPage)
+  Layer.mergeAll(Guard, RpcRoutes, KunkodoMcpRoutes, ChallengeRoute, PlaceholderPage)
 ).pipe(Layer.provide(ServicesLive), Layer.provideMerge(HttpLive), Layer.provide(SensitiveHeaders))
 
 const driver = <Id>(service: Context.Key<Id, AgentDriver>, layer: Layer.Layer<Id>) =>

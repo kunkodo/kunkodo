@@ -1,5 +1,6 @@
 export { ClientAccess, type AccessOptions } from "./ClientAccess.ts"
 export {
+  agentTokenHeader,
   AllowedOrigin,
   ChallengeRoute,
   connectionGuard,
