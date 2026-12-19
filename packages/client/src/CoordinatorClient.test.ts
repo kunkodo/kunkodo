@@ -1,58 +1,63 @@
-import { NodeHttpServer } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { ClientCoordinatorRpcs } from "@kunkodo/protocol"
-import { Effect, Layer, Stream } from "effect"
-import { HttpRouter, HttpServer } from "effect/http"
-import type * as NetAddress from "effect/net/NetAddress"
-import { RpcSerialization, RpcServer } from "effect/rpc"
-import { CoordinatorClient } from "./CoordinatorClient.ts"
-
-// A real HTTP server on a random port, serving the group over WebSocket, so
-// the round trip goes through the same transport the apps use. Only Health
-// is called.
-const unused = () => Effect.die("not called")
-
-const ServerLive = HttpRouter.serve(
-  RpcServer.layerHttp({ group: ClientCoordinatorRpcs, path: "/rpc/client" }).pipe(
-    Layer.provide(
-      ClientCoordinatorRpcs.toLayer({
-        Shutdown: () => Effect.succeed({}),
-        Health: () => Effect.succeed({ status: "ok", version: "co" }),
-        ListWorkstreams: unused,
-        GetWorkstream: unused,
-        CreateWorkstream: unused,
-        UpdateWorkstream: unused,
-        ListEntries: unused,
-        WriteEntry: unused,
-        AttachSession: unused,
-        DetachSession: unused,
-        FindSessionWorkstream: unused,
-        ReadChanges: unused,
-        Changes: () => Stream.die("not called")
-      })
-    )
-  ),
-  { disableListenLog: true, disableLogger: true }
-).pipe(Layer.provide(RpcSerialization.layerJson))
-
-const ClientLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const server = yield* HttpServer.HttpServer
-    const { port } = server.address as NetAddress.InetAddress
-    return CoordinatorClient.layer(`ws://127.0.0.1:${port}/rpc/client`)
-  })
-)
-
-const TestLive = ClientLive.pipe(
-  Layer.provideMerge(ServerLive),
-  Layer.provide(NodeHttpServer.layerTest)
-)
+import { Effect, Layer, Redacted } from "effect"
+import { type Connection } from "./AgentManagerClient.ts"
+import { CoordinatorClient, coordinatorRpcUrl } from "./CoordinatorClient.ts"
+import { RetryNow } from "./RetryNow.ts"
+import { fakeListener } from "./test/FakeListener.ts"
+import { until } from "./test/FakeManager.ts"
+import { fakeWebSockets } from "./test/FakeWebSockets.ts"
 
 describe("CoordinatorClient", () => {
-  it.live("calls Health over WebSocket", () =>
+  it.effect("proves the Coordinator label and rereads a rotated token on Retry now", () =>
     Effect.gen(function* () {
-      const client = yield* CoordinatorClient
-      assert.deepStrictEqual(yield* client.Health(), { status: "ok", version: "co" })
-    }).pipe(Effect.provide(TestLive))
+      const listener = fakeListener(undefined, "workstream-coordinator")
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      const retryNow = new RetryNow()
+      let reads = 0
+      const url = coordinatorRpcUrl("http://127.0.0.1:7430")
+      yield* Layer.build(
+        CoordinatorClient.layerNoDeps({
+          url,
+          token: Effect.sync(() => {
+            reads++
+            return Redacted.make(listener.state.token)
+          }),
+          retryNow,
+          onConnection: (state) => states.push(state)
+        }).pipe(Layer.provide([listener.layer, sockets.layer]))
+      )
+      const first = yield* sockets.dial(0)
+      assert.strictEqual(first.url, "ws://127.0.0.1:7430/rpc/client")
+      assert.isTrue(yield* listener.admits(first.url, first.offered))
+      first.open()
+      yield* until(() => states.at(-1)?.status === "live")
+      first.refuse()
+      yield* until(() => states.at(-1)?.status === "retrying")
+      listener.state.token = "a-fresh-coordinator-token_9876543210"
+      retryNow.now()
+      const second = yield* sockets.dial(1)
+      assert.isTrue(yield* listener.admits(second.url, second.offered))
+      assert.strictEqual(reads, 2)
+      assert.notDeepEqual(first.offered, second.offered)
+    })
+  )
+
+  it.effect("refuses the Agent Manager's proof even when given the same token", () =>
+    Effect.gen(function* () {
+      const listener = fakeListener()
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      yield* Layer.build(
+        CoordinatorClient.layerNoDeps({
+          url: coordinatorRpcUrl("http://127.0.0.1:7430"),
+          token: Redacted.make(listener.state.token),
+          onConnection: (state) => states.push(state)
+        }).pipe(Layer.provide([listener.layer, sockets.layer]))
+      )
+      yield* until(() => states.length > 0)
+      assert.deepEqual(states, [{ status: "unproven", step: "listener" }])
+      assert.lengthOf(sockets.dialled, 0)
+    })
   )
 })

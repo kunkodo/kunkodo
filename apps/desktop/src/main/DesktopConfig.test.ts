@@ -20,13 +20,16 @@ describe("DesktopConfig", () => {
     Effect.gen(function* () {
       const config = yield* read(true, {
         KUNKODO_DATA_DIR: "/tmp/kunkodo",
-        KUNKODO_AGENT_MANAGER_PORT: "17420"
+        KUNKODO_AGENT_MANAGER_PORT: "17420",
+        KUNKODO_COORDINATOR_PORT: "17430"
       })
       assert.deepStrictEqual(config, {
         ...facts,
         packaged: true,
         dataRoot: "/tmp/kunkodo",
-        agentManagerDir: "/tmp/kunkodo/agent-manager",
+        service: "agent-manager",
+        coordinatorPort: 17430,
+        serviceDir: "/tmp/kunkodo/agent-manager",
         desktopDir: "/tmp/kunkodo/desktop",
         logFile: "/tmp/kunkodo/agent-manager/agent-manager.log",
         cacheFile: "/tmp/kunkodo/desktop/collections.sqlite",
@@ -41,9 +44,11 @@ describe("DesktopConfig", () => {
       const installed = yield* read(true, {})
       assert.strictEqual(installed.dataRoot, defaultDataRoot())
       assert.strictEqual(installed.port, 7420)
+      assert.strictEqual(installed.coordinatorPort, 7430)
       const development = yield* read(false, {})
       assert.strictEqual(development.dataRoot, `${defaultDataRoot()}-development`)
       assert.strictEqual(development.port, 7421)
+      assert.strictEqual(development.coordinatorPort, 7431)
     })
   )
 
@@ -58,7 +63,7 @@ describe("DesktopConfig", () => {
     Effect.gen(function* () {
       const config = yield* read(true, { KUNKODO_DATA_DIR: "relative/data" })
       assert.strictEqual(config.dataRoot, resolve("relative/data"))
-      assert.strictEqual(config.agentManagerDir, join(resolve("relative/data"), "agent-manager"))
+      assert.strictEqual(config.serviceDir, join(resolve("relative/data"), "agent-manager"))
     })
   )
 

@@ -35,6 +35,7 @@ export interface DesktopCapabilities {
   /** The number on the app's icon; 0 clears it. */
   readonly setBadge: (count: number) => void
   readonly agentManager: Store<AgentManagerStatus>
+  readonly coordinator?: Store<AgentManagerStatus>
   /**
    * Starts the Agent Manager again, as the app menu's Start Agent Manager
    * does; resolves once that start has ended, however it went (see
@@ -72,8 +73,11 @@ export interface HostConfig {
   readonly clientToken: () => Promise<string>
   /** Keeps the collections in a store of the host's, such as SQLite (client 0013). */
   readonly wrapCollection?: WrapCollection
-  /** WebSocket URL of the Coordinator's client RPC endpoint, if one is known. */
-  readonly coordinatorUrl: string | null
+  /** The Coordinator's loopback address and fresh token, where available. */
+  readonly coordinator?: {
+    readonly url: string
+    readonly clientToken: () => Promise<string>
+  }
   /** Present only when running inside the desktop shell. */
   readonly desktop?: DesktopCapabilities
 }

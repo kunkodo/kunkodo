@@ -1,33 +1,51 @@
 import type { AgentManagerStatus } from "@kunkodo/ui"
 import { contextBridge, ipcRenderer } from "electron"
 import { channels } from "../shared/channels.ts"
-import { agentManagerUrlArgument, type PreloadApi } from "../shared/PreloadApi.ts"
+import {
+  agentManagerUrlArgument,
+  coordinatorUrlArgument,
+  type PreloadApi
+} from "../shared/PreloadApi.ts"
 
 // The page's only way to the main process (client decision 0002). The page
 // runs sandboxed and isolated; it gets these functions and nothing else.
 
-const agentManagerUrl =
-  process.argv
-    .find((argument) => argument.startsWith(agentManagerUrlArgument))
-    ?.slice(agentManagerUrlArgument.length) ?? ""
+const serviceUrl = (prefix: string) =>
+  process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length) ?? ""
 
 // A session id is a lowercase UUIDv7 (`SessionId` in @kunkodo/protocol). The
 // preload runs sandboxed and bundles nothing heavy, so the shape is checked here.
 const sessionIdShape = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-let status: AgentManagerStatus = { state: "checking" }
-const listeners = new Set<() => void>()
-const update = (next: AgentManagerStatus) => {
-  status = next
-  for (const notify of listeners) notify()
+function serviceStatus(read: string, changed: string) {
+  let status: AgentManagerStatus = { state: "checking" }
+  let receivedChange = false
+  const listeners = new Set<() => void>()
+  const update = (next: AgentManagerStatus) => {
+    status = next
+    for (const notify of listeners) notify()
+  }
+  ipcRenderer.on(changed, (_event, next: AgentManagerStatus) => {
+    receivedChange = true
+    update(next)
+  })
+  void ipcRenderer.invoke(read).then((next: AgentManagerStatus) => {
+    if (!receivedChange) update(next)
+  })
+  return {
+    getSnapshot: () => status,
+    subscribe: (notify: () => void) => {
+      listeners.add(notify)
+      return () => listeners.delete(notify)
+    }
+  }
 }
-ipcRenderer.on(channels.agentManagerStatusChanged, (_event, next: AgentManagerStatus) =>
-  update(next)
-)
-void ipcRenderer.invoke(channels.agentManagerStatus).then(update)
 
 const api: PreloadApi = {
-  agentManagerUrl,
+  agentManagerUrl: serviceUrl(agentManagerUrlArgument),
+  coordinatorUrl: serviceUrl(coordinatorUrlArgument),
+  coordinatorToken: () => ipcRenderer.invoke(channels.coordinatorToken),
+  coordinatorStatus: serviceStatus(channels.coordinatorStatus, channels.coordinatorStatusChanged),
   clientToken: () => ipcRenderer.invoke(channels.clientToken),
   // Always to the store's own channel, whatever the page names.
   persistence: (_channel, request) => ipcRenderer.invoke(channels.persistence, request),
@@ -47,15 +65,7 @@ const api: PreloadApi = {
       ipcRenderer.removeListener(channels.openSession, listener)
     }
   },
-  agentManagerStatus: {
-    getSnapshot: () => status,
-    subscribe: (notify) => {
-      listeners.add(notify)
-      return () => {
-        listeners.delete(notify)
-      }
-    }
-  }
+  agentManagerStatus: serviceStatus(channels.agentManagerStatus, channels.agentManagerStatusChanged)
 }
 
 contextBridge.exposeInMainWorld("kunkodo", api)

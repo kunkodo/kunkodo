@@ -1,16 +1,27 @@
 import { ClientCoordinatorRpcs } from "@kunkodo/protocol"
 import { Context, Layer } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { RpcClient, type RpcClientError, type RpcGroup } from "effect/rpc"
-import { layerWebSocketProtocol } from "./WebSocketProtocol.ts"
+import { Socket } from "effect/socket"
+import { authenticatedClient, type LocalClientOptions, rpcUrl } from "./AgentManagerClient.ts"
+
+export type CoordinatorOptions<E = never> = LocalClientOptions<E>
+export const coordinatorRpcUrl = (address: string): string => rpcUrl(address, "/rpc/client")
 
 /** A typed client for the client ↔ Workstream Coordinator RPC group. */
 export class CoordinatorClient extends Context.Service<
   CoordinatorClient,
   RpcClient.RpcClient<RpcGroup.Rpcs<typeof ClientCoordinatorRpcs>, RpcClientError.RpcClientError>
 >()("kunkodo/client/CoordinatorClient") {
-  /** Connects to the Coordinator's client RPC endpoint, e.g. `ws://127.0.0.1:7430/rpc/client`. */
-  static readonly layer = (url: string): Layer.Layer<CoordinatorClient> =>
-    Layer.effect(CoordinatorClient, RpcClient.make(ClientCoordinatorRpcs)).pipe(
-      Layer.provide(layerWebSocketProtocol(url))
+  static readonly layerNoDeps = <E = never>(options: CoordinatorOptions<E>) =>
+    authenticatedClient(
+      "workstream-coordinator",
+      Layer.effect(CoordinatorClient, RpcClient.make(ClientCoordinatorRpcs)),
+      options
+    )
+
+  static readonly layer = <E = never>(options: CoordinatorOptions<E>) =>
+    CoordinatorClient.layerNoDeps(options).pipe(
+      Layer.provide([FetchHttpClient.layer, Socket.layerWebSocketConstructorGlobal])
     )
 }

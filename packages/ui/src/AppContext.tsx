@@ -26,7 +26,7 @@ export type AppClient = Pick<
   | "getAgentOptions"
   | "getAgentDefaults"
   | "setAgentDefaultMode"
->
+> & { readonly coordinator?: Client["coordinator"] }
 
 export interface AppContextValue {
   readonly client: AppClient

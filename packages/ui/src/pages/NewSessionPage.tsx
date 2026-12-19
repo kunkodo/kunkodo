@@ -62,6 +62,8 @@ export interface NewSession {
 }
 
 export interface NewSessionFormProps {
+  /** Workstream choice supplied by the New Session workstream picker. */
+  readonly workstream?: FirstPrompt["workstream"]
   readonly project: Project
   readonly choices: Readonly<Record<KnownAgent, AgentChoices>>
   /**
@@ -135,6 +137,7 @@ function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }
  */
 export function NewSessionForm({
   project,
+  workstream,
   choices,
   onCreate,
   onRetry,
@@ -232,21 +235,27 @@ export function NewSessionForm({
       ...(model === null ? {} : { model }),
       mode: chosenMode.id
     }
-    const input = JSON.stringify({ ...selection, prompt, projectId: project.id })
+    const input = JSON.stringify({ ...selection, prompt, projectId: project.id, workstream })
     const previous = attempt.current
     const idempotencyKey = previous?.input === input ? previous.idempotencyKey : crypto.randomUUID()
-    attempt.current = { input, idempotencyKey }
+    const submitted = { input, idempotencyKey }
+    attempt.current = submitted
     setPending(true)
     setError(undefined)
     try {
       await onCreate(
         {
           ...selection,
-          firstPrompt: { prompt: [{ type: "text", text: prompt }], idempotencyKey }
+          firstPrompt: {
+            prompt: [{ type: "text", text: prompt }],
+            idempotencyKey,
+            ...(workstream === undefined ? {} : { workstream })
+          }
         },
-        () => mounted.current
+        () => mounted.current && attempt.current === submitted
       )
     } catch (cause) {
+      if (!mounted.current || attempt.current !== submitted) return
       setError(describeError(cause, configValueName(options)))
       setPending(false)
     }

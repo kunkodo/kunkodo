@@ -2,7 +2,9 @@ import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
 import type { SessionSummary } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
-import { useApp, useStore } from "../../AppContext.tsx"
+import { useApp, useStore, type AppClient } from "../../AppContext.tsx"
+import type { AgentManagerStatus } from "../../HostConfig.ts"
+import type { Store } from "@kunkodo/client"
 import { useAppMemory } from "../../AppMemory.tsx"
 import { agentStatusQuery } from "../../hooks/queries.ts"
 import { recheckAgents, useRecheckOnFocus } from "../../hooks/useAgentStatus.ts"
@@ -92,6 +94,34 @@ const useFocusOnNavigation = () => {
   )
 }
 
+function CoordinatorNotice({
+  client,
+  service
+}: {
+  readonly client: NonNullable<AppClient["coordinator"]>
+  readonly service: Store<AgentManagerStatus>
+}) {
+  const connection = useStore(client.connection)
+  const status = useStore(service)
+  const problem =
+    connection.status === "live"
+      ? undefined
+      : status.state === "failed"
+        ? status.problem
+        : status.state === "running" && connection.status !== "connecting"
+          ? "The app is trying to reconnect."
+          : undefined
+  return (
+    <div role="status" aria-label="Workstream Coordinator">
+      {problem !== undefined && (
+        <p className="border-b bg-muted px-4 py-2 text-sm">
+          Workstream Coordinator unavailable. Sessions still work. {problem}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /**
  * The root route: the sidebar, fed from the client's live lists, beside the
  * page. It also keeps the desktop's badge and notifications in step with the
@@ -115,11 +145,16 @@ export function AppShell() {
   return (
     <ShellLayout
       notice={
-        <ConnectionNotice
-          problem={problem}
-          onStart={config.desktop?.startAgentManager}
-          onRetry={client.reconnect}
-        />
+        <>
+          <ConnectionNotice
+            problem={problem}
+            onStart={config.desktop?.startAgentManager}
+            onRetry={client.reconnect}
+          />
+          {client.coordinator !== undefined && config.desktop?.coordinator !== undefined && (
+            <CoordinatorNotice client={client.coordinator} service={config.desktop.coordinator} />
+          )}
+        </>
       }
       sidebar={
         <Sidebar

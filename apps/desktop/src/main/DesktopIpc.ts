@@ -56,6 +56,8 @@ export interface DesktopHandlers {
   /** The client token, or a rejection that says why there is none. */
   readonly clientToken: () => Promise<string>
   readonly status: () => unknown
+  readonly coordinatorToken: () => Promise<string>
+  readonly coordinatorStatus: () => unknown
   /** Starts the Agent Manager, as the menu does (`Supervisor.start`). */
   readonly startAgentManager: () => Promise<void>
   readonly notify: (notice: Notice) => void
@@ -84,6 +86,12 @@ const fromApp = (event: IpcEvent) => isAppPage(event.senderFrame?.url)
 export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) => {
   ipc.handle(channels.clientToken, (event) =>
     fromApp(event) ? handlers.clientToken() : Promise.reject(new NotTheAppsPage())
+  )
+  ipc.handle(channels.coordinatorToken, (event) =>
+    fromApp(event) ? handlers.coordinatorToken() : Promise.reject(new NotTheAppsPage())
+  )
+  ipc.handle(channels.coordinatorStatus, (event) =>
+    fromApp(event) ? handlers.coordinatorStatus() : Promise.reject(new NotTheAppsPage())
   )
   ipc.handle(channels.agentManagerStatus, (event) =>
     fromApp(event) ? handlers.status() : Promise.reject(new NotTheAppsPage())
@@ -122,6 +130,8 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   })
   return () => {
     ipc.removeHandler(channels.clientToken)
+    ipc.removeHandler(channels.coordinatorToken)
+    ipc.removeHandler(channels.coordinatorStatus)
     ipc.removeHandler(channels.agentManagerStatus)
     ipc.removeHandler(channels.startAgentManager)
     ipc.removeHandler(channels.pickFolder)

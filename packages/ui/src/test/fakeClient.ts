@@ -242,7 +242,6 @@ export const fakeHost = (
   const config: HostConfig = {
     agentManagerUrl: "http://127.0.0.1:7420",
     clientToken: () => Promise.reject(new Error("No token in a test.")),
-    coordinatorUrl: null,
     ...(agentManager === undefined
       ? {}
       : {

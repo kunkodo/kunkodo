@@ -3,19 +3,23 @@
 // reads the session list, and the Agent Manager outlives the app.
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Effect, type Scope } from "effect"
-import { existsSync, mkdirSync } from "node:fs"
+import { Attachment, Workstream } from "@kunkodo/protocol"
+import { Effect, Schema, type Scope } from "effect"
+import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
 import {
   answers,
   attempt,
+  cachedRow,
   connect,
+  connectCoordinator,
+  coordinatorsAt,
   logOf,
   openApp,
   type Place,
   type RunningApp,
-  stopAgentManager,
+  stopServices,
   temporaryPlace,
   until
 } from "./support/BuiltApp.ts"
@@ -29,13 +33,13 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
   it.live(name, () =>
     Effect.gen(function* () {
       const place = yield* temporaryPlace
-      yield* Effect.addFinalizer(() => Effect.ignore(stopAgentManager(place)))
+      yield* Effect.addFinalizer(() => Effect.ignore(stopServices(place)))
       yield* Effect.scoped(test(place)).pipe(
         Effect.tapCause(() =>
           Effect.sync(() => console.error(`The Agent Manager's log:\n${logOf(place)}`))
         )
       )
-      yield* stopAgentManager(place)
+      yield* stopServices(place)
     })
   )
 
@@ -93,6 +97,89 @@ e2e(
     })
 )
 
+e2e("caches workstreams and session attachments in the built renderer", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, fake.environment)
+    yield* live(opened)
+    // The desktop app starts the Coordinator and its private token file.
+    yield* until(
+      Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+    )
+    const coordinator = yield* connectCoordinator(place)
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Record from the Coordinator",
+      idempotencyKey: "create-workstream"
+    })
+    // No workstream screen yet. Only a connected renderer writes this cache.
+    yield* until(Effect.map(cachedRow(place, "workstreams", workstream.id), Schema.is(Workstream)))
+
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const manager = yield* connect(place)
+    const project = yield* manager.RegisterProject({ path: repository, name: "Workstream project" })
+    const session = yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: [{ type: "text", text: "say Starting in a workstream" }],
+        idempotencyKey: "session-with-workstream",
+        workstream: { type: "new", title: "The session's workstream" }
+      }
+    })
+    const attachmentRow = Schema.is(Schema.Struct({ attachment: Attachment }))
+    yield* until(Effect.map(cachedRow(place, "session-attachments", session.id), attachmentRow))
+    const cached = yield* cachedRow(place, "session-attachments", session.id)
+    assert.isTrue(attachmentRow(cached))
+    const attached = yield* coordinator.FindSessionWorkstream({ sessionId: session.id })
+    assert.strictEqual(attached.workstream?.title, "The session's workstream")
+    if (attachmentRow(cached))
+      assert.strictEqual(cached.attachment.workstreamId, attached.workstream?.id)
+    yield* attempt("quit the app", () => opened.app.close())
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
+  })
+)
+
+e2e("reports an unavailable Coordinator and still starts a session", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    mkdirSync(place.dataRoot, { mode: 0o700 })
+    symlinkSync(place.home, join(place.dataRoot, "workstream-coordinator"))
+    const opened = yield* openApp(place, fake.environment)
+    const { page } = opened
+    yield* live(opened)
+    yield* attempt("see the Coordinator failure", () =>
+      page.getByText(/Workstream Coordinator unavailable\. Sessions still work\./).waitFor()
+    )
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const manager = yield* connect(place)
+    const project = yield* manager.RegisterProject({ path: repository, name: "Offline project" })
+    const session = yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: [{ type: "text", text: "say Sessions still run" }],
+        idempotencyKey: "session-without-coordinator",
+        workstream: { type: "new" }
+      }
+    })
+    assert.strictEqual(session.workstream?.type, "failed")
+    yield* attempt("open the session and see the agent's reply", async () => {
+      await page.goto(`kunkodo://app/#/sessions/${session.id}`)
+      await page.getByText("Sessions still run", { exact: true }).waitFor()
+    })
+  })
+)
+
 e2e("connects to the Agent Manager that is already running, and starts no other", (place) =>
   Effect.gen(function* () {
     const first = yield* openApp(place)
@@ -118,11 +205,19 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
         )
       )
 
+    yield* until(
+      Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+    )
+    assert.lengthOf(yield* coordinatorsAt(place), 1)
+    const coordinator = yield* connectCoordinator(place)
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
+
     yield* click("stop-agent-manager")
     yield* until(
       Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
     )
     assert.isFalse(yield* answers(place))
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
     // Stopped on purpose: the footer says only that, not that the connection failed.
     const footer = yield* attempt("read the sidebar's foot", () =>
       opened.page.getByRole("status", { name: "Connection to the Agent Manager" }).innerText()

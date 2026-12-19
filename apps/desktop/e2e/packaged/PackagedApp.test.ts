@@ -12,10 +12,12 @@ import {
   answers,
   attempt,
   connect,
+  connectCoordinator,
+  coordinatorsAt,
   environmentOf,
   logOf,
   type Place,
-  stopAgentManager,
+  stopServices,
   temporaryPlace,
   until
 } from "../support/BuiltApp.ts"
@@ -29,7 +31,9 @@ import {
 } from "../support/PackagedApp.ts"
 
 const app = packagedApp()
-const program = join(app.resources, "app.asar.unpacked", "out", "agent-manager", "main.js")
+const programs = join(app.resources, "app.asar.unpacked", "out")
+const program = join(programs, "agent-manager", "main.js")
+const coordinatorProgram = join(programs, "workstream-coordinator", "main.js")
 
 /**
  * A test with a place of its own. Its apps close with its own scope; then the
@@ -40,13 +44,13 @@ const packaged = <E>(name: string, test: (place: Place) => Effect.Effect<void, E
   it.live(name, () =>
     Effect.gen(function* () {
       const place = yield* temporaryPlace
-      yield* Effect.addFinalizer(() => Effect.ignore(stopAgentManager(place)))
+      yield* Effect.addFinalizer(() => Effect.ignore(stopServices(place)))
       yield* Effect.scoped(test(place)).pipe(
         Effect.tapCause(() =>
           Effect.sync(() => console.error(`The Agent Manager's log:\n${logOf(place)}`))
         )
       )
-      yield* stopAgentManager(place)
+      yield* stopServices(place)
     })
   )
 
@@ -69,7 +73,7 @@ describe("the packaged app", () => {
     assert.isTrue(existsSync(app.executable), `${app.executable} is missing`)
   })
 
-  it.effect("holds the bundled app only, with the Agent Manager unpacked beside the archive", () =>
+  it.effect("holds the bundled app, with both services unpacked beside the archive", () =>
     Effect.gen(function* () {
       const files = yield* asarFiles(join(app.resources, "app.asar"))
       const paths = files.map(({ path }) => path)
@@ -78,18 +82,25 @@ describe("the packaged app", () => {
         "/out/main/index.js",
         "/out/preload/index.cjs",
         "/out/renderer/index.html",
-        "/out/agent-manager/main.js"
+        "/out/agent-manager/main.js",
+        "/out/workstream-coordinator/main.js",
+        "/out/workstream-coordinator/LICENSE"
       ])
       // Everything is bundled: no node_modules, nothing but `out/` and the manifest.
       assert.deepStrictEqual(
         paths.filter((path) => path !== "/package.json" && !path.startsWith("/out/")),
         []
       )
-      assert.deepStrictEqual(
+      assert.sameMembers(
         files.filter(({ unpacked }) => unpacked).map(({ path }) => path),
-        ["/out/agent-manager/main.js"]
+        [
+          "/out/agent-manager/main.js",
+          "/out/workstream-coordinator/main.js",
+          "/out/workstream-coordinator/LICENSE"
+        ]
       )
       assert.isTrue(existsSync(program))
+      assert.isTrue(existsSync(coordinatorProgram))
       // Only `app.asar` is loaded (`onlyLoadAppFromAsar`): no loose `app` folder.
       assert.notInclude(readdirSync(app.resources), "app")
     })
@@ -186,6 +197,15 @@ describe("the packaged app", () => {
         const client = yield* connect(place)
         assert.strictEqual((yield* client.Health()).status, "ok")
         assert.include(logOf(place), "Listening on")
+        yield* until(
+          Effect.sync(() =>
+            existsSync(join(place.dataRoot, "workstream-coordinator", "client-token"))
+          )
+        )
+        const coordinator = yield* connectCoordinator(place)
+        assert.strictEqual((yield* coordinator.Health()).status, "ok")
+        const coordinators = yield* coordinatorsAt(place)
+        assert.isTrue(coordinators.some(({ command }) => command.endsWith(coordinatorProgram)))
 
         // Both agents' CLIs were found on the login shell's PATH: too old, not missing.
         const warnings = page.getByRole("list", { name: "Agent warnings" })

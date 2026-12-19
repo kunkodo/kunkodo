@@ -12,10 +12,10 @@ export default {
   // (`externalizeDeps: false`), so no `node_modules` goes in.
   files: ["out/**/*", "!node_modules/**/*"],
   asar: true,
-  // The Agent Manager runs as its own process, on Electron's binary as plain
+  // Both services run as their own processes, on Electron's binary as plain
   // Node (`ELECTRON_RUN_AS_NODE`), which cannot run a file inside the archive.
   // `index.ts` looks for it in `app.asar.unpacked`.
-  asarUnpack: ["out/agent-manager/**/*"],
+  asarUnpack: ["out/agent-manager/**/*", "out/workstream-coordinator/**/*"],
   // Nothing is native: the cache is on Electron's built-in `node:sqlite`.
   npmRebuild: false,
   electronFuses: {

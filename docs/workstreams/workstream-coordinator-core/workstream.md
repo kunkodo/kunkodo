@@ -79,6 +79,15 @@ Recorded as the epic goes, for the operator's review at the end:
   config, neither's settings files; the reads approved for the session, the
   writes by the session's mode; a notice when the server did not connect: 0019.
 
+- **Desktop Coordinator lifecycle.** Independent startup at ports 7430 and 7431,
+  both services outlive the app, only the manager stops from its menu
+  command: 0020.
+- **Coordinator cache projections.** Workstreams, ordered entries, and session
+  attachments each commit their applied cursor with their rows: 0021.
+- **Desktop workstream actions.** Keyed pending edits and memberships,
+  confirmation by the write's committed row, and workstream choice in the
+  session creation input: 0022.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines that list work
@@ -123,6 +132,8 @@ Recorded as the epic goes, for the operator's review at the end:
   the only copy of the record.
 - **A done workstream made active again by a new prompt** to a session in it, if
   the engineer wants it: the Coordinator needs to hear of the prompt (0013).
+- **A stable change-log identity across restores**, with a projection resume
+  protocol for long or divergent histories (0021).
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
   returns them all.
 - **The engineer's name as a setting in the app,** stored by the Coordinator,

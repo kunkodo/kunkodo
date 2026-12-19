@@ -18,11 +18,14 @@ const registered = (
   const opened: string[] = []
   const copied: string[] = []
   let starts = 0
+  let coordinatorReads = 0
   const dispose = registerDesktopIpc(fake.ipc, {
     startAgentManager: async () => {
       starts++
     },
     clientToken: () => Promise.resolve("the-token"),
+    coordinatorToken: async () => `coordinator-${++coordinatorReads}`,
+    coordinatorStatus: () => ({ state: "running", version: "0.2.0" }),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
     setBadge: (count) => badges.push(count),
@@ -41,6 +44,12 @@ describe("registerDesktopIpc", () => {
   it("answers the app's page", async () => {
     const { invoke, send, notices, badges } = registered()
     expect(await invoke(app, channels.clientToken)).toBe("the-token")
+    expect(await invoke(app, channels.coordinatorToken)).toBe("coordinator-1")
+    expect(await invoke(app, channels.coordinatorToken)).toBe("coordinator-2")
+    expect(await invoke(app, channels.coordinatorStatus)).toEqual({
+      state: "running",
+      version: "0.2.0"
+    })
     expect(await invoke(app, channels.agentManagerStatus)).toEqual({
       state: "running",
       version: "1.0.0"
@@ -68,6 +77,12 @@ describe("registerDesktopIpc", () => {
     const { invoke, send, notices, badges } = registered()
     for (const url of others) {
       await expect(invoke(url, channels.clientToken)).rejects.toThrow("Only the app's own page")
+      await expect(invoke(url, channels.coordinatorToken)).rejects.toThrow(
+        "Only the app's own page"
+      )
+      await expect(invoke(url, channels.coordinatorStatus)).rejects.toThrow(
+        "Only the app's own page"
+      )
       await expect(invoke(url, channels.agentManagerStatus)).rejects.toThrow(
         "Only the app's own page"
       )
@@ -153,7 +168,7 @@ describe("registerDesktopIpc", () => {
 
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels().length).toBe(8)
+    expect(registeredChannels()).toHaveLength(10)
     dispose()
     expect(registeredChannels()).toEqual([])
   })
@@ -170,7 +185,14 @@ describe("fromAppOnly", () => {
 
   it("passes on the app's page's requests about its collections", async () => {
     const { invoke } = handled()
-    for (const collectionId of ["projects", "sessions", session]) {
+    for (const collectionId of [
+      "projects",
+      "sessions",
+      session,
+      "workstreams",
+      "workstream-entries",
+      "session-attachments"
+    ]) {
       const request = {
         v: 6,
         collectionId,

@@ -1,3 +1,4 @@
+import { AgentManagerClient } from "./AgentManagerClient.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -20,7 +21,13 @@ describe("feed", () => {
         const { runtime } = yield* fakeManager()
         const cursors: number[] = []
         let closed = false
-        const { collection, state } = feed<Row, number>({
+        const { collection, state } = feed<
+          Row,
+          number,
+          typeof AgentManagerClient.Service,
+          AgentManagerClient
+        >({
+          service: AgentManagerClient,
           runtime,
           id: "sample",
           getKey: (row) => row.id,
@@ -78,7 +85,13 @@ describe("feed", () => {
       const first = Promise.withResolvers<void>()
       const second = Promise.withResolvers<void>()
       let commits = 0
-      const { collection, state } = feed<Row, number>({
+      const { collection, state } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
         runtime,
         wrap: (options) => ({
           ...options,
@@ -122,7 +135,13 @@ describe("feed", () => {
       const { runtime } = yield* fakeManager()
       const seeds: unknown[] = []
       let commits = 0
-      const { collection, state } = feed<Row, number>({
+      const { collection, state } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
         runtime,
         reloadOnCommitFailure: true,
         wrap: (options) => ({
@@ -178,7 +197,13 @@ describe("persistence bridge", () => {
       let loads = 0
       let commits = 0
       const seeds: unknown[] = []
-      const { collection } = feed<Row, number>({
+      const { collection } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
         runtime,
         wrap: (options) => ({
           ...options,

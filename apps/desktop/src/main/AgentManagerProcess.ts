@@ -7,15 +7,19 @@ import {
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { closeSync } from "node:fs"
-import { DesktopConfig } from "./DesktopConfig.ts"
+import { DesktopConfig, type LocalService, serviceName } from "./DesktopConfig.ts"
 
 /** The Agent Manager could not be started at all. */
 export class CannotStartAgentManager extends Schema.TaggedError<
   CannotStartAgentManager,
   { readonly brand: unique symbol }
->()("CannotStartAgentManager", { path: Schema.String, cause: Schema.optional(Schema.Defect()) }) {
+>()("CannotStartAgentManager", {
+  path: Schema.String,
+  service: Schema.optionalKey(Schema.Literals(["agent-manager", "workstream-coordinator"])),
+  cause: Schema.optional(Schema.Defect())
+}) {
   override get message() {
-    return `The Agent Manager could not be started, with its output to ${this.path}.`
+    return `The ${serviceName(this.service ?? "agent-manager")} could not be started, with its output to ${this.path}.`
   }
 }
 
@@ -41,7 +45,12 @@ export type Spawn = (
  */
 export const environmentFor = (
   environment: Readonly<Record<string, string | undefined>>,
-  { dataRoot, port }: { readonly dataRoot: string; readonly port: number },
+  {
+    dataRoot,
+    port,
+    service,
+    coordinatorPort
+  }: Pick<typeof DesktopConfig.Service, "dataRoot" | "port" | "service" | "coordinatorPort">,
   path?: string
 ): Record<string, string> => {
   const kept: Record<string, string> = {}
@@ -54,7 +63,8 @@ export const environmentFor = (
     ...(path === undefined ? {} : { PATH: path }),
     ELECTRON_RUN_AS_NODE: "1",
     KUNKODO_DATA_DIR: dataRoot,
-    KUNKODO_AGENT_MANAGER_PORT: String(port)
+    KUNKODO_COORDINATOR_PORT: String(coordinatorPort),
+    ...(service === "agent-manager" ? { KUNKODO_AGENT_MANAGER_PORT: String(port) } : {})
   }
 }
 
@@ -84,14 +94,15 @@ export const launcherFor = (
   platform: NodeJS.Platform,
   bash: string | undefined,
   execPath: string,
-  program: string
+  program: string,
+  service: LocalService = "agent-manager"
 ): { readonly command: string; readonly args: ReadonlyArray<string> } =>
   platform === "linux" && bash !== undefined
-    ? { command: bash, args: ["-c", closeInherited, "kunkodo-agent-manager", execPath, program] }
+    ? { command: bash, args: ["-c", closeInherited, `kunkodo-${service}`, execPath, program] }
     : { command: execPath, args: [program] }
 
 /**
- * Starts the Agent Manager that this app brings, as a process of its own run
+ * Starts the local service that this app brings, as a process of its own run
  * by Electron's Node, so that it outlives the app (client decision 0002):
  * detached, in a process group of its own, with nothing tying it to the app.
  * Its output goes to a log in its data directory, which only the engineer can
@@ -134,13 +145,13 @@ export class AgentManagerProcess extends Context.Service<
         const config = yield* DesktopConfig
         const fs = yield* FileSystem.FileSystem
         const cannot = (cause?: unknown) =>
-          new CannotStartAgentManager({ path: config.logFile, cause })
+          new CannotStartAgentManager({ path: config.logFile, service: config.service, cause })
         // Once: asking a login shell can take a while, and a restart needs no
         // new answer.
         const agentPath = path === undefined ? undefined : yield* Effect.cached(path)
 
         const start = Effect.gen(function* () {
-          yield* ensurePrivateDirectory(config.agentManagerDir).pipe(
+          yield* ensurePrivateDirectory(config.serviceDir).pipe(
             Effect.catchTag("PlatformError", (cause) => Effect.fail(cannot(cause))),
             Effect.provideService(FileSystem.FileSystem, fs)
           )
@@ -150,9 +161,15 @@ export class AgentManagerProcess extends Context.Service<
               // Never through a link, and private: it can say what the agents did.
               const output = openPrivateAppend(config.logFile)
               try {
-                const { command, args } = launcherFor(platform, bash, execPath, config.program)
+                const { command, args } = launcherFor(
+                  platform,
+                  bash,
+                  execPath,
+                  config.program,
+                  config.service
+                )
                 const child = spawn(command, args, {
-                  cwd: config.agentManagerDir,
+                  cwd: config.serviceDir,
                   env: environmentFor(environment, config, found),
                   detached: true,
                   stdio: ["ignore", output, output],

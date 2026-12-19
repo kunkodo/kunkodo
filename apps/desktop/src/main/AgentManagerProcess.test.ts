@@ -82,7 +82,8 @@ describe("AgentManagerProcess", () => {
         HOME: "/h",
         ELECTRON_RUN_AS_NODE: "1",
         KUNKODO_DATA_DIR: folder,
-        KUNKODO_AGENT_MANAGER_PORT: "17420"
+        KUNKODO_AGENT_MANAGER_PORT: "17420",
+        KUNKODO_COORDINATOR_PORT: "7430"
       })
       assert.strictEqual(options.stdio?.[0], "ignore")
       assert.strictEqual(typeof options.stdio?.[1], "number")
@@ -161,18 +162,22 @@ describe("AgentManagerProcess", () => {
     assert.deepStrictEqual(
       environmentFor(
         { PATH: "/bin", ELECTRON_ENABLE_LOGGING: "1", KUNKODO_DATA_DIR: "/old", GONE: undefined },
-        { dataRoot: "/data", port: 7420 }
+        { dataRoot: "/data", service: "agent-manager", port: 7420, coordinatorPort: 7431 }
       ),
       {
         PATH: "/bin",
         ELECTRON_RUN_AS_NODE: "1",
         KUNKODO_DATA_DIR: "/data",
-        KUNKODO_AGENT_MANAGER_PORT: "7420"
+        KUNKODO_AGENT_MANAGER_PORT: "7420",
+        KUNKODO_COORDINATOR_PORT: "7431"
       }
     )
     assert.strictEqual(
-      environmentFor({ PATH: "/usr/bin" }, { dataRoot: "/data", port: 7420 }, "/opt/homebrew/bin")
-        .PATH,
+      environmentFor(
+        { PATH: "/usr/bin" },
+        { dataRoot: "/data", service: "agent-manager", port: 7420, coordinatorPort: 7431 },
+        "/opt/homebrew/bin"
+      ).PATH,
       "/opt/homebrew/bin"
     )
   })

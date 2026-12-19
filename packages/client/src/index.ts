@@ -5,7 +5,11 @@ export {
   type Connection,
   rpcUrl
 } from "./AgentManagerClient.ts"
-export { CoordinatorClient } from "./CoordinatorClient.ts"
+export {
+  CoordinatorClient,
+  coordinatorRpcUrl,
+  type CoordinatorOptions
+} from "./CoordinatorClient.ts"
 export { RetryNow } from "./RetryNow.ts"
 export { layerWebSocketProtocol, makeWebSocket, type Subprotocols } from "./WebSocketProtocol.ts"
 export {
@@ -23,3 +27,17 @@ export {
   type WrapCollection
 } from "./Feed.ts"
 export * from "./Transcript.ts"
+
+export {
+  workstreamClientFromRuntime,
+  WorkstreamActionFailed,
+  withPendingWorkstream,
+  withPendingMembership,
+  type WorkstreamAction
+} from "./WorkstreamClient.ts"
+export {
+  workstreamHistory,
+  type AttachmentRow,
+  type EntryRow,
+  type WorkstreamRow
+} from "./WorkstreamCollections.ts"

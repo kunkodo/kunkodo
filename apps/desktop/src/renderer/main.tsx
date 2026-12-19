@@ -30,7 +30,7 @@ if (root !== null)
     agentManagerUrl: kunkodo.agentManagerUrl,
     clientToken: kunkodo.clientToken,
     wrapCollection: wrapWith(persistence),
-    coordinatorUrl: null,
+    coordinator: { url: kunkodo.coordinatorUrl, clientToken: kunkodo.coordinatorToken },
     desktop: {
       notify: kunkodo.notify,
       setBadge: kunkodo.setBadge,
@@ -39,6 +39,7 @@ if (root !== null)
       copyText: kunkodo.copyText,
       onOpenSession: kunkodo.onOpenSession,
       agentManager: bridgedStore(kunkodo.agentManagerStatus),
+      coordinator: bridgedStore(kunkodo.coordinatorStatus),
       startAgentManager: kunkodo.startAgentManager
     }
   })

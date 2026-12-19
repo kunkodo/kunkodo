@@ -7,22 +7,26 @@ import type { Plugin } from "vite"
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-// The Agent Manager that the app starts: the built server of
-// `@kunkodo/agent-manager`, copied beside the main process's bundle so that
-// `out/` holds the whole app (client decision 0002). The main process runs it
-// with Electron's own Node.
-const agentManagerBuild = join(here, "../agent-manager/dist/server/main.js")
-const bundleAgentManager: Plugin = {
-  name: "kunkodo:bundle-agent-manager",
+// The two servers that desktop runs with Electron's Node, copied beside
+// the main process so out/ holds the entire app.
+const bundleServices: Plugin = {
+  name: "kunkodo:bundle-services",
   apply: "build",
   closeBundle() {
-    if (!existsSync(agentManagerBuild)) {
-      throw new Error(
-        `${agentManagerBuild} is missing: build @kunkodo/agent-manager first (pnpm build does).`
-      )
+    for (const [service, entry] of [
+      ["agent-manager", "dist/server/main.js"],
+      ["workstream-coordinator", "dist/main.js"]
+    ] as const) {
+      const build = join(here, "..", service, entry)
+      if (!existsSync(build)) {
+        throw new Error(`${build} is missing: build @kunkodo/${service} first (pnpm build does).`)
+      }
+      const destination = join(here, "out", service)
+      mkdirSync(destination, { recursive: true })
+      copyFileSync(build, join(destination, "main.js"))
+      if (service === "workstream-coordinator")
+        copyFileSync(join(here, "..", service, "LICENSE"), join(destination, "LICENSE"))
     }
-    mkdirSync(join(here, "out/agent-manager"), { recursive: true })
-    copyFileSync(agentManagerBuild, join(here, "out/agent-manager/main.js"))
   }
 }
 
@@ -49,7 +53,7 @@ export default defineConfig({
   main: {
     // Everything but Electron in one bundle: the app needs no node_modules.
     build: { externalizeDeps: false },
-    plugins: [bundleAgentManager]
+    plugins: [bundleServices]
   },
   preload: {
     // Sandboxed preload scripts must be CommonJS, and can load nothing.

@@ -6,6 +6,9 @@
 export const channels = {
   /** invoke → the client token, once an Agent Manager of this version answers. */
   clientToken: "kunkodo:client-token",
+  coordinatorToken: "kunkodo:coordinator-token",
+  coordinatorStatus: "kunkodo:coordinator-status",
+  coordinatorStatusChanged: "kunkodo:coordinator-status-changed",
   /** invoke → the main process's status of the Agent Manager. */
   agentManagerStatus: "kunkodo:agent-manager-status",
   /**
