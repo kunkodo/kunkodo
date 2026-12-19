@@ -25,6 +25,7 @@ const Fence: NonNullable<Components["code"]> = (props) => {
     return (
       <pre
         data-streamdown="code-block-body"
+        role="group"
         aria-label="Code block"
         tabIndex={0}
         className="max-h-[400px] overflow-auto rounded-md border bg-background p-4 text-sm"
@@ -33,7 +34,9 @@ const Fence: NonNullable<Components["code"]> = (props) => {
       </pre>
     )
   }
-  return <Code {...props} tabIndex={0} aria-label="Code block" />
+  // A labelled box the keyboard can scroll: a group, not a landmark, since a
+  // transcript can hold many.
+  return <Code {...props} role="group" tabIndex={0} aria-label="Code block" />
 }
 
 const components: Components = { code: Fence }

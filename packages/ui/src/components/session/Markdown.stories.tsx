@@ -42,7 +42,9 @@ Default.test(
     args: { text: shortFence + "\n\n```ts\n" + "const row = 1\n".repeat(2100) + "```" }
   },
   async ({ canvas }) => {
-    const [short, oversized] = canvas.getAllByLabelText("Code block")
+    // Both kinds of block, highlighted and plain, are labelled groups the
+    // keyboard can scroll.
+    const [short, oversized] = canvas.getAllByRole("group", { name: "Code block" })
     // Once the short fence is highlighted, the oversized one would have been too.
     await waitFor(() => expect(short!.querySelector("span[style]")).not.toBeNull())
     await expect(oversized!.tagName).toBe("PRE")
@@ -54,7 +56,7 @@ Default.test(
 export const Streaming = meta.story({
   args: { text: fence, streaming: true },
   async play({ canvas }) {
-    const plain = canvas.getByLabelText("Code block")
+    const plain = canvas.getByRole("group", { name: "Code block" })
     await expect(plain.tagName).toBe("PRE")
     await expect(plain).toHaveTextContent("const row999 = 999")
     await expect(plain.querySelectorAll("span")).toHaveLength(0)
