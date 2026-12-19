@@ -64,10 +64,15 @@ Still open:
 - **Deferred to the phone app:** the Hermes and Metro checks named in 0021
   and 0022. The operator judged that neither could change the stack.
 - **Handed to epic 1:**
-  - check whether the Agent SDK starts the CLI in bare mode (see 0012);
-  - check Claude Code and Codex against Effect's MCP server (see 0021).
+  - ~~check whether the Agent SDK starts the CLI in bare mode (see 0012);~~ done
+    in agent-manager-core 0004;
+  - ~~check Claude Code and Codex against Effect's MCP server (see 0021).~~ Both
+    work: agent-manager-core 0016.
 - **Notes for the real Agent Manager,** from 0016:
-  - when killing a process tree, check each pid against its start time before
-    sending SIGKILL;
-  - emit a session's terminal event and remove it from the session map in the
-    same step.
+  - ~~when killing a process tree, check each pid against its start time before
+    sending SIGKILL;~~ done in agent-manager-core 0017 (`endProcesses` in
+    `apps/agent-manager/src/drivers/AgentProcess.ts`);
+  - ~~emit a session's terminal event and remove it from the session map in the
+    same step.~~ Designed out in agent-manager-core 0013: a session's actor is
+    never removed, and closing runs under its lock
+    (`apps/agent-manager/src/SessionActors.ts`).

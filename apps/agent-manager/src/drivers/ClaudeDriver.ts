@@ -133,6 +133,8 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
     loosens: true
   }
 }
+/** What the engineer sees a mode called, in every notice and error. */
+const nameOf = (mode: string) => (isMode(mode) ? modes[mode].name : mode)
 /** The CLI also calls the default mode "manual". The SDK knows, in some places. */
 const modeNamed = (said: unknown) => (said === "manual" ? "default" : said)
 const uuid = Schema.is(
@@ -341,15 +343,15 @@ const configFailed = "Could not update the Claude Code configuration."
 /** It names the mode only if it is one of ours: the CLI can say anything. */
 const switchedTo = (mode: unknown) =>
   isMode(mode)
-    ? `Claude Code switched to the permission mode "${mode}", which you did not choose`
+    ? `Claude Code switched to the permission mode "${modes[mode].name}", which you did not choose`
     : "Claude Code switched to a permission mode that Kunkodo does not offer"
 /** Why the CLI refuses a mode. Its own text can say more than we may show. */
 const ruledOut = (mode: Mode) =>
   mode === "auto"
-    ? 'Claude Code does not allow the mode "auto" here. Its settings, your organization, your plan or the model rule it out.'
+    ? 'Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
     : mode === "bypassPermissions"
       ? "Claude Code does not allow full access here. Its settings or your organization rule it out."
-      : `Claude Code did not take the mode "${mode}".`
+      : `Claude Code did not take the mode "${modes[mode].name}".`
 const unavailable = (mode: Mode) =>
   isUnasked(mode) ? `${ruledOut(mode)} Choose another mode.` : configFailed
 /** The one refusal of full access that is only about how the process was started. */
@@ -491,8 +493,8 @@ const open = (sdk: ClaudeSdk) =>
       planned = undefined
       changed({ ...config, mode: "default" })
       messages.notice(
-        `Claude Code did not confirm the mode "${mode}"`,
-        'The session goes on in "default", where Claude asks before each edit and command. Its next turn runs in a new process.'
+        `Claude Code did not confirm the mode "${modes[mode].name}"`,
+        'The session goes on in "Ask", where Claude asks before each edit and command. Its next turn runs in a new process.'
       )
     }
 
@@ -661,7 +663,7 @@ const open = (sdk: ClaudeSdk) =>
       if (answer === "silent" || answer?.mode !== mode)
         return yield* claudeError(`${switched}, and stayed in it. Its process was ended.`)
       stray = undefined
-      if (!noticed) messages.notice(`${switched}. It is back in "${mode}".`)
+      if (!noticed) messages.notice(`${switched}. It is back in "${nameOf(mode)}".`)
       // The CLI can have said so several times before it got the request.
       noticed = true
     })
@@ -998,7 +1000,7 @@ const open = (sdk: ClaudeSdk) =>
               : claudeError(`${switchedTo(instead)}, and stayed in it. Its process was ended.`)
           )
         }
-        if (!left) messages.notice(`${switchedTo(instead)}. It is back in "default".`)
+        if (!left) messages.notice(`${switchedTo(instead)}. It is back in "Ask".`)
       }
       if (stands(wanted) && wanted.mode !== "default")
         messages.notice(

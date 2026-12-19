@@ -243,6 +243,10 @@ The operator approved 0007 to 0020 at the end of the epic: 0021.
   stand-in for Claude's SDK would let the same flows run for both.
 - **Small fixes found by the final review:** a notice can miss changes merged
   into one update; a refused mode gets the driver's notice and a second, generic
-  one, for both agents. The others were fixed in epic 3's first step.
+  one, for both agents. The others were fixed in epic 3's first step. The first
+  needs the session summary to say that a new request came (a protocol change):
+  the client cannot tell it from one still pending. The second needs the drivers
+  and the session manager to agree on who explains a config that differs from
+  the one asked for, for both agents.
 - The Workstream Coordinator listens on every interface and checks no `Origin`:
   epic 3's (workstream-coordinator-core 0004).

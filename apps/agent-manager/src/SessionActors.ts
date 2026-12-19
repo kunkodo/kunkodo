@@ -1,5 +1,6 @@
 import {
   AgentError,
+  type AgentMode,
   type AgentKind,
   type ConfigId,
   type IdempotencyKey,
@@ -68,6 +69,8 @@ interface Turn {
 /** A running agent process. */
 interface Agent {
   readonly kind: AgentKind
+  /** The driver's modes, for their names. */
+  readonly modes: ReadonlyArray<AgentMode>
   readonly session: DriverSession
   /** Owns the calls to the driver. See `call`. */
   readonly calls: Scope.Closeable
@@ -91,6 +94,10 @@ interface Agent {
   /** What the manager has to tell the agent with its next prompt. */
   context: string | undefined
 }
+
+/** What the engineer sees a mode called, as the drivers' own notices name it. */
+const modeName = (agent: Agent, mode: string) =>
+  agent.modes.find((offered) => offered.id === mode)?.name ?? mode
 
 interface Pending<Outcome> {
   readonly toolCallId: ToolCallId
@@ -557,7 +564,7 @@ export const makeSessionActors = Effect.gen(function* () {
               sessionUpdate: "notice",
               severity: "warning",
               title: `${agentName(agent.kind)} did not accept the change`,
-              description: `Asked for mode "${asked.mode}" and model "${asked.model ?? "default"}", it is using mode "${taken.mode}" and model "${taken.model ?? "default"}".`
+              description: `Asked for mode "${modeName(agent, asked.mode)}" and model "${asked.model ?? "default"}", it is using mode "${modeName(agent, taken.mode)}" and model "${taken.model ?? "default"}".`
             })
           }
           return yield* sessions.get(actor.id)
@@ -635,6 +642,7 @@ export const makeSessionActors = Effect.gen(function* () {
     ]
     const agent: Agent = {
       kind,
+      modes: driver.modes,
       session: opened,
       calls,
       config: session.config,
