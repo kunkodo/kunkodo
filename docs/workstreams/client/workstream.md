@@ -77,6 +77,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   a `Story.test` on it, experimental in Storybook 11.0.6, with its snapshot
   turned off; component checks stay in Storybook: 0020.
 
+The operator approved 0007 to 0020 at the end of the epic: 0021.
+
 ## Steps
 
 1. **Storybook** (its own pull request): Tailwind v4, shadcn/ui on Base UI,
