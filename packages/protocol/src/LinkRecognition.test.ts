@@ -71,9 +71,74 @@ describe("recogniseLink", () => {
     }
   })
 
+  it("reads the item a browser opens: the address as the URL standard normalises it", () => {
+    const item = (kind: string, provider: string, repo: string, number: number) => ({
+      kind,
+      forge: { provider, repo, number }
+    })
+    for (const [target, expected] of [
+      // Dot segments, plain and percent-encoded, are resolved before the path is read.
+      ["https://github.com/a/b/pull/1/../../issues/3", item("issue", "github", "a/b", 3)],
+      ["https://github.com/x/y/../../a/b/pull/2", item("pull-request", "github", "a/b", 2)],
+      ["https://github.com/a/b/pull/%2e%2e/issues/4", item("issue", "github", "a/b", 4)],
+      ["https://github.com/a/b/./pull/5", item("pull-request", "github", "a/b", 5)],
+      // A default port, a trailing slash, the scheme's and host's case, a final dot.
+      ["https://github.com:443/a/b/pull/6/", item("pull-request", "github", "a/b", 6)],
+      ["HTTPS://GITHUB.COM/a/b/pull/7", item("pull-request", "github", "a/b", 7)],
+      ["https://github.com./a/b/pull/8", item("pull-request", "github", "a/b", 8)],
+      ["http://gitea.test:80/team/app/pulls/9", item("pull-request", "gitea", "team/app", 9)]
+    ] as const) {
+      assert.deepStrictEqual(recogniseLink(target), expected, target)
+    }
+  })
+
+  it("reads no item from an address whose host or path is not plain", () => {
+    for (const target of [
+      // A backslash ends the host for a browser: this opens github.com/evil.test/…
+      "https://github.com\\evil.test/a/b/pull/1",
+      "https://gitea.test\\@evil.test/a/b/pulls/1",
+      // A user name or password before the host.
+      "https://user:secret@github.com/a/b/pull/3",
+      "https://github.com@gitea.test/a/b/pulls/3",
+      // A host written in percent-encoding, or as a number in another base.
+      "https://%67itea.test/a/b/pulls/1",
+      "http://0x0a.0.0.2/team/app/issues/1",
+      // Another port is another server: GitHub's paths are not Gitea's.
+      "https://github.com:8443/a/b/pull/3",
+      // An encoded slash stays in the segment.
+      "https://github.com/a/b%2Fpull/1",
+      "https://github.com/a/b/pull%2F1",
+      // The kind's segment as GitHub writes it, and only that.
+      "https://github.com/a/b/PULL/3",
+      // Names an object's own properties do not have.
+      "https://github.com/a/b/constructor/1",
+      "https://github.com/a/b/__proto__/1",
+      "https://gitea.test/a/b/toString/1",
+      "https://gitea.test/a/b/hasOwnProperty/1",
+      // Space in the address.
+      "https://github.com/a/b/pull/1 2"
+    ]) {
+      assert.deepStrictEqual(recogniseLink(target), { kind: "url" }, target)
+    }
+    for (const target of [
+      // Not an address a browser opens.
+      "https://github.com:abc/a/b/pulls/1",
+      "https://gitea.test:99999/a/b/pulls/1",
+      "https://exa mple.test/a/b/pulls/1",
+      "https:///gitea.test/a/b/pulls/1",
+      "https://[::1/a/b/pulls/1"
+    ]) {
+      assert.deepStrictEqual(recogniseLink(target), { kind: "path" }, target)
+    }
+  })
+
   it("tells web addresses from paths as links before kinds did", () => {
     assert.isTrue(isWebAddress("HTTPS://example.test"))
     assert.isFalse(isWebAddress("https://"))
+    assert.isFalse(isWebAddress("https://exa mple.test"))
+    assert.isFalse(isWebAddress("https://example.test:99999/"))
+    // An old link keeps the kind it had then, parsed or not.
+    assert.strictEqual(legacyLinkKind("https://exa mple.test"), "url")
     assert.strictEqual(legacyLinkKind("https://github.com/a/b/pull/3"), "url")
     assert.strictEqual(legacyLinkKind("src/a.ts"), "path")
   })

@@ -42,9 +42,17 @@ this entry's.
   function in `@kunkodo/protocol`, on the text alone: github.com's
   `/owner/repo/pull/N`, `/issues/N` and `/commit/SHA`, and Gitea's
   `/owner/repo/pulls/N`, `/issues/N` and `/commit/SHA` on any other host. Any
-  other `http(s)` address is a `url`, anything else a `path`. An id is never
-  recognised: it does not say whether it is a workstream or an entry. Nothing is
-  fetched (0001 still holds).
+  other `http(s)` address that parses is a `url`, anything else a `path`. An id
+  is never recognised: it does not say whether it is a workstream or an entry.
+  Nothing is fetched (0001 still holds).
+- **The item a browser opens.** The address is parsed as a browser parses it
+  (the WHATWG URL standard), and the item is read from the normalised path: dot
+  segments resolved, an encoded slash kept in its segment, so it fails. The host
+  must be written plainly, as a host name or IP address and a port, with no user
+  name, password, percent-encoding or backslash, and must parse to itself but
+  for case and a default port. Another port is another server: `github.com:8443`
+  is not GitHub. The names of the kinds' segments are looked up in maps, so no
+  name an object inherits is found.
 - **The forge item is the Coordinator's to read.** A link is written as
   `LinkInput`, `{ kind?, target, label? }`. Decoding it, the Coordinator reads
   the forge item from the target, when the target is the kind given; a `forge` a
@@ -100,6 +108,12 @@ this entry's.
 - **A closed kind on writes**, as stages are. A client writes back the links of
   a newer Coordinator that it read; refusing their kinds would refuse the whole
   edit.
+- **Reading the item from the raw text.** A browser resolves `..`, treats a
+  backslash as a slash and drops a default port before it opens the address, so
+  the item recorded could be other than the one the link opens.
+- **Recognising only an address already in normal form.** Safe too, but it would
+  leave a pasted `…/pull/5/` or `HTTPS://GitHub.com/…` a plain `url` for no
+  reason the engineer could see.
 - **Recognising in the Coordinator only.** The editor shows the engineer what an
   address is detected as before it is saved, and an agent's call is checked
   before it is sent; one pure function serves all three.

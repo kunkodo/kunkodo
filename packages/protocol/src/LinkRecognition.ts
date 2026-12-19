@@ -30,12 +30,52 @@ export type RecognisedLink =
   | { readonly kind: "url" | "path" }
   | { readonly kind: ForgeLinkKind; readonly forge: RecognisedForgeItem }
 
-/** An `http:` or `https:` address with a host: what the app opens in a browser. */
-export const isWebAddress = (target: string): boolean => /^https?:\/\/[^\s/?#]/i.test(target)
+// What an address looks like before it is parsed: `http://` or `https://`
+// and the start of a host.
+const webAddressStart = /^https?:\/\/[^\s/?#]/i
 
-// A forge's address: the scheme, a host with no user name in it, and the
-// path. The query and the fragment are allowed and ignored.
-const forgeAddress = /^https?:\/\/([^/?#@\s]+)(\/[^?#\s]*)?(?:[?#]\S*)?$/i
+/**
+ * The address as a browser reads it (the WHATWG URL standard): an `http:` or
+ * `https:` URL with a host, or none.
+ */
+const parseWebAddress = (target: string): URL | undefined => {
+  if (!webAddressStart.test(target) || !URL.canParse(target)) return undefined
+  const url = new URL(target)
+  return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== ""
+    ? url
+    : undefined
+}
+
+/** An `http:` or `https:` address that parses, with a host: what the app opens in a browser. */
+export const isWebAddress = (target: string): boolean => parseWebAddress(target) !== undefined
+
+// The authority as written: everything up to the path, query or fragment. A
+// backslash ends it too, for a browser.
+const writtenAuthority = /^https?:\/\/([^/?#\\]*)/i
+// A host name, an IPv4 address or a bracketed IPv6 address, and a port.
+const plainAuthority =
+  /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?)(?::[0-9]{1,5})?$/i
+const defaultPorts = new Map([
+  ["http:", ":80"],
+  ["https:", ":443"]
+])
+
+/**
+ * The host and port a forge item's address names, when it says so plainly:
+ * no user name or password, no percent-encoding, no backslash, and nothing a
+ * parser would rewrite but the case and a default port. Otherwise what the
+ * text seems to name and what a browser opens could differ.
+ */
+const forgeHost = (target: string, url: URL): string | undefined => {
+  const raw = writtenAuthority.exec(target)?.[1]
+  if (raw === undefined || !plainAuthority.test(raw)) return undefined
+  const port = defaultPorts.get(url.protocol) ?? ""
+  const written = raw.toLowerCase()
+  const expected = port !== "" && written.endsWith(port) ? written.slice(0, -port.length) : written
+  if (url.host !== expected) return undefined
+  // A fully qualified name, `github.com.`, is the same host.
+  return url.host.replace(/\.(?=:|$)/, "")
+}
 
 /** The most UTF-16 code units in a forge repository's `owner/name`. */
 export const maxForgeRepoLength = 200
@@ -46,28 +86,38 @@ const commitSha = /^[0-9a-f]{7,64}$/i
 
 const githubHosts = new Set(["github.com", "www.github.com"])
 
-// The path segment after `owner/repo` that names each kind of item.
-const githubItems: Record<string, ForgeLinkKind> = {
-  pull: "pull-request",
-  issues: "issue",
-  commit: "commit"
-}
-const giteaItems: Record<string, ForgeLinkKind> = {
-  pulls: "pull-request",
-  issues: "issue",
-  commit: "commit"
-}
+// The path segment after `owner/repo` that names each kind of item. Maps, so
+// that no name an object inherits, such as `constructor`, is found.
+const githubItems = new Map<string, ForgeLinkKind>([
+  ["pull", "pull-request"],
+  ["issues", "issue"],
+  ["commit", "commit"]
+])
+const giteaItems = new Map<string, ForgeLinkKind>([
+  ["pulls", "pull-request"],
+  ["issues", "issue"],
+  ["commit", "commit"]
+])
 
+/**
+ * The forge item at the address a browser opens for `target`: the path as
+ * the URL standard normalises it (dot segments resolved, an encoded slash
+ * left in its segment), at a host written plainly. The query and the
+ * fragment are allowed and ignored; so is anything after the item, such as
+ * a pull request's `files`.
+ */
 const forgeItem = (target: string): RecognisedLink | undefined => {
-  const match = forgeAddress.exec(target)
-  if (match === null) return undefined
-  const host = (match[1] ?? "").toLowerCase().replace(/:[0-9]+$/, "")
-  const [owner, repo, item, id] = (match[2] ?? "").split("/").slice(1)
+  if (/\s/.test(target)) return undefined
+  const url = parseWebAddress(target)
+  if (url === undefined) return undefined
+  const host = forgeHost(target, url)
+  if (host === undefined) return undefined
+  const [owner, repo, item, id] = url.pathname.split("/").slice(1)
   if (owner === undefined || repo === undefined || item === undefined || id === undefined)
     return undefined
   if (!segment.test(owner) || !segment.test(repo)) return undefined
   const github = githubHosts.has(host)
-  const kind = (github ? githubItems : giteaItems)[item]
+  const kind = (github ? githubItems : giteaItems).get(item)
   if (kind === undefined) return undefined
   const provider = github ? "github" : "gitea"
   const name = `${owner}/${repo}`
@@ -95,11 +145,11 @@ export const recogniseLink = (target: string): RecognisedLink =>
 
 /**
  * The kind of a link written before links had one: a web address, or a path,
- * as the app told them apart then. Never a forge item, so that an old link
- * reads as it was written.
+ * as the app told them apart then, by how the target starts. Never a forge
+ * item, so that an old link reads as it was written.
  */
 export const legacyLinkKind = (target: string): "url" | "path" =>
-  isWebAddress(target) ? "url" : "path"
+  webAddressStart.test(target) ? "url" : "path"
 
 /**
  * The forge item a link of `kind` names, when its target is recognised as
