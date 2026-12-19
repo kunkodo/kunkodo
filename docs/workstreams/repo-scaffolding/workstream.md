@@ -50,12 +50,15 @@ Still open:
 
 - **Scaffold follow-ups,** left as TODOs in the code:
   - the Coordinator's cursor event feed, not yet declared in
-    `packages/protocol`;
-  - the TanStack DB adapter in `packages/client`;
+    `packages/protocol`: now epic 3's
+    ([workstream-coordinator-core](../workstream-coordinator-core/workstream.md),
+    0001);
+  - ~~the TanStack DB adapter in `packages/client`.~~ Done in client 0013;
   - starting the workflow engine inside the Agent Manager, and a custom table
     prefix for its tables;
-  - desktop spawning the services;
-  - the browser bootstrap's `?coordinator=` stopgap.
+  - desktop spawning the services: the Agent Manager is done in client 0014; the
+    Coordinator is now epic 3's (workstream-coordinator-core 0004);
+  - ~~the browser bootstrap's `?coordinator=` stopgap.~~ Done in client 0002.
 - **Deferred to the phone app:** the Hermes and Metro checks named in 0021
   and 0022. The operator judged that neither could change the stack.
 - **Handed to epic 1:**

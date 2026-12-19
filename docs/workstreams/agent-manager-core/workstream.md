@@ -60,12 +60,13 @@ Reported: both agents work with Effect's MCP server (0016).
 
 Left to later epics:
 
-- The packaged desktop app needs a URL scheme of its own before it can connect
-  (0015).
-- The browser page still takes its Coordinator from a `?coordinator=` parameter.
-  That has to go before it connects there, or a link could choose it.
-- Joining the pieces of a streamed message in the stored transcript, which 0021
-  asked for (0013).
+- ~~The packaged desktop app needs a URL scheme of its own before it can connect
+  (0015).~~ Done in client 0014: `kunkodo://app`.
+- ~~The browser page still takes its Coordinator from a `?coordinator=`
+  parameter.~~ Done in client 0002: the parameter went with the page's bundle.
+- ~~Joining the pieces of a streamed message in the stored transcript, which
+  0021 asked for (0013).~~ The client joins them (client 0013); joining them on
+  the server stays in the client's backlog.
 - Remote access, and protection from other users of the same machine (0015).
 - **Starting a worktree from the remote.** An option when a session is created:
   a fresh fetch of the remote's branch instead of what is checked out locally,
@@ -74,11 +75,10 @@ Left to later epics:
 - **Cleaning up worktrees.** Removing one safely is there, and never loses work.
   Missing are a policy for when it happens by itself, and a way to deal with
   those that a crash left (0014).
-- **Questions from the agent,** for both agents. They come first, as they work
-  much like permission requests (0017, 0018).
+- ~~**Questions from the agent,** for both agents.~~ Done in client 0011.
 - **Subagents,** for both agents at once, and not only within a turn (0019).
 - **Goals, background work and scheduled work,** for both agents (0017, 0018).
-- A default mode of the engineer's own choice (0019).
+- ~~A default mode of the engineer's own choice (0019).~~ Done in client 0009.
 - **`opusplan`,** Claude Code's setting that plans with Opus and works with
   Sonnet. It is refused for now. Claude Code reports Sonnet throughout, and the
   session would save that over the choice. It needs the choice kept apart from
