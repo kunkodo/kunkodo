@@ -205,6 +205,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   tool calls are declined, with a notice for the first two. Claude has no
   counterpart to these today; when Codex's are answerable, they get cards like
   Claude's.
+- **A highlighted diff for Claude's edit approvals.** Codex sends a diff with
+  its file-change approvals, which shows highlighted, with changed lines marked;
+  Claude's Edit and Write requests carry only their arguments, so the card shows
+  `old_string` and `new_string`, or a Write's contents, as plain text. Build a
+  diff from those strings and show it through the same `Patch` view, with the
+  language from the file's extension (0016).
 - **Plan approval for Codex.** Claude's plan mode ends in a plan the engineer
   approves; Codex's ends with a plan and no request, so its plan shows without
   approve and reject (0016).
