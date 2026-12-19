@@ -3,6 +3,7 @@ import { InvalidConfigOption } from "@kunkodo/protocol"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, now, session } from "../../test/fixtures.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { SessionHeader } from "./SessionHeader.tsx"
 
 const meta = preview.meta({
@@ -18,8 +19,13 @@ const meta = preview.meta({
   }
 })
 
-export const ReturnsFocus = meta.story({
-  async play({ canvas, args, userEvent }) {
+/** An open session's header at rest: its name, mode and model, and Close. */
+export const Default = meta.story({})
+
+Default.test(
+  "editors take the keyboard and give it back",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     const rename = canvas.getByRole("button", { name: "Rename" })
     await userEvent.click(rename)
     // The keyboard goes into the editor.
@@ -38,10 +44,12 @@ export const ReturnsFocus = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Keep unchanged" }))
     await expect(mode).toHaveFocus()
   }
-})
+)
 
-export const EscapeCloses = meta.story({
-  async play({ canvas, userEvent }) {
+Default.test(
+  "Escape closes the close form and returns focus",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     const close = canvas.getByRole("button", { name: "Close session" })
     await userEvent.click(close)
     // Named for what it does, and on the choice that changes nothing.
@@ -51,11 +59,19 @@ export const EscapeCloses = meta.story({
     await expect(form).not.toBeInTheDocument()
     await expect(close).toHaveFocus()
   }
-})
+)
 
-export const RenameDraftKept = meta.story({
+/** The name's editor, open. */
+export const Renaming = meta.story({
   async play({ canvas, userEvent }) {
     await userEvent.click(canvas.getByRole("button", { name: "Rename" }))
+  }
+})
+
+Renaming.test(
+  "keeps the name typed across a look at the mode",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     await userEvent.keyboard("{End} draft")
     // A look at the mode, and back: the name typed is still there.
     await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
@@ -65,8 +81,9 @@ export const RenameDraftKept = meta.story({
       "Working session draft"
     )
   }
-})
+)
 
+/** A running session being closed, after the form said what closing drops. */
 export const Closing = meta.story({
   args: {
     session: session(1, { title: "Working session", state: "running" }),
@@ -84,12 +101,18 @@ export const Closing = meta.story({
   }
 })
 
-export const DefaultModel = meta.story({
+/** A Codex session's header at rest, on the default model. */
+export const Codex = meta.story({
   args: {
     session: session(1, { agent: "codex", config: { mode: "workspace" } }),
     options: codexOptions
-  },
-  async play({ canvas, args, userEvent }) {
+  }
+})
+
+Codex.test(
+  "names the default model and saves another",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     // Which model the default is.
     const model = canvas.getByRole("button", { name: "Model: Default (GPT-5.5 Codex)" })
     await userEvent.click(model)
@@ -99,16 +122,18 @@ export const DefaultModel = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     await expect(args.onConfig).toHaveBeenCalledWith("model", "gpt-5.5-mini")
   }
-})
+)
 
-export const BackToTheDefaultModel = meta.story({
-  args: {
-    session: session(1, { agent: "codex", config: { mode: "workspace", model: "gpt-5.5-mini" } }),
-    options: codexOptions
+Codex.test(
+  "a model that was set can go back to the default",
+  {
+    ...noSnapshot,
+    args: {
+      session: session(1, { agent: "codex", config: { mode: "workspace", model: "gpt-5.5-mini" } })
+    }
   },
-  async play({ canvas, args, userEvent }) {
+  async ({ canvas, args, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Model: GPT-5.5 mini" }))
-    // A model that was set can go back to the default.
     await userEvent.selectOptions(
       canvas.getByRole("combobox", { name: "New model" }),
       "Default (GPT-5.5 Codex)"
@@ -116,20 +141,25 @@ export const BackToTheDefaultModel = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     await expect(args.onConfig).toHaveBeenCalledWith("model", "gpt-5.5-codex")
   }
-})
+)
 
-export const LooseningModesMarked = meta.story({
+/** The mode's editor, open. */
+export const ChangingMode = meta.story({
   async play({ canvas, userEvent }) {
     await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
-    const select = canvas.getByRole("combobox", { name: "New mode" })
-    await expect(within(select).getByRole("option", { name: /^Plan/ })).toHaveTextContent(
-      "Plan (loosens permissions)"
-    )
-    await expect(within(select).getByRole("option", { name: "Ask" })).toBeInTheDocument()
   }
 })
 
-export const RefusedByName = meta.story({
+ChangingMode.test("marks the modes that loosen permissions", noSnapshot, async ({ canvas }) => {
+  const select = canvas.getByRole("combobox", { name: "New mode" })
+  await expect(within(select).getByRole("option", { name: /^Plan/ })).toHaveTextContent(
+    "Plan (loosens permissions)"
+  )
+  await expect(within(select).getByRole("option", { name: "Ask" })).toBeInTheDocument()
+})
+
+/** The mode's editor after the agent refused the value chosen, by name. */
+export const ConfigRefused = meta.story({
   args: {
     onConfig: fn(async (_key, value) => {
       throw new InvalidConfigOption({ configId: "mode", value })
@@ -139,14 +169,22 @@ export const RefusedByName = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
     await userEvent.selectOptions(canvas.getByRole("combobox", { name: "New mode" }), "acceptEdits")
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/does not accept/)
+  }
+})
+
+ConfigRefused.test(
+  "names the value refused, and choosing another clears it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     await expect(
-      await canvas.findByText('The agent does not accept the mode "Accept edits".')
+      canvas.getByText('The agent does not accept the mode "Accept edits".')
     ).toBeInTheDocument()
     // About that value only: another clears it.
     await userEvent.selectOptions(canvas.getByRole("combobox", { name: "New mode" }), "plan")
     await expect(canvas.queryByText(/does not accept/)).toBeNull()
   }
-})
+)
 
 /** The header before the agent's options have come, with a button that brings them. */
 function SlowOptions(props: React.ComponentProps<typeof SessionHeader>) {
@@ -161,12 +199,22 @@ function SlowOptions(props: React.ComponentProps<typeof SessionHeader>) {
   )
 }
 
-export const OptionsStillLoading = meta.story({
-  args: { session: session(1, { agent: "codex", config: { mode: "workspace" } }) },
-  render: (args) => <SlowOptions {...args} />,
+/** The model's editor, open before the agent's options have come. */
+export const OptionsLoading = meta.story({
+  args: {
+    session: session(1, { agent: "codex", config: { mode: "workspace" } }),
+    options: undefined
+  },
   async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: /^Model:/ }))
+  }
+})
+
+OptionsLoading.test(
+  "Escape still closes, and the options arrive without a second default",
+  { ...noSnapshot, render: (args) => <SlowOptions {...args} /> },
+  async ({ canvas, userEvent }) => {
     const model = canvas.getByRole("button", { name: /^Model:/ })
-    await userEvent.click(model)
     // Not on the select, which waits for the options: Escape still closes.
     await expect(canvas.getByRole("button", { name: "Keep unchanged" })).toHaveFocus()
     await userEvent.keyboard("{Escape}")
@@ -185,8 +233,9 @@ export const OptionsStillLoading = meta.story({
       "true"
     )
   }
-})
+)
 
+/** The header of a session that closes and loses its worktree when asked. */
 function ClosingHeader({ args }: { readonly args: React.ComponentProps<typeof SessionHeader> }) {
   const [closed, setClosed] = useState(false)
   const [removed, setRemoved] = useState(false)
@@ -209,9 +258,30 @@ function ClosingHeader({ args }: { readonly args: React.ComponentProps<typeof Se
   )
 }
 
-export const RemovedControl = meta.story({
-  render: (args) => <ClosingHeader args={args} />,
-  async play({ canvas, userEvent }) {
+const openSession = session(1, { title: "Working session" })
+
+/** A closed session's header, its worktree removed: no Close, no Remove. */
+export const ClosedAndRemoved = meta.story({
+  args: {
+    session: {
+      ...openSession,
+      closedAt: now,
+      checkout:
+        openSession.checkout.type === "worktree"
+          ? { ...openSession.checkout, removed: true }
+          : openSession.checkout
+    }
+  }
+})
+
+ClosedAndRemoved.test(
+  "focus moves to the heading when Close and Remove go away",
+  {
+    ...noSnapshot,
+    args: { session: openSession },
+    render: (args) => <ClosingHeader args={args} />
+  },
+  async ({ canvas, userEvent }) => {
     const heading = canvas.getByRole("heading", { name: "Working session" })
     await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
     await userEvent.click(canvas.getByRole("button", { name: "Close permanently" }))
@@ -220,4 +290,4 @@ export const RemovedControl = meta.story({
     await userEvent.click(canvas.getByRole("button", { name: "Remove checkout" }))
     await waitFor(() => expect(heading).toHaveFocus())
   }
-})
+)

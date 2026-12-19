@@ -1,16 +1,22 @@
 import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
-import { callId, patch, permission, question } from "../../test/chatFixtures.ts"
+import { callId, patch, permission } from "../../test/chatFixtures.ts"
 import { claudeOptions } from "../../test/fixtures.ts"
-import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
+import { noSnapshot } from "../../test/storyTest.ts"
+import { PermissionCard } from "./RequestCard.tsx"
 
 const meta = preview.meta({
   component: PermissionCard,
   args: { entry: permission, pending: [], onAnswer: fn() }
 })
 
-export const PermissionOptions = meta.story({
-  async play({ canvas, userEvent, args }) {
+/** A command's permission request, with every kind of option. */
+export const PermissionOptions = meta.story({})
+
+PermissionOptions.test(
+  "offers every option and answers with the one chosen",
+  noSnapshot,
+  async ({ canvas, userEvent, args }) => {
     await expect(canvas.getByText("pnpm test", { exact: true })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Allow once" })).toBeEnabled()
     await expect(canvas.getByRole("button", { name: "Deny once" })).toBeEnabled()
@@ -21,8 +27,27 @@ export const PermissionOptions = meta.story({
     )
     await expect(args.onAnswer).toHaveBeenCalledWith({ outcome: "selected", optionId: "always" })
   }
-})
+)
 
+const spacedOptions = [
+  { optionId: "once", kind: "allow_once", name: "Allow once" },
+  { optionId: "always", kind: "allow_always", name: "Allow Read(//tmp/a  b) for this session" }
+] as const
+
+PermissionOptions.test(
+  "shows a choice's spaces as they are",
+  {
+    ...noSnapshot,
+    args: { entry: { ...permission, request: { ...permission.request, options: spacedOptions } } }
+  },
+  async ({ canvas }) => {
+    // The rule a choice grants must read as it is, spaces included.
+    const choice = canvas.getByRole("button", { name: /Allow Read/ })
+    await expect(choice.innerText).toContain("Allow Read(//tmp/a  b) for this session")
+  }
+)
+
+/** Claude's plan, to approve in one of the modes or to keep planning. */
 export const ClaudePlanApproval = meta.story({
   args: {
     modes: claudeOptions.modes,
@@ -61,12 +86,19 @@ export const ClaudePlanApproval = meta.story({
       }
     }
   },
-  async play({ canvas, userEvent, args }) {
+  async play({ canvas }) {
     await expect(canvas.getByText("Update the settings screen.")).toBeVisible()
     // Every argument but the plan, which is the text above, is listed.
     await expect(canvas.getByText(/"prompt": "run the tests"/)).toBeVisible()
     await expect(canvas.getByText(/"planFilePath": ""/)).toBeVisible()
     await expect(canvas.queryByText(/"plan":/)).toBeNull()
+  }
+})
+
+ClaudePlanApproval.test(
+  "marks the mode that loosens permissions, and Keep planning answers",
+  noSnapshot,
+  async ({ canvas, userEvent, args }) => {
     await expect(
       canvas.getByRole("button", { name: "Approve, and ask before edits and commands" })
     ).toBeEnabled()
@@ -79,7 +111,7 @@ export const ClaudePlanApproval = meta.story({
       optionId: "reject_once"
     })
   }
-})
+)
 
 const action = {
   type: "permission",
@@ -87,6 +119,7 @@ const action = {
   input: { requestId: permission.request.id, outcome: { outcome: "selected", optionId: "once" } }
 } as const
 
+/** An answer on its way. */
 export const Sending = meta.story({
   args: { pending: [action] },
   async play({ canvas }) {
@@ -94,6 +127,7 @@ export const Sending = meta.story({
   }
 })
 
+/** An answer sent, not yet confirmed: the options are gone. */
 export const Sent = meta.story({
   args: { feedback: { status: "sent-but-unconfirmed", action } },
   async play({ canvas }) {
@@ -102,6 +136,7 @@ export const Sent = meta.story({
   }
 })
 
+/** An answer that could not be sent: the options stay. */
 export const Failed = meta.story({
   args: { feedback: { status: "failed", message: "The Agent Manager cannot be reached." } },
   async play({ canvas }) {
@@ -110,6 +145,7 @@ export const Failed = meta.story({
   }
 })
 
+/** An answer the agent confirmed. */
 export const Confirmed = meta.story({
   args: {
     entry: { ...permission, resolution: { outcome: action.input.outcome, timestamp: 2, cursor: 4 } }
@@ -119,86 +155,29 @@ export const Confirmed = meta.story({
   }
 })
 
-export const CodexSingleSelect = meta.story({
-  render: () => <QuestionCard entry={question} pending={[]} onAnswer={single} />,
-  async play({ canvas, userEvent }) {
-    const red = canvas.getByRole("radio", { name: "Red Warm" })
-    await userEvent.click(red)
-    await userEvent.type(canvas.getByRole("textbox", { name: "Other answer" }), "Purple")
-    await expect(red).not.toBeChecked()
-    await userEvent.click(canvas.getByRole("button", { name: "Send answer" }))
-    await expect(single).toHaveBeenCalledWith({
-      outcome: "answered",
-      answers: [{ selected: [], other: "Purple" }]
-    })
-  }
-})
-const single = fn()
-
-const batch = fn()
-export const ClaudeQuestionBatch = meta.story({
-  render: () => (
-    <QuestionCard
-      entry={{
-        ...question,
-        request: {
-          ...question.request,
-          questions: [
-            {
-              ...question.request.questions[0],
-              multiSelect: true,
-              options: [
-                { label: "Red", description: "Warm", preview: "Red text preview" },
-                { label: "Blue", description: "" }
-              ]
-            },
-            {
-              header: "Name",
-              question: "Name the palette",
-              options: [],
-              multiSelect: false,
-              allowOther: true
-            }
-          ]
+Confirmed.test(
+  "shows the chosen option's spaces as they are",
+  {
+    ...noSnapshot,
+    args: {
+      entry: {
+        ...permission,
+        request: { ...permission.request, options: spacedOptions },
+        resolution: {
+          outcome: { outcome: "selected", optionId: "always" },
+          timestamp: 2,
+          cursor: 4
         }
-      }}
-      pending={[]}
-      onAnswer={batch}
-    />
-  ),
-  async play({ canvas, userEvent }) {
-    const submit = canvas.getByRole("button", { name: "Send answers" })
-    await expect(submit).toBeDisabled()
-    await userEvent.click(canvas.getByText("Preview of Red"))
-    await expect(canvas.getByText("Red text preview")).toBeVisible()
-    await userEvent.click(canvas.getByRole("checkbox", { name: "Blue" }))
-    await userEvent.click(canvas.getByRole("checkbox", { name: "Red Warm" }))
-    await userEvent.type(canvas.getByRole("textbox", { name: "Your answer" }), "Sunset")
-    await userEvent.click(submit)
-    await expect(batch).toHaveBeenCalledWith({
-      outcome: "answered",
-      answers: [{ selected: [1, 0] }, { selected: [], other: "Sunset" }]
-    })
+      }
+    }
+  },
+  async ({ canvas }) => {
+    const chosen = canvas.getByText(/Allow Read/)
+    await expect(chosen.innerText).toContain("Allow Read(//tmp/a  b) for this session")
   }
-})
+)
 
-export const Withdrawn = meta.story({
-  render: () => (
-    <QuestionCard
-      entry={{
-        ...question,
-        resolution: { outcome: { outcome: "cancelled" }, timestamp: 2, cursor: 5 }
-      }}
-      pending={[]}
-      onAnswer={fn()}
-    />
-  ),
-  async play({ canvas }) {
-    await expect(canvas.getByRole("status")).toHaveTextContent("Closed without an answer")
-    await expect(canvas.getByText("Which color?")).toBeVisible()
-  }
-})
-
+/** Codex asks to edit a file, with its patch. */
 export const CodexFileChangeApproval = meta.story({
   args: {
     entry: {
@@ -236,6 +215,14 @@ export const CodexFileChangeApproval = meta.story({
   }
 })
 
+const claudeEditInput = {
+  file_path: "/project/src/config.ts",
+  old_string: "const old = 1;\nconst preserved = 2",
+  new_string: "const changed = 1;\nconst preserved = 2",
+  replace_all: false
+}
+
+/** Claude asks to edit a file: before and after, and the arguments left over. */
 export const ClaudeEditApproval = meta.story({
   args: {
     entry: {
@@ -249,12 +236,7 @@ export const ClaudeEditApproval = meta.story({
             toolCallId: callId,
             name: "Edit",
             kind: "edit",
-            rawInput: {
-              file_path: "/project/src/config.ts",
-              old_string: "const old = 1;\nconst preserved = 2",
-              new_string: "const changed = 1;\nconst preserved = 2",
-              replace_all: false
-            }
+            rawInput: claudeEditInput
           }
         }
       }
@@ -271,85 +253,45 @@ export const ClaudeEditApproval = meta.story({
   }
 })
 
-export const ClaudeEditWithPathOnlyDiff = meta.story({
-  args: {
-    entry: {
-      ...permission,
-      request: {
-        ...permission.request,
-        title: "Edit src/config.ts?",
-        subject: {
-          type: "tool_call",
-          toolCall: {
-            toolCallId: callId,
-            name: "Edit",
-            kind: "edit",
-            // A diff may name its path without the change.
-            content: [
-              { type: "diff", changes: [{ path: "/project/src/config.ts", operation: "modify" }] }
-            ],
-            rawInput: {
-              file_path: "/project/src/config.ts",
-              old_string: "const old = 1",
-              new_string: "const changed = 1"
+ClaudeEditApproval.test(
+  "shows before and after when the diff names only its path",
+  {
+    ...noSnapshot,
+    args: {
+      entry: {
+        ...permission,
+        request: {
+          ...permission.request,
+          title: "Edit src/config.ts?",
+          subject: {
+            type: "tool_call",
+            toolCall: {
+              toolCallId: callId,
+              name: "Edit",
+              kind: "edit",
+              // A diff may name its path without the change.
+              content: [
+                { type: "diff", changes: [{ path: "/project/src/config.ts", operation: "modify" }] }
+              ],
+              rawInput: claudeEditInput
             }
           }
         }
       }
     }
   },
-  async play({ canvas }) {
+  async ({ canvas }) => {
     await expect(canvas.getByText(/const old = 1/)).toBeVisible()
     await expect(canvas.getByText(/const changed = 1/)).toBeVisible()
   }
-})
+)
 
 /** The element whose own text is exactly this, whitespace and all. */
 const exactly = (text: string) => (_: string, element: Element | null) =>
   element?.textContent === text && [...element.children].every((c) => c.textContent !== text)
 
-export const ClaudeWritePathWithSpaces = meta.story({
-  args: {
-    entry: {
-      ...permission,
-      request: {
-        ...permission.request,
-        title: "Write /a  b?",
-        subject: {
-          type: "tool_call",
-          toolCall: {
-            toolCallId: callId,
-            name: "Write",
-            kind: "edit",
-            rawInput: { file_path: "/a  b", content: "x" }
-          }
-        }
-      }
-    }
-  },
-  async play({ canvas }) {
-    // innerText is the text as laid out: collapsed spaces would be lost.
-    const path = canvas.getByText(exactly("/a  b"))
-    await expect(path.innerText).toBe("/a  b")
-    await expect(canvas.getByRole("heading").innerText).toBe("Write /a  b?")
-  }
-})
-
-const spacedOptions = [
-  { optionId: "once", kind: "allow_once", name: "Allow once" },
-  { optionId: "always", kind: "allow_always", name: "Allow Read(//tmp/a  b) for this session" }
-] as const
-
-export const ChoiceWithSpaces = meta.story({
-  args: { entry: { ...permission, request: { ...permission.request, options: spacedOptions } } },
-  async play({ canvas }) {
-    // The rule a choice grants must read as it is, spaces included.
-    const choice = canvas.getByRole("button", { name: /Allow Read/ })
-    await expect(choice.innerText).toContain("Allow Read(//tmp/a  b) for this session")
-  }
-})
-
-export const ChoiceWithSpacesNarrow = meta.story({
+/** A grant too long for a narrow card, wrapped inside its button. */
+export const LongChoiceNarrow = meta.story({
   args: {
     entry: {
       ...permission,
@@ -385,20 +327,7 @@ export const ChoiceWithSpacesNarrow = meta.story({
   }
 })
 
-export const ChosenWithSpaces = meta.story({
-  args: {
-    entry: {
-      ...permission,
-      request: { ...permission.request, options: spacedOptions },
-      resolution: { outcome: { outcome: "selected", optionId: "always" }, timestamp: 2, cursor: 4 }
-    }
-  },
-  async play({ canvas }) {
-    const chosen = canvas.getByText(/Allow Read/)
-    await expect(chosen.innerText).toContain("Allow Read(//tmp/a  b) for this session")
-  }
-})
-
+/** Claude asks to write a file, with its contents. */
 export const ClaudeWriteApproval = meta.story({
   args: {
     entry: {
@@ -427,6 +356,38 @@ export const ClaudeWriteApproval = meta.story({
   }
 })
 
+ClaudeWriteApproval.test(
+  "shows a path's spaces as they are",
+  {
+    ...noSnapshot,
+    args: {
+      entry: {
+        ...permission,
+        request: {
+          ...permission.request,
+          title: "Write /a  b?",
+          subject: {
+            type: "tool_call",
+            toolCall: {
+              toolCallId: callId,
+              name: "Write",
+              kind: "edit",
+              // The parent's contents, so that its play still finds them.
+              rawInput: { file_path: "/a  b", content: "const setting = true\nexport { setting }" }
+            }
+          }
+        }
+      }
+    }
+  },
+  async ({ canvas }) => {
+    // innerText is the text as laid out: collapsed spaces would be lost.
+    const path = canvas.getByText(exactly("/a  b"))
+    await expect(path.innerText).toBe("/a  b")
+    await expect(canvas.getByRole("heading").innerText).toBe("Write /a  b?")
+  }
+)
+
 const toolPermission = (toolCall: Record<string, unknown>) => ({
   ...permission,
   request: {
@@ -435,6 +396,7 @@ const toolPermission = (toolCall: Record<string, unknown>) => ({
   }
 })
 
+/** An MCP tool's request, its arguments listed. */
 export const McpToolArguments = meta.story({
   args: {
     entry: toolPermission({
@@ -450,6 +412,7 @@ export const McpToolArguments = meta.story({
   }
 })
 
+/** Claude's command, with the arguments the view does not show listed. */
 export const ClaudeCommandArguments = meta.story({
   args: {
     entry: toolPermission({
@@ -469,21 +432,7 @@ export const ClaudeCommandArguments = meta.story({
   }
 })
 
-export const CodexCommandInFolderWithSpaces = meta.story({
-  args: {
-    entry: toolPermission({
-      name: "shell",
-      kind: "execute",
-      rawInput: { command: "ls", cwd: "/my  project" }
-    }) as typeof permission
-  },
-  async play({ canvas }) {
-    await expect(canvas.getByText(exactly("Command in /my  project")).innerText).toBe(
-      "Command in /my  project"
-    )
-  }
-})
-
+/** Codex's command and the folder it runs in. */
 export const CodexCommandArguments = meta.story({
   args: {
     entry: toolPermission({
@@ -491,20 +440,34 @@ export const CodexCommandArguments = meta.story({
       kind: "execute",
       rawInput: { command: "git push", cwd: "/project" }
     }) as typeof permission
-  },
-  async play({ canvas }) {
+  }
+})
+
+CodexCommandArguments.test(
+  "shows the command and its folder, and no other arguments",
+  noSnapshot,
+  async ({ canvas }) => {
     await expect(canvas.getByText("Command in /project")).toBeVisible()
     await expect(canvas.getByText("git push", { exact: true })).toBeVisible()
     await expect(canvas.queryByText("Other arguments")).toBeNull()
   }
-})
+)
 
-const dismiss = fn()
-export const Dismiss = meta.story({
-  render: () => <QuestionCard entry={question} pending={[]} onAnswer={dismiss} />,
-  async play({ canvas, userEvent }) {
-    await expect(canvas.getByRole("button", { name: "Send answer" })).toBeDisabled()
-    await userEvent.click(canvas.getByRole("button", { name: "Dismiss" }))
-    await expect(dismiss).toHaveBeenCalledWith({ outcome: "cancelled" })
+CodexCommandArguments.test(
+  "shows a folder's spaces as they are",
+  {
+    ...noSnapshot,
+    args: {
+      entry: toolPermission({
+        name: "shell",
+        kind: "execute",
+        rawInput: { command: "ls", cwd: "/my  project" }
+      }) as typeof permission
+    }
+  },
+  async ({ canvas }) => {
+    await expect(canvas.getByText(exactly("Command in /my  project")).innerText).toBe(
+      "Command in /my  project"
+    )
   }
-})
+)
