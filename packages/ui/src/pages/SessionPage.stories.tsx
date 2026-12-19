@@ -607,6 +607,39 @@ InWorkstream.test(
 )
 
 /**
+ * A session in a workstream after the Coordinator went away: its workstream as
+ * last read, said to be so, and nothing to change until it is back.
+ */
+export const InWorkstreamWhileCoordinatorUnavailable = meta.story({
+  ...appStory,
+  parameters: InWorkstream.input.parameters,
+  async play({ canvas, loaded }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByRole("link", { name: coreWorkstream.title })
+    loadedApp(loaded).coordinator.loseConnection()
+    await within(bar).findByText(/as last read/)
+  }
+})
+
+InWorkstreamWhileCoordinatorUnavailable.test(
+  "keeps the workstream last read, marked so, with every change blocked, until it is back",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.getByRole("link", { name: coreWorkstream.title })).toBeInTheDocument()
+    await expect(bar.queryByText("None")).toBeNull()
+    for (const name of ["Move…", "Detach"])
+      await expect(bar.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+    loadedApp(loaded).coordinator.regainConnection()
+    await waitFor(() => expect(bar.queryByText(/as last read/)).toBeNull(), { timeout: 5000 })
+    await expect(bar.getByRole("button", { name: "Detach" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  }
+)
+
+/**
  * The Agent Manager could not confirm the start's outcome. The live feed has
  * no attachment yet, so the engineer can choose a workstream.
  */

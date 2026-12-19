@@ -8,7 +8,11 @@ import { type FakeCoordinatorOptions, loseReplies } from "../test/fakeCoordinato
 import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
-import { projectsWaitingForAgentManager } from "../lib/workstreamProjects.ts"
+import {
+  projectsAsLastRead,
+  projectsWaitingForAgentManager,
+  projectsWaitingForCoordinator
+} from "../lib/workstreamProjects.ts"
 import {
   coreAttachments,
   coreEntries,
@@ -813,13 +817,17 @@ export const Empty = meta.story({
   }
 })
 
-/** The Coordinator unavailable after the page loaded: shown from what was read, and nothing to change. */
+/**
+ * The Coordinator gone after the page loaded, its feeds with it: shown from
+ * what was last read, said to be so, and nothing to change.
+ */
 export const CoordinatorUnavailable = meta.story({
   ...appStory,
   async play({ canvas, loaded }) {
     await heading(canvas)
     await canvas.findByRole("list", { name: "Log" })
-    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
+    await canvas.findByRole("list", { name: "Projects" })
+    loadedApp(loaded).coordinator.loseConnection()
     await waitFor(() =>
       expect(canvas.getByRole("button", { name: "Edit" })).toHaveAttribute("aria-disabled", "true")
     )
@@ -839,6 +847,11 @@ CoordinatorUnavailable.test(
       "aria-disabled",
       "true"
     )
+    // The projects its sessions were last read in, said to be that.
+    const touched = within(canvas.getByRole("list", { name: "Projects" }))
+    await expect(touched.getByText("kunkodo")).toBeInTheDocument()
+    await expect(canvas.getByText(projectsAsLastRead)).toBeVisible()
+    await expect(canvas.queryByText(projectsWaitingForCoordinator)).toBeNull()
   }
 )
 

@@ -55,9 +55,13 @@ entry's.
   (connecting included), the workstream features show what the cache last read,
   said to be so: a line on the workstream page, and in the sidebar a short line
   ("Connecting…" or "Coordinator unavailable") above the cached workstreams,
-  muted, with the full reason for a screen reader. Every action is disabled with
-  the reason; drafts and the keys of pending retries are kept and work again on
-  reconnect, as 0022 and 0023 already made them.
+  muted, with the full reason for a screen reader. A session's workstream bar
+  keeps the workstream the cache last read it in, "(as last read)", while its
+  membership is not known: Move and Detach stay, disabled. The projects a
+  workstream touches, derived from those attachments, say "As last read" rather
+  than that they are still being read. Every action is disabled with the reason;
+  drafts and the keys of pending retries are kept and work again on reconnect,
+  as 0022 and 0023 already made them.
 - **The New Session form while not connected.** "An existing workstream" is
   disabled, and says why. "A new workstream" stays the default and says that,
   unless the Coordinator can be reached when the session starts, the session

@@ -14,6 +14,7 @@ import { useApp, useStore } from "../AppContext.tsx"
 import { type CoordinatorUnavailable, coordinatorUnavailable } from "../lib/connection.ts"
 import {
   membershipsWithPending,
+  projectsAsLastRead,
   type ProjectMap,
   projectsOfWorkstreams,
   projectsWaitingForAgentManager,
@@ -143,8 +144,14 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
   const coordinator = useCoordinator()
   // Read for the renders: the client's lookups read the collection itself.
   useLiveQuery(() => coordinator.attachments)
-  useStore(coordinator.attachmentState)
+  const { status } = useStore(coordinator.attachmentState)
   const pending = usePendingWorkstreamActions()
+  // While the feed is not live, membership is not known, so nothing can be
+  // changed; what the cache last read is still shown, marked as such (0027).
+  const lastRead =
+    status === "live"
+      ? undefined
+      : (coordinator.attachments.get(sessionId)?.attachment?.workstreamId ?? undefined)
   const committed =
     start === undefined
       ? undefined
@@ -154,6 +161,8 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
         })
   return {
     committed,
+    /** The workstream the cache last read it in, while the feed is not live. */
+    lastRead,
     shown: withPendingMembership(
       sessionId,
       committed === "start-unconfirmed" ? undefined : committed,
@@ -169,7 +178,8 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
  * project, derived from the Coordinator's attachments (with the engineer's
  * pending moves) and the Agent Manager's sessions and projects. `waiting`
  * says why it may be incomplete while either feed is not live: until then
- * an empty or short set means nothing.
+ * an empty or short set means nothing, and while the Coordinator is
+ * unavailable it says the set is as last read.
  */
 export const useWorkstreamProjects = (): ProjectMap & { readonly waiting: string | undefined } => {
   const { client } = useApp()
@@ -189,9 +199,12 @@ export const useWorkstreamProjects = (): ProjectMap & { readonly waiting: string
       ),
     [data, pending, sessions, projects]
   )
+  const unavailable = useCoordinatorUnavailable()
   const waiting =
     attachments !== "live"
-      ? projectsWaitingForCoordinator
+      ? unavailable === undefined
+        ? projectsWaitingForCoordinator
+        : projectsAsLastRead
       : list !== "live"
         ? projectsWaitingForAgentManager
         : undefined

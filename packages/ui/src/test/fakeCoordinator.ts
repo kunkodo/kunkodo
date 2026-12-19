@@ -80,7 +80,8 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   const attachments = new Map<string, Attachment>()
   const answers = new Map<string, { readonly call: string; readonly answer: unknown }>()
   let ids = 1000
-  const unreachable = options.connection !== undefined && options.connection.status !== "live"
+  // Unreachable: the feeds stay as they were, never live, until it is back.
+  let unreachable = options.connection !== undefined && options.connection.status !== "live"
   const at = () => now + log.length * 1000
 
   const append = (change: Change) => {
@@ -203,26 +204,29 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
           })
         })
       ),
-    // Unreachable: the feed stays as it was, never live.
     ReadChanges: ({ afterCursor = 0, limit }) =>
-      unreachable
-        ? Effect.never
-        : Effect.sync(() => ({
-            headCursor: log.length,
-            changes: log.slice(afterCursor, afterCursor + limit)
-          })),
+      Effect.suspend(() =>
+        unreachable
+          ? Effect.never
+          : Effect.succeed({
+              headCursor: log.length,
+              changes: log.slice(afterCursor, afterCursor + limit)
+            })
+      ),
     Changes: ({ afterCursor = 0 }) =>
       Stream.callback<ChangeEnvelope, StoreError>((queue) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            for (const envelope of log.slice(afterCursor)) Queue.offerUnsafe(queue, envelope)
-            listeners.add(queue)
-          }),
-          () =>
-            Effect.sync(() => {
-              listeners.delete(queue)
-            })
-        )
+        unreachable
+          ? Effect.void
+          : Effect.acquireRelease(
+              Effect.sync(() => {
+                for (const envelope of log.slice(afterCursor)) Queue.offerUnsafe(queue, envelope)
+                listeners.add(queue)
+              }),
+              () =>
+                Effect.sync(() => {
+                  listeners.delete(queue)
+                })
+            )
       )
   }
   const dropFeeds = () => {
@@ -239,7 +243,16 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   return {
     handlers: all,
     /** Appends a change as another client or an agent would, such as an agent's entry. */
-    append
+    append,
+    /** The Coordinator goes: every feed fails, and none reconnects until it is back. */
+    goAway: () => {
+      unreachable = true
+      dropFeeds()
+    },
+    /** The Coordinator is back: the feeds reconnect at their next try. */
+    comeBack: () => {
+      unreachable = false
+    }
   }
 }
 
@@ -269,7 +282,21 @@ export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
       reconnect: async () => connection.store.getSnapshot()
     },
     append: server.append,
-    setConnection: connection.set
+    setConnection: connection.set,
+    /**
+     * The Coordinator goes away, as the real client sees it: the connection
+     * retries, every feed fails and stays down, and the collections keep what
+     * they last read.
+     */
+    loseConnection: () => {
+      server.goAway()
+      connection.set({ status: "retrying" })
+    },
+    /** It comes back: connected, and the feeds catch up at their next try. */
+    regainConnection: () => {
+      server.comeBack()
+      connection.set({ status: "live" })
+    }
   }
 }
 

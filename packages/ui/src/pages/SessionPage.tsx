@@ -399,7 +399,7 @@ function SessionWorkstreamBar({
   const { sessions } = useSessionSummaries()
   const listed = sessions.find((candidate) => candidate.id === sessionId)
   const start = knownStart(listed, reply)
-  const { committed, shown, cursor } = useSessionMembership(sessionId, start)
+  const { committed, lastRead, shown, cursor } = useSessionMembership(sessionId, start)
   const { workstreams } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
   const blocked = useWorkstreamsBlocked()
@@ -409,7 +409,9 @@ function SessionWorkstreamBar({
   )
   const membership: Membership =
     shown === undefined
-      ? { state: committed === "start-unconfirmed" ? "start-unconfirmed" : "unknown" }
+      ? committed === "start-unconfirmed"
+        ? { state: "start-unconfirmed" }
+        : { state: "unknown", lastRead }
       : shown === null
         ? {
             state: "none",

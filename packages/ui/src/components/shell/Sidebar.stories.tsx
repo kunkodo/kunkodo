@@ -4,7 +4,7 @@ import { AppMemoryProvider } from "../../AppMemory.tsx"
 import { coordinatorUnavailable } from "../../lib/connection.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
-import { projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
+import { projectsAsLastRead, projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
@@ -457,3 +457,25 @@ export const WorkstreamsInProjectWhileFeedsCatchUp = meta.story({
     await expect(canvas.queryByText("No workstreams in website")).toBeNull()
   }
 })
+
+WorkstreamsUnavailable.test(
+  "narrowed to a project, says only that the list is as last read, not that it is reading",
+  {
+    ...noSnapshot,
+    args: {
+      workstreams: {
+        groups: byStage,
+        ready: false,
+        unavailable: coordinatorUnavailable({ status: "retrying" }),
+        byProject: { ...byProject, waiting: projectsAsLastRead }
+      }
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(canvas.queryByText("Still reading sessions…")).toBeNull()
+    // Not final either: the record of sessions may have changed meanwhile.
+    await expect(canvas.queryByText("No workstreams in website")).toBeNull()
+  }
+)

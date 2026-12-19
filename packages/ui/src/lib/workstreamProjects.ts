@@ -38,6 +38,13 @@ export interface ProjectMap {
 export const projectsWaitingForCoordinator =
   "The Workstream Coordinator's record of sessions has not caught up, so this may be incomplete."
 
+/**
+ * Why what is derived may be out of date: the Coordinator unavailable, so its
+ * record of sessions is what was last read (0027).
+ */
+export const projectsAsLastRead =
+  "As last read: the Workstream Coordinator is unavailable, so this may be out of date."
+
 /** Why what is derived may be incomplete: the Agent Manager's list not caught up. */
 export const projectsWaitingForAgentManager =
   "The Agent Manager's list of sessions has not caught up, so this may be incomplete."

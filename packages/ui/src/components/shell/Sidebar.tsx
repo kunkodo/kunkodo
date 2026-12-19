@@ -311,8 +311,10 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
           <span className="sr-only">. {unavailable.why}</span>
         </p>
       )}
-      {waiting === undefined ? null : (
-        // A short list is not final while either feed catches up.
+      {waiting === undefined || unavailable !== undefined ? null : (
+        // A short list is not final while either feed catches up. While the
+        // Coordinator is unavailable, the line above says the list is as
+        // last read.
         <p className="px-3 pl-7 text-xs text-muted-foreground" title={waiting}>
           Still reading sessions…
         </p>

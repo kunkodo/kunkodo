@@ -13,8 +13,13 @@ export type Membership =
   | { readonly state: "in"; readonly workstreamId: WorkstreamId }
   /** In none; `reason` says why a workstream chosen at its start did not take. */
   | { readonly state: "none"; readonly reason?: string | undefined }
-  /** Not known yet: never shown as "in none" (decision 0016). */
-  | { readonly state: "unknown" | "start-unconfirmed" }
+  /**
+   * Not known: never shown as "in none" (decision 0016). `lastRead` is the
+   * workstream the cache last read it in while the feed is not live, shown
+   * marked as such, with nothing to change (0027).
+   */
+  | { readonly state: "unknown"; readonly lastRead?: WorkstreamId | undefined }
+  | { readonly state: "start-unconfirmed" }
 
 /** One attach, move or detach: the same command attaches and moves (decision 0022). */
 export type MembershipInput =
@@ -65,10 +70,16 @@ export function SessionWorkstream({
     shows
   })
   const sending = state?.status === "sending" ? state.input.type : undefined
-  const current = membership.state === "in" ? membership.workstreamId : undefined
+  const lastRead = membership.state === "unknown" ? membership.lastRead : undefined
+  const current = membership.state === "in" ? membership.workstreamId : lastRead
   const choices = workstreams.filter((workstream) => workstream.id !== current)
   const known = workstreams.find((workstream) => workstream.id === current)
   const blocked = waitingFor !== undefined || membership.state === "unknown"
+  // Where it was last read to be, when that is all that is known.
+  const shownIn = membership.state === "in" || lastRead !== undefined
+  const reason =
+    waitingFor ??
+    (membership.state === "unknown" ? "Waiting for the Workstream Coordinator." : undefined)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (target === null || blocked) return
@@ -85,14 +96,24 @@ export function SessionWorkstream({
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="text-muted-foreground">Workstream:</span>
-        {membership.state === "in" ? (
-          <Link
-            to="/workstreams/$workstreamId"
-            params={{ workstreamId: membership.workstreamId }}
-            className="min-w-0 font-medium wrap-anywhere underline-offset-2 hover:underline"
-          >
-            {known?.title ?? "A workstream not loaded yet"}
-          </Link>
+        {current !== undefined ? (
+          <>
+            <Link
+              to="/workstreams/$workstreamId"
+              params={{ workstreamId: current }}
+              className="min-w-0 font-medium wrap-anywhere underline-offset-2 hover:underline"
+            >
+              {known?.title ?? "A workstream not loaded yet"}
+            </Link>
+            {membership.state === "in" ? null : (
+              <span className="text-muted-foreground" title={unavailable}>
+                (as last read
+                {unavailable === undefined
+                  ? "; not confirmed yet)"
+                  : "; the Workstream Coordinator is unavailable)"}
+              </span>
+            )}
+          </>
         ) : membership.state === "none" ? (
           <span>None</span>
         ) : (
@@ -107,7 +128,7 @@ export function SessionWorkstream({
             {sending === "detach" ? "Detaching…" : "Saving…"}
           </span>
         )}
-        {choosing || membership.state === "unknown" ? null : (
+        {choosing || (membership.state === "unknown" && lastRead === undefined) ? null : (
           <span className="ml-auto flex gap-1.5">
             <Button
               type="button"
@@ -115,21 +136,19 @@ export function SessionWorkstream({
               size="xs"
               disabled={blocked || choices.length === 0}
               focusableWhenDisabled
-              title={
-                waitingFor ?? (choices.length === 0 ? "There is no other workstream." : undefined)
-              }
+              title={reason ?? (choices.length === 0 ? "There is no other workstream." : undefined)}
               onClick={() => setChoosing(true)}
             >
-              {membership.state === "in" ? "Move…" : "Add to a workstream…"}
+              {shownIn ? "Move…" : "Add to a workstream…"}
             </Button>
-            {membership.state === "in" ? (
+            {shownIn ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="xs"
                 disabled={blocked}
                 focusableWhenDisabled
-                title={waitingFor}
+                title={reason}
                 onClick={() => void run({ type: "detach", idempotencyKey: crypto.randomUUID() })}
               >
                 Detach
