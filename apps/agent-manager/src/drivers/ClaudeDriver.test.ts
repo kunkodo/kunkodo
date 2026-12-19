@@ -773,6 +773,22 @@ const noticed = (events: ReadonlyArray<DriverEvent>) =>
   events.flatMap((e) =>
     e.type === "update" && e.update.sessionUpdate === "notice" ? [e.update.title] : []
   )
+/** Notices whole, as the engineer reads them. */
+const noticeTexts = (events: ReadonlyArray<DriverEvent>) =>
+  events.flatMap((e) =>
+    e.type === "update" && e.update.sessionUpdate === "notice"
+      ? [{ title: e.update.title, description: e.update.description }]
+      : []
+  )
+/** What the engineer sees each mode called: never the id. */
+const named: Record<string, string> = {
+  default: "Ask",
+  acceptEdits: "Accept edits",
+  plan: "Plan",
+  dontAsk: "Don't ask",
+  auto: "Auto",
+  bypassPermissions: "Full access"
+}
 
 test("takes the modes that ask nobody when the user chooses them", (sdk, driver) =>
   Effect.gen(function* () {
@@ -813,7 +829,7 @@ test("a mode that asks nobody is undone when the user did not choose it", (sdk, 
           assert.deepEqual(sdk.calls, [from], which)
           assert.deepEqual(configs(events), [], which)
           assert.deepEqual(noticed(events), [
-            `Claude Code switched to the permission mode "${mode}", which you did not choose. It is back in "${from}".`
+            `Claude Code switched to the permission mode "${named[mode]}", which you did not choose. It is back in "${named[from]}".`
           ])
         }
   }))
@@ -995,9 +1011,22 @@ test("a plan's mode is asked for once the CLI has left plan mode", (sdk, driver)
 
 test("stays in the mode that asks when a plan's other one is ruled out, and says so", (sdk, driver) =>
   Effect.gen(function* () {
-    for (const [mode, title] of [
-      ["auto", 'The mode "Auto" is not available here'],
-      ["bypassPermissions", "Full access is not available here"]
+    for (const [mode, title, why] of [
+      [
+        "auto",
+        'The mode "Auto" is not available here',
+        'Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
+      ],
+      [
+        "bypassPermissions",
+        "Full access is not available here",
+        "Claude Code does not allow full access here. Its settings or your organization rule it out."
+      ],
+      [
+        "acceptEdits",
+        'The mode "Accept edits" is not available here',
+        'Claude Code did not take the mode "Accept edits".'
+      ]
     ] as const) {
       const session = yield* openIn(driver, "bypassPermissions")
       yield* session.setConfig({ mode: "plan" })
@@ -1009,8 +1038,13 @@ test("stays in the mode that asks when a plan's other one is ruled out, and says
       yield* settle
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual([configs(events), noticed(events)], [["default"], [title]])
-      assert.match(JSON.stringify(events), /asks before each edit and command instead/)
+      assert.deepEqual(
+        [configs(events), noticeTexts(events)],
+        [
+          ["default"],
+          [{ title, description: `Claude asks before each edit and command instead. ${why}` }]
+        ]
+      )
       assert.ok(!JSON.stringify(events).includes("Cannot set"))
       refusing(sdk, {})
     }
@@ -1061,7 +1095,10 @@ test("approving a plan into one mode allows no other", (sdk, driver) =>
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
       assert.equal(configs(events).at(-1) ?? "plan", kept)
-      assert.match(noticed(events).join(), new RegExp(`"${then}", which you did not.*"${kept}"`))
+      assert.match(
+        noticed(events).join(),
+        new RegExp(`"${named[then]}", which you did not.*"${named[kept]}"`)
+      )
     }
   }))
 
@@ -1240,7 +1277,7 @@ test("a plan's mode that is dropped while the CLI is asked for it is undone", (s
       }
       assert.ok(!configs(events).includes("auto"), how)
       assert.ok(left.includes("default"), how)
-      assert.match(noticed(events).join(), /"auto", which you did not choose/)
+      assert.match(noticed(events).join(), /"Auto", which you did not choose/)
     }
   }))
 
@@ -1593,7 +1630,7 @@ test("a turn that ends with a change of the mode on its way retires the process"
           const events = yield* endBy(how, sdk, session, seen)
           assert.deepEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
           assert.equal(configs(events).at(-1), "default", which)
-          const said = `Claude Code did not confirm the mode "${mode}"`
+          const said = `Claude Code did not confirm the mode "${named[mode]}"`
           assert.equal(noticed(events).includes(said), by === "plan", which)
           const after: DriverEvent[] = []
           if (choosing && how !== "by a crash") {
@@ -1750,7 +1787,13 @@ test("a plan's mode that is refused before the CLI says it left the plan", (sdk,
     assert.deepEqual(sdk.calls, ["auto", "default"])
     assert.deepEqual(configs(seen), ["default"])
     // Claude has not switched to plan mode by itself.
-    assert.deepEqual(noticed(seen), ['The mode "Auto" is not available here'])
+    assert.deepEqual(noticeTexts(seen), [
+      {
+        title: 'The mode "Auto" is not available here',
+        description:
+          'Claude asks before each edit and command instead. Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
+      }
+    ])
   }))
 
 test("a refusal of default changes nothing when the CLI has said that it is there", (sdk, driver) =>
@@ -1775,8 +1818,17 @@ test("a process that does not confirm the mode after an approval is given up", (
       yield* TestClock.adjust("15 seconds")
       const { events } = yield* untilFailure(plan.session)
       assert.deepEqual(
-        [configs(events), noticed(events)],
-        [["default"], ['Claude Code did not confirm the mode "default"']],
+        [configs(events), noticeTexts(events)],
+        [
+          ["default"],
+          [
+            {
+              title: 'Claude Code did not confirm the mode "Ask"',
+              description:
+                'The session goes on in "Ask", where Claude asks before each edit and command. Its next turn runs in a new process.'
+            }
+          ]
+        ],
         how
       )
       assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
@@ -1873,7 +1925,7 @@ test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
       const { events } = yield* untilFailure(session)
       assert.deepEqual(
         [configs(events), noticed(events)],
-        [["default"], ['Claude Code did not confirm the mode "auto"']],
+        [["default"], ['Claude Code did not confirm the mode "Auto"']],
         how
       )
       sdk.said = said
@@ -1950,7 +2002,7 @@ test("when a plan's mode is not to be had, the session really is in default", (s
         assert.deepEqual([cli.mode, configs(events).at(-1)], ["default", "default"])
         const said = noticed(events).join("\n")
         assert.match(said, /not available here/)
-        assert.match(said, /"dontAsk", which you did not choose\. It is back in "default"/)
+        assert.match(said, /"Don't ask", which you did not choose\. It is back in "Ask"/)
       }
     // It does not go back, so it is given up.
     const { session, approve, report, result } = yield* planning(sdk, driver)
@@ -1975,7 +2027,7 @@ test("says that a plan's mode was not confirmed before it gives the process up",
       const { events } = yield* untilFailure(session)
       assert.deepEqual(
         [configs(events), noticed(events)],
-        [["default"], [`Claude Code did not confirm the mode "${mode}"`]]
+        [["default"], [`Claude Code did not confirm the mode "${named[mode]}"`]]
       )
       assert.deepEqual(types(events).slice(-3), ["update", "retired", "turn_ended"])
     }
@@ -2171,7 +2223,13 @@ test("a mode that is not offered is set back, with a notice", (sdk, driver) =>
       { type: "turn_ended", stopReason: "end_turn" }
     ])
     assert.equal(events.length, 2)
-    assert.match(JSON.stringify(events[0]), /back in .*acceptEdits/)
+    assert.deepEqual(noticeTexts(events), [
+      {
+        title:
+          'Claude Code switched to the permission mode "Auto", which you did not choose. It is back in "Accept edits".',
+        description: undefined
+      }
+    ])
     assert.ok(sdk.calls.includes("acceptEdits"))
   }))
 

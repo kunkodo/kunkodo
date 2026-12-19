@@ -64,10 +64,12 @@ Left to later epics:
   (0015).~~ Done in client 0014: `kunkodo://app`.
 - ~~The browser page still takes its Coordinator from a `?coordinator=`
   parameter.~~ Done in client 0002: the parameter went with the page's bundle.
-- ~~Joining the pieces of a streamed message in the stored transcript, which
-  0021 asked for (0013).~~ The client joins them (client 0013); joining them on
-  the server stays in the client's backlog.
-- Remote access, and protection from other users of the same machine (0015).
+- Joining the pieces of a streamed message in the stored transcript, which 0021
+  asked for (0013): moved to the client's backlog ("Joining streamed pieces on
+  the server"). The client joins them for now (client 0001, 0013).
+- Remote access (0015). ~~Protection from other users of the same machine.~~
+  Done in client 0004 and 0012: a token in a file only its user can read, proven
+  without sending it.
 - **Starting a worktree from the remote.** An option when a session is created:
   a fresh fetch of the remote's branch instead of what is checked out locally,
   so that nobody has to keep their own checkout up to date (0014). To decide:
@@ -89,6 +91,12 @@ Handed over from epic 0:
 - ~~Check whether the Agent SDK starts the CLI in bare mode.~~ Done in 0004.
 - ~~Check Claude Code and Codex against Effect's MCP server (0021).~~ Both
   work: 0016.
-- From the stack spike (0016): when killing a process tree, check each pid
-  against its start time before sending SIGKILL; emit a session's terminal event
-  and remove it from the session map in the same step.
+- From the stack spike (0016):
+  - ~~When killing a process tree, check each pid against its start time before
+    sending SIGKILL.~~ Done in 0017: a process is signalled only when proven
+    ours in a reading right before each signal, by pid and start time among
+    others (`endProcesses` in `apps/agent-manager/src/drivers/AgentProcess.ts`).
+  - ~~Emit a session's terminal event and remove it from the session map in the
+    same step.~~ Designed out in 0013: a session's actor is never removed from
+    the map, and closing and a turn's end run under the actor's lock
+    (`apps/agent-manager/src/SessionActors.ts`).
