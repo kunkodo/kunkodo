@@ -28,6 +28,10 @@ spread together with any args or render the test overrides:
 decision 0020 in `docs/workstreams/client` says why it is used and how to undo
 it.
 
+A test that sets parameters spreads them too:
+`parameters: { ...noSnapshot.parameters, app }`. Without that, the test's
+`parameters` replace `noSnapshot`'s and Chromatic snapshots the test.
+
 The skills in `.agents/skills/` do not know `.test`. Where they differ, this
 file wins. The `write-stories` skill's "one story per state" applies to distinct
 pictures only.
@@ -36,5 +40,15 @@ Stories may import from `src/test/`, an exception to the root rule that only
 tests do: `held.ts` (a mock whose calls wait until the story settles them) and
 `appStory.tsx` (the whole app over a fake client and host made afresh for each
 render) are there for them.
+
+`held` settles only the latest call. For several calls pending at once, set
+`mockImplementation` inside the test; Storybook restores mocks before each story
+and test. Spread `appStory` on each story, not on `meta`. A test can override
+parts of `parameters.app`: plain objects merge, and functions and arrays
+replace. A story that hosts whole-app tests waits in its `play` for something
+every test's client shares.
+
+`ConnectionState.test.tsx` and `Markdown.test.tsx` are component checks written
+before this rule, as unit tests; the backlog folds them into the stories.
 
 If you start a dev server for the `ui-review` skill, stop it when you are done.
