@@ -2,7 +2,7 @@ import type { EntryRow } from "@kunkodo/client"
 import type { DecisionState, Entry, EntryId, SessionSummary } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
-import { type FormEvent, type ReactNode, useId, useState } from "react"
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { sessionTitle } from "../../lib/sessions.ts"
 import { authorityLabel, entryKindLabel, statusLabel } from "../../lib/workstreams.ts"
@@ -10,6 +10,7 @@ import { Markdown } from "../session/Markdown.tsx"
 import { Button } from "../ui/button.tsx"
 import { ActionFeedback } from "./ActionFeedback.tsx"
 import { LinkList } from "./LinkList.tsx"
+import type { WrittenEntry } from "./NoteComposer.tsx"
 
 /** A review the engineer writes of one decision. */
 export interface ReviewInput {
@@ -29,7 +30,9 @@ export interface EntryLogProps {
    * Writes the review; resolves as the workstream client's actions do, with
    * whether the feed confirmed it, and rejects with why it failed.
    */
-  readonly onReview: (input: ReviewInput) => Promise<{ readonly confirmation: string }>
+  readonly onReview: (
+    input: ReviewInput
+  ) => Promise<WrittenEntry & { readonly confirmation: string }>
   /** Why no review can be written now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }
@@ -100,16 +103,24 @@ function Section({ title, children }: { readonly title: string; readonly childre
 function ReviewControls({
   decisionId,
   onReview,
+  shows,
   unavailable
 }: {
   readonly decisionId: EntryId
   readonly onReview: EntryLogProps["onReview"]
+  readonly shows: (answer: WrittenEntry) => boolean
   readonly unavailable: string | undefined
 }) {
   const id = useId()
   // Kept in the page's memory by decision, so leaving the page keeps it.
-  const { state, run, retry } = useWorkstreamAction(`review:${decisionId}`, onReview)
+  const { state, run, retry } = useWorkstreamAction(`review:${decisionId}`, onReview, { shows })
   const [disputing, setDisputing] = useState(false)
+  const disputeButton = useRef<HTMLButtonElement>(null)
+  // Back to the button that opened the form, as a dialog returns focus.
+  const closeDispute = () => {
+    setDisputing(false)
+    requestAnimationFrame(() => disputeButton.current?.focus())
+  }
   const [reason, setReason] = useState("")
   const sending = state?.status === "sending" ? state.input.verdict : undefined
   const blocked = sending !== undefined || unavailable !== undefined
@@ -128,7 +139,7 @@ function ReviewControls({
     event.preventDefault()
     if (blocked) return
     send("dispute", reason.trim())
-    setDisputing(false)
+    closeDispute()
     setReason("")
   }
   return (
@@ -162,7 +173,7 @@ function ReviewControls({
             >
               Dispute
             </Button>
-            <Button type="button" size="xs" variant="ghost" onClick={() => setDisputing(false)}>
+            <Button type="button" size="xs" variant="ghost" onClick={closeDispute}>
               Cancel
             </Button>
           </div>
@@ -181,6 +192,7 @@ function ReviewControls({
             {sending === "approve" ? "Approving…" : "Approve"}
           </Button>
           <Button
+            ref={disputeButton}
             type="button"
             size="xs"
             variant="outline"
@@ -195,6 +207,7 @@ function ReviewControls({
       )}
       <ActionFeedback
         state={state}
+        unavailable={unavailable}
         onRetry={retry === undefined ? undefined : () => void retry()}
         unconfirmed="Review sent. The Workstream Coordinator's feed has not shown it yet."
       />
@@ -381,6 +394,7 @@ export function EntryLog({ entries, decisions, sessions, onReview, unavailable }
                     <ReviewControls
                       decisionId={entry.id}
                       onReview={onReview}
+                      shows={(answer) => byId.has(answer.entry.id)}
                       unavailable={unavailable}
                     />
                   }

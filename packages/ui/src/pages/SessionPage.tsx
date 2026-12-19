@@ -1,5 +1,6 @@
 import type { PendingAction, TranscriptEntry } from "@kunkodo/client"
 import type {
+  CreatedSession,
   PermissionOutcome,
   Project,
   QuestionOutcome,
@@ -24,9 +25,11 @@ import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
 import { usePageTitle } from "../hooks/usePageTitle.ts"
 import {
+  type KnownStart,
   useCoordinatorProblem,
   useSessionMembership,
-  useWorkstreams
+  useWorkstreams,
+  useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
 import { forgetResolvedQuestions } from "../lib/memory.ts"
@@ -381,8 +384,10 @@ function SessionChat({
 }
 
 /**
- * The session's workstream, from the Coordinator's attachments; for a session
- * this page created, read with the creation's answer (decision 0022).
+ * The session's workstream, from the Coordinator's attachments, read with how
+ * its start in a workstream went: the Agent Manager's outcome on the session's
+ * summary, or `CreateSession`'s answer to this page (decisions 0016, 0022).
+ * A session the list does not have yet is not known.
  */
 function SessionWorkstreamBar({
   sessionId,
@@ -392,10 +397,14 @@ function SessionWorkstreamBar({
   readonly coordinator: NonNullable<AppClient["coordinator"]>
 }) {
   const memory = useAppMemory()
-  const start = useKeyed(memory?.starts, sessionId)
-  const { committed, shown } = useSessionMembership(sessionId, start)
+  const reply = useKeyed(memory?.starts, sessionId)
+  const { sessions } = useSessionSummaries()
+  const listed = sessions.find((candidate) => candidate.id === sessionId)
+  const start = knownStart(listed, reply)
+  const { committed, shown, cursor } = useSessionMembership(sessionId, start)
   const { workstreams } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
+  const blocked = useWorkstreamsBlocked()
   const list = useMemo(
     () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
     [workstreams]
@@ -406,7 +415,10 @@ function SessionWorkstreamBar({
       : shown === null
         ? {
             state: "none",
-            reason: committed === null ? startFailure(start?.workstream) : undefined
+            reason:
+              committed === null && start !== undefined && start !== "none"
+                ? startFailure(start)
+                : undefined
           }
         : { state: "in", workstreamId: shown }
   return (
@@ -415,6 +427,8 @@ function SessionWorkstreamBar({
       membership={membership}
       workstreams={list}
       unavailable={unavailable}
+      blocked={blocked}
+      shows={(answer) => answer.cursor <= cursor}
       onChange={(input) =>
         input.type === "attach"
           ? coordinator.attachSession({
@@ -426,6 +440,23 @@ function SessionWorkstreamBar({
       }
     />
   )
+}
+
+/**
+ * The start's outcome to read membership with: the Agent Manager's, kept with
+ * the session, unless it is still unconfirmed and this page has the creation's
+ * answer. A session the list does not have yet has no known start.
+ */
+const knownStart = (
+  listed: SessionSummary | undefined,
+  reply: Pick<CreatedSession, "workstream"> | undefined
+): KnownStart => {
+  const kept = listed?.workstreamStart
+  const unconfirmed = kept?.type === "failed" && kept.reason === "unconfirmed"
+  if (kept !== undefined && !unconfirmed) return kept
+  if (reply !== undefined) return reply.workstream ?? "none"
+  if (listed === undefined) return undefined
+  return kept ?? "none"
 }
 
 /** A session as the list has it, from a `Session` read alone: no request known to wait. */

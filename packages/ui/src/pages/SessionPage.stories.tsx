@@ -605,3 +605,72 @@ InWorkstream.test(
     await expect(sessions).toHaveTextContent("Add the projects page")
   }
 )
+
+/**
+ * A session opened from the sidebar while its start in a workstream is still
+ * under way: the Agent Manager says unconfirmed, the Coordinator's feed has no
+ * attachment yet. Not known, never in none.
+ */
+export const StartingInWorkstream = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [
+          session(1, {
+            title: "Add the projects page",
+            workstreamStart: { type: "failed", reason: "unconfirmed" }
+          })
+        ],
+        coordinator: { workstreams }
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByText("Not known yet")
+  }
+})
+
+StartingInWorkstream.test(
+  "offers nothing to change, and shows the workstream once the feed has it",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.queryByText("None")).toBeNull()
+    await expect(bar.queryByRole("button", { name: /Add to a workstream/ })).toBeNull()
+    loadedApp(loaded).coordinator?.append({
+      type: "session_attached",
+      attachment: { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
+    })
+    await bar.findByRole("link", { name: coreWorkstream.title })
+  }
+)
+
+StartingInWorkstream.test(
+  "an attachment the feed has yet to reach is not known either",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects: [project(1, { name: "kunkodo" })],
+          sessions: [
+            session(1, {
+              title: "Add the projects page",
+              workstreamStart: { type: "attached", workstreamId: coreWorkstream.id, cursor: 99 }
+            })
+          ],
+          coordinator: { workstreams }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    await expect(bar.queryByText("None")).toBeNull()
+  }
+)

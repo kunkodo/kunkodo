@@ -4,13 +4,14 @@ import { expect, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, loseReplies } from "../test/fakeCoordinator.ts"
-import { project, session, sessionId } from "../test/fixtures.ts"
+import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
   coreAttachments,
   coreEntries,
   coreWorkstream,
   entryId,
+  workstream,
   workstreams
 } from "../test/workstreamFixtures.ts"
 import { WorkstreamPage } from "./WorkstreamPage.tsx"
@@ -339,4 +340,128 @@ export const NoSuchWorkstream = meta.story({
   async play({ canvas }) {
     await canvas.findByRole("heading", { name: "No such workstream" }, { timeout: 5000 })
   }
+})
+
+Disputing.test(
+  "Cancel returns the keyboard to Dispute…",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Cancel" }))
+    await waitFor(() =>
+      expect(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" })).toHaveFocus()
+    )
+  }
+)
+
+Editing.test(
+  "keeps a stage the Coordinator changed while the title was being edited",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    // Another client moves it to Done while the editor is open.
+    loadedApp(loaded).coordinator?.append({
+      type: "workstream",
+      workstream: { ...coreWorkstream, stage: "done", updatedAt: now + 1 }
+    })
+    await canvas.findByRole("button", { name: "Show done (3)" })
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.clear(title)
+    await userEvent.type(title, "Coordinator core")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", { name: "Coordinator core", level: 1 })
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByText("Done", { selector: "main span" })).toBeInTheDocument()
+  }
+)
+
+Editing.test(
+  "Save waits while the Coordinator is unavailable, and keeps what was typed",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.type(title, " (draft)")
+    loadedApp(loaded).coordinator?.setConnection({ status: "retrying" })
+    const save = canvas.getByRole("button", { name: "Save" })
+    await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"))
+    await expect(title).toHaveValue(`${coreWorkstream.title} (draft)`)
+  }
+)
+
+EditReplyLost.test(
+  "Retry waits while the Coordinator is unavailable",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const { coordinator } = loadedApp(loaded)
+    coordinator?.setConnection({ status: "retrying" })
+    const retry = canvas.getByRole("button", { name: "Retry" })
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
+    coordinator?.setConnection({ status: "live" })
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+  }
+)
+
+const typeNote = async (
+  canvas: Pick<ReturnType<typeof within>, "getByRole">,
+  userEvent: {
+    type: (element: Element, text: string) => Promise<void>
+    click: (element: Element) => Promise<void>
+  }
+) => {
+  await userEvent.type(canvas.getByRole("textbox", { name: "Note" }), "Paging can wait.")
+  await userEvent.click(canvas.getByRole("button", { name: "Add note" }))
+}
+
+/** A note sent, and its reply lost: it may be in the log, so Retry is offered. */
+export const NoteReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["WriteEntry"]) }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    await typeNote(canvas, userEvent)
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+NoteReplyLost.test(
+  "Retry writes the note once and empties the box",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await waitFor(() => expect(box).toHaveValue(""))
+    await expect(canvas.queryByRole("alert")).toBeNull()
+    await expect(canvas.getAllByText("Paging can wait.")).toHaveLength(1)
+  }
+)
+
+NoteReplyLost.test(
+  "a note changed before Retry stays in the box",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await userEvent.type(box, " Not now.")
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(box).toHaveValue("Paging can wait. Not now.")
+    await expect(canvas.getAllByText("Paging can wait.")).toHaveLength(1)
+  }
+)
+
+/** A workstream whose title is 200 characters with no space: it wraps. */
+export const LongTitle = meta.story({
+  ...appStory,
+  parameters: {
+    app: at(
+      { workstreams: [...workstreams, workstream(9, { title: "W".repeat(200) })] },
+      `/workstreams/${workstream(9).id}`
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "W".repeat(200), level: 1 }, { timeout: 5000 })
+  }
+})
+
+LongTitle.test("wraps within the page's column", noSnapshot, async ({ canvas }) => {
+  const title = canvas.getByRole("heading", { name: "W".repeat(200), level: 1 })
+  await expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
 })

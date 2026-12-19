@@ -9,7 +9,7 @@ import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { coreWorkstream, workstreams } from "../../test/workstreamFixtures.ts"
 import { type MembershipInput, SessionWorkstream } from "./SessionWorkstream.tsx"
 
-const confirmed = async () => ({ confirmation: "confirmed" })
+const confirmed = async () => ({ cursor: 1, confirmation: "confirmed" })
 
 const meta = preview.meta({
   component: SessionWorkstream,
@@ -139,7 +139,7 @@ export const UnavailableInWorkstream = meta.story({
   }
 })
 
-const change = held<[MembershipInput], { confirmation: string }>()
+const change = held<[MembershipInput], { cursor: number; confirmation: string }>()
 
 /** A detach being saved, until the Coordinator answers. */
 export const Saving = meta.story({
@@ -154,7 +154,7 @@ export const Saving = meta.story({
 })
 
 const failing = (outcome: "rejected" | "reply-unconfirmed") =>
-  fn(async (input: MembershipInput): Promise<{ confirmation: string }> => {
+  fn(async (input: MembershipInput): Promise<{ cursor: number; confirmation: string }> => {
     throw new WorkstreamActionFailed({
       idempotencyKey: input.idempotencyKey,
       outcome,

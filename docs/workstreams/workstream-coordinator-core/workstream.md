@@ -68,7 +68,8 @@ Recorded as the epic goes, for the operator's review at the end:
 - **First prompt on the wire.** The current client always sends it, while the
   Agent Manager still accepts the old request: 0015.
 - **Workstream at session start.** Commit the session and prompt first, then
-  record the Coordinator's attachment outcome: 0016.
+  record the Coordinator's attachment outcome, which the session list carries
+  too: 0016.
 - **Who reaches the MCP server.** `/mcp` on the Agent Manager's port, no client
   proof but no `Origin` either; a token per agent process in a header, kept as a
   hash, good over a restart and until the session closes; 403, never 401: 0017.

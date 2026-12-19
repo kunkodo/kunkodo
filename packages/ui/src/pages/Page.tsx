@@ -18,7 +18,7 @@ export function Page({ title, description, children, className }: PageProps) {
     <div className={cn("mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-5", className)}>
       <header className="flex flex-col gap-1">
         {/* Focused after each navigation (`AppShell`). */}
-        <h1 tabIndex={-1} className="text-base font-semibold outline-none">
+        <h1 tabIndex={-1} className="text-base font-semibold wrap-anywhere outline-none">
           {title}
         </h1>
         {description === undefined ? null : (

@@ -31,9 +31,15 @@ export interface SessionWorkstreamProps {
   readonly membership: Membership
   /** The workstreams it can go to, by stage. */
   readonly workstreams: ReadonlyArray<Pick<Workstream, "id" | "title" | "stage">>
-  readonly onChange: (input: MembershipInput) => Promise<{ readonly confirmation: string }>
-  /** Why nothing can be changed now, such as the Coordinator being unavailable. */
+  readonly onChange: (
+    input: MembershipInput
+  ) => Promise<{ readonly cursor: number; readonly confirmation: string }>
+  /** Whether the feed shows the change this answer reports: it settles one left unconfirmed. */
+  readonly shows?: ((answer: { readonly cursor: number }) => boolean) | undefined
+  /** Why the Coordinator cannot be reached, which the bar says. */
   readonly unavailable?: string | undefined
+  /** Why nothing can be changed now: unreachable, or its feeds catching up. */
+  readonly blocked?: string | undefined
 }
 
 /**
@@ -48,17 +54,21 @@ export function SessionWorkstream({
   membership,
   workstreams,
   onChange,
-  unavailable
+  shows,
+  unavailable,
+  blocked: waitingFor = unavailable
 }: SessionWorkstreamProps) {
   const id = useId()
   const [choosing, setChoosing] = useState(false)
   const [target, setTarget] = useState<WorkstreamId | null>(null)
-  const { state, run, retry } = useWorkstreamAction(`membership:${sessionId}`, onChange)
+  const { state, run, retry } = useWorkstreamAction(`membership:${sessionId}`, onChange, {
+    shows
+  })
   const sending = state?.status === "sending" ? state.input.type : undefined
   const current = membership.state === "in" ? membership.workstreamId : undefined
   const choices = workstreams.filter((workstream) => workstream.id !== current)
   const known = workstreams.find((workstream) => workstream.id === current)
-  const blocked = unavailable !== undefined || membership.state === "unknown"
+  const blocked = waitingFor !== undefined || membership.state === "unknown"
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (target === null || blocked) return
@@ -79,7 +89,7 @@ export function SessionWorkstream({
           <Link
             to="/workstreams/$workstreamId"
             params={{ workstreamId: membership.workstreamId }}
-            className="font-medium underline-offset-2 hover:underline"
+            className="min-w-0 font-medium wrap-anywhere underline-offset-2 hover:underline"
           >
             {known?.title ?? "A workstream not loaded yet"}
           </Link>
@@ -106,7 +116,7 @@ export function SessionWorkstream({
               disabled={blocked || choices.length === 0}
               focusableWhenDisabled
               title={
-                unavailable ?? (choices.length === 0 ? "There is no other workstream." : undefined)
+                waitingFor ?? (choices.length === 0 ? "There is no other workstream." : undefined)
               }
               onClick={() => setChoosing(true)}
             >
@@ -119,7 +129,7 @@ export function SessionWorkstream({
                 size="xs"
                 disabled={blocked}
                 focusableWhenDisabled
-                title={unavailable}
+                title={waitingFor}
                 onClick={() => void run({ type: "detach", idempotencyKey: crypto.randomUUID() })}
               >
                 Detach
@@ -176,6 +186,7 @@ export function SessionWorkstream({
       ) : null}
       <ActionFeedback
         state={state}
+        unavailable={waitingFor}
         onRetry={retry === undefined ? undefined : () => void retry()}
         unconfirmed="Sent. The Workstream Coordinator's feed has not shown it yet."
       />

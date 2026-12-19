@@ -22,7 +22,7 @@ import {
   WorkstreamId,
   WorkstreamNotFound
 } from "@kunkodo/protocol"
-import { Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
+import { Cause, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
 import { type Rpc, RpcClientError, type RpcGroup, RpcTest } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { now } from "./fixtures.ts"
@@ -62,6 +62,12 @@ export interface FakeCoordinatorOptions {
   readonly handlers?: CoordinatorHandlers
   /** Client-side calls in place of the real ones, such as one whose reply is lost. */
   readonly intercept?: (rpc: Coordinator) => Partial<Coordinator>
+  /**
+   * Calls whose write lands just as the feeds drop: the answer comes, and the
+   * feed shows the write only once it has reconnected, so the client can say
+   * only that it was sent.
+   */
+  readonly dropFeedsOn?: ReadonlyArray<keyof Handlers>
 }
 
 const engineer = { type: "person", name: "Engineer" } as const
@@ -219,8 +225,19 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
         )
       )
   }
+  const dropFeeds = () => {
+    for (const listener of listeners)
+      Queue.failCauseUnsafe(listener, Cause.fail(new StoreError({ message: "offline" })))
+    listeners.clear()
+  }
+  const all: Handlers = { ...handlers, ...options.handlers }
+  for (const call of options.dropFeedsOn ?? []) {
+    const handle = all[call] as (...args: never[]) => Effect.Effect<unknown, unknown>
+    ;(all as Record<string, unknown>)[call] = (...args: never[]) =>
+      Effect.andThen(Effect.sync(dropFeeds), handle(...args))
+  }
   return {
-    handlers: { ...handlers, ...options.handlers },
+    handlers: all,
     /** Appends a change as another client or an agent would, such as an agent's entry. */
     append
   }

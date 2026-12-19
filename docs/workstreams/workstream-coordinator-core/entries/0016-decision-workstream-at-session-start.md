@@ -45,6 +45,18 @@ current membership from the Coordinator and treat `unconfirmed` as unknown
 membership. The reply keeps unfamiliar workstream outcomes and failure reasons,
 as the Agent Manager does for other values read from the wire.
 
+The session list carries the same outcome: each `SessionSummary` has an optional
+`workstreamStart`, the value the creation reply would give, read from the
+creation's row. It is `unconfirmed` from the moment the session is published
+until the attempt answers, and the summary is sent again, at a new revision,
+once the outcome is recorded. It is absent when no workstream was chosen, and
+from an older Agent Manager. So a window that did not create the session, or
+opened it from the sidebar before the reply came, reads membership with the
+outcome too, and never shows a session still being attached as in no workstream.
+The field raises the Agent Manager to 0.4.0. A separate `pending` value was not
+added: the durable row cannot tell an attempt under way from one cut off by a
+crash, and the client treats both as unknown.
+
 The engineer uses the Coordinator's client group directly to attach, move or
 detach an existing session.
 
@@ -59,6 +71,9 @@ detach an existing session.
   session.
 - A background connection would keep dialing even when nobody asks for the
   Coordinator. The start operation needs a bounded answer for each write.
+- Inferring a starting session's workstream from timing, such as waiting a while
+  after the session appears in the list, would show "none" whenever the
+  Coordinator is slow, and in every window but the one that created the session.
 
 ## Rationale
 

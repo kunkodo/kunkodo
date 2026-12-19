@@ -5,6 +5,7 @@ import {
   type CreatedSession as StartedSession,
   type Session as CreatedSession
 } from "@kunkodo/protocol"
+import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../.storybook/preview.ts"
 import { App } from "./App.tsx"
@@ -21,7 +22,8 @@ import {
 } from "./test/fixtures.ts"
 import { fixed } from "./test/fakeClient.ts"
 import { held } from "./test/held.ts"
-import { coreWorkstream, workstreams } from "./test/workstreamFixtures.ts"
+import { loseReplies } from "./test/fakeCoordinator.ts"
+import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
@@ -273,8 +275,8 @@ const startFromForm = async (
   await canvas.findByRole("heading", { name: "Wire it", level: 1 }, { timeout: 5000 })
 }
 
-/** A creation the Agent Manager answers with `workstream`, as how the session got into one. */
-const startedWith = (workstream: StartedSession["workstream"]) =>
+/** A creation the Agent Manager answers with `start`, as how the session got into a workstream. */
+const startedWith = (start: StartedSession["workstream"]) =>
   ({
     client: () => ({
       projects,
@@ -282,7 +284,7 @@ const startedWith = (workstream: StartedSession["workstream"]) =>
       calls: {
         createSession: async () => ({
           ...created(5, { title: "Wire it" }),
-          ...(workstream === undefined ? {} : { workstream })
+          ...(start === undefined ? {} : { workstream: start })
         })
       }
     })
@@ -382,6 +384,74 @@ NewWorkstream.test(
       "aria-current",
       "page"
     )
+  }
+)
+
+NewWorkstream.test(
+  "Retry after a lost reply creates it once, and keeps a title changed meanwhile",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: { workstreams, intercept: loseReplies(["CreateWorkstream"]) }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.type(title, "Import")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const retry = await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(title, " the records")
+    await userEvent.click(retry)
+    // Retry sends what was submitted, under its key: made once.
+    await canvas.findByRole("heading", { name: "Import", level: 1 }, { timeout: 5000 })
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await expect(sidebar.getAllByRole("link", { name: "Import" })).toHaveLength(1)
+    // The newer title waits in the form.
+    await userEvent.click(sidebar.getByRole("link", { name: "New workstream" }))
+    await expect(await canvas.findByRole("textbox", { name: "Title" })).toHaveValue(
+      "Import the records"
+    )
+  }
+)
+
+// Answered as made, while the feed drops; the feed shows it only when the test says.
+const late = workstream(77, { title: "Shown late", stage: "backlog" })
+
+NewWorkstream.test(
+  "a creation the feed has not shown waits on the form, then opens once it shows",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: {
+            workstreams,
+            dropFeedsOn: ["CreateWorkstream"],
+            handlers: {
+              CreateWorkstream: () => Effect.succeed({ workstream: late, cursor: 99 })
+            }
+          }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Shown late")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    await canvas.findByText("Created. The Workstream Coordinator's feed has not shown it yet.")
+    await expect(canvas.getByRole("heading", { name: "New workstream", level: 1 })).toBeVisible()
+    loadedApp(loaded).coordinator?.append({ type: "workstream", workstream: late })
+    await canvas.findByRole("heading", { name: "Shown late", level: 1 }, { timeout: 5000 })
   }
 )
 

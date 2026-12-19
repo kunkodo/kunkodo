@@ -10,7 +10,7 @@ import {
   withPendingWorkstream,
   workstreamHistory
 } from "@kunkodo/client"
-import type { CreatedSession, SessionId, WorkstreamId } from "@kunkodo/protocol"
+import type { SessionId, SessionWorkstreamStart, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
@@ -28,14 +28,34 @@ export const useCoordinator = () => useApp().client.coordinator
 export const coordinatorDown =
   "The Workstream Coordinator is unavailable. Workstreams cannot be read or changed until it is back; sessions still work."
 
+/** Why an action waits while the Coordinator's feeds catch up: they confirm every write. */
+export const coordinatorCatchingUp = "Waiting for the Workstream Coordinator's record to catch up."
+
 /**
- * Why workstreams cannot be changed now, or `undefined` while the page is
- * connected to the Coordinator and its feeds are live.
+ * Why the Coordinator cannot be reached, or `undefined` while the page is
+ * connected to it: what the pages say about it.
  */
 export const useCoordinatorProblem = (): string | undefined => {
   const coordinator = useCoordinator()
   const connection = useStore(coordinator?.connection ?? noConnection)
   return coordinator !== undefined && connection.status !== "live" ? coordinatorDown : undefined
+}
+
+/**
+ * Why no workstream action can be taken now: the Coordinator unreachable, or
+ * one of its feeds not live, which the client needs to confirm a write. Drafts
+ * and retry keys stay meanwhile.
+ */
+export const useWorkstreamsBlocked = (): string | undefined => {
+  const coordinator = useCoordinator()
+  const problem = useCoordinatorProblem()
+  const feeds = [
+    useStore(coordinator?.workstreamState ?? noFeed).status,
+    useStore(coordinator?.entryState ?? noFeed).status,
+    useStore(coordinator?.attachmentState ?? noFeed).status
+  ]
+  if (coordinator === undefined) return undefined
+  return problem ?? (feeds.every((status) => status === "live") ? undefined : coordinatorCatchingUp)
 }
 
 /** The workstream client's pending actions: what the engineer asked for and is not confirmed. */
@@ -104,32 +124,37 @@ export const useWorkstreamSessions = (workstreamId: WorkstreamId) => {
 }
 
 /**
+ * How a session's start in a workstream went, as far as this page knows: the
+ * Agent Manager's outcome (`SessionWorkstreamStart`), `"none"` when the
+ * session asked for none (or an older Agent Manager does not say), or
+ * `undefined` while not even that is known.
+ */
+export type KnownStart = SessionWorkstreamStart | "none" | undefined
+
+/**
  * The workstream a session is in, as the Coordinator's feed has it: `null`
- * in none, `undefined` while that is not known. For a session this page
- * created, the creation's answer is read against the feed, so that a write the
- * feed has yet to show is never taken for "not in one" (decision 0022).
+ * in none, `undefined` while that is not known. The start's outcome is read
+ * against the feed, so that a write still under way, unconfirmed, or that the
+ * feed has yet to show is never taken for "not in one" (decisions 0016, 0022).
  * `shown` puts the engineer's pending attach, move or detach over it.
  */
-export const useSessionMembership = (
-  sessionId: SessionId,
-  start: Pick<CreatedSession, "id" | "workstream"> | undefined
-) => {
+export const useSessionMembership = (sessionId: SessionId, start: KnownStart) => {
   const coordinator = useCoordinator()
   // Read for the renders: the client's lookups read the collection itself.
   useLiveQuery(() => coordinator?.attachments)
   useStore(coordinator?.attachmentState ?? noFeed)
   const pending = usePendingWorkstreamActions()
   const committed =
-    coordinator === undefined
+    coordinator === undefined || start === undefined
       ? undefined
-      : start === undefined
-        ? coordinator.membership(sessionId)
-        : coordinator.membershipAfterCreate(start)
+      : coordinator.membershipAfterCreate({
+          id: sessionId,
+          ...(start === "none" ? {} : { workstream: start })
+        })
   return {
     committed,
     shown: withPendingMembership(sessionId, committed, pending),
-    pending: pending.some(
-      ({ type, input }) => (type === "attach" || type === "detach") && input.sessionId === sessionId
-    )
+    /** The attachment row's place in the log, to settle a change the feed showed late. */
+    cursor: coordinator?.attachments.get(sessionId)?.cursor ?? 0
   }
 }

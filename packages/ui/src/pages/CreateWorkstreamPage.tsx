@@ -1,14 +1,13 @@
 import type { WorkstreamId } from "@kunkodo/protocol"
-import { useNavigate, useRouter } from "@tanstack/react-router"
-import { type FormEvent, useEffect, useId, useRef } from "react"
+import { useNavigate } from "@tanstack/react-router"
+import { type FormEvent, useId } from "react"
 import { useDraft } from "../AppMemory.tsx"
 import { ActionFeedback } from "../components/workstream/ActionFeedback.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Input } from "../components/ui/input.tsx"
 import { Label } from "../components/ui/label.tsx"
 import { type ActionState, useWorkstreamAction } from "../hooks/useWorkstreamAction.ts"
-import { useCoordinator, useCoordinatorProblem } from "../hooks/useWorkstreams.ts"
-import { watchNavigation } from "../lib/navigation.ts"
+import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { Page } from "./Page.tsx"
 
 export interface NewWorkstream {
@@ -26,7 +25,7 @@ export interface CreateWorkstreamFormProps {
   readonly onTitleChange: (title: string) => void
   readonly onBriefChange: (brief: string) => void
   /** The latest attempt, and how it went. */
-  readonly state: ActionState<NewWorkstream> | undefined
+  readonly state: ActionState<NewWorkstream, unknown> | undefined
   readonly onCreate: (input: NewWorkstream) => void
   readonly onRetry?: (() => void) | undefined
   /** Why nothing can be created now, such as the Coordinator being unavailable. */
@@ -95,6 +94,7 @@ export function CreateWorkstreamForm({
       </div>
       <ActionFeedback
         state={state}
+        unavailable={unavailable}
         onRetry={onRetry}
         unconfirmed="Created. The Workstream Coordinator's feed has not shown it yet."
       />
@@ -129,42 +129,35 @@ export function NoCoordinatorPage() {
 
 export function CreateWorkstreamPage() {
   const coordinator = useCoordinator()
-  const unavailable = useCoordinatorProblem()
+  const blocked = useWorkstreamsBlocked()
   const navigate = useNavigate()
-  const router = useRouter()
-  const [title, setTitle, clearTitle] = useDraft("new-workstream:title", "")
-  const [brief, setBrief, clearBrief] = useDraft("new-workstream:brief", "")
-  const action = useWorkstreamAction("create-workstream", (input: NewWorkstream) => {
-    if (coordinator === undefined) throw new Error("No Workstream Coordinator.")
-    const { brief: text, ...rest } = input
-    return coordinator.createWorkstream({ ...rest, ...(text === "" ? {} : { brief: text }) })
-  })
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
+  const { workstreams } = useWorkstreams()
+  const [title, setTitle] = useDraft("new-workstream:title", "")
+  const [brief, setBrief] = useDraft("new-workstream:brief", "")
+  const action = useWorkstreamAction(
+    "create-workstream",
+    (input: NewWorkstream) => {
+      if (coordinator === undefined) throw new Error("No Workstream Coordinator.")
+      const { brief: text, ...rest } = input
+      return coordinator.createWorkstream({ ...rest, ...(text === "" ? {} : { brief: text }) })
+    },
+    {
+      shows: ({ workstream }) => workstreams.some((row) => row.id === workstream.id),
+      // Created, at once, after Retry or shown late. The form empties only if
+      // it still holds what was created; its page opens only from the form
+      // that asked, while it is still open.
+      onDone: (input, { workstream }, here) => {
+        setTitle((current) => (current.trim() === input.title ? "" : current))
+        setBrief((current) => (current === input.brief ? "" : current))
+        if (here)
+          void navigate({
+            to: "/workstreams/$workstreamId",
+            params: { workstreamId: workstream.id satisfies WorkstreamId }
+          })
+      }
     }
-  }, [])
+  )
   if (coordinator === undefined) return <NoCoordinatorPage />
-  const create = async (input: NewWorkstream) => {
-    // Any navigation the engineer begins meanwhile wins.
-    const elsewhere = watchNavigation(router)
-    try {
-      const answer = await action.run(input)
-      if (answer === undefined) return
-      clearTitle()
-      clearBrief()
-      action.clear()
-      if (!mounted.current || elsewhere.started()) return
-      await navigate({
-        to: "/workstreams/$workstreamId",
-        params: { workstreamId: answer.workstream.id satisfies WorkstreamId }
-      })
-    } finally {
-      elsewhere.stop()
-    }
-  }
   return (
     <Page title="New workstream">
       <CreateWorkstreamForm
@@ -173,9 +166,9 @@ export function CreateWorkstreamPage() {
         onTitleChange={setTitle}
         onBriefChange={setBrief}
         state={action.state}
-        onCreate={(input) => void create(input)}
-        onRetry={action.retry === undefined ? undefined : () => void create(action.state!.input)}
-        unavailable={unavailable}
+        onCreate={(input) => void action.run(input)}
+        onRetry={action.retry === undefined ? undefined : () => void action.retry?.()}
+        unavailable={blocked}
       />
     </Page>
   )

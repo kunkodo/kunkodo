@@ -138,18 +138,25 @@ const SummaryRow = Schema.Struct({
   ...SessionRow.fields,
   revision: Schema.Natural,
   pendingPermissions: Schema.Natural,
-  pendingQuestions: Schema.Natural
+  pendingQuestions: Schema.Natural,
+  workstreamStart: Schema.NullOr(Schema.fromJsonString(SessionWorkstreamStart))
 })
 
 const toListed = ({
   revision,
   pendingPermissions,
   pendingQuestions,
+  workstreamStart,
   ...row
 }: typeof SummaryRow.Type) => {
   const listed: ListedSession = {
     revision,
-    session: { ...toSession(row), pendingPermissions, pendingQuestions }
+    session: {
+      ...toSession(row),
+      pendingPermissions,
+      pendingQuestions,
+      ...(workstreamStart === null ? {} : { workstreamStart })
+    }
   }
   return listed
 }
@@ -438,6 +445,12 @@ export class SessionStore extends Context.Service<
               WHERE session_id = ${sessionId}`
       })
 
+      // The session's summary changed: the list feed sends it again.
+      const touchRevision = SqlSchema.void({
+        Request: SessionId,
+        execute: (id) => sql`UPDATE sessions SET revision = ${nextRevision(sql)} WHERE id = ${id}`
+      })
+
       const findAll = SqlSchema.findAll({
         Request: Schema.Void,
         Result: Schema.Unknown,
@@ -583,7 +596,9 @@ export class SessionStore extends Context.Service<
               (SELECT COUNT(*) FROM permission_requests p
                WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions",
               (SELECT COUNT(*) FROM question_requests q
-               WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions"
+               WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions",
+              (SELECT c.workstream_start FROM session_creations c
+               WHERE c.session_id = sessions.id) AS "workstreamStart"
             FROM sessions
             WHERE revision > ${afterRevision}
             ORDER BY revision
@@ -672,6 +687,7 @@ export class SessionStore extends Context.Service<
       const setWorkstreamStart = Effect.fn("SessionStore.setWorkstreamStart")(
         function* (sessionId: SessionId, workstream: SessionWorkstreamStart) {
           yield* updateWorkstreamStart({ sessionId, workstream })
+          yield* touchRevision(sessionId)
         },
         committed,
         Effect.catchTags(storeFailures("SessionStore.setWorkstreamStart"))

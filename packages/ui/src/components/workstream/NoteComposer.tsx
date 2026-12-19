@@ -4,6 +4,12 @@ import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { Button } from "../ui/button.tsx"
 import { ActionFeedback } from "./ActionFeedback.tsx"
 
+/** What the Coordinator answers for a written entry: its id and place in the log. */
+export interface WrittenEntry {
+  readonly entry: { readonly id: string }
+  readonly cursor: number
+}
+
 export interface NoteInput {
   readonly text: string
   readonly idempotencyKey: string
@@ -18,33 +24,36 @@ export interface NoteInput {
 export function NoteComposer({
   draftKey,
   onWrite,
+  shows,
   unavailable
 }: {
   /** Where the draft and the action are kept: the workstream's id. */
   readonly draftKey: string
-  readonly onWrite: (input: NoteInput) => Promise<{ readonly confirmation: string }>
+  readonly onWrite: (input: NoteInput) => Promise<WrittenEntry & { readonly confirmation: string }>
+  /** Whether the log shows the entry an answer reports: it settles a note left unconfirmed. */
+  readonly shows?: ((answer: WrittenEntry) => boolean) | undefined
   readonly unavailable?: string | undefined
 }) {
   const id = useId()
-  const [text, setText, clear] = useDraft(`note:${draftKey}`, "")
-  const { state, run, retry } = useWorkstreamAction(`note:${draftKey}`, onWrite)
+  const [text, setText] = useDraft(`note:${draftKey}`, "")
+  const { state, run, retry } = useWorkstreamAction(`note:${draftKey}`, onWrite, {
+    shows,
+    // Written, whether at once, after Retry or shown late: the box empties
+    // only if it still holds the text that was written.
+    onDone: (input) => setText((current) => (current === input.text ? "" : current))
+  })
   const sending = state?.status === "sending"
   const blocked = sending || unavailable !== undefined || text.trim() === ""
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault()
     if (blocked) return
     const earlier = state?.input
     const idempotencyKey =
       earlier !== undefined && earlier.text === text ? earlier.idempotencyKey : crypto.randomUUID()
-    const answer = await run({ text, idempotencyKey })
-    if (answer !== undefined) clear()
+    void run({ text, idempotencyKey })
   }
   return (
-    <form
-      onSubmit={(event) => void submit(event)}
-      aria-label="Write a note"
-      className="flex flex-col gap-1.5"
-    >
+    <form onSubmit={submit} aria-label="Write a note" className="flex flex-col gap-1.5">
       <label htmlFor={`${id}-note`} className="text-sm font-medium">
         Note
       </label>
@@ -62,6 +71,7 @@ export function NoteComposer({
       </p>
       <ActionFeedback
         state={state}
+        unavailable={unavailable}
         onRetry={retry === undefined ? undefined : () => void retry()}
         unconfirmed="Note sent. The Workstream Coordinator's feed has not shown it yet."
       />

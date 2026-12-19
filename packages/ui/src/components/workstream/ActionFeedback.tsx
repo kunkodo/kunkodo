@@ -11,10 +11,13 @@ import { Button } from "../ui/button.tsx"
 export function ActionFeedback({
   state,
   onRetry,
+  unavailable,
   unconfirmed = "Sent. The Workstream Coordinator's feed has not shown it yet."
 }: {
-  readonly state: ActionState<unknown> | undefined
+  readonly state: ActionState<unknown, unknown> | undefined
   readonly onRetry?: (() => void) | undefined
+  /** Why Retry waits, such as the Coordinator being unavailable: the key is kept. */
+  readonly unavailable?: string | undefined
   /** What the quiet line says for this action. */
   readonly unconfirmed?: string
 }) {
@@ -32,7 +35,16 @@ export function ActionFeedback({
         {failure.message}
         {failure.kind === "lost" && onRetry !== undefined ? (
           <div>
-            <Button type="button" variant="outline" size="xs" className="mt-1.5" onClick={onRetry}>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="mt-1.5"
+              disabled={unavailable !== undefined}
+              focusableWhenDisabled
+              title={unavailable}
+              onClick={onRetry}
+            >
               Retry
             </Button>
           </div>

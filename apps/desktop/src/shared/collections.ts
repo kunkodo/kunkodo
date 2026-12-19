@@ -4,7 +4,7 @@
  * when either changes shape: each collection then starts again from empty and
  * replays from the service.
  */
-export const cacheSchemaVersion = 3
+export const cacheSchemaVersion = 4
 
 /**
  * The ids of `@kunkodo/client`'s collections, which name the cache's tables:

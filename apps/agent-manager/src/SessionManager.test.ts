@@ -82,6 +82,8 @@ test.effect(
         const committed = listed.session
         assert.strictEqual(committed.title, "a".repeat(199))
         assert.strictEqual(committed.headCursor, 1)
+        // The list says the attempt is not known yet, never that there is none.
+        assert.deepStrictEqual(committed.workstreamStart, { type: "failed", reason: "unconfirmed" })
         const { updates } = yield* manager.readUpdates(committed.id, { limit: 10 })
         const first = updates[0]?.update
         assert(first?.sessionUpdate === "user_message")
@@ -104,6 +106,16 @@ test.effect(
         assert.strictEqual(repeated.id, committed.id)
         assert.deepStrictEqual(repeated.workstream, attached)
         assert.strictEqual(writes, 1)
+        // Its summary is sent again with the outcome.
+        const relisted = yield* manager.listUpdates().pipe(
+          Stream.takeUntil((update) => update.type === "caught_up"),
+          Stream.filter((update) => update.type === "session"),
+          Stream.runCollect
+        )
+        const [again] = relisted
+        assert(again?.type === "session")
+        assert.deepStrictEqual(again.session.workstreamStart, attached)
+        assert.isAbove(again.revision, listed.revision)
 
         const agent = yield* driver.nextSession
         assert.deepStrictEqual((yield* agent.nextTurn).prompt, prompt)

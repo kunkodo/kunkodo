@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { unknownType } from "./Extensible.ts"
 import { Session } from "./Session.ts"
+import { SessionWorkstreamStart } from "./SessionCreation.ts"
 
 /**
  * What a list of sessions shows of one: the session, and how many permission and question
@@ -11,7 +12,13 @@ export const SessionSummary = Schema.Struct({
   ...Session.fields,
   pendingPermissions: Schema.Natural,
   // Count requests, even when one asks several questions.
-  pendingQuestions: Schema.Natural
+  pendingQuestions: Schema.Natural,
+  // How putting the session in the workstream chosen at its start went, as
+  // `CreateSession` answers it, kept with the session: `unconfirmed` while the
+  // attempt is still under way and after one cut off. Absent when no
+  // workstream was chosen, and from an older Agent Manager. Never the
+  // session's current workstream, which the Coordinator holds (0016).
+  workstreamStart: Schema.optionalKey(SessionWorkstreamStart)
 })
 export type SessionSummary = typeof SessionSummary.Type
 

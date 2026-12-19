@@ -12,7 +12,8 @@ import {
   useCoordinatorProblem,
   useWorkstreamHistory,
   useWorkstreamSessions,
-  useWorkstreams
+  useWorkstreams,
+  useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
 import { NoCoordinatorPage } from "./CreateWorkstreamPage.tsx"
 import { Page } from "./Page.tsx"
@@ -32,6 +33,7 @@ function WorkstreamContent({
   const { entries, decisions, ready } = useWorkstreamHistory(workstreamId)
   const attached = useWorkstreamSessions(workstreamId)
   const { sessions } = useSessionSummaries()
+  const blocked = useWorkstreamsBlocked()
   return (
     <Page title={workstream.title} className="max-w-3xl">
       {unavailable === undefined ? null : (
@@ -39,7 +41,7 @@ function WorkstreamContent({
       )}
       <WorkstreamDetails
         workstream={workstream}
-        unavailable={unavailable}
+        unavailable={blocked}
         onEdit={(input) => coordinator.updateWorkstream({ ...input, workstreamId })}
       />
       <section aria-labelledby="workstream-sessions" className="flex flex-col gap-2">
@@ -59,13 +61,14 @@ function WorkstreamContent({
             entries={entries}
             decisions={decisions}
             sessions={sessions}
-            unavailable={unavailable}
+            unavailable={blocked}
             onReview={(input) => coordinator.reviewDecision({ ...input, workstreamId })}
           />
         )}
         <NoteComposer
           draftKey={workstreamId}
-          unavailable={unavailable}
+          unavailable={blocked}
+          shows={(answer) => entries.some((entry) => entry.id === answer.entry.id)}
           onWrite={({ text, idempotencyKey }) =>
             coordinator.writeEntry({ workstreamId, idempotencyKey, entry: { type: "note", text } })
           }

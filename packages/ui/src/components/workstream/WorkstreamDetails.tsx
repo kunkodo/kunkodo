@@ -1,3 +1,4 @@
+import type { WorkstreamRow } from "@kunkodo/client"
 import type { KnownWorkstreamStage, Link, Workstream } from "@kunkodo/protocol"
 import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
@@ -36,13 +37,19 @@ interface LinkDraft {
 function Editor({
   workstream,
   onSave,
-  onCancel
+  onCancel,
+  blocked
 }: {
   readonly workstream: Workstream
   readonly onSave: (fields: Omit<WorkstreamEdit, "idempotencyKey">) => void
   readonly onCancel: () => void
+  /** Why Save waits; what is typed stays. */
+  readonly blocked: string | undefined
 }) {
   const id = useId()
+  // What the editor opened with. Only what the engineer changed from it is
+  // sent: a change the Coordinator made meanwhile, to another field, stays.
+  const [start] = useState(workstream)
   const [title, setTitle] = useState(workstream.title)
   const [brief, setBrief] = useState(workstream.brief)
   const [stage, setStage] = useState<string>(workstream.stage)
@@ -53,7 +60,7 @@ function Editor({
   useLayoutEffect(() => titleField.current?.focus(), [])
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (title.trim() === "") return
+    if (title.trim() === "" || blocked !== undefined) return
     const nextLinks = links
       .filter((link) => link.target.trim() !== "")
       .map(({ target, label }) => ({
@@ -61,10 +68,10 @@ function Editor({
         ...(label.trim() === "" ? {} : { label: label.trim() })
       }))
     onSave({
-      ...(title.trim() === workstream.title ? {} : { title: title.trim() }),
-      ...(brief === workstream.brief ? {} : { brief }),
-      ...(stage === workstream.stage ? {} : { stage: stage as KnownWorkstreamStage }),
-      ...(sameLinks(nextLinks, workstream.links) ? {} : { links: nextLinks })
+      ...(title.trim() === start.title ? {} : { title: title.trim() }),
+      ...(brief === start.brief ? {} : { brief }),
+      ...(stage === start.stage ? {} : { stage: stage as KnownWorkstreamStage }),
+      ...(sameLinks(nextLinks, start.links) ? {} : { links: nextLinks })
     })
   }
   const setLink = (index: number, next: Partial<LinkDraft>) =>
@@ -151,7 +158,13 @@ function Editor({
         </Button>
       </fieldset>
       <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={title.trim() === ""} focusableWhenDisabled>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={title.trim() === "" || blocked !== undefined}
+          focusableWhenDisabled
+          title={blocked}
+        >
           Save
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
@@ -174,13 +187,19 @@ export function WorkstreamDetails({
   unavailable
 }: {
   /** With any edit pending shown over it (`withPendingWorkstream`). */
-  readonly workstream: Workstream
-  readonly onEdit: (input: WorkstreamEdit) => Promise<{ readonly confirmation: string }>
+  readonly workstream: WorkstreamRow
+  readonly onEdit: (
+    input: WorkstreamEdit
+  ) => Promise<{ readonly cursor: number; readonly confirmation: string }>
+  /** Why nothing can be changed now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }) {
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
-  const { state, run, retry } = useWorkstreamAction(`edit:${workstream.id}`, onEdit)
+  const { state, run, retry } = useWorkstreamAction(`edit:${workstream.id}`, onEdit, {
+    // The row has reached the edit's place in the log, or gone past it.
+    shows: (answer) => workstream.cursor >= answer.cursor
+  })
   const sending = state?.status === "sending"
   const close = () => {
     setEditing(false)
@@ -191,6 +210,7 @@ export function WorkstreamDetails({
       {editing ? (
         <Editor
           workstream={workstream}
+          blocked={unavailable}
           onCancel={close}
           onSave={(fields) => {
             close()
@@ -233,6 +253,7 @@ export function WorkstreamDetails({
       )}
       <ActionFeedback
         state={state}
+        unavailable={unavailable}
         onRetry={retry === undefined ? undefined : () => void retry()}
         unconfirmed="Saved. The Workstream Coordinator's feed has not shown it yet."
       />

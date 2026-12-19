@@ -502,6 +502,8 @@ export class SessionManager extends Context.Service<
               Effect.as(outcome),
               Effect.catchTag("StoreError", () => Effect.succeed(unconfirmed))
             )
+            // The list's summary carries the outcome too.
+            yield* feed.wake(id)
             return { ...session, workstream }
           })
         )

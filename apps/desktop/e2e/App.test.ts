@@ -540,6 +540,9 @@ e2e(
             await page.getByRole("combobox", { name: "Mode", exact: true }).click()
             await page.getByRole("option", { name: mode }).click()
           }
+          // A session starts only with a first prompt (decision 0005).
+          const start = page.getByRole("button", { name: "Start Codex session" })
+          assert.strictEqual(await start.getAttribute("aria-disabled"), "true")
           await page.getByRole("textbox", { name: "First prompt" }).fill(prompt)
           await choose()
           await page.getByRole("button", { name: "Start Codex session" }).click({ timeout: 30_000 })
@@ -615,21 +618,46 @@ e2e(
 
       // A session in no workstream, attached, then moved.
       yield* startSession("say On its own", () => page.getByRole("radio", { name: /None/ }).click())
-      yield* attempt("attach the session, then move it", async () => {
+      /** Waits until the bar's change is saved and confirmed, not only shown. */
+      const saved = async () => {
+        await bar.getByText(/Saving…|Detaching…/).waitFor({ state: "detached" })
+        assert.strictEqual(await bar.getByRole("alert").count(), 0)
+        await bar.getByText(/has not shown it yet/).waitFor({ state: "detached" })
+      }
+      const sessionPage = page.url()
+      /** A workstream's sessions, on its page. */
+      const sessionsOf = async (title: string) => {
+        await sidebar.getByRole("link", { name: title, exact: true }).click()
+        await main.getByRole("heading", { name: title, level: 1 }).waitFor()
+        return main.getByRole("list", { name: "Sessions" })
+      }
+      const onItsOwn = { name: /say On its own/ }
+      yield* attempt("attach the session, and see it in the workstream", async () => {
         await bar.getByText("None", { exact: true }).waitFor({ timeout: 30_000 })
         await bar.getByRole("button", { name: "Add to a workstream…" }).click()
         await bar.getByRole("combobox", { name: "Workstream", exact: true }).click()
         await page.getByRole("option", { name: /^Acceptance workstream/ }).click()
         await bar.getByRole("button", { name: "Add", exact: true }).click()
         await bar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
+        await saved()
+        await (await sessionsOf("Acceptance workstream")).getByRole("link", onItsOwn).waitFor()
+      })
+      yield* attempt("move the session, and see it only in the other workstream", async () => {
+        await page.goto(sessionPage)
+        await bar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
         await bar.getByRole("button", { name: "Move…" }).click()
         await bar.getByRole("combobox", { name: "Workstream", exact: true }).click()
         await page.getByRole("option", { name: /^Second workstream/ }).click()
         await bar.getByRole("button", { name: "Move", exact: true }).click()
         await bar.getByRole("link", { name: "Second workstream" }).waitFor()
+        await saved()
+        await (await sessionsOf("Second workstream")).getByRole("link", onItsOwn).waitFor()
+        const left = await sessionsOf("Acceptance workstream")
+        await left.getByRole("link", { name: /say Starting the record/ }).waitFor()
+        await left.getByRole("link", onItsOwn).waitFor({ state: "detached" })
       })
       const coordinator = yield* connectCoordinator(place)
-      const sessionId = /#\/sessions\/([0-9a-f-]+)$/.exec(page.url())?.[1]
+      const sessionId = /#\/sessions\/([0-9a-f-]+)$/.exec(sessionPage)?.[1]
       assert.isDefined(sessionId)
       const { workstreams } = yield* coordinator.ListWorkstreams({})
       const second = workstreams.find(({ title }) => title === "Second workstream")
