@@ -23,11 +23,7 @@ export interface WorkstreamEdit {
 
 const knownStages: ReadonlyArray<KnownWorkstreamStage> = ["backlog", "active", "done"]
 
-const sameLinks = (left: ReadonlyArray<Link>, right: ReadonlyArray<Link>) =>
-  left.length === right.length &&
-  left.every(
-    (link, index) => link.target === right[index]?.target && link.label === right[index]?.label
-  )
+type Field = "title" | "brief" | "stage" | "links"
 
 interface LinkDraft {
   readonly target: string
@@ -47,15 +43,33 @@ function Editor({
   readonly blocked: string | undefined
 }) {
   const id = useId()
-  // What the editor opened with. Only what the engineer changed from it is
-  // sent: a change the Coordinator made meanwhile, to another field, stays.
-  const [start] = useState(workstream)
-  const [title, setTitle] = useState(workstream.title)
-  const [brief, setBrief] = useState(workstream.brief)
-  const [stage, setStage] = useState<string>(workstream.stage)
-  const [links, setLinks] = useState<ReadonlyArray<LinkDraft>>(
+  // Only the fields the engineer edited are sent, whatever their values: a
+  // change the Coordinator made meanwhile to any other field stays.
+  const [touched, setTouched] = useState<ReadonlySet<Field>>(new Set())
+  const touch = (field: Field) =>
+    setTouched((before) => (before.has(field) ? before : new Set([...before, field])))
+  const [title, setTitleDraft] = useState(workstream.title)
+  const [brief, setBriefDraft] = useState(workstream.brief)
+  const [stage, setStageDraft] = useState<string>(workstream.stage)
+  const [links, setLinksDraft] = useState<ReadonlyArray<LinkDraft>>(
     workstream.links.map(({ target, label }) => ({ target, label: label ?? "" }))
   )
+  const setTitle = (next: string) => {
+    touch("title")
+    setTitleDraft(next)
+  }
+  const setBrief = (next: string) => {
+    touch("brief")
+    setBriefDraft(next)
+  }
+  const setStage = (next: string) => {
+    touch("stage")
+    setStageDraft(next)
+  }
+  const setLinks = (next: (before: ReadonlyArray<LinkDraft>) => ReadonlyArray<LinkDraft>) => {
+    touch("links")
+    setLinksDraft(next)
+  }
   const titleField = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => titleField.current?.focus(), [])
   const submit = (event: FormEvent) => {
@@ -68,10 +82,10 @@ function Editor({
         ...(label.trim() === "" ? {} : { label: label.trim() })
       }))
     onSave({
-      ...(title.trim() === start.title ? {} : { title: title.trim() }),
-      ...(brief === start.brief ? {} : { brief }),
-      ...(stage === start.stage ? {} : { stage: stage as KnownWorkstreamStage }),
-      ...(sameLinks(nextLinks, start.links) ? {} : { links: nextLinks })
+      ...(touched.has("title") ? { title: title.trim() } : {}),
+      ...(touched.has("brief") ? { brief } : {}),
+      ...(touched.has("stage") ? { stage: stage as KnownWorkstreamStage } : {}),
+      ...(touched.has("links") ? { links: nextLinks } : {})
     })
   }
   const setLink = (index: number, next: Partial<LinkDraft>) =>

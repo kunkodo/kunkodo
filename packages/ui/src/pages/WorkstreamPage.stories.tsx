@@ -465,3 +465,100 @@ LongTitle.test("wraps within the page's column", noSnapshot, async ({ canvas }) 
   const title = canvas.getByRole("heading", { name: "W".repeat(200), level: 1 })
   await expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
 })
+
+// The record as another client wrote it: a title with spaces around it, a
+// link with an empty label. Untouched, they must not be sent back.
+const untidy = {
+  ...coreWorkstream,
+  title: `  ${coreWorkstream.title} `,
+  links: [{ target: "docs/a.md", label: "" }]
+}
+
+Editing.test(
+  "sends only the field edited, so a change made elsewhere to the others stays",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [untidy, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    loadedApp(loaded).coordinator?.append({
+      type: "workstream",
+      workstream: {
+        ...untidy,
+        title: "Renamed elsewhere",
+        links: [{ target: "docs/b.md" }],
+        updatedAt: now + 1
+      }
+    })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+    await expect(canvas.getByText("docs/b.md")).toBeInTheDocument()
+  }
+)
+
+/** An edit answered while the feed dropped: kept until the feed shows it. */
+export const EditUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      dropFeedsOn: ["UpdateWorkstream"],
+      // Answered, and never in the log the feed reads.
+      handlers: {
+        UpdateWorkstream: () =>
+          Effect.succeed({ workstream: { ...coreWorkstream, stage: "backlog" }, cursor: 99 })
+      }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.click(canvas.getByRole("radio", { name: "Backlog" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(
+      "Saved. The Workstream Coordinator's feed has not shown it yet.",
+      {},
+      {
+        timeout: 5000
+      }
+    )
+  }
+})
+
+/** A review answered while the feed dropped: kept until the log shows it. */
+export const ReviewUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      dropFeedsOn: ["WriteEntry"],
+      handlers: {
+        WriteEntry: ({ entry }) =>
+          Effect.succeed({
+            entry: {
+              id: entryId(98),
+              workstreamId: coreWorkstream.id,
+              author: { type: "person", name: "Engineer" },
+              createdAt: now,
+              body: entry
+            },
+            cursor: 99
+          })
+      }
+    })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByText(
+      "Review sent. The Workstream Coordinator's feed has not shown it yet.",
+      {},
+      { timeout: 5000 }
+    )
+  }
+})

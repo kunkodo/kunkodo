@@ -1,6 +1,6 @@
 import type { WorkstreamId } from "@kunkodo/protocol"
-import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useId } from "react"
+import { useNavigate, useRouter } from "@tanstack/react-router"
+import { type FormEvent, useEffect, useId, useRef } from "react"
 import { useDraft } from "../AppMemory.tsx"
 import { ActionFeedback } from "../components/workstream/ActionFeedback.tsx"
 import { Button } from "../components/ui/button.tsx"
@@ -131,9 +131,21 @@ export function CreateWorkstreamPage() {
   const coordinator = useCoordinator()
   const blocked = useWorkstreamsBlocked()
   const navigate = useNavigate()
+  const router = useRouter()
   const { workstreams } = useWorkstreams()
-  const [title, setTitle] = useDraft("new-workstream:title", "")
-  const [brief, setBrief] = useDraft("new-workstream:brief", "")
+  // Title and brief are one draft: cleared together, or not at all.
+  const [draft, setDraft] = useDraft("new-workstream", { title: "", brief: "" })
+  // Whether the engineer has set off anywhere since the latest submit or
+  // Retry, even to a page still loading: then a creation that settles does
+  // not take them to its workstream.
+  const elsewhere = useRef(false)
+  useEffect(
+    () =>
+      router.subscribe("onBeforeNavigate", () => {
+        elsewhere.current = true
+      }),
+    [router]
+  )
   const action = useWorkstreamAction(
     "create-workstream",
     (input: NewWorkstream) => {
@@ -145,11 +157,14 @@ export function CreateWorkstreamPage() {
       shows: ({ workstream }) => workstreams.some((row) => row.id === workstream.id),
       // Created, at once, after Retry or shown late. The form empties only if
       // it still holds what was created; its page opens only from the form
-      // that asked, while it is still open.
+      // that asked, while it is open and the engineer has gone nowhere since.
       onDone: (input, { workstream }, here) => {
-        setTitle((current) => (current.trim() === input.title ? "" : current))
-        setBrief((current) => (current === input.brief ? "" : current))
-        if (here)
+        setDraft((current) =>
+          current.title.trim() === input.title && current.brief === input.brief
+            ? { title: "", brief: "" }
+            : current
+        )
+        if (here && !elsewhere.current)
           void navigate({
             to: "/workstreams/$workstreamId",
             params: { workstreamId: workstream.id satisfies WorkstreamId }
@@ -158,16 +173,24 @@ export function CreateWorkstreamPage() {
     }
   )
   if (coordinator === undefined) return <NoCoordinatorPage />
+  const send = (run: () => Promise<void>) => {
+    elsewhere.current = false
+    void run()
+  }
   return (
     <Page title="New workstream">
       <CreateWorkstreamForm
-        title={title}
-        brief={brief}
-        onTitleChange={setTitle}
-        onBriefChange={setBrief}
+        title={draft.title}
+        brief={draft.brief}
+        onTitleChange={(title) => setDraft((current) => ({ ...current, title }))}
+        onBriefChange={(brief) => setDraft((current) => ({ ...current, brief }))}
         state={action.state}
-        onCreate={(input) => void action.run(input)}
-        onRetry={action.retry === undefined ? undefined : () => void action.retry?.()}
+        onCreate={(input) => send(() => action.run(input))}
+        onRetry={
+          action.retry === undefined
+            ? undefined
+            : () => send(() => action.retry?.() ?? Promise.resolve())
+        }
         unavailable={blocked}
       />
     </Page>

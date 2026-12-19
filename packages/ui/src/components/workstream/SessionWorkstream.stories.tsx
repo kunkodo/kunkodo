@@ -197,3 +197,15 @@ ReplyLost.test(
     await expect(args.onChange).toHaveBeenCalledTimes(2)
   }
 )
+
+/** A detach answered, and not shown by the feed yet: said, until it is. */
+export const Unconfirmed = meta.story({
+  args: {
+    onChange: fn(async () => ({ cursor: 99, confirmation: "sent-but-unconfirmed" })),
+    shows: () => false
+  },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Detach" }))
+    await canvas.findByText("Sent. The Workstream Coordinator's feed has not shown it yet.")
+  }
+})

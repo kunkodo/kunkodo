@@ -22,7 +22,7 @@ import {
 } from "./test/fixtures.ts"
 import { fixed } from "./test/fakeClient.ts"
 import { held } from "./test/held.ts"
-import { loseReplies } from "./test/fakeCoordinator.ts"
+import { type FakeCoordinatorOptions, loseReplies } from "./test/fakeCoordinator.ts"
 import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
 
@@ -418,6 +418,77 @@ NewWorkstream.test(
     await expect(await canvas.findByRole("textbox", { name: "Title" })).toHaveValue(
       "Import the records"
     )
+  }
+)
+
+NewWorkstream.test(
+  "Retry clears the form only if the whole draft is still what was created",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: { workstreams, intercept: loseReplies(["CreateWorkstream"]) }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Import")
+    const brief = canvas.getByRole("textbox", { name: "Brief (optional)" })
+    await userEvent.type(brief, "Move them.")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const retry = await canvas.findByRole("button", { name: "Retry" })
+    // Only the brief changes: title and brief are one draft, kept whole.
+    await userEvent.type(brief, " All of them.")
+    await userEvent.click(retry)
+    await canvas.findByRole("heading", { name: "Import", level: 1 }, { timeout: 5000 })
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("link", { name: "New workstream" }))
+    await expect(await canvas.findByRole("textbox", { name: "Title" })).toHaveValue("Import")
+    await expect(canvas.getByRole("textbox", { name: "Brief (optional)" })).toHaveValue(
+      "Move them. All of them."
+    )
+  }
+)
+
+// The creation commits and the feed shows it; its answer waits for the test.
+let answerCreation: PromiseWithResolvers<void> | undefined
+const heldAnswer = (rpc: Parameters<NonNullable<FakeCoordinatorOptions["intercept"]>>[0]) => ({
+  CreateWorkstream: ((input, options) =>
+    Effect.tap(rpc.CreateWorkstream(input, options), () =>
+      Effect.promise(() => answerCreation!.promise)
+    )) satisfies typeof rpc.CreateWorkstream
+})
+
+NewWorkstream.test(
+  "a creation answered after the engineer set off elsewhere leaves them there",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => {
+          answerCreation = Promise.withResolvers()
+          return { projects, sessions, coordinator: { workstreams, intercept: heldAnswer } }
+        }
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Left behind")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await sidebar.findByRole("link", { name: "Left behind" })
+    // The engineer sets off, and the answer comes before the page has changed.
+    sidebar.getByRole("link", { name: "Desktop packaging" }).click()
+    answerCreation!.resolve()
+    await canvas.findByRole("heading", { name: "Desktop packaging", level: 1 }, { timeout: 5000 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Desktop packaging")
   }
 )
 

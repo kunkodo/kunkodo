@@ -53,8 +53,9 @@ How the desktop app's screens show and change workstreams.
   existing one needs the Coordinator's list; a new one or none can be chosen
   while it is unavailable, and the outcome is read after the start. A host with
   no Coordinator offers no choice.
-- **An edit sends only what the engineer changed** from what the editor opened
-  with, so a change the Coordinator made meanwhile to another field stays.
+- **An edit sends only the fields the engineer edited** in the editor, whatever
+  their values, never a comparison with the record: a change the Coordinator
+  made meanwhile to any other field stays.
 - **Every pending action** keeps its state in the page's memory under its own
   key (an edit per workstream, a review per decision, a note per workstream, a
   membership per session), so leaving the page and coming back finds it. A reply
@@ -64,8 +65,9 @@ How the desktop app's screens show and change workstreams.
   seconds is kept, with the identity and cursor the Coordinator gave the write,
   and settles once the feed shows it. Every way an action succeeds (at once,
   after Retry, or shown late) goes through one path, which clears a draft only
-  if it still holds what was submitted, and opens a new workstream's page only
-  from the form that asked, while it is open.
+  if it still holds what was submitted (a new workstream's title and brief are
+  one draft), and opens a new workstream's page only from the form that asked,
+  while it is open and no navigation has begun since the submit or Retry.
 - **Actions wait while the Coordinator is unreachable or its feeds catch up,**
   Save and Retry included, since the client needs a live feed to confirm a
   write; drafts and retry keys stay.

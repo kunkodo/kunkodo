@@ -152,3 +152,17 @@ export const Unavailable = meta.story({
     ).toHaveAccessibleDescription(/Workstream Coordinator is unavailable/)
   }
 })
+
+/** Created, and the feed has not shown it yet: the form waits for it. */
+export const Unconfirmed = meta.story({
+  args: {
+    title: input.title,
+    brief: input.brief,
+    state: { status: "unconfirmed", input, answer: {} }
+  },
+  async play({ canvas }) {
+    await expect(
+      canvas.getByText("Created. The Workstream Coordinator's feed has not shown it yet.")
+    ).toBeInTheDocument()
+  }
+})
