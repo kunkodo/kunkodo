@@ -121,6 +121,10 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   helper of a status or model check that hides its environment and outlives the
   CLI, since such a check ends before its processes count as proven by age. Seen
   with a stand-in CLI, not with Codex 0.177.4.
+- **Autocomplete for a new project's folder.** The field takes a typed path, and
+  on desktop the folder picker fills it (0015); typing suggests nothing.
+  Suggestions would list folders on the Agent Manager's machine, which is not
+  the client's once the Agent Manager can be remote.
 - **Refreshing projects when a session names an unknown one,** so sessions of a
   project registered by another client show under it at once (0013).
 - **Carrying the message id on the update that dispatches a prompt,** and the
