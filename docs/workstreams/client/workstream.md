@@ -187,6 +187,14 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   `button.stories.tsx` that it can't infer from class-variance-authority (0007).
 - **Accessibility checks in the dark theme.** Story tests run in the light theme
   only; Chromatic shows both.
+- **Surfacing axe's "needs review" results** (0020). The story tests fail only
+  on violations, and Chromatic's API reports only violations, so axe's
+  incomplete results show only in the a11y panel's Inconclusive tab. An axe
+  sweep of every story in both themes found three real problems that way. Either
+  a small preview addon, listed before the a11y addon, that warns on incomplete
+  results a story hasn't marked as reviewed (it relies on hook ordering
+  Storybook doesn't document), or the sweep kept as a script, by hand or in CI,
+  which also covers the dark theme.
 - **A mode list apart from the model listing,** so the new-session form need not
   wait for model discovery before Start (0015).
 - **The login shell's other variables** for the packaged app: it takes only
