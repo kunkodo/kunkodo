@@ -29,6 +29,15 @@ it("passes on no more of a description than a picker shows", () => {
   assert.ok(long.startsWith(description.slice(0, -1)))
 })
 
+it("cuts a description between characters, never inside one", () => {
+  // An emoji is two UTF-16 code units; the cut falls between them.
+  const long = `${"a".repeat(maxDescription - 2)}😀 and more`
+  const { description = "" } = offeredModel({ id: "sonnet", description: long })
+  assert.ok(description.length <= maxDescription)
+  assert.ok(description.isWellFormed())
+  assert.equal(description, `${"a".repeat(maxDescription - 2)}…`)
+})
+
 it("marks only the model that the agent says is its default", () => {
   assert.equal(offeredModel({ id: "a", isDefault: true }).isDefault, true)
   for (const isDefault of [false, null, undefined])

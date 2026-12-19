@@ -241,7 +241,7 @@ test("lists the modes it takes, and says which of them loosen permissions", (_, 
       // allow a call in every mode that asks (decision 0017).
       assert.doesNotMatch(description, /\b(each|every|always|nothing|anything)\b/i, id)
     }
-    for (const id of ["default", "acceptEdits", "dontAsk"]) {
+    for (const id of ["default", "acceptEdits", "plan", "dontAsk"]) {
       const mode = driver.modes.find((offered) => offered.id === id)
       assert.match(mode?.description ?? "", /[Yy]our own Claude Code rules (and|or) hooks/, id)
     }
@@ -996,7 +996,7 @@ test("a plan's mode is asked for once the CLI has left plan mode", (sdk, driver)
 test("stays in the mode that asks when a plan's other one is ruled out, and says so", (sdk, driver) =>
   Effect.gen(function* () {
     for (const [mode, title] of [
-      ["auto", 'The mode "auto" is not available here'],
+      ["auto", 'The mode "Auto" is not available here'],
       ["bypassPermissions", "Full access is not available here"]
     ] as const) {
       const session = yield* openIn(driver, "bypassPermissions")
@@ -1750,7 +1750,7 @@ test("a plan's mode that is refused before the CLI says it left the plan", (sdk,
     assert.deepEqual(sdk.calls, ["auto", "default"])
     assert.deepEqual(configs(seen), ["default"])
     // Claude has not switched to plan mode by itself.
-    assert.deepEqual(noticed(seen), ['The mode "auto" is not available here'])
+    assert.deepEqual(noticed(seen), ['The mode "Auto" is not available here'])
   }))
 
 test("a refusal of default changes nothing when the CLI has said that it is there", (sdk, driver) =>

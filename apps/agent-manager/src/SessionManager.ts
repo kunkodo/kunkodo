@@ -304,6 +304,8 @@ export class SessionManager extends Context.Service<
         )
       })
 
+      /** Per agent, the stale default mode that was last warned of. */
+      const warnedStale = new Map<AgentKind, string>()
       /** The engineer's choice, unless this driver does not offer it (any more). */
       const defaultMode = Effect.fnUntraced(function* (driver: AgentDriver) {
         const chosen = yield* defaults.mode(driver.kind)
@@ -311,11 +313,16 @@ export class SessionManager extends Context.Service<
         const mode = chosen.value
         return yield* driver.validateConfig({ ...driver.defaultConfig, mode }).pipe(
           Effect.as(mode),
-          Effect.catchTag("InvalidConfigOption", () =>
-            Effect.logWarning(
+          Effect.catchTag("InvalidConfigOption", () => {
+            // Once, not on every read: nothing changes until the engineer
+            // chooses again.
+            if (warnedStale.get(driver.kind) === mode)
+              return Effect.succeed(driver.defaultConfig.mode)
+            warnedStale.set(driver.kind, mode)
+            return Effect.logWarning(
               `The default mode "${mode}" is none of ${driver.kind}'s, so its own default is used`
             ).pipe(Effect.as(driver.defaultConfig.mode))
-          )
+          })
         )
       })
 

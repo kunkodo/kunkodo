@@ -197,13 +197,7 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Claude in CI's end-to-end tests.** CI drives a stand-in Codex app-server; a
   stand-in for Claude's SDK would let the same flows run for both.
 - **Small fixes found by the final review:** a notice can miss changes merged
-  into one update; `ListPendingQuestionRequests` has no caller in the client
-  yet; Claude's `plan` mode description lacks Codex's caveat; a model
-  description cut at its length limit can split a surrogate pair; a stale
-  default mode warns on every read; a refused mode gets the driver's notice and
-  a second, generic one, for both agents; Codex's notice names the raw mode id;
-  a session list retry resuming from a failed commit's checkpoint is not caught
-  by a test. The agent-manager-core and repo-scaffolding backlogs still list
-  work this epic did.
-- The Workstream Coordinator listens on every interface and checks no `Origin`.
-  It answers only Health today; epic 3 gives it the Agent Manager's guard.
+  into one update; a refused mode gets the driver's notice and a second, generic
+  one, for both agents. The others were fixed in epic 3's first step.
+- The Workstream Coordinator listens on every interface and checks no `Origin`:
+  epic 3's (workstream-coordinator-core 0004).
