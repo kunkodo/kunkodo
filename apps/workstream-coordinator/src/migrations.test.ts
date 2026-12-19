@@ -32,6 +32,8 @@ for (const [name, client] of dialects) {
         yield* runMigrations
         const sql = yield* SqlClient.SqlClient
         yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1700000000000, '{}')`
+        // A second change with no entry, so that a replacing entry could name it.
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (2, 1700000000001, '{}')`
         yield* sql`
           INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
           VALUES ('w', 't', '', 'backlog', '[]', 1, 1)
@@ -69,7 +71,15 @@ for (const [name, client] of dialects) {
                 INSERT OR REPLACE INTO entries (id, workstream_id, kind, cursor, entry_json)
                 VALUES ('other', 'w', 'note', 1, '[]')
               `,
-              sql`REPLACE INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')`
+              sql`REPLACE INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')`,
+              sql`
+                INSERT OR REPLACE INTO entries (rowid, id, workstream_id, kind, cursor, entry_json)
+                VALUES (1, 'other', 'w', 'note', 2, '[]')
+              `,
+              sql`
+                REPLACE INTO entries (_rowid_, id, workstream_id, kind, cursor, entry_json)
+                VALUES (1, 'other', 'w', 'note', 2, '[]')
+              `
             ]
           })
         ]) {

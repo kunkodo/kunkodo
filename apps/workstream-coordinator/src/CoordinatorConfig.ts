@@ -1,6 +1,6 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
-import { DisplayName } from "@kunkodo/protocol"
+import { AgentName } from "@kunkodo/protocol"
 import { Config, Context, Effect, Layer } from "effect"
 import { userInfo } from "node:os"
 
@@ -31,7 +31,9 @@ export class CoordinatorConfig extends Context.Service<
     readonly port: number
     readonly allowedOrigins: ReadonlyArray<string>
     readonly dataDir: string
-    readonly engineerName: typeof DisplayName.Type
+    // Held to an agent's name's limits, so that no author name makes a change
+    // larger than the log takes.
+    readonly engineerName: typeof AgentName.Type
   }
 >()("kunkodo/workstream-coordinator/CoordinatorConfig") {
   static readonly layer = Layer.effect(
@@ -43,7 +45,7 @@ export class CoordinatorConfig extends Context.Service<
         "KUNKODO_COORDINATOR_ALLOWED_ORIGINS"
       ).pipe(Config.withDefault([]))
       const dataDir = yield* dataDirectory("workstream-coordinator")
-      const engineerName = yield* Config.schema(DisplayName, "KUNKODO_ENGINEER_NAME").pipe(
+      const engineerName = yield* Config.schema(AgentName, "KUNKODO_ENGINEER_NAME").pipe(
         Config.withDefault(yield* osUserName)
       )
       return CoordinatorConfig.of({ port, allowedOrigins, dataDir, engineerName })

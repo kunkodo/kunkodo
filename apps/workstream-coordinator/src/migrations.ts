@@ -127,7 +127,8 @@ export const migrations = Migrator.fromRecord({
           `
           // `INSERT OR REPLACE` deletes the row it conflicts with without
           // firing a DELETE trigger (unless recursive triggers are on), so an
-          // insert that would conflict is refused before it gets that far.
+          // insert that would conflict is refused before it gets that far. That
+          // includes the hidden `rowid` of `entries`, whose key is TEXT.
           yield* sql`
             CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
             WHEN EXISTS (SELECT 1 FROM changes WHERE cursor = NEW.cursor)
@@ -135,7 +136,10 @@ export const migrations = Migrator.fromRecord({
           `
           yield* sql`
             CREATE TRIGGER entries_no_replace BEFORE INSERT ON entries
-            WHEN EXISTS (SELECT 1 FROM entries WHERE id = NEW.id OR cursor = NEW.cursor)
+            WHEN EXISTS (
+              SELECT 1 FROM entries
+              WHERE id = NEW.id OR cursor = NEW.cursor OR rowid = NEW.rowid
+            )
             BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
           `
         })

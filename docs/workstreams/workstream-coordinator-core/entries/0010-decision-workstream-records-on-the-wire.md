@@ -76,7 +76,15 @@ The Coordinator's records on the wire, in `packages/protocol`:
   client would need a second call per change, and what it fetched could be newer
   than the cursor it is at.
 - **No limit on the size of a text.** One message holds a whole page of the
-  feed, and too large a message fails every call on the connection.
+  feed, and too large a message fails every call on the connection. So texts are
+  capped at 100k characters, lists (links, `supersedes`, `targets`) at 100 and
+  `sourceTrust` at 200 characters, which keeps the largest change the protocol
+  allows under the log's 4 MiB per change.
+- **NUL in texts, names and keys.** It is valid in a JSON string, but Postgres
+  refuses it in TEXT, so a record the protocol accepts would fail only on the
+  team Coordinator. Every text, name, link and Coordinator idempotency key
+  refuses it (`CoordinatorIdempotencyKey`; the Agent Manager's own key is left
+  as it is).
 
 ## Rationale
 

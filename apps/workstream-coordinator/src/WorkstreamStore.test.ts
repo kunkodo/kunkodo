@@ -7,9 +7,12 @@ import {
   type PersonEntryInput,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
+import { IdGenerator } from "./IdGenerator.ts"
+import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
@@ -384,6 +387,45 @@ for (const [name, client] of dialects) {
         ]) {
           assert.strictEqual((yield* Effect.flip(call))._tag, "WorkstreamNotFound")
         }
+      })
+    )
+  })
+}
+
+// How often the store wakes the feed, counted in place of a real feed.
+let wakes = 0
+const CountedFeed = Layer.succeed(ChangeFeed, {
+  wake: Effect.sync(() => {
+    wakes++
+  }),
+  subscribe: () => Stream.empty
+})
+
+for (const [name, client] of dialects) {
+  const counted = WorkstreamStore.layer.pipe(
+    Layer.provideMerge(CountedFeed),
+    Layer.provideMerge(ChangeLog.layer),
+    Layer.provideMerge(IdGenerator.layer),
+    Layer.provideMerge(Layer.effectDiscard(runMigrations)),
+    Layer.provideMerge(client)
+  )
+  layer(counted, { buildPerTest: true, timeout: 30_000 })(`${name}, waking the feed`, (it) => {
+    it.effect("wakes the feed after each commit, a retry's too, and not after a rollback", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        wakes = 0
+        const key = fresh()
+        yield* store.createWorkstream(key, { title: "Once" })
+        assert.strictEqual(wakes, 1)
+        // Should the first call's wake have been lost, its retry wakes again.
+        yield* store.createWorkstream(key, { title: "Once" })
+        assert.strictEqual(wakes, 2)
+        // A write that fails is rolled back, and wakes nobody.
+        const missing = WorkstreamId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
+        yield* store
+          .updateWorkstream(fresh(), { workstreamId: missing, title: "x" })
+          .pipe(Effect.flip)
+        assert.strictEqual(wakes, 2)
       })
     )
   })

@@ -39,8 +39,9 @@ migrations that the tests run on SQLite and on PGlite:
   method, and triggers refuse it on both dialects: on SQLite, `RAISE(ABORT)`
   triggers on UPDATE and DELETE, and on an INSERT that would conflict with an
   existing row, since `INSERT OR REPLACE` deletes without firing a DELETE
-  trigger; on Postgres, a PL/pgSQL trigger on UPDATE and DELETE (which also
-  catches `ON CONFLICT DO UPDATE`) and on TRUNCATE.
+  trigger, by its id, its cursor or the hidden `rowid` of `entries`; on
+  Postgres, a PL/pgSQL trigger on UPDATE and DELETE (which also catches
+  `ON CONFLICT DO UPDATE`) and on TRUNCATE.
 - **Idempotency keys are scoped:** the engineer's writes share one scope, and
   each session has its own. A key is checked first, inside the write's
   transaction, and stored with the first call's answer, which a retry gets
@@ -49,7 +50,11 @@ migrations that the tests run on SQLite and on PGlite:
   fails with `IdempotencyKeyReused`. Keys are kept for good.
 - **The live feed is the Agent Manager's:** a subscriber reads the log itself, a
   page at a time, and sleeps until a committed write wakes it
-  (agent-manager-core 0013). A page also ends before it passes 8 MiB. A change
+  (agent-manager-core 0013). The wake is registered with `afterCommit` inside
+  the write's transaction, before the key is checked, so a retry wakes the feed
+  too and a rolled-back write wakes nobody. A page also ends before it passes 8
+  MiB, counted in UTF-8 bytes with an allowance for each change's envelope, and
+  is bounded by the head it reports; a single change is at most 4 MiB. A change
   that cannot be decoded fails the read rather than being skipped.
 
 ## Options rejected
