@@ -1,0 +1,90 @@
+---
+id: 01a29030-3ad0-7062-b8c2-f34ac165f9e2
+title: Decisions, the checker, review and the inbox
+stage: active
+epic: 4 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../workstream-coordinator-core/workstream.md
+  - ../client/workstream.md
+  - ../agent-manager-core/workstream.md
+  - ../repo-scaffolding/workstream.md
+sessions:
+  - id: 522b89fa-89d1-46f2-9eeb-52bca4bcdbf1
+    thread: "mcp:launch:39ad2113a79414f759fbb8b55fb6a6c8985bb6c92463e3dbb08323c68833a8bf"
+---
+
+Epic 4: move the review of decisions into Kunkodo (design doc, "Decisions and
+review" and "Inbox and requests"), on the Workstream Coordinator core (epic 3).
+Epic 3 made Kunkodo keep the record; after epic 4 the engineer reviews it there
+too, instead of giving verdicts in chat: a queue of what needs their attention,
+review of several decisions at once with a comment, their own decisions and
+supersedes, an independent checker on each report, and the agent told when its
+decision is disputed or superseded.
+
+The epic runs as the last three did: the agent works through it without stopping
+for sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end. There is no checkpoint.
+The work is pushed as it goes, in a draft pull request, and the epic ends with
+the pull request ready for review, CI passing and the Chromatic build for the
+final commit finished with nothing broken.
+
+Settled at the start, and approved in 0007:
+
+- **Scope.** The inbox, the review queue as one item per report, review of
+  several decisions with a comment, the engineer's own decisions and supersedes,
+  the checker, and events to the agent; stale and flagging after the fact
+  wait: 0001.
+- **The records.** Markdown in this folder, as before; the one-off import of
+  epic 3 (workstream-coordinator-core 0002) covers it later: 0002.
+- **The checker.** A read-only session per report, for Claude and Codex, off by
+  default; a `check` entry that flags what it cannot corroborate: 0003.
+- **An agent superseding an approved decision** always needs review: 0004.
+- **The inbox.** One item per report, derived from session and turn, and the
+  sessions' pending permission requests and questions: 0005.
+- **Events to the agent.** A typed event the Agent Manager delivers as an XML
+  element, shown as its own card; dispute and supersede first, subscriptions in
+  epic 5: 0006.
+
+Recorded as the epic goes, for the operator's review at the end:
+
+## Steps
+
+1. **Records and housekeeping:** these records; the backlog lines below; the
+   README's derived-status summary brought in line with
+   workstream-coordinator-core 0011, and the note that new writes never set
+   `recordedBy`.
+2. **Protocol and store:** the `check` entry kind; `deriveDecisionStates`
+   raising `needsReview` from a check and from an agent superseding an approved
+   decision; the Coordinator accepting checks only from checker sessions.
+3. **The Agent Manager,** for Claude and Codex: the checker (its settings,
+   started by `write_report`, the diff since the previous report and the
+   session's tool calls, a read-only session in the same workstream, a
+   `write_check` tool only checker sessions get); `SendEvent`, the event's XML
+   element, the trust rule in the MCP server's instructions, and the event
+   origin on prompts.
+4. **Client layer:** reviewing several decisions in one action while each
+   decision still knows a review of it is pending; writing and superseding a
+   decision; the inbox; sending the event once a dispute or supersede is
+   confirmed; the checker's settings.
+5. **The UI:** the inbox page with its count in the sidebar and the badge;
+   reviewing several decisions with a comment and "Tell the agent"; the decision
+   form and supersede; checks on the workstream page; the event card in the
+   chat; the checker's settings; validation messages in the engineer's words; a
+   story for every state.
+6. **Finish:** live runs of the checker and of events for both agents, and of a
+   Kunkodo write in Claude's Plan mode; an end-to-end test of the review flow; a
+   review of the whole branch; the pull request ready for review, CI passing and
+   the Chromatic build finished with nothing broken.
+
+## Left to later epics
+
+- **Flagging a decision after the fact:** a person setting `needsReview` on a
+  decision that already exists, with the same kind of entry the checker writes.
+  For one engineer, a dispute does the same job (0001).
+- **Epic 5:** the stale status, which needs to know when the work under a
+  decision changed; subscriptions, so the Agent Manager sends events itself and
+  events come from more than the desktop page; the evidence the Agent Manager
+  attaches to a decision (commits, diff hunks, test runs) (0001, 0006).
+- **Epic 6:** approval gating later work, through the workflow (0001).
+- **Epic 7:** a reviewer's own agent checking on the reviewer's login, and
+  delegating requests to teammates (0001).
