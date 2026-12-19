@@ -228,6 +228,37 @@ describe("deriveDecisionStates", () => {
     )
   })
 
+  it("opens review for a check result this build does not know", () => {
+    const d = decision(agent)
+    const inconclusive = check(d, "inconclusive")
+    assert.deepStrictEqual(
+      deriveDecisionStates([d, inconclusive]).get(d.id),
+      state({ needsReview: true, reviewReasons: [{ type: "check", checkId: inconclusive.id }] })
+    )
+  })
+
+  it("opens no review when a person replaces an approved decision", () => {
+    const approved = decision(person)
+    const replacement = decision(person, { supersedes: [approved.id] })
+    assert.deepStrictEqual(
+      deriveDecisionStates([approved, replacement]).get(replacement.id),
+      state({ status: "approved" })
+    )
+  })
+
+  it("treats an author type this build does not know as not a person", () => {
+    const approved = decision(person)
+    const later: Entry["author"] = { type: "service", name: "x" }
+    const replacement = decision(later, { supersedes: [approved.id] })
+    assert.deepStrictEqual(
+      deriveDecisionStates([approved, replacement]).get(replacement.id),
+      state({
+        needsReview: true,
+        reviewReasons: [{ type: "agent_supersede", decisionId: approved.id }]
+      })
+    )
+  })
+
   it("skips references to anything but an earlier decision, and unknown kinds", () => {
     const note = entry(person, { type: "note", text: "n" })
     const d = decision(agent)
@@ -241,7 +272,6 @@ describe("deriveDecisionStates", () => {
       check(note),
       check(later),
       check(d, "corroborated"),
-      check(d, "inconclusive"),
       check(d, "unsupported", person),
       later,
       unknown

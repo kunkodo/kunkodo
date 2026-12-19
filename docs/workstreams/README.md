@@ -68,7 +68,11 @@ the rules of workstream-coordinator-core 0011 (`deriveDecisionStates` in
 - A later decision that lists it in `supersedes` makes it `superseded`, for
   good: no review changes that, whoever wrote the later decision.
 - **superseded_by** is the reverse of `supersedes`.
-- **needs_review** stays open while the flag is set and no person has acted on
-  the decision: written it, reviewed it with any verdict, or superseded it.
+- **needs_review** is open while the decision has a reason for review that no
+  person has acted on since (written it, reviewed it with any verdict, or
+  superseded it). The reasons are the agent's own flag, an agent's decision
+  superseding one that was approved, and a check that does not corroborate the
+  decision (decision-review 0004 and 0010). A check after a person's review
+  opens it again.
 - References to entries that are not earlier decisions, and entries of a kind
   this build does not know, are skipped.

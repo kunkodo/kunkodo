@@ -48,10 +48,11 @@ interface Draft extends DecisionState {
  *   reasons.
  * - A decision listed in a later decision's `supersedes` is `superseded`, for
  *   good: no review changes that.
- * - A decision by an agent needs review if it flags itself or supersedes a
- *   decision that is approved at that point in the log. An unsupported
- *   result from a check adds a reason to the decision it names, even after
- *   an earlier review. Other results leave open reasons in place.
+ * - A decision by anyone but a person needs review if it flags itself or
+ *   supersedes a decision that is approved at that point in the log. A
+ *   check's result short of `corroborated`, `unsupported` or one this build
+ *   does not know, adds a reason to the decision it names, even after an
+ *   earlier review; `corroborated` leaves open reasons in place.
  * - Each reason stays open until a person acts on the decision: writing it
  *   starts it with no reasons, and reviewing or superseding it clears every
  *   reason raised so far. An agent superseding it clears no reason.
@@ -73,7 +74,7 @@ export const deriveDecisionStates = (
         for (const target of body.supersedes) {
           const state = states.get(target)
           if (state === undefined) continue
-          if (author.type === "agent" && state.status === "approved") {
+          if (!byPerson && state.status === "approved") {
             reviewReasons.push({ type: "agent_supersede", decisionId: target })
           }
           state.status = "superseded"
@@ -107,7 +108,7 @@ export const deriveDecisionStates = (
       case "check": {
         if (author.type !== "agent") break
         for (const { decisionId, result } of body.results) {
-          if (result === "unsupported") {
+          if (result !== "corroborated") {
             states.get(decisionId)?.reviewReasons.push({ type: "check", checkId: id })
           }
         }

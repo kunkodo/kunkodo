@@ -23,20 +23,26 @@ links:
 
 `deriveDecisionStates` keeps an ordered list of open `reviewReasons` for each
 decision. It includes the agent's own flag if set, one reason for each approved
-decision an agent's decision supersedes, and one reason for each check that
-calls the decision unsupported. Supersede reasons reference the previous
-decision ID. Check reasons reference the check ID. The derived `needsReview`
-boolean is true whenever the list is nonempty.
+decision an agent's decision supersedes, and one reason for each check whose
+result for the decision is short of corroborated: unsupported, or a result this
+build does not know. Supersede reasons reference the previous decision ID. Check
+reasons reference the check ID. The derived `needsReview` boolean is true
+whenever the list is nonempty.
 
 A person reviewing or superseding the decision clears all reasons open at that
-point. A later unsupported result can open review again. A corroborated or
-unfamiliar result leaves any earlier reasons open.
+point. A later result short of corroborated can open review again. A
+corroborated result leaves any earlier reasons open. An author of a type this
+build does not know counts as an agent here, never as a person.
 
 ## Options rejected
 
 - **Keeping only the first or latest reason.** Several checks can disagree, and
   a replacement can supersede several approved decisions. The inbox and MCP view
   need to be able to show each source.
+- **Raising review only on `unsupported`.** A result a later checker adds, such
+  as one meaning contradicted, would then read as needing no review in this
+  build. 0003 raises review on anything short of corroborated, so an unknown
+  result fails closed.
 - **Clearing on corroboration.** A checker could otherwise dismiss a request for
   review before the engineer saw it. The engineer's action clears it.
 
