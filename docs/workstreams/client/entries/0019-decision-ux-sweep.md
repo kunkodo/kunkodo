@@ -75,6 +75,15 @@ rounds of fixes and review. Amends 0015 where noted.
   submit. A settings save cancels reads of the defaults before and after it, and
   its reply becomes the cached defaults.
 
+- **Start and Retry in the connection notice.** "Start Agent Manager" shows when
+  the Agent Manager is stopped or failed and the host can start it: the desktop
+  page asks the main process over one argument-free IPC call, which only the
+  app's page may make, and which runs the menu's own start. A host that cannot
+  start it, such as Storybook or a future web or phone client, shows no Start.
+  "Retry now" shows when the connection dropped or could not be proven: the
+  client's socket retries on Effect's own backoff, and Retry cuts the current
+  wait short. Nothing is offered while starting or connecting.
+
 ## Options rejected
 
 - **Falling back to another agent** when the chosen one becomes unavailable
@@ -95,6 +104,12 @@ rounds of fixes and review. Amends 0015 where noted.
   logged in.
 - **Showing "missing" after five seconds,** as 0015 did. A slow Agent Manager
   made a real session look deleted.
+- **Reconnecting by rebuilding the client layer.** It would drop the feeds'
+  state and resubscribe everything; cutting the backoff's wait short reuses
+  Effect's reconnect loop as it is.
+- **A second way to start the Agent Manager for the page.** The menu's start
+  already reports its outcome in the status the page shows; one path keeps them
+  the same.
 - **Keeping pending work in component state.** It was lost on leaving the page,
   so returning offered to send a prompt twice or erased a choice made since.
 

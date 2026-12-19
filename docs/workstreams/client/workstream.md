@@ -71,7 +71,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **The UX sweep.** Unavailable agents shown but not chosen; status kept only
   when ready; "missing" only on `SessionNotFound`; a session's model fixed at
   first start; pending prompts, saves and answers kept in memory by their key;
-  forgetting only what is known; late replies yield to the engineer: 0019.
+  forgetting only what is known; late replies yield to the engineer; Start and
+  Retry in the connection notice: 0019.
 
 ## Steps
 
