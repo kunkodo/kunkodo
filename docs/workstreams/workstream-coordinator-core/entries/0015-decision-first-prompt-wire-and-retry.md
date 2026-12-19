@@ -28,10 +28,11 @@ can omit the object and create an empty session with the title it sends.
 `Health` reports Agent Manager 0.3.0, so the desktop replaces an older manager
 before using the new field.
 
-The Agent Manager takes the first line of the first text block, trims it, and
-keeps at most 200 UTF-16 code units without cutting a surrogate pair. Unpaired
-surrogates and NUL become replacement characters. A blank line or a prompt
-without text gets the title “Untitled session”. The prompt runs as supplied.
+The Agent Manager takes the first non-blank line across the prompt's text blocks
+and trims it. It keeps at most 200 UTF-16 code units without cutting a surrogate
+pair, then trims any trailing space left by the cut. Unpaired surrogates and NUL
+become replacement characters. If no non-blank text line exists, the title is
+“Untitled session”. The prompt runs as supplied.
 
 One transaction commits the session, the creation key, and the first prompt in
 the same queue as later prompts. A creation key is unique in the Agent Manager's

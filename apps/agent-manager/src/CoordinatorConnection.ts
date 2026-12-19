@@ -102,7 +102,11 @@ export class CoordinatorConnection extends Context.Service<
               reason: reason._tag === "SocketOpenError" ? "listener" : "unconfirmed"
             } as const)
         }),
-        Effect.catchDefect(() => Effect.succeed({ type: "failed", reason: "unconfirmed" } as const))
+        Effect.catchDefect((defect) =>
+          Effect.logError("The Coordinator attachment attempt ended unexpectedly", defect).pipe(
+            Effect.as({ type: "failed", reason: "unconfirmed" } as const)
+          )
+        )
       )
       // Capture the platform layers for the scoped connections.
       const context = yield* Effect.context<Effect.Services<ReturnType<typeof start>>>()

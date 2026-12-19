@@ -88,12 +88,20 @@ export interface CreateSession {
 const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
 
 const titleFrom = (prompt: Prompt) => {
-  const first = prompt
-    .find((block) => block.type === "text")
-    ?.text.split(/\r\n|[\r\n\u2028\u2029]/, 1)[0]
-  const title = first?.trim().toWellFormed().replaceAll("\0", "\uFFFD")
-  // Cutting a UTF-16 string can leave half of one character at the end.
-  return title?.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") || "Untitled session"
+  for (const block of prompt) {
+    if (block.type !== "text") continue
+    const first = block.text.split(/\r\n|[\r\n\u2028\u2029]/).find((line) => line.trim() !== "")
+    if (first === undefined) continue
+    // Cutting a UTF-16 string can leave half of one character at the end.
+    return first
+      .trim()
+      .toWellFormed()
+      .replaceAll("\0", "\uFFFD")
+      .slice(0, 200)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd()
+  }
+  return "Untitled session"
 }
 
 /**
@@ -460,6 +468,7 @@ export class SessionManager extends Context.Service<
               first
             )
             .pipe(Effect.onError(() => discard))
+          yield* feed.wake(id)
           if (hookFailure === undefined) return session
           // The session exists by now, so nothing here may fail its creation.
           return yield* log
@@ -470,12 +479,13 @@ export class SessionManager extends Context.Service<
               description: hookFailure
             })
             .pipe(
+              Effect.andThen(feed.wake(id)),
               Effect.andThen(sessions.get(id)),
               Effect.orElseSucceed(() => session)
             )
         })
         if (first === undefined) {
-          return yield* createLocal.pipe(Effect.ensuring(feed.wake(id)), Effect.uninterruptible)
+          return yield* createLocal.pipe(Effect.uninterruptible)
         }
         return yield* actors.initialize(
           id,

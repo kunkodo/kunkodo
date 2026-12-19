@@ -210,7 +210,9 @@ const call = <A, E, R>(
  * clients and events from the agent change the session under its `lock`:
  *
  * - The lock is uninterruptible, so nothing comes between a write, the change
- *   in memory that goes with it, and waking the feed.
+ *   in memory that goes with it, and waking the feed. Creation makes a bounded,
+ *   interruptible Coordinator call while holding the lock to keep the first
+ *   prompt from starting early. The feed wakes as soon as the session commits.
  * - No driver call is made under it, and every one has a time limit, ending the
  *   process included. So a driver that hangs delays a cancel, a close or the
  *   Agent Manager's own stop, and never blocks them.

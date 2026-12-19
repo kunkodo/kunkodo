@@ -5,12 +5,14 @@ import { assert, it } from "@effect/vitest"
 import { AgentManagerClient } from "@kunkodo/client"
 import { clientTokenPath } from "@kunkodo/data-directory"
 import {
+  type FirstPrompt,
   type PermissionRequest,
   type SessionId,
   type SessionListCursor,
-  type SessionUpdateEnvelope
+  type SessionUpdateEnvelope,
+  WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Layer, Redacted, type Scope, Stream } from "effect"
+import { Effect, Fiber, Layer, Redacted, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -54,7 +56,11 @@ interface Place {
   readonly log: () => string
 }
 
-const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
+const e2e = <E>(
+  name: string,
+  test: (place: Place) => Effect.Effect<void, E, Scope.Scope>,
+  coordinatorEnvironment: NodeJS.ProcessEnv = {}
+) =>
   it.live(name, () =>
     Effect.gen(function* () {
       const folder = yield* temporaryFolder(tmpdir())
@@ -76,7 +82,11 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
         KUNKODO_COORDINATOR_PORT: String(coordinatorPort)
       }
       const { start, startOn, log } = makeServers(folder, environment)
-      const coordinator = makeServers(folder, environment, "workstream-coordinator")
+      const coordinator = makeServers(
+        folder,
+        { ...environment, ...coordinatorEnvironment },
+        "workstream-coordinator"
+      )
       const startCoordinator = coordinator.startOn(coordinatorPort)
       const repository = makeRepository(join(folder, "my project"))
       const forbidden = () =>
@@ -120,23 +130,28 @@ const newSession = Effect.fnUntraced(function* (client: Client, { repository }: 
 const prompt = (client: Client, sessionId: SessionId, words: string) =>
   client.PromptSession({ sessionId, prompt: text(words) })
 
+const firstPrompts = Effect.fnUntraced(function* (place: Place) {
+  const client = yield* connect(yield* place.start)
+  const project = yield* client.RegisterProject({ name: "project", path: place.repository.path })
+  const create = (firstPrompt: FirstPrompt) =>
+    client.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt
+    })
+  const awaitAnswer = (sessionId: SessionId, answer: string) =>
+    follow(client, sessionId, 0, isEnd).pipe(
+      Effect.map((log) => assert.strictEqual(textOf(log), answer))
+    )
+  return { client, project, create, awaitAnswer }
+})
+
 e2e(
   "runs Codex first prompts, reports an unavailable Coordinator, and attaches when it returns",
   (place) =>
     Effect.gen(function* () {
-      const server = yield* place.start
-      const client = yield* connect(server)
-      const project = yield* client.RegisterProject({
-        name: "project",
-        path: place.repository.path
-      })
-      const create = (
-        firstPrompt: NonNullable<Parameters<Client["CreateSession"]>[0]["firstPrompt"]>
-      ) => client.CreateSession({ projectId: project.id, agent: "codex", firstPrompt })
-      const awaitAnswer = (sessionId: SessionId, answer: string) =>
-        follow(client, sessionId, 0, isEnd).pipe(
-          Effect.map((log) => assert.strictEqual(textOf(log), answer))
-        )
+      const { client, project, create, awaitAnswer } = yield* firstPrompts(place)
       const offline = {
         prompt: text("say no Coordinator"),
         idempotencyKey: "offline",
@@ -222,6 +237,76 @@ e2e(
       )
       yield* awaitAnswer(afterRestart.id, "connected again")
     })
+)
+
+e2e("bounds a stalled Coordinator proof and runs the first prompt", (place) =>
+  Effect.gen(function* () {
+    const running = yield* place.startCoordinator
+    const { create, awaitAnswer } = yield* firstPrompts(place)
+    yield* Effect.acquireRelease(
+      Effect.sync(() => running.signal("SIGSTOP")),
+      () => Effect.sync(() => running.signal("SIGCONT"))
+    )
+    // Allow up to two extra seconds for the local session setup.
+    const session = yield* create({
+      prompt: text("say proof timed out"),
+      idempotencyKey: "stalled-proof",
+      workstream: { type: "new" }
+    }).pipe(Effect.timeout("5 seconds"))
+    assert.deepStrictEqual(session.workstream, { type: "failed", reason: "challenge" })
+    yield* awaitAnswer(session.id, "proof timed out")
+  })
+)
+
+e2e(
+  "reports an unconfirmed Coordinator write on time and exposes the attachment when it commits",
+  (place) =>
+    Effect.gen(function* () {
+      const running = yield* place.startCoordinator
+      const { create, awaitAnswer } = yield* firstPrompts(place)
+      const session = yield* Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => running.signal("SIGCONT")))
+        const pending = yield* create({
+          prompt: text("say write timed out"),
+          idempotencyKey: "stalled-write",
+          workstream: { type: "new" }
+        }).pipe(Effect.timeout("6 seconds"), Effect.forkChild)
+        // The built Coordinator has accepted the authenticated write.
+        yield* until(() =>
+          existsSync(join(place.folder, "coordinator-attachment-before-commit"))
+        ).pipe(Effect.timeout("5 seconds"))
+        const unconfirmed = yield* Fiber.join(pending)
+        assert.deepStrictEqual(unconfirmed.workstream, { type: "failed", reason: "unconfirmed" })
+        yield* awaitAnswer(unconfirmed.id, "write timed out")
+        return unconfirmed
+      }).pipe(Effect.scoped)
+
+      const coordinator = yield* connectCoordinator(running)
+      const { workstream } = yield* coordinator.FindSessionWorkstream({ sessionId: session.id })
+      assert.strictEqual(workstream?.title, "say write timed out")
+    }),
+  {
+    NODE_OPTIONS: `--import=${new URL("./support/PauseCoordinatorWrite.mjs", import.meta.url).href}`
+  }
+)
+
+e2e("reports a refusal to attach to a missing workstream and runs the first prompt", (place) =>
+  Effect.gen(function* () {
+    const running = yield* place.startCoordinator
+    const { create, awaitAnswer } = yield* firstPrompts(place)
+    const session = yield* create({
+      prompt: text("say workstream missing"),
+      idempotencyKey: "missing-workstream",
+      workstream: {
+        type: "existing",
+        workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+      }
+    })
+    assert.deepStrictEqual(session.workstream, { type: "failed", reason: "workstream_not_found" })
+    yield* awaitAnswer(session.id, "workstream missing")
+    const coordinator = yield* connectCoordinator(running)
+    assert.isNull((yield* coordinator.FindSessionWorkstream({ sessionId: session.id })).workstream)
+  })
 )
 
 /** Allows the call once, and returns the cursor of that answer. */

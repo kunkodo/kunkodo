@@ -32,7 +32,7 @@ import {
 import { allow, interleaved, refuse, seedProject, tempDataDir } from "./test/TestStores.ts"
 
 test.effect(
-  "queues the first Claude prompt before the workstream attempt and dispatches it once",
+  "publishes a session before its workstream attempt finishes and dispatches its first prompt once",
   () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir
@@ -57,17 +57,29 @@ test.effect(
         const manager = yield* SessionManager
         const driver = yield* FakeDriver
         const project = yield* seedProject()
-        const prompt = text(`  ${"a".repeat(199)}😀\r\nDetails`)
+        const prompt = text(`\r\n  \t\n  ${"a".repeat(199)}😀\r\nDetails`)
         const input = {
           agent: "claude",
           projectId: project.id,
           title: "Ignored legacy title",
           firstPrompt: { prompt, idempotencyKey: "creation", workstream: { type: "new" } }
         } as const
+        const caughtUp = yield* Deferred.make<void>()
+        const list = yield* manager.listUpdates().pipe(
+          Stream.tap((update) =>
+            update.type === "caught_up" ? Deferred.succeed(caughtUp, undefined) : Effect.void
+          ),
+          Stream.filter((update) => update.type === "session"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild
+        )
+        yield* Deferred.await(caughtUp)
         const creator = yield* Effect.forkChild(manager.create(input))
         yield* Deferred.await(checking)
-        const [committed] = yield* manager.list()
-        assert.isDefined(committed)
+        const [listed] = yield* Fiber.join(list)
+        assert(listed?.type === "session")
+        const committed = listed.session
         assert.strictEqual(committed.title, "a".repeat(199))
         assert.strictEqual(committed.headCursor, 1)
         const { updates } = yield* manager.readUpdates(committed.id, { limit: 10 })
@@ -148,6 +160,21 @@ test.effect("keeps a failed attachment and recovers a waiting first prompt acros
 )
 
 layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
+  it.effect("trims a title again after truncating the first non-blank text line", () =>
+    Effect.gen(function* () {
+      const session = yield* newSession({
+        firstPrompt: {
+          prompt: [
+            { type: "text", text: "\n  \t" },
+            { type: "text", text: ` ${"a".repeat(199)} continued\nDetails` }
+          ],
+          idempotencyKey: "trimmed"
+        }
+      })
+      assert.strictEqual(session.title, "a".repeat(199))
+    })
+  )
+
   it.effect("creates a session on a worktree of its own, and starts no agent", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

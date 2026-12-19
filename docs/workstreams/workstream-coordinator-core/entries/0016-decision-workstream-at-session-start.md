@@ -27,20 +27,23 @@ the supplied title or the session title. The Coordinator attaches and activates
 in its own transaction, using the reserved `session-start` key scoped to the
 session. Later agent writes use their own keys.
 
-The Agent Manager first commits the session and prompt. If no workstream was
-chosen, it skips the Coordinator. Otherwise it makes one bounded attempt through
-the manager group before dispatching the prompt. It reads the Coordinator's
-token and proves access on each connection. Both services use
-`KUNKODO_COORDINATOR_PORT` to select the loopback port, defaulting to 7430.
+The Agent Manager first commits the session and prompt, then wakes the session
+list. If no workstream was chosen, it skips the Coordinator. Otherwise it makes
+one attempt through the manager group before dispatching the prompt. Each
+connection has up to three seconds to read the token and prove access, then up
+to three seconds for the WebSocket RPC, for a worst-case bound of six seconds
+for the Coordinator attempt. Both services use `KUNKODO_COORDINATOR_PORT` to
+select the loopback port, defaulting to 7430.
 
 The creation reply includes the write's workstream id and cursor, or the reason
 it failed. If the reply or process was lost during the write, the result is
-`unconfirmed` because the Coordinator may have committed it. The local
-transaction records that fallback up front. A retry returns the recorded outcome
-and does not send the workstream write again. The reply describes an operation
-at creation time. Current membership comes from the Coordinator. The reply keeps
-unfamiliar workstream outcomes and failure reasons, as the Agent Manager does
-for other values read from the wire.
+`unconfirmed` because the Coordinator may have committed it or may commit it
+after the Agent Manager replies. The local transaction records that fallback up
+front. A retry returns the recorded outcome and does not send the workstream
+write again. The reply describes an operation at creation time. Clients read
+current membership from the Coordinator and treat `unconfirmed` as unknown
+membership. The reply keeps unfamiliar workstream outcomes and failure reasons,
+as the Agent Manager does for other values read from the wire.
 
 The engineer uses the Coordinator's client group directly to attach, move or
 detach an existing session.
