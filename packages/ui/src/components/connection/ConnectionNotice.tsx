@@ -1,23 +1,92 @@
+import type { Connection } from "@kunkodo/client"
 import { cn } from "cn"
 import { PlugZap } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { describeError } from "../../lib/errors.ts"
 import type { ConnectionProblem } from "../../lib/connection.ts"
+import { Button } from "../ui/button.tsx"
 
 /** The notice's id: an action that waits for the connection points at it (`aria-describedby`). */
 export const connectionNoticeId = "connection-notice"
 
+export interface ConnectionNoticeProps {
+  readonly problem: ConnectionProblem | undefined
+  /** Starts the Agent Manager; absent where the host cannot (outside the desktop app). */
+  readonly onStart?: (() => Promise<void>) | undefined
+  /** Tries to connect now; resolves with how that attempt went. */
+  readonly onRetry?: (() => Promise<Connection>) | undefined
+}
+
+type Action = NonNullable<ConnectionProblem["action"]>
+
+const labels: Record<Action, { readonly idle: string; readonly pending: string }> = {
+  start: { idle: "Start Agent Manager", pending: "Starting…" },
+  retry: { idle: "Retry now", pending: "Retrying…" }
+}
+
 /**
  * A line at the top of the main area while the page is not connected to the
- * Agent Manager: what is wrong, in plain words, and what to do. Every page
- * that waits for the Agent Manager says why under it.
+ * Agent Manager: what is wrong, in plain words, and what to do, with a button
+ * where the host can do it: Start when the Agent Manager is not running (the
+ * desktop app), Retry when the connection dropped. A button stays, pending,
+ * until what it asked for has ended, so the keyboard stays on it; how that
+ * went shows here. Every page that waits for the Agent Manager says why under
+ * this notice.
  */
-export function ConnectionNotice({ problem }: { readonly problem: ConnectionProblem | undefined }) {
+export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNoticeProps) {
+  const [pending, setPending] = useState<Action>()
+  const [outcome, setOutcome] = useState<string>()
+  const notice = useRef<HTMLDivElement>(null)
+  const focused = useRef(false)
+  const run = { start: onStart, retry: onRetry } as const
+  // The action the problem offers, or the one still under way: the button
+  // stays while its request runs, whatever the status says meanwhile.
+  const action = pending ?? problem?.action
+  const offered = action === undefined ? undefined : run[action]
+  const shown = problem !== undefined
+
+  const buttonShown = shown && action !== undefined && offered !== undefined
+  // The button went while the keyboard was on it: to the notice, or, once
+  // connected and the notice gone, to the page's heading.
+  useEffect(() => {
+    if (buttonShown || !focused.current) return
+    focused.current = false
+    if (shown) notice.current?.focus()
+    else document.querySelector<HTMLElement>("main h1")?.focus()
+  }, [buttonShown, shown])
+
   if (problem === undefined) return null
+
+  const act = async (which: Action) => {
+    if (pending !== undefined) return
+    setPending(which)
+    setOutcome(undefined)
+    try {
+      if (which === "start") await onStart?.()
+      else {
+        const after = await onRetry?.()
+        if (after !== undefined && after.status !== "live")
+          setOutcome("Tried again: still no connection. Kunkodo keeps trying.")
+      }
+    } catch (error) {
+      setOutcome(
+        which === "start"
+          ? `The Agent Manager could not be started: ${describeError(error)}`
+          : `Could not try again: ${describeError(error)}`
+      )
+    } finally {
+      setPending(undefined)
+    }
+  }
+
   return (
     <div
+      ref={notice}
       id={connectionNoticeId}
       role="status"
+      tabIndex={-1}
       className={cn(
-        "flex shrink-0 gap-2 border-b px-4 py-2 text-sm",
+        "flex shrink-0 gap-2 border-b px-4 py-2 text-sm outline-none",
         problem.bad ? "bg-amber-50 dark:bg-amber-950/40" : "bg-muted/50"
       )}
     >
@@ -28,12 +97,34 @@ export function ConnectionNotice({ problem }: { readonly problem: ConnectionProb
           problem.bad ? "text-amber-700 dark:text-amber-500" : "text-muted-foreground"
         )}
       />
-      <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="font-medium">{problem.title}</p>
         {problem.detail === undefined ? null : (
           <p className="text-xs wrap-anywhere text-muted-foreground">{problem.detail}</p>
         )}
+        {outcome === undefined ? null : (
+          <p className="text-xs wrap-anywhere text-destructive">{outcome}</p>
+        )}
       </div>
+      {action === undefined || offered === undefined ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="self-start"
+          disabled={pending !== undefined}
+          focusableWhenDisabled
+          onFocus={() => {
+            focused.current = true
+          }}
+          onBlur={() => {
+            focused.current = false
+          }}
+          onClick={() => void act(action)}
+        >
+          {pending === action ? labels[action].pending : labels[action].idle}
+        </Button>
+      )}
     </div>
   )
 }

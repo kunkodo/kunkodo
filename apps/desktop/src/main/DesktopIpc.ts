@@ -56,6 +56,8 @@ export interface DesktopHandlers {
   /** The client token, or a rejection that says why there is none. */
   readonly clientToken: () => Promise<string>
   readonly status: () => unknown
+  /** Starts the Agent Manager, as the menu does (`Supervisor.start`). */
+  readonly startAgentManager: () => Promise<void>
   readonly notify: (notice: Notice) => void
   readonly setBadge: (count: number) => void
   /** The system's folder dialog: an absolute path, or undefined when cancelled. */
@@ -85,6 +87,10 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   )
   ipc.handle(channels.agentManagerStatus, (event) =>
     fromApp(event) ? handlers.status() : Promise.reject(new NotTheAppsPage())
+  )
+  // Takes no argument: the page asks for the menu's own start, nothing more.
+  ipc.handle(channels.startAgentManager, (event) =>
+    fromApp(event) ? handlers.startAgentManager() : Promise.reject(new NotTheAppsPage())
   )
   ipc.handle(channels.pickFolder, (event) =>
     fromApp(event)
@@ -117,6 +123,7 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   return () => {
     ipc.removeHandler(channels.clientToken)
     ipc.removeHandler(channels.agentManagerStatus)
+    ipc.removeHandler(channels.startAgentManager)
     ipc.removeHandler(channels.pickFolder)
     ipc.removeHandler(channels.openExternal)
     ipc.removeHandler(channels.copyText)

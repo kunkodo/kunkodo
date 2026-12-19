@@ -289,6 +289,17 @@ const refuse = (sdk: TestSdk, message: string, result?: Schema.JsonObject) => {
 const missing = "No conversation found with session ID: secret-id"
 const resume = { ...openOptions, nativeSessionId: "secret-id" }
 
+test("names no model for a new session, and gives a resumed one the model it was on", (sdk, driver) =>
+  Effect.gen(function* () {
+    // A first start: Claude Code takes its own (the engineer's setting).
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.ok(!("model" in sdk.options))
+    // The process after: the model the session's config kept.
+    yield* Effect.scoped(driver.open({ ...resume, config: { mode: "default", model: "opus" } }))
+    assert.equal(sdk.options.resume, "secret-id")
+    assert.equal(sdk.options.model, "opus")
+  }))
+
 test("tells a lost conversation from every other failure to resume", (sdk, driver) =>
   Effect.gen(function* () {
     for (const [message, result, tag] of [

@@ -539,8 +539,10 @@ export const UnsavedSettingsKept = meta.story({
   }
 })
 
+let starts = 0
 export const AgentManagerStopped = meta.story({
   render: () => {
+    starts = 0
     const { client } = fakeClient({
       projects,
       sessions,
@@ -548,20 +550,32 @@ export const AgentManagerStopped = meta.story({
     })
     return (
       <App
-        config={fakeHost({ state: "stopped" }).config}
+        config={
+          fakeHost(
+            { state: "stopped" },
+            {
+              startAgentManager: async () => {
+                starts++
+              }
+            }
+          ).config
+        }
         client={client}
         history={createMemoryHistory({ initialEntries: ["/projects"] })}
       />
     )
   },
-  async play({ canvas }) {
+  async play({ canvas, userEvent }) {
     // In the main area, with what to do.
     const notice = await canvas.findByText("The Agent Manager is stopped.")
     await expect(notice.closest("[role=status]")).toHaveTextContent(
-      "Choose Start Agent Manager in the app's menu to start it."
+      "Start it here, or with Start Agent Manager in the app's menu."
     )
     await expect(
       await canvas.findByRole("button", { name: "Register" })
     ).toHaveAccessibleDescription("Not connected to the Agent Manager.")
+    // The desktop app's own start, from the notice.
+    await userEvent.click(canvas.getByRole("button", { name: "Start Agent Manager" }))
+    await waitFor(() => expect(starts).toBe(1))
   }
 })

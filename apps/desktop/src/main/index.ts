@@ -192,6 +192,9 @@ supervisor.status.subscribe(() => {
   }
 })
 
+/** The one way to start the Agent Manager again: the menu's, and the page's Start. */
+const startAgentManager = () => runtime.runPromise(supervisor.start)
+
 const setMenu = () =>
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -201,7 +204,7 @@ const setMenu = () =>
         {
           // Each says in the status what went wrong; only a bug gets here.
           stopAgentManager: () => void runtime.runPromise(supervisor.stop).catch(console.error),
-          startAgentManager: () => void runtime.runPromise(supervisor.start).catch(console.error),
+          startAgentManager: () => void startAgentManager().catch(console.error),
           quit: () => app.quit()
         },
         app.isPackaged
@@ -251,6 +254,7 @@ if (!app.requestSingleInstanceLock()) {
     const unregister = registerDesktopIpc(ipcMain, {
       clientToken: () => runtime.runPromise(Effect.map(supervisor.token, Redacted.value)),
       status: () => supervisor.status.getSnapshot(),
+      startAgentManager,
       notify: noticesFor({
         windowFocused: () =>
           window !== undefined && !window.isDestroyed() && window.isVisible() && window.isFocused(),

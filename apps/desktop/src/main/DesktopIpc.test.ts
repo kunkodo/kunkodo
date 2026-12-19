@@ -17,7 +17,11 @@ const registered = (
   const badges: Array<number> = []
   const opened: string[] = []
   const copied: string[] = []
+  let starts = 0
   const dispose = registerDesktopIpc(fake.ipc, {
+    startAgentManager: async () => {
+      starts++
+    },
     clientToken: () => Promise.resolve("the-token"),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
@@ -30,7 +34,7 @@ const registered = (
       copied.push(text)
     }
   })
-  return { ...fake, notices, badges, opened, copied, dispose }
+  return { ...fake, notices, badges, opened, copied, dispose, starts: () => starts }
 }
 
 describe("registerDesktopIpc", () => {
@@ -135,9 +139,21 @@ describe("registerDesktopIpc", () => {
     expect(copied).toEqual(["one\ntwo"])
   })
 
+  it("starts the Agent Manager when the app's page asks, and for no other page", async () => {
+    const { invoke, starts } = registered()
+    for (const url of others)
+      await expect(invoke(url, channels.startAgentManager)).rejects.toThrow(
+        "Only the app's own page"
+      )
+    expect(starts()).toBe(0)
+    // What it takes is nothing: whatever comes with the request is ignored.
+    await invoke(app, channels.startAgentManager, "--inspect")
+    expect(starts()).toBe(1)
+  })
+
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels().length).toBe(7)
+    expect(registeredChannels().length).toBe(8)
     dispose()
     expect(registeredChannels()).toEqual([])
   })

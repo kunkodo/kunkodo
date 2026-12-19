@@ -6,6 +6,7 @@ import { RpcClient, type RpcClientError, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
 import { notifySafely } from "./notifySafely.ts"
+import type { RetryNow } from "./RetryNow.ts"
 import { cannotOpen, layerWebSocketProtocolNoDeps } from "./WebSocketProtocol.ts"
 
 export type Connection =
@@ -17,6 +18,8 @@ export interface AgentManagerOptions<E = never> {
   readonly url: string
   readonly token: ClientToken<E>
   readonly onConnection?: (connection: Connection) => void
+  /** Lets the host cut short the wait before the next attempt to connect. */
+  readonly retryNow?: RetryNow
 }
 
 /**
@@ -53,7 +56,8 @@ export class AgentManagerClient extends Context.Service<
   static readonly layerNoDeps = <E = never>({
     url,
     token,
-    onConnection
+    onConnection,
+    retryNow
   }: AgentManagerOptions<E>): Layer.Layer<
     AgentManagerClient,
     never,
@@ -79,7 +83,8 @@ export class AgentManagerClient extends Context.Service<
                 ) {
                   report({ status: "unproven", step: reason.cause.step })
                 } else report({ status: "retrying" })
-              })
+              }),
+            retryNow?.policy
           )
         ),
         Layer.provide(

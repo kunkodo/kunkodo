@@ -25,4 +25,6 @@ export interface PreloadApi {
   /** Calls `open` with a session's id when its notice is clicked; returns a function that stops. */
   readonly onOpenSession: (open: (sessionId: string) => void) => () => void
   readonly agentManagerStatus: Store<AgentManagerStatus>
+  /** Starts the Agent Manager, as the menu's Start Agent Manager does; how it went is in the status. */
+  readonly startAgentManager: () => Promise<void>
 }

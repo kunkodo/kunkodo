@@ -1215,6 +1215,27 @@ layer(TestManager, { buildPerTest: true })("SessionActors: config", (it) => {
     })
   )
 
+  it.effect("keeps the model the agent started on, and gives it to its next process", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      // Created without a model: the agent picks its own, and says which.
+      assert.strictEqual(agent.options.config.model, undefined)
+      agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
+      agent.emit({ type: "config_changed", config: { model: "opus-5.5", mode: "default" } })
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      assert.strictEqual((yield* manager.get(id)).config.model, "opus-5.5")
+      // Idle long enough, the process ends; the next prompt starts another.
+      yield* TestClock.adjust("10 minutes")
+      assert.isTrue(agent.closed)
+      const next = yield* startTurn(id, "two")
+      assert.strictEqual(next.options.nativeSessionId, "native_1")
+      assert.strictEqual(next.options.config.model, "opus-5.5")
+    })
+  )
+
   it.effect("records a change the agent made itself", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

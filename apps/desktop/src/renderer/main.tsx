@@ -38,6 +38,7 @@ if (root !== null)
       openExternal: kunkodo.openExternal,
       copyText: kunkodo.copyText,
       onOpenSession: kunkodo.onOpenSession,
-      agentManager: bridgedStore(kunkodo.agentManagerStatus)
+      agentManager: bridgedStore(kunkodo.agentManagerStatus),
+      startAgentManager: kunkodo.startAgentManager
     }
   })

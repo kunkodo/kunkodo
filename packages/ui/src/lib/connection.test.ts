@@ -11,7 +11,8 @@ describe("connectionProblem", () => {
   it("says what to do when the engineer stopped the Agent Manager", () => {
     const problem = connectionProblem({ status: "unproven", step: "token" }, { state: "stopped" })
     expect(problem?.title).toBe("The Agent Manager is stopped.")
-    expect(problem?.detail).toContain("Choose Start Agent Manager in the app's menu")
+    expect(problem?.detail).toContain("Start Agent Manager in the app's menu")
+    expect(problem?.action).toBe("start")
   })
 
   it("passes on why the main process has none, before the connection's own state", () => {
@@ -20,8 +21,21 @@ describe("connectionProblem", () => {
     ).toEqual({
       title: "The Agent Manager is not running.",
       detail: "Port 7420 is taken.",
-      bad: true
+      bad: true,
+      action: "start"
     })
+  })
+
+  it("offers to try again on a dropped connection, and nothing while one is on its way", () => {
+    expect(connectionProblem({ status: "retrying" }, undefined)?.action).toBe("retry")
+    expect(
+      connectionProblem(
+        { status: "unproven", step: "listener" },
+        { state: "running", version: "1" }
+      )?.action
+    ).toBe("retry")
+    expect(connectionProblem({ status: "connecting" }, undefined)?.action).toBeUndefined()
+    expect(connectionProblem({ status: "retrying" }, { state: "starting" })?.action).toBeUndefined()
   })
 
   it("says in plain words what a connection that is not live means", () => {

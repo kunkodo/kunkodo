@@ -1,4 +1,4 @@
-import { Effect, Layer } from "effect"
+import { Effect, Layer, type Schedule } from "effect"
 import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
 
@@ -49,9 +49,15 @@ export const makeWebSocket = <R = never>(url: string, subprotocols?: Subprotocol
 export const layerWebSocketProtocolNoDeps = <R = never>(
   url: string,
   subprotocols?: Subprotocols<R>,
-  onTransientError?: (error: RpcClientError.RpcClientError) => Effect.Effect<void>
+  onTransientError?: (error: RpcClientError.RpcClientError) => Effect.Effect<void>,
+  /** When to try again; Effect's own backoff when not given. */
+  retryPolicy?: Schedule.Schedule<unknown, Socket.SocketError>
 ): Layer.Layer<RpcClient.Protocol, never, Socket.WebSocketConstructor | R> =>
-  RpcClient.layerProtocolSocket({ retryTransientErrors: true, onTransientError }).pipe(
+  RpcClient.layerProtocolSocket({
+    retryTransientErrors: true,
+    onTransientError,
+    ...(retryPolicy === undefined ? {} : { retryPolicy })
+  }).pipe(
     Layer.provide(Layer.effect(Socket.Socket, makeWebSocket(url, subprotocols))),
     Layer.provide(RpcSerialization.layerJson)
   )

@@ -307,6 +307,21 @@ test("refuses to run when Codex keeps another reviewer, and reports another mode
     })
   }))
 
+test("names no model for a new thread, and gives a resumed one the model it was on", (codex, driver) =>
+  Effect.gen(function* () {
+    // A first start: Codex takes its own default, and says which.
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.ok(!("model" in (codex.sent("thread/start").at(-1) ?? {})))
+    // The process after: the model the session's config kept.
+    yield* Effect.scoped(
+      driver.open({ ...resume, config: { mode: "workspace", model: "gpt-5.5-codex" } })
+    )
+    assert.partialDeepStrictEqual(codex.sent("thread/resume").at(-1), {
+      threadId: thread,
+      model: "gpt-5.5-codex"
+    })
+  }))
+
 test("only a thread that is gone is a lost session", (codex, driver) =>
   Effect.gen(function* () {
     const gone = `no rollout found for thread id ${thread}`

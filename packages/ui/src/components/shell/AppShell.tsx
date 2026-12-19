@@ -114,7 +114,13 @@ export function AppShell() {
   useFocusOnNavigation()
   return (
     <ShellLayout
-      notice={<ConnectionNotice problem={problem} />}
+      notice={
+        <ConnectionNotice
+          problem={problem}
+          onStart={config.desktop?.startAgentManager}
+          onRetry={client.reconnect}
+        />
+      }
       sidebar={
         <Sidebar
           groups={groups}

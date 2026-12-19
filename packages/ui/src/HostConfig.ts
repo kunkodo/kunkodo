@@ -36,6 +36,12 @@ export interface DesktopCapabilities {
   readonly setBadge: (count: number) => void
   readonly agentManager: Store<AgentManagerStatus>
   /**
+   * Starts the Agent Manager again, as the app menu's Start Agent Manager
+   * does; resolves once that start has ended, however it went (see
+   * `agentManager`). Absent where the host cannot start one.
+   */
+  readonly startAgentManager?: () => Promise<void>
+  /**
    * Asks the engineer for a folder with the system's own dialog. Resolves to
    * its absolute path, or `undefined` when they cancel.
    */

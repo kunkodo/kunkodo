@@ -34,6 +34,7 @@ const api: PreloadApi = {
   notify: (notice) => ipcRenderer.send(channels.notify, notice),
   setBadge: (count) => ipcRenderer.send(channels.setBadge, count),
   pickFolder: () => ipcRenderer.invoke(channels.pickFolder),
+  startAgentManager: () => ipcRenderer.invoke(channels.startAgentManager),
   openExternal: (url) => ipcRenderer.invoke(channels.openExternal, url),
   copyText: (text) => ipcRenderer.invoke(channels.copyText, text),
   onOpenSession: (open) => {

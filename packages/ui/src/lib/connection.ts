@@ -10,6 +10,11 @@ export interface ConnectionProblem {
   readonly detail?: string
   /** Something is wrong (rather than on its way). */
   readonly bad: boolean
+  /**
+   * What the engineer can do from the notice, where the host lets them:
+   * start the Agent Manager that is not running, or try to reconnect now.
+   */
+  readonly action?: "start" | "retry"
 }
 
 const unproven: Record<Extract<Connection, { status: "unproven" }>["step"], string> = {
@@ -35,11 +40,17 @@ export const connectionProblem = (
       return {
         title: "The Agent Manager is stopped.",
         detail:
-          "Sessions, projects and settings need it. Choose Start Agent Manager in the app's menu to start it.",
-        bad: true
+          "Sessions, projects and settings need it. Start it here, or with Start Agent Manager in the app's menu.",
+        bad: true,
+        action: "start"
       }
     case "failed":
-      return { title: "The Agent Manager is not running.", detail: agentManager.problem, bad: true }
+      return {
+        title: "The Agent Manager is not running.",
+        detail: agentManager.problem,
+        bad: true,
+        action: "start"
+      }
     case "checking":
     case "starting":
       return { title: "Starting the Agent Manager…", bad: false }
@@ -62,13 +73,15 @@ export const connectionProblem = (
       return {
         title: "The Agent Manager does not answer.",
         detail: "Kunkodo keeps trying to reconnect. What you type is kept.",
-        bad: true
+        bad: true,
+        action: "retry"
       }
     case "unproven":
       return {
         title: "Kunkodo cannot connect to the Agent Manager.",
         detail: unproven[connection.step],
-        bad: true
+        bad: true,
+        action: "retry"
       }
   }
 }

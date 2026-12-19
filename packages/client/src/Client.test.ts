@@ -15,6 +15,7 @@ import { Deferred, Effect, Fiber, Queue, Redacted, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Connection } from "./AgentManagerClient.ts"
 import { FeedUnavailable, type WrapCollection } from "./Feed.ts"
+import { RetryNow } from "./RetryNow.ts"
 import { createClient, withPendingAnswer, PromptFailed } from "./Client.ts"
 import { fakeLayer, fakeManager, offline, projectId, summary, until } from "./test/FakeManager.ts"
 import {
@@ -583,6 +584,39 @@ describe("client lifecycle", () => {
         assert.strictEqual(client.projects.status, "cleaned-up")
         yield* Effect.flip(Effect.tryPromise(() => client.getAgentDefaults({ agent: "claude" })))
       })
+  )
+
+  it.effect("reconnects now when asked, and says how that attempt went", () =>
+    Effect.gen(function* () {
+      let report: ((next: Connection) => void) | undefined
+      const retryNow = new RetryNow()
+      let woken = 0
+      retryNow.now = () => {
+        woken++
+        return true
+      }
+      const layer = yield* fakeLayer()
+      const client = createClient(
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), retryNow },
+        undefined,
+        (options) => {
+          report = options.onConnection
+          return layer
+        }
+      )
+      yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
+      report?.({ status: "retrying" })
+      const first = client.reconnect()
+      assert.strictEqual(woken, 1)
+      report?.({ status: "retrying" })
+      assert.deepEqual(yield* Effect.promise(() => first), { status: "retrying" })
+      const second = client.reconnect()
+      report?.({ status: "live" })
+      assert.deepEqual(yield* Effect.promise(() => second), { status: "live" })
+      // Live already: nothing to do.
+      assert.deepEqual(yield* Effect.promise(() => client.reconnect()), { status: "live" })
+      assert.strictEqual(woken, 2)
+    })
   )
 
   it.effect("stops on SessionNotFound, and refuses to dispatch an action from a missing feed", () =>

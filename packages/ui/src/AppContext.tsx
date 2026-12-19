@@ -8,6 +8,7 @@ type Client = ReturnType<typeof createClient<never>>
 export type AppClient = Pick<
   Client,
   | "connection"
+  | "reconnect"
   | "listState"
   | "sessions"
   | "projects"

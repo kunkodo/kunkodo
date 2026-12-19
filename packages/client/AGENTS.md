@@ -42,6 +42,11 @@ backoff), so the package runs in browsers, Electron and Node alike.
   reports `retrying`. A token failure, malformed response or wrong proof gives
   `unproven` with its step. Keep retrying in both cases. Report each attempt
   once. Isolate subscribers and never log what they threw.
+- **Trying again now.** The transport retries on Effect's own backoff (500 ms,
+  growing, at most 5 s), with each wait cut short by `RetryNow` (its `policy` is
+  the protocol's `retryPolicy`). `client.reconnect()` ends the wait under way
+  and resolves with the next state reported; an attempt under way is waited for,
+  never doubled.
 - **Calls wait or fail, by what came before.** Until the first connection is
   there, calls wait. Once a connection has broken, calls fail at once with an
   `RpcClientError`, until there is another: Effect's client keeps the error of

@@ -33,6 +33,7 @@ import {
   type WrapCollection
 } from "./Feed.ts"
 import { notifySafely } from "./notifySafely.ts"
+import { RetryNow } from "./RetryNow.ts"
 import {
   pendingPrompt,
   permissionEntryId,
@@ -550,12 +551,19 @@ export function createClient<E>(
 ) {
   const reconnect = store(0)
   const connection = store<Connection>({ status: "connecting" })
+  const retryNow = options.retryNow ?? new RetryNow()
+  /** Those waiting for the outcome of a `reconnect`: the next state reported. */
+  const outcomes = new Set<(next: Connection) => void>()
   const runtime = ManagedRuntime.make(
     layer({
       ...options,
+      retryNow,
       onConnection(next) {
         const previous = connection.view.getSnapshot()
         connection.set(next)
+        const waiting = [...outcomes]
+        outcomes.clear()
+        for (const settle of waiting) settle(next)
         if (
           next.status === "live" &&
           previous.status !== "connecting" &&
@@ -572,6 +580,20 @@ export function createClient<E>(
   return {
     ...client,
     connection: connection.view,
+    /**
+     * Tries to connect now, rather than at the next backoff, and resolves
+     * with how that attempt went (the next state the transport reports). A
+     * live connection resolves at once; an attempt already under way is
+     * waited for, not doubled.
+     */
+    reconnect(): Promise<Connection> {
+      const now = connection.view.getSnapshot()
+      if (now.status === "live") return Promise.resolve(now)
+      return new Promise((resolve) => {
+        outcomes.add(resolve)
+        retryNow.now()
+      })
+    },
     async dispose() {
       try {
         await client.cleanup()

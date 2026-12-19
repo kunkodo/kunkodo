@@ -194,6 +194,8 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
       return found
     },
     connection: connection.store,
+    // The fake has no transport: trying again finds the connection as it is.
+    reconnect: async () => connection.store.getSnapshot(),
     listState: fixed({ status: options.list ?? "live", position: undefined }),
     projects: projects.collection as unknown as AppClient["projects"],
     sessions: sessions.collection as unknown as AppClient["sessions"],

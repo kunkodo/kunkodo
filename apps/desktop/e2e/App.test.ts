@@ -130,6 +130,16 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
     yield* click("start-agent-manager")
     yield* live(opened)
     assert.isTrue(yield* answers(place))
+
+    // Stopped again, and started from the page's notice: the same start as the menu's.
+    yield* click("stop-agent-manager")
+    yield* until(Effect.map(opened.shows("agent-manager"), (shown) => shown === "stopped"))
+    assert.isFalse(yield* answers(place))
+    yield* attempt("start it from the notice", () =>
+      opened.page.getByRole("button", { name: "Start Agent Manager" }).click({ timeout: 30_000 })
+    )
+    yield* live(opened)
+    assert.isTrue(yield* answers(place))
   })
 )
 

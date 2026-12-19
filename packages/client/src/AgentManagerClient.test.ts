@@ -24,6 +24,7 @@ import type * as NetAddress from "effect/net/NetAddress"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 import { TestClock } from "effect/testing"
 import { AgentManagerClient, type Connection, rpcUrl } from "./AgentManagerClient.ts"
+import { RetryNow } from "./RetryNow.ts"
 import { fakeListener } from "./test/FakeListener.ts"
 import { until } from "./test/FakeManager.ts"
 import { fakeWebSockets } from "./test/FakeWebSockets.ts"
@@ -176,6 +177,31 @@ describe("AgentManagerClient", () => {
         assert.deepEqual(states, [{ status: "retrying" }, { status: "unproven", step: "listener" }])
         assert.isEmpty(sockets.dialled)
       })
+  )
+
+  it.effect("tries again at once when asked, rather than at the next backoff", () =>
+    Effect.gen(function* () {
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      const retryNow = new RetryNow()
+      yield* Layer.build(
+        AgentManagerClient.layerNoDeps({
+          url,
+          token,
+          retryNow,
+          onConnection: (next) => states.push(next)
+        }).pipe(Layer.provide([FetchHttpClient.layer, sockets.layer]))
+      )
+      yield* until(() => states.length === 1)
+      // Without the clock moving: the engineer's Retry.
+      assert.isTrue(retryNow.now())
+      yield* until(() => states.length === 2)
+      assert.deepEqual(states, [{ status: "retrying" }, { status: "retrying" }])
+    }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, () =>
+        Promise.reject(new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }))
+      )
+    )
   )
 
   it.effect("retries a refused challenge connection before opening any WebSocket", () =>

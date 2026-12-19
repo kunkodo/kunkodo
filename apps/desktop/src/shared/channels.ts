@@ -8,6 +8,12 @@ export const channels = {
   clientToken: "kunkodo:client-token",
   /** invoke → the main process's status of the Agent Manager. */
   agentManagerStatus: "kunkodo:agent-manager-status",
+  /**
+   * invoke: start the Agent Manager again, as the menu's Start Agent Manager
+   * does; it resolves when that start has ended, however it went (the status
+   * says how).
+   */
+  startAgentManager: "kunkodo:start-agent-manager",
   /** main → page: the status changed. */
   agentManagerStatusChanged: "kunkodo:agent-manager-status-changed",
   /** send: a notice to show. */
