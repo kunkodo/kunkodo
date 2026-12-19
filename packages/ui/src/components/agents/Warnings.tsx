@@ -12,6 +12,8 @@ export interface AgentStatusWarningProps {
   /** Asks for the status again, as after the engineer fixed it. */
   readonly onCheckAgain?: (() => void) | undefined
   readonly checking?: boolean | undefined
+  /** Why no check can be made now, such as no connection. */
+  readonly unavailable?: string | undefined
 }
 
 /**
@@ -23,7 +25,8 @@ export function AgentStatusWarning({
   status,
   className,
   onCheckAgain,
-  checking = false
+  checking = false,
+  unavailable
 }: AgentStatusWarningProps) {
   const problem = agentProblem(status)
   if (problem === undefined) return null
@@ -38,8 +41,9 @@ export function AgentStatusWarning({
             type="button"
             variant="outline"
             size="xs"
-            disabled={checking}
+            disabled={checking || unavailable !== undefined}
             focusableWhenDisabled
+            title={unavailable}
             onClick={onCheckAgain}
           >
             <RefreshCw aria-hidden />
@@ -64,8 +68,9 @@ export function ModeOption({
   readonly standard?: boolean
 }) {
   return (
-    <span className="flex min-w-0 items-center gap-1.5">
-      <span className="truncate">
+    // Wraps rather than cuts the mark: a list is as narrow as its select.
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 whitespace-normal">
+      <span>
         {mode.name}
         {standard ? " (standard)" : ""}
       </span>

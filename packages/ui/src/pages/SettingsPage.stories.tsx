@@ -188,3 +188,26 @@ export const StatusUnknown = meta.story({
     ).toBeInTheDocument()
   }
 })
+
+export const CheckingStatus = meta.story({
+  args: {
+    agents: {
+      claude: { status: readyStatus.claude, options: claudeOptions, defaults: defaults.claude },
+      codex: {
+        status: { ...readyStatus.codex, loggedIn: false },
+        options: codexOptions,
+        defaults: defaults.codex,
+        checking: true
+      }
+    },
+    onRetry: fn()
+  },
+  async play({ canvas, args, userEvent }) {
+    const codex = within(canvas.getByRole("region", { name: "Codex" }))
+    // One check at a time: it waits for the one under way.
+    const check = codex.getByRole("button", { name: "Checking…" })
+    await expect(check).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(check)
+    await expect(args.onRetry).not.toHaveBeenCalled()
+  }
+})

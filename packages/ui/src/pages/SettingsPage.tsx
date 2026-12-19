@@ -1,6 +1,6 @@
 import type { AgentDefaults, AgentOptions, AgentStatus } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { useId, useState } from "react"
+import { useId } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
@@ -29,6 +29,8 @@ export interface AgentSettings {
   readonly defaults?: AgentDefaults | undefined
   /** Why the modes or the default could not be read. */
   readonly error?: unknown
+  /** Whether the status is being asked for. */
+  readonly checking?: boolean | undefined
 }
 
 export interface SettingsViewProps {
@@ -65,31 +67,28 @@ function AgentSection({
 }) {
   const id = useId()
   const { status, statusError, options, defaults, error } = settings
-  // A choice not saved yet outlives the page, until it is saved or undone.
-  const [chosen, setChosen, forget] = useDraft<string | undefined>(
-    `settings:${agent}:mode`,
-    undefined
-  )
-  const [pending, setPending] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [failure, setFailure] = useState<string | undefined>(undefined)
+  // The section's state outlives the page, as a save does: a choice not saved
+  // yet, and a save under way (its token), with how it ended.
+  const [state, setState] = useDraft<SectionState>(`settings:${agent}`, idle)
+  const { chosen, saving, saved = false, failure } = state
+  const pending = saving !== undefined
   const modes = options?.modes ?? []
   const selected = chosen ?? defaults?.mode
   const mode = modes.find((m) => m.id === selected)
   const changed = defaults !== undefined && selected !== undefined && selected !== defaults.mode
   const save = async () => {
     if (selected === undefined || !changed || pending || unavailable !== undefined) return
-    setPending(true)
-    setSaved(false)
-    setFailure(undefined)
+    const token = crypto.randomUUID()
+    // The select is locked meanwhile: what shows is what was sent.
+    setState({ chosen: selected, saving: token })
+    /** Ends this save only: a later one, or a newer choice, is left alone. */
+    const settle = (next: SectionState) =>
+      setState((current) => (current.saving === token ? next : current))
     try {
       await onSetDefaultMode(agent, selected)
-      forget()
-      setSaved(true)
+      settle({ saved: true })
     } catch (cause) {
-      setFailure(describeError(cause, configValueName(options)))
-    } finally {
-      setPending(false)
+      settle({ chosen: selected, failure: describeError(cause, configValueName(options)) })
     }
   }
   const name = agentName(agent)
@@ -112,7 +111,13 @@ function AgentSection({
         </p>
       </div>
       {status === undefined ? null : (
-        <AgentStatusWarning agent={agent} status={status} onCheckAgain={retry(onRetry, agent)} />
+        <AgentStatusWarning
+          agent={agent}
+          status={status}
+          onCheckAgain={retry(onRetry, agent)}
+          checking={settings.checking}
+          unavailable={unavailable}
+        />
       )}
       {error === undefined && statusError === undefined ? null : (
         <Alert variant="destructive">
@@ -134,10 +139,8 @@ function AgentSection({
           <Select
             value={selected ?? null}
             onValueChange={(value) => {
-              if (value === null) return
-              setSaved(false)
-              setFailure(undefined)
-              setChosen(value === defaults?.mode ? undefined : value)
+              if (value === null || pending) return
+              setState(value === defaults?.mode ? idle : { chosen: value })
             }}
             items={modes.map((m) => ({ value: m.id, label: m.name }))}
             // Locked while saving: what is shown is what was sent.
@@ -187,6 +190,16 @@ function AgentSection({
     </section>
   )
 }
+
+interface SectionState {
+  readonly chosen?: string
+  /** The token of the save under way. */
+  readonly saving?: string
+  readonly saved?: boolean
+  readonly failure?: string
+}
+
+const idle: SectionState = {}
 
 const retry = (onRetry: SettingsViewProps["onRetry"], agent: KnownAgent) =>
   onRetry === undefined ? undefined : () => onRetry(agent)
@@ -238,6 +251,7 @@ export function SettingsPage() {
         {
           status: status?.data as AgentStatus | undefined,
           statusError: status?.error ?? undefined,
+          checking: status?.isFetching ?? false,
           options: options?.data as AgentOptions | undefined,
           defaults: defaults?.data as AgentDefaults | undefined,
           error: options?.error ?? defaults?.error ?? undefined
@@ -250,10 +264,14 @@ export function SettingsPage() {
       agents={settings}
       unavailable={unavailable}
       onRetry={(agent) =>
-        void queryClient.refetchQueries({
-          queryKey: ["agent", agent],
-          predicate: (query) => query.state.status === "error" || query.queryKey[2] === "status"
-        })
+        void queryClient.refetchQueries(
+          {
+            queryKey: ["agent", agent],
+            predicate: (query) => query.state.status === "error" || query.queryKey[2] === "status"
+          },
+          // A check under way is joined, not started again.
+          { cancelRefetch: false }
+        )
       }
       onSetDefaultMode={async (agent, mode) => {
         const updated = await client.setAgentDefaultMode({ agent, mode })

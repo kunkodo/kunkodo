@@ -200,12 +200,20 @@ function ProjectItem({
   useLayoutEffect(() => {
     if (confirming) keepButton.current?.focus()
   }, [confirming])
+  // The Agent Manager refuses to remove a project with open sessions.
+  const blocked =
+    unavailable ??
+    (openSessions === 0
+      ? undefined
+      : `Close its ${openSessions === 1 ? "open session" : `${openSessions} open sessions`} first.`)
   const cancel = () => {
     setConfirming(false)
     // Back where the engineer started.
     removeButton.current?.focus()
   }
   const remove = async () => {
+    // A session opened, or the connection dropped, since the question was asked.
+    if (blocked !== undefined || pending) return
     setPending(true)
     setError(undefined)
     try {
@@ -219,12 +227,6 @@ function ProjectItem({
       setPending(false)
     }
   }
-  // The Agent Manager refuses to remove a project with open sessions.
-  const blocked =
-    unavailable ??
-    (openSessions === 0
-      ? undefined
-      : `Close its ${openSessions === 1 ? "open session" : `${openSessions} open sessions`} first.`)
   return (
     <li className="flex flex-col gap-2 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -296,8 +298,9 @@ function ProjectItem({
           <Button
             variant="destructive"
             size="sm"
-            disabled={pending}
+            disabled={pending || blocked !== undefined}
             focusableWhenDisabled
+            aria-describedby={blocked === undefined ? undefined : `${id}-blocked`}
             onClick={() => void remove()}
           >
             {pending ? "Removing…" : "Remove project"}

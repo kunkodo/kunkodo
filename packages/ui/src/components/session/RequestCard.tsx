@@ -8,8 +8,9 @@ import type {
   QuestionOutcome
 } from "@kunkodo/protocol"
 import { Schema } from "effect"
-import { useEffect, useId } from "react"
+import { useId } from "react"
 import { useDraft } from "../../AppMemory.tsx"
+import { questionDraftKey } from "../../lib/memory.ts"
 import {
   answerEntry,
   permissionLabel,
@@ -24,7 +25,10 @@ import { OtherArguments, RawText, showsPatch, ToolContents, ToolInput } from "./
 interface RequestProps {
   readonly pending: readonly PendingAction[]
   readonly feedback?: AnswerFeedback | undefined
+  /** Nothing can be answered: the session is closed. */
   readonly disabled?: boolean | undefined
+  /** Nothing can be sent now, as without a connection; answers can still be begun. */
+  readonly blocked?: boolean | undefined
 }
 
 function RequestStatus({
@@ -59,6 +63,7 @@ export function PermissionCard({
   pending,
   feedback,
   disabled,
+  blocked,
   modes,
   onAnswer
 }: RequestProps & {
@@ -146,7 +151,7 @@ export function PermissionCard({
                   loosens &&
                     "border-amber-600 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900"
                 )}
-                disabled={disabled}
+                disabled={disabled || blocked}
                 onClick={(event) => {
                   event.currentTarget.closest("section")?.focus({ preventScroll: true })
                   onAnswer({ outcome: "selected", optionId: option.optionId })
@@ -285,6 +290,7 @@ export function QuestionCard({
   pending,
   feedback,
   disabled,
+  blocked,
   onAnswer
 }: RequestProps & {
   readonly entry: QuestionEntry
@@ -293,15 +299,12 @@ export function QuestionCard({
   const id = useId()
   const { questions } = entry.request
   // Kept above the page, so that leaving the session and coming back finds
-  // the answers begun; forgotten once the request is resolved.
-  const [drafts, setDrafts, forgetDrafts] = useDraft<Readonly<Record<number, Draft>>>(
-    `question:${entry.request.id}`,
+  // the answers begun; the shell forgets them once the session has no question
+  // waiting (`cleanMemory`).
+  const [drafts, setDrafts] = useDraft<Readonly<Record<number, Draft>>>(
+    questionDraftKey(entry.request.sessionId, entry.request.id),
     noDrafts
   )
-  const resolved = entry.resolution !== undefined
-  useEffect(() => {
-    if (resolved) forgetDrafts()
-  }, [resolved, forgetDrafts])
   const { entry: shown, status } = answerEntry(entry, pending, feedback)
   const outcome = shown.resolution?.outcome
   const [first, ...rest] = questions.map((question, i) => {
@@ -319,7 +322,7 @@ export function QuestionCard({
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault()
-            if (valid && !disabled) {
+            if (valid && !disabled && !blocked) {
               event.currentTarget.closest("section")?.focus({ preventScroll: true })
               onAnswer({ outcome: "answered", answers: [first, ...rest] })
             }
@@ -335,14 +338,14 @@ export function QuestionCard({
             />
           ))}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={!valid || disabled}>
+            <Button type="submit" size="sm" disabled={!valid || disabled || blocked}>
               {questions.length === 1 ? "Send answer" : "Send answers"}
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={disabled}
+              disabled={disabled || blocked}
               onClick={(event) => {
                 event.currentTarget.closest("section")?.focus({ preventScroll: true })
                 onAnswer({ outcome: "cancelled" })

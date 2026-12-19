@@ -76,7 +76,10 @@ export function SessionHeader({
   useLayoutEffect(() => {
     if (editor !== undefined) {
       // Into the editor: its field, or the choice that changes nothing.
-      form.current?.querySelector<HTMLElement>("input, select, [data-keep]")?.focus()
+      // A select still waiting for the agent's options is disabled: then "Keep unchanged".
+      form.current
+        ?.querySelector<HTMLElement>("input:not(:disabled), select:not(:disabled), [data-keep]")
+        ?.focus()
       return
     }
     if (!opener.current) return
@@ -88,7 +91,8 @@ export function SessionHeader({
   }, [editor])
   // The name being typed outlives switching to another action, until saved or dropped.
   const [renameDraft, setRenameDraft] = useState<string>()
-  const [configDraft, setConfigDraft] = useState("")
+  // Unset: the value in effect, which is known only once the options are.
+  const [chosenValue, setChosenValue] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
   const { config, checkout } = session
@@ -104,7 +108,7 @@ export function SessionHeader({
     editor === "model"
       ? options?.models.map((model) => ({
           id: model.id,
-          name: model === fallbackModel ? defaultModelLabel(options) : model.name,
+          name: model === fallbackModel ? defaultModelLabel(options, session.agent) : model.name,
           description: model.description
         }))
       : options?.modes.map((mode) => ({
@@ -113,6 +117,7 @@ export function SessionHeader({
           description: mode.description
         }))
   const current = editor === "model" ? currentModel : config.mode
+  const configDraft = chosenValue ?? current
   const chosenMode =
     editor === "mode" ? options?.modes.find((mode) => mode.id === configDraft) : undefined
   const running = activity === "working" || activity === "needs-input"
@@ -122,8 +127,7 @@ export function SessionHeader({
     if (busy) return
     opener.current = button
     setFailure(undefined)
-    if (next === "model") setConfigDraft(currentModel)
-    if (next === "mode") setConfigDraft(config.mode)
+    setChosenValue(undefined)
     setEditor(next === editor ? undefined : next)
     if ((next === "mode" || next === "model") && optionsError !== undefined) onOptions()
   }
@@ -239,7 +243,7 @@ export function SessionHeader({
           disabled={closed || unavailable !== undefined}
           onClick={(event) => choose(event.currentTarget, "model")}
         >
-          Model: {modelName(options, config.model)}
+          Model: {modelName(options, config.model, session.agent)}
         </Button>
         <Button
           {...actionProps}
@@ -281,7 +285,10 @@ export function SessionHeader({
               <span>Session name</span>
               <Input
                 value={renameValue}
-                onChange={(event) => setRenameDraft(event.currentTarget.value)}
+                onChange={(event) => {
+                  setFailure(undefined)
+                  setRenameDraft(event.currentTarget.value)
+                }}
                 required
                 readOnly={busy}
               />
@@ -296,13 +303,16 @@ export function SessionHeader({
                 id={selectId}
                 value={configDraft}
                 disabled={busy || items === undefined || closed}
-                onChange={(event) => setConfigDraft(event.currentTarget.value)}
+                onChange={(event) => {
+                  setFailure(undefined)
+                  setChosenValue(event.currentTarget.value)
+                }}
                 className="block w-full rounded border bg-background px-2 py-1.5"
               >
                 {!items?.some(({ id }) => id === configDraft) && (
                   <option value={configDraft} disabled>
                     {editor === "model"
-                      ? modelName(options, configDraft || undefined)
+                      ? modelName(options, configDraft || undefined, session.agent)
                       : modeName(options, configDraft)}
                   </option>
                 )}

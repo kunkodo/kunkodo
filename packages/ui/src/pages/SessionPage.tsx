@@ -13,6 +13,7 @@ import { useParams } from "@tanstack/react-router"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
 import { useAppMemory, useKeyed } from "../AppMemory.tsx"
+import { connectionNoticeId } from "../components/connection/ConnectionNotice.tsx"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
@@ -37,12 +38,15 @@ export type SessionShown = "session" | "loading" | "missing"
 export function SessionView({
   children,
   shown,
-  note
+  note,
+  onRetry
 }: {
   readonly children?: ReactNode
   readonly shown: SessionShown
   /** Why it is still loading, when that is more than waiting. */
   readonly note?: string | undefined
+  /** Asks the Agent Manager for the session again, after that failed. */
+  readonly onRetry?: (() => void) | undefined
 }) {
   return (
     <div data-session-page={shown} className="contents">
@@ -51,7 +55,15 @@ export function SessionView({
       ) : shown === "missing" ? (
         <Page title="No such session" description="The Agent Manager has no session by this id." />
       ) : (
-        <Page title="Loading the session…" description={note} />
+        <Page title="Loading the session…" description={note}>
+          {note === undefined || onRetry === undefined ? null : (
+            <div>
+              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            </div>
+          )}
+        </Page>
       )}
     </div>
   )
@@ -77,7 +89,8 @@ export function SessionLayout({
     <div className="flex h-full min-h-0 flex-col">
       {header}
       {status}
-      <div data-slot="session-transcript" className="flex min-h-40 flex-1 flex-col">
+      {/* 200px: 160 for reading, and the transcript's row of controls (37px). */}
+      <div data-slot="session-transcript" className="flex min-h-50 flex-1 flex-col">
         {transcript}
       </div>
       {footer}
@@ -240,7 +253,9 @@ function SessionChat({
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={reloading}
+                disabled={reloading || unavailable !== undefined}
+                focusableWhenDisabled
+                aria-describedby={unavailable === undefined ? undefined : connectionNoticeId}
                 onClick={() => void reload()}
               >
                 Retry transcript
@@ -263,7 +278,9 @@ function SessionChat({
           pending={pending}
           feedback={feedback}
           options={options.data}
-          disabled={closed || status !== "live" || unavailable !== undefined}
+          agent={session.agent}
+          disabled={closed}
+          blocked={status !== "live" || unavailable !== undefined}
           onPermission={(entry, outcome) => void permission(entry, outcome)}
           onQuestion={(entry, outcome) => void question(entry, outcome)}
         />
@@ -343,10 +360,6 @@ export function SessionPage() {
   const { projects } = useProjects()
   const listed = sessions.find((candidate) => candidate.id === sessionId)
   const created = useKeyed(memory?.created, sessionId)
-  useEffect(() => {
-    // The list has it now, and keeps it up to date.
-    if (listed !== undefined && created !== undefined) memory?.created.set(sessionId, undefined)
-  }, [listed, created, memory, sessionId])
   const asked = useQuery({
     queryKey: ["session", sessionId],
     queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
@@ -369,7 +382,7 @@ export function SessionPage() {
     document.querySelector<HTMLElement>(`[data-session-page="${shown}"] h1`)?.focus()
   }, [shown])
   return (
-    <SessionView shown={shown} note={note}>
+    <SessionView shown={shown} note={note} onRetry={() => void asked.refetch()}>
       {session && <SessionChat key={session.id} session={session} project={project} />}
     </SessionView>
   )

@@ -2,7 +2,7 @@ import type { AgentStatus } from "@kunkodo/protocol"
 import { QueryClient } from "@tanstack/react-query"
 import { describe, expect, it } from "vitest"
 import { readyStatus } from "../test/fixtures.ts"
-import { recheckUnready } from "./useAgentStatus.ts"
+import { recheckAgents, recheckUnready } from "./useAgentStatus.ts"
 
 const missing: AgentStatus = { found: false, requiredVersion: "0.177.4", loggedIn: false }
 
@@ -43,5 +43,22 @@ describe("recheckUnready", () => {
     })
     recheckUnready(queryClient)
     expect(asked).toEqual(["claude"])
+  })
+})
+
+describe("rechecking while a check runs", () => {
+  it("joins the check under way instead of starting another", async () => {
+    let answers = 0
+    const { queryClient, asked } = await checked({
+      claude: async () => readyStatus.claude,
+      // The first answer comes; the next ones take a while.
+      codex: () => (answers++ === 0 ? Promise.resolve(missing) : new Promise(() => {}))
+    })
+    // Three focus events in a row, and Check again.
+    recheckUnready(queryClient)
+    recheckUnready(queryClient)
+    recheckUnready(queryClient)
+    void recheckAgents(queryClient)
+    expect(asked.filter((agent) => agent === "codex")).toEqual(["codex"])
   })
 })

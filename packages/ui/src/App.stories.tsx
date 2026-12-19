@@ -220,18 +220,22 @@ export const JustCreated = meta.story({
   }
 })
 
+let asks = 0
 export const SessionNotListedYet = meta.story({
-  render: () =>
-    app(`/sessions/${sessionId(5)}`, {
+  render: () => {
+    asks = 0
+    return app(`/sessions/${sessionId(5)}`, {
       projects,
       sessions,
       calls: {
         getSession: async () => {
+          asks++
           throw { _tag: "RpcClientError" }
         }
       }
-    }).element,
-  async play({ canvas }) {
+    }).element
+  },
+  async play({ canvas, userEvent }) {
     const loading = await canvas.findByRole("heading", { name: "Loading the session…" })
     // Not known to be missing: the Agent Manager could not be asked.
     await waitFor(() =>
@@ -240,6 +244,9 @@ export const SessionNotListedYet = meta.story({
       )
     )
     await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
+    // Not a dead end.
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(asks).toBe(2))
   }
 })
 
@@ -289,6 +296,89 @@ export const LeftWhileCreating = meta.story({
     await new Promise((resolve) => setTimeout(resolve, 300))
     await expect(canvas.getByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument()
     await expect(canvas.queryByRole("heading", { name: "Made meanwhile" })).toBeNull()
+  }
+})
+
+let saving: PromiseWithResolvers<void> | undefined
+export const SavingWhileAway = meta.story({
+  render: () =>
+    app("/settings", {
+      projects,
+      sessions,
+      calls: {
+        setAgentDefaultMode: async ({ mode }) => {
+          saving = Promise.withResolvers()
+          await saving.promise
+          return { mode, standardMode: "workspace" }
+        }
+      }
+    }).element,
+  async play({ canvas, canvasElement, userEvent }) {
+    const page = within(canvasElement.ownerDocument.body)
+    const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
+    const select = () => codex().getByRole("combobox", { name: "Default mode" })
+    await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
+    await userEvent.click(select())
+    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(codex().getByRole("button", { name: "Save" }))
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await canvas.findByRole("heading", { name: "Settings", level: 1 })
+    // Still saving, and locked: no newer choice for the answer to overwrite.
+    await expect(codex().getByRole("button", { name: "Saving…" })).toBeInTheDocument()
+    await expect(select()).toBeDisabled()
+    saving?.resolve()
+    await expect(await codex().findByText("Saved.")).toBeInTheDocument()
+    await expect(select()).toHaveTextContent("Read only")
+    // A choice after the answer stays.
+    await userEvent.click(select())
+    await userEvent.click(await page.findByRole("option", { name: /^Workspace, never ask/ }))
+    await expect(select()).toHaveTextContent("Workspace, never ask")
+    await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
+  }
+})
+
+let again: (ReturnType<typeof app> & { finish: () => void }) | undefined
+export const SameFormOpenedAgain = meta.story({
+  render: () => {
+    const answer = Promise.withResolvers<void>()
+    const opened = app(`/projects/${projectId(1)}/new`, {
+      projects,
+      sessions,
+      calls: {
+        createSession: async () => {
+          await answer.promise
+          const {
+            pendingPermissions: _p,
+            pendingQuestions: _q,
+            ...made
+          } = session(5, { title: "The first" })
+          return made
+        }
+      }
+    })
+    again = { ...opened, finish: () => answer.resolve() }
+    return opened.element
+  },
+  async play({ canvas, userEvent }) {
+    if (again === undefined) throw new Error("The story has not rendered.")
+    const start = await canvas.findByRole("button", { name: "Start Claude session" })
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(start)
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await canvas.findByRole("heading", { name: "Settings", level: 1 })
+    // Back to a new form, at the same address, for another session.
+    await userEvent.click(canvas.getByRole("link", { name: "New session in kunkodo" }))
+    const title = await canvas.findByRole("textbox", { name: "Title (optional)" })
+    await userEvent.type(title, "The second")
+    again.finish()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    // The first form's answer does not take the engineer away from this one.
+    await expect(canvas.getByRole("heading", { name: "New session", level: 1 })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Title (optional)" })).toHaveValue(
+      "The second"
+    )
   }
 })
 

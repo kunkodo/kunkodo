@@ -3,6 +3,7 @@ import type { UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
 import { expect, fn, waitFor } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
+import { AppMemoryProvider } from "../../AppMemory.tsx"
 import { Composer } from "./Composer.tsx"
 
 const meta = preview.meta({
@@ -116,5 +117,77 @@ export const Accepted = meta.story({
     // Gone once the transcript has it, without another keystroke.
     await userEvent.click(canvas.getByRole("button", { name: "Transcript shows it" }))
     await expect(canvas.getByRole("status")).toHaveTextContent("")
+  }
+})
+
+/** The composer, in the page's memory, as a session page left and opened again. */
+function LeaveAndReturn(props: React.ComponentProps<typeof Composer>) {
+  const [open, setOpen] = useState(true)
+  return (
+    <AppMemoryProvider>
+      {open ? <Composer {...props} /> : <p>Another session</p>}
+      <button type="button" onClick={() => setOpen(!open)}>
+        {open ? "Leave" : "Return"}
+      </button>
+    </AppMemoryProvider>
+  )
+}
+
+let reply: PromiseWithResolvers<{ confirmation: "confirmed" }> | undefined
+const slow = fn(() => {
+  reply = Promise.withResolvers()
+  return reply.promise
+})
+
+export const SendingWhileAway = meta.story({
+  args: { onPrompt: slow },
+  render: (args) => <LeaveAndReturn {...args} />,
+  async play({ canvas, userEvent }) {
+    slow.mockClear()
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Only once{Enter}")
+    await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Return" }))
+    // Still being sent: shown so, and not sent again.
+    const field = canvas.getByRole("textbox", { name: "Prompt" })
+    await expect(field).toHaveValue("Only once")
+    await expect(field).toHaveAttribute("readonly")
+    await expect(canvas.getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await userEvent.click(field)
+    await userEvent.keyboard("{Enter}")
+    await expect(slow).toHaveBeenCalledOnce()
+    reply?.resolve({ confirmation: "confirmed" })
+    await waitFor(() => expect(field).toHaveValue(""))
+  }
+})
+
+let failing: PromiseWithResolvers<never> | undefined
+const lost = fn((_input: { idempotencyKey: string }) => {
+  failing = Promise.withResolvers()
+  return failing.promise
+})
+
+export const FailedWhileAway = meta.story({
+  args: { onPrompt: lost },
+  render: (args) => <LeaveAndReturn {...args} />,
+  async play({ canvas, userEvent }) {
+    lost.mockClear()
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "The first{Enter}")
+    await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Return" }))
+    // The prompt sent cannot be edited under its key.
+    const field = canvas.getByRole("textbox", { name: "Prompt" })
+    await userEvent.type(field, " and more")
+    await expect(field).toHaveValue("The first")
+    const key = lost.mock.calls[0]?.[0].idempotencyKey ?? ""
+    failing?.reject(new PromptFailed({ cause: { _tag: "RpcClientError" }, idempotencyKey: key }))
+    await userEvent.click(await canvas.findByRole("button", { name: "Retry prompt" }))
+    // The same text under the same key: nothing new hides behind a key already used.
+    await expect(lost).toHaveBeenLastCalledWith({
+      prompt: [{ type: "text", text: "The first" }],
+      idempotencyKey: key
+    })
   }
 })

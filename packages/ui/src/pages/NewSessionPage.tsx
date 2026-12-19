@@ -6,8 +6,8 @@ import type {
   SessionId
 } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
-import { type FormEvent, useId, useState } from "react"
+import { useNavigate, useParams } from "@tanstack/react-router"
+import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
@@ -63,8 +63,12 @@ export interface NewSession {
 export interface NewSessionFormProps {
   readonly project: Project
   readonly choices: Readonly<Record<KnownAgent, AgentChoices>>
-  /** Creates the session; rejects with the Agent Manager's refusal. */
-  readonly onCreate: (session: NewSession) => Promise<unknown>
+  /**
+   * Creates the session; rejects with the Agent Manager's refusal. `shown`
+   * says whether this form is still on screen: not when the engineer left it,
+   * even for another form of the same project at the same address.
+   */
+  readonly onCreate: (session: NewSession, shown: () => boolean) => Promise<unknown>
   /** Asks again for what could not be read of an agent: its status, modes, models or default. */
   readonly onRetry?: ((agent: KnownAgent) => void) | undefined
   /** Asks again for both agents' status, as after the engineer installed one or logged in. */
@@ -107,6 +111,9 @@ const unchosen: Selection = { model: null }
 /** Whether the agent may be able to start a session: ready, or not known yet. */
 const mayStart = ({ status }: AgentChoices) => status === undefined || agentReady(status)
 
+/** Whether the agent is known to be able to start a session. */
+const isReady = ({ status }: AgentChoices) => status !== undefined && agentReady(status)
+
 function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }) {
   if (onRetry === undefined) return null
   return (
@@ -135,7 +142,16 @@ export function NewSessionForm({
   unavailable
 }: NewSessionFormProps) {
   const id = useId()
+  // Set by the engineer, or fixed at the first thing they change in the form:
+  // from then on a status read cannot move them to another agent.
   const [chosenAgent, setChosenAgent] = useState<KnownAgent | undefined>(undefined)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // Each agent's own, so that switching agent and back finds them again.
   const [selections, setSelections] = useState<Readonly<Record<string, Selection>>>({})
   const [checkout, setCheckout] = useState<"worktree" | "shared">("worktree")
@@ -144,10 +160,19 @@ export function NewSessionForm({
   const [error, setError] = useState<string | undefined>(undefined)
 
   // The engineer's choice while it can start; else the first that may.
+  // Until then the first known to be ready, else the first that may be.
   const agent: KnownAgent =
     chosenAgent !== undefined && mayStart(choices[chosenAgent])
       ? chosenAgent
-      : (agents.find((candidate) => mayStart(choices[candidate])) ?? chosenAgent ?? agents[0])
+      : (agents.find((candidate) => isReady(choices[candidate])) ??
+        agents.find((candidate) => mayStart(choices[candidate])) ??
+        chosenAgent ??
+        agents[0])
+  /** The engineer changed something: the agent shown is theirs now. */
+  const touch = () => {
+    setError(undefined)
+    setChosenAgent((before) => before ?? agent)
+  }
   const { status, statusError, options, optionsError, defaults, defaultsError } = choices[agent]
   const { model, mode } = selections[agent] ?? unchosen
   const modes = options?.modes ?? []
@@ -188,11 +213,11 @@ export function NewSessionForm({
   const modelDescription =
     model === null
       ? (defaultEntry?.description ??
-        `The model ${agentName(agent)} uses when none is named: its own setting, or else its recommended one.`)
+        `The model your own ${agentName(agent)} settings choose, or else its recommended one.`)
       : models.find((m) => m.id === model)?.description
 
   const select = (next: Partial<Selection>) => {
-    setError(undefined)
+    touch()
     setSelections((before) => ({ ...before, [agent]: { ...(before[agent] ?? unchosen), ...next } }))
   }
   const submit = async (event: FormEvent) => {
@@ -202,13 +227,16 @@ export function NewSessionForm({
     setError(undefined)
     const trimmed = title.trim()
     try {
-      await onCreate({
-        agent,
-        checkout,
-        ...(model === null ? {} : { model }),
-        mode: chosenMode.id,
-        ...(trimmed.length === 0 ? {} : { title: trimmed })
-      })
+      await onCreate(
+        {
+          agent,
+          checkout,
+          ...(model === null ? {} : { model }),
+          mode: chosenMode.id,
+          ...(trimmed.length === 0 ? {} : { title: trimmed })
+        },
+        () => mounted.current
+      )
     } catch (cause) {
       setError(describeError(cause, configValueName(options)))
       setPending(false)
@@ -255,6 +283,7 @@ export function NewSessionForm({
               status={known}
               onCheckAgain={onCheckAgain}
               checking={checking}
+              unavailable={unavailable}
             />
           )
         })}
@@ -288,7 +317,7 @@ export function NewSessionForm({
             value={model}
             onValueChange={(value) => select({ model: value })}
             items={[
-              { value: null, label: defaultModelLabel(options) },
+              { value: null, label: defaultModelLabel(options, agent) },
               ...models.map((m) => ({ value: m.id, label: m.name }))
             ]}
             disabled={options === undefined || pending}
@@ -297,7 +326,7 @@ export function NewSessionForm({
               <SelectValue />
             </SelectTrigger>
             <SelectContent aria-labelledby={`${id}-model-label`}>
-              <SelectItem value={null}>{defaultModelLabel(options)}</SelectItem>
+              <SelectItem value={null}>{defaultModelLabel(options, agent)}</SelectItem>
               {models.map((m) => (
                 <SelectItem key={m.id} value={m.id}>
                   {m.name}
@@ -353,7 +382,7 @@ export function NewSessionForm({
           aria-labelledby={`${id}-checkout-label`}
           value={checkout}
           onValueChange={(value) => {
-            setError(undefined)
+            touch()
             setCheckout(value as "worktree" | "shared")
           }}
           disabled={pending}
@@ -385,7 +414,7 @@ export function NewSessionForm({
           id={`${id}-title`}
           value={title}
           onChange={(event) => {
-            setError(undefined)
+            touch()
             setTitle(event.target.value)
           }}
           readOnly={pending}
@@ -484,7 +513,6 @@ export function NewSessionPage() {
   const { client } = useApp()
   const memory = useAppMemory()
   const queryClient = useQueryClient()
-  const router = useRouter()
   const { projectId } = useParams({ from: "/projects/$projectId/new" })
   const { projects, ready } = useProjects()
   const navigate = useNavigate()
@@ -502,20 +530,22 @@ export function NewSessionPage() {
       unavailable={unavailable}
       onCheckAgain={() => void recheckAgents(queryClient)}
       onRetry={(agent) =>
-        void queryClient.refetchQueries({
-          queryKey: ["agent", agent],
-          predicate: (query) => query.state.status === "error"
-        })
+        void queryClient.refetchQueries(
+          {
+            queryKey: ["agent", agent],
+            predicate: (query) => query.state.status === "error"
+          },
+          { cancelRefetch: false }
+        )
       }
-      onCreate={async (input) => {
+      onCreate={async (input, shown) => {
         if (project === undefined) return
-        const from = router.state.location.href
         try {
           const session = await client.createSession({ projectId: project.id, ...input })
           // Shown at once, before the list brings it (`SessionPage`).
           memory?.created.set(session.id, session)
-          // Only from the form: the engineer may have gone elsewhere meanwhile.
-          if (router.state.location.href !== from) return
+          // Only from the form that asked: the engineer may have left it meanwhile.
+          if (!shown()) return
           await navigate({
             to: "/sessions/$sessionId",
             params: { sessionId: session.id satisfies SessionId }

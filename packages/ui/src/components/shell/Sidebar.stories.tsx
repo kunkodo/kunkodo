@@ -149,3 +149,17 @@ export const Untitled = meta.story({
     groups: groupSessions([project(1, { name: "kunkodo" })], [untitled])
   }
 })
+
+export const CheckAgainOffline = meta.story({
+  args: {
+    agentWarnings: warnings,
+    onCheckAgents: fn(),
+    checkUnavailable: "Not connected to the Agent Manager."
+  },
+  async play({ canvas, args, userEvent }) {
+    const check = canvas.getByRole("button", { name: "Check again" })
+    await expect(check).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(check)
+    await expect(args.onCheckAgents).not.toHaveBeenCalled()
+  }
+})

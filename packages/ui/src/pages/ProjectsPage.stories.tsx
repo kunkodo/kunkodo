@@ -1,4 +1,5 @@
 import { NotGitRepository, ProjectHasOpenSessions } from "@kunkodo/protocol"
+import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { project, projectId } from "../test/fixtures.ts"
@@ -208,3 +209,36 @@ export const FolderPicker = meta.story({
 export const NoProjects = meta.story({ args: { projects: [] } })
 
 export const Loading = meta.story({ args: { projects: [], ready: false } })
+
+/** The page, with a button that opens a session in the website project meanwhile. */
+function SessionOpensMeanwhile(props: React.ComponentProps<typeof ProjectsView>) {
+  const [open, setOpen] = useState(0)
+  return (
+    <>
+      <ProjectsView
+        {...props}
+        projects={[
+          {
+            project: project(2, { name: "website", path: "/Users/engineer/code/website" }),
+            openSessions: open
+          }
+        ]}
+      />
+      <button type="button" onClick={() => setOpen(1)}>
+        A session opens
+      </button>
+    </>
+  )
+}
+
+export const BlockedWhileConfirming = meta.story({
+  render: (args) => <SessionOpensMeanwhile {...args} />,
+  async play({ canvas, args, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Remove website" }))
+    await userEvent.click(canvas.getByRole("button", { name: "A session opens" }))
+    const confirm = canvas.getByRole("button", { name: "Remove project" })
+    await expect(confirm).toHaveAccessibleDescription("Close its open session first.")
+    await userEvent.click(confirm)
+    await expect(args.onRemove).not.toHaveBeenCalled()
+  }
+})

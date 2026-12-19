@@ -1,5 +1,6 @@
 import type { PendingAction, TranscriptEntry, TranscriptStatus } from "@kunkodo/client"
 import type {
+  AgentKind,
   AgentOptions,
   PermissionOutcome,
   QuestionOutcome,
@@ -23,7 +24,12 @@ interface TranscriptViewProps {
   readonly feedback: Readonly<Record<string, AnswerFeedback>>
   /** The agent's modes and models: rows name them, and plan approvals mark the looser ones. */
   readonly options?: AgentOptions | undefined
+  /** The session's agent, to name its default model. */
+  readonly agent?: AgentKind | undefined
+  /** No request can be answered: the session is closed. */
   readonly disabled?: boolean | undefined
+  /** No answer can be sent now; answers can still be begun. */
+  readonly blocked?: boolean | undefined
   readonly onPermission: (
     entry: Extract<TranscriptEntry, { type: "permission" }>,
     outcome: PermissionOutcome
@@ -82,7 +88,9 @@ function TranscriptRow({
   pending,
   feedback,
   options,
+  agent,
   disabled,
+  blocked,
   onPermission,
   onQuestion
 }: Omit<TranscriptViewProps, "items"> & {
@@ -154,6 +162,7 @@ function TranscriptRow({
           feedback={feedback[entry.id]}
           modes={options?.modes}
           disabled={disabled}
+          blocked={blocked}
           onAnswer={(outcome) => onPermission(entry, outcome)}
         />
       )
@@ -164,6 +173,7 @@ function TranscriptRow({
           pending={pending}
           feedback={feedback[entry.id]}
           disabled={disabled}
+          blocked={blocked}
           onAnswer={(outcome) => onQuestion(entry, outcome)}
         />
       )
@@ -186,13 +196,13 @@ function TranscriptRow({
       return (
         <p className="text-xs wrap-anywhere text-muted-foreground">
           {entry.previous === undefined ? (
-            `Session configuration · Mode: ${modeName(options, entry.config.mode)} · Model: ${modelName(options, entry.config.model)}`
+            `Session configuration · Mode: ${modeName(options, entry.config.mode)} · Model: ${modelName(options, entry.config.model, agent)}`
           ) : (
             <>
               {entry.previous.mode !== entry.config.mode &&
                 `Mode set to ${modeName(options, entry.config.mode)}. `}
               {entry.previous.model !== entry.config.model &&
-                `Model set to ${modelName(options, entry.config.model)}.`}
+                `Model set to ${modelName(options, entry.config.model, agent)}.`}
             </>
           )}
         </p>

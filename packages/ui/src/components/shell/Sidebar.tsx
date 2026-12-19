@@ -23,6 +23,8 @@ export interface SidebarProps {
   readonly agentWarnings: ReadonlyArray<AgentWarning>
   /** Whether the agents' status is being asked for. */
   readonly checkingAgents?: boolean
+  /** Why the status cannot be asked for now, such as no connection. */
+  readonly checkUnavailable?: string | undefined
   /** Asks for the agents' status again, as after the engineer installed one. */
   readonly onCheckAgents?: () => void
   /** The connection's line, at the foot. */
@@ -124,6 +126,7 @@ export function Sidebar({
   onShowClosedChange,
   agentWarnings,
   checkingAgents = false,
+  checkUnavailable,
   onCheckAgents,
   footer
 }: SidebarProps) {
@@ -177,8 +180,9 @@ export function Sidebar({
               variant="outline"
               size="xs"
               className="self-start"
-              disabled={checkingAgents}
+              disabled={checkingAgents || checkUnavailable !== undefined}
               focusableWhenDisabled
+              title={checkUnavailable}
               onClick={onCheckAgents}
             >
               <RefreshCw aria-hidden />

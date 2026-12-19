@@ -5,9 +5,16 @@ import { agentReady, agents } from "../lib/agents.ts"
 
 const statusKey = (agent: string) => ["agent", agent, "status"] as const
 
+/**
+ * Asks again, joining a check under way rather than starting another: each
+ * check of Codex starts its app-server, and focus events come in bursts.
+ */
+const recheck = (queryClient: QueryClient, agent: string) =>
+  queryClient.refetchQueries({ queryKey: statusKey(agent) }, { cancelRefetch: false })
+
 /** Asks again for each agent's status, now, whether or not it is stale ("Check again"). */
 export const recheckAgents = (queryClient: QueryClient): Promise<unknown> =>
-  Promise.all(agents.map((agent) => queryClient.refetchQueries({ queryKey: statusKey(agent) })))
+  Promise.all(agents.map((agent) => recheck(queryClient, agent)))
 
 /**
  * Asks again for the status of each agent that could not start sessions, or
@@ -22,7 +29,7 @@ export const recheckUnready = (queryClient: QueryClient): void => {
     if (state === undefined) continue
     const unready =
       state.status === "error" || (state.data !== undefined && !agentReady(state.data))
-    if (unready) void queryClient.refetchQueries({ queryKey: statusKey(agent) })
+    if (unready) void recheck(queryClient, agent)
   }
 }
 
@@ -33,8 +40,8 @@ export const recheckUnready = (queryClient: QueryClient): void => {
  */
 export const useRecheckOnFocus = (queryClient: QueryClient) => {
   useEffect(() => {
-    const recheck = () => recheckUnready(queryClient)
-    window.addEventListener("focus", recheck)
-    return () => window.removeEventListener("focus", recheck)
+    const onFocus = () => recheckUnready(queryClient)
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
   }, [queryClient])
 }

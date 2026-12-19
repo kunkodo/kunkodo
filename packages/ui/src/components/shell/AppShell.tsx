@@ -1,7 +1,9 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
-import { useEffect, useMemo, useState } from "react"
+import type { SessionSummary } from "@kunkodo/protocol"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useApp, useStore } from "../../AppContext.tsx"
+import { useAppMemory } from "../../AppMemory.tsx"
 import { agentStatusQuery } from "../../hooks/queries.ts"
 import { recheckAgents, useRecheckOnFocus } from "../../hooks/useAgentStatus.ts"
 import { useAgentManagerStatus, useConnectionProblem } from "../../hooks/useConnection.ts"
@@ -9,6 +11,8 @@ import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
+import { notConnected } from "../../lib/connection.ts"
+import { cleanMemory } from "../../lib/memory.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { ConnectionNotice } from "../connection/ConnectionNotice.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
@@ -45,6 +49,15 @@ const useAgentWarnings = (live: boolean) => {
     checking: results.some((result) => result.isFetching),
     checkAgain: () => void recheckAgents(queryClient)
   }
+}
+
+/** Forgets what the page kept for sessions as the list says they end (`cleanMemory`). */
+const useMemoryCleanup = (sessions: ReadonlyArray<SessionSummary>) => {
+  const memory = useAppMemory()
+  const counts = useRef<ReadonlyMap<string, number>>(new Map())
+  useEffect(() => {
+    if (memory !== undefined) counts.current = cleanMemory(memory, sessions, counts.current)
+  }, [memory, sessions])
 }
 
 /**
@@ -97,6 +110,7 @@ export function AppShell() {
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
   const agentStatus = useAgentWarnings(connection.status === "live")
   useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
+  useMemoryCleanup(sessions)
   useOpenSessionFromNotices()
   useFocusOnNavigation()
   return (
@@ -110,6 +124,7 @@ export function AppShell() {
           onShowClosedChange={setShowClosed}
           agentWarnings={agentStatus.warnings}
           checkingAgents={agentStatus.checking}
+          checkUnavailable={connection.status === "live" ? undefined : notConnected}
           onCheckAgents={agentStatus.checkAgain}
           footer={
             <ConnectionState connection={connection} list={list} agentManager={agentManager} />

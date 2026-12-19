@@ -3,18 +3,29 @@ import type { Prompt, UserMessageId } from "@kunkodo/protocol"
 import { useId, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { describeError } from "../../lib/errors.ts"
+import { outboxKey } from "../../lib/memory.ts"
 import { Button } from "../ui/button.tsx"
 
 type Confirmation = "confirmed" | "sent-but-unconfirmed"
 
-/** What the box holds for a session: the text, and the key of a send that failed. */
-interface Draft {
+/**
+ * What the box holds for a session, kept in the page's memory so that it
+ * outlives the session's page: the draft, and the prompt being sent or that
+ * failed. A sent prompt is fixed, text and key together: its answer applies
+ * to it alone, never to a later draft, and a retry sends the same text under
+ * the same key, so a send whose reply was lost is not made twice.
+ */
+export interface Outbox {
   readonly text: string
-  /** Retried with the same key, so a send whose reply was lost is not sent twice. */
-  readonly failure?: { readonly key: string; readonly message: string }
+  readonly pending?: {
+    readonly text: string
+    readonly key: string
+    readonly state: "sending" | "failed"
+    readonly message?: string
+  }
 }
 
-const empty: Draft = { text: "" }
+const empty: Outbox = { text: "" }
 
 interface ComposerProps {
   /** Where the draft is kept, such as the session's id: it outlives the page. */
@@ -43,10 +54,12 @@ export function Composer({
   onCancel
 }: ComposerProps) {
   const id = useId()
-  const [draft, setDraft] = useDraft<Draft>(`prompt:${draftKey}`, empty)
-  const { text, failure } = draft
+  const [outbox, setOutbox] = useDraft<Outbox>(outboxKey(draftKey), empty)
+  const { pending } = outbox
+  const text = pending?.text ?? outbox.text
+  const sending = pending?.state === "sending"
+  const failure = pending?.state === "failed" ? pending : undefined
   const [unconfirmed, setUnconfirmed] = useState<string>()
-  const [sending, setSending] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string>()
   const input = useRef<HTMLTextAreaElement>(null)
@@ -54,30 +67,29 @@ export function Composer({
 
   async function send() {
     if (sending || blocked || !text.trim()) return
+    // A retry is the same prompt: the same text, under the same key.
     const key = failure?.key ?? crypto.randomUUID()
     const sent = text
-    setSending(true)
     setUnconfirmed(undefined)
-    setDraft({ text: sent })
+    setOutbox({ text: "", pending: { text: sent, key, state: "sending" } })
+    /** Applies the answer to this prompt only, wherever the engineer is now. */
+    const settle = (next: (current: Outbox) => Outbox) =>
+      setOutbox((current) => (current.pending?.key === key ? next(current) : current))
     try {
-      const result = await onPrompt({
-        prompt: [{ type: "text", text: sent }],
-        idempotencyKey: key
-      })
-      // Kept if the engineer has typed on meanwhile, as after leaving the page.
-      setDraft((current) => (current.text === sent ? empty : current))
+      const result = await onPrompt({ prompt: [{ type: "text", text: sent }], idempotencyKey: key })
+      settle(({ pending: _sent, ...rest }) => rest)
       // Confirmed: the transcript shows it, and that says enough.
       if (result.confirmation === "sent-but-unconfirmed") setUnconfirmed(result.messageId ?? key)
     } catch (error) {
-      setDraft((current) => ({
+      settle((current) => ({
         ...current,
-        failure: {
+        pending: {
+          text: sent,
           key: error instanceof PromptFailed ? error.idempotencyKey : key,
+          state: "failed",
           message: describeError(error instanceof PromptFailed ? error.cause : error)
         }
       }))
-    } finally {
-      setSending(false)
     }
   }
 
@@ -114,12 +126,14 @@ export function Composer({
           rows={2}
           value={text}
           disabled={Boolean(disabledReason)}
-          readOnly={sending || Boolean(failure)}
+          // A prompt being sent, or that failed, is fixed until it is retried or
+          // taken back as a new draft.
+          readOnly={pending !== undefined}
           placeholder="Prompt the agent"
           aria-describedby={`${id}-hint${blocked ? ` ${id}-reason` : ""}`}
           className="block max-h-48 min-h-14 w-full resize-y rounded-md border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:bg-muted"
           onChange={(event) => {
-            setDraft({ ...draft, text: event.currentTarget.value })
+            if (pending === undefined) setOutbox({ text: event.currentTarget.value })
             setUnconfirmed(undefined)
           }}
           onKeyDown={(event) => {
@@ -169,7 +183,8 @@ export function Composer({
               variant="ghost"
               disabled={Boolean(disabledReason)}
               onClick={() => {
-                setDraft({ text })
+                // A new prompt, with a key of its own.
+                setOutbox({ text })
                 input.current?.focus()
               }}
             >

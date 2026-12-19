@@ -21,6 +21,11 @@ export class Keyed<T> {
     for (const listener of this.listeners) listener()
   }
 
+  /** The keys that hold a value. */
+  keys(): ReadonlyArray<string> {
+    return [...this.values.keys()]
+  }
+
   /** Calls `listener` after each change; returns a function that stops it. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)

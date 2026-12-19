@@ -1,8 +1,9 @@
 import { AgentCliMissing } from "@kunkodo/protocol"
+import { useState } from "react"
 import { expect, fn, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, project, readyStatus } from "../test/fixtures.ts"
-import { NewSessionView } from "./NewSessionPage.tsx"
+import { type AgentChoices, NewSessionView } from "./NewSessionPage.tsx"
 
 const meta = preview.meta({
   component: NewSessionView,
@@ -26,13 +27,18 @@ export const Claude = meta.story({
     // cannot change the mode of this session.
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Ask")
     // Claude Code does not say which model that is: the engineer's settings can choose it.
-    await expect(canvas.getByRole("combobox", { name: "Model" })).toHaveTextContent("Default")
+    await expect(canvas.getByRole("combobox", { name: "Model" })).toHaveTextContent(
+      "Default (your Claude settings)"
+    )
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
-    await expect(args.onCreate).toHaveBeenCalledWith({
-      agent: "claude",
-      checkout: "worktree",
-      mode: "default"
-    })
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        agent: "claude",
+        checkout: "worktree",
+        mode: "default"
+      },
+      expect.any(Function)
+    )
     // Kept while the session starts.
     await expect(canvas.getByRole("button", { name: /Start/ })).toHaveFocus()
   }
@@ -49,13 +55,16 @@ export const ChoosingALooseningMode = meta.story({
     await userEvent.click(canvas.getByRole("radio", { name: /The project's checkout/ }))
     await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Spike")
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
-    await expect(args.onCreate).toHaveBeenCalledWith({
-      agent: "claude",
-      checkout: "shared",
-      model: "opus",
-      mode: "plan",
-      title: "Spike"
-    })
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        agent: "claude",
+        checkout: "shared",
+        model: "opus",
+        mode: "plan",
+        title: "Spike"
+      },
+      expect.any(Function)
+    )
   }
 })
 
@@ -64,11 +73,14 @@ export const Codex = meta.story({
     await userEvent.click(canvas.getByRole("radio", { name: /Codex/ }))
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Workspace")
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
-    await expect(args.onCreate).toHaveBeenCalledWith({
-      agent: "codex",
-      checkout: "worktree",
-      mode: "workspace"
-    })
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        agent: "codex",
+        checkout: "worktree",
+        mode: "workspace"
+      },
+      expect.any(Function)
+    )
   }
 })
 
@@ -237,11 +249,14 @@ export const OnlyCodexReady = meta.story({
     // The form starts on the agent that can start.
     await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
-    await expect(args.onCreate).toHaveBeenCalledWith({
-      agent: "codex",
-      checkout: "worktree",
-      mode: "workspace"
-    })
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        agent: "codex",
+        checkout: "worktree",
+        mode: "workspace"
+      },
+      expect.any(Function)
+    )
   }
 })
 
@@ -343,6 +358,8 @@ export const DefaultModelNamed = meta.story({
     await expect(canvas.getByText("For most coding work.")).toBeInTheDocument()
     await userEvent.click(model)
     await expect(await page.findByRole("option", { name: "Default (GPT-5.5 Codex)" })).toBeVisible()
+    // Offered once: as the default, not again under its own name.
+    await expect(page.queryByRole("option", { name: "GPT-5.5 Codex" })).toBeNull()
     await userEvent.click(await page.findByRole("option", { name: "GPT-5.5 mini" }))
     // Not the default's description once another model is chosen.
     await expect(canvas.queryByText("For most coding work.")).toBeNull()
@@ -429,10 +446,11 @@ export const StatusUnknown = meta.story({
       codex: { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
     }
   },
-  async play({ canvas }) {
-    await expect(canvas.getByRole("radio", { name: /Claude/ })).toHaveAccessibleName(
-      /Could not be checked/
-    )
+  async play({ canvas, userEvent }) {
+    const claude = canvas.getByRole("radio", { name: /Claude/ })
+    await expect(claude).toHaveAccessibleName(/Could not be checked/)
+    // Codex is known to be ready, so the form starts there; Claude may still be chosen.
+    await userEvent.click(claude)
     await expect(canvas.getByRole("alert")).toHaveTextContent(
       "Claude could not be checked: Could not check Claude Code."
     )
@@ -440,3 +458,98 @@ export const StatusUnknown = meta.story({
 })
 
 export const NoSuchProject = meta.story({ args: { project: undefined } })
+
+const claudeLoggedOut = {
+  status: {
+    found: true,
+    path: "/usr/local/bin/claude",
+    version: "2.1.330",
+    requiredVersion: "2.1.326",
+    loggedIn: false
+  },
+  options: claudeOptions,
+  defaults: defaults.claude
+} satisfies AgentChoices
+const codexReady = { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
+
+/** The form, with a button that has Claude log in, as a status read on focus would show. */
+function ClaudeLogsIn(props: React.ComponentProps<typeof NewSessionView>) {
+  const [loggedIn, setLoggedIn] = useState(false)
+  return (
+    <>
+      <NewSessionView
+        {...props}
+        choices={{
+          claude: loggedIn
+            ? { status: readyStatus.claude, options: claudeOptions, defaults: defaults.claude }
+            : claudeLoggedOut,
+          codex: codexReady
+        }}
+      />
+      <button type="button" onClick={() => setLoggedIn(true)}>
+        Claude logs in
+      </button>
+    </>
+  )
+}
+
+export const StatusChangeKeepsTheEngineersChoice = meta.story({
+  render: (args) => <ClaudeLogsIn {...args} />,
+  async play({ canvas, canvasElement, userEvent }) {
+    const page = within(canvasElement.ownerDocument.body)
+    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
+    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Review")
+    await userEvent.click(canvas.getByRole("button", { name: "Claude logs in" }))
+    // The form stays as the engineer left it.
+    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Read only")
+  }
+})
+
+export const PreselectsUntilTouched = meta.story({
+  render: (args) => <ClaudeLogsIn {...args} />,
+  async play({ canvas, userEvent }) {
+    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    // Nothing changed yet: the first ready agent is still the form's to pick.
+    await userEvent.click(canvas.getByRole("button", { name: "Claude logs in" }))
+    await expect(canvas.getByRole("radio", { name: /Claude/ })).toBeChecked()
+  }
+})
+
+export const PrefersAKnownReadyAgent = meta.story({
+  args: {
+    choices: { claude: { options: claudeOptions, defaults: defaults.claude }, codex: codexReady }
+  },
+  async play({ canvas }) {
+    // Claude's status is not known yet; Codex is known to be ready.
+    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+  }
+})
+
+export const LooseningMarksInANarrowWindow = meta.story({
+  decorators: [
+    (Story) => (
+      // The main area beside the sidebar in the smallest window.
+      <div className="w-[460px]">
+        <Story />
+      </div>
+    )
+  ],
+  async play({ canvas, canvasElement, userEvent }) {
+    const page = within(canvasElement.ownerDocument.body)
+    await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
+    await page.findByRole("option", { name: /^Accept edits/ })
+    // Every mark is whole: wrapped where it must be, never cut.
+    for (const option of page.getAllByRole("option")) {
+      await expect(option.scrollWidth).toBeLessThanOrEqual(option.clientWidth)
+      const mark = within(option).queryByText("loosens permissions")
+      if (mark !== null)
+        await expect(mark.getBoundingClientRect().right).toBeLessThanOrEqual(
+          option.getBoundingClientRect().right
+        )
+    }
+    await userEvent.keyboard("{Escape}")
+  }
+})

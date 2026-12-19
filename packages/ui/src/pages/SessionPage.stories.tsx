@@ -318,14 +318,27 @@ export const DraftsKept = meta.story({
     await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
     await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("Half a thought")
     await expect(await canvas.findByRole("radio", { name: /Blue/ })).toBeChecked()
+    // Closed while the engineer is elsewhere: its draft goes, though its page was not open.
+    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
+    await canvas.findByRole("heading", { name: "Other work", level: 1 })
+    drafting?.putSession(
+      session(1, { title: "Ask about colors", pendingQuestions: 0, closedAt: now })
+    )
+    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
+    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
   }
 })
 
-/** A session's parts as the page lays them out, in a window of 700 by 500. */
+/**
+ * A session's parts as the page lays them out, in a page of 700 by 440: what
+ * the main area has of the smallest window, less the connection notice.
+ */
 function SmallWindow() {
   const [chat] = useState(() => fakeChat([], { plans: {}, waitingPrompts: [] }))
   return (
-    <div data-testid="window" className="h-[500px] w-[700px] overflow-hidden border">
+    <div data-testid="window" className="h-[440px] w-[700px] overflow-hidden border">
       <SessionLayout
         header={
           <SessionHeader
@@ -373,7 +386,7 @@ export const SmallWindowWithEditorOpen = meta.story({
     await expect(canvas.getByText("Plan loosens permissions")).toBeInTheDocument()
     // The transcript keeps a few lines; the header, and its editor, scroll.
     const transcript = canvas.getByRole("region", { name: "Transcript" })
-    await expect(transcript.getBoundingClientRect().height).toBeGreaterThanOrEqual(100)
+    await expect(transcript.getBoundingClientRect().height).toBeGreaterThanOrEqual(160)
     const window = canvas.getByTestId("window").getBoundingClientRect()
     await expect(canvas.getByRole("banner").getBoundingClientRect().height).toBeLessThanOrEqual(
       window.height / 2
@@ -418,7 +431,9 @@ export const NamesInTheTranscript = meta.story({
   async play({ canvas }) {
     await canvas.findByRole("heading", { name: "Config rows" })
     await expect(
-      await canvas.findByText("Session configuration · Mode: Ask · Model: Default")
+      await canvas.findByText(
+        "Session configuration · Mode: Ask · Model: Default (your Claude settings)"
+      )
     ).toBeInTheDocument()
     await expect(
       canvas.getByText(/Mode set to Accept edits\. Model set to Opus\./)
@@ -428,9 +443,11 @@ export const NamesInTheTranscript = meta.story({
 
 export const NotConnected = meta.story({
   render: () => {
+    const { chat } = fakeChat([question], { plans: {} })
     const { client } = fakeClient({
       connection: { status: "retrying" },
-      sessions: [session(1, { title: "Offline", state: "running" })]
+      sessions: [session(1, { title: "Offline", state: "running", pendingQuestions: 1 })],
+      calls: { session: () => chat }
     })
     return (
       <App
@@ -456,6 +473,11 @@ export const NotConnected = meta.story({
       "aria-disabled",
       "true"
     )
+    // An answer can be begun, and waits to be sent.
+    const other = await canvas.findByRole("textbox", { name: "Other answer" })
+    await userEvent.type(other, "Green")
+    await expect(other).toHaveValue("Green")
+    await expect(canvas.getByRole("button", { name: "Send answer" })).toBeDisabled()
     const prompt = canvas.getByRole("textbox", { name: "Prompt" })
     await userEvent.type(prompt, "For later")
     await expect(prompt).toHaveValue("For later")

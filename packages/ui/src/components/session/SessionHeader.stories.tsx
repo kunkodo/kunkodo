@@ -142,6 +142,48 @@ export const RefusedByName = meta.story({
     await expect(
       await canvas.findByText('The agent does not accept the mode "Accept edits".')
     ).toBeInTheDocument()
+    // About that value only: another clears it.
+    await userEvent.selectOptions(canvas.getByRole("combobox", { name: "New mode" }), "plan")
+    await expect(canvas.queryByText(/does not accept/)).toBeNull()
+  }
+})
+
+/** The header before the agent's options have come, with a button that brings them. */
+function SlowOptions(props: React.ComponentProps<typeof SessionHeader>) {
+  const [options, setOptions] = useState<typeof codexOptions>()
+  return (
+    <>
+      <SessionHeader {...props} options={options} />
+      <button type="button" onClick={() => setOptions(codexOptions)}>
+        Options arrive
+      </button>
+    </>
+  )
+}
+
+export const OptionsStillLoading = meta.story({
+  args: { session: session(1, { agent: "codex", config: { mode: "workspace" } }) },
+  render: (args) => <SlowOptions {...args} />,
+  async play({ canvas, userEvent }) {
+    const model = canvas.getByRole("button", { name: /^Model:/ })
+    await userEvent.click(model)
+    // Not on the select, which waits for the options: Escape still closes.
+    await expect(canvas.getByRole("button", { name: "Keep unchanged" })).toHaveFocus()
+    await userEvent.keyboard("{Escape}")
+    await expect(canvas.queryByRole("form", { name: "Change model" })).toBeNull()
+    await expect(model).toHaveFocus()
+    await userEvent.click(model)
+    await userEvent.click(canvas.getByRole("button", { name: "Options arrive" }))
+    const select = canvas.getByRole("combobox", { name: "New model" })
+    // The model in effect, once, and nothing to save until another is chosen.
+    await expect(select).toHaveDisplayValue("Default (GPT-5.5 Codex)")
+    await expect(
+      within(select).getAllByRole("option", { name: "Default (GPT-5.5 Codex)" })
+    ).toHaveLength(1)
+    await expect(canvas.getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
