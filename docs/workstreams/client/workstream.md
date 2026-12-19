@@ -73,6 +73,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   first start; pending prompts, saves and answers kept in memory by their key;
   forgetting only what is known; late replies yield to the engineer; Start and
   Retry in the connection notice: 0019.
+- **Story tests.** A story is a picture; a check that shows the same picture is
+  a `Story.test` on it, experimental in Storybook 11.0.6, with its snapshot
+  turned off; component checks stay in Storybook: 0020.
 
 ## Steps
 

@@ -1,6 +1,7 @@
 import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, readyStatus } from "../../test/fixtures.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { AgentStatusWarning, LoosensWarning } from "./Warnings.tsx"
 
 const meta = preview.meta({
@@ -24,18 +25,23 @@ export const Missing = meta.story({
   }
 })
 
-export const CheckAgain = meta.story({
+export const NotLoggedInWithCheckAgain = meta.story({
   args: {
     agent: "codex",
     status: { ...readyStatus.codex, loggedIn: false },
     onCheckAgain: fn()
-  },
-  async play({ canvas, args, userEvent }) {
+  }
+})
+
+NotLoggedInWithCheckAgain.test(
+  "Check again asks for another check",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     await expect(canvas.getByRole("alert")).toHaveTextContent("Run `codex login` in a terminal")
     await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
     await expect(args.onCheckAgain).toHaveBeenCalledOnce()
   }
-})
+)
 
 export const TooOld = meta.story({
   args: {
@@ -48,10 +54,12 @@ export const NotLoggedIn = meta.story({
   args: { agent: "codex", status: { ...readyStatus.codex, loggedIn: false } }
 })
 
-export const Ready = meta.story({
-  async play({ canvas }) {
-    await expect(canvas.queryByRole("alert")).toBeNull()
-  }
+// Blank on purpose: a ready agent needs no warning.
+export const Ready = meta.story({})
+
+Ready.test("renders nothing for a ready agent", noSnapshot, async ({ canvas, canvasElement }) => {
+  await expect(canvas.queryByRole("alert")).toBeNull()
+  await expect(canvasElement.querySelector(".w-96")).toBeEmptyDOMElement()
 })
 
 export const LoosensClaude = meta.story({

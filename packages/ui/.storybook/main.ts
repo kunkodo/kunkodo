@@ -5,6 +5,8 @@ import { mergeConfig } from "vite"
 export default defineMain({
   framework: "@storybook/react-vite",
   core: { disableTelemetry: true },
+  // `Story.test` (decision 0020 in docs/workstreams/client).
+  features: { experimentalTestSyntax: true },
   stories: ["../src/**/*.stories.tsx"],
   addons: [
     "@storybook/addon-docs",

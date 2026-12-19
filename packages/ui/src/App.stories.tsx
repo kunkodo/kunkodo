@@ -3,6 +3,7 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { expect, waitFor, within } from "storybook/test"
 import preview from "../.storybook/preview.ts"
 import { App } from "./App.tsx"
+import { appStory, loadedApp, type AppParameters } from "./test/appStory.tsx"
 import { fakeClient, fakeHost } from "./test/fakeClient.ts"
 import {
   defaults,
@@ -13,6 +14,7 @@ import {
   session,
   sessionId
 } from "./test/fixtures.ts"
+import { noSnapshot } from "./test/storyTest.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
 const sessions = [
@@ -56,11 +58,21 @@ const meta = preview.meta({
 })
 
 export const Home = meta.story({
-  render: () => app("/").element,
-  async play({ canvas, userEvent }) {
+  ...appStory,
+  parameters: {
+    app: { path: "/", client: () => ({ projects, sessions }) } satisfies AppParameters
+  },
+  async play({ canvas }) {
     const sidebar = await canvas.findByRole("complementary", { name: "Projects and sessions" })
     await expect(sidebar).toHaveTextContent("Add the projects page")
     await expect(await canvas.findByRole("heading", { name: "Sessions" })).toBeInTheDocument()
+  }
+})
+
+Home.test(
+  "shows the connection in the sidebar, and opens a session from it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     await expect(canvas.getByTestId("connection")).toHaveTextContent("Connected")
     await expect(canvas.getByTestId("connection-detail")).toHaveTextContent("v0.1.0")
     await userEvent.click(canvas.getAllByRole("link", { name: /Fix the reconnect loop/ })[0]!)
@@ -68,7 +80,42 @@ export const Home = meta.story({
       await canvas.findByRole("heading", { name: "Fix the reconnect loop" }, { timeout: 5000 })
     ).toBeInTheDocument()
   }
-})
+)
+
+Home.test(
+  "sets the dock badge and notifies when a session comes to need input",
+  noSnapshot,
+  async ({ loaded }) => {
+    const { host, putSession } = loadedApp(loaded)
+    await waitFor(() => expect(host.badges.at(-1)).toBe(1))
+    putSession(session(1, { title: "Add the projects page", state: "requires_action" }))
+    await waitFor(() => expect(host.badges.at(-1)).toBe(2))
+    // Asked of the host, which shows it only while its window has no focus.
+    await expect(host.notices).toEqual([
+      {
+        title: "Claude needs input",
+        body: "Add the projects page (kunkodo)",
+        sessionId: sessionId(1)
+      }
+    ])
+  }
+)
+
+Home.test(
+  "a clicked notification opens its session and focuses its heading",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    loadedApp(loaded).host.clickNotice(sessionId(2))
+    const heading = await canvas.findByRole(
+      "heading",
+      { name: "Fix the reconnect loop", level: 1 },
+      { timeout: 5000 }
+    )
+    // Focus follows the navigation to the new page's heading.
+    await waitFor(() => expect(heading).toHaveFocus())
+    await expect(document.title).toBe("Fix the reconnect loop · Kunkodo")
+  }
+)
 
 export const ProjectsPage = meta.story({
   render: () => app("/projects").element,
@@ -140,54 +187,6 @@ export const FirstRun = meta.story({
     firstRun.setStatus("claude", readyStatus.claude)
     await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
     await waitFor(() => expect(canvas.queryByRole("list", { name: "Agent warnings" })).toBeNull())
-  }
-})
-
-// A client and host of their own each time a story renders, for its play
-// function to drive and read.
-let current: ReturnType<typeof app> | undefined
-const renderFresh = () => {
-  current = app("/", { projects, sessions })
-  return current.element
-}
-const rendered = () => {
-  if (current === undefined) throw new Error("The story has not rendered.")
-  return current
-}
-
-export const Badge = meta.story({
-  render: renderFresh,
-  async play({ canvas }) {
-    const { host, putSession } = rendered()
-    await canvas.findByRole("heading", { name: "Sessions" })
-    await waitFor(() => expect(host.badges.at(-1)).toBe(1))
-    putSession(session(1, { title: "Add the projects page", state: "requires_action" }))
-    await waitFor(() => expect(host.badges.at(-1)).toBe(2))
-    // Asked of the host, which shows it only while its window has no focus.
-    await expect(host.notices).toEqual([
-      {
-        title: "Claude needs input",
-        body: "Add the projects page (kunkodo)",
-        sessionId: sessionId(1)
-      }
-    ])
-  }
-})
-
-export const NoticeClicked = meta.story({
-  render: renderFresh,
-  async play({ canvas }) {
-    const { host } = rendered()
-    await canvas.findByRole("heading", { name: "Sessions" })
-    host.clickNotice(sessionId(2))
-    const heading = await canvas.findByRole(
-      "heading",
-      { name: "Fix the reconnect loop", level: 1 },
-      { timeout: 5000 }
-    )
-    // Focus follows the navigation to the new page's heading.
-    await waitFor(() => expect(heading).toHaveFocus())
-    await expect(document.title).toBe("Fix the reconnect loop · Kunkodo")
   }
 })
 

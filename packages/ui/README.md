@@ -49,7 +49,8 @@ need not be installed. Update it when the pinned CLI version changes.
 - `hooks/`: live lists from the client's collections (`useLiveQuery`), the
   TanStack Query options for one-off calls, and the badge and notifications.
 - `lib/`: logic without React, with unit tests.
-- `src/test/`: fixtures, a fake client and a router for stories and tests only.
+- `src/test/`: fixtures, a fake client, a router and story helpers, for stories
+  and tests only.
 
 ## Scripts
 
