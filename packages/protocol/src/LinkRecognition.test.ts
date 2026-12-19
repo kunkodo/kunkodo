@@ -8,6 +8,13 @@ import {
   recogniseLink
 } from "./LinkRecognition.ts"
 
+const item = (
+  kind: ForgeLinkKind,
+  provider: string,
+  repo: string,
+  number: number
+): RecognisedLink => ({ kind, forge: { provider, repo, number } })
+
 describe("recogniseLink", () => {
   it("reads GitHub pull requests, issues and commits", () => {
     assert.deepStrictEqual(recogniseLink("https://github.com/kunkodo/kunkodo/pull/5"), {
@@ -79,12 +86,6 @@ describe("recogniseLink", () => {
   })
 
   it("reads the item a browser opens: the address as the URL standard normalises it", () => {
-    const item = (
-      kind: ForgeLinkKind,
-      provider: string,
-      repo: string,
-      number: number
-    ): RecognisedLink => ({ kind, forge: { provider, repo, number } })
     for (const [target, expected] of [
       // Dot segments, plain and percent-encoded, are resolved before the path is read.
       ["https://github.com/a/b/pull/1/../../issues/3", item("issue", "github", "a/b", 3)],

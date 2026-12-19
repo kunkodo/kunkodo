@@ -33,6 +33,11 @@ import {
 // The Coordinator every host gives; these tests leave it idle.
 const coordinator = { url: "ws://127.0.0.1:7430/rpc/client", token: Redacted.make("fake") }
 
+// Never called: the typecheck refuses it.
+const withoutCoordinator = () =>
+  // @ts-expect-error: a client with no Coordinator is not one any host makes
+  createClient({ url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake") })
+
 describe("session feeds", () => {
   it.effect("shares a live session until cleanup and replays a fresh view on the next visit", () =>
     Effect.gen(function* () {
@@ -610,9 +615,6 @@ describe("client lifecycle", () => {
   )
 
   it("needs the Workstream Coordinator's address and token, as every host gives them (0027)", () => {
-    const withoutCoordinator = () =>
-      // @ts-expect-error: a client with no Coordinator is not one any host makes
-      createClient({ url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake") })
     assert.isFunction(withoutCoordinator)
   })
 
