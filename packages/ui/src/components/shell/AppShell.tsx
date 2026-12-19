@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
-import type { SessionSummary } from "@kunkodo/protocol"
+import type { Project, SessionSummary } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
 import { useApp, useStore, type AppClient } from "../../AppContext.tsx"
 import type { AgentManagerStatus } from "../../HostConfig.ts"
@@ -19,6 +19,7 @@ import { groupSessions } from "../../lib/sessions.ts"
 import {
   useCoordinator,
   useCoordinatorProblem,
+  useWorkstreamProjects,
   useWorkstreams
 } from "../../hooks/useWorkstreams.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
@@ -116,13 +117,34 @@ function CoordinatorStatus({
   )
 }
 
-/** The sidebar's workstreams, while the host has a Coordinator. */
-const useSidebarWorkstreams = (): SidebarWorkstreams | undefined => {
+/**
+ * The sidebar's workstreams, while the host has a Coordinator, with the
+ * projects it can narrow them to: every project a session can start in, and
+ * a removed one while a workstream touches it.
+ */
+const useSidebarWorkstreams = (
+  projects: ReadonlyArray<Project>
+): SidebarWorkstreams | undefined => {
   const coordinator = useCoordinator()
   const { workstreams, ready } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
+  const touched = useWorkstreamProjects()
   const groups = useMemo(() => groupWorkstreams(workstreams), [workstreams])
-  return coordinator === undefined ? undefined : { groups, ready, unavailable }
+  const offered = useMemo(
+    () =>
+      projects
+        .filter((project) => project.removedAt === undefined || touched.byProject.has(project.id))
+        .toSorted((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1)),
+    [projects, touched.byProject]
+  )
+  return coordinator === undefined
+    ? undefined
+    : {
+        groups,
+        ready,
+        unavailable,
+        byProject: { projects: offered, workstreams: touched.byProject, waiting: touched.waiting }
+      }
 }
 
 /**
@@ -141,7 +163,7 @@ export function AppShell() {
   const [showClosed, setShowClosed] = useState(false)
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
   const agentStatus = useAgentWarnings(connection.status === "live")
-  const workstreams = useSidebarWorkstreams()
+  const workstreams = useSidebarWorkstreams(projects)
   useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
   useMemoryCleanup(sessions)
   useOpenSessionFromNotices()

@@ -1,7 +1,8 @@
-import { expect, fn } from "storybook/test"
+import { expect, fn, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
+import { projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
@@ -272,5 +273,80 @@ export const WorkstreamsUnavailable = meta.story({
     await expect(
       canvas.getByRole("link", { name: "Workstream Coordinator core" })
     ).toBeInTheDocument()
+  }
+})
+
+// Workstreams 1, 2 and 5 have sessions in kunkodo; 1 in old-tool too; none in website.
+const byProject = {
+  projects: projects.slice(0, 2),
+  workstreams: new Map([
+    [projectId(1), new Set([workstreams[0]!.id, workstreams[1]!.id, workstreams[4]!.id])],
+    [projectId(3), new Set([workstreams[0]!.id])]
+  ])
+}
+
+const chooseProject = async (
+  canvasElement: HTMLElement,
+  userEvent: { click: (element: Element) => Promise<void> },
+  name: string
+) => {
+  const page = within(canvasElement.ownerDocument.body)
+  await userEvent.click(page.getByRole("combobox", { name: "Workstreams in project" }))
+  await userEvent.click(await page.findByRole("option", { name }))
+}
+
+/** The workstreams narrowed to one project: those with a session in it. */
+export const WorkstreamsInProject = meta.story({
+  args: { workstreams: { groups: byStage, ready: true, byProject } },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "kunkodo")
+    await expect(canvas.queryByRole("link", { name: "Inbox and checker" })).toBeNull()
+  }
+})
+
+WorkstreamsInProject.test(
+  "shows only the project's workstreams, done ones counted, and all again on request",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
+    await expect(canvas.queryByRole("heading", { name: "Backlog" })).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: "Show done (1)" }))
+    await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeVisible()
+    await expect(canvas.queryByRole("link", { name: "Repository scaffolding" })).toBeNull()
+    await chooseProject(canvasElement, userEvent, "All projects")
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+    await expect(canvas.getByRole("button", { name: "Show done (2)" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+  }
+)
+
+/** A project no workstream touches: a line that says so. */
+export const ProjectWithNoWorkstreams = meta.story({
+  args: { workstreams: { groups: byStage, ready: true, byProject } },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("No workstreams in website")).toBeInTheDocument()
+  }
+})
+
+/**
+ * Narrowed to a project while the feeds catch up: what is known so far, and a
+ * line that it may be short; no "no workstreams" while the list is not final.
+ */
+export const WorkstreamsInProjectWhileFeedsCatchUp = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: true,
+      byProject: { ...byProject, waiting: projectsWaitingForCoordinator }
+    }
+  },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("Still reading sessions…")).toBeInTheDocument()
+    await expect(canvas.queryByText("No workstreams in website")).toBeNull()
   }
 })

@@ -6,6 +6,7 @@ import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, loseReplies } from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
+import { projectsWaitingForAgentManager } from "../lib/workstreamProjects.ts"
 import {
   coreAttachments,
   coreEntries,
@@ -601,5 +602,51 @@ export const ReviewUnconfirmed = meta.story({
       {},
       { timeout: 5000 }
     )
+  }
+})
+
+Loaded.test(
+  "lists the projects its sessions are in, closed ones too, as the session list brings them",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const touched = within(await canvas.findByRole("list", { name: "Projects" }))
+    await expect(touched.getByText("kunkodo")).toBeInTheDocument()
+    await expect(touched.getByText("1 session")).toBeInTheDocument()
+    await expect(touched.getByRole("link", { name: "New session in kunkodo" })).toHaveAttribute(
+      "href",
+      `/projects/${projects[0]!.id}/new`
+    )
+    // The other session is not in the Agent Manager's list: said, not dropped.
+    await expect(touched.getByText(/1 session whose project is not known/)).toBeInTheDocument()
+    // It turns up, closed: its project still counts.
+    loadedApp(loaded).putSession(session(9, { title: "Spike the feed", closedAt: now }))
+    await waitFor(() => expect(touched.getByText("2 sessions")).toBeInTheDocument())
+    await expect(touched.queryByText(/whose project is not known/)).toBeNull()
+  }
+)
+
+Loaded.test(
+  "the sidebar narrows the workstreams to a project its sessions are in",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "kunkodo" })
+    )
+    await expect(sidebar.getByRole("link", { name: coreWorkstream.title })).toBeVisible()
+    await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
+  }
+)
+
+/** The Agent Manager's session list not caught up: the projects may be incomplete, and say so. */
+export const ProjectsWhileSessionsLoad = meta.story({
+  ...appStory,
+  parameters: {
+    app: { ...at(), client: () => ({ ...at().client(), list: "connecting" as const }) }
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByText(projectsWaitingForAgentManager)
   }
 })

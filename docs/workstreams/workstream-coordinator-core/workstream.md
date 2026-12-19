@@ -93,6 +93,10 @@ Recorded as the epic goes, for the operator's review at the end:
   reason, per decision; a session's workstream in a bar under its header, where
   it is attached, moved and detached; every pending action kept by its
   key: 0023.
+- **The projects of a workstream.** Derived in the page from its sessions'
+  projects, never stored; listed on the workstream page, and a project filter on
+  the sidebar's Workstreams; said to be incomplete while a feed catches
+  up: 0024.
 
 ## Steps
 
@@ -145,6 +149,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A backup command for the Coordinator,** a consistent copy of its database
   through SQLite's `backup()`, since once the markdown is deleted that file is
   the only copy of the record.
+- **A stored association between workstreams and projects,** once projects have
+  an identity shared across machines (such as the repository's remote URL, which
+  agent-manager-core 0010 left to a later epic); likely with the team
+  Coordinator in epic 7. Until then it is derived in the page (0024).
 - **A done workstream made active again by a new prompt** to a session in it, if
   the engineer wants it: the Coordinator needs to hear of the prompt (0013).
 - **A stable change-log identity across restores**, with a projection resume

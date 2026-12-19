@@ -1,4 +1,11 @@
-import type { AgentKind, SessionSummary, Workstream } from "@kunkodo/protocol"
+import type {
+  AgentKind,
+  Project,
+  ProjectId,
+  SessionSummary,
+  Workstream,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { FolderGit2, Layers, Plus, RefreshCw, Settings, TriangleAlert } from "lucide-react"
@@ -7,6 +14,7 @@ import { agentName } from "../../lib/agents.ts"
 import { activityOf, type ProjectGroup, sessionTitle } from "../../lib/sessions.ts"
 import { type StageGroup, stageLabel } from "../../lib/workstreams.ts"
 import { Button, buttonVariants } from "../ui/button.tsx"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx"
 import { ActivityIcon } from "./ActivityIcon.tsx"
 
 export interface AgentWarning {
@@ -21,6 +29,18 @@ export interface SidebarWorkstreams {
   readonly ready: boolean
   /** Why they cannot be read or changed now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
+  /** What the project filter offers; absent, there is no filter. */
+  readonly byProject?: SidebarProjectFilter | undefined
+}
+
+/** The projects the Workstreams section can be narrowed to, and which workstreams touch each. */
+export interface SidebarProjectFilter {
+  /** The projects offered, in the order shown. */
+  readonly projects: ReadonlyArray<Pick<Project, "id" | "name">>
+  /** The workstreams with a session in each project (`projectsOfWorkstreams`). */
+  readonly workstreams: ReadonlyMap<ProjectId, ReadonlySet<WorkstreamId>>
+  /** Why that may be incomplete now: a feed not caught up. */
+  readonly waiting?: string | undefined
 }
 
 export interface SidebarProps {
@@ -126,13 +146,69 @@ function ProjectSection({
   )
 }
 
-function WorkstreamsSection({ groups, ready, unavailable }: SidebarWorkstreams) {
+const allProjects = "All projects"
+
+function ProjectFilter({
+  projects,
+  value,
+  onChange
+}: {
+  readonly projects: SidebarProjectFilter["projects"]
+  readonly value: ProjectId | null
+  readonly onChange: (value: ProjectId | null) => void
+}) {
+  return (
+    <Select
+      value={value}
+      onValueChange={(next) => onChange(next as ProjectId | null)}
+      items={[
+        { value: null, label: allProjects },
+        ...projects.map((project) => ({ value: project.id, label: project.name }))
+      ]}
+    >
+      <SelectTrigger
+        size="sm"
+        aria-label="Workstreams in project"
+        className="h-6 max-w-32 min-w-0 gap-1 border-0 px-1.5 text-xs text-muted-foreground hover:bg-sidebar-accent data-[size=sm]:h-6 dark:bg-transparent [&_svg:not([class*='size-'])]:size-3.5"
+      >
+        <SelectValue className="min-w-0 truncate" />
+      </SelectTrigger>
+      <SelectContent aria-label="Workstreams in project" alignItemWithTrigger={false} align="end">
+        <SelectItem value={null}>{allProjects}</SelectItem>
+        {projects.map((project) => (
+          <SelectItem key={project.id} value={project.id}>
+            {project.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWorkstreams) {
   const [showDone, setShowDone] = useState(false)
-  const done = groups.find((group) => group.stage === "done")?.workstreams.length ?? 0
-  const shown = groups.filter(
+  const [project, setProject] = useState<ProjectId | null>(null)
+  const chosen =
+    byProject === undefined || project === null
+      ? undefined
+      : {
+          name: byProject.projects.find((candidate) => candidate.id === project)?.name ?? project,
+          touching: byProject.workstreams.get(project) ?? new Set<WorkstreamId>()
+        }
+  const filtered =
+    chosen === undefined
+      ? groups
+      : groups.map((group) => ({
+          ...group,
+          workstreams: group.workstreams.filter((workstream) => chosen.touching.has(workstream.id))
+        }))
+  const done = filtered.find((group) => group.stage === "done")?.workstreams.length ?? 0
+  const shown = filtered.filter(
     (group) => group.workstreams.length > 0 && (showDone || group.stage !== "done")
   )
   const empty = groups.every((group) => group.workstreams.length === 0)
+  const noneInProject = !empty && filtered.every((group) => group.workstreams.length === 0)
+  const waiting = chosen === undefined ? undefined : byProject?.waiting
   return (
     <section aria-labelledby="sidebar-workstreams" className="flex flex-col gap-0.5">
       <div className="flex h-7 items-center gap-1.5 px-2">
@@ -143,6 +219,9 @@ function WorkstreamsSection({ groups, ready, unavailable }: SidebarWorkstreams) 
         >
           Workstreams
         </h2>
+        {byProject === undefined || byProject.projects.length === 0 ? null : (
+          <ProjectFilter projects={byProject.projects} value={project} onChange={setProject} />
+        )}
         <Link
           to="/workstreams/new"
           className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
@@ -157,10 +236,22 @@ function WorkstreamsSection({ groups, ready, unavailable }: SidebarWorkstreams) 
           Coordinator unavailable
         </p>
       )}
+      {waiting === undefined ? null : (
+        // A short list is not final while either feed catches up.
+        <p className="px-3 pl-7 text-xs text-muted-foreground" title={waiting}>
+          Still reading sessions…
+        </p>
+      )}
       {empty ? (
         unavailable === undefined ? (
           <p className="px-3 pl-7 text-xs text-muted-foreground">
             {ready ? "No workstreams yet" : "Loading workstreams…"}
+          </p>
+        ) : null
+      ) : noneInProject && chosen !== undefined ? (
+        waiting === undefined ? (
+          <p className="truncate px-3 pl-7 text-xs text-muted-foreground">
+            No workstreams in {chosen.name}
           </p>
         ) : null
       ) : (
@@ -201,7 +292,8 @@ function WorkstreamsSection({ groups, ready, unavailable }: SidebarWorkstreams) 
 }
 
 /**
- * The sidebar: the workstreams by stage, the projects and their sessions, each with what it is doing,
+ * The sidebar: the workstreams by stage, narrowed to one project on request,
+ * the projects and their sessions, each with what it is doing,
  * a way to start a session in each project, the pages, warnings about the
  * agents, and the connection at the foot. Closed sessions show on request.
  */

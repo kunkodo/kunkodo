@@ -5,16 +5,19 @@ import type { AppClient } from "../AppContext.tsx"
 import { EntryLog } from "../components/workstream/EntryLog.tsx"
 import { NoteComposer } from "../components/workstream/NoteComposer.tsx"
 import { WorkstreamDetails } from "../components/workstream/WorkstreamDetails.tsx"
+import { WorkstreamProjects } from "../components/workstream/WorkstreamProjects.tsx"
 import { WorkstreamSessions } from "../components/workstream/WorkstreamSessions.tsx"
 import { useSessionSummaries } from "../hooks/useLists.ts"
 import {
   useCoordinator,
   useCoordinatorProblem,
   useWorkstreamHistory,
+  useWorkstreamProjects,
   useWorkstreamSessions,
   useWorkstreams,
   useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
+import { noProjects } from "../lib/workstreamProjects.ts"
 import { NoCoordinatorPage } from "./CreateWorkstreamPage.tsx"
 import { Page } from "./Page.tsx"
 
@@ -34,6 +37,7 @@ function WorkstreamContent({
   const attached = useWorkstreamSessions(workstreamId)
   const { sessions } = useSessionSummaries()
   const blocked = useWorkstreamsBlocked()
+  const touched = useWorkstreamProjects()
   return (
     <Page title={workstream.title} className="max-w-3xl">
       {unavailable === undefined ? null : (
@@ -44,6 +48,15 @@ function WorkstreamContent({
         unavailable={blocked}
         onEdit={(input) => coordinator.updateWorkstream({ ...input, workstreamId })}
       />
+      <section aria-labelledby="workstream-projects" className="flex flex-col gap-2">
+        <h2 id="workstream-projects" className="text-sm font-semibold">
+          Projects
+        </h2>
+        <WorkstreamProjects
+          touched={touched.byWorkstream.get(workstreamId) ?? noProjects}
+          waiting={touched.waiting}
+        />
+      </section>
       <section aria-labelledby="workstream-sessions" className="flex flex-col gap-2">
         <h2 id="workstream-sessions" className="text-sm font-semibold">
           Sessions
@@ -80,8 +93,8 @@ function WorkstreamContent({
 
 /**
  * A workstream's page: its title, stage, brief and links, which the engineer
- * edits; its sessions; and its log, where decisions are approved or disputed
- * and the engineer writes notes. Read from the Coordinator's feeds, and from
+ * edits; the projects its sessions are in; its sessions; and its log, where
+ * decisions are approved or disputed and the engineer writes notes. Read from the Coordinator's feeds, and from
  * the cache while the Coordinator is unavailable, which the page says.
  */
 export function WorkstreamPage() {

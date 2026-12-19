@@ -14,6 +14,14 @@ import type { SessionId, SessionWorkstreamStart, WorkstreamId } from "@kunkodo/p
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
+import {
+  membershipsWithPending,
+  type ProjectMap,
+  projectsOfWorkstreams,
+  projectsWaitingForAgentManager,
+  projectsWaitingForCoordinator
+} from "../lib/workstreamProjects.ts"
+import { useProjects, useSessionSummaries } from "./useLists.ts"
 
 const fixed = <T>(value: T): Store<T> => ({ getSnapshot: () => value, subscribe: () => () => {} })
 const noPending = fixed<readonly WorkstreamAction[]>([])
@@ -161,4 +169,38 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
     /** The attachment row's place in the log, to settle a change the feed showed late. */
     cursor: coordinator?.attachments.get(sessionId)?.cursor ?? 0
   }
+}
+
+/**
+ * The projects each workstream touches and the workstreams that touch each
+ * project, derived from the Coordinator's attachments (with the engineer's
+ * pending moves) and the Agent Manager's sessions and projects. `waiting`
+ * says why it may be incomplete while either feed is not live: until then
+ * an empty or short set means nothing.
+ */
+export const useWorkstreamProjects = (): ProjectMap & { readonly waiting: string | undefined } => {
+  const { client } = useApp()
+  const coordinator = useCoordinator()
+  const { data } = useLiveQuery(() => coordinator?.attachments)
+  const attachments = useStore(coordinator?.attachmentState ?? noFeed).status
+  const list = useStore(client.listState).status
+  const pending = usePendingWorkstreamActions()
+  const { sessions } = useSessionSummaries()
+  const { projects } = useProjects()
+  const map = useMemo(
+    () =>
+      projectsOfWorkstreams(
+        membershipsWithPending((data as ReadonlyArray<AttachmentRow> | undefined) ?? none, pending),
+        sessions,
+        projects
+      ),
+    [data, pending, sessions, projects]
+  )
+  const waiting =
+    attachments !== "live"
+      ? projectsWaitingForCoordinator
+      : list !== "live"
+        ? projectsWaitingForAgentManager
+        : undefined
+  return { ...map, waiting }
 }
