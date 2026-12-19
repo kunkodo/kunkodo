@@ -218,6 +218,9 @@ coordinator.status.subscribe(() => {
 /** The one way to start the Agent Manager again: the menu's, and the page's Start. */
 const startAgentManager = () => runtime.runPromise(supervisor.start)
 
+/** The page's Start for the Workstream Coordinator, after it failed. */
+const startCoordinator = () => runtime.runPromise(coordinator.start)
+
 const setMenu = () =>
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -280,6 +283,7 @@ if (!app.requestSingleInstanceLock()) {
       coordinatorToken: () => runtime.runPromise(Effect.map(coordinator.token, Redacted.value)),
       coordinatorStatus: () => coordinator.status.getSnapshot(),
       startAgentManager,
+      startCoordinator,
       notify: noticesFor({
         windowFocused: () =>
           window !== undefined && !window.isDestroyed() && window.isVisible() && window.isFocused(),

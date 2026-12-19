@@ -118,16 +118,6 @@ export function CreateWorkstreamForm({
   )
 }
 
-/** Shown where the host has no Workstream Coordinator, such as a client without one. */
-export function NoCoordinatorPage() {
-  return (
-    <Page
-      title="Workstreams are not available"
-      description="This app has no Workstream Coordinator to keep them."
-    />
-  )
-}
-
 export function CreateWorkstreamPage() {
   const coordinator = useCoordinator()
   const blocked = useWorkstreamsBlocked()
@@ -150,7 +140,6 @@ export function CreateWorkstreamPage() {
   const action = useWorkstreamAction(
     "create-workstream",
     (input: NewWorkstream) => {
-      if (coordinator === undefined) throw new Error("No Workstream Coordinator.")
       const { brief: text, ...rest } = input
       return coordinator.createWorkstream({ ...rest, ...(text === "" ? {} : { brief: text }) })
     },
@@ -173,7 +162,6 @@ export function CreateWorkstreamPage() {
       }
     }
   )
-  if (coordinator === undefined) return <NoCoordinatorPage />
   const send = (run: () => Promise<void>) => {
     elsewhere.current = false
     void run()

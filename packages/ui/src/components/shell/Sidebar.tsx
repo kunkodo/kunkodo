@@ -20,6 +20,7 @@ import {
 import { type ReactNode, useId, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { agentName } from "../../lib/agents.ts"
+import type { CoordinatorUnavailable } from "../../lib/connection.ts"
 import { activityOf, type ProjectGroup, sessionTitle } from "../../lib/sessions.ts"
 import { type StageGroup, stageLabel } from "../../lib/workstreams.ts"
 import { Button, buttonVariants } from "../ui/button.tsx"
@@ -36,8 +37,11 @@ export interface SidebarWorkstreams {
   readonly groups: ReadonlyArray<StageGroup<Pick<Workstream, "id" | "title">>>
   /** Whether the Coordinator's feed has caught up; until then an empty list means nothing. */
   readonly ready: boolean
-  /** Why they cannot be read or changed now, such as the Coordinator being unavailable. */
-  readonly unavailable?: string | undefined
+  /**
+   * Why they are shown as last read and cannot be changed: the Coordinator
+   * not connected (0027).
+   */
+  readonly unavailable?: CoordinatorUnavailable | undefined
   /** What the project filter offers; absent, there is no filter. */
   readonly byProject?: SidebarProjectFilter | undefined
 }
@@ -53,8 +57,7 @@ export interface SidebarProjectFilter {
 }
 
 export interface SidebarProps {
-  /** Absent where the host has no Workstream Coordinator. */
-  readonly workstreams?: SidebarWorkstreams | undefined
+  readonly workstreams: SidebarWorkstreams
   readonly groups: ReadonlyArray<ProjectGroup>
   /** Whether the lists have been read once; until then an empty list means nothing. */
   readonly ready: boolean
@@ -194,7 +197,11 @@ function ProjectFilter({
   )
 }
 
-function WorkstreamStageSection({ stage, workstreams }: SidebarWorkstreams["groups"][number]) {
+function WorkstreamStageSection({
+  stage,
+  workstreams,
+  stale
+}: SidebarWorkstreams["groups"][number] & { readonly stale: boolean }) {
   const [expanded, setExpanded] = useDraft(`sidebar:workstreams:${stage}`, stage !== "done")
   const listId = useId()
   const label = stage === "done" ? (expanded ? "Hide done" : "Show done") : stageLabel(stage)
@@ -220,7 +227,7 @@ function WorkstreamStageSection({ stage, workstreams }: SidebarWorkstreams["grou
             <Link
               to="/workstreams/$workstreamId"
               params={{ workstreamId: workstream.id }}
-              className={cn(rowClass, "pl-7")}
+              className={cn(rowClass, "pl-7", stale && "text-muted-foreground")}
             >
               <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
             </Link>
@@ -252,7 +259,11 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
   const noneInProject = !empty && filtered.every((group) => group.workstreams.length === 0)
   const waiting = chosen === undefined ? undefined : byProject?.waiting
   return (
-    <section aria-labelledby="sidebar-workstreams" className="flex flex-col gap-0.5">
+    <section
+      aria-labelledby="sidebar-workstreams"
+      aria-describedby={unavailable === undefined ? undefined : "sidebar-workstreams-unavailable"}
+      className="flex flex-col gap-0.5"
+    >
       <div className="flex h-7 items-center gap-1.5 px-2">
         <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <h2
@@ -273,9 +284,15 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
         </Link>
       </div>
       {unavailable === undefined ? null : (
-        // Short enough for the narrowest sidebar; the pages say the rest.
-        <p className="px-3 pl-7 text-xs text-muted-foreground" title={unavailable}>
-          Coordinator unavailable
+        // Short enough for the narrowest sidebar; the pages say the rest. The
+        // list under it is what the cache last read, shown muted.
+        <p
+          id="sidebar-workstreams-unavailable"
+          className="truncate px-3 pl-7 text-xs text-muted-foreground"
+          title={unavailable.why}
+        >
+          {unavailable.line}
+          <span className="sr-only">. {unavailable.why}</span>
         </p>
       )}
       {waiting === undefined ? null : (
@@ -297,7 +314,9 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
           </p>
         ) : null
       ) : (
-        shown.map((group) => <WorkstreamStageSection key={group.stage} {...group} />)
+        shown.map((group) => (
+          <WorkstreamStageSection key={group.stage} {...group} stale={unavailable !== undefined} />
+        ))
       )}
     </section>
   )
@@ -386,7 +405,7 @@ export function Sidebar({
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto border-t border-sidebar-border p-2"
         data-testid="session-sidebar"
       >
-        {workstreams === undefined ? null : <WorkstreamsSection {...workstreams} />}
+        <WorkstreamsSection {...workstreams} />
         {!ready && shown.length === 0 ? (
           <p className="px-2 text-xs text-muted-foreground">Loading sessions…</p>
         ) : shown.length === 0 ? (

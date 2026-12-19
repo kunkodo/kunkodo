@@ -1,6 +1,7 @@
 import { expect, fn, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { AppMemoryProvider } from "../../AppMemory.tsx"
+import { coordinatorUnavailable } from "../../lib/connection.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
@@ -59,6 +60,9 @@ const meta = preview.meta({
     withRouter
   ],
   args: {
+    // Every host has a Coordinator (0027); the session stories keep its
+    // section empty.
+    workstreams: { groups: groupWorkstreams([]), ready: true },
     groups: groupSessions(projects, sessions),
     ready: true,
     showClosed: false,
@@ -322,13 +326,16 @@ export const WorkstreamsLoading = meta.story({
   }
 })
 
-/** The Coordinator unavailable: the workstreams from the cache, and a line that says so. */
+/**
+ * The Coordinator unavailable: the workstreams as the cache last read them,
+ * muted, under a line that says so (0027).
+ */
 export const WorkstreamsUnavailable = meta.story({
   args: {
     workstreams: {
       groups: byStage,
       ready: false,
-      unavailable: "The Workstream Coordinator is unavailable."
+      unavailable: coordinatorUnavailable({ status: "retrying" })
     }
   },
   async play({ canvas }) {
@@ -336,6 +343,32 @@ export const WorkstreamsUnavailable = meta.story({
     await expect(
       canvas.getByRole("link", { name: "Workstream Coordinator core" })
     ).toBeInTheDocument()
+  }
+})
+
+WorkstreamsUnavailable.test(
+  "says why the list is not current, to a screen reader too",
+  noSnapshot,
+  async ({ canvas }) => {
+    const section = canvas.getByRole("region", { name: "Workstreams" })
+    await expect(section).toHaveAccessibleDescription(/Workstreams show what was last read/)
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toHaveClass(
+      "text-muted-foreground"
+    )
+  }
+)
+
+/** Connecting, as when the app opens: the cached workstreams, muted, until it connects. */
+export const WorkstreamsConnecting = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: false,
+      unavailable: coordinatorUnavailable({ status: "connecting" })
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Connecting…")).toBeInTheDocument()
   }
 })
 

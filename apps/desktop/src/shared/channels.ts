@@ -17,6 +17,11 @@ export const channels = {
    * says how).
    */
   startAgentManager: "kunkodo:start-agent-manager",
+  /**
+   * invoke: find or start the Workstream Coordinator again; it resolves when
+   * that has ended, however it went (the status says how).
+   */
+  startCoordinator: "kunkodo:start-coordinator",
   /** main → page: the status changed. */
   agentManagerStatusChanged: "kunkodo:agent-manager-status-changed",
   /** send: a notice to show. */

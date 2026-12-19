@@ -132,8 +132,8 @@ export interface FakeClientOptions {
   readonly chats?: Readonly<Record<string, FakeChat>>
   /** What each call does instead of answering from the fixtures. */
   readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
-  /** The Workstream Coordinator, in memory; `null` for a client without one. */
-  readonly coordinator?: FakeCoordinatorOptions | null
+  /** The Workstream Coordinator, in memory. */
+  readonly coordinator?: FakeCoordinatorOptions
 }
 
 type Lists = "connection" | "listState" | "sessions" | "projects" | "coordinator"
@@ -157,8 +157,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const coordinator =
-    options.coordinator === null ? undefined : fakeCoordinator(options.coordinator)
+  const coordinator = fakeCoordinator(options.coordinator)
   const getSession = (id: string) => {
     const summary =
       sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
@@ -223,7 +222,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
       throw new Error("createSession is not faked here.")
     },
     ...options.calls,
-    ...(coordinator === undefined ? {} : { coordinator: coordinator.coordinator })
+    coordinator: coordinator.coordinator
   }
   return {
     client,
@@ -250,6 +249,10 @@ export const fakeHost = (
   const config: HostConfig = {
     agentManagerUrl: "http://127.0.0.1:7420",
     clientToken: () => Promise.reject(new Error("No token in a test.")),
+    coordinator: {
+      url: "http://127.0.0.1:7430",
+      clientToken: () => Promise.reject(new Error("No token in a test."))
+    },
     ...(agentManager === undefined
       ? {}
       : {
@@ -257,6 +260,7 @@ export const fakeHost = (
             notify: (notice) => notices.push(notice),
             setBadge: (count) => badges.push(count),
             agentManager: fixed(agentManager),
+            coordinator: fixed<AgentManagerStatus>({ state: "running", version: "0.3.0" }),
             onOpenSession: (open) => {
               opening.add(open)
               return () => opening.delete(open)

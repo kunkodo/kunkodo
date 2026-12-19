@@ -18,10 +18,14 @@ const registered = (
   const opened: string[] = []
   const copied: string[] = []
   let starts = 0
+  let coordinatorStarts = 0
   let coordinatorReads = 0
   const dispose = registerDesktopIpc(fake.ipc, {
     startAgentManager: async () => {
       starts++
+    },
+    startCoordinator: async () => {
+      coordinatorStarts++
     },
     clientToken: () => Promise.resolve("the-token"),
     coordinatorToken: async () => `coordinator-${++coordinatorReads}`,
@@ -37,7 +41,16 @@ const registered = (
       copied.push(text)
     }
   })
-  return { ...fake, notices, badges, opened, copied, dispose, starts: () => starts }
+  return {
+    ...fake,
+    notices,
+    badges,
+    opened,
+    copied,
+    dispose,
+    starts: () => starts,
+    coordinatorStarts: () => coordinatorStarts
+  }
 }
 
 describe("registerDesktopIpc", () => {
@@ -166,9 +179,20 @@ describe("registerDesktopIpc", () => {
     expect(starts()).toBe(1)
   })
 
+  it("starts the Workstream Coordinator when the app's page asks, and for no other page", async () => {
+    const { invoke, coordinatorStarts } = registered()
+    for (const url of others)
+      await expect(invoke(url, channels.startCoordinator)).rejects.toThrow(
+        "Only the app's own page"
+      )
+    expect(coordinatorStarts()).toBe(0)
+    await invoke(app, channels.startCoordinator, "--inspect")
+    expect(coordinatorStarts()).toBe(1)
+  })
+
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels()).toHaveLength(10)
+    expect(registeredChannels()).toHaveLength(11)
     dispose()
     expect(registeredChannels()).toEqual([])
   })

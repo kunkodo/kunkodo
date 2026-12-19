@@ -575,9 +575,9 @@ StageReplyLost.test(
     const { coordinator } = loadedApp(loaded)
     const retry = canvas.getByRole("button", { name: "Retry" })
     await expect(canvas.getByRole("alert")).toHaveTextContent("No reply came")
-    coordinator?.setConnection({ status: "retrying" })
+    coordinator.setConnection({ status: "retrying" })
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
-    coordinator?.setConnection({ status: "live" })
+    coordinator.setConnection({ status: "live" })
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
     await userEvent.click(retry)
     await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
@@ -709,7 +709,7 @@ export const CoordinatorUnavailable = meta.story({
   async play({ canvas, loaded }) {
     await heading(canvas)
     await canvas.findByRole("list", { name: "Log" })
-    loadedApp(loaded).coordinator?.setConnection({ status: "retrying" })
+    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
     await waitFor(() =>
       expect(canvas.getByRole("button", { name: "Edit" })).toHaveAttribute("aria-disabled", "true")
     )
@@ -766,7 +766,7 @@ Editing.test(
   noSnapshot,
   async ({ canvas, loaded, userEvent }) => {
     // Another client moves it to Done while the editor is open.
-    loadedApp(loaded).coordinator?.append({
+    loadedApp(loaded).coordinator.append({
       type: "workstream",
       workstream: { ...coreWorkstream, stage: "done", updatedAt: now + 1 }
     })
@@ -787,7 +787,7 @@ Editing.test(
   async ({ canvas, loaded, userEvent }) => {
     const title = canvas.getByRole("textbox", { name: "Title" })
     await userEvent.type(title, " (draft)")
-    loadedApp(loaded).coordinator?.setConnection({ status: "retrying" })
+    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
     const save = canvas.getByRole("button", { name: "Save" })
     await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"))
     await expect(title).toHaveValue(`${coreWorkstream.title} (draft)`)
@@ -799,10 +799,10 @@ EditReplyLost.test(
   noSnapshot,
   async ({ canvas, loaded }) => {
     const { coordinator } = loadedApp(loaded)
-    coordinator?.setConnection({ status: "retrying" })
+    coordinator.setConnection({ status: "retrying" })
     const retry = canvas.getByRole("button", { name: "Retry" })
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
-    coordinator?.setConnection({ status: "live" })
+    coordinator.setConnection({ status: "live" })
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
   }
 )
@@ -892,7 +892,7 @@ Editing.test(
     }
   },
   async ({ canvas, loaded, userEvent }) => {
-    loadedApp(loaded).coordinator?.append({
+    loadedApp(loaded).coordinator.append({
       type: "workstream",
       workstream: {
         ...untidy,

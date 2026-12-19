@@ -386,8 +386,13 @@ describe("Kunkodo's MCP tools", () => {
         arguments: { workstreamId: own, text: "Lost" }
       })
       assert.isTrue(result.isError)
-      assert.include(textOf(result), "is not running, so nothing was written")
+      assert.include(
+        textOf(result),
+        "The Workstream Coordinator is unavailable: it is not running, so nothing was written."
+      )
       const read = yield* mcp.callTool({ name: "list_workstreams", arguments: {} })
+      assert.isTrue(read.isError)
+      assert.include(textOf(read), "The Workstream Coordinator is unavailable")
       assert.include(textOf(read), "so nothing was read")
     })
   )

@@ -18,10 +18,9 @@ import {
   useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
 import { noProjects } from "../lib/workstreamProjects.ts"
-import { NoCoordinatorPage } from "./CreateWorkstreamPage.tsx"
 import { Page } from "./Page.tsx"
 
-type Coordinator = NonNullable<AppClient["coordinator"]>
+type Coordinator = AppClient["coordinator"]
 
 function WorkstreamContent({
   workstream,
@@ -102,7 +101,6 @@ export function WorkstreamPage() {
   const { workstreamId } = useParams({ from: "/workstreams/$workstreamId" })
   const { workstreams, ready } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
-  if (coordinator === undefined) return <NoCoordinatorPage />
   const workstream = workstreams.find((candidate) => candidate.id === workstreamId)
   if (workstream === undefined)
     return ready ? (

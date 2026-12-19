@@ -37,7 +37,9 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   reported on its own (`coordinatorStatus`), while sessions go on (decision
   0020). Both outlive the app. The menu's Stop Agent Manager stops only the
   Agent Manager: the Coordinator keeps the record and answers the page while
-  sessions are stopped.
+  sessions are stopped. The Coordinator has no Stop; the page's Start
+  Coordinator (`startCoordinator`) finds or starts it again after it failed
+  (workstream-coordinator-core 0027).
 - **The Agent Manager** (`src/main/Supervisor.ts`). The page asks for the token
   before each connection, and the main process first makes sure that an Agent
   Manager of the version it brings, or newer, answers (client decision 0008).

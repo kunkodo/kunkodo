@@ -646,7 +646,7 @@ StartingInWorkstream.test(
         name: /^Desktop packaging/
       })
     )
-    loadedApp(loaded).coordinator?.append({
+    loadedApp(loaded).coordinator.append({
       type: "session_attached",
       attachment: { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
     })

@@ -3,15 +3,20 @@ import { cn } from "cn"
 import { PlugZap } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { describeError } from "../../lib/errors.ts"
-import type { ConnectionProblem } from "../../lib/connection.ts"
+import type { ConnectionProblem, Service } from "../../lib/connection.ts"
 import { Button } from "../ui/button.tsx"
 
 /** The notice's id: an action that waits for the connection points at it (`aria-describedby`). */
 export const connectionNoticeId = "connection-notice"
 
+/** The Workstream Coordinator's notice's id. */
+export const coordinatorNoticeId = "coordinator-notice"
+
 export interface ConnectionNoticeProps {
   readonly problem: ConnectionProblem | undefined
-  /** Starts the Agent Manager; absent where the host cannot (outside the desktop app). */
+  /** Which service it is about: the Agent Manager unless it says otherwise. */
+  readonly service?: Service | undefined
+  /** Starts the service; absent where the host cannot (outside the desktop app). */
   readonly onStart?: (() => Promise<void>) | undefined
   /** Tries to connect now; resolves with how that attempt went. */
   readonly onRetry?: (() => Promise<Connection>) | undefined
@@ -19,22 +24,40 @@ export interface ConnectionNoticeProps {
 
 type Action = NonNullable<ConnectionProblem["action"]>
 
-const labels: Record<Action, { readonly idle: string; readonly pending: string }> = {
-  start: { idle: "Start Agent Manager", pending: "Starting…" },
-  retry: { idle: "Retry now", pending: "Retrying…" }
+const services: Record<
+  Service,
+  { readonly id: string; readonly name: string; readonly start: string }
+> = {
+  agentManager: { id: connectionNoticeId, name: "Agent Manager", start: "Start Agent Manager" },
+  coordinator: {
+    id: coordinatorNoticeId,
+    name: "Workstream Coordinator",
+    start: "Start Coordinator"
+  }
 }
 
 /**
- * A line at the top of the main area while the page is not connected to the
- * Agent Manager: what is wrong, in plain words, and what to do, with a button
- * where the host can do it: Start when the Agent Manager is not running (the
- * desktop app), Retry when the connection dropped. A button stays, pending,
+ * A line at the top of the main area while the page is not connected to a
+ * local service, the Agent Manager or the Workstream Coordinator: what is
+ * wrong, in plain words, and what to do, with a button where the host can do
+ * it: Start when the service is not running (the desktop app), Retry when the
+ * connection dropped. A button stays, pending,
  * until what it asked for has ended, so the keyboard stays on it; how that
  * went shows here, and is announced. The notice itself is not a live region:
  * the sidebar's line (ConnectionState) announces the state. Every page that
  * waits for the Agent Manager says why under this notice.
  */
-export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNoticeProps) {
+export function ConnectionNotice({
+  problem,
+  service = "agentManager",
+  onStart,
+  onRetry
+}: ConnectionNoticeProps) {
+  const { id, name, start } = services[service]
+  const labels: Record<Action, { readonly idle: string; readonly pending: string }> = {
+    start: { idle: start, pending: "Starting…" },
+    retry: { idle: "Retry now", pending: "Retrying…" }
+  }
   const [pending, setPending] = useState<Action>()
   const [outcome, setOutcome] = useState<string>()
   const notice = useRef<HTMLDivElement>(null)
@@ -81,7 +104,7 @@ export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNotice
     } catch (error) {
       setOutcome(
         which === "start"
-          ? `The Agent Manager could not be started: ${describeError(error)}`
+          ? `The ${name} could not be started: ${describeError(error)}`
           : `Could not try again: ${describeError(error)}`
       )
     } finally {
@@ -92,7 +115,7 @@ export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNotice
   return (
     <div
       ref={notice}
-      id={connectionNoticeId}
+      id={id}
       tabIndex={-1}
       className={cn(
         "flex shrink-0 gap-2 border-b px-4 py-2 text-sm outline-none",

@@ -103,6 +103,10 @@ Recorded as the epic goes, for the operator's review at the end:
   `entry`, `pull-request`, `issue`, `commit`), a forge item that the Coordinator
   reads from a GitHub or Gitea address, and a missing kind read as a `url` or a
   `path`: 0026.
+- **The Coordinator is required to configure, not to reach.** Every host names
+  it; its connection has the Agent Manager's states and notice, with Retry and
+  Start; workstreams read-only from the cache while it is away; sessions never
+  wait on it: 0027.
 
 ## Steps
 

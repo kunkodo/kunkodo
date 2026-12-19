@@ -3,7 +3,7 @@ import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
 import type { Project, SessionSummary } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
 import { useApp, useStore, type AppClient } from "../../AppContext.tsx"
-import type { AgentManagerStatus } from "../../HostConfig.ts"
+import type { AgentManagerStatus, HostConfig } from "../../HostConfig.ts"
 import type { Store } from "@kunkodo/client"
 import { useAppMemory } from "../../AppMemory.tsx"
 import { agentStatusQuery } from "../../hooks/queries.ts"
@@ -13,12 +13,11 @@ import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
-import { coordinatorProblem, notConnected } from "../../lib/connection.ts"
+import { connectionProblem, notConnected } from "../../lib/connection.ts"
 import { cleanMemory } from "../../lib/memory.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import {
-  useCoordinator,
-  useCoordinatorProblem,
+  useCoordinatorUnavailable,
   useWorkstreamProjects,
   useWorkstreams
 } from "../../hooks/useWorkstreams.ts"
@@ -102,32 +101,44 @@ const useFocusOnNavigation = () => {
   )
 }
 
-/** The Coordinator's notice, from the main process's status and the page's connection. */
+const noStatus: Store<AgentManagerStatus | undefined> = {
+  getSnapshot: () => undefined,
+  subscribe: () => () => {}
+}
+
+/**
+ * The Coordinator's notice, from the main process's status (on the desktop)
+ * and the page's connection, with Retry, and Start where the host can.
+ */
 function CoordinatorStatus({
   client,
-  service
+  desktop
 }: {
-  readonly client: NonNullable<AppClient["coordinator"]>
-  readonly service: Store<AgentManagerStatus>
+  readonly client: AppClient["coordinator"]
+  readonly desktop: HostConfig["desktop"]
 }) {
+  const problem = connectionProblem(
+    useStore(client.connection),
+    useStore(desktop?.coordinator ?? noStatus),
+    "coordinator"
+  )
   return (
     <CoordinatorNotice
-      problem={coordinatorProblem(useStore(client.connection), useStore(service))}
+      problem={problem}
+      onStart={desktop?.startCoordinator}
+      onRetry={client.reconnect}
     />
   )
 }
 
 /**
- * The sidebar's workstreams, while the host has a Coordinator, with the
- * projects it can narrow them to: every project a session can start in, and
- * a removed one while a workstream touches it.
+ * The sidebar's workstreams, with the projects it can narrow them to: every
+ * project a session can start in, and a removed one while a workstream
+ * touches it.
  */
-const useSidebarWorkstreams = (
-  projects: ReadonlyArray<Project>
-): SidebarWorkstreams | undefined => {
-  const coordinator = useCoordinator()
+const useSidebarWorkstreams = (projects: ReadonlyArray<Project>): SidebarWorkstreams => {
   const { workstreams, ready } = useWorkstreams()
-  const unavailable = useCoordinatorProblem()
+  const unavailable = useCoordinatorUnavailable()
   const touched = useWorkstreamProjects()
   const groups = useMemo(() => groupWorkstreams(workstreams), [workstreams])
   const offered = useMemo(
@@ -137,14 +148,12 @@ const useSidebarWorkstreams = (
         .toSorted((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1)),
     [projects, touched.byProject]
   )
-  return coordinator === undefined
-    ? undefined
-    : {
-        groups,
-        ready,
-        unavailable,
-        byProject: { projects: offered, workstreams: touched.byProject, waiting: touched.waiting }
-      }
+  return {
+    groups,
+    ready,
+    unavailable,
+    byProject: { projects: offered, workstreams: touched.byProject, waiting: touched.waiting }
+  }
 }
 
 /**
@@ -177,9 +186,7 @@ export function AppShell() {
             onStart={config.desktop?.startAgentManager}
             onRetry={client.reconnect}
           />
-          {client.coordinator !== undefined && config.desktop?.coordinator !== undefined && (
-            <CoordinatorStatus client={client.coordinator} service={config.desktop.coordinator} />
-          )}
+          <CoordinatorStatus client={client.coordinator} desktop={config.desktop} />
         </>
       }
       sidebar={

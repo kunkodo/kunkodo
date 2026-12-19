@@ -299,10 +299,12 @@ type ToolFailure =
   | IdempotencyKeyReused
   | StoreError
 
+// Each says first that the Coordinator is unavailable, then why: sessions go
+// on without it (workstream-coordinator-core 0027).
 const coordinatorDown = {
-  token: "The Workstream Coordinator is not set up on this machine",
-  challenge: "The Workstream Coordinator did not answer",
-  listener: "The Workstream Coordinator is not running"
+  token: "The Workstream Coordinator is unavailable: it is not set up on this machine",
+  challenge: "The Workstream Coordinator is unavailable: it did not answer",
+  listener: "The Workstream Coordinator is unavailable: it is not running"
 } as const
 
 const referenceProblems = {

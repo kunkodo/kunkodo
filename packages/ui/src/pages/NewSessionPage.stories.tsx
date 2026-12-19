@@ -7,6 +7,15 @@ import { claudeOptions, codexOptions, defaults, project, readyStatus } from "../
 import { noSnapshot } from "../test/storyTest.ts"
 import { type AgentChoices, NewSessionView } from "./NewSessionPage.tsx"
 
+/** The workstreams to choose from while the Coordinator is connected. */
+const connected = {
+  list: [
+    workstream(1, { title: "Workstream Coordinator core" }),
+    workstream(2, { title: "Desktop packaging", stage: "backlog" })
+  ],
+  ready: true
+}
+
 const meta = preview.meta({
   component: NewSessionView,
   parameters: { layout: "fullscreen" },
@@ -17,13 +26,7 @@ const meta = preview.meta({
       claude: { status: readyStatus.claude, options: claudeOptions, defaults: defaults.claude },
       codex: { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
     },
-    workstreams: {
-      list: [
-        workstream(1, { title: "Workstream Coordinator core" }),
-        workstream(2, { title: "Desktop packaging", stage: "backlog" })
-      ],
-      ready: true
-    },
+    workstreams: connected,
     onCreate: fn(async () => {})
   }
 })
@@ -845,13 +848,14 @@ NoWorkstream.test("sends none", noSnapshot, async ({ canvas, args, userEvent }) 
 })
 
 /**
- * The Coordinator unavailable: no workstream to pick, while a new one or none
- * can still be chosen; the session starts either way (decision 0016).
+ * Not connected to the Coordinator, with the workstreams the cache last read:
+ * no existing workstream can be chosen, a new one stays the default and says
+ * the session may start without it, and None works (0016, 0027).
  */
 export const WorkstreamsUnavailable = meta.story({
   args: {
     workstreams: {
-      list: [],
+      ...connected,
       ready: false,
       unavailable: "The Workstream Coordinator is unavailable."
     }
@@ -865,25 +869,77 @@ export const WorkstreamsUnavailable = meta.story({
   }
 })
 
-/** Where the host has no Coordinator: no workstream choice at all. */
-export const WithoutCoordinator = meta.story({
-  args: { workstreams: undefined },
-  async play({ canvas }) {
-    await expect(canvas.queryByRole("radiogroup", { name: "Workstream" })).toBeNull()
+WorkstreamsUnavailable.test(
+  "says why, and still starts in a new workstream or none",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await expect(
+      canvas.getByRole("radio", { name: /An existing workstream/ })
+    ).toHaveAccessibleName(/Not while Kunkodo is not connected to the Workstream Coordinator/)
+    await expect(canvas.getByRole("radio", { name: /A new workstream/ })).toHaveAccessibleName(
+      /the session starts without a workstream; you can add it to one from its page later/
+    )
+    await typePrompt(canvas, userEvent, "Try something")
+    await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
+    await expect(args.onCreate).toHaveBeenLastCalledWith(
+      { ...claudeDefaults, firstPrompt: sent("Try something") },
+      expect.any(Function)
+    )
+  }
+)
+
+/** The form as the engineer left it, with a button that drops the Coordinator, as the page would. */
+function Dropping(props: React.ComponentProps<typeof NewSessionView>) {
+  const [offline, setOffline] = useState(false)
+  return (
+    <>
+      <NewSessionView
+        {...props}
+        workstreams={
+          offline
+            ? { ...connected, unavailable: "The Workstream Coordinator is unavailable." }
+            : connected
+        }
+      />
+      <button type="button" onClick={() => setOffline(true)}>
+        Drop the Coordinator
+      </button>
+    </>
+  )
+}
+
+/**
+ * An existing workstream chosen, then the Coordinator went: the choice stays,
+ * and Start waits and says why, until the engineer chooses otherwise or it is
+ * back.
+ */
+export const ExistingChosenWhenCoordinatorWent = meta.story({
+  render: (args) => <Dropping {...args} />,
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
+    const picker = canvas.getByRole("combobox", { name: "Workstream to start in" })
+    await userEvent.click(picker)
+    await userEvent.click(
+      await within(picker.ownerDocument.body).findByRole("option", {
+        name: "Workstream Coordinator core (Active)"
+      })
+    )
+    await typePrompt(canvas, userEvent, "Keep going")
+    await userEvent.click(canvas.getByRole("button", { name: "Drop the Coordinator" }))
   }
 })
 
-WithoutCoordinator.test("sends no workstream", noSnapshot, async ({ canvas, args, userEvent }) => {
-  await typePrompt(canvas, userEvent, "Try something")
-  await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
-  await expect(args.onCreate).toHaveBeenCalledWith(
-    {
-      ...claudeDefaults,
-      firstPrompt: {
-        prompt: [{ type: "text", text: "Try something" }],
-        idempotencyKey: expect.any(String)
-      }
-    },
-    expect.any(Function)
-  )
-})
+ExistingChosenWhenCoordinatorWent.test(
+  "keeps the choice, and waits to start until another is made",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("radio", { name: /An existing workstream/ })).toBeChecked()
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAttribute("aria-disabled", "true")
+    await expect(start).toHaveAccessibleDescription(
+      /cannot start in an existing workstream\. Choose a new one or none/
+    )
+    await userEvent.click(canvas.getByRole("radio", { name: /None/ }))
+    await expect(start).not.toHaveAttribute("aria-disabled", "true")
+  }
+)

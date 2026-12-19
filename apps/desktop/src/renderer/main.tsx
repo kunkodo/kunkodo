@@ -40,6 +40,7 @@ if (root !== null)
       onOpenSession: kunkodo.onOpenSession,
       agentManager: bridgedStore(kunkodo.agentManagerStatus),
       coordinator: bridgedStore(kunkodo.coordinatorStatus),
-      startAgentManager: kunkodo.startAgentManager
+      startAgentManager: kunkodo.startAgentManager,
+      startCoordinator: kunkodo.startCoordinator
     }
   })

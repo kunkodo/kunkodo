@@ -31,4 +31,6 @@ export interface PreloadApi {
   readonly agentManagerStatus: Store<AgentManagerStatus>
   /** Starts the Agent Manager, as the menu's Start Agent Manager does; how it went is in the status. */
   readonly startAgentManager: () => Promise<void>
+  /** Finds or starts the Workstream Coordinator again; how it went is in its status. */
+  readonly startCoordinator: () => Promise<void>
 }

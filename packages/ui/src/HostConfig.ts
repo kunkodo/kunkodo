@@ -1,9 +1,10 @@
 import type { Store, WrapCollection } from "@kunkodo/client"
 
 /**
- * Where the desktop app's main process is with the Agent Manager: looking for
- * one, starting one, or why it has none (client decision 0002). The page
- * connects by itself; this says why it cannot.
+ * Where the desktop app's main process is with a local service, the Agent
+ * Manager or the Workstream Coordinator: looking for one, starting one, or
+ * why it has none (client decision 0002). The page connects by itself; this
+ * says why it cannot.
  */
 export type AgentManagerStatus =
   | { readonly state: "checking" }
@@ -35,13 +36,19 @@ export interface DesktopCapabilities {
   /** The number on the app's icon; 0 clears it. */
   readonly setBadge: (count: number) => void
   readonly agentManager: Store<AgentManagerStatus>
-  readonly coordinator?: Store<AgentManagerStatus>
+  /** The Workstream Coordinator, as the main process finds or starts it (0020). */
+  readonly coordinator: Store<AgentManagerStatus>
   /**
    * Starts the Agent Manager again, as the app menu's Start Agent Manager
    * does; resolves once that start has ended, however it went (see
    * `agentManager`). Absent where the host cannot start one.
    */
   readonly startAgentManager?: () => Promise<void>
+  /**
+   * Finds or starts the Workstream Coordinator again; resolves once that has
+   * ended, however it went (see `coordinator`). Absent where the host cannot.
+   */
+  readonly startCoordinator?: () => Promise<void>
   /**
    * Asks the engineer for a folder with the system's own dialog. Resolves to
    * its absolute path, or `undefined` when they cancel.
@@ -73,8 +80,14 @@ export interface HostConfig {
   readonly clientToken: () => Promise<string>
   /** Keeps the collections in a store of the host's, such as SQLite (client 0013). */
   readonly wrapCollection?: WrapCollection
-  /** The Coordinator's loopback address and fresh token, where available. */
-  readonly coordinator?: {
+  /**
+   * The Workstream Coordinator's loopback address, such as
+   * `http://127.0.0.1:7430`, and its client token, asked for before each
+   * connection. Required, as the Agent Manager's is: a host always names
+   * one, and sessions never wait to reach it (workstream-coordinator-core
+   * 0027).
+   */
+  readonly coordinator: {
     readonly url: string
     readonly clientToken: () => Promise<string>
   }

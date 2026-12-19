@@ -198,9 +198,12 @@ e2e("reports an unavailable Coordinator and still starts a session", (place) =>
     const opened = yield* openApp(place, fake.environment)
     const { page } = opened
     yield* live(opened)
-    yield* attempt("see the Coordinator failure", () =>
-      page.getByText(/Workstream Coordinator unavailable\. Sessions still work\./).waitFor()
-    )
+    yield* attempt("see the Coordinator failure, and how to start it again", async () => {
+      const notice = page.locator("#coordinator-notice")
+      await notice.getByText("The Workstream Coordinator is not running.").waitFor()
+      await notice.getByText(/Sessions still work\./).waitFor()
+      await notice.getByRole("button", { name: "Start Coordinator" }).waitFor()
+    })
     const repository = join(place.folder, "repository")
     mkdirSync(repository)
     execFileSync("git", ["init", "--quiet", repository], {

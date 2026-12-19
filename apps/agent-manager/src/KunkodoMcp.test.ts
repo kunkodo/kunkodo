@@ -144,7 +144,7 @@ describe("Kunkodo's MCP server", () => {
         assert.isTrue(answer.message?.result?.isError)
         assert.include(
           answer.message?.result?.content?.[0]?.text,
-          "The Workstream Coordinator is not running"
+          "The Workstream Coordinator is unavailable: it is not running"
         )
       })
     )

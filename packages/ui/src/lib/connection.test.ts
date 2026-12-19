@@ -3,7 +3,7 @@ import {
   type ConnectionLine,
   connectionLine,
   connectionProblem,
-  coordinatorProblem
+  coordinatorUnavailable
 } from "./connection.ts"
 
 describe("connectionProblem", () => {
@@ -236,26 +236,48 @@ describe("connectionLine", () => {
   })
 })
 
-describe("coordinatorProblem", () => {
-  const running = { state: "running", version: "0.1.0" } as const
+const of = connectionProblem
 
-  it("says nothing while connected, or while first connecting", () => {
-    expect(coordinatorProblem({ status: "live" }, { state: "failed", problem: "Gone." })).toBe(
+describe("the Workstream Coordinator's connection", () => {
+  const running = { state: "running", version: "0.3.0" } as const
+
+  it("has the Agent Manager's states, in its own words", () => {
+    expect(of({ status: "live" }, { state: "failed", problem: "Gone." }, "coordinator")).toBe(
       undefined
     )
-    expect(coordinatorProblem({ status: "connecting" }, running)).toBe(undefined)
+    expect(of({ status: "connecting" }, running, "coordinator")).toEqual({
+      title: "Connecting to the Workstream Coordinator…",
+      bad: false
+    })
+    expect(of({ status: "connecting" }, { state: "starting" }, "coordinator")?.title).toBe(
+      "Starting the Workstream Coordinator…"
+    )
+    const retrying = of({ status: "retrying" }, running, "coordinator")
+    expect(retrying?.title).toBe("The Workstream Coordinator does not answer.")
+    expect(retrying?.detail).toContain("Sessions still work")
+    expect(retrying?.action).toBe("retry")
+    const unproven = of({ status: "unproven", step: "token" }, undefined, "coordinator")
+    expect(unproven?.detail).toContain("the Workstream Coordinator's key")
+    expect(unproven?.action).toBe("retry")
   })
 
-  it("passes on why the main process has none, else says that it reconnects", () => {
-    expect(
-      coordinatorProblem(
-        { status: "retrying" },
-        { state: "failed", problem: "Port 7430 is taken." }
-      )
-    ).toBe("Port 7430 is taken.")
-    expect(coordinatorProblem({ status: "retrying" }, running)).toBe(
-      "The app is trying to reconnect."
+  it("passes on why the main process has none, with Start, and says sessions still work", () => {
+    const failed = of(
+      { status: "retrying" },
+      { state: "failed", problem: "Port 7430 is taken." },
+      "coordinator"
     )
-    expect(coordinatorProblem({ status: "retrying" }, { state: "starting" })).toBe(undefined)
+    expect(failed?.title).toBe("The Workstream Coordinator is not running.")
+    expect(failed?.detail).toMatch(/^Port 7430 is taken\. Sessions still work\./)
+    expect(failed?.action).toBe("start")
+  })
+
+  it("says why workstreams are read-only, while connecting or not connected", () => {
+    expect(coordinatorUnavailable({ status: "live" })).toBe(undefined)
+    expect(coordinatorUnavailable({ status: "connecting" })?.line).toBe("Connecting…")
+    const down = coordinatorUnavailable({ status: "retrying" })
+    expect(down?.line).toBe("Coordinator unavailable")
+    expect(down?.why).toContain("Workstreams show what was last read")
+    expect(coordinatorUnavailable({ status: "unproven", step: "listener" })).toEqual(down)
   })
 })

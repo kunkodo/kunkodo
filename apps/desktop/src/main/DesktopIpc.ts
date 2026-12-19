@@ -60,6 +60,8 @@ export interface DesktopHandlers {
   readonly coordinatorStatus: () => unknown
   /** Starts the Agent Manager, as the menu does (`Supervisor.start`). */
   readonly startAgentManager: () => Promise<void>
+  /** Finds or starts the Workstream Coordinator again (`Supervisor.start`). */
+  readonly startCoordinator: () => Promise<void>
   readonly notify: (notice: Notice) => void
   readonly setBadge: (count: number) => void
   /** The system's folder dialog: an absolute path, or undefined when cancelled. */
@@ -100,6 +102,9 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   ipc.handle(channels.startAgentManager, (event) =>
     fromApp(event) ? handlers.startAgentManager() : Promise.reject(new NotTheAppsPage())
   )
+  ipc.handle(channels.startCoordinator, (event) =>
+    fromApp(event) ? handlers.startCoordinator() : Promise.reject(new NotTheAppsPage())
+  )
   ipc.handle(channels.pickFolder, (event) =>
     fromApp(event)
       ? handlers.pickFolder().then((path) => (isFolder(path) ? path : undefined))
@@ -134,6 +139,7 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
     ipc.removeHandler(channels.coordinatorStatus)
     ipc.removeHandler(channels.agentManagerStatus)
     ipc.removeHandler(channels.startAgentManager)
+    ipc.removeHandler(channels.startCoordinator)
     ipc.removeHandler(channels.pickFolder)
     ipc.removeHandler(channels.openExternal)
     ipc.removeHandler(channels.copyText)

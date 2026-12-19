@@ -307,8 +307,8 @@ NewSession.test(
     // Not "none" because the feed is behind.
     await expect(bar.getByText("Not known yet")).toBeInTheDocument()
     const { coordinator } = loadedApp(loaded)
-    coordinator?.append({ type: "workstream", workstream: coreWorkstream })
-    coordinator?.append({
+    coordinator.append({ type: "workstream", workstream: coreWorkstream })
+    coordinator.append({
       type: "session_attached",
       attachment: { sessionId: sessionId(5), workstreamId: coreWorkstream.id, attachedAt: now }
     })
@@ -521,33 +521,84 @@ NewWorkstream.test(
     await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
     await canvas.findByText("Created. The Workstream Coordinator's feed has not shown it yet.")
     await expect(canvas.getByRole("heading", { name: "New workstream", level: 1 })).toBeVisible()
-    loadedApp(loaded).coordinator?.append({ type: "workstream", workstream: late })
+    loadedApp(loaded).coordinator.append({ type: "workstream", workstream: late })
     await canvas.findByRole("heading", { name: "Shown late", level: 1 }, { timeout: 5000 })
   }
 )
 
 /**
- * The Workstream Coordinator unavailable: the notice says so, the sidebar's
- * workstreams too, and the sessions are there as ever.
+ * The Workstream Coordinator gone after the page read it: the notice says so
+ * and offers Retry, the sidebar's workstreams are what the cache last read,
+ * muted, and the sessions are there as ever (0027).
  */
 export const CoordinatorUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({ projects, sessions, coordinator: { workstreams } })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas, loaded }) {
+    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    await within(sidebar).findByRole("link", { name: coreWorkstream.title }, { timeout: 5000 })
+    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
+    await waitFor(() =>
+      expect(canvas.getByRole("status", { name: "Workstream Coordinator" })).toHaveTextContent(
+        "The Workstream Coordinator does not answer."
+      )
+    )
+  }
+})
+
+CoordinatorUnavailable.test(
+  "keeps sessions and the cached workstreams, and offers Retry",
+  noSnapshot,
+  async ({ canvas }) => {
+    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    await expect(within(sidebar).getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(sidebar).toHaveTextContent("Add the projects page")
+    await expect(canvas.getByRole("button", { name: "Retry now" })).toBeEnabled()
+    await expect(canvas.getByRole("status", { name: "Workstream Coordinator" })).toHaveTextContent(
+      "The Workstream Coordinator does not answer."
+    )
+  }
+)
+
+/**
+ * The desktop could not start the Coordinator: why, and Start, beside the
+ * sessions, which work without it.
+ */
+export const CoordinatorFailed = meta.story({
   ...appStory,
   parameters: {
     app: {
       client: () => ({ projects, sessions, coordinator: { connection: { status: "retrying" } } }),
       host: [
         { state: "running", version: "0.1.0" },
-        { coordinator: fixed({ state: "running", version: "0.1.0" }) }
+        {
+          coordinator: fixed({
+            state: "failed",
+            problem:
+              "The Workstream Coordinator stopped as it started, 3 times. See its log at /Users/engineer/Library/Logs/Kunkodo/workstream-coordinator.log."
+          }),
+          startCoordinator: fn(async () => {})
+        }
       ]
     } satisfies Partial<AppParameters>
   },
   async play({ canvas }) {
-    await canvas.findByText(/Workstream Coordinator unavailable\. Sessions still work\./)
-    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
-    await expect(within(sidebar).getByText("Coordinator unavailable")).toBeInTheDocument()
-    await expect(sidebar).toHaveTextContent("Add the projects page")
+    await canvas.findByRole("button", { name: "Start Coordinator" }, { timeout: 5000 })
   }
 })
+
+CoordinatorFailed.test(
+  "starts it from the notice",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Start Coordinator" }))
+    await expect(loadedApp(loaded).host.config.desktop?.startCoordinator).toHaveBeenCalledOnce()
+  }
+)
 
 export const Session = meta.story({
   ...appStory,

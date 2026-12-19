@@ -276,9 +276,7 @@ function SessionChat({
             onClose={async () => setResponse(await client.closeSession({ sessionId: session.id }))}
             onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
           />
-          {client.coordinator === undefined ? null : (
-            <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
-          )}
+          <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
         </>
       }
       status={
@@ -394,7 +392,7 @@ function SessionWorkstreamBar({
   coordinator
 }: {
   readonly sessionId: SessionId
-  readonly coordinator: NonNullable<AppClient["coordinator"]>
+  readonly coordinator: AppClient["coordinator"]
 }) {
   const memory = useAppMemory()
   const reply = useKeyed(memory?.starts, sessionId)

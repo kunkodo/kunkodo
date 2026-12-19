@@ -31,7 +31,7 @@ import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hook
 import { recheckAgents } from "../hooks/useAgentStatus.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects } from "../hooks/useLists.ts"
-import { useCoordinator, useCoordinatorProblem, useWorkstreams } from "../hooks/useWorkstreams.ts"
+import { useCoordinatorProblem, useWorkstreams } from "../hooks/useWorkstreams.ts"
 import {
   agentName,
   agentProblem,
@@ -73,18 +73,19 @@ export interface WorkstreamChoices {
   readonly list: ReadonlyArray<Pick<Workstream, "id" | "title" | "stage">>
   /** Whether the feed has caught up; until then the list may be short. */
   readonly ready: boolean
-  /** Why the list cannot be read now, such as the Coordinator being unavailable. */
+  /**
+   * Why the Coordinator cannot be used now: the page is not connected to it.
+   * Then no existing workstream can be chosen, and a new one is made only if
+   * the Agent Manager reaches it when the session starts (0016, 0027).
+   */
   readonly unavailable?: string | undefined
 }
 
 type WorkstreamChoice = "new" | "existing" | "none"
 
 export interface NewSessionFormProps {
-  /**
-   * The workstreams to choose from. Absent where the host has no Coordinator:
-   * then the form offers no choice, and the session starts in none.
-   */
-  readonly workstreams?: WorkstreamChoices | undefined
+  /** The workstreams to choose from. */
+  readonly workstreams: WorkstreamChoices
   readonly project: Project
   readonly choices: Readonly<Record<KnownAgent, AgentChoices>>
   /**
@@ -147,6 +148,17 @@ function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }
   )
 }
 
+/** Why an existing workstream cannot be chosen while the Coordinator is not connected. */
+const notConnectedForExisting = "Not while Kunkodo is not connected to the Workstream Coordinator."
+
+/** What a new workstream means while the Coordinator is not connected (0016, 0027). */
+const notConnectedForNew =
+  "Kunkodo is not connected to the Workstream Coordinator. Unless it can be reached when the session starts, the session starts without a workstream; you can add it to one from its page later."
+
+/** Why Start waits when an existing workstream was chosen and the Coordinator went. */
+const existingWhileNotConnected =
+  "Kunkodo is not connected to the Workstream Coordinator, so the session cannot start in an existing workstream. Choose a new one or none, or wait for it."
+
 /**
  * Where the session's record goes: a new workstream (the default, named after
  * the session unless the engineer names it), one that exists, or none
@@ -176,13 +188,14 @@ function WorkstreamPicker({
 }) {
   const { list, ready, unavailable } = workstreams
   const noneToChoose = list.length === 0
-  const listNote =
-    unavailable ??
-    (noneToChoose
+  const offline = unavailable !== undefined
+  const listNote = offline
+    ? notConnectedForExisting
+    : noneToChoose
       ? ready
         ? "There are no workstreams yet."
         : "Loading the workstreams…"
-      : undefined)
+      : undefined
   return (
     <fieldset className="flex flex-col gap-2">
       <legend id={`${id}-workstream-label`} className="mb-2 text-sm font-medium">
@@ -199,12 +212,17 @@ function WorkstreamPicker({
           <span className="flex flex-col gap-1">
             <span className="font-medium">A new workstream</span>
             <span className="text-xs text-muted-foreground">
-              Named after the session unless you name it. Active from the start.
+              {offline
+                ? notConnectedForNew
+                : "Named after the session unless you name it. Active from the start."}
             </span>
           </span>
         </Label>
         <Label className="items-start font-normal">
-          <RadioGroupItem value="existing" disabled={noneToChoose && existing === null} />
+          <RadioGroupItem
+            value="existing"
+            disabled={offline || (noneToChoose && existing === null)}
+          />
           <span className="flex flex-col gap-1">
             <span className="font-medium">An existing workstream</span>
             <span className="text-xs text-muted-foreground">
@@ -230,7 +248,7 @@ function WorkstreamPicker({
                 value: workstream.id,
                 label: `${workstream.title} (${stageLabel(workstream.stage)})`
               }))}
-              disabled={disabled || noneToChoose}
+              disabled={disabled || noneToChoose || offline}
             >
               <SelectTrigger id={`${id}-existing`} className="w-full">
                 <SelectValue placeholder="Choose a workstream" />
@@ -355,19 +373,21 @@ export function NewSessionForm({
     !(options === undefined && optionsError === undefined) &&
     !(defaults === undefined && defaultsError === undefined)
   const workstream: FirstPrompt["workstream"] =
-    workstreams === undefined
-      ? undefined
-      : workstreamChoice === "none"
-        ? { type: "none" }
-        : workstreamChoice === "existing"
-          ? existing === null
-            ? undefined
-            : { type: "existing", workstreamId: existing }
-          : { type: "new", ...(newTitle.trim() === "" ? {} : { title: newTitle.trim() }) }
+    workstreamChoice === "none"
+      ? { type: "none" }
+      : workstreamChoice === "existing"
+        ? existing === null
+          ? undefined
+          : { type: "existing", workstreamId: existing }
+        : { type: "new", ...(newTitle.trim() === "" ? {} : { title: newTitle.trim() }) }
+  // The engineer's choice stays as it was when the Coordinator goes: Start
+  // waits instead, and says why.
   const unchosenWorkstream =
-    workstreams !== undefined && workstream === undefined
-      ? "Choose the workstream to start in, or a new one, or none."
-      : undefined
+    workstreamChoice === "existing" && workstreams.unavailable !== undefined
+      ? existingWhileNotConnected
+      : workstream === undefined
+        ? "Choose the workstream to start in, or a new one, or none."
+        : undefined
   const waitingFor =
     unavailable ??
     unchosenWorkstream ??
@@ -609,28 +629,26 @@ export function NewSessionForm({
         />
       </div>
 
-      {workstreams === undefined ? null : (
-        <WorkstreamPicker
-          id={id}
-          workstreams={workstreams}
-          choice={workstreamChoice}
-          onChoice={(next) => {
-            touch()
-            setWorkstreamChoice(next)
-          }}
-          title={newTitle}
-          onTitle={(next) => {
-            touch()
-            setNewTitle(next)
-          }}
-          existing={existing}
-          onExisting={(next) => {
-            touch()
-            setExisting(next)
-          }}
-          disabled={pending}
-        />
-      )}
+      <WorkstreamPicker
+        id={id}
+        workstreams={workstreams}
+        choice={workstreamChoice}
+        onChoice={(next) => {
+          touch()
+          setWorkstreamChoice(next)
+        }}
+        title={newTitle}
+        onTitle={(next) => {
+          touch()
+          setNewTitle(next)
+        }}
+        existing={existing}
+        onExisting={(next) => {
+          touch()
+          setExisting(next)
+        }}
+        disabled={pending}
+      />
 
       {defaultsError === undefined || defaults !== undefined ? null : (
         <Alert variant="destructive">
@@ -716,16 +734,15 @@ const useAgentChoices = () => {
   }
 }
 
-/** The workstreams to start in, by stage, where the host has a Coordinator. */
-const useWorkstreamChoices = (): WorkstreamChoices | undefined => {
-  const coordinator = useCoordinator()
+/** The workstreams to start in, by stage. */
+const useWorkstreamChoices = (): WorkstreamChoices => {
   const { workstreams, ready } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
   const list = useMemo(
     () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
     [workstreams]
   )
-  return coordinator === undefined ? undefined : { list, ready, unavailable }
+  return { list, ready, unavailable }
 }
 
 /** Errors of `CreateSession` that say the agent's status has changed since it was read. */

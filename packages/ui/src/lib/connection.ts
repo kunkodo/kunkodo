@@ -17,69 +17,103 @@ export interface ConnectionProblem {
   readonly action?: "start" | "retry"
 }
 
-const unproven: Record<Extract<Connection, { status: "unproven" }>["step"], string> = {
-  token: "Kunkodo could not get the Agent Manager's key from the app. It keeps trying.",
-  challenge:
-    "Something at the Agent Manager's address answered in a way Kunkodo does not trust. It keeps trying.",
-  listener:
-    "Something at the Agent Manager's address could not prove that it is the Agent Manager. It keeps trying."
+/** Which local service a connection is to: the words its notice uses. */
+export type Service = "agentManager" | "coordinator"
+
+interface ServiceWords {
+  readonly name: string
+  /** What is missing while it is gone, and what still works. */
+  readonly without: string
+  readonly retrying: string
 }
 
+const words: Record<Service, ServiceWords> = {
+  agentManager: {
+    name: "Agent Manager",
+    without: "Sessions, projects and settings need it.",
+    retrying: "Kunkodo keeps trying to reconnect. What you type is kept."
+  },
+  coordinator: {
+    name: "Workstream Coordinator",
+    without:
+      "Sessions still work. Workstreams show what was last read, and cannot be changed until it is back.",
+    retrying:
+      "Kunkodo keeps trying to reconnect. Sessions still work; workstreams show what was last read, and drafts and retries are kept."
+  }
+}
+
+const unproven = (
+  name: string
+): Record<Extract<Connection, { status: "unproven" }>["step"], string> => ({
+  token: `Kunkodo could not get the ${name}'s key from the app. It keeps trying.`,
+  challenge: `Something at the ${name}'s address answered in a way Kunkodo does not trust. It keeps trying.`,
+  listener: `Something at the ${name}'s address could not prove that it is the ${name}. It keeps trying.`
+})
+
 /**
- * What is wrong with the page's connection to the Agent Manager, in plain
- * words, or `undefined` while it is connected. What the desktop app's main
- * process says comes first: it knows why there is nothing to connect to.
+ * What is wrong with the page's connection to a local service (the Agent
+ * Manager unless `service` says otherwise), in plain words, or `undefined`
+ * while it is connected. What the desktop app's main process says comes
+ * first: it knows why there is nothing to connect to. Both services have
+ * the same states (workstream-coordinator-core 0027).
  */
 export const connectionProblem = (
   connection: Connection,
-  agentManager: AgentManagerStatus | undefined
+  status: AgentManagerStatus | undefined,
+  service: Service = "agentManager"
 ): ConnectionProblem | undefined => {
   if (connection.status === "live") return undefined
-  switch (agentManager?.state) {
+  const { name, without, retrying } = words[service]
+  switch (status?.state) {
     case "stopped":
       return {
-        title: "The Agent Manager is stopped.",
+        title: `The ${name} is stopped.`,
         detail:
-          "Sessions, projects and settings need it. Start it here, or with Start Agent Manager in the app's menu.",
+          service === "agentManager"
+            ? `${without} Start it here, or with Start Agent Manager in the app's menu.`
+            : `${without} Start it here.`,
         bad: true,
         action: "start"
       }
     case "failed":
       return {
-        title: "The Agent Manager is not running.",
-        detail: agentManager.problem,
+        title: `The ${name} is not running.`,
+        detail: service === "agentManager" ? status.problem : `${status.problem} ${without}`,
         bad: true,
         action: "start"
       }
     case "checking":
     case "starting":
-      return { title: "Starting the Agent Manager…", bad: false }
+      return { title: `Starting the ${name}…`, bad: false }
     case "restarting":
       return {
-        title: "Replacing the Agent Manager…",
-        detail: `Version ${agentManager.from} is being replaced by this app's own.`,
+        title: `Replacing the ${name}…`,
+        detail: `Version ${status.from} is being replaced by this app's own.`,
         bad: false
       }
     case "stopping":
-      return { title: "Stopping the Agent Manager…", bad: false }
+      return { title: `Stopping the ${name}…`, bad: false }
     case "running":
     case undefined:
       break
   }
   switch (connection.status) {
     case "connecting":
-      return { title: "Connecting to the Agent Manager…", bad: false }
+      return { title: `Connecting to the ${name}…`, bad: false }
     case "retrying":
       return {
-        title: "The Agent Manager does not answer.",
-        detail: "Kunkodo keeps trying to reconnect. What you type is kept.",
+        title: `The ${name} does not answer.`,
+        detail: retrying,
         bad: true,
         action: "retry"
       }
     case "unproven":
       return {
-        title: "Kunkodo cannot connect to the Agent Manager.",
-        detail: unproven[connection.step],
+        title: `Kunkodo cannot connect to the ${name}.`,
+        detail:
+          service === "agentManager"
+            ? unproven(name)[connection.step]
+            : `${unproven(name)[connection.step]} ${without}`,
         bad: true,
         action: "retry"
       }
@@ -206,19 +240,30 @@ export const connectionLine = (
   }
 }
 
+/** Why workstreams are read-only now, in a short line and in full. */
+export interface CoordinatorUnavailable {
+  /** For the sidebar: fits its narrowest width. */
+  readonly line: string
+  /** For the pages and the actions it blocks. */
+  readonly why: string
+}
+
 /**
- * What is wrong with the Workstream Coordinator, as the desktop's main
- * process and the page's connection say, or `undefined` while there is
- * nothing to say: connected, or still connecting for the first time.
+ * Why the workstream features are read-only, or `undefined` while the page
+ * is connected to the Coordinator: still connecting, or not connected. They
+ * show what the cache last read meanwhile, marked as such (0027).
  */
-export const coordinatorProblem = (
-  connection: Connection,
-  service: AgentManagerStatus
-): string | undefined =>
+export const coordinatorUnavailable = (
+  connection: Connection
+): CoordinatorUnavailable | undefined =>
   connection.status === "live"
     ? undefined
-    : service.state === "failed"
-      ? service.problem
-      : service.state === "running" && connection.status !== "connecting"
-        ? "The app is trying to reconnect."
-        : undefined
+    : connection.status === "connecting"
+      ? {
+          line: "Connecting…",
+          why: "Connecting to the Workstream Coordinator. Workstreams show what was last read, and cannot be changed until it connects; sessions still work."
+        }
+      : {
+          line: "Coordinator unavailable",
+          why: "The Workstream Coordinator is unavailable. Workstreams show what was last read, and cannot be changed until it is back; sessions still work."
+        }

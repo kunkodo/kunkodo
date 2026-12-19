@@ -19,22 +19,21 @@ const tokenFrom = (read: () => Promise<string>) =>
 
 /** The client for a host: its addresses, tokens and collection store. */
 export function clientFor(config: HostConfig) {
-  const coordinator = config.coordinator
-  return createClient(
+  const client = createClient(
     {
       url: rpcUrl(config.agentManagerUrl),
       token: tokenFrom(config.clientToken),
-      ...(coordinator === undefined
-        ? {}
-        : {
-            coordinator: {
-              url: coordinatorRpcUrl(coordinator.url),
-              token: tokenFrom(coordinator.clientToken)
-            }
-          })
+      coordinator: {
+        url: coordinatorRpcUrl(config.coordinator.url),
+        token: tokenFrom(config.coordinator.clientToken)
+      }
     },
     config.wrapCollection
   )
+  const { coordinator } = client
+  // Given its options, the client always has one; this tells the types so.
+  if (coordinator === undefined) throw new Error("The client has no Coordinator.")
+  return { ...client, coordinator }
 }
 
 /**
@@ -44,7 +43,7 @@ export function clientFor(config: HostConfig) {
  */
 export function mount(element: Element, config: HostConfig): () => Promise<void> {
   const client = clientFor(config)
-  client.coordinator?.start()
+  client.coordinator.start()
   const root = createRoot(element)
   root.render(
     <StrictMode>

@@ -316,13 +316,19 @@ export class Supervisor extends Context.Service<
   )
 }
 
-/** The Coordinator has its own supervisor and permit, separate from the Agent Manager. */
+/**
+ * The Coordinator has its own supervisor and permit, separate from the Agent
+ * Manager. It has no Stop: only the page's Start, which finds or starts it
+ * again after it failed (workstream-coordinator-core 0020, 0027).
+ */
 export class CoordinatorSupervisor extends Context.Service<
   CoordinatorSupervisor,
-  Pick<typeof Supervisor.Service, "token" | "status">
+  Pick<typeof Supervisor.Service, "token" | "status" | "start">
 >()("kunkodo/desktop/CoordinatorSupervisor") {
   static readonly layer = Layer.effect(
     CoordinatorSupervisor,
-    Effect.map(Supervisor, ({ token, status }) => CoordinatorSupervisor.of({ token, status }))
+    Effect.map(Supervisor, ({ token, status, start }) =>
+      CoordinatorSupervisor.of({ token, status, start })
+    )
   )
 }

@@ -1,9 +1,6 @@
 import {
   type AttachmentRow,
-  type Connection,
   type EntryRow,
-  type FeedStatus,
-  type Store,
   type WorkstreamAction,
   type WorkstreamRow,
   withPendingMembership,
@@ -14,6 +11,7 @@ import type { SessionId, SessionWorkstreamStart, WorkstreamId } from "@kunkodo/p
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
+import { type CoordinatorUnavailable, coordinatorUnavailable } from "../lib/connection.ts"
 import {
   membershipsWithPending,
   type ProjectMap,
@@ -23,31 +21,27 @@ import {
 } from "../lib/workstreamProjects.ts"
 import { useProjects, useSessionSummaries } from "./useLists.ts"
 
-const fixed = <T>(value: T): Store<T> => ({ getSnapshot: () => value, subscribe: () => () => {} })
-const noPending = fixed<readonly WorkstreamAction[]>([])
-const noFeed = fixed<{ readonly status: FeedStatus }>({ status: "stopped" })
-const noConnection = fixed<Connection>({ status: "live" })
 const none: ReadonlyArray<never> = []
 
-/** The page's client of the Workstream Coordinator, where the host gives one. */
+/** The page's client of the Workstream Coordinator: every host gives one (0027). */
 export const useCoordinator = () => useApp().client.coordinator
-
-/** The sentence every workstream feature shows while the Coordinator cannot be reached. */
-export const coordinatorDown =
-  "The Workstream Coordinator is unavailable. Workstreams cannot be read or changed until it is back; sessions still work."
 
 /** Why an action waits while the Coordinator's feeds catch up: they confirm every write. */
 export const coordinatorCatchingUp = "Waiting for the Workstream Coordinator's record to catch up."
 
 /**
+ * Why the workstream features are read-only now, in a line and in full, or
+ * `undefined` while the page is connected to the Coordinator: they show what
+ * the cache last read meanwhile.
+ */
+export const useCoordinatorUnavailable = (): CoordinatorUnavailable | undefined =>
+  coordinatorUnavailable(useStore(useCoordinator().connection))
+
+/**
  * Why the Coordinator cannot be reached, or `undefined` while the page is
  * connected to it: what the pages say about it.
  */
-export const useCoordinatorProblem = (): string | undefined => {
-  const coordinator = useCoordinator()
-  const connection = useStore(coordinator?.connection ?? noConnection)
-  return coordinator !== undefined && connection.status !== "live" ? coordinatorDown : undefined
-}
+export const useCoordinatorProblem = (): string | undefined => useCoordinatorUnavailable()?.why
 
 /**
  * Why no workstream action can be taken now: the Coordinator unreachable, or
@@ -58,17 +52,16 @@ export const useWorkstreamsBlocked = (): string | undefined => {
   const coordinator = useCoordinator()
   const problem = useCoordinatorProblem()
   const feeds = [
-    useStore(coordinator?.workstreamState ?? noFeed).status,
-    useStore(coordinator?.entryState ?? noFeed).status,
-    useStore(coordinator?.attachmentState ?? noFeed).status
+    useStore(coordinator.workstreamState).status,
+    useStore(coordinator.entryState).status,
+    useStore(coordinator.attachmentState).status
   ]
-  if (coordinator === undefined) return undefined
   return problem ?? (feeds.every((status) => status === "live") ? undefined : coordinatorCatchingUp)
 }
 
 /** The workstream client's pending actions: what the engineer asked for and is not confirmed. */
 export const usePendingWorkstreamActions = (): readonly WorkstreamAction[] =>
-  useStore(useCoordinator()?.pending ?? noPending)
+  useStore(useCoordinator().pending)
 
 /**
  * Every workstream, with any edit the engineer has pending shown over it.
@@ -79,8 +72,8 @@ export const useWorkstreams = (): {
   readonly ready: boolean
 } => {
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator?.workstreams)
-  const { status } = useStore(coordinator?.workstreamState ?? noFeed)
+  const { data } = useLiveQuery(() => coordinator.workstreams)
+  const { status } = useStore(coordinator.workstreamState)
   const pending = usePendingWorkstreamActions()
   const workstreams = useMemo(
     () =>
@@ -95,8 +88,8 @@ export const useWorkstreams = (): {
 /** A workstream's entries in log order, and each decision's derived state. */
 export const useWorkstreamHistory = (workstreamId: WorkstreamId) => {
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator?.entries)
-  const { status } = useStore(coordinator?.entryState ?? noFeed)
+  const { data } = useLiveQuery(() => coordinator.entries)
+  const { status } = useStore(coordinator.entryState)
   const history = useMemo(
     () => workstreamHistory(workstreamId, (data as ReadonlyArray<EntryRow> | undefined) ?? none),
     [workstreamId, data]
@@ -111,8 +104,8 @@ export const useWorkstreamHistory = (workstreamId: WorkstreamId) => {
  */
 export const useWorkstreamSessions = (workstreamId: WorkstreamId) => {
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator?.attachments)
-  const { status } = useStore(coordinator?.attachmentState ?? noFeed)
+  const { data } = useLiveQuery(() => coordinator.attachments)
+  const { status } = useStore(coordinator.attachmentState)
   const pending = usePendingWorkstreamActions()
   const sessions = useMemo(() => {
     const rows = (data as ReadonlyArray<AttachmentRow> | undefined) ?? none
@@ -149,11 +142,11 @@ export type KnownStart = SessionWorkstreamStart | "none" | undefined
 export const useSessionMembership = (sessionId: SessionId, start: KnownStart) => {
   const coordinator = useCoordinator()
   // Read for the renders: the client's lookups read the collection itself.
-  useLiveQuery(() => coordinator?.attachments)
-  useStore(coordinator?.attachmentState ?? noFeed)
+  useLiveQuery(() => coordinator.attachments)
+  useStore(coordinator.attachmentState)
   const pending = usePendingWorkstreamActions()
   const committed =
-    coordinator === undefined || start === undefined
+    start === undefined
       ? undefined
       : coordinator.membershipAfterCreate({
           id: sessionId,
@@ -167,7 +160,7 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
       pending
     ),
     /** The attachment row's place in the log, to settle a change the feed showed late. */
-    cursor: coordinator?.attachments.get(sessionId)?.cursor ?? 0
+    cursor: coordinator.attachments.get(sessionId)?.cursor ?? 0
   }
 }
 
@@ -181,8 +174,8 @@ export const useSessionMembership = (sessionId: SessionId, start: KnownStart) =>
 export const useWorkstreamProjects = (): ProjectMap & { readonly waiting: string | undefined } => {
   const { client } = useApp()
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator?.attachments)
-  const attachments = useStore(coordinator?.attachmentState ?? noFeed).status
+  const { data } = useLiveQuery(() => coordinator.attachments)
+  const attachments = useStore(coordinator.attachmentState).status
   const list = useStore(client.listState).status
   const pending = usePendingWorkstreamActions()
   const { sessions } = useSessionSummaries()
