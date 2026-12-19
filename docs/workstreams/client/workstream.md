@@ -121,6 +121,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   helper of a status or model check that hides its environment and outlives the
   CLI, since such a check ends before its processes count as proven by age. Seen
   with a stand-in CLI, not with Codex 0.177.4.
+- **A first prompt when creating a session.** `CreateSession` takes an optional
+  first prompt, with its idempotency key, that the Agent Manager queues when it
+  writes the session, and the New Session form asks for it. Today a session is
+  created and then prompted in two steps (agent-manager-core 0013), and the form
+  sends you to the session page for the first prompt. One call keeps it all or
+  nothing for every client; a protocol change under 0014's version rule.
 - **Autocomplete for a new project's folder.** The field takes a typed path, and
   on desktop the folder picker fills it (0015); typing suggests nothing.
   Suggestions would list folders on the Agent Manager's machine, which is not
