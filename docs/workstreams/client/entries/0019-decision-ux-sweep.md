@@ -84,6 +84,14 @@ rounds of fixes and review. Amends 0015 where noted.
   client's socket retries on Effect's own backoff, and Retry cuts the current
   wait short. Nothing is offered while starting or connecting.
 
+- **The sidebar's connection row is one line with one phrase,** chosen with the
+  same precedence as the connection notice, so the two cannot disagree:
+  "Connected" with the version, "Starting Agent Manager…", "Reconnecting…",
+  "Cannot connect", "Agent Manager stopped" and the like. The session list is
+  named only while the connection is live. Explanations, problem text and
+  actions are only in the notice. The row's phrase is the one live region; the
+  notice's outcome of Start or Retry has its own.
+
 ## Options rejected
 
 - **Falling back to another agent** when the chosen one becomes unavailable
@@ -110,6 +118,10 @@ rounds of fixes and review. Amends 0015 where noted.
 - **A second way to start the Agent Manager for the page.** The menu's start
   already reports its outcome in the status the page shows; one path keeps them
   the same.
+- **A connection row that shows the connection, the session list and the Agent
+  Manager at once,** as before. In the sidebar's width it wrapped to up to seven
+  lines, said "reconnecting" twice, repeated the notice's problem text, and
+  announced several times for one change.
 - **Keeping pending work in component state.** It was lost on leaving the page,
   so returning offered to send a prompt twice or erased a choice made since.
 

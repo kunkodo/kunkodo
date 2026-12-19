@@ -30,8 +30,9 @@ const labels: Record<Action, { readonly idle: string; readonly pending: string }
  * where the host can do it: Start when the Agent Manager is not running (the
  * desktop app), Retry when the connection dropped. A button stays, pending,
  * until what it asked for has ended, so the keyboard stays on it; how that
- * went shows here. Every page that waits for the Agent Manager says why under
- * this notice.
+ * went shows here, and is announced. The notice itself is not a live region:
+ * the sidebar's line (ConnectionState) announces the state. Every page that
+ * waits for the Agent Manager says why under this notice.
  */
 export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNoticeProps) {
   const [pending, setPending] = useState<Action>()
@@ -44,6 +45,15 @@ export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNotice
   const action = pending ?? problem?.action
   const offered = action === undefined ? undefined : run[action]
   const shown = problem !== undefined
+
+  // How an action went is about the problem it was offered for: a new
+  // problem clears it.
+  const about = problem === undefined ? undefined : `${problem.title}\n${problem.detail ?? ""}`
+  const [outcomeAbout, setOutcomeAbout] = useState(about)
+  if (outcomeAbout !== about) {
+    setOutcomeAbout(about)
+    setOutcome(undefined)
+  }
 
   const buttonShown = shown && action !== undefined && offered !== undefined
   // The button went while the keyboard was on it: to the notice, or, once
@@ -83,7 +93,6 @@ export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNotice
     <div
       ref={notice}
       id={connectionNoticeId}
-      role="status"
       tabIndex={-1}
       className={cn(
         "flex shrink-0 gap-2 border-b px-4 py-2 text-sm outline-none",
@@ -102,9 +111,14 @@ export function ConnectionNotice({ problem, onStart, onRetry }: ConnectionNotice
         {problem.detail === undefined ? null : (
           <p className="text-xs wrap-anywhere text-muted-foreground">{problem.detail}</p>
         )}
-        {outcome === undefined ? null : (
-          <p className="text-xs wrap-anywhere text-destructive">{outcome}</p>
-        )}
+        {/*
+          How an action went: the one live region here, there from the start
+          (and never hidden, even empty) so that what it gets is announced.
+          Empty, it takes no room.
+        */}
+        <p role="status" className="text-xs wrap-anywhere text-destructive empty:-mt-0.5">
+          {outcome}
+        </p>
       </div>
       {action === undefined || offered === undefined ? null : (
         <Button

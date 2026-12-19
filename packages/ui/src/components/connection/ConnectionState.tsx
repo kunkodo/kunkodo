@@ -1,118 +1,63 @@
 import type { Connection, FeedStatus } from "@kunkodo/client"
 import { cn } from "cn"
 import type { AgentManagerStatus } from "../../HostConfig.ts"
-import { connectionWords } from "../../lib/connection.ts"
+import { type ConnectionTone, connectionLine } from "../../lib/connection.ts"
 
 export interface ConnectionStateProps {
   /** The page's own connection to the Agent Manager. */
   readonly connection: Connection
-  /** The session list's feed. Shown only when it is not live. */
+  /** The session list's feed. Mentioned only while the connection is live. */
   readonly list: FeedStatus
   /** What the desktop app's main process says, when there is one. */
   readonly agentManager?: AgentManagerStatus | undefined
 }
 
-const listWords: Record<Exclude<FeedStatus, "live">, string> = {
-  connecting: "loading…",
-  retrying: "reconnecting…",
-  failed: "could not be read",
-  stopped: "stopped",
-  missing: "unavailable"
-}
-
-const agentManagerText = (status: AgentManagerStatus): string => {
-  switch (status.state) {
-    case "checking":
-      return "looking for it"
-    case "starting":
-      return "starting"
-    case "restarting":
-      return `replacing version ${status.from}`
-    case "running":
-      return `running, version ${status.version}`
-    case "stopping":
-      return "stopping"
-    case "stopped":
-      return "stopped"
-    case "failed":
-      return status.problem
-  }
-}
-
-type Tone = "good" | "waiting" | "bad" | "off"
-
-const toneOf = (connection: Connection, agentManager: AgentManagerStatus | undefined): Tone => {
-  if (connection.status === "unproven" || agentManager?.state === "failed") return "bad"
-  if (connection.status === "live") return "good"
-  return "waiting"
-}
-
-const dot: Record<Tone, string> = {
-  good: "bg-emerald-500",
-  waiting: "bg-amber-500",
+// Emerald and amber at -600: -500 is under 3:1 against the light sidebar.
+const dot: Record<ConnectionTone, string> = {
+  good: "bg-emerald-600",
+  busy: "bg-muted-foreground motion-safe:animate-pulse",
+  retrying: "bg-amber-600",
   bad: "bg-destructive",
-  off: "bg-muted-foreground"
+  off: "border border-muted-foreground"
 }
 
 /**
- * Where the page is with the Agent Manager, in a line at the foot of the
- * sidebar, in plain words: the connection, the session list when it is not
- * live, and what the
- * desktop app's main process says of the Agent Manager. Once the engineer
- * has stopped the Agent Manager, only that.
+ * Where the page is with the Agent Manager, in one line at the foot of the
+ * sidebar: a dot and a short phrase that never wraps, with a muted detail
+ * that is cut short first (the phrase only if it still does not fit). The
+ * line is the glance; the notice above the main area explains and offers
+ * what to do, in the same order (`connectionLine`).
+ * Only the phrase is a live region, so it is announced once per change.
  */
 export function ConnectionState({ connection, list, agentManager }: ConnectionStateProps) {
-  // The engineer stopped it: nothing is wrong, and the connection has nothing
-  // to say (it fails to prove the token to nobody).
-  if (agentManager?.state === "stopped")
-    return (
-      <div
-        role="status"
-        aria-label="Connection to the Agent Manager"
-        className="flex items-center gap-1.5 text-xs text-muted-foreground"
-      >
-        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot.off)} />
-        <span>Agent Manager</span>
-        <span data-testid="agent-manager" className="text-foreground">
-          stopped
-        </span>
-      </div>
-    )
-  const tone = toneOf(connection, agentManager)
+  const line = connectionLine(connection, list, agentManager)
   return (
     <div
-      role="status"
-      aria-label="Connection to the Agent Manager"
-      className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+      className="flex h-7 min-w-0 items-center gap-2 pl-3 text-xs text-muted-foreground"
+      title={line.title}
+      data-tone={line.tone}
     >
-      <div className="flex items-center gap-1.5">
-        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot[tone])} />
-        <span data-testid="connection" className="text-foreground">
-          {connectionWords(connection)}
+      {/*
+        In the session rows' icon column (their padding, their icon's size),
+        so that the phrase lines up with the session titles. No padding on
+        the right: the footer's is enough, and the longest phrase needs the
+        room at the sidebar's narrowest (200px).
+      */}
+      <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">
+        <span className={cn("size-1.5 rounded-full", dot[line.tone])} />
+      </span>
+      <span
+        role="status"
+        aria-label="Connection to the Agent Manager"
+        className="min-w-0 truncate text-foreground"
+      >
+        <span data-testid="connection">{line.text}</span>
+        {line.context === undefined ? null : <span className="sr-only">{line.context}</span>}
+      </span>
+      {line.detail === undefined ? null : (
+        <span data-testid="connection-detail" className="min-w-0 flex-1 truncate">
+          {line.detail}
         </span>
-        {list === "live" ? null : (
-          <>
-            <span aria-hidden>·</span>
-            <span>session list</span>
-            <span data-testid="session-list" className="text-foreground">
-              {listWords[list]}
-            </span>
-          </>
-        )}
-      </div>
-      {agentManager === undefined ? null : (
-        <div className="flex gap-1.5 pl-3">
-          <span className="shrink-0">Agent Manager</span>
-          <span
-            data-testid="agent-manager"
-            className={cn(
-              "min-w-0 break-words",
-              agentManager.state === "failed" ? "text-destructive" : "text-foreground"
-            )}
-          >
-            {agentManagerText(agentManager)}
-          </span>
-        </div>
       )}
     </div>
   )

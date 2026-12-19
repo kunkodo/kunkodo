@@ -62,7 +62,7 @@ export const Home = meta.story({
     await expect(sidebar).toHaveTextContent("Add the projects page")
     await expect(await canvas.findByRole("heading", { name: "Sessions" })).toBeInTheDocument()
     await expect(canvas.getByTestId("connection")).toHaveTextContent("Connected")
-    await expect(canvas.getByTestId("agent-manager")).toHaveTextContent("running, version 0.1.0")
+    await expect(canvas.getByTestId("connection-detail")).toHaveTextContent("v0.1.0")
     await userEvent.click(canvas.getAllByRole("link", { name: /Fix the reconnect loop/ })[0]!)
     await expect(
       await canvas.findByRole("heading", { name: "Fix the reconnect loop" }, { timeout: 5000 })
@@ -592,7 +592,7 @@ export const AgentManagerStopped = meta.story({
   async play({ canvas, userEvent }) {
     // In the main area, with what to do.
     const notice = await canvas.findByText("The Agent Manager is stopped.")
-    await expect(notice.closest("[role=status]")).toHaveTextContent(
+    await expect(notice.closest("#connection-notice")).toHaveTextContent(
       "Start it here, or with Start Agent Manager in the app's menu."
     )
     await expect(

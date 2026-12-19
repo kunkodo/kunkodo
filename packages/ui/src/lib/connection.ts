@@ -1,4 +1,4 @@
-import type { Connection } from "@kunkodo/client"
+import type { Connection, FeedStatus } from "@kunkodo/client"
 import type { AgentManagerStatus } from "../HostConfig.ts"
 
 /** Why an action that needs the Agent Manager waits, beside it. */
@@ -86,16 +86,114 @@ export const connectionProblem = (
   }
 }
 
-/** The connection, in a word or two, for the sidebar's foot. */
-export const connectionWords = (connection: Connection): string => {
+/** How the line at the sidebar's foot looks: its dot. */
+export type ConnectionTone = "good" | "busy" | "retrying" | "bad" | "off"
+
+/**
+ * The line at the sidebar's foot: one short phrase, never wrapped. The
+ * notice above the main area explains it and offers the action.
+ */
+export interface ConnectionLine {
+  readonly tone: ConnectionTone
+  readonly text: string
+  /** Shown muted after the phrase, and cut short first when there is no room. */
+  readonly detail?: string
+  /** The whole phrase, with its detail, for the row's tooltip. */
+  readonly title: string
+  /**
+   * Words only a screen reader hears after the phrase, so that an
+   * announcement says what it is about.
+   */
+  readonly context?: string
+}
+
+const toTheAgentManager = " to the Agent Manager"
+
+const listNotUpdating: Record<Extract<FeedStatus, "failed" | "missing" | "stopped">, string> = {
+  failed: "it could not be read",
+  missing: "it is unavailable",
+  stopped: "it stopped"
+}
+
+const line = (
+  tone: ConnectionTone,
+  text: string,
+  { detail, context, why }: { detail?: string; context?: string; why?: string } = {}
+): ConnectionLine => {
+  const phrase = `${text.replace(/…$/, "")}${context ?? ""}`
+  const more = why ?? detail
+  const title =
+    more === undefined ? `${phrase}${text.endsWith("…") ? "…" : ""}` : `${phrase}: ${more}`
+  return {
+    tone,
+    text,
+    title,
+    ...(detail === undefined ? {} : { detail }),
+    ...(context === undefined ? {} : { context })
+  }
+}
+
+/**
+ * The connection in one line, for the sidebar's foot. The same order as
+ * `connectionProblem`, so that the line and the notice never disagree: while
+ * connected, the session list; otherwise what the desktop app's main process
+ * says, then the connection. The list is mentioned only while connected; a
+ * connection that is not live implies it.
+ */
+export const connectionLine = (
+  connection: Connection,
+  list: FeedStatus,
+  agentManager: AgentManagerStatus | undefined
+): ConnectionLine => {
+  if (connection.status === "live") {
+    const version = agentManager?.state === "running" ? agentManager.version : undefined
+    switch (list) {
+      case "live":
+        return line("good", "Connected", {
+          context: toTheAgentManager,
+          ...(version === undefined ? {} : { detail: `v${version}`, why: `version ${version}` })
+        })
+      case "connecting":
+        return line("good", "Connected", {
+          context: toTheAgentManager,
+          detail: "loading sessions…"
+        })
+      case "retrying":
+        return line("retrying", "Connected", {
+          context: toTheAgentManager,
+          detail: "session list reconnecting…"
+        })
+      case "failed":
+      case "missing":
+      case "stopped":
+        return line("bad", "Session list not updating", { why: listNotUpdating[list] })
+    }
+  }
+  switch (agentManager?.state) {
+    case "stopped":
+      return line("off", "Agent Manager stopped")
+    case "failed":
+      // Why stays in the notice: the line only says that it is not running.
+      return line("bad", "Agent Manager not running")
+    case "checking":
+    case "starting":
+      return line("busy", "Starting Agent Manager…")
+    case "restarting":
+      return line("busy", "Replacing Agent Manager…", {
+        why: `version ${agentManager.from} is being replaced by this app's own`
+      })
+    case "stopping":
+      return line("busy", "Stopping Agent Manager…")
+    case "running":
+    case undefined:
+      break
+  }
   switch (connection.status) {
     case "connecting":
-      return "Connecting…"
-    case "live":
-      return "Connected"
+      return line("busy", "Connecting…", { context: toTheAgentManager })
     case "retrying":
-      return "Reconnecting…"
+      return line("retrying", "Reconnecting…", { context: toTheAgentManager })
     case "unproven":
-      return "Cannot connect"
+      return line("bad", "Cannot connect", { context: toTheAgentManager })
   }
 }

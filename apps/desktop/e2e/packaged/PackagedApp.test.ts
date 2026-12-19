@@ -173,7 +173,7 @@ describe("the packaged app", () => {
             Effect.sync(() => console.error(`The app's stderr:\n${opened.stderr()}`))
           )
         )
-        assert.match(yield* shows("agent-manager"), /^running, version \d+\.\d+\.\d+/)
+        assert.match(yield* shows("connection-detail"), /^v\d+\.\d+\.\d+/)
         assert.match(page.url(), /^kunkodo:\/\/app\/(#\/)?$/)
         assert.strictEqual(decoy.requests(), 0)
 

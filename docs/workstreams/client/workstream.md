@@ -150,6 +150,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   project" pages are dead ends; the plan card shows raw JSON arguments; question
   cards do not say which question needs an answer, Other erases a typed answer,
   and the answer field is one line; small copy gaps.
+- **A notice for a session list that stops updating.** While the connection is
+  live, a failed session list shows only as a red "Session list not updating" in
+  the sidebar (0019); the main area says nothing and offers no action.
 - **How permission modes are presented.** The warning on a mode that loosens
   permissions (`LoosensWarning` in `components/agents/Warnings.tsx`, and the
   "(loosens permissions)" mark in mode lists; 0009, 0015) reads as alarming for

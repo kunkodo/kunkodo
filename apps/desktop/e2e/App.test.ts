@@ -56,7 +56,7 @@ e2e(
       assert.isFalse(yield* answers(place))
       const opened = yield* openApp(place)
       yield* live(opened)
-      assert.match(yield* opened.shows("agent-manager"), /^running, version \d+\.\d+\.\d+/)
+      assert.match(yield* opened.shows("connection-detail"), /^v\d+\.\d+\.\d+/)
       // Served from its own scheme, never from a file; the routes are in the hash.
       assert.match(opened.page.url(), /^kunkodo:\/\/app\/(#\/)?$/)
       // Chromium's sandbox is on unless the test turned it off.
@@ -119,13 +119,15 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
       )
 
     yield* click("stop-agent-manager")
-    yield* until(Effect.map(opened.shows("agent-manager"), (shown) => shown === "stopped"))
+    yield* until(
+      Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
+    )
     assert.isFalse(yield* answers(place))
     // Stopped on purpose: the footer says only that, not that the connection failed.
-    const connectionRows = yield* attempt("count the connection rows", () =>
-      opened.page.getByTestId("connection").count()
+    const footer = yield* attempt("read the sidebar's foot", () =>
+      opened.page.getByRole("status", { name: "Connection to the Agent Manager" }).innerText()
     )
-    assert.strictEqual(connectionRows, 0)
+    assert.notInclude(footer, "Cannot connect")
 
     yield* click("start-agent-manager")
     yield* live(opened)
@@ -133,7 +135,9 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
 
     // Stopped again, and started from the page's notice: the same start as the menu's.
     yield* click("stop-agent-manager")
-    yield* until(Effect.map(opened.shows("agent-manager"), (shown) => shown === "stopped"))
+    yield* until(
+      Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
+    )
     assert.isFalse(yield* answers(place))
     yield* attempt("start it from the notice", () =>
       opened.page.getByRole("button", { name: "Start Agent Manager" }).click({ timeout: 30_000 })

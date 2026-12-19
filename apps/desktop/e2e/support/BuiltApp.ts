@@ -86,8 +86,8 @@ export const environmentOf = (place: Place): Record<string, string> => {
   }
 }
 
-/** The connection's line at the foot of the sidebar. */
-export type Row = "agent-manager" | "connection"
+/** The connection's line at the foot of the sidebar: its phrase, and its muted detail. */
+export type Row = "connection" | "connection-detail"
 
 export interface RunningApp {
   readonly app: ElectronApplication

@@ -109,6 +109,24 @@ const warnings = [
   }
 ] as const
 
+/** The foot while the Agent Manager does not answer: one line, the height it has when connected. */
+export const Reconnecting = meta.story({
+  args: {
+    footer: (
+      <ConnectionState
+        connection={{ status: "retrying" }}
+        list="retrying"
+        agentManager={{ state: "running", version: "0.1.0" }}
+      />
+    )
+  },
+  async play({ canvas }) {
+    const status = canvas.getByRole("status", { name: "Connection to the Agent Manager" })
+    await expect(status).toHaveTextContent("Reconnecting…")
+    await expect(status.getBoundingClientRect().height).toBeLessThanOrEqual(16)
+  }
+})
+
 export const AgentWarnings = meta.story({
   args: { agentWarnings: warnings, onCheckAgents: fn() },
   async play({ canvas, args, userEvent }) {
