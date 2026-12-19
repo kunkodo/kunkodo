@@ -63,9 +63,12 @@ the rules of workstream-coordinator-core 0011 (`deriveDecisionStates` in
 - A decision's **status** starts `approved` when a person wrote it and
   `declared` when an agent did.
 - The **latest review by a person** wins: `approve` makes it `approved`,
-  `dispute` makes it `disputed`. Reviews by anyone else count for nothing.
+  `dispute` makes it `disputed`; a verdict this build does not know leaves the
+  status as it is. Reviews by anyone else count for nothing.
 - A later decision that lists it in `supersedes` makes it `superseded`, for
   good: no review changes that, whoever wrote the later decision.
 - **superseded_by** is the reverse of `supersedes`.
 - **needs_review** stays open while the flag is set and no person has acted on
-  the decision: written it, reviewed it, or superseded it.
+  the decision: written it, reviewed it with any verdict, or superseded it.
+- References to entries that are not earlier decisions, and entries of a kind
+  this build does not know, are skipped.

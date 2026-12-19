@@ -25,19 +25,21 @@ The inbox lists everything waiting on the engineer:
 
 - **One item per report:** the decisions a session wrote since its previous
   report whose `needsReview` is open, grouped under that report. The grouping
-  comes from the session and turn every entry already carries, so no field links
-  a report to its decisions. Flagged decisions not yet followed by a report are
-  grouped under their session. An item leaves the inbox when the engineer has
-  acted on each of its decisions, as `needsReview` clears (0011).
+  comes from the session every agent's entry already carries, taken in the
+  Coordinator's log order, so no field links a report to its decisions. The turn
+  alone would not do: one turn can write a decision, a report and another
+  decision. Flagged decisions not yet followed by a report are grouped under
+  their session. An item leaves the inbox when the engineer has acted on each of
+  its decisions, as `needsReview` clears (0011).
 - **The sessions' pending requests:** permission requests and questions from the
   agents, as links to their sessions. They stay the engineer's alone, as the
   design says of permission prompts.
 
 ## Options rejected
 
-- **A field linking a report to its decisions.** The session and turn already
-  order a session's entries, and a new field would rely on the agent filling it
-  in.
+- **A field linking a report to its decisions.** The session and the log order
+  already place a session's entries around its reports, and a new field would
+  rely on the agent filling it in.
 - **Decisions only.** The badge already counts sessions waiting on the engineer
   (client 0015); an inbox that left them out would not be the one place that
   says what is waiting. The operator: "Agree."

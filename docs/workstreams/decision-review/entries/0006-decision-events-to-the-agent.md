@@ -23,6 +23,9 @@ links:
 A dispute, or the engineer's supersede, is sent to the decision's session as an
 event, for Claude and Codex both:
 
+- **To the session that wrote the decision.** A decision the engineer wrote in
+  the app has no session, so there is no agent to tell: the form offers no "Tell
+  the agent" for it.
 - **A typed event on the wire.** A new Agent Manager call, `SendEvent`, takes a
   session and an event: `decision_disputed` or `decision_superseded`, with the
   decision, its workstream, the author, and the reason or the new decision. The
