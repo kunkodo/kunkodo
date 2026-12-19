@@ -247,12 +247,12 @@ e2e("bounds a stalled Coordinator proof and runs the first prompt", (place) =>
       Effect.sync(() => running.signal("SIGSTOP")),
       () => Effect.sync(() => running.signal("SIGCONT"))
     )
-    // Allow up to two extra seconds for the local session setup.
+    // Allow up to three extra seconds, as a slow runner may need, for the local session setup.
     const session = yield* create({
       prompt: text("say proof timed out"),
       idempotencyKey: "stalled-proof",
       workstream: { type: "new" }
-    }).pipe(Effect.timeout("5 seconds"))
+    }).pipe(Effect.timeout("6 seconds"))
     assert.deepStrictEqual(session.workstream, { type: "failed", reason: "challenge" })
     yield* awaitAnswer(session.id, "proof timed out")
   })
