@@ -39,8 +39,8 @@ Settled at the start, and approved in 0007:
 - **The checker.** A read-only session per report, for Claude and Codex, off by
   default; a `check` entry that flags what it cannot corroborate: 0003.
 - **An agent superseding an approved decision** always needs review: 0004.
-- **The inbox.** One item per report, derived from session and turn, and the
-  sessions' pending permission requests and questions: 0005.
+- **The inbox.** One item per report, from the session and the log order, and
+  the sessions' pending permission requests and questions: 0005.
 - **Events to the agent.** A typed event the Agent Manager delivers as an XML
   element, shown as its own card; dispute and supersede first, subscriptions in
   epic 5: 0006.
