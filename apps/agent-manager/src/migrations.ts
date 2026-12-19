@@ -4,7 +4,7 @@ import { Migrator, SqlClient } from "effect/sql"
 /**
  * The Agent Manager's schema migrations, run in id order on startup, all in
  * one transaction. They only go forward (decision 0020): never edit one that
- * has shipped, add the next id instead, as `"0006_<name>": Effect.gen(…)`.
+ * has shipped, add the next id instead, as `"0009_<name>": Effect.gen(…)`.
  *
  * Conventions: ids are TEXT UUIDv7, timestamps are INTEGER Unix milliseconds,
  * and JSON goes in TEXT columns decoded with Schema. Tables are STRICT, so
@@ -122,6 +122,63 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE INDEX prompts_undispatched ON prompts (session_id, cursor)
         WHERE dispatched_at IS NULL AND dropped_at IS NULL
+    `
+  }),
+
+  // The list of sessions as a feed. `revision` is a session's place in the
+  // order in which the summaries of all sessions last changed: every such
+  // change gives its session the highest revision plus one, so a client that
+  // has seen everything up to a revision asks for what lies after it. The
+  // sessions that exist get theirs in the order they were created.
+  //
+  // `store_identity` names this database, with one row. A revision from
+  // another database, as after the data directory was replaced, says nothing
+  // here, and its holder has to start again.
+  "0006_session_list": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE sessions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`
+    yield* sql`
+      UPDATE sessions SET revision = numbered.position
+      FROM (
+        SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS position FROM sessions
+      ) AS numbered
+      WHERE sessions.id = numbered.id
+    `
+    yield* sql`CREATE UNIQUE INDEX sessions_revision ON sessions (revision)`
+    yield* sql`CREATE TABLE store_identity (id TEXT PRIMARY KEY NOT NULL) STRICT`
+    yield* sql`INSERT INTO store_identity (id) VALUES (lower(hex(randomblob(16))))`
+  }),
+
+  // What the engineer chose for the new sessions of an agent, in place of the
+  // driver's own default. No row: no choice. Only the mode so far.
+  "0007_agent_defaults": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE agent_defaults (
+        agent TEXT PRIMARY KEY NOT NULL,
+        mode TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT
+    `
+  }),
+
+  // As for prompts, keep the content in the log. An unanswered batch has no
+  // resolution cursor. Keep answered ids too, to distinguish a second answer.
+  "0008_question_requests": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE question_requests (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        cursor INTEGER NOT NULL,
+        resolved INTEGER,
+        FOREIGN KEY (session_id, cursor) REFERENCES session_updates (session_id, cursor),
+        FOREIGN KEY (session_id, resolved) REFERENCES session_updates (session_id, cursor)
+      ) STRICT
+    `
+    yield* sql`
+      CREATE INDEX question_requests_pending ON question_requests (session_id, cursor)
+        WHERE resolved IS NULL
     `
   })
 })

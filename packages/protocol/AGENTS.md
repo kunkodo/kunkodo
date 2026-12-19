@@ -10,7 +10,84 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 
 - **Boundary:** definitions only: no handlers, no transports. The main entry
   (`src/index.ts`) runs in browsers, so nothing in it may import Node.
+- **Access** (`ClientAccess.ts`, client decision 0004): how a client and the
+  Agent Manager prove to each other that they have the client token, which never
+  travels. It has the path of the challenge, the names of the subprotocols, the
+  desktop app's origin, and the proofs themselves, so that both sides work them
+  out with the same code. A proof is an HMAC-SHA256 under the token over a label
+  for its direction, the address that the client dialled, and the nonces, one to
+  a line. Changing any of that locks out every client of another version, so it
+  needs a new label, and a server that takes both for a while. The token's file
+  is in `@kunkodo/data-directory`.
 - **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
   update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
   while advancing the cursor.
+- **A newer Agent Manager never breaks an older client** (agent-manager-core
+  0011). What that allows, as the tests in `ClientManagerRpcs.test.ts` show:
+  - A success that is a struct can get a field: an older client drops it.
+  - A success that is `Void` can never become anything else: a client that
+    expects nothing refuses any value. So a new call returns a struct, and a
+    call that needs a field it cannot get has a successor with a new name
+    (`ResolvePermissionRequest` for `AnswerPermissionRequest`). Keep the old
+    call.
+  - Values that an agent or a later version can extend are open
+    (`Extensible.ts`), and a kind of update that a client does not know decodes
+    to `unknown`.
+  - The other way round is not promised. A newer client cannot read the answer
+    of an older Agent Manager where a field that it requires is missing, as
+    `PromptSession`'s `cursor` is. So the desktop app looks at the Agent
+    Manager's version (`Health`) before it sends anything else, and starts a
+    newer one in place of an older one (epic 2, step 6).
+- **A call that changes a session says where the log has it.** It answers with
+  the cursor of the update that the change is logged as, as `cursor`, or with
+  the `Session`, whose `headCursor` is at or past it. A client shows its own
+  guess until the session's feed has passed that cursor (repo-scaffolding 0022).
+  `CancelSession` and `RemoveSessionWorktree` answer with nothing: what they did
+  is in the feed.
+- **Questions from the agent** (`Question.ts`) have their own updates, so a
+  client from before them skips both. `question_request` carries a batch of
+  questions. `ResolveQuestionRequest` answers the whole batch once and returns
+  the cursor of its `question_resolved`. `ListPendingQuestionRequests` returns
+  `{ requests }`, oldest first. `SessionSummary.pendingQuestions` counts
+  batches.
+  - For `answered`, give one answer per question, in order. `selected` holds
+    zero-based option indices. `other` is free text, only where `allowOther` is
+    true. Give exactly one choice (including free text) unless `multiSelect` is
+    true, then at least one. `cancelled` dismisses the whole request.
+  - Answers go into the transcript. Never invite secrets. Display previews as
+    untrusted text. A question cannot grant a tool permission.
+  - A client from before questions sees the session in `requires_action` with no
+    pending permission, and can only cancel the turn. The desktop app checks the
+    Agent Manager's version, so this affects only other older clients.
+  - `toolCallId` differs by agent. Claude's names its `AskUserQuestion` tool
+    call, which the transcript also shows as `tool_call_update`s: a client that
+    shows the question card should hide that tool call. Codex's names an item
+    that never appears in the transcript.
+  - `preview` is optional, and only Claude has it. It may never be filled.
+  - `QuestionOutcome`, like `PermissionOutcome`, is a closed union: a later
+    outcome would need a new update kind or a new call.
+- **Modes and models are free strings** on the wire. `GetAgentOptions` lists
+  what to offer, and `AgentMode.loosens` says which modes can do something
+  without asking that the agent's standard mode asks about. In doubt it is true.
+  A client says so before such a mode is chosen, for a session or as the default
+  (`SetAgentDefaultMode`). No mode's description promises that the engineer is
+  asked: their own settings for the agent count in every mode.
+- **What a model's entry carries.** `AgentModel.id` and `name` are passed on as
+  the agent has them. They are the engineer's own configuration and can name
+  their account: a model at a cloud provider is called by an ARN. The id is what
+  a session is given, so it cannot be cut or masked, and both go only to the
+  clients of the engineer's own Agent Manager. `description` is the line that
+  the agent's catalogue has for its own picker, cut to 200 characters. Nothing
+  else that an agent says of a model, or of itself, is passed on. Never log an
+  entry, and never send one anywhere else.
+- **The list of sessions** is one stream, `SessionListUpdates`
+  (`SessionList.ts`): each session as it is now, then `caught_up`, then each one
+  again when its summary changes. It is state, not a log: several changes come
+  as one, and streamed output sends nothing. A client keeps the cursor of
+  `caught_up` with the highest revision it has seen since, and resumes from
+  that. `caught_up` comes once the client has the list as it was when the stream
+  began: sessions that go on changing do not put it off. With `snapshot`, what
+  was sent before it is every session there is, and a client drops any other. A
+  session that changed while the client caught up can come right after
+  `caught_up` instead, so one that was dropped for it is back at once.
 - **Tests:** each schema round-trips through JSON.

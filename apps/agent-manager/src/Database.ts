@@ -1,5 +1,6 @@
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
-import { Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { ensurePrivateDirectory } from "@kunkodo/data-directory"
+import { Effect, Layer, Path, Schema } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { migrations } from "./migrations.ts"
@@ -29,14 +30,16 @@ const Exclusive = Layer.effectDiscard(
 
 /**
  * The Agent Manager's own SQLite database (decision 0020), opened in the
- * configured data directory, which is created if missing.
+ * configured data directory, which is created if missing, and closed to other
+ * users of the machine.
  */
 const SqliteLive = Layer.unwrap(
   Effect.gen(function* () {
     const { dataDir } = yield* AgentManagerConfig
-    const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    yield* fs.makeDirectory(dataDir, { recursive: true })
+    // For the engineer's own user alone, before anything is written to it:
+    // the transcripts, and the client token (`ClientAccess.ts`).
+    yield* ensurePrivateDirectory(dataDir)
     const filename = path.join(dataDir, "agent-manager.sqlite")
     return Exclusive.pipe(
       Layer.provideMerge(SqliteClient.layer({ filename })),

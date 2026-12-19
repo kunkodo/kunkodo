@@ -5,6 +5,7 @@ import {
   IdempotencyKey,
   MessageId,
   PermissionRequestId,
+  QuestionRequestId,
   PlanId,
   ProjectId,
   SessionId,
@@ -15,7 +16,13 @@ import {
 describe("Protocol identifiers", () => {
   it.effect("requires UUIDv7 with RFC variant bits for Kunkodo ids", () =>
     Effect.gen(function* () {
-      for (const id of [ProjectId, SessionId, PermissionRequestId, UserMessageId]) {
+      for (const id of [
+        ProjectId,
+        SessionId,
+        PermissionRequestId,
+        QuestionRequestId,
+        UserMessageId
+      ]) {
         const value = yield* Schema.decodeEffect(id)("01a27717-87aa-71ce-9bc3-15f47b72d671")
         yield* assertRoundTrip(id, value)
         yield* assertRejected(id, value.toUpperCase())

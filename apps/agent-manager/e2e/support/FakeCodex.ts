@@ -2,6 +2,9 @@
 // app-server's protocol and does what the prompt says:
 //
 // - `say <text>`: answers with the text.
+// - `ask`: asks one question, then repeats the answer.
+// - `code`: streams a large fenced code block for Electron rendering tests.
+// - `edit`: reports a TypeScript file change without touching the checkout.
 // - `count`: counts until it is interrupted.
 // - `run <command>`: asks for approval, then really runs it with sh.
 // - `recall`: answers with the thread's earlier prompts and notices.
@@ -34,10 +37,12 @@ interface Message {
     readonly threadId?: string
     readonly turnId?: string
     readonly model?: string
+    readonly config?: Record<string, unknown>
     readonly approvalPolicy?: string
     readonly approvalsReviewer?: string
     readonly sandbox?: string
     readonly cwd?: string
+    readonly cursor?: string | null
     readonly capabilities?: { readonly experimentalApi?: boolean } | null
     readonly input?: ReadonlyArray<Text>
     readonly items?: ReadonlyArray<{
@@ -46,7 +51,10 @@ interface Message {
       readonly content?: ReadonlyArray<Text>
     }>
   }
-  readonly result?: { readonly decision?: string }
+  readonly result?: {
+    readonly decision?: string
+    readonly answers?: Record<string, { answers: string[] }>
+  }
 }
 type Params = NonNullable<Message["params"]>
 
@@ -92,6 +100,8 @@ let inputClosed = false
 /** How far the handshake is. */
 let greeted: "no" | "initialize" | "initialized" = "no"
 let experimental = false
+let questionsEnabled = false
+const questions = new Map<string, Turn>()
 /** The commands that run, by their item's id. They can outlive their turn. */
 const running = new Map<string, ChildProcess>()
 /** What was asked and is not answered, by the request's id. */
@@ -120,6 +130,27 @@ function answer(current: Turn, text: string) {
   for (const delta of text.split(/(?<=\s)/))
     say(current, "item/agentMessage/delta", { itemId: id, delta })
   say(current, "item/completed", { item: { type: "agentMessage", id, text } })
+}
+
+function streamCode(current: Turn) {
+  const id = randomUUID()
+  let text = "```ts\n"
+  const delta = (piece: string) => {
+    text += piece
+    say(current, "item/agentMessage/delta", { itemId: id, delta: piece })
+  }
+  say(current, "item/started", { item: { type: "agentMessage", id, text: "" } })
+  say(current, "item/agentMessage/delta", { itemId: id, delta: text })
+  delta(Array.from({ length: 1000 }, (_, i) => `const sample${i} = ${i}\n`).join(""))
+  let remaining = 30
+  const ticker = setInterval(() => {
+    if (turn !== current) return clearInterval(ticker)
+    if (remaining-- > 0) return delta("const streamedTail = 42\n")
+    clearInterval(ticker)
+    delta("```")
+    say(current, "item/completed", { item: { type: "agentMessage", id, text } })
+    endTurn("completed")
+  }, 40)
 }
 
 /** Counts for as long as the turn runs. */
@@ -207,6 +238,53 @@ const textOf = (parts: ReadonlyArray<Text> | undefined, type: string) => {
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
+  if (verb === "ask" && !rest) {
+    if (!questionsEnabled) throw forbid("questions are not enabled")
+    const id = randomUUID()
+    questions.set(id, current)
+    print({
+      id,
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: thread,
+        turnId: current.id,
+        itemId: randomUUID(),
+        isBlocking: false,
+        autoResolutionMs: null,
+        questions: [
+          {
+            id: "color",
+            header: "Color",
+            question: "Which color?",
+            isOther: true,
+            isSecret: false,
+            options: [
+              { label: "Red", description: "Warm" },
+              { label: "Blue", description: "Cool" }
+            ]
+          }
+        ]
+      }
+    })
+    return
+  }
+  if (verb === "code" && !rest) return streamCode(current)
+  if (verb === "edit" && !rest) {
+    const item = {
+      type: "fileChange",
+      id: randomUUID(),
+      changes: [
+        {
+          path: "fixture.ts",
+          kind: { type: "update" },
+          diff: "@@ -1 +1 @@\n-const size = 1\n+const size = 2\n"
+        }
+      ]
+    }
+    say(current, "item/started", { item: { ...item, status: "inProgress" } })
+    say(current, "item/completed", { item: { ...item, status: "completed" } })
+    return endTurn("completed")
+  }
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
   if (verb === "say" && rest) answer(current, rest)
@@ -225,6 +303,8 @@ function open(id: string, resumed: boolean, params: Params) {
   // settings (entry 0018 of the workstream agent-manager-core).
   if ("cwd" in params) throw forbid("a cwd for the thread")
   if (params.approvalsReviewer !== "user") throw forbid("a reviewer other than the user")
+  questionsEnabled =
+    experimental && params.config?.["features.default_mode_request_user_input"] === true
   thread = id
   // What an earlier process left, if it was not ended before this one came.
   const others = processesIn(process.cwd()).filter(({ pid }) => pid !== process.pid)
@@ -237,6 +317,17 @@ function open(id: string, resumed: boolean, params: Params) {
     sandbox: { type: params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }
   }
 }
+
+const model = (name: string, isDefault: boolean) => ({
+  id: name,
+  model: name,
+  displayName: name.replace("-", " "),
+  description: `The ${name} of the fake Codex.`,
+  hidden: false,
+  isDefault,
+  supportedReasoningEfforts: [],
+  defaultReasoningEffort: "medium"
+})
 
 /** Answers a request. What it returns as `afterwards` is run once the answer is out. */
 function handle(method: string, params: Params): { result: object; afterwards?: () => void } {
@@ -260,6 +351,14 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
           account: { type: "chatgpt", email: "fake@example.com", planType: "plus" },
           requiresOpenaiAuth: true
         }
+      }
+    // As Codex answers: in pages, with more about each model than is used.
+    case "model/list":
+      if (thread) throw forbid("a list of models from a session's own process")
+      return {
+        result: params.cursor
+          ? { data: [model("fake-small", false)], nextCursor: null }
+          : { data: [model("fake-model", true)], nextCursor: "second-page" }
       }
     case "config/read":
       return { result: { config: {} } }
@@ -341,6 +440,16 @@ function receive(line: string) {
     return
   }
   if (method === undefined) {
+    const current = typeof id === "string" ? questions.get(id) : undefined
+    if (current && typeof id === "string") {
+      questions.delete(id)
+      notify("serverRequest/resolved", { requestId: id })
+      if (current === turn) {
+        answer(current, result?.answers?.color?.answers.join(", ") ?? "Cancelled")
+        endTurn("completed")
+      }
+      return
+    }
     const decision = result?.decision ?? ""
     const decide = asked.get(id)
     asked.delete(id)

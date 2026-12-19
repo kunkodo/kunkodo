@@ -1,31 +1,105 @@
 # AGENTS.md: `@kunkodo/agent-manager`
 
 `@kunkodo/agent-manager` (`apps/agent-manager`): the per-machine service: RPC
-over WebSocket, its SQLite store, and the browser UI.
+over WebSocket, and its SQLite store.
 
 `src/main.ts` runs `AgentManagerLive` with `NodeRuntime.runMain`. It serves
-`ClientManagerRpcs` over WebSocket at `/rpc` and its own browser bundle of
-`packages/ui` (`src/browser/`). Settings come from `Config`
+`ClientManagerRpcs` over WebSocket at `/rpc`. At `/` it serves one static page
+(`src/PlaceholderPage.ts`), which says that it runs and that the desktop app is
+its client (client decision 0002). Settings come from `Config`
 (`AgentManagerConfig`).
 
 - **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
-  commands as the user, and no client has to say who it is.
-  - It listens on `127.0.0.1` only, with no setting to widen that. Clients can
-    use `127.0.0.1` or `localhost`. Remote access needs a design of its own.
+  commands as the user.
+  - It listens on `127.0.0.1` only, with no setting to widen that. Remote access
+    needs a design of its own.
   - Every request and WebSocket upgrade passes the guard before any route, so
-    before any RPC is decoded. It refuses a `Host` other than the server's own
-    (DNS rebinding), and an `Origin` other than the server's own or one in
-    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A WebSocket with no `Origin` is not
-    from a web page, and passes. A plain request without one can be, so never
-    let a plain route change anything. Our pages cannot be put in a frame.
+    before any RPC is decoded.
+  - **The token** (client decision 0004, `src/ClientAccess.ts`) is what keeps
+    others out. Every request has to prove that it comes from a program that has
+    it, `Health` included. The exceptions are `GET /`, the placeholder page, and
+    `GET /access/challenge`, where a proof starts. A route that is added later
+    needs a proof too, unless the guard names it. Without one the answer is 401.
+    - The token is in the file `client-token` in the data directory, which only
+      the engineer's own user can read: mode 0600, in a directory of mode 0700
+      (`@kunkodo/data-directory`). Programs that they run read it there, as the
+      desktop app does. Other users of the machine cannot.
+    - It is 32 random bytes, made at the first start, and the same from then on.
+      A start makes a new one when there is no file, when the file holds no
+      token, and when other users could read the file. So the engineer gets a
+      new one by deleting the file and starting again. A file that cannot be
+      read at all fails the start, and so does a link in place of the file or of
+      the data directory: nothing is read, written or made private through a
+      link. A running Agent Manager never looks at the file again.
+    - The file holds the token and at most the end of its line. Anything else in
+      it, before or after, makes it no token, for a client too. A client takes
+      no token through a link in place of the file or of the directory either,
+      and none from a file that others can read.
+    - Only the modes are checked. An access control list can give other users
+      what the mode denies them, and on macOS a directory can pass one on to
+      what is made in it. The default data directory, under the user's own
+      `Library` or home, has no such list. A `KUNKODO_DATA_DIR` elsewhere is the
+      engineer's to check (accepted, client decision 0004).
+    - It is taken once the database is locked (`Database.ts`), so that a second
+      start by mistake cannot replace the token that the first one checks.
+    - **The token never travels.** A program that listens on the port while the
+      Agent Manager is down would be handed it. Each side proves that it has it,
+      in two requests (`ClientAccess.ts` in `@kunkodo/protocol`):
+      1. The client asks `GET /access/challenge?client=<its nonce>`. The answer
+         is a nonce of the Agent Manager's and its HMAC-SHA256 under the token
+         over both. A client that cannot verify it stops, and has sent nothing
+         but a random number.
+      2. The client opens the WebSocket with two subprotocols: `kunkodo.rpc`,
+         and `kunkodo.proof.<the nonce>.<its HMAC over the nonce>`. The server
+         answers with `kunkodo.rpc` and never with the other (`handleProtocols`
+         in `Server.ts`). Chromium and Node end a connection that gets no
+         answer.
+    - A nonce of the Agent Manager's is good for one try, for 30 seconds by the
+      clock that only runs forward, and only in the process that made it. At
+      most 1024 wait at a time; beyond that the oldest goes. Asking for a
+      challenge needs no proof, so keep what it costs small and bounded.
+    - Each proof covers a label for its direction, so neither side can be made
+      to write the other's, and the address that the client dialled, so a
+      program on another port cannot pass the exchange on. Proofs are verified
+      in constant time.
+    - Never log the token, a proof or the `Sec-WebSocket-Protocol` header. The
+      guard takes that header off the request before the routes see it, since
+      Effect logs a failed request with its headers, and names it among the
+      headers that Effect redacts (`SensitiveHeaders`). A refusal is logged
+      without it.
+    - A client cannot tell a refusal from a server that is not there: the
+      runtime only says that the WebSocket did not open. `@kunkodo/client` asks
+      its host for the token again with every connection.
+    - The Agent Manager's proof is about the answer to the challenge, not about
+      the WebSocket that follows. A program that takes the port between the two,
+      with the Agent Manager gone, gets that WebSocket and the client's waiting
+      calls. It gets no way in here: the proof it is shown is for a nonce that
+      went with the process. That gap is accepted (see
+      `packages/client/AGENTS.md`).
+  - `Host` and `Origin` are a second layer, about the web pages in the user's
+    browser (agent-manager-core 0015). The guard refuses an `Origin` other than
+    the desktop app's, `kunkodo://app`, or one in
+    `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`. A request with no `Origin` is not
+    from a web page, and passes this one.
+  - The only `Host` that it takes is `127.0.0.1` with its port. That keeps out
+    DNS rebinding, and `localhost` too: another program can serve that name on
+    IPv6 at the same port, and pass a client's exchange on from there. So
+    clients dial `127.0.0.1`, never `localhost`.
   - `null` and `file://` are refused, and cannot be allowed: they do not say
-    which page is asking. The packaged desktop app loads its renderer with
-    `loadFile`, which sends `file://`, so it has to move to a scheme of its own
-    (such as `kunkodo://app`, which is sent as is) before it can connect. Its
-    development server needs its origin, such as `http://localhost:5173`, in the
-    list.
-  - It does **not** protect against other programs or other users on the same
-    machine. They can connect and send any header.
+    which page is asking. The Agent Manager's own origin is refused too: its
+    page has no script. The desktop app's page is at `kunkodo://app` in
+    development too, so no other origin needs to be in the list for it.
+  - A page asks for the challenge with `fetch`, from another origin, so that
+    answer names the page's origin (`Access-Control-Allow-Origin`) once the
+    guard has let it through. The page's own `Content-Security-Policy` has to
+    allow both requests: `connect-src http://127.0.0.1:* ws://127.0.0.1:*`, as
+    the desktop page's does.
+  - Every response has a `Content-Security-Policy` that lets a page load and run
+    nothing but the placeholder's own style, and lets no site put it in a frame.
+    Keep the placeholder without scripts, and say nothing on it that only a
+    client with the token may know.
+  - It does **not** protect against other programs that the same user runs. They
+    can read the token, which is accepted (client decision 0004).
 - **Server** (`src/Server.ts`): it takes the port, then opens the database, then
   recovers what the last run left, and answers 503 until that is done. The port
   comes first so that a second start by mistake fails before it ends the turns
@@ -33,7 +107,12 @@ over WebSocket, its SQLite store, and the browser UI.
   (`Database.ts`), so a second server on the same data directory fails too, and
   so does any other program that queries it meanwhile. The lock goes with the
   process, however that ends. The server stops in the reverse order, on SIGINT,
-  SIGTERM and SIGHUP.
+  SIGTERM and SIGHUP, and when a client calls `Shutdown` (`src/Shutdown.ts`):
+  `main.ts` runs it until one of those. The desktop app calls it to replace an
+  older Agent Manager with its own, and for Stop Agent Manager (client decision
+  0008). It needs a proof like any call, and its answer can be lost as the
+  connections close. Keep `Health` and `Shutdown` as they are: newer clients
+  send them to older Agent Managers.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.
@@ -43,7 +122,7 @@ over WebSocket, its SQLite store, and the browser UI.
   `src/migrations.ts`. Migrations only go forward: add the next id, never edit
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
-- **Stores:** four services over that database, merged as `StoresLive`
+- **Stores:** six services over that database, merged as `StoresLive`
   (`src/Stores.ts`). Nothing else queries it.
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
@@ -66,6 +145,21 @@ over WebSocket, its SQLite store, and the browser UI.
     that cannot be read is dropped with a notice, and the next one is taken.
   - `PermissionStore`: pending and answered permission requests. A request is
     answered once. Recording and answering each log their update.
+  - `QuestionStore`: one row per batch of questions, with the cursors of its
+    request and resolution in the log. A null resolution means it still waits.
+    Resolve once, validating every answer against the stored questions. Recovery
+    cancels by id even when a question cannot be read.
+  - `AgentDefaultsStore`: the mode that the engineer chose for the new sessions
+    of each agent. It keeps what it is given: the session manager checks it
+    against the driver when it is set, and again each time it is used.
+
+  The list of sessions is read from `SessionStore` too (`listChanged`). Each
+  session has a `revision`: its place in the order in which the summaries of all
+  sessions last changed. `SessionLog.ts` names the updates that announce such a
+  change, and appending one gives the session the next revision, in the same
+  transaction. A new field in `SessionSummary` needs an update of one of those
+  kinds for every change to it, or lists go stale. The database has an id of its
+  own (`store_identity`), so that a cursor from another one is recognised.
 
   Rules they share:
   - Rows are decoded and encoded with the protocol's schemas through
@@ -77,8 +171,8 @@ over WebSocket, its SQLite store, and the browser UI.
     failure. `StoreError` carries the operation and the kind of failure; the
     cause is logged here and not sent (`src/StoreFailure.ts`). A transcript
     entry that cannot be decoded is replayed as an error `notice` instead, and
-    the lists of projects, sessions and pending permissions leave such a row
-    out, so that one bad row does not block the rest. Only its id is logged.
+    the lists of projects, sessions and pending requests leave such a row out,
+    so that one bad row does not block the rest. Only its id is logged.
   - A method that reads and then writes, or writes twice, does it in one
     transaction of its own (`ownTransaction` in `src/SessionLog.ts`). It returns
     once that is committed, so wake the subscribers then. Calling it inside
@@ -91,10 +185,10 @@ over WebSocket, its SQLite store, and the browser UI.
 
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
-  `AgentError`. The session manager owns prompt ordering, persistence,
-  permission ids and session state. Give each open process its own scope and
-  consume its events once. Match a withdrawn permission by tool call id. Keep
-  native session ids inside the manager.
+  `AgentError`. The session manager owns prompt ordering, persistence, request
+  ids and session state. Give each open process its own scope and consume its
+  events once. Match a withdrawal by request kind and tool call id. Keep native
+  session ids inside the manager.
   - A driver that gives its process up during a turn sends `retired` before
     `turn_ended`. The manager could otherwise hand the next prompt to it before
     `events` fails.
@@ -172,11 +266,18 @@ over WebSocket, its SQLite store, and the browser UI.
   - No notice or error has a text of the CLI's, since it can name the account:
     `failures` in `ClaudeMessages.ts` has our texts for what failed, and the
     CLI's own notices are dropped. Message and tool call ids are ours (`ownId`).
+  - Questions (`drivers/Questions.ts`) use the same lifetime as permissions.
+    Show only redacted fields. Keep the original keys and option labels in the
+    driver so an answer by position gets back to the right question. Decline
+    duplicate keys and malformed batches with a notice.
+  - Claude's `AskUserQuestion` comes through `canUseTool`. Give the SDK the
+    original input with `answers` keyed by question text, multiple selections
+    joined with a comma and space. Withdrawal comes through the abort signal.
   - `ClaudeDriver` turns off what epic 1 cannot show, as `CodexDriver` does:
-    goals, subagents, questions to the user, background commands and scheduled
-    work. Known limits: a skill with `context: fork` still runs as a subagent,
-    in the foreground, and no setting stops that. So messages with a
-    `parent_tool_use_id` still come. A user who types `/goal` still sets a goal.
+    goals, subagents, background commands and scheduled work. Known limits: a
+    skill with `context: fork` still runs as a subagent, in the foreground, and
+    no setting stops that. So messages with a `parent_tool_use_id` still come. A
+    user who types `/goal` still sets a goal.
   - `CodexDriver.layer` runs `codex app-server` from the installed Codex,
     0.177.4 or newer, one process per session. `KUNKODO_CODEX_PATH` overrides
     the search. `CodexRpc` speaks the protocol, `CodexMessages` maps what Codex
@@ -216,9 +317,25 @@ over WebSocket, its SQLite store, and the browser UI.
     it stop them. If they do not end, the driver ends the process. A process
     that detaches itself into a session of its own lives until the agent process
     is ended.
-  - Two things are from Codex's experimental API: that request, and
-    `allowedApprovalsReviewers` in `configRequirements/read`. Without the
-    second, a reviewer that is ruled out only shows once Codex reports another.
+  - That request and `allowedApprovalsReviewers` in `configRequirements/read`
+    use Codex's experimental API. Without the latter, a reviewer that is ruled
+    out only shows once Codex reports another.
+  - Also experimental: `item/tool/requestUserInput`. Enable
+    `features.default_mode_request_user_input` for new and resumed threads; the
+    tool itself is on by default, and an engineer who turned it off keeps it
+    off. The feature is still under development: on a new Codex version, run the
+    live question test. Codex's collaboration mode stays Default in all our
+    permission modes. Answer once by question id, even for a request marked
+    nonblocking. Never auto-select an answer. `serverRequest/resolved` withdraws
+    it. Codex offers one choice per question, with free text. In 0.177.4 every
+    agent question has `isOther: true`. Decline any batch without that flag,
+    since a fallback MCP approval comes through this method with it false.
+    Decline a batch marked secret because answers go into the log, and the
+    "Install MCP servers?" prompt, which has it false too. Each decline gets its
+    own notice. Codex's separate async tool sends text with no pending request
+    to answer. In 0.177.4 `request_user_input` is offered only through Codex's
+    tool search, while the async tool is offered directly, so Codex may ask in
+    text instead.
   - The text of Codex's errors and warnings can name the account, also the one
     for a failed MCP call. It goes to the debug log, and the user gets a fixed
     text for its kind. What an MCP tool itself answers is shown.
@@ -230,11 +347,11 @@ over WebSocket, its SQLite store, and the browser UI.
     approval, and fails in `workspace-never-ask`. Do not make that folder
     writable: git runs what its configuration and hooks say, outside the
     sandbox.
-  - `CodexDriver` turns off goals, subagents and questions, and declines what no
-    client can answer yet, with a notice: forms of MCP servers, extra
-    permissions, and commands that managed settings keep for a person at Codex.
-    Codex asks for approval of an MCP tool through such a form too, and that one
-    becomes a permission request.
+  - `CodexDriver` turns off goals and subagents, and declines what no client can
+    answer yet, with a notice: forms of MCP servers, extra permissions, and
+    commands that managed settings keep for a person at Codex. Codex asks for
+    approval of an MCP tool through such a form too, and that one becomes a
+    permission request.
   - Known limit: when the sandbox stops a command within moments, Codex reports
     nothing. The transcript then shows neither the command nor what it did
     before it was stopped. In `workspace-never-ask` that is most of them.
@@ -268,6 +385,34 @@ over WebSocket, its SQLite store, and the browser UI.
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
     `ClaudeDriver.layerWith` and a fake SDK, or `CodexDriver.layerWith` and a
     fake app-server.
+  - A driver lists its modes (`modes`), each with whether it loosens
+    permissions: whether the agent can then do, without asking, something that
+    it asks about in the mode of `defaultConfig`. In doubt it does: Claude's
+    `plan` counts, since Claude Code's classifier can let commands run while it
+    plans. Add a mode there and in `validateConfig` together. A description
+    promises nothing that the engineer's own settings for the agent can undo: in
+    every mode their rules and hooks can allow a call in their place, and
+    Codex's settings can widen the sandbox (decisions 0017 and 0018).
+  - `listModels` asks the installed CLI which models it offers, in a process
+    started for that alone, and ended again, also when the caller goes away:
+    `codex app-server` with `model/list`, as for the status, and Claude Code for
+    its handshake (`ClaudeModels.ts`).
+    - Claude's gets no prompt, starts none of the engineer's MCP servers and
+      keeps no transcript. Their user settings load, since they can choose the
+      provider. Their own hooks are turned off, but hooks from managed settings
+      run all the same. So it is started with the same `keep` variables as a
+      session's process: what a hook starts is never signalled.
+    - Claude's is only started when Claude Code is logged in, as a session's
+      process is. Codex's is started without a look at the login, on purpose:
+      looking would cost another request and decide nothing. What Codex lists or
+      refuses without a login is Codex's to say, and a refusal is a failure like
+      any other.
+    - Of each model, the id and the display name are passed on as they are, and
+      the catalogue's description cut short (`AgentModels.ts`, and the
+      protocol's `AGENTS.md` for why). Never show another text of the CLI's,
+      also when it fails.
+    - `fallbackModels` are the names to offer when it cannot be asked: Claude's
+      aliases, and none for Codex, which has no names that every version takes.
   - Run the live tests of a driver after changing it, and of both after changing
     what they share (see **Live tests**).
 - **Git:** three services over the installed `git`, with errors of their own.
@@ -296,8 +441,8 @@ over WebSocket, its SQLite store, and the browser UI.
       repository ignores go without a word.
     - A new way to lose work gets a test in `src/Worktrees.test.ts`, against
       real git.
-- **Sessions:** `SessionManager` has the session and permission operations of
-  `ClientManagerRpcs`, with their success and error types.
+- **Sessions:** `SessionManager` has the session, permission and question
+  operations of `ClientManagerRpcs`, with their success and error types.
   - `src/SessionActors.ts` runs the sessions. Each has an in-memory actor with a
     lock, and, once it has a prompt to run, one runner fiber, which alone opens
     the agent process, starts turns and ends the process. Write to a session
@@ -314,8 +459,30 @@ over WebSocket, its SQLite store, and the browser UI.
     agent takes a config (`starting`), since that may retire it.
   - Prompts that a cancel or a close could not drop are held until it can, or
     until the user sends another.
-  - `UpdateFeed`: the live stream. Subscribers read the log themselves and are
-    only woken, so nothing is queued for them.
+  - `requires_action` lasts from the first pending permission or question to the
+    last answer or withdrawal. Cancel, close and turn end cancel both. Never
+    wait on a driver to take an answer while holding the session lock.
+  - `UpdateFeed`: the live streams. Subscribers read the log themselves and are
+    only woken, so nothing is queued for them. The list of sessions is a stream
+    of the same kind, on the sessions' revisions: a wake looks up the highest
+    one, once for all who watch the list, and wakes them only when it has grown.
+    Creating a session needs a wake too. A subscriber has caught up once it has
+    read as far as the list was when it subscribed, whatever changes meanwhile.
+  - A call that changes a session returns the cursor of the update it logged, or
+    the session as it is after it, for the client to wait for.
+  - `agentOptions` asks a driver for its models one caller at a time, and keeps
+    the answer for 5 minutes, or the fallback for 30 seconds, counted from when
+    the driver answered or gave up.
+  - `agentStatus` checks a driver one caller at a time and keeps an answer that
+    lets the agent start for 30 seconds (`statusKeptFor`): each check runs the
+    agent's CLI, and every window asks at launch. An answer that the agent is
+    missing, too old or logged out is not kept, nor is a failed check: the
+    engineer may be fixing it, and the client's "Check again" must see that.
+    Creating a session checks afresh, and keeps a ready answer.
+  - A session that is created without a mode gets the engineer's default for its
+    agent (`setAgentDefaultMode`), or else the driver's. Any mode of the
+    driver's can be the default, also one that loosens permissions: choosing it
+    is the engineer's (decision 0019), and the client says what it means.
   - A driver is found by agent kind in `AgentDrivers`. Git work goes through
     `SessionCheckouts`, which stops any of it after 2 minutes, so that a hook
     that hangs does not block its repository.
@@ -326,10 +493,22 @@ over WebSocket, its SQLite store, and the browser UI.
   - `KUNKODO_AGENT_IDLE_TIMEOUT` (`SessionSettings`, default 10 minutes): when
     an idle agent process is ended. Its session stays open.
 
-- **Build:** one `vite.config.ts` with two environments, built together by
-  `vite build`: `client` (the browser bundle, to `dist/public`) and `server` (to
-  `dist/server/main.js`, every dependency bundled). The server serves the UI
-  from `../public` relative to its own file, so the two must stay side by side.
+- **Version:** `version` in `package.json` is what `Health` reports, and what
+  the desktop app compares with the one that it brings: it replaces an older
+  Agent Manager with its own (client decision 0008). Raise the minor whenever
+  the protocol changes, or what the desktop app expects of the Agent Manager:
+  two builds with the same version are taken to be the same. 0.1.0 is the first
+  with action cursors, questions, the proof of access and `Shutdown`.
+- **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
+  Agent Manager's environment without the marks of another agent session and
+  without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
+  `KUNKODO_*` settings): a Kunkodo or an Electron app that an agent starts must
+  not take them. Git and its hooks go without the same list (`launchSettings`,
+  one list for both), and `main.ts` deletes `ELECTRON_RUN_AS_NODE` from its own
+  environment at once, so no child of any kind takes it.
+- **Build:** `vite build` bundles the server, with every dependency, into
+  `dist/server/main.js`. There is no browser bundle: the web client waits
+  (client decision 0002).
 - **Tests:** the RPC handlers with `RpcTest`; the database, its migrations and
   the stores with the real SQLite driver on a temporary data directory
   (`src/test/TestStores.ts`). A store call is too short for two fibers to
@@ -341,9 +520,11 @@ over WebSocket, its SQLite store, and the browser UI.
   The session manager runs on those stores with `FakeDriver` and `FakeCheckouts`
   (`src/test/TestManager.ts`), and its races are swept over every step of the
   operation they race with. The whole server runs on a free port with a fake
-  agent and the real client (`src/test/TestServer.ts`). Effect builds a layer
-  once per reference, so a test that replaces a service under another must build
-  both itself.
+  agent and the real client (`src/test/TestServer.ts`). Its requests prove the
+  token of the test's own data directory, each over a challenge of its own,
+  unless a test gives them other subprotocols. Effect builds a layer once per
+  reference, so a test that replaces a service under another must build both
+  itself.
 - **End-to-end tests** (`e2e/Server.test.ts`): `pnpm test:e2e` builds the server
   and runs it as a process of its own, with the real client, git and database,
   in an environment made from scratch. They are for what only shows between
@@ -351,9 +532,10 @@ over WebSocket, its SQLite store, and the browser UI.
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `run <command>` or `recall`. A request that it does not know, or one that
-    the driver must not make (`forbid`), fails the test. When `CodexDriver`
-    comes to use more of the protocol, add that to the fake too.
+    `ask`, `run <command>` or `recall`. It lists two models. A request that it
+    does not know, or one that the driver must not make (`forbid`), fails the
+    test. When `CodexDriver` comes to use more of the protocol, add that to the
+    fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
@@ -361,6 +543,9 @@ over WebSocket, its SQLite store, and the browser UI.
   - Wait for a condition (`until`, `follow`), never for a time.
   - Each test has its own folder and servers. Its end also ends every process
     that works in that folder. When a test fails, it prints the server's log.
+  - `connect` reads the client token from the server's own data directory, in
+    the test's folder, as a client does, and goes through both requests of the
+    exchange. Never from the engineer's.
   - `e2e/Support.test.ts` tests what keeps the live tests off the rest of the
     engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
@@ -386,6 +571,8 @@ over WebSocket, its SQLite store, and the browser UI.
       prompt has Claude plan and do nothing, and the one command comes with a
       prompt of its own. Claude could still run something else there. The test
       then fails, but only afterwards.
+  - The question test sends a random code only to its one expected question, and
+    checks that the reply repeats it. Other questions are declined.
   - A failure may say nothing of the engineer's. So never put in an assertion
     what the agent said or asked for, a process's arguments or a setting. Assert
     booleans, with a message of your own.

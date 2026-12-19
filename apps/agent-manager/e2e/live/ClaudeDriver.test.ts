@@ -13,6 +13,8 @@ import {
   askToCount,
   checkCount,
   assertNoProcesses,
+  checkModels,
+  checkQuestion,
   checkStatus,
   diffIn,
   isText,
@@ -68,8 +70,22 @@ const numbers = "Write out the numbers from 1 to 200 in words, nothing else."
 
 describe.concurrent("the Claude driver, with the installed Claude Code", () => {
   live(
+    "asks one question and receives the answer",
+    Effect.gen(function* () {
+      const { agent } = yield* started
+      yield* checkQuestion(agent, "AskUserQuestion")
+      yield* agent.close
+    })
+  )
+
+  live(
     "says that it is logged in, and nothing else of the account",
     Effect.flatMap(ClaudeDriver, checkStatus)
+  )
+
+  live(
+    "lists the models that a session of it can run on",
+    Effect.flatMap(ClaudeDriver, checkModels)
   )
 
   live(

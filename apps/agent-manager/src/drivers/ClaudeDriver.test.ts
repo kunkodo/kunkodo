@@ -143,12 +143,17 @@ class TestSdk implements ClaudeSdk {
       { signal: new AbortController().signal }
     )
   }
-  ask(opts: Partial<Parameters<CanUseTool>[2]> = {}, name = "Bash") {
-    return this.options.canUseTool(
-      name,
-      { command: "ls" },
-      { toolUseID: "tool", requestId: "request", signal: new AbortController().signal, ...opts }
-    )
+  ask(
+    opts: Partial<Parameters<CanUseTool>[2]> = {},
+    name = "Bash",
+    input: Record<string, unknown> = { command: "ls" }
+  ) {
+    return this.options.canUseTool(name, input, {
+      toolUseID: "tool",
+      requestId: "request",
+      signal: new AbortController().signal,
+      ...opts
+    })
   }
 }
 
@@ -214,6 +219,42 @@ test("uses the installed executable, sends context by hook and reuses one query"
     assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
   }))
 
+test("lists the modes it takes, and says which of them loosen permissions", (_, driver) =>
+  Effect.gen(function* () {
+    assert.deepEqual(
+      driver.modes.map(({ id, loosens }) => [id, loosens]),
+      [
+        ["default", false],
+        ["acceptEdits", true],
+        // Where there is an `auto` mode, the classifier lets commands run.
+        ["plan", true],
+        // It refuses what the engineer's own rules do not allow.
+        ["dontAsk", false],
+        ["auto", true],
+        ["bypassPermissions", true]
+      ]
+    )
+    for (const { id, name, description } of driver.modes) {
+      assert.equal(yield* driver.validateConfig({ mode: id }), undefined)
+      assert.ok(name && description, id)
+      // No promise that the engineer is asked: their own rules and hooks can
+      // allow a call in every mode that asks (decision 0017).
+      assert.doesNotMatch(description, /\b(each|every|always|nothing|anything)\b/i, id)
+    }
+    for (const id of ["default", "acceptEdits", "dontAsk"]) {
+      const mode = driver.modes.find((offered) => offered.id === id)
+      assert.match(mode?.description ?? "", /[Yy]our own Claude Code rules (and|or) hooks/, id)
+    }
+    // What a session gets when nobody chose: a mode that asks.
+    assert.equal(driver.defaultConfig.mode, "default")
+    assert.deepEqual(
+      driver.fallbackModels.map(({ id }) => id),
+      ["sonnet", "opus", "haiku"]
+    )
+    for (const { id } of driver.fallbackModels)
+      assert.equal(yield* driver.validateConfig({ mode: "default", model: id }), undefined)
+  }))
+
 test("rejects unknown modes and broken model names before control requests", (_, driver) =>
   Effect.gen(function* () {
     assert.equal((yield* Effect.flip(driver.validateConfig({ mode: "yolo" }))).configId, "mode")
@@ -247,6 +288,17 @@ const refuse = (sdk: TestSdk, message: string, result?: Schema.JsonObject) => {
 }
 const missing = "No conversation found with session ID: secret-id"
 const resume = { ...openOptions, nativeSessionId: "secret-id" }
+
+test("names no model for a new session, and gives a resumed one the model it was on", (sdk, driver) =>
+  Effect.gen(function* () {
+    // A first start: Claude Code takes its own (the engineer's setting).
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.ok(!("model" in sdk.options))
+    // The process after: the model the session's config kept.
+    yield* Effect.scoped(driver.open({ ...resume, config: { mode: "default", model: "opus" } }))
+    assert.equal(sdk.options.resume, "secret-id")
+    assert.equal(sdk.options.model, "opus")
+  }))
 
 test("tells a lost conversation from every other failure to resume", (sdk, driver) =>
   Effect.gen(function* () {
@@ -1948,11 +2000,10 @@ test("only a process that lacks the flag hands full access to the next one", (sd
     }
   }))
 
-test("turns off goals, subagents, questions, background and scheduled work", (sdk, driver) =>
+test("turns off goals, subagents, background and scheduled work", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
     assert.deepEqual(sdk.options.disallowedTools, [
-      "AskUserQuestion",
       "SetGoal",
       "Agent",
       "Task",
@@ -2198,6 +2249,64 @@ test("what a hook says of id and mode is known before the request that follows",
     ])
     assert.ok(!JSON.stringify(events.slice(1)).includes("secret-id"))
     assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+  }))
+
+test("answers AskUserQuestion by original question and label, and honours withdrawal", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue(says("before", { session_id: "secret-id" }))
+    const options = [
+      { label: "A", description: "First" },
+      { label: "B secret-id", description: "Second", preview: "example" }
+    ]
+    const input = {
+      questions: [
+        { header: "First", question: "Which secret-id?", options, multiSelect: true },
+        { header: "Next", question: "What else?", options, multiSelect: false }
+      ]
+    }
+    for (const withdraw of [false, true]) {
+      const abort = new AbortController()
+      const reply = yield* asked(sdk, { signal: abort.signal }, "AskUserQuestion", input)
+      const event = (yield* session.events.pipe(
+        Stream.takeUntil((e) => e.type === "question_requested"),
+        Stream.runCollect
+      )).at(-1)
+      assert.ok(event?.type === "question_requested")
+      assert.equal(event.toolCallId, ownId("tool"))
+      assert.ok(!JSON.stringify(event).includes("secret-id"))
+      assert.partialDeepStrictEqual(event.questions, [
+        {
+          question: "Which [session]?",
+          options: [{ label: "A" }, { label: "B [session]", preview: "example" }],
+          multiSelect: true,
+          allowOther: true
+        },
+        { question: "What else?", multiSelect: false, allowOther: true }
+      ])
+      if (withdraw) abort.abort()
+      yield* event.answer({
+        outcome: "answered",
+        answers: [{ selected: [1, 0] }, { selected: [], other: "Custom" }]
+      })
+      yield* event.answer({ outcome: "cancelled" })
+      const result = yield* Fiber.join(reply)
+      if (withdraw) assert.equal(result?.behavior, "deny")
+      else
+        assert.deepEqual(result, {
+          behavior: "allow",
+          updatedInput: {
+            ...input,
+            answers: { "Which secret-id?": "B secret-id, A", "What else?": "Custom" }
+          }
+        })
+    }
+    sdk.output.enqueue(ok)
+    assert.deepEqual(yield* untilEnd(session), [
+      { type: "question_withdrawn", toolCallId: ownId("tool") },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 test("a request waits for the messages the CLI sent before it", (sdk, driver) =>

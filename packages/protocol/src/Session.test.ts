@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import { ProjectId, SessionId } from "./Ids.ts"
-import { Project, Session } from "./Session.ts"
+import { AgentDefaults, AgentOptions, Project, Session } from "./Session.ts"
 
 const project: Project = {
   id: ProjectId.make("01a27717-87aa-71ce-9bc3-15f47b72d671"),
@@ -103,6 +103,38 @@ describe("Projects and sessions", () => {
       yield* assertEncodeRejected(Project, { ...project, removedAt: 0.5 })
       yield* assertRejected(Session, { ...session, agent: 1 })
       yield* assertRejected(Session, { ...session, config: { model: "default" } })
+    })
+  )
+
+  it.effect("lists modes and models by ids that stay free strings", () =>
+    Effect.gen(function* () {
+      const options: AgentOptions = {
+        modes: [
+          { id: "default", name: "Ask", description: "Asks first.", loosens: false },
+          { id: "a mode of next year", name: "New", loosens: true }
+        ],
+        models: [
+          { id: "sonnet", name: "Sonnet", description: "For everyday work.", isDefault: true },
+          {
+            id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3",
+            name: "Custom"
+          }
+        ],
+        modelsFrom: "agent"
+      }
+      yield* assertRoundTrip(AgentOptions, options)
+      // An agent that lists nothing, and a source from a newer version.
+      yield* assertRoundTrip(AgentOptions, { modes: [], models: [], modelsFrom: "fallback" })
+      yield* assertRoundTrip(AgentOptions, { ...options, modelsFrom: "cache" })
+      const [mode] = options.modes
+      // A client has to be able to tell which modes loosen permissions.
+      yield* assertRejected(AgentOptions, { ...options, modes: [{ ...mode, loosens: undefined }] })
+      yield* assertRejected(AgentOptions, { ...options, modes: [{ ...mode, id: "" }] })
+      yield* assertRejected(AgentOptions, { ...options, models: [{ id: "sonnet" }] })
+
+      yield* assertRoundTrip(AgentDefaults, { mode: "auto", standardMode: "default" })
+      yield* assertRejected(AgentDefaults, { mode: "", standardMode: "default" })
+      yield* assertRejected(AgentDefaults, { mode: "auto" })
     })
   )
 })

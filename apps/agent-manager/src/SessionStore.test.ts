@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
-import { type Session, SessionId, ToolCallId } from "@kunkodo/protocol"
+import { MessageId, type Session, SessionId, ToolCallId } from "@kunkodo/protocol"
 import { Effect, Result } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -801,6 +801,189 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
       assert.deepStrictEqual(yield* sessions.get(session.id), session)
     })
   )
+
+  // ── The list of sessions ──────────────────────────────────────────────────
+
+  /** The ids of the sessions that changed after a revision, in order. */
+  const changedAfter = Effect.fnUntraced(function* (afterRevision: number) {
+    const sessions = yield* SessionStore
+    const found = yield* sessions.listChanged({ afterRevision, limit: 100 })
+    return found.sessions.map(({ session }) => session.id)
+  })
+
+  it.effect("lists every session as it is, in the order in which they last changed", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      assert.strictEqual(yield* sessions.listRevision, 0)
+      assert.deepStrictEqual(yield* sessions.listChanged({ afterRevision: 0, limit: 10 }), {
+        sessions: [],
+        revision: 0,
+        more: false
+      })
+
+      const one = yield* seedSession(project.id, { title: "One" })
+      const two = yield* seedSession(project.id)
+      const all = yield* sessions.listChanged({ afterRevision: 0, limit: 10 })
+      assert.deepStrictEqual(all, {
+        sessions: [
+          { revision: 1, session: { ...one, pendingPermissions: 0, pendingQuestions: 0 } },
+          { revision: 2, session: { ...two, pendingPermissions: 0, pendingQuestions: 0 } }
+        ],
+        revision: 2,
+        more: false
+      })
+      assert.strictEqual(yield* sessions.listRevision, 2)
+      assert.deepStrictEqual(yield* changedAfter(1), [two.id])
+      assert.deepStrictEqual(yield* changedAfter(2), [])
+    })
+  )
+
+  it.effect("moves a session to the end of the list with every change that a list shows", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const permissions = yield* PermissionStore
+      const ids = yield* IdGenerator
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const other = yield* seedSession(project.id)
+      const requestId = yield* ids.permissionRequestId
+      const request = {
+        id: requestId,
+        sessionId: id,
+        title: "Run it?",
+        subject: { type: "tool_call", toolCall: { toolCallId: ToolCallId.make("call") } },
+        options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }]
+      } as const
+
+      // Each is one change, and puts the session after the other one again.
+      const changes: ReadonlyArray<readonly [string, Effect.Effect<unknown, unknown>]> = [
+        ["a new state", log.append(id, { sessionUpdate: "state_update", state: "running" })],
+        ["a request", permissions.record(request)],
+        ["an answer", permissions.resolve(requestId, { outcome: "cancelled" })],
+        ["a config", sessions.setConfig(id, { mode: "plan" })],
+        ["a title", sessions.setTitle(id, "Renamed")],
+        ["a turn cut off", sessions.recover(id)],
+        ["closing", sessions.close(id)],
+        ["its worktree gone", sessions.markWorktreeRemoved(id)]
+      ]
+      for (const [what, change] of changes) {
+        yield* log.append(other.id, { sessionUpdate: "state_update", state: "idle" })
+        const before = yield* sessions.listRevision
+        yield* change
+        assert.deepStrictEqual(yield* changedAfter(before), [id], what)
+        assert.strictEqual(yield* sessions.listRevision, before + 1, what)
+      }
+
+      // The summary is the session as it is now, with what waits for an answer.
+      yield* permissions.record({
+        ...request,
+        id: yield* ids.permissionRequestId,
+        sessionId: other.id
+      })
+      const found = yield* sessions.listChanged({ afterRevision: 0, limit: 10 })
+      assert.deepStrictEqual(
+        found.sessions.map(({ session }) => session),
+        [
+          { ...(yield* sessions.get(id)), pendingPermissions: 0, pendingQuestions: 0 },
+          { ...(yield* sessions.get(other.id)), pendingPermissions: 1, pendingQuestions: 0 }
+        ]
+      )
+    })
+  )
+
+  it.effect("gives every change a revision of its own, however many come at once", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const made = yield* interleaved(Array.from({ length: 12 }, () => seedSession(project.id)))
+      yield* interleaved(
+        made.flatMap(({ id }, index) => [
+          Effect.asVoid(sessions.setTitle(id, `Session ${index}`)),
+          Effect.asVoid(log.append(id, { sessionUpdate: "state_update", state: "running" }))
+        ])
+      )
+
+      const found = yield* sessions.listChanged({ afterRevision: 0, limit: 100 })
+      const revisions = found.sessions.map(({ revision }) => revision)
+      assert.strictEqual(new Set(revisions).size, made.length)
+      // Twelve sessions and two changes to each: none was given out twice.
+      assert.strictEqual(yield* sessions.listRevision, made.length * 3)
+      assert.isTrue(revisions.every((revision) => revision > made.length))
+      assert.deepStrictEqual(
+        revisions,
+        revisions.toSorted((a, b) => a - b)
+      )
+    })
+  )
+
+  it.effect("leaves the list as it is for what a list does not show, and for a failed change", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const before = yield* sessions.listRevision
+
+      yield* log.append(id, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: MessageId.make("msg"),
+        content: { type: "text", text: "output" }
+      })
+      yield* log.append(id, { sessionUpdate: "notice", severity: "info", title: "Something" })
+      yield* seedPrompt(id, "hello")
+      yield* sessions.setNativeSessionId(id, "thread")
+      // The same title again is no change.
+      yield* sessions.setTitle(id, "Name")
+      const named = yield* sessions.listRevision
+      yield* sessions.setTitle(id, "Name")
+      assert.strictEqual(named, before + 1)
+      assert.strictEqual(yield* sessions.listRevision, named)
+
+      // Rolled back with the rest of its transaction.
+      yield* refuse("INSERT ON session_updates")
+      yield* Effect.flip(sessions.setTitle(id, "Another"))
+      assert.strictEqual(yield* sessions.listRevision, named)
+      // Only the head moved, which a summary has as it is when it is read.
+      const [listed] = (yield* sessions.listChanged({ afterRevision: 0, limit: 10 })).sessions
+      assert.strictEqual(listed?.session.headCursor, 4)
+    })
+  )
+
+  it.effect("reads the list in pages, and passes over a session that it cannot read", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore
+      const sql = yield* SqlClient.SqlClient
+      const project = yield* seedProject()
+      const made = yield* Effect.forEach(Array.from({ length: 5 }), () => seedSession(project.id))
+      const ids = made.map(({ id }) => id)
+      yield* sql`UPDATE sessions SET config = '{}' WHERE id IN ${sql.in([ids[1], ids[4]])}`
+
+      const page = (afterRevision: number) => sessions.listChanged({ afterRevision, limit: 2 })
+      const first = yield* page(0)
+      assert.deepStrictEqual(
+        [first.sessions.map(({ session }) => session.id), first.revision, first.more],
+        [[ids[0]], 2, true]
+      )
+      const second = yield* page(first.revision)
+      assert.deepStrictEqual(
+        [second.sessions.map(({ session }) => session.id), second.revision, second.more],
+        [[ids[2], ids[3]], 4, true]
+      )
+      // Nothing to show of the last one, and still past it.
+      assert.deepStrictEqual(yield* page(second.revision), {
+        sessions: [],
+        revision: 5,
+        more: false
+      })
+      assert.deepStrictEqual(yield* page(5), { sessions: [], revision: 5, more: false })
+
+      yield* sql`ALTER TABLE store_identity RENAME TO gone`
+      assert.strictEqual((yield* Effect.flip(sessions.storeId))._tag, "StoreError")
+    })
+  )
 })
 
 layer(NodeServices.layer)("SessionStore on disk", (it) => {
@@ -842,6 +1025,29 @@ layer(NodeServices.layer)("SessionStore on disk", (it) => {
           memoryLostAt: null
         })
       }).pipe(Effect.provide(storesAt(dataDir)))
+    })
+  )
+
+  it.effect("keeps its id and its revisions when it is opened again, and shares neither", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const state = Effect.gen(function* () {
+        const sessions = yield* SessionStore
+        return [yield* sessions.storeId, yield* sessions.listRevision] as const
+      })
+      const first = yield* Effect.gen(function* () {
+        const project = yield* seedProject()
+        yield* seedSession(project.id)
+        yield* seedSession(project.id)
+        return yield* state
+      }).pipe(Effect.provide(storesAt(dataDir)))
+      assert.strictEqual(first[1], 2)
+      assert.deepStrictEqual(yield* state.pipe(Effect.provide(storesAt(dataDir))), first)
+
+      // Another data directory counts from the start, under another id.
+      const [otherId, revision] = yield* state.pipe(Effect.provide(storesAt(yield* tempDataDir)))
+      assert.notStrictEqual(otherId, first[0])
+      assert.strictEqual(revision, 0)
     })
   )
 })

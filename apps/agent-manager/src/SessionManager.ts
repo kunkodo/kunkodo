@@ -1,9 +1,12 @@
 import {
   AgentCliMissing,
   AgentCliTooOld,
+  type AgentDefaults,
   type AgentError,
   type AgentKind,
   AgentNotLoggedIn,
+  atLeast,
+  type AgentOptions,
   type AgentStatus,
   type KnownCheckout,
   type ConfigId,
@@ -19,11 +22,19 @@ import {
   type ProjectId,
   type ProjectNotFound,
   type Prompt,
+  type InvalidQuestionAnswer,
+  type QuestionAlreadyAnswered,
+  type QuestionRequestNotFound,
+  type QuestionRequestId,
+  type QuestionRequest,
+  type QuestionOutcome,
   type Session,
   type SessionClosed,
   type SessionConfig,
   type SessionHasNoWorktree,
   type SessionId,
+  type SessionListCursor,
+  type SessionListUpdate,
   type SessionNotClosed,
   type SessionNotFound,
   type SessionUpdateEnvelope,
@@ -34,14 +45,17 @@ import {
   type WorktreeError,
   type WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Context, Effect, Layer, type Stream } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Semaphore, type Stream } from "effect"
+import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
+import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
+import { SessionSettings } from "./SessionSettings.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
@@ -53,27 +67,59 @@ export interface CreateSession {
   /** Default `worktree`. */
   readonly checkout?: KnownCheckout["type"]
   readonly model?: string
+  /** Default: the engineer's own default for the agent, or else the driver's. */
   readonly mode?: string
 }
+
+/**
+ * How long a list of models is kept before the agent is asked again: one from
+ * the agent for a while, since a new login or version changes it, and a
+ * fallback only briefly, since what kept the agent from answering may be gone.
+ */
+export const modelsKeptFor = Duration.minutes(5)
+export const fallbackKeptFor = Duration.seconds(30)
+
+/**
+ * How long an agent's status is kept. Checking it runs the agent's CLI (Codex
+ * starts an app-server), and every window asks at launch and on reconnecting;
+ * a logout shows within this. Only a status that lets the agent start is kept:
+ * one that says it is missing, too old or logged out is what the engineer is
+ * fixing, so the next check (their "Check again") asks the agent again.
+ */
+export const statusKeptFor = Duration.seconds(30)
+
+/** Whether a status lets the agent start a session: then it is kept. */
+const ready = (status: AgentStatus) =>
+  status.found && atLeast(status.version, status.requiredVersion) && status.loggedIn
+
+interface KnownModels extends Pick<AgentOptions, "models" | "modelsFrom"> {
+  /** On `elapsed`'s scale. */
+  readonly until: number
+}
+
+/**
+ * Milliseconds on a clock that only moves forward, for how long an answer is
+ * kept: a correction of the wall clock must not keep it longer, or drop it.
+ */
+const elapsed = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
 
 /**
  * Fails when the agent is known to be unable to start, before anything is
  * made for a session on it. `open` has the last word on the version: this
  * only compares the numbers in it.
  */
-const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver) {
+const checkAgent = Effect.fnUntraced(function* (driver: AgentDriver, status: AgentStatus) {
   const { kind: agent } = driver
-  const status = yield* driver.status
   const { requiredVersion } = status
   if (!status.found) return yield* new AgentCliMissing({ agent, requiredVersion })
-  if (status.version.localeCompare(requiredVersion, "en", { numeric: true }) < 0) {
+  if (!atLeast(status.version, requiredVersion)) {
     return yield* new AgentCliTooOld({ agent, foundVersion: status.version, requiredVersion })
   }
   if (!status.loggedIn) return yield* new AgentNotLoggedIn({ agent })
 })
 
 /**
- * The session and permission operations of `ClientManagerRpcs`, with its
+ * The session, permission and question operations of `ClientManagerRpcs`, with its
  * success and error types. How sessions run is in `SessionActors.ts`.
  *
  * Building the layer recovers the sessions that the last Agent Manager left
@@ -84,6 +130,29 @@ export class SessionManager extends Context.Service<
   SessionManager,
   {
     agentStatus(agent: AgentKind): Effect.Effect<AgentStatus, AgentError>
+    /**
+     * The modes and models to offer for a session of the agent. The driver has
+     * the modes. The models are asked of the agent, one caller at a time, and
+     * kept for `modelsKeptFor`. When it cannot be asked, or takes longer than
+     * an agent may take to start, the driver's fallback is given instead, and
+     * kept for `fallbackKeptFor`: this fails only for an agent without a driver.
+     */
+    agentOptions(agent: AgentKind): Effect.Effect<AgentOptions, AgentError>
+    /**
+     * The mode of a new session that is created without one: the engineer's
+     * choice, if the driver still offers it, or else the driver's own.
+     */
+    agentDefaults(agent: AgentKind): Effect.Effect<AgentDefaults, AgentError | StoreError>
+    /**
+     * Makes a mode the engineer's choice for the agent's new sessions. Any mode
+     * of the driver's can be chosen, the ones that loosen permissions too: the
+     * client says which those are (`AgentMode.loosens`), and the choice is the
+     * engineer's (decision 0019). Sessions that exist keep their mode.
+     */
+    setAgentDefaultMode(
+      agent: AgentKind,
+      mode: string
+    ): Effect.Effect<AgentDefaults, AgentError | InvalidConfigOption | StoreError>
     /**
      * In this order: the project, the config and the agent's status are
      * checked, the worktree is made, and the row is written last. If the row
@@ -122,13 +191,18 @@ export class SessionManager extends Context.Service<
       prompt: Prompt,
       idempotencyKey?: IdempotencyKey
     ): Effect.Effect<
-      { readonly messageId: UserMessageId },
+      { readonly messageId: UserMessageId; readonly cursor: number },
       SessionNotFound | SessionClosed | StoreError
     >
     /** Returns once the turn has ended. Does nothing when there is none. */
     cancel(sessionId: SessionId): Effect.Effect<void, SessionNotFound | SessionClosed | StoreError>
     /** Cancels, ends the agent process and closes the session for good. */
     close(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
+    /** Gives the session a title, and logs the change. */
+    rename(
+      sessionId: SessionId,
+      title: string
+    ): Effect.Effect<Session, SessionNotFound | StoreError>
     /** Applies to the next turn at the latest. */
     setConfig(
       sessionId: SessionId,
@@ -151,9 +225,24 @@ export class SessionManager extends Context.Service<
       requestId: PermissionRequestId,
       outcome: PermissionOutcome
     ): Effect.Effect<
-      void,
+      { readonly cursor: number },
       PermissionRequestNotFound | PermissionAlreadyAnswered | InvalidPermissionOption | StoreError
     >
+    answerQuestion(
+      requestId: QuestionRequestId,
+      outcome: QuestionOutcome
+    ): Effect.Effect<
+      { readonly cursor: number },
+      QuestionRequestNotFound | QuestionAlreadyAnswered | InvalidQuestionAnswer | StoreError
+    >
+    listPendingQuestions(
+      sessionId: SessionId
+    ): Effect.Effect<
+      { readonly requests: ReadonlyArray<QuestionRequest> },
+      SessionNotFound | StoreError
+    >
+    /** See `UpdateFeed.subscribeList`. */
+    listUpdates(after?: SessionListCursor): Stream.Stream<SessionListUpdate, StoreError>
     listPendingPermissions(
       sessionId: SessionId
     ): Effect.Effect<ReadonlyArray<PermissionRequest>, SessionNotFound | StoreError>
@@ -177,11 +266,120 @@ export class SessionManager extends Context.Service<
       const sessions = yield* SessionStore
       const log = yield* UpdateLog
       const permissions = yield* PermissionStore
+      const questions = yield* QuestionStore
       const ids = yield* IdGenerator
       const drivers = yield* AgentDrivers
       const checkouts = yield* SessionCheckouts
       const feed = yield* UpdateFeed
+      const defaults = yield* AgentDefaultsStore
+      const settings = yield* SessionSettings
       const actors = yield* makeSessionActors
+
+      const knownModels = new Map<AgentKind, KnownModels>()
+      const asking = new Map<AgentKind, Semaphore.Semaphore>()
+      const knownStatus = new Map<
+        AgentKind,
+        { readonly status: AgentStatus; readonly until: number }
+      >()
+      const checking = new Map<AgentKind, Semaphore.Semaphore>()
+      /** Checks one caller at a time per agent, sharing the answer unless a fresh one is needed. */
+      const checkStatus = Effect.fnUntraced(function* (driver: AgentDriver, fresh: boolean) {
+        const agent = driver.kind
+        const made = yield* Semaphore.make(1)
+        const one = checking.get(agent) ?? made
+        checking.set(agent, one)
+        return yield* one.withPermit(
+          Effect.gen(function* () {
+            const known = knownStatus.get(agent)
+            if (!fresh && known !== undefined && (yield* elapsed) < known.until) return known.status
+            const status = yield* driver.status
+            if (!ready(status)) {
+              knownStatus.delete(agent)
+              return status
+            }
+            const until = (yield* elapsed) + Duration.toMillis(statusKeptFor)
+            knownStatus.set(agent, { status, until })
+            return status
+          })
+        )
+      })
+
+      /** The engineer's choice, unless this driver does not offer it (any more). */
+      const defaultMode = Effect.fnUntraced(function* (driver: AgentDriver) {
+        const chosen = yield* defaults.mode(driver.kind)
+        if (Option.isNone(chosen)) return driver.defaultConfig.mode
+        const mode = chosen.value
+        return yield* driver.validateConfig({ ...driver.defaultConfig, mode }).pipe(
+          Effect.as(mode),
+          Effect.catchTag("InvalidConfigOption", () =>
+            Effect.logWarning(
+              `The default mode "${mode}" is none of ${driver.kind}'s, so its own default is used`
+            ).pipe(Effect.as(driver.defaultConfig.mode))
+          )
+        )
+      })
+
+      const agentDefaults = Effect.fn("SessionManager.agentDefaults")(function* (agent: AgentKind) {
+        const driver = yield* drivers.get(agent)
+        const found: AgentDefaults = {
+          mode: yield* defaultMode(driver),
+          standardMode: driver.defaultConfig.mode
+        }
+        return found
+      })
+
+      const setAgentDefaultMode = Effect.fn("SessionManager.setAgentDefaultMode")(function* (
+        agent: AgentKind,
+        mode: string
+      ) {
+        const driver = yield* drivers.get(agent)
+        yield* driver.validateConfig({ ...driver.defaultConfig, mode })
+        // What this call stored, whatever another one stores a moment later.
+        const chosen: AgentDefaults = {
+          mode: yield* defaults.setMode(agent, mode),
+          standardMode: driver.defaultConfig.mode
+        }
+        return chosen
+      })
+
+      const askForModels = Effect.fnUntraced(function* (driver: AgentDriver) {
+        const known = knownModels.get(driver.kind)
+        if (known !== undefined && (yield* elapsed) < known.until) return known
+        const models = yield* driver.listModels.pipe(
+          Effect.timeoutOption(settings.startTimeout),
+          Effect.map(Option.getOrUndefined),
+          Effect.catchTag("AgentError", (error) =>
+            Effect.logWarning(`${driver.kind} did not list its models: ${error.message}`).pipe(
+              Effect.as(undefined)
+            )
+          )
+        )
+        // From the answer on, not from the question: giving up on an agent
+        // takes longer than a fallback is kept for.
+        const now = yield* elapsed
+        const answered: KnownModels =
+          models === undefined
+            ? {
+                models: driver.fallbackModels,
+                modelsFrom: "fallback",
+                until: now + Duration.toMillis(fallbackKeptFor)
+              }
+            : { models, modelsFrom: "agent", until: now + Duration.toMillis(modelsKeptFor) }
+        knownModels.set(driver.kind, answered)
+        return answered
+      })
+
+      const agentOptions = Effect.fn("SessionManager.agentOptions")(function* (agent: AgentKind) {
+        const driver = yield* drivers.get(agent)
+        // Made first, so that nothing comes between looking one up and keeping
+        // it: two callers would each have their own, and each start a listing.
+        const made = yield* Semaphore.make(1)
+        const one = asking.get(agent) ?? made
+        asking.set(agent, one)
+        const { models, modelsFrom } = yield* one.withPermit(askForModels(driver))
+        const options: AgentOptions = { modes: driver.modes, models, modelsFrom }
+        return options
+      })
 
       const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
         const { projectId, agent, title, checkout: type = "worktree", model, mode } = options
@@ -190,10 +388,11 @@ export class SessionManager extends Context.Service<
         const config: SessionConfig = {
           ...driver.defaultConfig,
           ...(model === undefined ? {} : { model }),
-          ...(mode === undefined ? {} : { mode })
+          mode: mode ?? (yield* defaultMode(driver))
         }
         yield* driver.validateConfig(config)
-        yield* checkAgent(driver)
+        // Fresh, not kept: the engineer may just have installed or logged in.
+        yield* checkAgent(driver, yield* checkStatus(driver, true))
         const id = yield* ids.sessionId
         return yield* Effect.gen(function* () {
           const { checkout, hookFailure, discard } = yield* checkouts.create({
@@ -211,6 +410,8 @@ export class SessionManager extends Context.Service<
               ...(title === undefined ? {} : { title })
             })
             .pipe(Effect.onError(() => discard))
+          // For those who watch the list of sessions.
+          yield* feed.wake(id)
           if (hookFailure === undefined) return session
           // The session exists by now, so nothing here may fail its creation.
           return yield* log
@@ -235,6 +436,13 @@ export class SessionManager extends Context.Service<
         return yield* sessions.list(options)
       })
 
+      const listPendingQuestions = Effect.fn("SessionManager.listPendingQuestions")(function* (
+        sessionId: SessionId
+      ) {
+        yield* sessions.get(sessionId)
+        return { requests: yield* questions.listPending(sessionId) }
+      })
+
       const listPendingPermissions = Effect.fn("SessionManager.listPendingPermissions")(function* (
         sessionId: SessionId
       ) {
@@ -244,22 +452,29 @@ export class SessionManager extends Context.Service<
 
       const agentStatus = Effect.fn("SessionManager.agentStatus")(function* (agent: AgentKind) {
         const driver = yield* drivers.get(agent)
-        return yield* driver.status
+        return yield* checkStatus(driver, false)
       })
 
       return SessionManager.of({
         agentStatus,
+        agentOptions,
+        agentDefaults,
+        setAgentDefaultMode,
         create,
         list,
         get: sessions.get,
         prompt: actors.prompt,
         cancel: actors.cancel,
         close: actors.close,
+        rename: actors.rename,
         setConfig: actors.setConfig,
         updates: feed.subscribe,
         readUpdates: log.readPage,
         answerPermission: actors.answer,
+        listUpdates: feed.subscribeList,
         listPendingPermissions,
+        answerQuestion: actors.answerQuestion,
+        listPendingQuestions,
         removeWorktree: actors.removeWorktree
       })
     })

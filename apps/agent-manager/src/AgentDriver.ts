@@ -3,9 +3,13 @@ import type {
   AgentCliTooOld,
   AgentError,
   AgentKind,
+  AgentMode,
+  AgentModel,
   AgentNotLoggedIn,
   AgentStatus,
   InvalidConfigOption,
+  QuestionOutcome,
+  QuestionRequest,
   PermissionOutcome,
   PermissionRequest,
   ToolCallSubject,
@@ -57,7 +61,7 @@ export type TurnEnded = { readonly type: "turn_ended" } & (
     }
 )
 
-// The manager assigns and persists permission ids. Until then the subject's
+// The manager assigns and persists request ids. Until then the
 // toolCallId identifies a pending request within this driver session.
 export type DriverEvent =
   | { readonly type: "native_session_id"; readonly nativeSessionId: string }
@@ -68,6 +72,11 @@ export type DriverEvent =
       readonly answer: (outcome: PermissionOutcome) => Effect.Effect<void>
     })
   | { readonly type: "permission_withdrawn"; readonly toolCallId: ToolCallId }
+  | (Omit<QuestionRequest, "id" | "sessionId"> & {
+      readonly type: "question_requested"
+      readonly answer: (outcome: QuestionOutcome) => Effect.Effect<void>
+    })
+  | { readonly type: "question_withdrawn"; readonly toolCallId: ToolCallId }
   | TurnEnded
   /**
    * The config in effect changed, whoever changed it, with the whole config as
@@ -129,6 +138,20 @@ export interface AgentDriver {
   readonly kind: AgentKind
   readonly defaultConfig: SessionConfig
   readonly validateConfig: (config: SessionConfig) => Effect.Effect<void, InvalidConfigOption>
+  /**
+   * Every mode that `validateConfig` takes, for a client to offer. `loosens`
+   * is true where the agent does, without asking the engineer, something that
+   * it asks about in the mode of `defaultConfig`.
+   */
+  readonly modes: ReadonlyArray<AgentMode>
+  /**
+   * The models that the agent itself offers now, each one that `validateConfig`
+   * takes. It starts a process of the agent's CLI for this alone, without a
+   * session, and ends it. Fails when the agent cannot be asked.
+   */
+  readonly listModels: Effect.Effect<ReadonlyArray<AgentModel>, AgentError>
+  /** What to offer when the agent cannot be asked: names that it always takes. */
+  readonly fallbackModels: ReadonlyArray<AgentModel>
   readonly status: Effect.Effect<AgentStatus, AgentError>
   /**
    * Ends what earlier processes of a session left running, as when the Agent

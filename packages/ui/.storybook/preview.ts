@@ -8,6 +8,15 @@ import "../src/styles.css"
 export default definePreview({
   addons: [addonDocs(), addonA11y(), addonThemes(), addonVitest()],
   tags: ["autodocs"],
+  // Every story renders in Geist, not the fallback font, before its play
+  // measures anything: a web font loads only once some text asks for it, and
+  // the fallbacks differ by platform (Linux's is wider than macOS's).
+  loaders: [
+    async () => {
+      await document.fonts.load('12px "Geist Variable"')
+      return {}
+    }
+  ],
   decorators: [
     withThemeByClassName<ReactRenderer>({
       themes: { light: "", dark: "dark" },
@@ -15,7 +24,19 @@ export default definePreview({
     })
   ],
   parameters: {
-    a11y: { test: "error" },
+    a11y: {
+      test: "error",
+      config: {
+        rules: [
+          // Base UI's focus guards are focusable on purpose, and hidden: they
+          // move focus back into an open popup. Every other element is checked.
+          {
+            id: "aria-hidden-focus",
+            selector: '[aria-hidden="true"]:not([data-base-ui-focus-guard])'
+          }
+        ]
+      }
+    },
     backgrounds: { disable: true },
     // Chromatic snapshots every story in both themes.
     chromatic: {

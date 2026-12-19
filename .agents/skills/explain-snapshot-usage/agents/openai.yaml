@@ -1,0 +1,15 @@
+interface:
+  display_name: "Explain snapshot usage"
+  short_description: "Report this billing period's Chromatic snapshots, compare them with the last one, and explain what changed."
+  brand_color: "#FF4785"
+  default_prompt: "Why did our Chromatic snapshot usage change since last billing period?"
+
+policy:
+  # Safe to trigger implicitly: it only reads usage.
+  allow_implicit_invocation: true
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "chromatic"
+      description: "Chromatic MCP server: an account's usage by billing period."

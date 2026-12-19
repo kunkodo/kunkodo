@@ -69,6 +69,19 @@ const journeys: ReadonlyArray<Journey> = [
   }
 ]
 
+const unexpectedQuestion = Effect.fnUntraced(function* (
+  client: Client,
+  entry: SessionUpdateEnvelope | undefined
+) {
+  if (entry?.update.sessionUpdate === "question_request") {
+    yield* client.ResolveQuestionRequest({
+      requestId: entry.update.request.id,
+      outcome: { outcome: "cancelled" }
+    })
+    assert.fail("rejected an unexpected question")
+  }
+})
+
 type Last = (entry: SessionUpdateEnvelope) => boolean
 
 const answer = (client: Client, request: PermissionRequest, optionId?: string) =>
@@ -88,8 +101,9 @@ const followQuietly = Effect.fnUntraced(function* (
     client,
     sessionId,
     afterCursor,
-    (entry) => isRequest(entry) || last(entry)
+    (entry) => isRequest(entry) || entry.update.sessionUpdate === "question_request" || last(entry)
   )
+  yield* unexpectedQuestion(client, entries.at(-1))
   const update = entries.at(-1)?.update
   if (update?.sessionUpdate === "permission_request") {
     yield* answer(client, update.request)
@@ -140,9 +154,11 @@ describe.concurrent("the built server, with the installed agents", () => {
           before,
           sessionId,
           0,
-          (entry) => isRequest(entry) || isEnd(entry)
+          (entry) =>
+            isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
         )
         const last = asked.at(-1)
+        yield* unexpectedQuestion(before, last)
         assert(last?.update.sessionUpdate === "permission_request", "it did not ask")
         const { request } = last.update
         assert.isFalse(existsSync(proof), "it ran before it was allowed")

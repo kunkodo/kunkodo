@@ -1,3 +1,12 @@
-export { App, type AppProps } from "./App.tsx"
-export type { DesktopCapabilities, HostConfig } from "./HostConfig.ts"
-export { mount } from "./mount.tsx"
+export { App, type AppClient, type AppProps } from "./App.tsx"
+export {
+  ConnectionState,
+  type ConnectionStateProps
+} from "./components/connection/ConnectionState.tsx"
+export {
+  type AgentManagerStatus,
+  type DesktopCapabilities,
+  type HostConfig,
+  type Notice
+} from "./HostConfig.ts"
+export { clientFor, mount, TokenUnavailable } from "./mount.tsx"

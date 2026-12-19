@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { PermissionRequestId, ProjectId, SessionId } from "./Ids.ts"
+import { PermissionRequestId, QuestionRequestId, ProjectId, SessionId } from "./Ids.ts"
 import { AgentKind, ConfigId } from "./Session.ts"
 
 export class ProjectAlreadyRegistered extends Schema.TaggedError<
@@ -64,6 +64,21 @@ export class InvalidPermissionOption extends Schema.TaggedError<
   InvalidPermissionOption,
   { readonly brand: unique symbol }
 >()("InvalidPermissionOption", { requestId: PermissionRequestId, optionId: Schema.String }) {}
+
+export class QuestionRequestNotFound extends Schema.TaggedError<
+  QuestionRequestNotFound,
+  { readonly brand: unique symbol }
+>()("QuestionRequestNotFound", { requestId: QuestionRequestId }) {}
+
+export class QuestionAlreadyAnswered extends Schema.TaggedError<
+  QuestionAlreadyAnswered,
+  { readonly brand: unique symbol }
+>()("QuestionAlreadyAnswered", { requestId: QuestionRequestId }) {}
+
+export class InvalidQuestionAnswer extends Schema.TaggedError<
+  InvalidQuestionAnswer,
+  { readonly brand: unique symbol }
+>()("InvalidQuestionAnswer", { requestId: QuestionRequestId }) {}
 
 export class AgentNotLoggedIn extends Schema.TaggedError<
   AgentNotLoggedIn,

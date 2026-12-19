@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node"
-import { SqliteMigrator } from "@effect/sql-sqlite-node"
+import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -53,7 +53,10 @@ const everyMigration = [
   { migration_id: 2, name: "sessions" },
   { migration_id: 3, name: "session_updates" },
   { migration_id: 4, name: "permission_requests" },
-  { migration_id: 5, name: "prompts" }
+  { migration_id: 5, name: "prompts" },
+  { migration_id: 6, name: "session_list" },
+  { migration_id: 7, name: "agent_defaults" },
+  { migration_id: 8, name: "question_requests" }
 ]
 
 describe("Agent Manager database", () => {
@@ -63,17 +66,97 @@ describe("Agent Manager database", () => {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       assert.isTrue(yield* fs.exists(path.join(config.dataDir, "agent-manager.sqlite")))
+      // For the engineer's own user alone: the transcripts are in there.
+      assert.strictEqual((yield* fs.stat(config.dataDir)).mode & 0o777, 0o700)
 
       assert.deepStrictEqual(yield* appliedMigrations, everyMigration)
       assert.deepStrictEqual(yield* tableNames, [
+        "agent_defaults",
         "effect_sql_migrations",
         "permission_requests",
         "projects",
         "prompts",
+        "question_requests",
         "session_updates",
-        "sessions"
+        "sessions",
+        "store_identity"
       ])
     }).pipe(Effect.provide(TestLive))
+  )
+
+  it.effect("creates no database behind a link in place of the data directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const dataDir = yield* tempDataDir
+      // A directory of someone else's, which others may look into.
+      const target = path.join(dataDir, "..", "someone-elses")
+      yield* fs.makeDirectory(target, { recursive: true })
+      yield* fs.chmod(target, 0o755)
+      yield* fs.symlink(target, dataDir)
+
+      const error = yield* Effect.void.pipe(Effect.provide(databaseAt(dataDir)), Effect.flip)
+      assert.strictEqual(error._tag, "DataDirectoryNotOurs")
+      assert.deepStrictEqual(yield* fs.readDirectory(target), [])
+      assert.strictEqual((yield* fs.stat(target)).mode & 0o777, 0o755)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  // A database of epic 1, with its sessions, opened by this version.
+  it.effect("gives the sessions of an older database their place in the list, and it an id", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      yield* fs.makeDirectory(dataDir, { recursive: true })
+      const filename = path.join(dataDir, "agent-manager.sqlite")
+      const created = [
+        ["newest", 30],
+        ["same time, second", 20],
+        ["oldest", 10],
+        ["same time, first", 20]
+      ] as const
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const older = Effect.map(migrations, (all) => all.filter(([id]) => id <= 5))
+        assert.strictEqual((yield* SqliteMigrator.run({ loader: older })).length, 5)
+        yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 1)`
+        for (const [id, at] of created) {
+          yield* sql`
+            INSERT INTO sessions (id, project_id, agent, checkout, state, config, created_at, updated_at)
+            VALUES (${id}, 'p', 'claude', '{}', 'idle', '{}', ${at}, ${at})
+          `
+        }
+      }).pipe(Effect.provide(SqliteClient.layer({ filename })))
+
+      const Listed = Schema.Struct({ id: Schema.String, revision: Schema.Int })
+      const read = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const sessions = SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Listed,
+          execute: () => sql`SELECT id, revision FROM sessions ORDER BY revision`
+        })
+        const identity = SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ id: Schema.String }),
+          execute: () => sql`SELECT id FROM store_identity`
+        })
+        return { sessions: yield* sessions(undefined), identity: yield* identity(undefined) }
+      })
+      const first = yield* read.pipe(Effect.provide(databaseAt(dataDir)))
+      assert.deepStrictEqual(first.sessions, [
+        { id: "oldest", revision: 1 },
+        { id: "same time, first", revision: 2 },
+        { id: "same time, second", revision: 3 },
+        { id: "newest", revision: 4 }
+      ])
+      assert.strictEqual(first.identity.length, 1)
+      assert.match(first.identity[0]?.id ?? "", /^[0-9a-f]{32}$/)
+      // Both stay as they are when it is opened again.
+      assert.deepStrictEqual(yield* read.pipe(Effect.provide(databaseAt(dataDir))), first)
+    }).pipe(Effect.provide(NodeServices.layer))
   )
 
   it.effect("applies nothing when the migrator runs a second time", () =>

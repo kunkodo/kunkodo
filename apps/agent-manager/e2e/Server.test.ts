@@ -2,9 +2,16 @@
 // place of a model. What it starts is real: processes, worktrees, a database.
 // Who may connect is tested in `src/Server.test.ts`.
 import { assert, it } from "@effect/vitest"
-import type { PermissionRequest, SessionId, SessionUpdateEnvelope } from "@kunkodo/protocol"
-import { Effect, type Scope } from "effect"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { AgentManagerClient } from "@kunkodo/client"
+import { clientTokenPath } from "@kunkodo/data-directory"
+import {
+  type PermissionRequest,
+  type SessionId,
+  type SessionListCursor,
+  type SessionUpdateEnvelope
+} from "@kunkodo/protocol"
+import { Effect, Layer, Redacted, type Scope, Stream } from "effect"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
@@ -21,9 +28,13 @@ import {
   isRequest,
   makeRepository,
   makeServers,
+  opensFor,
+  proofFor,
   temporaryFolder,
   textOf,
-  until
+  tokenOf,
+  until,
+  urlOf
 } from "./support/BuiltServer.ts"
 import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { processesIn } from "./support/Processes.ts"
@@ -34,6 +45,8 @@ interface Place {
   readonly repository: ReturnType<typeof makeRepository>
   readonly codex: ReturnType<typeof installFakeCodex>
   readonly start: ReturnType<typeof makeServers>["start"]
+  /** On a port that the test names: the one that a client still tries. */
+  readonly startOn: ReturnType<typeof makeServers>["startOn"]
   /** What its servers have logged. */
   readonly log: () => string
 }
@@ -49,7 +62,7 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
       mkdirSync(temp)
       const codex = installFakeCodex(folder)
       // Nothing of the engineer's but PATH, which has git.
-      const { start, log } = makeServers(folder, {
+      const { start, startOn, log } = makeServers(folder, {
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: temp,
@@ -68,7 +81,10 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
           )
         )
       )
-      yield* Effect.raceFirst(test({ folder, repository, codex, start, log }), refused).pipe(
+      yield* Effect.raceFirst(
+        test({ folder, repository, codex, start, startOn, log }),
+        refused
+      ).pipe(
         Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
         Effect.onError(() =>
           Effect.sync(() => {
@@ -94,14 +110,31 @@ const newSession = Effect.fnUntraced(function* (client: Client, { repository }: 
 const prompt = (client: Client, sessionId: SessionId, words: string) =>
   client.PromptSession({ sessionId, prompt: text(words) })
 
+/** Allows the call once, and returns the cursor of that answer. */
 const allow = (client: Client, { id, options }: PermissionRequest) => {
   const option = options.find(({ kind }) => kind === "allow_once")
   assert.isDefined(option)
-  return client.AnswerPermissionRequest({
+  return client.ResolvePermissionRequest({
     requestId: id,
     outcome: { outcome: "selected", optionId: option.optionId }
   })
 }
+
+/** The list of sessions after a cursor, up to where it has caught up. */
+const listed = (client: Client, after?: SessionListCursor) =>
+  client.SessionListUpdates(after === undefined ? {} : { after }).pipe(
+    Stream.takeUntil((update) => update.type === "caught_up"),
+    Stream.runCollect,
+    Effect.map((updates) => {
+      const end = updates.at(-1)
+      assert(end?.type === "caught_up")
+      return {
+        sessions: updates.flatMap((update) => (update.type === "session" ? [update.session] : [])),
+        cursor: end.cursor,
+        snapshot: end.snapshot
+      }
+    })
+  )
 
 const last = (entries: ReadonlyArray<SessionUpdateEnvelope>) => {
   const entry = entries.at(-1)
@@ -181,11 +214,55 @@ const runningIn = (folder: string) =>
     )
     .toSorted()
 
+e2e("answers a Codex question from a second client and replays the resolution", (place) =>
+  Effect.gen(function* () {
+    const server = yield* place.start
+    const first = yield* connect(server)
+    const { sessionId } = yield* newSession(first, place)
+    yield* prompt(first, sessionId, "ask")
+    const asked = yield* follow(
+      first,
+      sessionId,
+      0,
+      (e) =>
+        isEnd(e) ||
+        (e.update.sessionUpdate === "state_update" && e.update.state === "requires_action")
+    )
+    const question = asked.find((e) => e.update.sessionUpdate === "question_request")?.update
+    assert(question?.sessionUpdate === "question_request")
+    const { request } = question
+    assert.strictEqual(request.questions[0].question, "Which color?")
+    const client = yield* connect(server)
+    assert.deepStrictEqual(yield* client.ListPendingQuestionRequests({ sessionId }), {
+      requests: [request]
+    })
+    assert.deepStrictEqual(yield* client.ListPendingPermissionRequests({ sessionId }), [])
+    const waiting = yield* listed(client)
+    assert.strictEqual(waiting.sessions[0]?.pendingQuestions, 1)
+    const requestId = request.id
+    const outcome = { outcome: "answered", answers: [{ selected: [1] }] } as const
+    const { cursor } = yield* client.ResolveQuestionRequest({ requestId, outcome })
+    const rest = yield* follow(first, sessionId, last(asked).cursor, isEnd)
+    assert.deepStrictEqual(rest.find((e) => e.cursor === cursor)?.update, {
+      sessionUpdate: "question_resolved",
+      requestId,
+      outcome
+    })
+    assert.strictEqual(textOf(rest), "Blue")
+    assert.strictEqual((yield* listed(first, waiting.cursor)).sessions[0]?.pendingQuestions, 0)
+    const again = yield* Effect.flip(first.ResolveQuestionRequest({ requestId, outcome }))
+    assert.strictEqual(again._tag, "QuestionAlreadyAnswered")
+    yield* first.CloseSession({ sessionId })
+  })
+)
+
 e2e("takes a session from its project to the removal of its worktree", (place) =>
   Effect.gen(function* () {
     const { repository, codex, start } = place
     const server = yield* start
-    assert.include(server.page, '<div id="root">')
+    // All that it serves a browser: no client, and nothing that runs.
+    assert.include(server.page, "The Kunkodo Agent Manager is running")
+    assert.notInclude(server.page, "<script")
     const command = "echo hello > made.txt && cat made.txt"
 
     // The first connection: it goes away while the agent waits for an answer.
@@ -205,12 +282,32 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
         requiredVersion: claudeVersion,
         loggedIn: false
       })
+      // The models are the installed Codex's own. With no Claude Code to ask,
+      // the names that every one of them takes.
+      const codexOptions = yield* client.GetAgentOptions({ agent: "codex" })
+      assert.deepStrictEqual(
+        [codexOptions.models.map(({ id }) => id), codexOptions.modelsFrom],
+        [["fake-model", "fake-small"], "agent"]
+      )
+      assert.deepStrictEqual(
+        codexOptions.modes.filter(({ loosens }) => loosens).map(({ id }) => id),
+        ["auto", "full-access"]
+      )
+      const claudeOptions = yield* client.GetAgentOptions({ agent: "claude" })
+      assert.deepStrictEqual(
+        [claudeOptions.models.map(({ id }) => id), claudeOptions.modelsFrom],
+        [["sonnet", "opus", "haiku"], "fallback"]
+      )
       const session = yield* newSession(client, place)
       assert.strictEqual(session.project.path, repository.path)
       assert.strictEqual(session.checkout.branch, `kunkodo/${session.sessionId}`)
-      yield* prompt(client, session.sessionId, "say hello to you")
+      const said = yield* prompt(client, session.sessionId, "say hello to you")
       const greeting = yield* follow(client, session.sessionId, 0, isEnd)
       assert.strictEqual(textOf(greeting), "hello to you")
+      // The prompt is where the call said it would be.
+      const sent = greeting.find(({ cursor }) => cursor === said.cursor)
+      assert(sent?.update.sessionUpdate === "user_message")
+      assert.strictEqual(sent.update.messageId, said.messageId)
       yield* prompt(client, session.sessionId, `run ${command}`)
       const request = yield* follow(
         client,
@@ -230,9 +327,11 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
       const pending = yield* client.ListPendingPermissionRequests({ sessionId })
       assert.deepStrictEqual(pending, [request])
       assert.isFalse(existsSync(made), "it ran before it was allowed")
-      yield* allow(client, request)
+      const allowed = yield* allow(client, request)
       const rest = yield* follow(client, sessionId, last(asked).cursor, isEnd)
       assert.strictEqual(brief(last(rest).update), "idle: end_turn")
+      const answer = rest.find(({ cursor }) => cursor === allowed.cursor)
+      assert.strictEqual(answer && brief(answer.update), "answered: allow_once")
       assert.strictEqual(textOf(rest), "It exited with 0.")
       assert.strictEqual(readFileSync(made, "utf8"), "hello\n")
       assert.isFalse(existsSync(join(repository.path, "made.txt")), "it ran in the repository")
@@ -269,6 +368,78 @@ e2e("takes a session from its project to the removal of its worktree", (place) =
       yield* client.RemoveProject({ projectId: project.id })
     }).pipe(Effect.scoped)
   })
+)
+
+e2e(
+  "lets in only a client that proves the token, over a restart and after it was replaced",
+  (place) =>
+    Effect.gen(function* () {
+      const first = yield* place.start
+      // For the engineer's own user alone, the database beside it included.
+      const file = clientTokenPath(first.dataDir)
+      assert.strictEqual(statSync(file).mode & 0o777, 0o600)
+      assert.strictEqual(statSync(first.dataDir).mode & 0o777, 0o700)
+      const token = yield* tokenOf(first)
+
+      // By hand: the server proves the token to who has it, and opens for a
+      // proof of it, once.
+      const other = Redacted.make("a".repeat(43))
+      const right = yield* proofFor(first, token)
+      const wrong = yield* proofFor(first, other)
+      assert.isTrue(right.serverProved)
+      assert.isFalse(wrong.serverProved)
+      assert.isFalse(yield* opensFor(first, []))
+      assert.isFalse(yield* opensFor(first, wrong.subprotocols))
+      assert.isTrue(yield* opensFor(first, right.subprotocols))
+      assert.isFalse(yield* opensFor(first, right.subprotocols))
+
+      // A client that asks for the token with every connection, as the desktop
+      // app's does. It stays the same one to the end.
+      const client = yield* Layer.build(
+        AgentManagerClient.layer({ url: urlOf(first), token: tokenOf(first) })
+      ).pipe(Effect.map((context) => AgentManagerClient.pipe(Effect.provide(context))))
+      // After a restart it is told that the connection broke, until it has
+      // another.
+      const connected = Effect.gen(function* () {
+        const { Health } = yield* client
+        while ((yield* Effect.result(Health()))._tag === "Failure") yield* Effect.sleep("50 millis")
+      })
+      yield* connected
+
+      // The same token after a restart. A proof from before it opens nothing:
+      // the challenge that it answers went with the process.
+      const before = yield* proofFor(first, token)
+      first.signal("SIGTERM")
+      yield* first.exited
+      const second = yield* place.startOn(first.port)
+      assert.strictEqual(Redacted.value(yield* tokenOf(second)), Redacted.value(token))
+      assert.isFalse(yield* opensFor(second, before.subprotocols))
+      yield* connected
+
+      // The engineer deletes the file: the next start makes a new token, the old
+      // one proves nothing, and the client finds the new one by itself.
+      second.signal("SIGTERM")
+      yield* second.exited
+      rmSync(file)
+      const third = yield* place.startOn(first.port)
+      const renewed = yield* tokenOf(third)
+      assert.notStrictEqual(Redacted.value(renewed), Redacted.value(token))
+      assert.strictEqual(statSync(file).mode & 0o777, 0o600)
+      const old = yield* proofFor(third, token)
+      assert.isFalse(old.serverProved)
+      assert.isFalse(yield* opensFor(third, old.subprotocols))
+      assert.isTrue(yield* opensFor(third, (yield* proofFor(third, renewed)).subprotocols))
+      yield* connected
+
+      // Each of them refused a client, and none of them wrote down a token, or
+      // what a client offered.
+      assert.include(place.log(), "Refused a connection: its proof is wrong")
+      assert.include(place.log(), "Refused a connection: its proof is for no challenge")
+      for (const secret of [token, renewed, other]) {
+        assert.notInclude(place.log(), Redacted.value(secret))
+      }
+      assert.notInclude(place.log(), "kunkodo.proof")
+    })
 )
 
 e2e("a second server on the same data refuses to start, and leaves the first one alone", (place) =>
@@ -360,6 +531,64 @@ e2e("after kill -9 it ends what the agents left, and goes on with what waits", (
   })
 )
 
+e2e(
+  "after kill -9 a list of sessions goes on from its cursor, in the engineer's default mode",
+  (place) =>
+    Effect.gen(function* () {
+      const { codex, start } = place
+      const first = yield* start
+      const before = yield* Effect.gen(function* () {
+        const client = yield* connect(first)
+        const standard = yield* client.GetAgentDefaults({ agent: "codex" })
+        assert.deepStrictEqual(standard, { mode: "workspace", standardMode: "workspace" })
+        const chosen = yield* client.SetAgentDefaultMode({ agent: "codex", mode: "read-only" })
+        assert.deepStrictEqual(chosen, { mode: "read-only", standardMode: "workspace" })
+
+        const quiet = yield* newSession(client, place)
+        const renamed = yield* client.RenameSession({ sessionId: quiet.sessionId, title: "Quiet" })
+        assert.strictEqual(renamed.config.mode, "read-only")
+        // What a client has when it goes away, or the Agent Manager does.
+        const seen = yield* listed(client)
+        assert.isTrue(seen.snapshot)
+        assert.deepStrictEqual(seen.sessions, [
+          { ...renamed, pendingPermissions: 0, pendingQuestions: 0 }
+        ])
+
+        const busy = yield* newSession(client, place)
+        yield* startCounting(client, busy.sessionId)
+        return { quiet, busy, cursor: seen.cursor }
+      }).pipe(Effect.scoped)
+
+      first.signal("SIGKILL")
+      yield* first.exited
+      yield* until(() => codex.journal().some((entry) => entry.event === "output broken"))
+
+      const client = yield* connect(yield* start)
+      assert.strictEqual((yield* client.GetAgentDefaults({ agent: "codex" })).mode, "read-only")
+      // Only what changed since: the session that was created, ran and was cut off.
+      const since = yield* listed(client, before.cursor)
+      assert.isFalse(since.snapshot)
+      assert.deepStrictEqual(
+        since.sessions.map(({ id, state, config }) => [id, state, config.mode]),
+        [[before.busy.sessionId, "idle", "read-only"]]
+      )
+      assert.strictEqual(since.cursor.storeId, before.cursor.storeId)
+      assert.isAbove(since.cursor.revision, before.cursor.revision)
+
+      // A cursor that is not of this database gets everything, and is told so.
+      const all = yield* listed(client, { storeId: "another", revision: since.cursor.revision })
+      assert.isTrue(all.snapshot)
+      assert.deepStrictEqual(
+        all.sessions.map(({ id, title }) => [id, title]),
+        [
+          [before.quiet.sessionId, "Quiet"],
+          [before.busy.sessionId, undefined]
+        ]
+      )
+      assert.deepStrictEqual(all.cursor, since.cursor)
+    })
+)
+
 // Ctrl-C, a service manager, and a terminal that is closed.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   e2e(`${signal} during a turn ends all that runs, and the next start settles the turn`, (place) =>
@@ -386,3 +615,31 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
       assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
     })
   )
+
+// How the desktop app stops an Agent Manager that it may not have started.
+e2e(
+  "Shutdown during a turn stops it as SIGTERM does, and the next start settles the turn",
+  (place) =>
+    Effect.gen(function* () {
+      const server = yield* place.start
+      const client = yield* connect(server)
+      const { sessionId, checkout } = yield* newSession(client, place)
+      yield* leaveCommandBehind(client, sessionId, place)
+      const cut = yield* startCommand(client, sessionId, inFront)
+      const all = ["agent", "command", "command left behind"]
+      yield* until(() => runningIn(checkout.path).length >= all.length)
+      assert.deepStrictEqual(runningIn(checkout.path), all)
+
+      // The answer can be lost as the server closes the connection.
+      yield* Effect.result(client.Shutdown())
+      const exited = yield* server.exited
+      assert.deepStrictEqual(runningIn(checkout.path), [])
+      assert.deepStrictEqual(exited, { code: 0, signal: null })
+      assert.include(place.log(), "A client asked the Agent Manager to stop.")
+
+      const next = yield* connect(yield* place.start)
+      const ended = last(yield* follow(next, sessionId, cut, isEnd))
+      assert.strictEqual(brief(ended.update), "idle: error")
+      assert.strictEqual((yield* next.GetSession({ sessionId })).state, "idle")
+    })
+)

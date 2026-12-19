@@ -36,13 +36,31 @@ const nestedSession = [
   "CODEX_TOOL_CALL_ID"
 ]
 
+// What only started the Agent Manager, and is about it, not about the agents
+// or git, which run without it too (`Git.ts`).
+// The desktop app runs it with Electron's binary as Node: passed on, any
+// Electron app that an agent starts would run as Node too. The Kunkodo
+// settings name this Agent Manager's data, port and agents: passed on, a
+// Kunkodo that an agent starts, such as one it is working on, would use them,
+// and its development defaults would not keep it off this one's data.
+export const launchSettings = [
+  "ELECTRON_RUN_AS_NODE",
+  "KUNKODO_DATA_DIR",
+  "KUNKODO_AGENT_MANAGER_PORT",
+  "KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS",
+  "KUNKODO_AGENT_IDLE_TIMEOUT",
+  "KUNKODO_CLAUDE_PATH",
+  "KUNKODO_CODEX_PATH"
+]
+
 /**
  * The environment for an agent CLI: the Agent Manager's own, so the agent has
  * the engineer's login and settings, without the marks of another agent
- * session. It is read whole, so not through `Config`.
+ * session and without what only started the Agent Manager. It is read whole,
+ * so not through `Config`.
  */
 export function agentEnvironment(inherited: NodeJS.ProcessEnv = process.env) {
   const env = { ...inherited }
-  for (const name of nestedSession) delete env[name]
+  for (const name of [...nestedSession, ...launchSettings]) delete env[name]
   return env
 }

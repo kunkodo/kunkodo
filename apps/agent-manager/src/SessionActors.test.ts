@@ -7,6 +7,7 @@ import {
   AgentNotLoggedIn,
   InvalidConfigOption,
   type PermissionOutcome,
+  type QuestionOutcome,
   type SessionId,
   ToolCallId
 } from "@kunkodo/protocol"
@@ -19,11 +20,12 @@ import {
   Fiber,
   Layer,
   References,
-  Scope
+  Scope,
+  Stream
 } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { AgentSessionLost } from "./AgentDriver.ts"
+import { type DriverEvent, AgentSessionLost } from "./AgentDriver.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -32,6 +34,7 @@ import { SessionSettings } from "./SessionSettings.ts"
 import { SessionStore } from "./SessionStore.ts"
 import {
   asks,
+  brief,
   ended,
   logged,
   managerAt,
@@ -339,6 +342,221 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
       ])
     })
   )
+})
+
+// What a client waits for before it shows the log's version of its own action
+// in place of its guess (decision 0022).
+layer(TestManager, { buildPerTest: true })("SessionActors: the cursor of an action", (it) => {
+  /** The update that the log has at a cursor, in brief. */
+  const at = Effect.fnUntraced(function* (sessionId: SessionId, cursor: number) {
+    const manager = yield* SessionManager
+    const { updates } = yield* manager.readUpdates(sessionId, {
+      afterCursor: cursor - 1,
+      limit: 1
+    })
+    return updates.map(({ update }) => brief(update))
+  })
+
+  it.effect("answers a prompt with the cursor of its message, and a retry with the same", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "first")
+
+      // Held behind the running turn, with output still coming in.
+      agent.emit(says("working"))
+      yield* logged(id, "agent: working")
+      const second = yield* manager.prompt(id, text("second"), "key")
+      assert.deepStrictEqual(yield* at(id, second.cursor), ["user: second"])
+
+      agent.emit(says("more"))
+      yield* logged(id, "agent: more")
+      assert.isAbove((yield* manager.get(id)).headCursor, second.cursor)
+      assert.deepStrictEqual(yield* manager.prompt(id, text("again"), "key"), second)
+    })
+  )
+
+  it.effect("answers a permission with the cursor of its resolution", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      agent.emit(asks("a"))
+      agent.emit(asks("b"))
+      yield* logged(id, "asked: Run b?")
+      const [a, b] = yield* pendingIds(id)
+      assert.isDefined(a)
+      assert.isDefined(b)
+
+      // Not the head: answering the last request also sets the state again.
+      const first = yield* manager.answerPermission(a, selected("yes"))
+      assert.deepStrictEqual(yield* at(id, first.cursor), ["answered: yes"])
+      const last = yield* manager.answerPermission(b, { outcome: "cancelled" })
+      assert.deepStrictEqual(yield* at(id, last.cursor), ["answered: cancelled"])
+      assert.strictEqual((yield* manager.get(id)).headCursor, last.cursor + 1)
+    })
+  )
+
+  it.effect("renames a session, open or closed, and says so in its log", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id, headCursor } = yield* newSession({ title: "Before" })
+      const live = yield* manager
+        .updates(id, headCursor)
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+
+      const renamed = yield* manager.rename(id, "After")
+      assert.strictEqual(renamed.title, "After")
+      // The session it returns has the cursor to wait for.
+      assert.strictEqual(renamed.headCursor, headCursor + 1)
+      assert.deepStrictEqual(yield* manager.get(id), renamed)
+      // The same name again changes nothing.
+      assert.deepStrictEqual(yield* manager.rename(id, "After"), renamed)
+
+      yield* manager.close(id)
+      const closed = yield* manager.rename(id, "Kept for the record")
+      assert.strictEqual(closed.title, "Kept for the record")
+      assert.isDefined(closed.closedAt)
+
+      // Those who follow the session are told as it happens.
+      const [first] = yield* Fiber.join(live)
+      assert.deepStrictEqual(first, {
+        cursor: renamed.headCursor,
+        timestamp: renamed.updatedAt,
+        update: { sessionUpdate: "session_info_update", title: "After" }
+      })
+      const titles = (yield* manager.readUpdates(id, { limit: 100 })).updates.flatMap(
+        ({ update }) =>
+          update.sessionUpdate === "session_info_update" && update.title !== undefined
+            ? [update.title]
+            : []
+      )
+      assert.deepStrictEqual(titles, ["After", "Kept for the record"])
+    })
+  )
+
+  it.effect("keeps the old name when the new one cannot be stored", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const session = yield* newSession({ title: "Before" })
+      yield* refuse("INSERT ON session_updates")
+      assert.strictEqual(
+        (yield* Effect.flip(manager.rename(session.id, "After")))._tag,
+        "StoreError"
+      )
+      yield* allow
+      assert.deepStrictEqual(yield* manager.get(session.id), session)
+    })
+  )
+})
+
+const question = (id: string, answers: QuestionOutcome[] = []): DriverEvent => ({
+  type: "question_requested",
+  toolCallId: ToolCallId.make(id),
+  questions: [
+    {
+      question: "Which?",
+      header: "Example",
+      options: [{ label: "One", description: "First" }],
+      multiSelect: false,
+      allowOther: true
+    }
+  ],
+  answer: (outcome) =>
+    Effect.sync(() => {
+      answers.push(outcome)
+    })
+})
+
+layer(TestManager, { buildPerTest: true })("SessionActors: questions", (it) => {
+  it.effect("waits on both kinds, and delivers only the answer that won", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      const answers: QuestionOutcome[] = []
+      agent.emit(question("one", answers))
+      agent.emit(asks("command"))
+      agent.emit(question("two", answers))
+      yield* logged(id, "question_request", 2)
+      const [one, two] = (yield* manager.listPendingQuestions(id)).requests
+      const [command] = yield* pendingIds(id)
+      assert.isDefined(one)
+      assert.isDefined(two)
+      assert.isDefined(command)
+      const wrong = manager.answerQuestion(one.id, {
+        outcome: "answered",
+        answers: [{ selected: [1] }]
+      })
+      assert.strictEqual((yield* Effect.flip(wrong))._tag, "InvalidQuestionAnswer")
+      assert.deepStrictEqual(answers, [])
+      const results = yield* interleaved(
+        ["A", "B"].map((other) =>
+          Effect.result(
+            manager.answerQuestion(one.id, {
+              outcome: "answered",
+              answers: [{ selected: [], other }]
+            })
+          )
+        )
+      )
+      assert.deepStrictEqual(
+        results.flatMap((r) => (r._tag === "Failure" ? [r.failure._tag] : [])),
+        ["QuestionAlreadyAnswered"]
+      )
+      const [cursor] = results.flatMap((r) => (r._tag === "Success" ? [r.success.cursor] : []))
+      const found = (yield* manager.readUpdates(id, { limit: 100 })).updates.find(
+        (e) => e.cursor === cursor
+      )
+      assert.lengthOf(answers, 1)
+      assert.isDefined(answers[0])
+      assert.deepStrictEqual(found?.update, {
+        sessionUpdate: "question_resolved",
+        requestId: one.id,
+        outcome: answers[0]
+      })
+      yield* manager.answerPermission(command, selected("yes"))
+      assert.strictEqual((yield* manager.get(id)).state, "requires_action")
+      agent.emit({ type: "question_withdrawn", toolCallId: two.toolCallId })
+      yield* logged(id, "running", 2)
+      assert.deepStrictEqual((yield* manager.listPendingQuestions(id)).requests, [])
+      assert.lengthOf(answers, 1)
+      assert.strictEqual(
+        (yield* Effect.flip(manager.answerQuestion(two.id, { outcome: "cancelled" })))._tag,
+        "QuestionAlreadyAnswered"
+      )
+      assert.deepStrictEqual((yield* transcript(id)).slice(2), [
+        "question_request",
+        "requires_action",
+        "asked: Run command?",
+        "question_request",
+        "question_resolved",
+        "answered: yes",
+        "question_resolved",
+        "running"
+      ])
+    })
+  )
+
+  for (const stop of ["cancel", "close", "end"] as const)
+    it.effect(`cancels questions on ${stop}`, () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const { id } = yield* newSession()
+        const agent = yield* startTurn(id)
+        const answers: QuestionOutcome[] = []
+        agent.emit(asks("one"))
+        agent.emit(question("two", answers))
+        yield* logged(id, "question_request")
+        if (stop === "end") {
+          agent.emit(ended)
+          yield* logged(id, "idle: end_turn")
+        } else yield* manager[stop](id)
+        assert.deepStrictEqual(answers, [{ outcome: "cancelled" }])
+        assert.deepStrictEqual((yield* manager.listPendingQuestions(id)).requests, [])
+        assert.strictEqual((yield* manager.get(id)).state, "idle")
+      })
+    )
 })
 
 layer(TestManager, { buildPerTest: true })("SessionActors: permissions", (it) => {
@@ -994,6 +1212,27 @@ layer(TestManager, { buildPerTest: true })("SessionActors: config", (it) => {
       yield* agent.nextTurn
       assert.strictEqual(agent.options.config.mode, "default")
       assert.strictEqual(agent.config.mode, "plan")
+    })
+  )
+
+  it.effect("keeps the model the agent started on, and gives it to its next process", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id, "one")
+      // Created without a model: the agent picks its own, and says which.
+      assert.strictEqual(agent.options.config.model, undefined)
+      agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
+      agent.emit({ type: "config_changed", config: { model: "opus-5.5", mode: "default" } })
+      agent.emit(ended)
+      yield* logged(id, "idle: end_turn")
+      assert.strictEqual((yield* manager.get(id)).config.model, "opus-5.5")
+      // Idle long enough, the process ends; the next prompt starts another.
+      yield* TestClock.adjust("10 minutes")
+      assert.isTrue(agent.closed)
+      const next = yield* startTurn(id, "two")
+      assert.strictEqual(next.options.nativeSessionId, "native_1")
+      assert.strictEqual(next.options.config.model, "opus-5.5")
     })
   )
 
@@ -2006,7 +2245,10 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
         const agent = yield* startTurn(cutOff.id, "one")
         agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
         agent.emit(asks("a"))
-        yield* logged(cutOff.id, "requires_action")
+        agent.emit(question("batch"))
+        yield* logged(cutOff.id, "question_request")
+        const [batch] = (yield* manager.listPendingQuestions(cutOff.id)).requests
+        assert.isDefined(batch)
         const [request] = yield* pendingIds(cutOff.id)
         assert.isDefined(request)
 
@@ -2019,7 +2261,7 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
         idle.emit(ended)
         yield* logged(done.id, "idle: end_turn")
         yield* newSession()
-        return { cutOff, held, done, request, agents: driver.sessions }
+        return { cutOff, held, done, request, batch, agents: driver.sessions }
       }).pipe(Effect.provide(managerAt(dataDir)))
       assert.strictEqual(before.agents.length, 3)
       assert.isTrue(before.agents.every(({ closed }) => closed))
@@ -2036,9 +2278,14 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
           "running",
           "asked: Run a?",
           "requires_action",
+          "question_request",
           "answered: cancelled",
+          "question_resolved",
           "idle: error"
         ])
+        assert.deepStrictEqual((yield* manager.listPendingQuestions(cutOff.id)).requests, [])
+        const lateQuestion = manager.answerQuestion(before.batch.id, { outcome: "cancelled" })
+        assert.strictEqual((yield* Effect.flip(lateQuestion))._tag, "QuestionAlreadyAnswered")
         assert.deepStrictEqual((yield* transcript(done.id)).slice(-1), ["idle: end_turn"])
         const late = manager.answerPermission(request, selected("yes"))
         assert.strictEqual((yield* Effect.flip(late))._tag, "PermissionAlreadyAnswered")

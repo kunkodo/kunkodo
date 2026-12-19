@@ -1,0 +1,423 @@
+import type { PendingAction, TranscriptEntry } from "@kunkodo/client"
+import type {
+  PermissionOutcome,
+  Project,
+  QuestionOutcome,
+  Session,
+  SessionId,
+  SessionSummary
+} from "@kunkodo/protocol"
+import { useLiveQuery } from "@tanstack/react-db"
+import { useQuery } from "@tanstack/react-query"
+import { useParams } from "@tanstack/react-router"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useApp, useStore } from "../AppContext.tsx"
+import { useAppMemory, useKeyed } from "../AppMemory.tsx"
+import { connectionNoticeId } from "../components/connection/ConnectionNotice.tsx"
+import { Composer } from "../components/session/Composer.tsx"
+import { SessionHeader } from "../components/session/SessionHeader.tsx"
+import { TranscriptView } from "../components/session/TranscriptView.tsx"
+import { Button } from "../components/ui/button.tsx"
+import { agentOptionsQuery } from "../hooks/queries.ts"
+import { useNotConnected } from "../hooks/useConnection.ts"
+import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
+import { usePageTitle } from "../hooks/usePageTitle.ts"
+import { describeError, isTagged } from "../lib/errors.ts"
+import { forgetResolvedQuestions } from "../lib/memory.ts"
+import { activityOf, sessionTitle } from "../lib/sessions.ts"
+import { transcriptItems, type AnswerFeedback } from "../lib/transcript.ts"
+import { Page } from "./Page.tsx"
+
+const empty: readonly TranscriptEntry[] = []
+
+export type SessionShown = "session" | "loading" | "missing"
+
+/**
+ * The session page around its chat: the chat once the session is known, else
+ * why not. "Missing" only once the Agent Manager said it has no such session.
+ */
+export function SessionView({
+  children,
+  shown,
+  note,
+  onRetry,
+  retrying = false,
+  unavailable
+}: {
+  readonly children?: ReactNode
+  readonly shown: SessionShown
+  /** Why it is still loading, when that is more than waiting. */
+  readonly note?: string | undefined
+  /** Asks the Agent Manager for the session again, after that failed. */
+  readonly onRetry?: (() => void) | undefined
+  readonly retrying?: boolean | undefined
+  /** Why it cannot be asked now, such as no connection. */
+  readonly unavailable?: string | undefined
+}) {
+  return (
+    <div data-session-page={shown} className="contents">
+      {shown === "session" ? (
+        children
+      ) : shown === "missing" ? (
+        <Page title="No such session" description="The Agent Manager has no session by this id." />
+      ) : (
+        <Page title="Loading the session…" description={note}>
+          {note === undefined || onRetry === undefined ? null : (
+            // The same button throughout, retrying or not, so the keyboard stays on it.
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={retrying || unavailable !== undefined}
+                focusableWhenDisabled
+                aria-describedby={unavailable === undefined ? undefined : connectionNoticeId}
+                onClick={onRetry}
+              >
+                {retrying ? "Retrying…" : "Retry"}
+              </Button>
+            </div>
+          )}
+        </Page>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The parts of a session's page, one above the other: the header, bounded,
+ * then the transcript, which keeps at least a few lines in a small window,
+ * then the rest. The page scrolls when even that does not fit.
+ */
+export function SessionLayout({
+  header,
+  status,
+  transcript,
+  footer
+}: {
+  readonly header: ReactNode
+  readonly status?: ReactNode
+  readonly transcript: ReactNode
+  readonly footer: ReactNode
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {header}
+      {status}
+      {/* 200px: 160 for reading, and the transcript's row of controls (37px). */}
+      <div data-slot="session-transcript" className="flex min-h-50 flex-1 flex-col">
+        {transcript}
+      </div>
+      {footer}
+    </div>
+  )
+}
+
+function SessionChat({
+  session,
+  project
+}: {
+  readonly session: SessionSummary
+  readonly project: Project | undefined
+}) {
+  const { client } = useApp()
+  const chat = client.session(session.id)
+  const { data, isReady } = useLiveQuery(chat.entries)
+  const { position, status } = useStore(chat.progress)
+  const pending = useStore(chat.pending)
+  const transcript = position.status
+  const [response, setResponse] = useState<Session>()
+  const [feedback, setFeedback] = useState<Record<string, AnswerFeedback>>({})
+  const [reloadError, setReloadError] = useState<string>()
+  const [reloading, setReloading] = useState(false)
+  const unavailable = useNotConnected()
+  // With the page: the header, the transcript and errors name modes and
+  // models by the agent's names, never by their ids.
+  const options = useQuery(agentOptionsQuery(client, session.agent))
+  const applied =
+    response && response.headCursor > session.headCursor ? { ...session, ...response } : session
+  const stamped = position.cursor > applied.headCursor
+  const header: SessionSummary = stamped
+    ? {
+        ...applied,
+        ...(transcript.title === undefined ? {} : { title: transcript.title }),
+        config: transcript.config ?? applied.config,
+        state: transcript.state ?? applied.state,
+        ...(transcript.closedAt === undefined ? {} : { closedAt: transcript.closedAt }),
+        checkout: transcript.checkout ?? applied.checkout
+      }
+    : applied
+  usePageTitle(sessionTitle(header))
+  const items = useMemo(
+    () => transcriptItems(data ?? empty, position.inFlight, pending),
+    [data, position.inFlight, pending]
+  )
+  const flowing = useMemo(() => {
+    const ids = new Set(position.inFlight.map((entry) => entry.id))
+    for (const entry of data ?? empty) ids.delete(entry.id)
+    return ids
+  }, [data, position.inFlight])
+  const transcriptUnavailable = status === "failed" || status === "missing" || status === "stopped"
+  const closed = header.closedAt !== undefined
+  const activity = activityOf(header)
+  const { usage } = transcript
+  const waitingPrompts = closed ? 0 : (transcript.waitingPrompts?.length ?? 0)
+  const waiting = waitingPrompts > 0
+  // A question's answers begun are forgotten once the transcript shows it resolved.
+  const memory = useAppMemory()
+  useEffect(() => {
+    if (memory !== undefined && data !== undefined)
+      forgetResolvedQuestions(memory.drafts, session.id, data)
+  }, [memory, data, session.id])
+  // The prompts the transcript shows, to confirm one sent but unconfirmed.
+  const shownPrompts = useMemo(
+    () =>
+      new Set<string>(
+        (data ?? empty).flatMap((entry) => (entry.type === "user_message" ? [entry.messageId] : []))
+      ),
+    [data]
+  )
+
+  async function reload() {
+    if (reloading) return
+    setReloading(true)
+    setReloadError(undefined)
+    try {
+      await chat.entries.reload()
+    } catch (error) {
+      setReloadError(describeError(error))
+    } finally {
+      setReloading(false)
+    }
+  }
+
+  async function answer(
+    id: string,
+    action: PendingAction,
+    send: () => Promise<{ confirmation: "confirmed" | "sent-but-unconfirmed" }>
+  ) {
+    setFeedback((before) => ({ ...before, [id]: { status: "sending", action } }))
+    try {
+      const { confirmation } = await send()
+      setFeedback((before) => {
+        if (confirmation === "sent-but-unconfirmed")
+          return { ...before, [id]: { status: confirmation, action } }
+        const next = { ...before }
+        delete next[id]
+        return next
+      })
+    } catch (error) {
+      setFeedback((before) => ({
+        ...before,
+        [id]: { status: "failed", message: describeError(error) }
+      }))
+    }
+  }
+
+  function permission(
+    entry: Extract<TranscriptEntry, { type: "permission" }>,
+    outcome: PermissionOutcome
+  ) {
+    const input = { requestId: entry.request.id, outcome }
+    return answer(entry.id, { type: "permission", input, timestamp: Date.now() }, () =>
+      chat.resolvePermission(input)
+    )
+  }
+
+  function question(
+    entry: Extract<TranscriptEntry, { type: "question" }>,
+    outcome: QuestionOutcome
+  ) {
+    const input = { requestId: entry.request.id, outcome }
+    return answer(entry.id, { type: "question", input, timestamp: Date.now() }, () =>
+      chat.resolveQuestion(input)
+    )
+  }
+
+  return (
+    <SessionLayout
+      header={
+        <SessionHeader
+          session={header}
+          project={project}
+          options={options.data}
+          optionsError={options.error ?? undefined}
+          waitingPrompts={waitingPrompts}
+          unavailable={unavailable}
+          onOptions={() => {
+            if (options.isError) void options.refetch()
+          }}
+          onRename={async (title) =>
+            setResponse(await client.renameSession({ sessionId: session.id, title }))
+          }
+          onConfig={async (configId, value) =>
+            setResponse(await client.setSessionConfig({ sessionId: session.id, configId, value }))
+          }
+          onClose={async () => setResponse(await client.closeSession({ sessionId: session.id }))}
+          onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
+        />
+      }
+      status={
+        status !== "live" && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-1.5 text-xs text-muted-foreground">
+            <p role="status">
+              {reloading
+                ? "Reloading the transcript…"
+                : transcriptUnavailable
+                  ? "The transcript is unavailable."
+                  : status === "retrying"
+                    ? "Reconnecting to the transcript…"
+                    : "Loading the transcript…"}
+            </p>
+            {status === "failed" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={reloading || unavailable !== undefined}
+                focusableWhenDisabled
+                aria-describedby={unavailable === undefined ? undefined : connectionNoticeId}
+                onClick={() => void reload()}
+              >
+                Retry transcript
+              </Button>
+            )}
+            {reloadError && (
+              <p role="alert" className="text-destructive">
+                {reloadError}
+              </p>
+            )}
+          </div>
+        )
+      }
+      transcript={
+        <TranscriptView
+          live={status === "live" && isReady}
+          items={items}
+          flowing={flowing}
+          transcript={transcript}
+          pending={pending}
+          feedback={feedback}
+          options={options.data}
+          agent={session.agent}
+          disabled={closed}
+          blocked={status !== "live" || unavailable !== undefined}
+          onPermission={(entry, outcome) => void permission(entry, outcome)}
+          onQuestion={(entry, outcome) => void question(entry, outcome)}
+        />
+      }
+      footer={
+        <>
+          {usage && (
+            <div
+              role="group"
+              aria-label="Usage"
+              className="flex shrink-0 flex-wrap justify-end gap-x-3 px-4 py-1.5 text-xs text-muted-foreground"
+            >
+              {(usage.used !== undefined || usage.size !== undefined) && (
+                <span>
+                  Context: {usage.used?.toLocaleString() ?? "—"}
+                  {usage.size === undefined ? "" : ` / ${usage.size.toLocaleString()}`} tokens
+                </span>
+              )}
+              {usage.cost && (
+                <span>
+                  Cost: {usage.cost.amount.toLocaleString(undefined, { maximumFractionDigits: 6 })}{" "}
+                  {usage.cost.currency}
+                </span>
+              )}
+            </div>
+          )}
+          <Composer
+            draftKey={session.id}
+            disabledReason={
+              closed
+                ? "This session is closed."
+                : transcriptUnavailable
+                  ? "The transcript is unavailable."
+                  : undefined
+            }
+            blockedReason={unavailable}
+            shown={shownPrompts}
+            cancelLabel={
+              closed
+                ? undefined
+                : activity !== "idle"
+                  ? waiting
+                    ? "Cancel turn and drop waiting prompts"
+                    : "Cancel turn"
+                  : waiting
+                    ? "Drop waiting prompts"
+                    : undefined
+            }
+            onPrompt={chat.prompt}
+            onCancel={() => client.cancelSession({ sessionId: session.id })}
+          />
+        </>
+      }
+    />
+  )
+}
+
+/** A session as the list has it, from a `Session` read alone: no request known to wait. */
+const asSummary = (session: Session): SessionSummary => ({
+  ...session,
+  pendingPermissions: 0,
+  pendingQuestions: 0
+})
+
+/**
+ * A session's page. The session comes from the list; one this page created
+ * shows at once from `CreateSession`'s answer, and one the list does not have
+ * (yet) is asked of the Agent Manager directly: only its answer that there is
+ * no such session makes the page say so. A list that is slow or reconnecting
+ * shows the session as loading, never as missing.
+ */
+export function SessionPage() {
+  const { client } = useApp()
+  const memory = useAppMemory()
+  const { sessionId } = useParams({ from: "/sessions/$sessionId" })
+  const { sessions, ready } = useSessionSummaries()
+  const { projects } = useProjects()
+  const listed = sessions.find((candidate) => candidate.id === sessionId)
+  const created = useKeyed(memory?.created, sessionId)
+  const asked = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
+    enabled: ready && listed === undefined && created === undefined,
+    retry: false
+  })
+  const found = created ?? asked.data
+  const session = listed ?? (found === undefined ? undefined : asSummary(found))
+  const project = projects.find((candidate) => candidate.id === session?.projectId)
+  const missing =
+    session === undefined && isTagged(asked.error) && asked.error._tag === "SessionNotFound"
+  const shown: SessionShown = session !== undefined ? "session" : missing ? "missing" : "loading"
+  // The last failure stays while asking again: a new fetch clears the
+  // query's own error, and with it the note and its button.
+  const [failure, setFailure] = useState<unknown>()
+  if (asked.error !== null && asked.error !== failure) setFailure(asked.error)
+  if (asked.error === null && asked.data !== undefined && failure !== undefined)
+    setFailure(undefined)
+  const note =
+    failure !== undefined && !missing && session === undefined
+      ? `The session list does not have it yet, and the Agent Manager could not be asked: ${describeError(failure)}`
+      : undefined
+  const unavailable = useNotConnected()
+  useEffect(() => {
+    const active = document.activeElement
+    if (active !== null && active !== document.body) return
+    document.querySelector<HTMLElement>(`[data-session-page="${shown}"] h1`)?.focus()
+  }, [shown])
+  return (
+    <SessionView
+      shown={shown}
+      note={note}
+      onRetry={() => void asked.refetch()}
+      retrying={asked.isFetching}
+      unavailable={unavailable}
+    >
+      {session && <SessionChat key={session.id} session={session} project={project} />}
+    </SessionView>
+  )
+}

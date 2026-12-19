@@ -1,4 +1,10 @@
-import { PermissionRequestId, ProjectId, SessionId, UserMessageId } from "@kunkodo/protocol"
+import {
+  PermissionRequestId,
+  QuestionRequestId,
+  ProjectId,
+  SessionId,
+  UserMessageId
+} from "@kunkodo/protocol"
 import { Context, Effect, Layer, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 
@@ -16,6 +22,7 @@ export class IdGenerator extends Context.Service<
     readonly projectId: Effect.Effect<ProjectId>
     readonly sessionId: Effect.Effect<SessionId>
     readonly permissionRequestId: Effect.Effect<PermissionRequestId>
+    readonly questionRequestId: Effect.Effect<QuestionRequestId>
     readonly userMessageId: Effect.Effect<UserMessageId>
   }
 >()("kunkodo/agent-manager/IdGenerator") {
@@ -32,6 +39,7 @@ export class IdGenerator extends Context.Service<
         projectId: mint(ProjectId),
         sessionId: mint(SessionId),
         permissionRequestId: mint(PermissionRequestId),
+        questionRequestId: mint(QuestionRequestId),
         userMessageId: mint(UserMessageId)
       })
     })

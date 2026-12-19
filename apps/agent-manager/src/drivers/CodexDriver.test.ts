@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
+import { maxDescription } from "./AgentModels.ts"
 import type { CodexCli } from "./CodexCli.ts"
 import { CodexDriver } from "./CodexDriver.ts"
 
@@ -306,6 +307,21 @@ test("refuses to run when Codex keeps another reviewer, and reports another mode
     })
   }))
 
+test("names no model for a new thread, and gives a resumed one the model it was on", (codex, driver) =>
+  Effect.gen(function* () {
+    // A first start: Codex takes its own default, and says which.
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.ok(!("model" in (codex.sent("thread/start").at(-1) ?? {})))
+    // The process after: the model the session's config kept.
+    yield* Effect.scoped(
+      driver.open({ ...resume, config: { mode: "workspace", model: "gpt-5.5-codex" } })
+    )
+    assert.partialDeepStrictEqual(codex.sent("thread/resume").at(-1), {
+      threadId: thread,
+      model: "gpt-5.5-codex"
+    })
+  }))
+
 test("only a thread that is gone is a lost session", (codex, driver) =>
   Effect.gen(function* () {
     const gone = `no rollout found for thread id ${thread}`
@@ -421,6 +437,168 @@ test("offers its own modes and no other", (_, driver) =>
       assert.equal((yield* Effect.flip(driver.validateConfig({ mode }))).configId, "mode")
     const error = yield* Effect.flip(driver.validateConfig({ mode: "workspace", model: " " }))
     assert.equal(error.configId, "model")
+  }))
+
+test("lists the modes it takes, and says which of them loosen permissions", (_, driver) =>
+  Effect.sync(() => {
+    assert.deepEqual(
+      driver.modes.map(({ id, loosens }) => [id, loosens]),
+      [
+        ["read-only", false],
+        ["workspace", false],
+        // What the sandbox stops fails: it allows nothing that `workspace` does not.
+        ["workspace-never-ask", false],
+        ["auto", true],
+        ["full-access", true]
+      ]
+    )
+    assert.deepEqual(driver.modes.map(({ id }) => id).toSorted(), allModes.toSorted())
+    for (const { id, name, description } of driver.modes) assert.ok(name && description, id)
+    // No promise that the engineer is asked, or of what the sandbox covers:
+    // their own Codex settings count in every mode (decision 0018).
+    for (const id of ["read-only", "workspace", "workspace-never-ask"]) {
+      const mode = driver.modes.find((offered) => offered.id === id)
+      assert.match(mode?.description ?? "", /[Yy]our own Codex (rules|settings)/, id)
+    }
+    assert.equal(driver.defaultConfig.mode, "workspace")
+    // Codex has no names that every version takes.
+    assert.deepEqual(driver.fallbackModels, [])
+  }))
+
+// A model of a provider of the engineer's own: its name can have their account
+// in it, and is what a session has to be given.
+const ownModel = "azure/123456789012/deployments/gpt-large"
+const listed = (model: string, more: object = {}) => ({
+  id: `id-of-${model}`,
+  model,
+  displayName: model.toUpperCase(),
+  description: `About ${model}.`,
+  hidden: false,
+  isDefault: false,
+  supportedReasoningEfforts: [],
+  ...more
+})
+
+test("lists the models that Codex itself offers, page by page", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["model/list"] = ({ cursor }) =>
+      cursor === undefined
+        ? {
+            result: {
+              data: [
+                listed("gpt-large", { isDefault: true }),
+                listed("gpt-small", { displayName: "", description: null }),
+                { id: "nameless" },
+                "gpt-text"
+              ],
+              nextCursor: "page-2"
+            }
+          }
+        : {
+            result: {
+              data: [
+                listed("gpt-large"),
+                listed("gpt-mini"),
+                listed(ownModel, { description: "Ours. ".repeat(100) }),
+                listed(" ")
+              ],
+              nextCursor: null
+            }
+          }
+
+    const [large, small, mini, own, ...others] = yield* driver.listModels
+    assert.deepEqual(
+      [large, small, mini],
+      [
+        { id: "gpt-large", name: "GPT-LARGE", description: "About gpt-large.", isDefault: true },
+        { id: "gpt-small", name: "gpt-small" },
+        { id: "gpt-mini", name: "GPT-MINI", description: "About gpt-mini." }
+      ]
+    )
+    // Whole, or it could not be chosen. Of what is said about it, only a line.
+    assert.deepEqual([own?.id, own?.name], [ownModel, ownModel.toUpperCase()])
+    assert.ok((own?.description?.length ?? 0) <= maxDescription)
+    assert.deepEqual(others, [])
+    assert.deepEqual(codex.sent("model/list"), [{}, { cursor: "page-2" }])
+    // A process for this alone, as for the status: no session, no thread, and gone.
+    assert.deepEqual(codex.sessions, [undefined])
+    assert.match(codex.calls[0] ?? "", /^start \/codex /)
+    assert.equal(codex.calls.at(-1), "end")
+    assert.deepEqual(codex.sent("thread/start"), [])
+  }))
+
+// On purpose, unlike Claude Code: an app-server starts without a login, so
+// there is no process to save, and what Codex makes of it is Codex's to say.
+test("asks Codex for its models without looking at the login first", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["account/read"] = () => ({ result: { account: null, requiresOpenaiAuth: true } })
+    codex.replies["model/list"] = () => ({ result: { data: [listed("gpt-large")] } })
+    assert.deepEqual(
+      (yield* driver.listModels).map(({ id }) => id),
+      ["gpt-large"]
+    )
+    assert.deepEqual(codex.sent("account/read"), [])
+
+    // A Codex that will not say without one is a failure like any other.
+    codex.replies["model/list"] = () => ({ error: { code: -32600, message: "Not logged in." } })
+    const error = yield* Effect.flip(driver.listModels)
+    assert.equal(error.message, "Codex did not say which models it offers.")
+    assert.equal(codex.calls.at(-1), "end")
+  }))
+
+test("ends the app-server when its caller goes away before Codex has answered", (codex, driver) =>
+  Effect.gen(function* () {
+    // No answer to `model/list`.
+    const asking = yield* driver.listModels.pipe(Effect.forkChild({ startImmediately: true }))
+    yield* settle
+    assert.equal(codex.sent("model/list").length, 1)
+    assert.notEqual(codex.calls.at(-1), "end")
+
+    yield* Fiber.interrupt(asking)
+    assert.deepEqual(codex.calls.slice(1), ["end"])
+  }))
+
+test("fails when Codex cannot be asked for its models, and ends what it started", (codex, driver) =>
+  Effect.gen(function* () {
+    const failure = Effect.map(Effect.flip(driver.listModels), ({ _tag, message }) => [
+      _tag,
+      message
+    ])
+    // Refused, in words that can name the account.
+    codex.replies["model/list"] = () => ({
+      error: { code: -32600, message: "me@example.com may not list models" }
+    })
+    assert.deepEqual(yield* failure, ["AgentError", "Codex did not say which models it offers."])
+    assert.equal(codex.calls.at(-1), "end")
+
+    // No answer at all.
+    delete codex.replies["model/list"]
+    const stuck = yield* failure.pipe(Effect.forkChild({ startImmediately: true }))
+    yield* settle
+    yield* TestClock.adjust("15 seconds")
+    assert.equal((yield* Fiber.join(stuck))[1], "Codex did not answer in time.")
+    assert.equal(codex.calls.at(-1), "end")
+
+    codex.replies["model/list"] = () => ({ result: { models: [] } })
+    assert.equal((yield* failure)[1], "Codex gave an answer that Kunkodo cannot read.")
+
+    // A list that never ends is not followed for ever.
+    codex.received.length = 0
+    codex.replies["model/list"] = () => ({
+      result: { data: [listed("gpt-large")], nextCursor: "more" }
+    })
+    assert.deepEqual(
+      (yield* driver.listModels).map(({ id }) => id),
+      ["gpt-large"]
+    )
+    assert.equal(codex.sent("model/list").length, 20)
+
+    const started = codex.calls.length
+    codex.found = { path: "/codex", version: "0.177.3" }
+    assert.match((yield* failure)[1] ?? "", /not installed or too old/)
+    codex.found = undefined
+    assert.match((yield* failure)[1] ?? "", /not installed or too old/)
+    assert.equal(codex.calls.length, started)
   }))
 
 /** What Codex is told in each mode, at its start and with a turn. */
@@ -591,7 +769,7 @@ test("no mode goes by a mixture of settings", (codex, driver) =>
 const rule = (codex: TestCodex, requirements: Schema.JsonObject) => {
   codex.replies["configRequirements/read"] = () => ({ result: { requirements } })
 }
-test("keeps a mode that the machine's list of reviewers rules out", (codex, driver) =>
+test("shows a notice and keeps the old mode when Codex requirements rule out a change", (codex, driver) =>
   Effect.gen(function* () {
     for (const [requirements, refused] of [
       [{ allowedApprovalsReviewers: ["user"] }, "auto"],
@@ -601,6 +779,17 @@ test("keeps a mode that the machine's list of reviewers rules out", (codex, driv
       rule(codex, requirements)
       const session = yield* driver.open(openOptions)
       assert.equal((yield* session.setConfig({ mode: refused })).mode, "workspace")
+      yield* session.startTurn(turn)
+      codex.complete()
+      assert.deepStrictEqual(notices(yield* untilEnd(session)), [
+        {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: `The mode "${refused}" is not available here`,
+          description:
+            'Codex stays in "workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
+        }
+      ])
     }
     // Codex does not tell every client about reviewers.
     rule(codex, { allowedSandboxModes: ["workspace-write"] })
@@ -790,6 +979,16 @@ running("puts a command to the user, each request under an id of its own", (code
   })
 )
 
+running("keeps the spaces of a command in its title, on one line", (codex, session) =>
+  Effect.gen(function* () {
+    const shellCommand = "/bin/zsh -lc 'touch \"/repo/a  b\"\necho done'"
+    codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: shellCommand })
+    codex.complete()
+    const [asked] = (yield* untilEnd(session)).filter((e) => e.type === "permission_requested")
+    assert.strictEqual(asked?.title, 'Run touch "/repo/a  b" echo done?')
+  })
+)
+
 test("answers a request once, as the user decided", (codex, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
@@ -853,6 +1052,113 @@ running("shows the change that a file approval is about, and needs to know it", 
       { type: "update" },
       { type: "turn_ended" }
     ])
+  })
+)
+
+running("answers Codex questions once, with the original ids and labels", (codex, session) =>
+  Effect.gen(function* () {
+    const first = {
+      id: thread,
+      header: "One",
+      question: "Which?",
+      isOther: true,
+      isSecret: false,
+      options: [
+        { label: thread, description: "First" },
+        { label: "Second", description: "" }
+      ]
+    }
+    const method = "item/tool/requestUserInput"
+    codex.ask(42, method, {
+      itemId: "batch",
+      isBlocking: false,
+      questions: [first, { ...first, id: "custom", isOther: true, options: null, question: "Why?" }]
+    })
+    const event = (yield* session.events.pipe(
+      Stream.takeUntil((e) => e.type === "question_requested"),
+      Stream.runCollect
+    )).at(-1)
+    assert.ok(event?.type === "question_requested")
+    assert.ok(!JSON.stringify(event).includes(thread))
+    assert.deepEqual(event.questions, [
+      {
+        header: "One",
+        question: "Which?",
+        multiSelect: false,
+        allowOther: true,
+        options: [
+          { label: "[session]", description: "First" },
+          { label: "Second", description: "" }
+        ]
+      },
+      { header: "One", question: "Why?", multiSelect: false, allowOther: true, options: [] }
+    ])
+    yield* event.answer({
+      outcome: "answered",
+      answers: [{ selected: [0] }, { selected: [], other: "My reason" }]
+    })
+    yield* event.answer({ outcome: "cancelled" })
+    assert.deepEqual(yield* codex.answer(42), [
+      {
+        id: 42,
+        result: { answers: { [thread]: { answers: [thread] }, custom: { answers: ["My reason"] } } }
+      }
+    ])
+    codex.notify("serverRequest/resolved", { requestId: 42 })
+    codex.ask(43, method, { itemId: "again", questions: [first] })
+    codex.notify("serverRequest/resolved", { requestId: 43 })
+    codex.ask(44, method, { itemId: "secret", questions: [{ ...first, isSecret: true }] })
+    codex.ask(45, method, { itemId: "duplicate", questions: [first, first] })
+    codex.ask(46, method, { itemId: "foreign", questions: [first] }, "another")
+    for (const id of [44, 45, 46])
+      assert.deepEqual(yield* codex.answer(id), [{ id, result: { answers: {} } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["question_requested", "question_withdrawn", "update", "update", "turn_ended"]
+    )
+    assert.deepEqual(
+      updates(events).flatMap((u) => (u.sessionUpdate === "notice" ? [u.title] : [])),
+      [
+        "Codex asked for a secret, which Kunkodo declined: answers are kept in the transcript",
+        "Codex asked questions that Kunkodo cannot show"
+      ]
+    )
+    const [withdrawn] = events
+    assert.ok(withdrawn?.type === "question_requested")
+    yield* withdrawn.answer({ outcome: "answered", answers: [{ selected: [1] }] })
+    assert.ok(!codex.received.some((m) => m.id === 43))
+  })
+)
+
+running("never treats a fallback MCP approval as an agent question", (codex, session) =>
+  Effect.gen(function* () {
+    codex.ask(1, "item/tool/requestUserInput", {
+      itemId: "tool",
+      isBlocking: true,
+      questions: [
+        {
+          id: "mcp_tool_call_approval_tool",
+          header: "Approval",
+          question: "Run?",
+          isOther: false,
+          isSecret: false,
+          options: [
+            { label: "Allow", description: "Allow this call" },
+            { label: "Cancel", description: "" }
+          ]
+        }
+      ]
+    })
+    assert.deepEqual(yield* codex.answer(1), [{ id: 1, result: { answers: {} } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.ok(!events.some((e) => e.type === "question_requested"))
+    assert.deepEqual(
+      updates(events).flatMap((u) => (u.sessionUpdate === "notice" ? [u.title] : [])),
+      ["Codex asked for an approval or an install as a question, which Kunkodo declined"]
+    )
   })
 )
 
@@ -930,6 +1236,37 @@ running("other threads' and other turns' ends do not end this turn", (codex, ses
     assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
   })
 )
+
+test("a question can be withdrawn before turn/start replies", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    codex.replies["turn/start"] = () => {
+      codex.ask(2, "item/tool/requestUserInput", {
+        turnId: "new",
+        itemId: "batch",
+        questions: [
+          {
+            id: "color",
+            question: "Which color?",
+            header: "Color",
+            options: null,
+            isOther: true,
+            isSecret: false
+          }
+        ]
+      })
+      codex.print({ method: "serverRequest/resolved", params: { threadId: thread, requestId: 2 } })
+      return { result: { turn: { id: "new" } } }
+    }
+    yield* session.startTurn(turn)
+    codex.complete("completed", undefined, "new")
+    const events = yield* untilEnd(session)
+    assert.deepEqual(
+      events.filter((e) => e.type.startsWith("question")).map((e) => e.type),
+      ["question_requested", "question_withdrawn"]
+    )
+    assert.ok(!codex.received.some((m) => m.method === undefined && m.id === 2))
+  }))
 
 test("a turn can end before Codex has said which one it is", (codex, driver) =>
   Effect.gen(function* () {
@@ -1973,7 +2310,7 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
       "features.goals": false,
       "agents.enabled": false,
       "features.multi_agent_v2": false,
-      "tools.experimental_request_user_input.enabled": false,
+      "features.default_mode_request_user_input": true,
       "features.exec_permission_approvals": false,
       "features.request_permissions_tool": false,
       "shell_environment_policy.set.MARK": "mark-1"

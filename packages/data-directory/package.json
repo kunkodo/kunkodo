@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/DataDirectory.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -16,6 +16,7 @@
     "env-paths": "4.0.0"
   },
   "devDependencies": {
+    "@effect/platform-node": "4.2.1",
     "@effect/vitest": "4.2.1",
     "@types/node": "24.19.5",
     "typescript": "7.0.2",

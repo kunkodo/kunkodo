@@ -1,0 +1,16 @@
+interface:
+  display_name: "Reduce accessibility violations"
+  short_description: "Rank the accessibility violations a project still has, worst first, and fix them one rule at a time."
+  brand_color: "#FF4785"
+  default_prompt: "Show me the worst accessibility violations left on our default branch in Chromatic."
+
+policy:
+  # Safe to trigger implicitly: the rankings are read-only, and a fix is
+  # pushed only when the person asks for the push or says yes to it.
+  allow_implicit_invocation: true
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "chromatic"
+      description: "Chromatic MCP server: a project's accessibility rule violations by branch."

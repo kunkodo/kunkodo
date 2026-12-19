@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts"
 import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { endingSession } from "./support/LiveCleanUp.ts"
-import { newSessionId } from "./support/LiveAgent.ts"
+import { isCodeQuestion, newSessionId } from "./support/LiveAgent.ts"
 import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
 import { processesIn } from "./support/Processes.ts"
 
@@ -144,6 +144,24 @@ it.live("the clean-up deletes the test's threads, and no other that Codex lists"
     assert.deepStrictEqual(readdirSync(sessions).toSorted(), ["engineer.jsonl", "own.jsonl"])
   })
 )
+
+it("only the expected question can receive the live test code", () => {
+  const q = {
+    question: "Which test code?",
+    header: "Code",
+    allowOther: true,
+    multiSelect: false,
+    options: [
+      { label: "Red", description: "" },
+      { label: "Blue", description: "" }
+    ]
+  }
+  assert.isTrue(isCodeQuestion([q]))
+  assert.isFalse(isCodeQuestion([q, q]))
+  assert.isFalse(isCodeQuestion([{ ...q, question: "Something else?" }]))
+  assert.isFalse(isCodeQuestion([{ ...q, options: [] }]))
+  assert.isFalse(isCodeQuestion([{ ...q, allowOther: false }]))
+})
 
 const allowed = (command: string, change: object = {}) =>
   isShellCall(
