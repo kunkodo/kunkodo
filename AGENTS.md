@@ -146,3 +146,10 @@ in the package's `e2e/`, and what they share is in `e2e/support/`. Test Effect
 code with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake
 layers for services instead of real processes, databases or network. Use
 `TestClock` rather than real waits.
+
+## Chromatic
+
+This repository is tested by Chromatic. After pushing UI changes, wait for the
+Chromatic build for that commit as the Chromatic MCP's instructions say, and
+before saying a branch can merge, check it is ready in Chromatic. If the
+Chromatic tools are missing, tell the person to sign in to the Chromatic MCP.
