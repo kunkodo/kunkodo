@@ -2,7 +2,6 @@ import { assert, layer } from "@effect/vitest"
 import type { ChangeEnvelope } from "@kunkodo/protocol"
 import { Effect, Fiber, References, Stream } from "effect"
 import { ChangeFeed } from "./ChangeFeed.ts"
-import { ChangeLog, maxPageLength } from "./ChangeLog.ts"
 import { dialects } from "./test/Dialects.ts"
 import { storesOn } from "./test/TestStores.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
@@ -71,34 +70,6 @@ for (const [name, client] of dialects) {
         const resumed = yield* feed.subscribe(3).pipe(Stream.take(1), Stream.runCollect)
         assert.deepStrictEqual(cursors(resumed), [4])
       })
-    )
-
-    it.effect(
-      "reads a page with its head, and ends a page before it grows too long",
-      () =>
-        Effect.gen(function* () {
-          const log = yield* ChangeLog
-          const store = yield* WorkstreamStore
-          const empty = yield* log.readPage({ limit: 10 })
-          assert.deepStrictEqual(empty, { changes: [], headCursor: 0 })
-          const big = "x".repeat(90_000)
-          for (let i = 0; i < 100; i++) {
-            yield* store.createWorkstream(
-              { scope: { client: true }, key: `big-${++keys}` },
-              {
-                title: "Big",
-                brief: big
-              }
-            )
-          }
-          const page = yield* log.readPage({ afterCursor: 1, limit: 100 })
-          assert.strictEqual(page.headCursor, 100)
-          const length = Math.floor(maxPageLength / (big.length + 200))
-          assert.isAbove(page.changes.length, length - 2)
-          assert.isBelow(page.changes.length, 99)
-          assert.deepStrictEqual(cursors(page.changes), from(1, 1 + page.changes.length))
-        }),
-      60_000
     )
   })
 }

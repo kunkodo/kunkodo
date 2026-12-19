@@ -9,7 +9,7 @@ const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.
 
 // The same migrations, on both of the Coordinator's dialects.
 for (const [name, client] of dialects) {
-  layer(client, { timeout: 30_000 })(name, (it) => {
+  layer(client, { buildPerTest: true, timeout: 30_000 })(name, (it) => {
     it.effect("applies every migration once", () =>
       Effect.gen(function* () {
         assert.deepStrictEqual(yield* runMigrations, [[1, "workstreams"]])
@@ -27,8 +27,9 @@ for (const [name, client] of dialects) {
       })
     )
 
-    it.effect("refuses to change or delete an entry or a change", () =>
+    it.effect("refuses to change, replace, delete or truncate an entry or a change", () =>
       Effect.gen(function* () {
+        yield* runMigrations
         const sql = yield* SqlClient.SqlClient
         yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1700000000000, '{}')`
         yield* sql`
@@ -43,7 +44,34 @@ for (const [name, client] of dialects) {
           sql`UPDATE entries SET entry_json = '[]'`,
           sql`DELETE FROM entries`,
           sql`UPDATE changes SET change_json = '[]'`,
-          sql`DELETE FROM changes`
+          sql`DELETE FROM changes`,
+          ...sql.onDialectOrElse({
+            pg: () => [
+              sql`TRUNCATE entries`,
+              sql`TRUNCATE changes CASCADE`,
+              sql`
+                INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')
+                ON CONFLICT (cursor) DO UPDATE SET change_json = excluded.change_json
+              `,
+              sql`
+                INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+                VALUES ('e', 'w', 'note', 1, '[]')
+                ON CONFLICT (id) DO UPDATE SET entry_json = excluded.entry_json
+              `
+            ],
+            orElse: () => [
+              sql`INSERT OR REPLACE INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')`,
+              sql`
+                INSERT OR REPLACE INTO entries (id, workstream_id, kind, cursor, entry_json)
+                VALUES ('e', 'w', 'note', 1, '[]')
+              `,
+              sql`
+                INSERT OR REPLACE INTO entries (id, workstream_id, kind, cursor, entry_json)
+                VALUES ('other', 'w', 'note', 1, '[]')
+              `,
+              sql`REPLACE INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')`
+            ]
+          })
         ]) {
           const error = yield* Effect.flip(statement)
           assert.match(String(error.reason.cause), /rows are never changed/)

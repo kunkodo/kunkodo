@@ -7,7 +7,7 @@ import {
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
+import { SessionId, WorkstreamId } from "./Ids.ts"
 import { StoreError } from "./ManagerErrors.ts"
 import {
   Attachment,
@@ -17,7 +17,8 @@ import {
   ChangeRange,
   Entry,
   KnownWorkstreamStage,
-  Link,
+  Links,
+  CoordinatorIdempotencyKey,
   Markdown,
   PersonEntryInput,
   Workstream,
@@ -40,8 +41,8 @@ const UpdateWorkstreamPayload = Schema.Struct({
   title: Schema.optionalKey(WorkstreamTitle),
   brief: Schema.optionalKey(Markdown),
   stage: Schema.optionalKey(KnownWorkstreamStage),
-  links: Schema.optionalKey(Schema.Array(Link)),
-  idempotencyKey: IdempotencyKey
+  links: Schema.optionalKey(Links),
+  idempotencyKey: CoordinatorIdempotencyKey
 }).check(
   Schema.makeFilter(
     ({ title, brief, stage, links }) =>
@@ -77,8 +78,8 @@ const WorkstreamRpcs = RpcGroup.make(
       title: WorkstreamTitle,
       brief: Schema.optionalKey(Markdown),
       stage: Schema.optionalKey(KnownWorkstreamStage),
-      links: Schema.optionalKey(Schema.Array(Link)),
-      idempotencyKey: IdempotencyKey
+      links: Schema.optionalKey(Links),
+      idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ workstream: Workstream, ...Logged }),
     error: Schema.Union([IdempotencyKeyReused, StoreError])
@@ -102,7 +103,7 @@ const WorkstreamRpcs = RpcGroup.make(
     payload: {
       workstreamId: WorkstreamId,
       entry: PersonEntryInput,
-      idempotencyKey: IdempotencyKey
+      idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ entry: Entry, ...Logged }),
     error: Schema.Union([
@@ -120,12 +121,16 @@ const SessionRpcs = RpcGroup.make(
   // (`ManagerCoordinatorRpcs`). In the workstream already, it changes nothing
   // and answers with the cursor that attached it.
   Rpc.make("AttachSession", {
-    payload: { sessionId: SessionId, workstreamId: WorkstreamId, idempotencyKey: IdempotencyKey },
+    payload: {
+      sessionId: SessionId,
+      workstreamId: WorkstreamId,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
     success: Schema.Struct({ attachment: Attachment, ...Logged }),
     error: Schema.Union([WorkstreamNotFound, IdempotencyKeyReused, StoreError])
   }),
   Rpc.make("DetachSession", {
-    payload: { sessionId: SessionId, idempotencyKey: IdempotencyKey },
+    payload: { sessionId: SessionId, idempotencyKey: CoordinatorIdempotencyKey },
     success: Schema.Struct(Logged),
     error: Schema.Union([SessionNotAttached, IdempotencyKeyReused, StoreError])
   }),

@@ -96,6 +96,16 @@ export const migrations = Migrator.fromRecord({
             CREATE TRIGGER entries_immutable BEFORE UPDATE OR DELETE ON entries
             FOR EACH ROW EXECUTE FUNCTION refuse_change()
           `
+          // TRUNCATE fires no row trigger. `INSERT … ON CONFLICT DO UPDATE`
+          // fires the UPDATE one above.
+          yield* sql`
+            CREATE TRIGGER changes_no_truncate BEFORE TRUNCATE ON changes
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_truncate BEFORE TRUNCATE ON entries
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()
+          `
         }),
       orElse: () =>
         Effect.gen(function* () {
@@ -113,6 +123,19 @@ export const migrations = Migrator.fromRecord({
           `
           yield* sql`
             CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries
+            BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
+          `
+          // `INSERT OR REPLACE` deletes the row it conflicts with without
+          // firing a DELETE trigger (unless recursive triggers are on), so an
+          // insert that would conflict is refused before it gets that far.
+          yield* sql`
+            CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
+            WHEN EXISTS (SELECT 1 FROM changes WHERE cursor = NEW.cursor)
+            BEGIN SELECT RAISE(ABORT, 'changes rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_replace BEFORE INSERT ON entries
+            WHEN EXISTS (SELECT 1 FROM entries WHERE id = NEW.id OR cursor = NEW.cursor)
             BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
           `
         })

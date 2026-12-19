@@ -9,16 +9,17 @@ import {
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
+import { SessionId, WorkstreamId } from "./Ids.ts"
 import { StoreError } from "./ManagerErrors.ts"
-import { DisplayName } from "./Session.ts"
 import {
   AgentEntryInput,
+  AgentName,
   Attachment,
   ChangeCursor,
   Entry,
   EntrySession,
-  Link,
+  Links,
+  CoordinatorIdempotencyKey,
   Markdown,
   Workstream,
   WorkstreamTitle
@@ -80,10 +81,10 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   Rpc.make("WriteSessionEntry", {
     payload: {
       session: EntrySession,
-      agent: DisplayName,
+      agent: AgentName,
       workstreamId: WorkstreamId,
       entry: AgentEntryInput,
-      idempotencyKey: IdempotencyKey
+      idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ entry: Entry, ...Logged }),
     error: Schema.Union([
@@ -102,17 +103,22 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       sessionId: SessionId,
       title: WorkstreamTitle,
       brief: Schema.optionalKey(Markdown),
-      links: Schema.optionalKey(Schema.Array(Link)),
-      idempotencyKey: IdempotencyKey
+      links: Schema.optionalKey(Links),
+      idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Started,
     error: Schema.Union([SessionAlreadyAttached, IdempotencyKeyReused, StoreError])
   }),
   // Attaches a session that is starting now, and is in no workstream, to an
   // existing workstream, as the client asked when it created the session. A
-  // workstream in the backlog or done becomes active.
+  // workstream in the backlog or done becomes active. Part of creating a
+  // session: only the Agent Manager calls it, never for an agent (0013).
   Rpc.make("AttachStartedSession", {
-    payload: { sessionId: SessionId, workstreamId: WorkstreamId, idempotencyKey: IdempotencyKey },
+    payload: {
+      sessionId: SessionId,
+      workstreamId: WorkstreamId,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
     success: Started,
     error: Schema.Union([
       WorkstreamNotFound,

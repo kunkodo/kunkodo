@@ -36,8 +36,11 @@ migrations that the tests run on SQLite and on PGlite:
   exclusive lock on `changes`, so writes run one at a time there as they do on
   SQLite.
 - **Entries and changes are never updated or deleted.** The store has no such
-  method, and triggers refuse it on both dialects (a `RAISE(ABORT)` trigger on
-  SQLite, a PL/pgSQL one on Postgres).
+  method, and triggers refuse it on both dialects: on SQLite, `RAISE(ABORT)`
+  triggers on UPDATE and DELETE, and on an INSERT that would conflict with an
+  existing row, since `INSERT OR REPLACE` deletes without firing a DELETE
+  trigger; on Postgres, a PL/pgSQL trigger on UPDATE and DELETE (which also
+  catches `ON CONFLICT DO UPDATE`) and on TRUNCATE.
 - **Idempotency keys are scoped:** the engineer's writes share one scope, and
   each session has its own. A key is checked first, inside the write's
   transaction, and stored with the first call's answer, which a retry gets

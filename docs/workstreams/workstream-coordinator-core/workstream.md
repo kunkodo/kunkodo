@@ -98,11 +98,12 @@ Recorded as the epic goes, for the operator's review at the end:
   client is left to talk to; and a desktop test against an Agent Manager that
   answers with them (0009).
 - **Importing the markdown records** into the operator's Coordinator, in a pull
-  request after this epic: how the script writes into the Coordinator, and the
-  old sessions' Claude Code transcripts imported as Kunkodo sessions, decided
-  there first (0002). The transcripts are backed up in
-  `~/kunkodo-transcript-backup/`; epic 2's is to be copied again once its
-  session ends.
+  request after this epic: how the script writes into the Coordinator, how it
+  carries the records' references across workstreams, which the Coordinator
+  refuses for new entries (0013), and the old sessions' Claude Code transcripts
+  imported as Kunkodo sessions, decided there first (0002). The transcripts are
+  backed up in `~/kunkodo-transcript-backup/`; epic 2's is to be copied again
+  once its session ends.
 - **A backup command for the Coordinator,** a consistent copy of its database
   through SQLite's `backup()`, since once the markdown is deleted that file is
   the only copy of the record.

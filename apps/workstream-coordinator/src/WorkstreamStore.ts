@@ -110,10 +110,11 @@ const workstreamColumns = (sql: SqlClient.SqlClient) => sql`
  *
  * Every write runs in a transaction of its own, which also appends its changes
  * to the log and records its idempotency key, and returns once that is
- * committed, having woken the feed's subscribers. A retry with a key already
+ * committed. The feed's subscribers are woken after the commit, through
+ * `sql.afterCommit`. A retry with a key already
  * used in its scope writes nothing and answers as the first call did. The
  * key is checked first, so a retry is answered even when the call would now
- * fail. Writes cannot be interrupted between the commit and the wake.
+ * fail.
  *
  * Entries are only ever inserted. A review's targets, and a decision's
  * `supersedes`, must be decisions already in the same workstream.
@@ -379,12 +380,17 @@ export class WorkstreamStore extends Context.Service<
         const json = Schema.fromJsonString(response)
         const scoped = { scope: scopeName(scope), key }
         return Effect.gen(function* () {
+          // Registered first, so that a retry wakes the feed too: should the
+          // first call's wake have been lost, a subscriber still reads on.
+          // It runs only once the transaction has committed, even if
+          // releasing the connection then fails.
+          yield* sql.afterCommit(feed.wake)
           const found = yield* findKey(scoped)
           if (Option.isSome(found)) {
             if (found.value.operation !== operation) {
               return yield* new IdempotencyKeyReused({ operation: found.value.operation })
             }
-            return { value: yield* Schema.decodeEffect(json)(found.value.response), fresh: false }
+            return yield* Schema.decodeEffect(json)(found.value.response)
           }
           const value = yield* write
           yield* insertKey({
@@ -392,14 +398,8 @@ export class WorkstreamStore extends Context.Service<
             operation,
             response: yield* Schema.encodeEffect(json)(value)
           })
-          return { value, fresh: true }
-        }).pipe(
-          committed,
-          Effect.tap(({ fresh }) => (fresh ? feed.wake : Effect.void)),
-          Effect.map(({ value }) => value),
-          Effect.uninterruptible,
-          Effect.withSpan(`WorkstreamStore.${operation}`)
-        )
+          return value
+        }).pipe(committed, Effect.uninterruptible, Effect.withSpan(`WorkstreamStore.${operation}`))
       }
 
       const requireWorkstream = Effect.fnUntraced(function* (workstreamId: WorkstreamId) {

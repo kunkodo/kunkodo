@@ -1,14 +1,22 @@
 import { Schema } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
-import { EntryId, SessionId, WorkstreamId } from "./Ids.ts"
+import { EntryId, IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
 import { DisplayName, Timestamp } from "./Session.ts"
 
 // Workstreams, their entries and the sessions in them, as the Workstream
 // Coordinator keeps them (workstream-coordinator-core 0001, 0010).
 
 // UTF-8 cannot hold an unpaired surrogate, so a TEXT column and the JSON in the
-// change log would differ.
-const wellFormed = Schema.isPattern(/^[^\uD800-\uDFFF]*$/u)
+// change log would differ. Postgres cannot hold NUL in TEXT at all.
+const noLoneSurrogate = /^[^\uD800-\uDFFF]*$/u
+const wellFormed = Schema.makeFilter(
+  (text: string) =>
+    (noLoneSurrogate.test(text) && !text.includes("\u0000")) ||
+    "Expected text with no unpaired surrogate and no NUL"
+)
+
+/** The most links on a workstream or a decision, and ids in a reference list. */
+export const maxListLength = 100
 
 /** The most UTF-16 code units in one text of an entry or a brief. */
 export const maxTextLength = 100_000
@@ -17,7 +25,16 @@ export const maxTextLength = 100_000
 export const Markdown = Schema.String.check(wellFormed, Schema.isMaxLength(maxTextLength))
 export const NonEmptyMarkdown = Markdown.check(Schema.isNonEmpty())
 
-export const WorkstreamTitle = DisplayName.check(Schema.isMaxLength(200))
+export const WorkstreamTitle = DisplayName.check(wellFormed, Schema.isMaxLength(200))
+
+/** The name an agent writes under, as the Agent Manager gives it. */
+export const AgentName = DisplayName.check(wellFormed, Schema.isMaxLength(200))
+
+/**
+ * An idempotency key for the Coordinator: the shared key, without NUL, which
+ * Postgres cannot store.
+ */
+export const CoordinatorIdempotencyKey = IdempotencyKey.check(wellFormed)
 
 /**
  * A link to the work something concerns: a URL, or a path in a repository.
@@ -29,6 +46,8 @@ export const Link = Schema.Struct({
   label: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(200)))
 })
 export type Link = typeof Link.Type
+
+export const Links = Schema.Array(Link).check(Schema.isMaxLength(maxListLength))
 
 /** What a client may set a workstream's stage to. */
 export const KnownWorkstreamStage = Schema.Literals(["backlog", "active", "done"])
@@ -43,7 +62,7 @@ export const Workstream = Schema.Struct({
   title: WorkstreamTitle,
   brief: Markdown,
   stage: WorkstreamStage,
-  links: Schema.Array(Link),
+  links: Links,
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
@@ -52,7 +71,7 @@ export type Workstream = typeof Workstream.Type
 /** Who wrote an entry. The engineer is a person; an agent is named by its kind. */
 export const Author = Schema.Struct({
   type: openEnum(["person", "agent"]),
-  name: DisplayName
+  name: DisplayName.check(wellFormed)
 })
 export type Author = typeof Author.Type
 
@@ -78,10 +97,10 @@ const decisionFields = {
   optionsRejected: Markdown,
   rationale: NonEmptyMarkdown,
   // How far the source of an externally informed decision is trusted.
-  sourceTrust: Schema.optionalKey(Schema.NonEmptyString.check(wellFormed)),
+  sourceTrust: Schema.optionalKey(Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200))),
   needsReview: Schema.Boolean,
-  supersedes: Schema.Array(EntryId).check(distinct),
-  links: Schema.Array(Link)
+  supersedes: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
+  links: Links
 }
 
 const trustedSource = Schema.makeFilter(
@@ -105,7 +124,7 @@ const KnownVerdict = Schema.Literals(["approve", "dispute"])
 
 const reviewFields = {
   type: Schema.Literal("review"),
-  targets: Schema.NonEmptyArray(EntryId).check(distinct),
+  targets: Schema.NonEmptyArray(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
   text: Markdown
 }
 const Review = Schema.Struct({ ...reviewFields, verdict: openEnum(KnownVerdict.literals) })

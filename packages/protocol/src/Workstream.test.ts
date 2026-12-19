@@ -4,6 +4,7 @@ import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   AgentEntryInput,
   ChangeEnvelope,
+  CoordinatorIdempotencyKey,
   Entry,
   EntryId,
   PersonEntryInput,
@@ -126,13 +127,19 @@ describe("Workstream schemas", () => {
         { ...decision, supersedes: [otherId, otherId] },
         { type: "review", verdict: "approve", targets: [], text: "" },
         { type: "unknown", raw: { type: "x" } },
-        { type: "note", text: "half \uD83D a pair" }
+        { type: "note", text: "half \uD83D a pair" },
+        { type: "note", text: "a \u0000 that Postgres cannot store" },
+        { ...decision, authority: "externally-informed", sourceTrust: "x".repeat(201) },
+        { ...decision, links: Array.from({ length: 101 }, () => ({ target: "x" })) }
       ]) {
         yield* assertRejected(Entry, { ...entry, body })
       }
       yield* assertRejected(Entry, { ...entry, session: { id: sessionId, turn: 0 } })
       yield* assertRejected(Workstream, { ...workstream, title: "" })
       yield* assertRejected(Workstream, { ...workstream, title: "x".repeat(201) })
+      yield* assertRejected(Workstream, { ...workstream, title: "nul\u0000" })
+      yield* assertRejected(CoordinatorIdempotencyKey, "key\u0000")
+      yield* assertRoundTrip(CoordinatorIdempotencyKey, "key-1")
     })
   )
 
