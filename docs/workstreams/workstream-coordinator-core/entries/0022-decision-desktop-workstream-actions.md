@@ -29,12 +29,29 @@ latest intent. Creates and entries show as pending actions until the Coordinator
 assigns their ids and records their content. Approving and disputing send an
 ordinary review. Attach and move use the same operation.
 
-An accepted write confirms against its own committed row and change cursor. A
-detach confirms against the row that records that session's removal. If the feed
-is lost, the affected row is superseded, or no confirmation arrives within 15
-seconds, the write can return sent but unconfirmed. A lost RPC reply preserves
-the key for the engineer to retry. A late reply can settle its own action, with
-newer pending choices left in place.
+An accepted write confirms against its own committed row and change cursor. If
+that row is already past the answer's cursor on the validated log, the write is
+confirmed at once: the row recorded it and has moved on since. That covers a
+late reply after a newer change to the same row, a detach followed by an
+attachment of the same session, and an idempotent retry that answers with an
+edit made before a later one. Entries never change, so an entry confirms only at
+its own cursor. If the feed is lost while the write is pending or no
+confirmation arrives within 15 seconds, the answer is sent but unconfirmed. A
+late reply settles its own action while newer pending choices stay in place.
+
+A failed call says whether the Coordinator definitely rejected it (one of the
+RPC's own errors, such as `WorkstreamNotFound`, `IdempotencyKeyReused` or
+`StoreError`) or the reply is unconfirmed (the connection failed with no
+answer). The UI offers a retry, with the original input and key, only for an
+unconfirmed reply.
+
+After `CreateSession`, membership is read from the attachment feed with the
+reply in hand. An `attached` reply is unknown until the feed has reached its
+cursor, then shows the session's current attachment. A failure that definitely
+wrote nothing (`token`, `challenge`, `listener`, `workstream_not_found`,
+`coordinator_rejected`) or no workstream choice is not attached unless the feed
+shows otherwise. `unconfirmed`, `session_already_attached`, and unfamiliar
+reasons or outcomes stay unknown until the feed shows the session (0016).
 
 The New Session form includes its workstream choice in the creation key's input
 and sends it alongside the first prompt. The picker in step 7 supplies the

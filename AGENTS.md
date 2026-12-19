@@ -12,16 +12,17 @@ A pnpm workspace (decision 0025):
 
 - `apps/agent-manager`: the per-machine service. Clients prove that they have
   its token to connect. It serves a browser one page, which says that it runs.
-- `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
-  the rest of the repository (Apache-2.0).
+- `apps/workstream-coordinator`: the shared service. Clients prove that they
+  have its own token, separate from the Agent Manager's. **FSL-1.1-ALv2**,
+  unlike the rest of the repository (Apache-2.0).
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
-  bundle of `packages/ui`. Its page is the Agent Manager's client; its main
-  process starts the Agent Manager, hands the page the token and keeps the
-  SQLite cache.
+  bundle of `packages/ui`. Its main process starts the Agent Manager and
+  Workstream Coordinator, hands the page each service's token and keeps the
+  SQLite cache. The page connects directly to both services.
 - `apps/mobile`: the Expo phone app.
 - `packages/protocol`: Effect Schemas and the RPC groups.
 - `packages/data-directory`: where the services keep their data (decision 0031),
-  and the file with the Agent Manager's client token. Node-only.
+  and the files with the local services' client tokens. Node-only.
 - `packages/local-server`: what both services share to listen on this machine
   (workstream-coordinator-core 0009): the guard and its proofs, the loopback
   listener, the exclusive SQLite lock and `Shutdown`. Node-only.

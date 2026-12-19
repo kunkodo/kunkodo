@@ -8,6 +8,7 @@ import { Clock, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
 import { type Rpc, type RpcGroup, RpcTest } from "effect/rpc"
 import { CoordinatorClient } from "../CoordinatorClient.ts"
 import { workstreamClientFromRuntime } from "../WorkstreamClient.ts"
+import type { Coordinator } from "../WorkstreamCollections.ts"
 import type { WrapCollection } from "../Feed.ts"
 
 type Handlers = {
@@ -60,11 +61,20 @@ export const coordinatorLog = () => {
 export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   log: ReturnType<typeof coordinatorLog>,
   handlers: Partial<Handlers> = {},
-  wrap?: WrapCollection
+  wrap?: WrapCollection,
+  // Client-side calls in place of the real ones, such as one whose reply is
+  // lost after the server answered.
+  intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({})
 ) {
   const clock = yield* Clock.Clock
   const runtime = ManagedRuntime.make(
-    Layer.effect(CoordinatorClient, RpcTest.makeClient(ClientCoordinatorRpcs)).pipe(
+    Layer.effect(
+      CoordinatorClient,
+      Effect.map(RpcTest.makeClient(ClientCoordinatorRpcs), (rpc): Coordinator => ({
+        ...rpc,
+        ...intercept(rpc)
+      }))
+    ).pipe(
       Layer.provide(
         ClientCoordinatorRpcs.toLayer({
           Health: unused,

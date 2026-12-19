@@ -1,10 +1,16 @@
 import {
   Attachment,
+  type CreatedSession,
   Entry,
   type EntryId,
+  IdempotencyKeyReused,
+  InvalidDecisionReference,
+  SessionNotAttached,
+  StoreError,
   type SessionId,
   Workstream,
-  type WorkstreamId
+  type WorkstreamId,
+  WorkstreamNotFound
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
@@ -60,12 +66,50 @@ export class WorkstreamActionFailed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorkstreamActionFailed", {
   idempotencyKey: Schema.String,
+  outcome: Schema.Literals(["rejected", "reply-unconfirmed"]),
   cause: Schema.Unknown
 }) {}
+
+const isRejection = Schema.is(
+  Schema.Union([
+    IdempotencyKeyReused,
+    InvalidDecisionReference,
+    SessionNotAttached,
+    StoreError,
+    WorkstreamNotFound
+  ])
+)
 
 const sameWorkstream = Schema.toEquivalence(Workstream)
 const sameEntry = Schema.toEquivalence(Entry)
 const sameAttachment = Schema.toEquivalence(Attachment)
+
+type ProjectionState = Store<{
+  readonly status: FeedStatus
+  readonly position: { readonly last: { readonly cursor: number } } | null | undefined
+}>
+
+function showsWrite<Row extends { readonly cursor: number }>(
+  row: Row | undefined,
+  cursor: number,
+  through: number,
+  matches: (row: Row) => boolean,
+  supersedable: boolean
+) {
+  return (
+    row !== undefined &&
+    row.cursor <= through &&
+    (row.cursor === cursor ? matches(row) : supersedable && row.cursor > cursor)
+  )
+}
+
+const definiteAttachmentFailures = new Set([
+  "token",
+  "challenge",
+  "listener",
+  "workstream_not_found",
+  "coordinator_rejected"
+])
 
 export function workstreamClientFromRuntime(
   runtime: CoordinatorRuntime,
@@ -93,11 +137,11 @@ export function workstreamClientFromRuntime(
     }
   }
 
-  async function run<A extends object, E>(
+  async function run<A extends { readonly cursor: number }, E>(
     action: Action,
-    state: Store<{ readonly status: FeedStatus }>,
+    state: ProjectionState,
     send: (rpc: Coordinator) => Effect.Effect<A, E>,
-    shows: (answer: A) => boolean
+    shows: (answer: A, through: number) => boolean
   ): Promise<Confirmed<A>> {
     const live = () => state.getSnapshot().status === "live"
     if (!live()) throw new FeedUnavailable()
@@ -108,10 +152,11 @@ export function workstreamClientFromRuntime(
     let accepted: { answer: A } | undefined
     let lost = false
     const check = () => {
-      if (!live()) lost = true
+      const { status, position } = state.getSnapshot()
+      if (status !== "live") lost = true
       if (accepted === undefined) return
       if (lost) confirmation.resolve("sent-but-unconfirmed")
-      else if (shows(accepted.answer)) confirmation.resolve("confirmed")
+      else if (shows(accepted.answer, position?.last.cursor ?? 0)) confirmation.resolve("confirmed")
     }
     // The feed publishes only after the collection's commit receipt. Watch
     // before dispatch, because the update can arrive ahead of the RPC reply.
@@ -131,7 +176,11 @@ export function workstreamClientFromRuntime(
         )
         .catch((cause: unknown) => {
           throw sent
-            ? new WorkstreamActionFailed({ idempotencyKey: action.input.idempotencyKey, cause })
+            ? new WorkstreamActionFailed({
+                idempotencyKey: action.input.idempotencyKey,
+                outcome: isRejection(cause) ? "rejected" : "reply-unconfirmed",
+                cause
+              })
             : cause
         })
       accepted = { answer }
@@ -152,20 +201,36 @@ export function workstreamClientFromRuntime(
     }
   }
 
-  const showsWorkstream = ({ workstream, cursor }: { workstream: Workstream; cursor: number }) => {
-    const row = workstreams.collection.get(workstream.id)
-    return row?.cursor === cursor && sameWorkstream(row, workstream)
-  }
+  const showsWorkstream = (
+    { workstream, cursor }: { workstream: Workstream; cursor: number },
+    through: number
+  ) =>
+    showsWrite(
+      workstreams.collection.get(workstream.id),
+      cursor,
+      through,
+      (row) => sameWorkstream(row, workstream),
+      true
+    )
   const writeEntry = (input: Input<"WriteEntry">) =>
     run(
       { type: "entry", input },
       entries.state,
       (rpc) => rpc.WriteEntry(input),
-      ({ entry, cursor }) => {
-        const row = entries.collection.get(entry.id)
-        return row?.cursor === cursor && sameEntry(row, entry)
-      }
+      ({ entry, cursor }, through) =>
+        showsWrite(
+          entries.collection.get(entry.id),
+          cursor,
+          through,
+          (row) => sameEntry(row, entry),
+          false
+        )
     )
+
+  const membershipAt = (sessionId: SessionId, through: number) => {
+    const row = attachments.collection.get(sessionId)
+    return row === undefined ? null : row.cursor <= through ? row : undefined
+  }
 
   return {
     workstreams: workstreams.collection,
@@ -179,8 +244,26 @@ export function workstreamClientFromRuntime(
       workstreamHistory(workstreamId, entries.collection.values()),
     /** Undefined means membership has yet to be established from the Coordinator. */
     membership(sessionId: SessionId): Attachment | null | undefined {
-      if (attachments.state.getSnapshot().status !== "live") return undefined
-      return attachments.collection.get(sessionId)?.attachment ?? null
+      const { status, position } = attachments.state.getSnapshot()
+      if (status !== "live") return undefined
+      const row = membershipAt(sessionId, position?.last.cursor ?? 0)
+      return row === null ? null : row?.attachment
+    },
+    /** Read current membership once the feed can account for the creation reply. */
+    membershipAfterCreate({
+      id,
+      workstream
+    }: Pick<CreatedSession, "id" | "workstream">): Attachment | null | undefined {
+      const { status, position } = attachments.state.getSnapshot()
+      if (status !== "live") return undefined
+      const through = position?.last.cursor ?? 0
+      if (workstream?.type === "attached" && workstream.cursor > through) return undefined
+      const row = membershipAt(id, through)
+      if (row !== null) return row?.attachment
+      if (workstream?.type === "unknown") return undefined
+      if (workstream?.type === "failed" && !definiteAttachmentFailures.has(workstream.reason))
+        return undefined
+      return null
     },
     start() {
       if (subscriptions.length > 0) return
@@ -227,24 +310,28 @@ export function workstreamClientFromRuntime(
         { type: "attach", input },
         attachments.state,
         (rpc) => rpc.AttachSession(input),
-        ({ attachment, cursor }) => {
-          const row = attachments.collection.get(input.sessionId)
-          return (
-            row?.cursor === cursor &&
-            row.attachment !== null &&
-            sameAttachment(row.attachment, attachment)
+        ({ attachment, cursor }, through) =>
+          showsWrite(
+            attachments.collection.get(input.sessionId),
+            cursor,
+            through,
+            (row) => row.attachment !== null && sameAttachment(row.attachment, attachment),
+            true
           )
-        }
       ),
     detachSession: (input: Input<"DetachSession">) =>
       run(
         { type: "detach", input },
         attachments.state,
         (rpc) => rpc.DetachSession(input),
-        ({ cursor }) => {
-          const row = attachments.collection.get(input.sessionId)
-          return row?.cursor === cursor && row.attachment === null
-        }
+        ({ cursor }, through) =>
+          showsWrite(
+            attachments.collection.get(input.sessionId),
+            cursor,
+            through,
+            (row) => row.attachment === null,
+            true
+          )
       )
   }
 }

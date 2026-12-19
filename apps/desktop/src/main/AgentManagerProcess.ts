@@ -37,8 +37,9 @@ export type Spawn = (
 ) => ChildProcess
 
 /**
- * What the Agent Manager is started with: this app's environment, without
- * Electron's own settings for this process, and with its data root and port,
+ * What a local service is started with: this app's environment, without
+ * Electron's own settings for this process or an inherited Agent Manager port
+ * (only the Agent Manager is given one), and with its data root and ports,
  * and the PATH that the packaged app found for it (`LoginShellPath.ts`).
  * `ELECTRON_RUN_AS_NODE` makes Electron's binary a plain Node, the one that
  * Electron bundles (decision 0025).
@@ -55,7 +56,12 @@ export const environmentFor = (
 ): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const [name, value] of Object.entries(environment)) {
-    if (value === undefined || name.startsWith("ELECTRON_")) continue
+    if (
+      value === undefined ||
+      name.startsWith("ELECTRON_") ||
+      name === "KUNKODO_AGENT_MANAGER_PORT"
+    )
+      continue
     kept[name] = value
   }
   return {

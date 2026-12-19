@@ -182,6 +182,20 @@ describe("AgentManagerProcess", () => {
     )
   })
 
+  it("gives the Coordinator its own port and drops the inherited Agent Manager port", () => {
+    assert.deepStrictEqual(
+      environmentFor(
+        { KUNKODO_AGENT_MANAGER_PORT: "7420", KUNKODO_COORDINATOR_PORT: "7430" },
+        { dataRoot: "/data", service: "workstream-coordinator", port: 7431, coordinatorPort: 7431 }
+      ),
+      {
+        ELECTRON_RUN_AS_NODE: "1",
+        KUNKODO_DATA_DIR: "/data",
+        KUNKODO_COORDINATOR_PORT: "7431"
+      }
+    )
+  })
+
   it("runs it through bash on Linux, to close what Electron left open", () => {
     const linux = launcherFor("linux", "/bin/bash", "/opt/Kunkodo/kunkodo", "/opt/am/main.js")
     assert.strictEqual(linux.command, "/bin/bash")
