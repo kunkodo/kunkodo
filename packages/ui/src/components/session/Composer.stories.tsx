@@ -174,20 +174,74 @@ export const FailedWhileAway = meta.story({
   render: (args) => <LeaveAndReturn {...args} />,
   async play({ canvas, userEvent }) {
     lost.mockClear()
-    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "The first{Enter}")
+    const field = () => canvas.getByRole("textbox", { name: "Prompt" })
+    await userEvent.type(field(), "The first{Enter}")
+    // Still sending on return: the prompt sent cannot be edited under its key.
     await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
     await userEvent.click(canvas.getByRole("button", { name: "Return" }))
-    // The prompt sent cannot be edited under its key.
-    const field = canvas.getByRole("textbox", { name: "Prompt" })
-    await userEvent.type(field, " and more")
-    await expect(field).toHaveValue("The first")
+    await userEvent.type(field(), " and more")
+    await expect(field()).toHaveValue("The first")
+    // It fails while the engineer is away again.
+    await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
     const key = lost.mock.calls[0]?.[0].idempotencyKey ?? ""
     failing?.reject(new PromptFailed({ cause: { _tag: "RpcClientError" }, idempotencyKey: key }))
-    await userEvent.click(await canvas.findByRole("button", { name: "Retry prompt" }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.click(canvas.getByRole("button", { name: "Return" }))
+    await expect(await canvas.findByRole("alert")).toHaveTextContent("Could not send the prompt.")
+    await expect(field()).toHaveValue("The first")
+    await userEvent.click(canvas.getByRole("button", { name: "Retry prompt" }))
     // The same text under the same key: nothing new hides behind a key already used.
     await expect(lost).toHaveBeenLastCalledWith({
       prompt: [{ type: "text", text: "The first" }],
       idempotencyKey: key
     })
+  }
+})
+
+const rejected = fn(async (_input: { idempotencyKey: string }) => {
+  throw new PromptFailed({ cause: { _tag: "RpcClientError" }, idempotencyKey: "first-key" })
+})
+
+export const EditAsNewPrompt = meta.story({
+  args: { onPrompt: rejected },
+  async play({ canvas, userEvent }) {
+    rejected.mockClear()
+    const field = canvas.getByRole("textbox", { name: "Prompt" })
+    await userEvent.type(field, "First{Enter}")
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit as new prompt" }))
+    await userEvent.type(field, " and second{Enter}")
+    // A changed prompt is a new one: a key of its own, never the first's.
+    await waitFor(() => expect(rejected).toHaveBeenCalledTimes(2))
+    const [first, second] = rejected.mock.calls.map(([input]) => input.idempotencyKey)
+    await expect(second).not.toBe(first)
+    await expect(rejected).toHaveBeenLastCalledWith({
+      prompt: [{ type: "text", text: "First and second" }],
+      idempotencyKey: second
+    })
+  }
+})
+
+let accepting:
+  | PromiseWithResolvers<{ confirmation: "sent-but-unconfirmed"; messageId: UserMessageId }>
+  | undefined
+const accepted = fn(() => {
+  accepting = Promise.withResolvers()
+  return accepting.promise
+})
+
+export const UnconfirmedWhileAway = meta.story({
+  args: { onPrompt: accepted },
+  render: (args) => <LeaveAndReturn {...args} />,
+  async play({ canvas, userEvent }) {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Seen later{Enter}")
+    await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
+    accepting?.resolve({ confirmation: "sent-but-unconfirmed", messageId: sentId })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.click(canvas.getByRole("button", { name: "Return" }))
+    // Sent, and still not in the transcript: the box says so on return.
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
+    await expect(canvas.getByRole("status")).toHaveTextContent(
+      "Prompt sent; waiting for the transcript to show it."
+    )
   }
 })

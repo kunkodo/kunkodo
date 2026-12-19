@@ -274,8 +274,14 @@ export function SettingsPage() {
         )
       }
       onSetDefaultMode={async (agent, mode) => {
+        const { queryKey } = agentDefaultsQuery(client, agent)
+        // No read of the defaults that began before the answer may land after
+        // it: one under way now, or started while the save runs, is cancelled,
+        // and the answer is the defaults from then on.
+        await queryClient.cancelQueries({ queryKey })
         const updated = await client.setAgentDefaultMode({ agent, mode })
-        queryClient.setQueryData(agentDefaultsQuery(client, agent).queryKey, updated)
+        await queryClient.cancelQueries({ queryKey })
+        queryClient.setQueryData(queryKey, updated)
       }}
     />
   )

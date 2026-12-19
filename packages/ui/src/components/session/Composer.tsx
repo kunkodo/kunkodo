@@ -17,6 +17,8 @@ type Confirmation = "confirmed" | "sent-but-unconfirmed"
  */
 export interface Outbox {
   readonly text: string
+  /** A prompt accepted but not yet seen in the transcript: its message id, or its key. */
+  readonly unconfirmed?: string
   readonly pending?: {
     readonly text: string
     readonly key: string
@@ -59,7 +61,6 @@ export function Composer({
   const text = pending?.text ?? outbox.text
   const sending = pending?.state === "sending"
   const failure = pending?.state === "failed" ? pending : undefined
-  const [unconfirmed, setUnconfirmed] = useState<string>()
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string>()
   const input = useRef<HTMLTextAreaElement>(null)
@@ -70,16 +71,19 @@ export function Composer({
     // A retry is the same prompt: the same text, under the same key.
     const key = failure?.key ?? crypto.randomUUID()
     const sent = text
-    setUnconfirmed(undefined)
     setOutbox({ text: "", pending: { text: sent, key, state: "sending" } })
     /** Applies the answer to this prompt only, wherever the engineer is now. */
     const settle = (next: (current: Outbox) => Outbox) =>
       setOutbox((current) => (current.pending?.key === key ? next(current) : current))
     try {
       const result = await onPrompt({ prompt: [{ type: "text", text: sent }], idempotencyKey: key })
-      settle(({ pending: _sent, ...rest }) => rest)
-      // Confirmed: the transcript shows it, and that says enough.
-      if (result.confirmation === "sent-but-unconfirmed") setUnconfirmed(result.messageId ?? key)
+      // Confirmed: the transcript shows it, and that says enough. Not yet:
+      // kept with the session, so that it still says so after a return.
+      settle(({ pending: _sent, ...rest }) =>
+        result.confirmation === "sent-but-unconfirmed"
+          ? { ...rest, unconfirmed: result.messageId ?? key }
+          : rest
+      )
     } catch (error) {
       settle((current) => ({
         ...current,
@@ -106,6 +110,7 @@ export function Composer({
     }
   }
 
+  const { unconfirmed } = outbox
   const awaiting = unconfirmed !== undefined && !shown?.has(unconfirmed)
   return (
     <form
@@ -134,7 +139,6 @@ export function Composer({
           className="block max-h-48 min-h-14 w-full resize-y rounded-md border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:bg-muted"
           onChange={(event) => {
             if (pending === undefined) setOutbox({ text: event.currentTarget.value })
-            setUnconfirmed(undefined)
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return

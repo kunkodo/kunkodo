@@ -28,7 +28,7 @@ export const Claude = meta.story({
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Ask")
     // Claude Code does not say which model that is: the engineer's settings can choose it.
     await expect(canvas.getByRole("combobox", { name: "Model" })).toHaveTextContent(
-      "Default (your Claude settings)"
+      "Default (your settings)"
     )
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
     await expect(args.onCreate).toHaveBeenCalledWith(
@@ -459,62 +459,91 @@ export const StatusUnknown = meta.story({
 
 export const NoSuchProject = meta.story({ args: { project: undefined } })
 
-const claudeLoggedOut = {
-  status: {
-    found: true,
-    path: "/usr/local/bin/claude",
-    version: "2.1.330",
-    requiredVersion: "2.1.326",
-    loggedIn: false
-  },
-  options: claudeOptions,
-  defaults: defaults.claude
-} satisfies AgentChoices
 const codexReady = { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
 
-/** The form, with a button that has Claude log in, as a status read on focus would show. */
-function ClaudeLogsIn(props: React.ComponentProps<typeof NewSessionView>) {
-  const [loggedIn, setLoggedIn] = useState(false)
+const loggedOut = (agent: "claude" | "codex"): AgentChoices => ({
+  status: { ...readyStatus[agent], loggedIn: false } as AgentChoices["status"],
+  options: agent === "claude" ? claudeOptions : codexOptions,
+  defaults: defaults[agent]
+})
+const ready = (agent: "claude" | "codex"): AgentChoices => ({
+  status: readyStatus[agent],
+  options: agent === "claude" ? claudeOptions : codexOptions,
+  defaults: defaults[agent]
+})
+
+/** The form, with buttons that log each agent in or out, as status reads would show. */
+function Logins(
+  props: React.ComponentProps<typeof NewSessionView> & {
+    readonly initially: { readonly claude: boolean; readonly codex: boolean }
+  }
+) {
+  const { initially, ...form } = props
+  const [loggedIn, setLoggedIn] = useState(initially)
   return (
     <>
       <NewSessionView
-        {...props}
+        {...form}
         choices={{
-          claude: loggedIn
-            ? { status: readyStatus.claude, options: claudeOptions, defaults: defaults.claude }
-            : claudeLoggedOut,
-          codex: codexReady
+          claude: loggedIn.claude ? ready("claude") : loggedOut("claude"),
+          codex: loggedIn.codex ? ready("codex") : loggedOut("codex")
         }}
       />
-      <button type="button" onClick={() => setLoggedIn(true)}>
-        Claude logs in
-      </button>
+      {(["claude", "codex"] as const).map((agent) => (
+        <button
+          key={agent}
+          type="button"
+          onClick={() => setLoggedIn((before) => ({ ...before, [agent]: !before[agent] }))}
+        >
+          Toggle {agent}
+        </button>
+      ))}
     </>
   )
 }
 
-export const StatusChangeKeepsTheEngineersChoice = meta.story({
-  render: (args) => <ClaudeLogsIn {...args} />,
-  async play({ canvas, canvasElement, userEvent }) {
+export const ChosenAgentLogsOutAndIn = meta.story({
+  render: (args) => <Logins {...args} initially={{ claude: true, codex: true }} />,
+  async play({ canvas, canvasElement, args, userEvent }) {
     const page = within(canvasElement.ownerDocument.body)
-    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    const codex = canvas.getByRole("radio", { name: /Codex/ })
+    await userEvent.click(codex)
     await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
     await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
-    await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Review")
-    await userEvent.click(canvas.getByRole("button", { name: "Claude logs in" }))
-    // The form stays as the engineer left it.
-    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    // Codex logs out: it stays chosen, shown unable, and Start says why.
+    await userEvent.click(canvas.getByRole("button", { name: "Toggle codex" }))
+    await expect(codex).toBeChecked()
+    await expect(codex).toHaveAttribute("aria-disabled", "true")
+    const start = canvas.getByRole("button", { name: "Start Codex session" })
+    await expect(start).toHaveAttribute("aria-disabled", "true")
+    await expect(start).toHaveAccessibleDescription(/Codex is not logged in/)
+    await userEvent.click(start)
+    await expect(args.onCreate).not.toHaveBeenCalled()
+    // And back in: still Codex, as the engineer left it.
+    await userEvent.click(canvas.getByRole("button", { name: "Toggle codex" }))
+    await expect(codex).toBeChecked()
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Read only")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Review")
+    await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      { agent: "codex", checkout: "worktree", mode: "read-only", title: "Review" },
+      expect.any(Function)
+    )
   }
 })
 
-export const PreselectsUntilTouched = meta.story({
-  render: (args) => <ClaudeLogsIn {...args} />,
+export const AnotherAgentBecomesReady = meta.story({
+  render: (args) => <Logins {...args} initially={{ claude: false, codex: true }} />,
   async play({ canvas, userEvent }) {
+    // Preselected once: the agent known to be ready.
     await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
-    // Nothing changed yet: the first ready agent is still the form's to pick.
-    await userEvent.click(canvas.getByRole("button", { name: "Claude logs in" }))
-    await expect(canvas.getByRole("radio", { name: /Claude/ })).toBeChecked()
+    // Claude logs in: the form does not move, touched or not.
+    await userEvent.click(canvas.getByRole("button", { name: "Toggle claude" }))
+    await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    await expect(canvas.getByRole("radio", { name: /Claude/ })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -549,6 +578,32 @@ export const LooseningMarksInANarrowWindow = meta.story({
         await expect(mark.getBoundingClientRect().right).toBeLessThanOrEqual(
           option.getBoundingClientRect().right
         )
+    }
+    await userEvent.keyboard("{Escape}")
+  }
+})
+
+export const ModelLabelsInANarrowWindow = meta.story({
+  decorators: [
+    (Story) => (
+      // The main area beside the sidebar in the smallest window.
+      <div className="w-[460px]">
+        <Story />
+      </div>
+    )
+  ],
+  async play({ canvas, canvasElement, userEvent }) {
+    const page = within(canvasElement.ownerDocument.body)
+    const model = canvas.getByRole("combobox", { name: "Model" })
+    // The value shown whole in the select…
+    const value = model.querySelector<HTMLElement>("[data-slot=select-value]")!
+    await expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth)
+    await userEvent.click(model)
+    await page.findAllByRole("option", { name: /^Default/ })
+    // …and each choice clear of the checkmark beside it.
+    for (const option of page.getAllByRole("option")) {
+      const text = option.firstElementChild!.getBoundingClientRect()
+      await expect(text.right).toBeLessThanOrEqual(option.getBoundingClientRect().right - 24)
     }
     await userEvent.keyboard("{Escape}")
   }

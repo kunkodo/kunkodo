@@ -23,6 +23,7 @@ import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
 import { usePageTitle } from "../hooks/usePageTitle.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
+import { forgetResolvedQuestions } from "../lib/memory.ts"
 import { activityOf, sessionTitle } from "../lib/sessions.ts"
 import { transcriptItems, type AnswerFeedback } from "../lib/transcript.ts"
 import { Page } from "./Page.tsx"
@@ -39,7 +40,9 @@ export function SessionView({
   children,
   shown,
   note,
-  onRetry
+  onRetry,
+  retrying = false,
+  unavailable
 }: {
   readonly children?: ReactNode
   readonly shown: SessionShown
@@ -47,6 +50,9 @@ export function SessionView({
   readonly note?: string | undefined
   /** Asks the Agent Manager for the session again, after that failed. */
   readonly onRetry?: (() => void) | undefined
+  readonly retrying?: boolean | undefined
+  /** Why it cannot be asked now, such as no connection. */
+  readonly unavailable?: string | undefined
 }) {
   return (
     <div data-session-page={shown} className="contents">
@@ -57,9 +63,18 @@ export function SessionView({
       ) : (
         <Page title="Loading the session…" description={note}>
           {note === undefined || onRetry === undefined ? null : (
+            // The same button throughout, retrying or not, so the keyboard stays on it.
             <div>
-              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-                Retry
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={retrying || unavailable !== undefined}
+                focusableWhenDisabled
+                aria-describedby={unavailable === undefined ? undefined : connectionNoticeId}
+                onClick={onRetry}
+              >
+                {retrying ? "Retrying…" : "Retry"}
               </Button>
             </div>
           )}
@@ -148,6 +163,12 @@ function SessionChat({
   const { usage } = transcript
   const waitingPrompts = closed ? 0 : (transcript.waitingPrompts?.length ?? 0)
   const waiting = waitingPrompts > 0
+  // A question's answers begun are forgotten once the transcript shows it resolved.
+  const memory = useAppMemory()
+  useEffect(() => {
+    if (memory !== undefined && data !== undefined)
+      forgetResolvedQuestions(memory.drafts, session.id, data)
+  }, [memory, data, session.id])
   // The prompts the transcript shows, to confirm one sent but unconfirmed.
   const shownPrompts = useMemo(
     () =>
@@ -372,17 +393,30 @@ export function SessionPage() {
   const missing =
     session === undefined && isTagged(asked.error) && asked.error._tag === "SessionNotFound"
   const shown: SessionShown = session !== undefined ? "session" : missing ? "missing" : "loading"
+  // The last failure stays while asking again: a new fetch clears the
+  // query's own error, and with it the note and its button.
+  const [failure, setFailure] = useState<unknown>()
+  if (asked.error !== null && asked.error !== failure) setFailure(asked.error)
+  if (asked.error === null && asked.data !== undefined && failure !== undefined)
+    setFailure(undefined)
   const note =
-    asked.error !== null && !missing
-      ? `The session list does not have it yet, and the Agent Manager could not be asked: ${describeError(asked.error)}`
+    failure !== undefined && !missing && session === undefined
+      ? `The session list does not have it yet, and the Agent Manager could not be asked: ${describeError(failure)}`
       : undefined
+  const unavailable = useNotConnected()
   useEffect(() => {
     const active = document.activeElement
     if (active !== null && active !== document.body) return
     document.querySelector<HTMLElement>(`[data-session-page="${shown}"] h1`)?.focus()
   }, [shown])
   return (
-    <SessionView shown={shown} note={note} onRetry={() => void asked.refetch()}>
+    <SessionView
+      shown={shown}
+      note={note}
+      onRetry={() => void asked.refetch()}
+      retrying={asked.isFetching}
+      unavailable={unavailable}
+    >
       {session && <SessionChat key={session.id} session={session} project={project} />}
     </SessionView>
   )

@@ -1,7 +1,7 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
 import type { SessionSummary } from "@kunkodo/protocol"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useApp, useStore } from "../../AppContext.tsx"
 import { useAppMemory } from "../../AppMemory.tsx"
 import { agentStatusQuery } from "../../hooks/queries.ts"
@@ -54,9 +54,8 @@ const useAgentWarnings = (live: boolean) => {
 /** Forgets what the page kept for sessions as the list says they end (`cleanMemory`). */
 const useMemoryCleanup = (sessions: ReadonlyArray<SessionSummary>) => {
   const memory = useAppMemory()
-  const counts = useRef<ReadonlyMap<string, number>>(new Map())
   useEffect(() => {
-    if (memory !== undefined) counts.current = cleanMemory(memory, sessions, counts.current)
+    if (memory !== undefined) cleanMemory(memory, sessions)
   }, [memory, sessions])
 }
 

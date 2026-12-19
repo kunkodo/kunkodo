@@ -151,6 +151,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const agentOptions = { claude: claudeOptions, codex: codexOptions, ...options.options }
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
+  const connection = settable<Connection>(options.connection ?? { status: "live" })
   const getSession = (id: string) => {
     const summary =
       sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
@@ -192,7 +193,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
       if (found === undefined) throw new SessionNotFound({ sessionId })
       return found
     },
-    connection: fixed(options.connection ?? { status: "live" }),
+    connection: connection.store,
     listState: fixed({ status: options.list ?? "live", position: undefined }),
     projects: projects.collection as unknown as AppClient["projects"],
     sessions: sessions.collection as unknown as AppClient["sessions"],
@@ -215,6 +216,8 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   return {
     client,
     putSession: sessions.put,
+    /** As the client reports its connection, such as a reconnection. */
+    setConnection: connection.set,
     /** What `getAgentStatus` answers from now on. */
     setStatus: (agent: "claude" | "codex", next: AgentStatus) => {
       status[agent] = next

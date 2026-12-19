@@ -9,7 +9,7 @@ describe("names", () => {
     expect(defaultModelLabel(codexOptions)).toBe("Default (GPT-5.5 Codex)")
     expect(defaultModelLabel(unmarked)).toBe("Default")
     // Claude Code does not say: the engineer's own settings choose it.
-    expect(defaultModelLabel(unmarked, "claude")).toBe("Default (your Claude settings)")
+    expect(defaultModelLabel(unmarked, "claude")).toBe("Default (your settings)")
     expect(defaultModelLabel(undefined)).toBe("Default")
     expect(modelName(codexOptions, undefined)).toBe("Default (GPT-5.5 Codex)")
   })

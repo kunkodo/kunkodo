@@ -431,9 +431,7 @@ export const NamesInTheTranscript = meta.story({
   async play({ canvas }) {
     await canvas.findByRole("heading", { name: "Config rows" })
     await expect(
-      await canvas.findByText(
-        "Session configuration · Mode: Ask · Model: Default (your Claude settings)"
-      )
+      await canvas.findByText("Session configuration · Mode: Ask · Model: Default (your settings)")
     ).toBeInTheDocument()
     await expect(
       canvas.getByText(/Mode set to Accept edits\. Model set to Opus\./)
@@ -485,5 +483,90 @@ export const NotConnected = meta.story({
       "aria-disabled",
       "true"
     )
+  }
+})
+
+// Two sessions, each with a send whose reply the story gives when it chooses.
+type Reply = PromiseWithResolvers<{
+  messageId: UserMessageId
+  cursor: number
+  confirmation: "confirmed"
+}>
+let sends:
+  | { readonly replies: Map<string, Reply>; readonly client: ReturnType<typeof fakeClient> }
+  | undefined
+const twoSessions = () => {
+  const replies = new Map<string, Reply>()
+  const chatFor = (id: string) => ({
+    ...fakeChat().chat,
+    prompt: () => {
+      const reply: Reply = Promise.withResolvers()
+      replies.set(id, reply)
+      return reply.promise
+    }
+  })
+  const chats = new Map([sessionId(1), sessionId(2)].map((id) => [id, chatFor(id)]))
+  const client = fakeClient({
+    projects: [project(1, { name: "kunkodo" })],
+    sessions: [session(1, { title: "First" }), session(2, { title: "Second" })],
+    calls: { session: (id) => chats.get(id) ?? fakeChat().chat }
+  })
+  sends = { replies, client }
+  return (
+    <App
+      config={fakeHost().config}
+      client={client.client}
+      history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
+    />
+  )
+}
+const answer = (id: string) =>
+  sends?.replies.get(id)?.resolve({
+    messageId: `${id}-message` as UserMessageId,
+    cursor: 11,
+    confirmation: "confirmed"
+  })
+
+export const TwoSessionsSending = meta.story({
+  render: twoSessions,
+  async play({ canvas, userEvent }) {
+    const open = async (title: string) => {
+      await userEvent.click(canvas.getByRole("link", { name: new RegExp(title) }))
+      await canvas.findByRole("heading", { name: title, level: 1 })
+      return canvas.getByRole("textbox", { name: "Prompt" })
+    }
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "To the first{Enter}")
+    await userEvent.type(await open("Second"), "To the second{Enter}")
+    // The second's reply comes first: it settles the second alone.
+    answer(sessionId(2))
+    await waitFor(async () => expect(await open("Second")).toHaveValue(""))
+    const first = await open("First")
+    await expect(first).toHaveValue("To the first")
+    await expect(canvas.getByRole("button", { name: "Sending…" })).toBeInTheDocument()
+    answer(sessionId(1))
+    await waitFor(() => expect(first).toHaveValue(""))
+  }
+})
+
+export const ReplyAfterClosing = meta.story({
+  render: twoSessions,
+  async play({ canvas, userEvent }) {
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Late{Enter}")
+    await userEvent.click(canvas.getByRole("link", { name: /Second/ }))
+    await canvas.findByRole("heading", { name: "Second", level: 1 })
+    // Closed elsewhere while its send waits; then the reply comes.
+    sends?.client.putSession(session(1, { title: "First", closedAt: now }))
+    answer(sessionId(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
+    await userEvent.click(canvas.getByRole("link", { name: /First/ }))
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    // Nothing of it comes back: the box is closed and empty, with no error.
+    const field = canvas.getByRole("textbox", { name: "Prompt" })
+    await expect(field).toHaveValue("")
+    await expect(field).toBeDisabled()
+    await expect(canvas.queryByText(/Could not send/)).toBeNull()
   }
 })

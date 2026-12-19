@@ -6,7 +6,7 @@ import type {
   SessionId
 } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { useNavigate, useParams } from "@tanstack/react-router"
+import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
@@ -36,6 +36,7 @@ import {
   type KnownAgent
 } from "../lib/agents.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
+import { watchNavigation } from "../lib/navigation.ts"
 import { configValueName, defaultModel, defaultModelLabel } from "../lib/options.ts"
 import { Page } from "./Page.tsx"
 
@@ -142,8 +143,9 @@ export function NewSessionForm({
   unavailable
 }: NewSessionFormProps) {
   const id = useId()
-  // Set by the engineer, or fixed at the first thing they change in the form:
-  // from then on a status read cannot move them to another agent.
+  // The form's agent: preselected once, then only ever the engineer's pick.
+  // A status read never moves the form to another agent: one that becomes
+  // unable to start stays chosen, shown disabled, with Start blocked and why.
   const [chosenAgent, setChosenAgent] = useState<KnownAgent | undefined>(undefined)
   const mounted = useRef(true)
   useEffect(() => {
@@ -159,15 +161,14 @@ export function NewSessionForm({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
-  // The engineer's choice while it can start; else the first that may.
-  // Until then the first known to be ready, else the first that may be.
+  // The preselection: the first agent known to be ready, fixed as soon as one is.
+  const ready = agents.find((candidate) => isReady(choices[candidate]))
+  // Set while rendering, as React allows for state that follows props: once.
+  if (chosenAgent === undefined && ready !== undefined) setChosenAgent(ready)
+  // Before any is known to be ready: the first that may be, until the
+  // engineer changes something, which fixes it too.
   const agent: KnownAgent =
-    chosenAgent !== undefined && mayStart(choices[chosenAgent])
-      ? chosenAgent
-      : (agents.find((candidate) => isReady(choices[candidate])) ??
-        agents.find((candidate) => mayStart(choices[candidate])) ??
-        chosenAgent ??
-        agents[0])
+    chosenAgent ?? ready ?? agents.find((candidate) => mayStart(choices[candidate])) ?? agents[0]
   /** The engineer changed something: the agent shown is theirs now. */
   const touch = () => {
     setError(undefined)
@@ -516,6 +517,7 @@ export function NewSessionPage() {
   const { projectId } = useParams({ from: "/projects/$projectId/new" })
   const { projects, ready } = useProjects()
   const navigate = useNavigate()
+  const router = useRouter()
   const { choices, checking } = useAgentChoices()
   const unavailable = useNotConnected()
   const project = projects.find((candidate) => candidate.id === projectId)
@@ -540,23 +542,31 @@ export function NewSessionPage() {
       }
       onCreate={async (input, shown) => {
         if (project === undefined) return
+        // Any navigation the engineer begins meanwhile wins, even one whose
+        // page is still loading when the answer comes.
+        const elsewhere = watchNavigation(router)
         try {
           const session = await client.createSession({ projectId: project.id, ...input })
           // Shown at once, before the list brings it (`SessionPage`).
           memory?.created.set(session.id, session)
-          // Only from the form that asked: the engineer may have left it meanwhile.
-          if (!shown()) return
+          // Only from the form that asked, and only if the engineer has not
+          // set off elsewhere since.
+          if (!shown() || elsewhere.started()) return
           await navigate({
             to: "/sessions/$sessionId",
             params: { sessionId: session.id satisfies SessionId }
           })
         } catch (cause) {
-          // The Agent Manager checked afresh: show what it found.
+          // The Agent Manager checked afresh: show what it found, joining a
+          // check already under way.
           if (isTagged(cause) && agentRefusals.has(cause._tag))
-            void queryClient.refetchQueries({
-              queryKey: agentStatusQuery(client, input.agent).queryKey
-            })
+            void queryClient.refetchQueries(
+              { queryKey: agentStatusQuery(client, input.agent).queryKey },
+              { cancelRefetch: false }
+            )
           throw cause
+        } finally {
+          elsewhere.stop()
         }
       }}
     />

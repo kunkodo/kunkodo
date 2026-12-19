@@ -1,9 +1,18 @@
+import { AgentCliMissing } from "@kunkodo/protocol"
 import { createMemoryHistory } from "@tanstack/react-router"
 import { expect, waitFor, within } from "storybook/test"
 import preview from "../.storybook/preview.ts"
 import { App } from "./App.tsx"
 import { fakeClient, fakeHost } from "./test/fakeClient.ts"
-import { now, project, projectId, readyStatus, session, sessionId } from "./test/fixtures.ts"
+import {
+  defaults,
+  now,
+  project,
+  projectId,
+  readyStatus,
+  session,
+  sessionId
+} from "./test/fixtures.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
 const sessions = [
@@ -15,13 +24,14 @@ const sessions = [
 
 /** The whole app over a fake client, at `path`. */
 const app = (path: string, options: Parameters<typeof fakeClient>[0] = { projects, sessions }) => {
-  const { client, putSession, setStatus } = fakeClient(options)
+  const { client, putSession, setStatus, setConnection } = fakeClient(options)
   const host = fakeHost()
   return {
     host,
     client,
     putSession,
     setStatus,
+    setConnection,
     element: (
       <App
         config={host.config}
@@ -229,7 +239,8 @@ export const SessionNotListedYet = meta.story({
       sessions,
       calls: {
         getSession: async () => {
-          asks++
+          // Asking again takes a moment, as over a slow connection.
+          if (++asks > 1) await new Promise((resolve) => setTimeout(resolve, 200))
           throw { _tag: "RpcClientError" }
         }
       }
@@ -244,9 +255,37 @@ export const SessionNotListedYet = meta.story({
       )
     )
     await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
-    // Not a dead end.
-    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    // Not a dead end, and the keyboard stays where it was, through a second failure.
+    const retry = canvas.getByRole("button", { name: "Retry" })
+    await userEvent.click(retry)
     await waitFor(() => expect(asks).toBe(2))
+    await expect(retry).toHaveTextContent("Retrying…")
+    await expect(retry).toHaveFocus()
+    await waitFor(() => expect(retry).toHaveTextContent("Retry"))
+    await expect(retry).toHaveFocus()
+  }
+})
+
+let lookup: ReturnType<typeof app> | undefined
+export const SessionLookupOffline = meta.story({
+  render: () => {
+    lookup = app(`/sessions/${sessionId(5)}`, {
+      projects,
+      sessions,
+      calls: {
+        getSession: async () => {
+          throw { _tag: "RpcClientError" }
+        }
+      }
+    })
+    return lookup.element
+  },
+  async play({ canvas }) {
+    const retry = await canvas.findByRole("button", { name: "Retry" })
+    lookup?.setConnection({ status: "retrying" })
+    // Waits for the connection, and says why.
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
+    await expect(retry).toHaveAccessibleDescription(/does not answer/)
   }
 })
 
@@ -379,6 +418,101 @@ export const SameFormOpenedAgain = meta.story({
     await expect(canvas.getByRole("textbox", { name: "Title (optional)" })).toHaveValue(
       "The second"
     )
+  }
+})
+
+// Reads of the defaults that the reconnection starts, held until the story lets them answer.
+let stale:
+  | (ReturnType<typeof app> & { hold: boolean; release: () => void; made: Array<unknown> })
+  | undefined
+export const OlderReadAfterSave = meta.story({
+  render: () => {
+    const held: Array<() => void> = []
+    const made: Array<unknown> = []
+    const opened = app("/settings", {
+      projects,
+      sessions,
+      calls: {
+        getAgentDefaults: ({ agent }) => {
+          const answer = agent === "claude" ? defaults.claude : defaults.codex
+          if (stale?.hold !== true) return Promise.resolve(answer)
+          // As the Agent Manager read it before the save.
+          return new Promise((resolve) => held.push(() => resolve(answer)))
+        },
+        setAgentDefaultMode: async ({ mode }) => ({ mode, standardMode: "workspace" }),
+        createSession: async (input) => {
+          made.push(input)
+          return new Promise<never>(() => {})
+        }
+      }
+    })
+    stale = {
+      ...opened,
+      hold: false,
+      made,
+      release: () => {
+        for (const answer of held.splice(0)) answer()
+      }
+    }
+    return opened.element
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    if (stale === undefined) throw new Error("The story has not rendered.")
+    const page = within(canvasElement.ownerDocument.body)
+    const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
+    const select = () => codex().getByRole("combobox", { name: "Default mode" })
+    await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
+    // A reconnection asks for the defaults again; that read is slow.
+    stale.hold = true
+    stale.setConnection({ status: "retrying" })
+    stale.setConnection({ status: "live" })
+    await userEvent.click(select())
+    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(codex().getByRole("button", { name: "Save" }))
+    await expect(await codex().findByText("Saved.")).toBeInTheDocument()
+    // The read that began before the save answers after it.
+    stale.hold = false
+    stale.release()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await expect(select()).toHaveTextContent("Read only")
+    // And a new session starts in the mode saved.
+    await userEvent.click(canvas.getByRole("link", { name: "New session in kunkodo" }))
+    await userEvent.click(await canvas.findByRole("radio", { name: /Codex/ }))
+    await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Read only")
+    await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
+    await waitFor(() => expect(stale?.made.at(-1)).toMatchObject({ mode: "read-only" }))
+  }
+})
+
+let statusChecks = 0
+export const RefusedTwiceWhileChecking = meta.story({
+  render: () => {
+    statusChecks = 0
+    return app(`/projects/${projectId(1)}/new`, {
+      projects,
+      sessions,
+      calls: {
+        // The first check says ready; the ones after take a long while.
+        getAgentStatus: ({ agent }) => {
+          if (agent !== "claude") return Promise.resolve(readyStatus.codex)
+          return ++statusChecks === 1 ? Promise.resolve(readyStatus.claude) : new Promise(() => {})
+        },
+        createSession: async () => {
+          throw new AgentCliMissing({ agent: "claude", requiredVersion: "2.1.326" })
+        }
+      }
+    }).element
+  },
+  async play({ canvas, userEvent }) {
+    const start = await canvas.findByRole("button", { name: "Start Claude session" })
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(start)
+    await canvas.findByText(/Claude is not installed/)
+    await waitFor(() => expect(statusChecks).toBe(2))
+    // Refused again while that check runs: it is joined, not started over.
+    await userEvent.click(start)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await expect(statusChecks).toBe(2)
   }
 })
 

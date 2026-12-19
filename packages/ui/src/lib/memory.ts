@@ -1,3 +1,4 @@
+import type { TranscriptEntry } from "@kunkodo/client"
 import type { Session, SessionSummary } from "@kunkodo/protocol"
 import type { Keyed } from "./keyed.ts"
 
@@ -16,29 +17,34 @@ export interface Memory {
 
 /**
  * Forgets what the page kept that the session list says is over, whether or
- * not its page is open: a closed session's prompt, the answers begun for the
- * questions of a session that has none waiting any more, and a created
- * session once the list has its row. A session's questions are forgotten
- * when its count of waiting questions falls to zero, not while it is zero:
- * the list can lag behind a question that has just come. Returns the counts,
- * for the next call.
+ * not its page is open: everything of a closed session (its prompt box and
+ * the answers begun for its questions), and a created session once the list
+ * has its row. Nothing is inferred from the list's counts, which can lag the
+ * transcript: a question's answers go only with its own resolution
+ * (`forgetResolvedQuestions`) or with its session.
  */
-export const cleanMemory = (
-  memory: Memory,
-  sessions: ReadonlyArray<SessionSummary>,
-  waitingBefore: ReadonlyMap<string, number>
-): ReadonlyMap<string, number> => {
-  const waiting = new Map<string, number>()
+export const cleanMemory = (memory: Memory, sessions: ReadonlyArray<SessionSummary>): void => {
   for (const session of sessions) {
-    waiting.set(session.id, session.pendingQuestions)
     memory.created.set(session.id, undefined)
-    if (session.closedAt !== undefined) memory.drafts.set(outboxKey(session.id), undefined)
-    const before = waitingBefore.get(session.id) ?? 0
-    if (session.closedAt !== undefined || (before > 0 && session.pendingQuestions === 0)) {
-      const prefix = `question:${session.id}:`
-      for (const key of memory.drafts.keys())
-        if (key.startsWith(prefix)) memory.drafts.set(key, undefined)
-    }
+    if (session.closedAt === undefined) continue
+    memory.drafts.set(outboxKey(session.id), undefined)
+    const prefix = `question:${session.id}:`
+    for (const key of memory.drafts.keys())
+      if (key.startsWith(prefix)) memory.drafts.set(key, undefined)
   }
-  return waiting
+}
+
+/**
+ * Forgets the answers begun for each question that the transcript shows
+ * resolved. Only a request's own resolution counts; a question not seen
+ * resolved keeps its answers.
+ */
+export const forgetResolvedQuestions = (
+  drafts: Keyed<unknown>,
+  sessionId: string,
+  entries: ReadonlyArray<TranscriptEntry>
+): void => {
+  for (const entry of entries)
+    if (entry.type === "question" && entry.resolution !== undefined)
+      drafts.set(questionDraftKey(sessionId, entry.request.id), undefined)
 }
