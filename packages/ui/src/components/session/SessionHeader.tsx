@@ -185,7 +185,7 @@ export function SessionHeader({
     <header
       data-slot="session-header"
       // Bounded, so that the transcript keeps its room in a small window.
-      className="max-h-[45%] shrink-0 overflow-y-auto border-b bg-background px-4 py-2"
+      className="session-header-scroll max-h-[45%] shrink-0 overflow-y-auto border-b bg-background px-4 py-2"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span aria-hidden="true">
@@ -394,6 +394,8 @@ export function SessionHeader({
           </div>
         </form>
       )}
+      {/* Along the bottom edge while more of the header is below it (styles.css). */}
+      <div aria-hidden="true" data-slot="session-header-shadow" className="session-header-shadow" />
     </header>
   )
 }

@@ -161,3 +161,31 @@
   text-decoration: none;
   cursor: text;
 }
+
+/*
+ * The session header scrolls once it reaches its height limit. While more of
+ * it is below its bottom edge, a shadow along that edge says so: a container
+ * query on the header's own scroll state, so the shadow needs no script. A
+ * browser without scroll-state queries shows no shadow.
+ */
+.session-header-scroll {
+  container-type: scroll-state;
+}
+.session-header-shadow {
+  position: sticky;
+  bottom: 0;
+  height: 0.75rem;
+  /* Takes no room: drawn over the last of the content, edge to edge. */
+  margin: -0.75rem -1rem 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(to top, oklch(0 0 0 / 8%), transparent);
+}
+.dark .session-header-shadow {
+  background: linear-gradient(to top, oklch(0 0 0 / 45%), transparent);
+}
+@container scroll-state(scrollable: bottom) {
+  .session-header-shadow {
+    opacity: 1;
+  }
+}

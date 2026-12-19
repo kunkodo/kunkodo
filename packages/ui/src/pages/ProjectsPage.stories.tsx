@@ -187,14 +187,34 @@ export const Narrow = meta.story({
   }
 })
 
-/** Register pressed with no folder given: the form asks for one. */
+/** Register pressed with no folder given: the form asks for one, and for nothing else. */
 export const FolderRequired = meta.story({
   async play({ canvas, args, userEvent }) {
     await userEvent.click(canvas.getByRole("button", { name: "Register" }))
     await expect(canvas.getByText("Give the folder's path.")).toBeInTheDocument()
+    // The name comes from the folder: giving the folder gives it too.
+    await expect(canvas.queryByText("Give the project a name.")).toBeNull()
+    await expect(canvas.getByRole("textbox", { name: "Name (optional)" })).toHaveAttribute(
+      "aria-invalid",
+      "false"
+    )
     await expect(args.onRegister).not.toHaveBeenCalled()
     // The field to fix takes the keyboard.
     await expect(canvas.getByRole("textbox", { name: "Folder" })).toHaveFocus()
+  }
+})
+
+/** A folder with no name of its own, the root: the form asks for a name. */
+export const NameRequired = meta.story({
+  async play({ canvas, args, userEvent }) {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Folder" }), "/")
+    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
+    const name = canvas.getByRole("textbox", { name: "Name (optional)" })
+    await expect(name).toHaveAccessibleDescription(/Give the project a name\./)
+    await expect(canvas.queryByText("Give the folder's path.")).toBeNull()
+    await expect(args.onRegister).not.toHaveBeenCalled()
+    // The field to fix takes the keyboard.
+    await expect(name).toHaveFocus()
   }
 })
 

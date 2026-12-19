@@ -495,6 +495,7 @@ export const SessionLookupFailed = meta.story({
     } satisfies Partial<AppParameters>
   },
   async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Could not load the session" })
     await canvas.findByRole("button", { name: "Retry" })
   }
 })
@@ -503,9 +504,11 @@ SessionLookupFailed.test(
   "says it could not ask, and Retry keeps focus through a second failure",
   noSnapshot,
   async ({ canvas, userEvent }) => {
-    const loading = canvas.getByRole("heading", { name: "Loading the session…" })
+    // Says it failed, not that it is still loading.
+    const heading = canvas.getByRole("heading", { level: 1 })
+    await expect(heading).toHaveTextContent("Could not load the session")
     // Not known to be missing: the Agent Manager could not be asked.
-    await expect(loading.closest("[data-session-page]")).toHaveTextContent(
+    await expect(heading.closest("[data-session-page]")).toHaveTextContent(
       "the Agent Manager could not be asked"
     )
     await expect(canvas.queryByRole("heading", { name: "No such session" })).toBeNull()
@@ -514,8 +517,12 @@ SessionLookupFailed.test(
     await userEvent.click(retry)
     await waitFor(() => expect(lookUp).toHaveBeenCalledTimes(2))
     await expect(retry).toHaveTextContent("Retrying…")
+    // Loading again while it asks, on the same heading.
+    await expect(heading).toHaveTextContent("Loading the session…")
     await expect(retry).toHaveFocus()
-    await waitFor(() => expect(retry).toHaveTextContent("Retry"))
+    // Exactly "Retry": "Retrying…" contains it.
+    await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/))
+    await expect(heading).toHaveTextContent("Could not load the session")
     await expect(retry).toHaveFocus()
   }
 )
@@ -529,6 +536,10 @@ SessionLookupFailed.test(
     // Waits for the connection, and says why.
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
     await expect(retry).toHaveAccessibleDescription(/does not answer/)
+    // Still failed, not loading: nothing is being asked.
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Could not load the session"
+    )
   }
 )
 

@@ -54,6 +54,11 @@ Running.test(
   noSnapshot,
   async ({ canvas, userEvent }) => {
     await expect(canvas.getByRole("heading", { name: "Add the projects page" })).toBeInTheDocument()
+    // All of the header fits: no shadow along its edge.
+    const shadow = canvas
+      .getByRole("banner")
+      .querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
+    await expect(getComputedStyle(shadow).opacity).toBe("0")
     await expect(canvas.getByRole("group", { name: "Usage" })).toHaveTextContent("0.02 USD")
     await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
     const mode = await canvas.findByRole("combobox", { name: "New mode" })
@@ -449,9 +454,16 @@ export const SmallWindowWithEditorOpen = meta.story({
     const transcript = canvas.getByRole("region", { name: "Transcript" })
     await expect(transcript.getBoundingClientRect().height).toBeGreaterThanOrEqual(160)
     const window = canvas.getByTestId("window").getBoundingClientRect()
-    await expect(canvas.getByRole("banner").getBoundingClientRect().height).toBeLessThanOrEqual(
-      window.height / 2
-    )
+    const header = canvas.getByRole("banner")
+    await expect(header.getBoundingClientRect().height).toBeLessThanOrEqual(window.height / 2)
+    // Scrolled to show the field it put the keyboard in, whole.
+    const bottomEdge = header.getBoundingClientRect().top + header.clientTop + header.clientHeight
+    await expect(
+      canvas.getByRole("combobox", { name: "New mode" }).getBoundingClientRect().bottom
+    ).toBeLessThanOrEqual(bottomEdge)
+    // A shadow along its bottom edge says there is more of it below.
+    const shadow = header.querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
+    await expect(getComputedStyle(shadow).opacity).toBe("1")
     // A long title is cut to two lines; the whole of it is its tooltip.
     const title = canvas.getByRole("heading", { level: 1 })
     await expect(title.getBoundingClientRect().height).toBeLessThan(60)

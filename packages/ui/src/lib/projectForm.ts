@@ -23,7 +23,10 @@ export const checkProject = (
 ): { readonly name?: string; readonly path?: string } => {
   const path = input.path.trim()
   return {
-    ...(projectName(input).length === 0 ? { name: "Give the project a name." } : {}),
+    // With no folder, the folder is what to fix: giving it gives a name too.
+    ...(path.length > 0 && projectName(input).length === 0
+      ? { name: "Give the project a name." }
+      : {}),
     ...(path.length === 0
       ? { path: "Give the folder's path." }
       : !path.startsWith("/")

@@ -18,10 +18,9 @@ describe("projectName", () => {
 
 describe("checkProject", () => {
   it("asks for an absolute path, and a name when the path gives none", () => {
-    expect(checkProject({ name: " ", path: "" })).toEqual({
-      name: "Give the project a name.",
-      path: "Give the folder's path."
-    })
+    // No folder: only the folder is asked for, since it gives the name too.
+    expect(checkProject({ name: " ", path: "" })).toEqual({ path: "Give the folder's path." })
+    expect(checkProject({ name: "", path: "  " })).toEqual({ path: "Give the folder's path." })
     expect(checkProject({ name: "", path: "/" })).toEqual({ name: "Give the project a name." })
     expect(checkProject({ name: "kunkodo", path: "code/kunkodo" })).toEqual({
       path: "The path must be absolute, starting with /."

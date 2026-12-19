@@ -61,7 +61,16 @@ export function SessionView({
       ) : shown === "missing" ? (
         <Page title="No such session" description="The Agent Manager has no session by this id." />
       ) : (
-        <Page title="Loading the session…" description={note}>
+        // Failed, until asked again: then loading once more, on the same
+        // heading element, so that focus stays on Retry.
+        <Page
+          title={
+            note !== undefined && onRetry !== undefined && !retrying
+              ? "Could not load the session"
+              : "Loading the session…"
+          }
+          description={note}
+        >
           {note === undefined || onRetry === undefined ? null : (
             // The same button throughout, retrying or not, so the keyboard stays on it.
             <div>
