@@ -58,7 +58,7 @@ Running.test(
     const shadow = canvas
       .getByRole("banner")
       .querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
-    await expect(getComputedStyle(shadow).opacity).toBe("0")
+    await expect(getComputedStyle(shadow).visibility).toBe("hidden")
     await expect(canvas.getByRole("group", { name: "Usage" })).toHaveTextContent("0.02 USD")
     await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
     const mode = await canvas.findByRole("combobox", { name: "New mode" })
@@ -461,9 +461,14 @@ export const SmallWindowWithEditorOpen = meta.story({
     await expect(
       canvas.getByRole("combobox", { name: "New mode" }).getBoundingClientRect().bottom
     ).toBeLessThanOrEqual(bottomEdge)
-    // A shadow along its bottom edge says there is more of it below.
+    // A shadow below its bottom edge says there is more of it below. It is cast
+    // onto the transcript, never over the header's content: from the header's
+    // bottom border down, outside the header.
     const shadow = header.querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
-    await expect(getComputedStyle(shadow).opacity).toBe("1")
+    await expect(getComputedStyle(shadow).visibility).toBe("visible")
+    const cast = shadow.getBoundingClientRect()
+    await expect(cast.top).toBeGreaterThanOrEqual(bottomEdge)
+    await expect(cast.bottom).toBeGreaterThan(header.getBoundingClientRect().bottom)
     // A long title is cut to two lines; the whole of it is its tooltip.
     const title = canvas.getByRole("heading", { level: 1 })
     await expect(title.getBoundingClientRect().height).toBeLessThan(60)

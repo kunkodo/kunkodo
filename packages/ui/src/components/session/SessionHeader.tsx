@@ -182,220 +182,227 @@ export function SessionHeader({
   } as const
 
   return (
-    <header
-      data-slot="session-header"
-      // Bounded, so that the transcript keeps its room in a small window.
-      className="session-header-scroll max-h-[45%] shrink-0 overflow-y-auto border-b bg-background px-4 py-2"
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span aria-hidden="true">
-          <ActivityIcon activity={activity} />
-        </span>
-        <h1
-          ref={heading}
-          tabIndex={-1}
-          // Two lines at most; the whole title is its tooltip, and the rename field.
-          title={title}
-          className="line-clamp-2 min-w-0 font-medium wrap-anywhere outline-none"
-        >
-          {title}
-        </h1>
-        <span className="text-xs text-muted-foreground">
-          {agentName(session.agent)}
-          {project ? ` · ${project.name}` : ""} · {stateLabel}
-        </span>
-        <div className="flex flex-wrap gap-1 sm:ml-auto">
+    // Bounded, so that the transcript keeps its room in a small window. The frame
+    // does not scroll: the shadow is placed against it, below the header (styles.css).
+    <div data-slot="session-header-frame" className="session-header-frame max-h-[45%] shrink-0">
+      <header
+        data-slot="session-header"
+        className="session-header-scroll min-h-0 overflow-y-auto border-b bg-background px-4 py-2"
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span aria-hidden="true">
+            <ActivityIcon activity={activity} />
+          </span>
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            // Two lines at most; the whole title is its tooltip, and the rename field.
+            title={title}
+            className="line-clamp-2 min-w-0 font-medium wrap-anywhere outline-none"
+          >
+            {title}
+          </h1>
+          <span className="text-xs text-muted-foreground">
+            {agentName(session.agent)}
+            {project ? ` · ${project.name}` : ""} · {stateLabel}
+          </span>
+          <div className="flex flex-wrap gap-1 sm:ml-auto">
+            <Button
+              {...actionProps}
+              variant="ghost"
+              aria-expanded={editor === "rename"}
+              onClick={(event) => choose(event.currentTarget, "rename")}
+            >
+              Rename
+            </Button>
+            {!closed && (
+              <Button
+                {...actionProps}
+                variant="ghost"
+                aria-expanded={editor === "close"}
+                onClick={(event) => choose(event.currentTarget, "close")}
+              >
+                Close session
+              </Button>
+            )}
+            {closed && checkout.type === "worktree" && !checkout.removed && (
+              <Button
+                {...actionProps}
+                variant="ghost"
+                aria-expanded={editor === "remove"}
+                onClick={(event) => choose(event.currentTarget, "remove")}
+              >
+                Remove worktree
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <Button
             {...actionProps}
-            variant="ghost"
-            aria-expanded={editor === "rename"}
-            onClick={(event) => choose(event.currentTarget, "rename")}
+            variant="outline"
+            aria-expanded={editor === "model"}
+            disabled={closed || unavailable !== undefined}
+            onClick={(event) => choose(event.currentTarget, "model")}
           >
-            Rename
+            Model: {modelName(options, config.model, session.agent)}
           </Button>
-          {!closed && (
-            <Button
-              {...actionProps}
-              variant="ghost"
-              aria-expanded={editor === "close"}
-              onClick={(event) => choose(event.currentTarget, "close")}
-            >
-              Close session
-            </Button>
-          )}
-          {closed && checkout.type === "worktree" && !checkout.removed && (
-            <Button
-              {...actionProps}
-              variant="ghost"
-              aria-expanded={editor === "remove"}
-              onClick={(event) => choose(event.currentTarget, "remove")}
-            >
-              Remove worktree
-            </Button>
-          )}
+          <Button
+            {...actionProps}
+            variant="outline"
+            aria-expanded={editor === "mode"}
+            disabled={closed || unavailable !== undefined}
+            onClick={(event) => choose(event.currentTarget, "mode")}
+          >
+            Mode: {modeName(options, config.mode)}
+          </Button>
+          <span
+            className="min-w-0 wrap-anywhere text-muted-foreground"
+            title={checkout.type === "unknown" ? undefined : checkout.path}
+          >
+            {checkout.type === "worktree"
+              ? `${checkout.branch}${checkout.removed ? " (worktree removed)" : ""} · ${checkout.path}`
+              : checkout.type === "shared"
+                ? checkout.path
+                : `Checkout: ${checkout.raw.type}`}
+          </span>
         </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <Button
-          {...actionProps}
-          variant="outline"
-          aria-expanded={editor === "model"}
-          disabled={closed || unavailable !== undefined}
-          onClick={(event) => choose(event.currentTarget, "model")}
-        >
-          Model: {modelName(options, config.model, session.agent)}
-        </Button>
-        <Button
-          {...actionProps}
-          variant="outline"
-          aria-expanded={editor === "mode"}
-          disabled={closed || unavailable !== undefined}
-          onClick={(event) => choose(event.currentTarget, "mode")}
-        >
-          Mode: {modeName(options, config.mode)}
-        </Button>
-        <span
-          className="min-w-0 wrap-anywhere text-muted-foreground"
-          title={checkout.type === "unknown" ? undefined : checkout.path}
-        >
-          {checkout.type === "worktree"
-            ? `${checkout.branch}${checkout.removed ? " (worktree removed)" : ""} · ${checkout.path}`
-            : checkout.type === "shared"
-              ? checkout.path
-              : `Checkout: ${checkout.raw.type}`}
-        </span>
-      </div>
-      {editor && (
-        <form
-          ref={form}
-          aria-label={formName[editor]}
-          className="mt-2 space-y-2 rounded-md border bg-card p-3 text-sm"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void save()
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return
-            event.preventDefault()
-            dismiss()
-          }}
-        >
-          {editor === "rename" && (
-            <label className="block space-y-1">
-              <span>Session name</span>
-              <Input
-                value={renameValue}
-                onChange={(event) => {
-                  setFailure(undefined)
-                  setRenameDraft(event.currentTarget.value)
-                }}
-                required
-                readOnly={busy}
-              />
-            </label>
-          )}
-          {(editor === "model" || editor === "mode") && (
-            <>
-              <label htmlFor={selectId} className="font-medium">
-                New {editor}
+        {editor && (
+          <form
+            ref={form}
+            aria-label={formName[editor]}
+            className="mt-2 space-y-2 rounded-md border bg-card p-3 text-sm"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void save()
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return
+              event.preventDefault()
+              dismiss()
+            }}
+          >
+            {editor === "rename" && (
+              <label className="block space-y-1">
+                <span>Session name</span>
+                <Input
+                  value={renameValue}
+                  onChange={(event) => {
+                    setFailure(undefined)
+                    setRenameDraft(event.currentTarget.value)
+                  }}
+                  required
+                  readOnly={busy}
+                />
               </label>
-              <select
-                id={selectId}
-                value={configDraft}
-                disabled={busy || items === undefined || closed}
-                onChange={(event) => {
-                  setFailure(undefined)
-                  setChosenValue(event.currentTarget.value)
-                }}
-                className="block w-full rounded border bg-background px-2 py-1.5"
-              >
-                {!items?.some(({ id }) => id === configDraft) && (
-                  <option value={configDraft} disabled>
-                    {editor === "model"
-                      ? modelName(options, configDraft || undefined, session.agent)
-                      : modeName(options, configDraft)}
-                  </option>
-                )}
-                {items?.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-              <p className="text-xs text-muted-foreground">
-                {items?.find(({ id }) => id === configDraft)?.description}
-              </p>
-              {options === undefined && optionsError === undefined && (
-                <p role="status">Loading the agent's modes and models…</p>
-              )}
-              {optionsError !== undefined && (
-                <p role="alert">
-                  {describeError(optionsError)}{" "}
-                  <Button type="button" variant="outline" size="xs" onClick={onOptions}>
-                    Retry
-                  </Button>
-                </p>
-              )}
-              {editor === "model" && options?.modelsFrom === "fallback" && (
+            )}
+            {(editor === "model" || editor === "mode") && (
+              <>
+                <label htmlFor={selectId} className="font-medium">
+                  New {editor}
+                </label>
+                <select
+                  id={selectId}
+                  value={configDraft}
+                  disabled={busy || items === undefined || closed}
+                  onChange={(event) => {
+                    setFailure(undefined)
+                    setChosenValue(event.currentTarget.value)
+                  }}
+                  className="block w-full rounded border bg-background px-2 py-1.5"
+                >
+                  {!items?.some(({ id }) => id === configDraft) && (
+                    <option value={configDraft} disabled>
+                      {editor === "model"
+                        ? modelName(options, configDraft || undefined, session.agent)
+                        : modeName(options, configDraft)}
+                    </option>
+                  )}
+                  {items?.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
                 <p className="text-xs text-muted-foreground">
-                  {options.models.length
-                    ? "Showing known models. The agent's model list was unavailable."
-                    : "The agent's model list was unavailable."}
+                  {items?.find(({ id }) => id === configDraft)?.description}
                 </p>
-              )}
-              {chosenMode && <LoosensWarning agent={session.agent} mode={chosenMode} />}
-            </>
-          )}
-          {editor === "close" && (
-            <p>
-              Closing ends the session permanently.
-              {running && " The active turn will stop."}
-              {waitingPrompts > 0 && ` ${prompts(waitingPrompts)}`}
-            </p>
-          )}
-          {editor === "remove" && checkout.type === "worktree" && (
-            <p className="wrap-anywhere">
-              Remove the local checkout at <strong>{checkout.path}</strong>? Git-ignored files in
-              the checkout are removed with it.
-            </p>
-          )}
-          {failure && (
-            <p role="alert" className="whitespace-pre-wrap wrap-anywhere text-destructive">
-              {failure}
-            </p>
-          )}
-          {unavailable && <p className="text-xs text-muted-foreground">{unavailable}</p>}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="submit"
-              size="sm"
-              variant={editor === "remove" || editor === "close" ? "destructive" : "default"}
-              focusableWhenDisabled
-              disabled={busy || unchanged || unavailable !== undefined}
-            >
-              {busy
-                ? pendingText[editor]
-                : editor === "close"
-                  ? "Close permanently"
-                  : editor === "remove"
-                    ? "Remove checkout"
-                    : "Save"}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-keep
-              disabled={busy}
-              onClick={dismiss}
-            >
-              Keep unchanged
-            </Button>
-          </div>
-        </form>
-      )}
-      {/* Along the bottom edge while more of the header is below it (styles.css). */}
-      <div aria-hidden="true" data-slot="session-header-shadow" className="session-header-shadow" />
-    </header>
+                {options === undefined && optionsError === undefined && (
+                  <p role="status">Loading the agent's modes and models…</p>
+                )}
+                {optionsError !== undefined && (
+                  <p role="alert">
+                    {describeError(optionsError)}{" "}
+                    <Button type="button" variant="outline" size="xs" onClick={onOptions}>
+                      Retry
+                    </Button>
+                  </p>
+                )}
+                {editor === "model" && options?.modelsFrom === "fallback" && (
+                  <p className="text-xs text-muted-foreground">
+                    {options.models.length
+                      ? "Showing known models. The agent's model list was unavailable."
+                      : "The agent's model list was unavailable."}
+                  </p>
+                )}
+                {chosenMode && <LoosensWarning agent={session.agent} mode={chosenMode} />}
+              </>
+            )}
+            {editor === "close" && (
+              <p>
+                Closing ends the session permanently.
+                {running && " The active turn will stop."}
+                {waitingPrompts > 0 && ` ${prompts(waitingPrompts)}`}
+              </p>
+            )}
+            {editor === "remove" && checkout.type === "worktree" && (
+              <p className="wrap-anywhere">
+                Remove the local checkout at <strong>{checkout.path}</strong>? Git-ignored files in
+                the checkout are removed with it.
+              </p>
+            )}
+            {failure && (
+              <p role="alert" className="whitespace-pre-wrap wrap-anywhere text-destructive">
+                {failure}
+              </p>
+            )}
+            {unavailable && <p className="text-xs text-muted-foreground">{unavailable}</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                variant={editor === "remove" || editor === "close" ? "destructive" : "default"}
+                focusableWhenDisabled
+                disabled={busy || unchanged || unavailable !== undefined}
+              >
+                {busy
+                  ? pendingText[editor]
+                  : editor === "close"
+                    ? "Close permanently"
+                    : editor === "remove"
+                      ? "Remove checkout"
+                      : "Save"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-keep
+                disabled={busy}
+                onClick={dismiss}
+              >
+                Keep unchanged
+              </Button>
+            </div>
+          </form>
+        )}
+        {/* Below the bottom edge, over the transcript, while more of the header is below it. */}
+        <div
+          aria-hidden="true"
+          data-slot="session-header-shadow"
+          className="session-header-shadow"
+        />
+      </header>
+    </div>
   )
 }

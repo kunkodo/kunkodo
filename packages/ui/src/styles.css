@@ -164,28 +164,47 @@
 
 /*
  * The session header scrolls once it reaches its height limit. While more of
- * it is below its bottom edge, a shadow along that edge says so: a container
- * query on the header's own scroll state, so the shadow needs no script. A
- * browser without scroll-state queries shows no shadow.
+ * it is below its bottom edge, a shadow below that edge says so, cast onto the
+ * transcript and never over the header's own controls.
+ *
+ * The header is the scroll-state container, and a container query styles only
+ * the container's descendants, so the shadow is a child of the header. It is
+ * absolutely positioned, and its containing block is the frame around the
+ * header (the header itself is not positioned): the header's overflow clips
+ * and scrolls only descendants whose containing block is the header or inside
+ * it, so the shadow is neither clipped nor scrolled, takes no room, and adds
+ * nothing to what scrolls. The frame's stacking order puts the shadow over the
+ * transcript. A browser without scroll-state queries shows no shadow.
  */
+.session-header-frame {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 .session-header-scroll {
   container-type: scroll-state;
 }
 .session-header-shadow {
-  position: sticky;
-  bottom: 0;
-  height: 0.75rem;
-  /* Takes no room: drawn over the last of the content, edge to edge. */
-  margin: -0.75rem -1rem 0;
+  position: absolute;
+  /* From the header's bottom border, which it redraws, down over the transcript. */
+  top: calc(100% - 1px);
+  right: 0;
+  left: 0;
+  height: calc(0.75rem + 1px);
   pointer-events: none;
-  opacity: 0;
-  background: linear-gradient(to top, oklch(0 0 0 / 8%), transparent);
+  visibility: hidden;
+  border-top: 1px solid var(--border);
+  background: linear-gradient(oklch(0 0 0 / 8%), transparent);
 }
+/* Black on the near-black page reads only next to a lighter edge. */
 .dark .session-header-shadow {
-  background: linear-gradient(to top, oklch(0 0 0 / 45%), transparent);
+  border-top-color: var(--input);
+  background: linear-gradient(oklch(0 0 0 / 60%), transparent);
 }
 @container scroll-state(scrollable: bottom) {
   .session-header-shadow {
-    opacity: 1;
+    visibility: visible;
   }
 }
