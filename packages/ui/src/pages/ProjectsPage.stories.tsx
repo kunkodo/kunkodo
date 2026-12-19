@@ -4,6 +4,7 @@ import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { project, projectId } from "../test/fixtures.ts"
 import { loadRouter, withRouter } from "../test/withRouter.tsx"
+import { noSnapshot } from "../test/storyTest.ts"
 import { ProjectsView } from "./ProjectsPage.tsx"
 
 const meta = preview.meta({
@@ -28,8 +29,13 @@ const meta = preview.meta({
   }
 })
 
-export const Projects = meta.story({
-  async play({ canvas, args, userEvent }) {
+/** Two registered projects, one with open sessions, and the form to register another. */
+export const Projects = meta.story({})
+
+Projects.test(
+  "Remove asks first, and removing moves focus to the list's heading",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     const remove = canvas.getByRole("button", { name: "Remove website" })
     await userEvent.click(remove)
     // Confirmed on the row first, the keyboard on the safe choice.
@@ -47,10 +53,12 @@ export const Projects = meta.story({
       expect(canvas.getByRole("heading", { name: "Registered projects" })).toHaveFocus()
     )
   }
-})
+)
 
-export const OpenSessions = meta.story({
-  async play({ canvas, args, userEvent }) {
+Projects.test(
+  "a project with open sessions cannot be removed, and says why",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     const remove = canvas.getByRole("button", { name: "Remove kunkodo" })
     // The Agent Manager would refuse: Remove waits, and says why.
     await expect(remove).toHaveAttribute("aria-disabled", "true")
@@ -58,8 +66,79 @@ export const OpenSessions = meta.story({
     await userEvent.click(remove)
     await expect(args.onRemove).not.toHaveBeenCalled()
   }
-})
+)
 
+Projects.test(
+  "registers under the folder's name and readies the form",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const folder = canvas.getByRole("textbox", { name: "Folder" })
+    await userEvent.type(folder, "/Users/engineer/code/notes")
+    await userEvent.tab()
+    // The folder's name is a suggestion, not a value.
+    const name = canvas.getByRole("textbox", { name: "Name (optional)" })
+    await expect(name).toHaveValue("")
+    await expect(name).toHaveAttribute("placeholder", "notes")
+    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
+    await expect(args.onRegister).toHaveBeenCalledWith({
+      name: "notes",
+      path: "/Users/engineer/code/notes"
+    })
+    await waitFor(() => expect(folder).toHaveValue(""))
+    // Ready for the next one.
+    await expect(folder).toHaveFocus()
+  }
+)
+
+Projects.test(
+  "registers under a name typed after the folder",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Folder" }), "/tmp/repository")
+    // Into the name field from the folder field, and type: nothing is added.
+    await userEvent.tab()
+    await userEvent.keyboard("first")
+    await expect(canvas.getByRole("textbox", { name: "Name (optional)" })).toHaveValue("first")
+    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
+    await expect(args.onRegister).toHaveBeenCalledWith({ name: "first", path: "/tmp/repository" })
+  }
+)
+
+/** The page, with a button that opens a session in the website project meanwhile. */
+function SessionOpensMeanwhile(props: React.ComponentProps<typeof ProjectsView>) {
+  const [open, setOpen] = useState(0)
+  return (
+    <>
+      <ProjectsView
+        {...props}
+        projects={[
+          {
+            project: project(2, { name: "website", path: "/Users/engineer/code/website" }),
+            openSessions: open
+          }
+        ]}
+      />
+      <button type="button" onClick={() => setOpen(1)}>
+        A session opens
+      </button>
+    </>
+  )
+}
+
+Projects.test(
+  "blocks the confirmation when a session opens meanwhile",
+  { ...noSnapshot, render: (args) => <SessionOpensMeanwhile {...args} /> },
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Remove website" }))
+    await userEvent.click(canvas.getByRole("button", { name: "A session opens" }))
+    const confirm = canvas.getByRole("button", { name: "Remove project" })
+    await expect(confirm).toHaveAccessibleDescription("Close its open session first.")
+    await userEvent.click(confirm)
+    await expect(args.onRemove).not.toHaveBeenCalled()
+  }
+)
+
+/** A removal the Agent Manager refused: a session opened elsewhere meanwhile. */
 export const RemoveRefused = meta.story({
   args: {
     // A session opened elsewhere since the list was read.
@@ -78,6 +157,7 @@ export const RemoveRefused = meta.story({
   }
 })
 
+/** One project with a long name and path, in a narrow window. */
 export const Narrow = meta.story({
   args: {
     projects: [
@@ -107,44 +187,18 @@ export const Narrow = meta.story({
   }
 })
 
-export const Register = meta.story({
+/** Register pressed with no folder given: the form asks for one. */
+export const FolderRequired = meta.story({
   async play({ canvas, args, userEvent }) {
-    const register = canvas.getByRole("button", { name: "Register" })
-    await userEvent.click(register)
+    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
     await expect(canvas.getByText("Give the folder's path.")).toBeInTheDocument()
     await expect(args.onRegister).not.toHaveBeenCalled()
-    const folder = canvas.getByRole("textbox", { name: "Folder" })
     // The field to fix takes the keyboard.
-    await expect(folder).toHaveFocus()
-    await userEvent.type(folder, "/Users/engineer/code/notes")
-    await userEvent.tab()
-    // The folder's name is a suggestion, not a value.
-    const name = canvas.getByRole("textbox", { name: "Name (optional)" })
-    await expect(name).toHaveValue("")
-    await expect(name).toHaveAttribute("placeholder", "notes")
-    await userEvent.click(register)
-    await expect(args.onRegister).toHaveBeenCalledWith({
-      name: "notes",
-      path: "/Users/engineer/code/notes"
-    })
-    await waitFor(() => expect(folder).toHaveValue(""))
-    // Ready for the next one.
-    await expect(folder).toHaveFocus()
+    await expect(canvas.getByRole("textbox", { name: "Folder" })).toHaveFocus()
   }
 })
 
-export const RegisterWithOwnName = meta.story({
-  async play({ canvas, args, userEvent }) {
-    await userEvent.type(canvas.getByRole("textbox", { name: "Folder" }), "/tmp/repository")
-    // Into the name field from the folder field, and type: nothing is added.
-    await userEvent.tab()
-    await userEvent.keyboard("first")
-    await expect(canvas.getByRole("textbox", { name: "Name (optional)" })).toHaveValue("first")
-    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
-    await expect(args.onRegister).toHaveBeenCalledWith({ name: "first", path: "/tmp/repository" })
-  }
-})
-
+/** A folder the Agent Manager refused, as not a git repository. */
 export const RegisterRefused = meta.story({
   args: {
     onRegister: fn(async ({ path }) => {
@@ -154,18 +208,24 @@ export const RegisterRefused = meta.story({
   async play({ canvas, userEvent }) {
     await userEvent.type(canvas.getByRole("textbox", { name: "Folder" }), "/tmp/notes")
     await userEvent.type(canvas.getByRole("textbox", { name: "Name (optional)" }), "notes")
-    const register = canvas.getByRole("button", { name: "Register" })
-    await userEvent.click(register)
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "/tmp/notes is not a git repository."
-    )
-    await expect(register).toHaveFocus()
+    await userEvent.click(canvas.getByRole("button", { name: "Register" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+RegisterRefused.test(
+  "names the path refused, and editing it clears the refusal",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("alert")).toHaveTextContent("/tmp/notes is not a git repository.")
+    await expect(canvas.getByRole("button", { name: "Register" })).toHaveFocus()
     // About that path: editing it clears it.
     await userEvent.type(canvas.getByRole("textbox", { name: "Folder" }), "-repo")
     await expect(canvas.queryByRole("alert")).toBeNull()
   }
-})
+)
 
+/** A folder being registered: the form locked until the answer. */
 export const LockedWhileRegistering = meta.story({
   args: { onRegister: fn(() => new Promise<never>(() => {})) },
   async play({ canvas, userEvent }) {
@@ -179,6 +239,7 @@ export const LockedWhileRegistering = meta.story({
   }
 })
 
+/** Not connected to the Agent Manager: nothing can be registered or removed. */
 export const NotConnected = meta.story({
   args: { unavailable: "Not connected to the Agent Manager." },
   async play({ canvas }) {
@@ -192,6 +253,7 @@ export const NotConnected = meta.story({
   }
 })
 
+/** A folder chosen with the desktop's picker, its name suggested. */
 export const FolderPicker = meta.story({
   args: { pickFolder: fn(async () => "/Users/engineer/code/kunkodo-docs") },
   async play({ canvas, userEvent }) {
@@ -206,39 +268,8 @@ export const FolderPicker = meta.story({
   }
 })
 
+/** No project registered yet. */
 export const NoProjects = meta.story({ args: { projects: [] } })
 
+/** The list before it is read. */
 export const Loading = meta.story({ args: { projects: [], ready: false } })
-
-/** The page, with a button that opens a session in the website project meanwhile. */
-function SessionOpensMeanwhile(props: React.ComponentProps<typeof ProjectsView>) {
-  const [open, setOpen] = useState(0)
-  return (
-    <>
-      <ProjectsView
-        {...props}
-        projects={[
-          {
-            project: project(2, { name: "website", path: "/Users/engineer/code/website" }),
-            openSessions: open
-          }
-        ]}
-      />
-      <button type="button" onClick={() => setOpen(1)}>
-        A session opens
-      </button>
-    </>
-  )
-}
-
-export const BlockedWhileConfirming = meta.story({
-  render: (args) => <SessionOpensMeanwhile {...args} />,
-  async play({ canvas, args, userEvent }) {
-    await userEvent.click(canvas.getByRole("button", { name: "Remove website" }))
-    await userEvent.click(canvas.getByRole("button", { name: "A session opens" }))
-    const confirm = canvas.getByRole("button", { name: "Remove project" })
-    await expect(confirm).toHaveAccessibleDescription("Close its open session first.")
-    await userEvent.click(confirm)
-    await expect(args.onRemove).not.toHaveBeenCalled()
-  }
-})

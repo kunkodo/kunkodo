@@ -1,7 +1,8 @@
 import { InvalidConfigOption } from "@kunkodo/protocol"
-import { expect, fn, waitFor, within } from "storybook/test"
+import { expect, fn, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
+import { noSnapshot } from "../test/storyTest.ts"
 import { SettingsView } from "./SettingsPage.tsx"
 
 const meta = preview.meta({
@@ -16,26 +17,69 @@ const meta = preview.meta({
   }
 })
 
-export const Defaults = meta.story({
-  async play({ canvas, canvasElement, args, userEvent }) {
+/** Both agents' defaults at rest, each saved and nothing to save. */
+export const Defaults = meta.story({})
+
+Defaults.test(
+  "marks loosening modes and the standard one in the list",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const claude = within(canvas.getByRole("region", { name: "Claude" }))
+    await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
+    const page = within(canvasElement.ownerDocument.body)
+    await expect(await page.findByRole("option", { name: /^Accept edits/ })).toHaveTextContent(
+      "loosens permissions"
+    )
+    await expect(page.getByRole("option", { name: /^Ask/ })).toHaveTextContent("Ask (standard)")
+    await expect(page.getByRole("option", { name: /^Ask/ })).not.toHaveTextContent("loosens")
+    await userEvent.keyboard("{Escape}")
+  }
+)
+
+Defaults.test(
+  "Save waits for a change, and a change is marked until it is saved",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
     const codex = within(canvas.getByRole("region", { name: "Codex" }))
-    const save = codex.getByRole("button", { name: "Save" })
     // Disabled, and still focusable.
-    await expect(save).toHaveAttribute("aria-disabled", "true")
+    await expect(codex.getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
     await userEvent.click(codex.getByRole("combobox", { name: "Default mode" }))
     const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(await page.findByRole("option", { name: /^Auto/ }))
     await expect(codex.getByRole("alert")).toHaveTextContent("Auto loosens permissions")
     // Marked until it is saved.
     await expect(codex.getByText("Not saved yet.")).toBeInTheDocument()
-    await userEvent.click(save)
-    await expect(args.onSetDefaultMode).toHaveBeenCalledWith("codex", "auto")
-    // And then says so.
-    await expect(await codex.findByText("Saved.")).toBeInTheDocument()
-    await expect(codex.queryByText("Not saved yet.")).toBeNull()
+  }
+)
+
+/** Codex's default changed to a loosening mode, and saved. */
+export const Saved = meta.story({
+  async play({ canvas, canvasElement, userEvent }) {
+    const codex = within(canvas.getByRole("region", { name: "Codex" }))
+    await userEvent.click(codex.getByRole("combobox", { name: "Default mode" }))
+    const page = within(canvasElement.ownerDocument.body)
+    await userEvent.click(await page.findByRole("option", { name: /^Auto/ }))
+    await userEvent.click(codex.getByRole("button", { name: "Save" }))
+    await codex.findByText("Saved.")
   }
 })
 
+Saved.test(
+  "sends the mode chosen, and is no longer marked unsaved",
+  noSnapshot,
+  async ({ canvas, args }) => {
+    const codex = within(canvas.getByRole("region", { name: "Codex" }))
+    await expect(args.onSetDefaultMode).toHaveBeenCalledWith("codex", "auto")
+    // And then says so.
+    await expect(codex.getByText("Saved.")).toBeInTheDocument()
+    await expect(codex.queryByText("Not saved yet.")).toBeNull()
+  }
+)
+
+/** Claude's default being saved: the choice locked until the answer. */
 export const LockedWhileSaving = meta.story({
   args: { onSetDefaultMode: fn(() => new Promise<never>(() => {})) },
   async play({ canvas, canvasElement, userEvent }) {
@@ -50,20 +94,7 @@ export const LockedWhileSaving = meta.story({
   }
 })
 
-export const LoosensMarked = meta.story({
-  async play({ canvas, canvasElement, userEvent }) {
-    const claude = within(canvas.getByRole("region", { name: "Claude" }))
-    await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
-    const page = within(canvasElement.ownerDocument.body)
-    await expect(await page.findByRole("option", { name: /^Accept edits/ })).toHaveTextContent(
-      "loosens permissions"
-    )
-    await expect(page.getByRole("option", { name: /^Ask/ })).toHaveTextContent("Ask (standard)")
-    await expect(page.getByRole("option", { name: /^Ask/ })).not.toHaveTextContent("loosens")
-    await userEvent.keyboard("{Escape}")
-  }
-})
-
+/** A saved default that loosens permissions, with its warning. */
 export const LooseningDefault = meta.story({
   args: {
     agents: {
@@ -81,6 +112,7 @@ export const LooseningDefault = meta.story({
   }
 })
 
+/** Claude's default refused by the agent, by the mode's name. */
 export const Refused = meta.story({
   args: {
     onSetDefaultMode: fn(async (_agent, mode) => {
@@ -93,19 +125,28 @@ export const Refused = meta.story({
     const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(await page.findByRole("option", { name: /Accept edits/ }))
     await userEvent.click(claude.getByRole("button", { name: "Save" }))
+    await claude.findByText(/does not accept/)
+  }
+})
+
+Refused.test(
+  "names the mode refused, and choosing another clears it",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const claude = within(canvas.getByRole("region", { name: "Claude" }))
+    const page = within(canvasElement.ownerDocument.body)
     // The mode's name, not its id.
-    await waitFor(() =>
-      expect(claude.getAllByRole("alert").at(-1)).toHaveTextContent(
-        'The agent does not accept the mode "Accept edits".'
-      )
+    await expect(claude.getAllByRole("alert").at(-1)).toHaveTextContent(
+      'The agent does not accept the mode "Accept edits".'
     )
     // About that value only: another clears it.
     await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
     await userEvent.click(await page.findByRole("option", { name: /^Plan/ }))
     await expect(claude.queryByText(/does not accept/)).toBeNull()
   }
-})
+)
 
+/** An agent too old and another not installed, each with its warning. */
 export const AgentProblems = meta.story({
   args: {
     agents: {
@@ -123,6 +164,7 @@ export const AgentProblems = meta.story({
   }
 })
 
+/** The defaults before they are read. */
 export const Loading = meta.story({
   args: { agents: { claude: {}, codex: {} } },
   async play({ canvas }) {
@@ -135,6 +177,7 @@ export const Loading = meta.story({
   }
 })
 
+/** Codex's default could not be read: Unavailable, with Retry. */
 export const ReadFailed = meta.story({
   args: {
     agents: {
@@ -147,17 +190,27 @@ export const ReadFailed = meta.story({
     },
     onRetry: fn()
   },
-  async play({ canvas, args, userEvent }) {
+  async play({ canvas }) {
     const codex = within(canvas.getByRole("region", { name: "Codex" }))
-    // Not "Loading…" forever, and not a dead end.
+    // Not "Loading…" forever.
     await expect(codex.getByRole("combobox", { name: "Default mode" })).toHaveTextContent(
       "Unavailable"
     )
-    await userEvent.click(codex.getByRole("button", { name: "Retry" }))
-    await expect(args.onRetry).toHaveBeenCalledWith("codex")
   }
 })
 
+ReadFailed.test(
+  "Retry reads the agent's default again",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const codex = within(canvas.getByRole("region", { name: "Codex" }))
+    // Not a dead end.
+    await userEvent.click(codex.getByRole("button", { name: "Retry" }))
+    await expect(args.onRetry).toHaveBeenCalledWith("codex")
+  }
+)
+
+/** Not connected to the Agent Manager: nothing can be saved. */
 export const NotConnected = meta.story({
   args: { unavailable: "Not connected to the Agent Manager." },
   async play({ canvas }) {
@@ -170,6 +223,7 @@ export const NotConnected = meta.story({
   }
 })
 
+/** Codex's status could not be checked. */
 export const StatusUnknown = meta.story({
   args: {
     agents: {
@@ -189,6 +243,7 @@ export const StatusUnknown = meta.story({
   }
 })
 
+/** Codex logged out, with a status check under way. */
 export const CheckingStatus = meta.story({
   args: {
     agents: {
@@ -202,12 +257,22 @@ export const CheckingStatus = meta.story({
     },
     onRetry: fn()
   },
-  async play({ canvas, args, userEvent }) {
+  async play({ canvas }) {
     const codex = within(canvas.getByRole("region", { name: "Codex" }))
-    // One check at a time: it waits for the one under way.
-    const check = codex.getByRole("button", { name: "Checking…" })
-    await expect(check).toHaveAttribute("aria-disabled", "true")
-    await userEvent.click(check)
-    await expect(args.onRetry).not.toHaveBeenCalled()
+    await expect(codex.getByRole("button", { name: "Checking…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
+
+CheckingStatus.test(
+  "waits for the check under way",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const codex = within(canvas.getByRole("region", { name: "Codex" }))
+    // One check at a time: it waits for the one under way.
+    await userEvent.click(codex.getByRole("button", { name: "Checking…" }))
+    await expect(args.onRetry).not.toHaveBeenCalled()
+  }
+)
