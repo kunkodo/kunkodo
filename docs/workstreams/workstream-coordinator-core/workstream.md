@@ -88,15 +88,17 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Desktop workstream actions.** Keyed pending edits and memberships,
   confirmation by the write's committed row, and workstream choice in the
   session creation input: 0022.
-- **The workstream screens.** Workstreams by stage above the projects; one
-  editor for stage, brief and links; one-click approve and a dispute with a
-  reason, per decision; a session's workstream in a bar under its header, where
-  it is attached, moved and detached; every pending action kept by its
-  key: 0023.
+- **The workstream screens.** Workstreams by stage above the projects; a stage
+  selector and an editor for title, brief and links; one-click approve and a
+  dispute with a reason, per decision; a session's workstream in a bar under its
+  header, where it is attached, moved and detached; every pending action kept by
+  its key: 0023.
 - **The projects of a workstream.** Derived in the page from its sessions'
   projects, never stored; listed on the workstream page, and a project filter on
   the sidebar's Workstreams; said to be incomplete while a feed catches
   up: 0024.
+- **Workstream review details.** Foldable stages with project-filtered counts,
+  an inline existing-workstream picker, and muted superseded decisions: 0025.
 
 ## Steps
 

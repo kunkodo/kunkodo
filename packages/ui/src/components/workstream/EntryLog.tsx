@@ -80,7 +80,7 @@ const statusStyle: Record<DecisionState["status"], string> = {
   declared: "border-border text-muted-foreground",
   approved: "border-emerald-600/40 text-emerald-800 dark:text-emerald-400",
   disputed: "border-destructive/50 text-destructive",
-  superseded: "border-border text-muted-foreground line-through decoration-1"
+  superseded: "border-border text-muted-foreground"
 }
 
 function Badge({
@@ -234,7 +234,12 @@ function DecisionBody({
   readonly controls: ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div
+      className={cn(
+        "flex flex-col gap-2",
+        state?.status === "superseded" && "text-muted-foreground"
+      )}
+    >
       <div className="flex flex-wrap items-center gap-1.5">
         {state === undefined ? null : (
           <Badge className={statusStyle[state.status]}>{statusLabel[state.status]}</Badge>

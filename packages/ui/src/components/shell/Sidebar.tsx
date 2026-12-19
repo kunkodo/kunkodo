@@ -8,8 +8,17 @@ import type {
 } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
-import { FolderGit2, Layers, Plus, RefreshCw, Settings, TriangleAlert } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import {
+  ChevronRight,
+  FolderGit2,
+  Layers,
+  Plus,
+  RefreshCw,
+  Settings,
+  TriangleAlert
+} from "lucide-react"
+import { type ReactNode, useId, useState } from "react"
+import { useDraft } from "../../AppMemory.tsx"
 import { agentName } from "../../lib/agents.ts"
 import { activityOf, type ProjectGroup, sessionTitle } from "../../lib/sessions.ts"
 import { type StageGroup, stageLabel } from "../../lib/workstreams.ts"
@@ -185,8 +194,44 @@ function ProjectFilter({
   )
 }
 
+function WorkstreamStageSection({ stage, workstreams }: SidebarWorkstreams["groups"][number]) {
+  const [expanded, setExpanded] = useDraft(`sidebar:workstreams:${stage}`, stage !== "done")
+  const listId = useId()
+  const label = stage === "done" ? (expanded ? "Hide done" : "Show done") : stageLabel(stage)
+  return (
+    <div className="flex flex-col gap-px">
+      <h3>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="group w-full justify-start gap-1.5 px-2 text-xs text-muted-foreground"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <ChevronRight aria-hidden className="size-3 group-aria-expanded:rotate-90" />
+          {label} ({workstreams.length})
+        </Button>
+      </h3>
+      <ul id={listId} hidden={!expanded} className="space-y-px">
+        {workstreams.map((workstream) => (
+          <li key={workstream.id}>
+            <Link
+              to="/workstreams/$workstreamId"
+              params={{ workstreamId: workstream.id }}
+              className={cn(rowClass, "pl-7")}
+            >
+              <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWorkstreams) {
-  const [showDone, setShowDone] = useState(false)
   const [project, setProject] = useState<ProjectId | null>(null)
   const chosen =
     byProject === undefined || project === null
@@ -202,10 +247,7 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
           ...group,
           workstreams: group.workstreams.filter((workstream) => chosen.touching.has(workstream.id))
         }))
-  const done = filtered.find((group) => group.stage === "done")?.workstreams.length ?? 0
-  const shown = filtered.filter(
-    (group) => group.workstreams.length > 0 && (showDone || group.stage !== "done")
-  )
+  const shown = filtered.filter((group) => group.workstreams.length > 0)
   const empty = groups.every((group) => group.workstreams.length === 0)
   const noneInProject = !empty && filtered.every((group) => group.workstreams.length === 0)
   const waiting = chosen === undefined ? undefined : byProject?.waiting
@@ -255,37 +297,7 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
           </p>
         ) : null
       ) : (
-        shown.map(({ stage, workstreams }) => (
-          <div key={stage} className="flex flex-col gap-px">
-            <h3 className="px-3 pt-1 pl-7 text-[0.6875rem] text-muted-foreground">
-              {stageLabel(stage)}
-            </h3>
-            <ul className="flex flex-col gap-px">
-              {workstreams.map((workstream) => (
-                <li key={workstream.id}>
-                  <Link
-                    to="/workstreams/$workstreamId"
-                    params={{ workstreamId: workstream.id }}
-                    className={cn(rowClass, "pl-7")}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))
-      )}
-      {done === 0 ? null : (
-        <Button
-          variant="ghost"
-          size="xs"
-          className="ml-5 justify-start self-start text-muted-foreground"
-          aria-pressed={showDone}
-          onClick={() => setShowDone(!showDone)}
-        >
-          Show done ({done})
-        </Button>
+        shown.map((group) => <WorkstreamStageSection key={group.stage} {...group} />)
       )}
     </section>
   )

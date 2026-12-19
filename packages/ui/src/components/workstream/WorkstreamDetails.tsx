@@ -17,22 +17,29 @@ import { Markdown } from "../session/Markdown.tsx"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 import { Label } from "../ui/label.tsx"
-import { RadioGroup, RadioGroupItem } from "../ui/radio-group.tsx"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx"
 import { ActionFeedback } from "./ActionFeedback.tsx"
 import { LinkList } from "./LinkList.tsx"
 
-/** What an edit sets; what it leaves out stays as it is. */
-export interface WorkstreamEdit {
+/** What the details editor sets; what it leaves out stays as it is. */
+interface DetailsEdit {
   readonly title?: string
   readonly brief?: string
-  readonly stage?: KnownWorkstreamStage
   readonly links?: ReadonlyArray<Link>
   readonly idempotencyKey: string
 }
 
-const knownStages: ReadonlyArray<KnownWorkstreamStage> = ["backlog", "active", "done"]
+interface StageEdit {
+  readonly stage: KnownWorkstreamStage
+  readonly idempotencyKey: string
+}
 
-type Field = "title" | "brief" | "stage" | "links"
+const stageOptions = (["backlog", "active", "done"] as const).map((value) => ({
+  value,
+  label: stageLabel(value)
+}))
+
+type Field = "title" | "brief" | "links"
 
 interface LinkDraft {
   readonly target: string
@@ -46,7 +53,7 @@ function Editor({
   blocked
 }: {
   readonly workstream: Workstream
-  readonly onSave: (fields: Omit<WorkstreamEdit, "idempotencyKey">) => void
+  readonly onSave: (fields: Omit<DetailsEdit, "idempotencyKey">) => void
   readonly onCancel: () => void
   /** Why Save waits; what is typed stays. */
   readonly blocked: string | undefined
@@ -59,7 +66,6 @@ function Editor({
     setTouched((before) => (before.has(field) ? before : new Set([...before, field])))
   const [title, setTitleDraft] = useState(workstream.title)
   const [brief, setBriefDraft] = useState(workstream.brief)
-  const [stage, setStageDraft] = useState<string>(workstream.stage)
   const [links, setLinksDraft] = useState<ReadonlyArray<LinkDraft>>(
     workstream.links.map(({ target, label }) => ({ target, label: label ?? "" }))
   )
@@ -70,10 +76,6 @@ function Editor({
   const setBrief = (next: string) => {
     touch("brief")
     setBriefDraft(next)
-  }
-  const setStage = (next: string) => {
-    touch("stage")
-    setStageDraft(next)
   }
   const setLinks = (next: (before: ReadonlyArray<LinkDraft>) => ReadonlyArray<LinkDraft>) => {
     touch("links")
@@ -93,7 +95,6 @@ function Editor({
     onSave({
       ...(touched.has("title") ? { title: title.trim() } : {}),
       ...(touched.has("brief") ? { brief } : {}),
-      ...(touched.has("stage") ? { stage: stage as KnownWorkstreamStage } : {}),
       ...(touched.has("links") ? { links: nextLinks } : {})
     })
   }
@@ -113,24 +114,6 @@ function Editor({
           onChange={(event) => setTitle(event.target.value)}
         />
       </div>
-      <fieldset className="flex flex-col gap-2">
-        <legend id={`${id}-stage`} className="mb-2 text-sm font-medium">
-          Stage
-        </legend>
-        <RadioGroup
-          aria-labelledby={`${id}-stage`}
-          value={stage}
-          onValueChange={(value) => setStage(value as string)}
-          className="flex flex-wrap gap-4"
-        >
-          {knownStages.map((candidate) => (
-            <Label key={candidate} className="font-normal">
-              <RadioGroupItem value={candidate} />
-              {stageLabel(candidate)}
-            </Label>
-          ))}
-        </RadioGroup>
-      </fieldset>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-brief`}>Brief</Label>
         <textarea
@@ -205,10 +188,8 @@ function Editor({
 }
 
 /**
- * A workstream's stage, brief and links, with its editor. An edit shows at
- * once over the record while it is pending (decision 0022), and goes back if
- * the Coordinator refuses it; a reply that was lost offers Retry, with the
- * same edit under the same key.
+ * A workstream's stage and details. The stage saves on selection; the editor
+ * saves the fields it touched. Each keeps its own outcome and retry key.
  */
 export function WorkstreamDetails({
   workstream,
@@ -218,60 +199,107 @@ export function WorkstreamDetails({
   /** With any edit pending shown over it (`withPendingWorkstream`). */
   readonly workstream: WorkstreamRow
   readonly onEdit: (
-    input: WorkstreamEdit
+    input: DetailsEdit | StageEdit
   ) => Promise<{ readonly cursor: number; readonly confirmation: string }>
   /** Why nothing can be changed now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }) {
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
-  const { state, run, retry } = useWorkstreamAction(`edit:${workstream.id}`, onEdit, {
-    // The row has reached the edit's place in the log, or gone past it.
-    shows: (answer) => workstream.cursor >= answer.cursor
+  const stageId = useId()
+  // The row has reached the write's place in the log, or gone past it.
+  const shows = (answer: { readonly cursor: number }) => workstream.cursor >= answer.cursor
+  const edit = useWorkstreamAction(`edit:${workstream.id}`, (input: DetailsEdit) => onEdit(input), {
+    shows
   })
-  const sending = state?.status === "sending"
+  const stage = useWorkstreamAction(`stage:${workstream.id}`, (input: StageEdit) => onEdit(input), {
+    shows
+  })
+  // The client's optimistic projection has one edit slot per workstream.
+  // A stage choice can supersede another stage choice in that slot.
+  const editUnavailable = unavailable ?? (stage.sending ? "Saving the stage…" : undefined)
+  const stageUnavailable =
+    unavailable ?? (edit.sending ? "Saving the workstream details…" : undefined)
+  const shownStage =
+    stage.state?.status === "sending" || stage.state?.status === "unconfirmed"
+      ? stage.state.input.stage
+      : workstream.stage
   const close = () => {
     setEditing(false)
     requestAnimationFrame(() => editButton.current?.focus())
   }
   return (
     <section aria-label="About the workstream" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor={stageId} className="text-xs text-muted-foreground">
+          Stage
+        </Label>
+        <Select
+          value={shownStage}
+          onValueChange={(value) => {
+            const next = stageOptions.find((option) => option.value === value)
+            if (next === undefined || stageUnavailable !== undefined) return
+            void stage.run({ stage: next.value, idempotencyKey: crypto.randomUUID() })
+          }}
+          items={stageOptions}
+          disabled={stageUnavailable !== undefined}
+        >
+          <SelectTrigger id={stageId} size="sm" title={stageUnavailable}>
+            <SelectValue>{(value: string) => stageLabel(value)}</SelectValue>
+          </SelectTrigger>
+          <SelectContent aria-label="Stage" alignItemWithTrigger={false}>
+            {stageOptions.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {stage.sending ? (
+          <span role="status" className="text-xs text-muted-foreground">
+            Saving stage…
+          </span>
+        ) : null}
+        {edit.sending ? (
+          <span role="status" className="text-xs text-muted-foreground">
+            Saving…
+          </span>
+        ) : null}
+        {editing ? null : (
+          <Button
+            ref={editButton}
+            type="button"
+            variant="outline"
+            size="xs"
+            className="ml-auto"
+            disabled={edit.sending || unavailable !== undefined}
+            focusableWhenDisabled
+            title={unavailable}
+            onClick={() => setEditing(true)}
+          >
+            Edit
+          </Button>
+        )}
+      </div>
+      <ActionFeedback
+        state={stage.state}
+        unavailable={stageUnavailable}
+        onRetry={stage.retry === undefined ? undefined : () => void stage.retry?.()}
+        unconfirmed="Stage saved. The Workstream Coordinator's feed has not shown it yet."
+      />
       {editing ? (
         <Editor
           workstream={workstream}
-          blocked={unavailable}
+          blocked={editUnavailable}
           onCancel={close}
           onSave={(fields) => {
             close()
             if (Object.keys(fields).length === 0) return
-            void run({ ...fields, idempotencyKey: crypto.randomUUID() })
+            void edit.run({ ...fields, idempotencyKey: crypto.randomUUID() })
           }}
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="rounded-sm border px-1.5 py-px text-xs font-medium">
-              {stageLabel(workstream.stage)}
-            </span>
-            {sending ? (
-              <span role="status" className="text-xs text-muted-foreground">
-                Saving…
-              </span>
-            ) : null}
-            <Button
-              ref={editButton}
-              type="button"
-              variant="outline"
-              size="xs"
-              className="ml-auto"
-              disabled={sending || unavailable !== undefined}
-              focusableWhenDisabled
-              title={unavailable}
-              onClick={() => setEditing(true)}
-            >
-              Edit
-            </Button>
-          </div>
           {workstream.brief.trim() === "" ? (
             <p className="text-sm text-muted-foreground">No brief.</p>
           ) : (
@@ -281,9 +309,9 @@ export function WorkstreamDetails({
         </>
       )}
       <ActionFeedback
-        state={state}
-        unavailable={unavailable}
-        onRetry={retry === undefined ? undefined : () => void retry()}
+        state={edit.state}
+        unavailable={editUnavailable}
+        onRetry={edit.retry === undefined ? undefined : () => void edit.retry?.()}
         unconfirmed="Saved. The Workstream Coordinator's feed has not shown it yet."
       />
     </section>

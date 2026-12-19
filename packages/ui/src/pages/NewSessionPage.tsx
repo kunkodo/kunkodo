@@ -212,6 +212,39 @@ function WorkstreamPicker({
             </span>
           </span>
         </Label>
+        {choice === "existing" ? (
+          <div
+            className="flex flex-col gap-1.5 pl-6"
+            onKeyDown={(event) => {
+              // The picker handles its own arrows; keep them out of the radio group's navigation.
+              if (event.key.startsWith("Arrow")) event.stopPropagation()
+            }}
+          >
+            <Label id={`${id}-existing-label`} htmlFor={`${id}-existing`}>
+              Workstream to start in
+            </Label>
+            <Select
+              value={existing}
+              onValueChange={(value) => onExisting(value as WorkstreamId | null)}
+              items={list.map((workstream) => ({
+                value: workstream.id,
+                label: `${workstream.title} (${stageLabel(workstream.stage)})`
+              }))}
+              disabled={disabled || noneToChoose}
+            >
+              <SelectTrigger id={`${id}-existing`} className="w-full">
+                <SelectValue placeholder="Choose a workstream" />
+              </SelectTrigger>
+              <SelectContent aria-labelledby={`${id}-existing-label`}>
+                {list.map((workstream) => (
+                  <SelectItem key={workstream.id} value={workstream.id}>
+                    {workstream.title} ({stageLabel(workstream.stage)})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
         <Label className="items-start font-normal">
           <RadioGroupItem value="none" />
           <span className="flex flex-col gap-1">
@@ -234,32 +267,6 @@ function WorkstreamPicker({
             autoComplete="off"
             onChange={(event) => onTitle(event.target.value)}
           />
-        </div>
-      ) : choice === "existing" ? (
-        <div className="flex flex-col gap-1.5 pl-6">
-          <Label id={`${id}-existing-label`} htmlFor={`${id}-existing`}>
-            Workstream to start in
-          </Label>
-          <Select
-            value={existing}
-            onValueChange={(value) => onExisting(value as WorkstreamId | null)}
-            items={list.map((workstream) => ({
-              value: workstream.id,
-              label: `${workstream.title} (${stageLabel(workstream.stage)})`
-            }))}
-            disabled={disabled || noneToChoose}
-          >
-            <SelectTrigger id={`${id}-existing`} className="w-full">
-              <SelectValue placeholder="Choose a workstream" />
-            </SelectTrigger>
-            <SelectContent aria-labelledby={`${id}-existing-label`}>
-              {list.map((workstream) => (
-                <SelectItem key={workstream.id} value={workstream.id}>
-                  {workstream.title} ({stageLabel(workstream.stage)})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
         </div>
       ) : null}
     </fieldset>

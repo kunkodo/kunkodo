@@ -3,7 +3,7 @@
 // reads the session list, and the Agent Manager outlives the app.
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Attachment, SessionId, Workstream } from "@kunkodo/protocol"
+import { Attachment, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
 import { Effect, Schema, type Scope } from "effect"
 import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
@@ -632,7 +632,10 @@ e2e(
         await bar.getByRole("link", { name: "Acceptance workstream" }).click()
         await main.getByRole("heading", { name: "Acceptance workstream", level: 1 }).waitFor()
         // Started in it: the workstream is active.
-        await main.getByText("Active", { exact: true }).waitFor()
+        await main
+          .getByRole("combobox", { name: "Stage" })
+          .getByText("Active", { exact: true })
+          .waitFor()
         await entry("Found the cause").getByText("in say Starting the record, turn 2").waitFor()
         await entry("Keep the cache").getByText("in say Starting the record, turn 3").waitFor()
         await entry("Drop the poller").getByText("in say Starting the record, turn 4").waitFor()
@@ -726,6 +729,29 @@ e2e(
       assert.isNull(
         (yield* coordinator.FindSessionWorkstream({ sessionId: SessionId.make(sessionId!) }))
           .workstream
+      )
+      yield* attempt("move the workstream to Done from its stage control", async () => {
+        await sessionsOf("Acceptance workstream")
+        const stage = main.getByRole("combobox", { name: "Stage" })
+        await stage.click()
+        await page.getByRole("option", { name: "Done", exact: true }).click()
+        await stage.getByText("Done", { exact: true }).waitFor()
+        await main.getByText("Saving stage…", { exact: true }).waitFor({ state: "hidden" })
+        const done = sidebar.getByRole("button", { name: "Show done (1)" })
+        await done.waitFor()
+        assert.strictEqual(await done.getAttribute("aria-expanded"), "false")
+        assert.strictEqual(
+          await sidebar.getByRole("link", { name: "Acceptance workstream" }).count(),
+          0
+        )
+        await done.click()
+        await sidebar.getByRole("button", { name: "Hide done (1)" }).waitFor()
+        await sidebar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
+      })
+      assert.strictEqual(
+        (yield* coordinator.GetWorkstream({ workstreamId: WorkstreamId.make(first) })).workstream
+          ?.stage,
+        "done"
       )
       assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
     }),

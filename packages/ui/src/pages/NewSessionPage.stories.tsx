@@ -765,16 +765,39 @@ Claude.test(
   }
 )
 
-/** An existing workstream chosen: Start waits until one is picked. */
+/** The picker under the existing-workstream radio, before a workstream is picked. */
 export const ExistingWorkstreamUnpicked = meta.story({
   async play({ canvas, userEvent }) {
     await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
     await typePrompt(canvas, userEvent, "Fix the build")
-    await expect(
-      canvas.getByRole("button", { name: "Start Claude session" })
-    ).toHaveAccessibleDescription("Choose the workstream to start in, or a new one, or none.")
   }
 })
+
+ExistingWorkstreamUnpicked.test(
+  "tabs from the radio to its picker and requires a selection to start",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAccessibleDescription(
+      "Choose the workstream to start in, or a new one, or none."
+    )
+    const existing = canvas.getByRole("radio", { name: /An existing workstream/ })
+    const none = canvas.getByRole("radio", { name: /None/ })
+    const picker = canvas.getByRole("combobox", { name: "Workstream to start in" })
+    await expect(existing.getBoundingClientRect().bottom).toBeLessThan(
+      picker.getBoundingClientRect().top
+    )
+    await expect(picker.getBoundingClientRect().bottom).toBeLessThan(
+      none.getBoundingClientRect().top
+    )
+    await userEvent.click(existing)
+    await userEvent.tab()
+    await expect(picker).toHaveFocus()
+    await userEvent.keyboard("{ArrowDown}")
+    await expect(picker).toHaveAttribute("aria-expanded", "true")
+    await expect(existing).toHaveAttribute("aria-checked", "true")
+  }
+)
 
 /** An existing workstream picked, by its title and stage. */
 export const ExistingWorkstreamChosen = meta.story({

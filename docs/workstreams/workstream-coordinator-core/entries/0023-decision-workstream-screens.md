@@ -27,18 +27,22 @@ links:
 How the desktop app's screens show and change workstreams.
 
 - **The sidebar** lists workstreams above the projects, under Active, Backlog
-  and Done, the one changed last first in each. Done workstreams wait behind a
-  toggle, as closed sessions do. While the Coordinator is unavailable it shows
-  what the cache has and one short line that says so.
+  and Done, the one changed last first in each. Each stage folds under its
+  heading (0025). While the Coordinator is unavailable it shows what the cache
+  has and one short line that says so.
 - **A new workstream** has a title and an optional brief, starts in the backlog,
   and its page opens once the Coordinator answers.
-- **The workstream page** shows the stage, brief and links, which one editor
-  changes together; the sessions in it, named from the Agent Manager's list or
-  by id when the session is on another machine; and the log, oldest first. Each
-  entry names its author, when, and its session and turn, with a link to the
-  session when the Agent Manager has it. A decision shows its derived status,
-  what supersedes it and what it supersedes (each a link within the log), and
-  whether it still needs review.
+- **The workstream page** has a stage selector beside Edit. A choice saves the
+  stage immediately, with its own pending action and feedback. The selector
+  shows the latest choice while it is pending and stays available for another
+  choice while the Coordinator and feeds are live. The editor changes the title,
+  brief and links. A details save and a stage save use the same client edit
+  slot, so each waits while the other is sending. The page lists the sessions in
+  it, named from the Agent Manager's list or by id when the session is on
+  another machine; and the log, oldest first. Each entry names its author, when,
+  and its session and turn, with a link to the session when the Agent Manager
+  has it. A decision shows its derived status, what supersedes it and what it
+  supersedes (each a link within the log), and whether it still needs review.
 - **Approve and dispute** are on each decision that is not superseded. Approve
   writes a review with no text at once; Dispute asks for a reason, which may be
   left empty. The engineer's own note is written at the foot of the log.
@@ -62,11 +66,11 @@ How the desktop app's screens show and change workstreams.
   their values, never a comparison with the record: a change the Coordinator
   made meanwhile to any other field stays.
 - **Every pending action** keeps its state in the page's memory under its own
-  key (an edit per workstream, a review per decision, a note per workstream, a
-  membership per session), so leaving the page and coming back finds it. A reply
-  applies only while its idempotency key is the latest there. Invalid input
-  shows the protocol's validation message. A refusal is shown with the
-  Coordinator's reason. A lost reply offers Retry with exactly the input
+  key (a details edit and a stage change per workstream, a review per decision,
+  a note per workstream, a membership per session), so leaving and coming back
+  finds it. A reply applies only while its idempotency key is the latest there.
+  Invalid input shows the protocol's validation message. A refusal is shown with
+  the Coordinator's reason. A lost reply offers Retry with exactly the input
   submitted and its key. An answer the feed has not shown within 15 seconds is
   kept, with the identity and cursor the Coordinator gave the write, and settles
   once the feed shows it. Every way an action succeeds (at once, after Retry, or
@@ -80,6 +84,9 @@ How the desktop app's screens show and change workstreams.
 
 ## Options rejected
 
+- **Stage in the details editor.** A stage change takes opening the form and
+  saving it. Keeping the field in both places would also let an older draft
+  overwrite a stage selected in the header.
 - **Workstreams in a page of their own, not the sidebar.** The design places
   them beside the sessions, and the engineer moves between the two all day.
 - **Approve asking for a comment too.** Most approvals have nothing to add, and

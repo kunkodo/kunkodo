@@ -1,5 +1,6 @@
 import { expect, fn, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
+import { AppMemoryProvider } from "../../AppMemory.tsx"
 import { groupSessions } from "../../lib/sessions.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
@@ -50,7 +51,9 @@ const meta = preview.meta({
   decorators: [
     (Story) => (
       <div className="h-[36rem] w-72 border">
-        <Story />
+        <AppMemoryProvider>
+          <Story />
+        </AppMemoryProvider>
       </div>
     ),
     withRouter
@@ -212,7 +215,7 @@ export const Workstreams = meta.story({
   args: { workstreams: { groups: byStage, ready: true } },
   async play({ canvas }) {
     await expect(canvas.getByRole("heading", { name: "Workstreams" })).toBeInTheDocument()
-    await expect(canvas.getByRole("heading", { name: "Active" })).toBeInTheDocument()
+    await expect(canvas.getByRole("heading", { name: "Active (2)" })).toBeInTheDocument()
     await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
   }
 })
@@ -239,9 +242,69 @@ export const DoneWorkstreamsShown = meta.story({
   args: { workstreams: { groups: byStage, ready: true } },
   async play({ canvas, userEvent }) {
     await userEvent.click(canvas.getByRole("button", { name: "Show done (2)" }))
+    await canvas.findByRole("button", { name: "Hide done (2)" })
     await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeInTheDocument()
   }
 })
+
+DoneWorkstreamsShown.test(
+  "Hide done folds the list again",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Hide done (2)" })
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await userEvent.click(toggle)
+    await expect(canvas.getByRole("button", { name: "Show done (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    )
+    await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
+  }
+)
+
+export const ActiveWorkstreamsFolded = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
+  }
+})
+
+ActiveWorkstreamsFolded.test(
+  "controls its own list and opens with the keyboard",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Active (2)" })
+    const list = canvasElement.ownerDocument.getElementById(toggle.getAttribute("aria-controls")!)
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(list).not.toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+    await expect(toggle).toHaveFocus()
+    await userEvent.keyboard("{Enter}")
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(list).toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+  }
+)
+
+export const BacklogWorkstreamsFolded = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Backlog (2)" }))
+  }
+})
+
+BacklogWorkstreamsFolded.test(
+  "folds only the backlog",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Backlog (2)" })
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(canvas.queryByRole("link", { name: "Inbox and checker" })).toBeNull()
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+    await userEvent.click(toggle)
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+  }
+)
 
 /** No workstream yet: a line, and New workstream. */
 export const NoWorkstreams = meta.story({
@@ -310,14 +373,25 @@ WorkstreamsInProject.test(
   async ({ canvas, canvasElement, userEvent }) => {
     await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
     await expect(canvas.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
-    await expect(canvas.queryByRole("heading", { name: "Backlog" })).toBeNull()
+    await expect(canvas.queryByRole("heading", { name: /^Backlog/ })).toBeNull()
     await userEvent.click(canvas.getByRole("button", { name: "Show done (1)" }))
+    await expect(canvas.getByRole("button", { name: "Hide done (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
     await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeVisible()
     await expect(canvas.queryByRole("link", { name: "Repository scaffolding" })).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
+    await chooseProject(canvasElement, userEvent, "website")
+    await canvas.findByText("No workstreams in website")
     await chooseProject(canvasElement, userEvent, "All projects")
     await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
-    await expect(canvas.getByRole("button", { name: "Show done (2)" })).toHaveAttribute(
-      "aria-pressed",
+    await expect(canvas.getByRole("button", { name: "Active (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    )
+    await expect(canvas.getByRole("button", { name: "Hide done (2)" })).toHaveAttribute(
+      "aria-expanded",
       "true"
     )
   }

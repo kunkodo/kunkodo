@@ -41,10 +41,10 @@ touch a project.
   not have are counted on a line of their own.
 - **The sidebar** gets a project filter in the Workstreams heading, "All
   projects" by default. Narrowed to a project, the section lists the workstreams
-  with a session in it, by stage as before, with the done toggle counting only
-  those; a project none touches says "No workstreams in …". The filter offers
-  every project a session can start in, and a removed one while a workstream
-  touches it. It is kept while the app is open, not saved.
+  with a session in it, with each stage counting only those; a project none
+  touches says "No workstreams in …". The filter offers every project a session
+  can start in, and a removed one while a workstream touches it. It is kept
+  while the app is open, not saved.
 - **While either feed is not live** (the Coordinator's attachments, the Agent
   Manager's session list), the page says the list may be incomplete instead of
   "None yet", and the narrowed sidebar says "Still reading sessions…" instead of
