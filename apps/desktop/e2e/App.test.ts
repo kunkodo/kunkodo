@@ -213,25 +213,36 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
     execFileSync("git", ["init", "--quiet", repository], {
       env: { PATH: process.env["PATH"], HOME: place.home }
     })
-    const manager = yield* connect(place)
-    const project = yield* manager.RegisterProject({ path: repository, name: "Chat project" })
-    yield* manager.CreateSession({
-      projectId: project.id,
-      agent: "codex",
-      title: "Codex chat",
-      checkout: "shared"
+    yield* attempt("register the chat project", async () => {
+      await page
+        .getByRole("complementary", { name: "Projects and sessions" })
+        .getByRole("link", { name: "Projects", exact: true })
+        .click()
+      await page.getByRole("textbox", { name: "Folder", exact: true }).fill(repository)
+      await page.getByRole("textbox", { name: "Name (optional)", exact: true }).fill("Chat project")
+      await page.getByRole("button", { name: "Register", exact: true }).click()
     })
 
-    yield* attempt("open the session and track CSP violations", async () => {
+    yield* attempt("track CSP violations", async () => {
       await page.evaluate(() => {
         document.addEventListener("securitypolicyviolation", (event) => {
           const violations = document.documentElement.dataset.cspViolations ?? ""
           document.documentElement.dataset.cspViolations = `${violations}${event.effectiveDirective} `
         })
       })
-      await page.getByRole("link", { name: /Codex chat/ }).click({ timeout: 30_000 })
-      await page.getByRole("heading", { name: "Codex chat", exact: true }).waitFor()
     })
+    yield* attempt("start a Codex session from its first prompt", async () => {
+      await page
+        .getByTestId("project-list")
+        .getByRole("link", { name: "New session in Chat project" })
+        .click({ timeout: 30_000 })
+      await page.getByRole("radio", { name: /The project's checkout/ }).click()
+      await page.getByRole("textbox", { name: "First prompt" }).fill("say Codex chat")
+      await page.getByRole("button", { name: "Start Codex session" }).click({ timeout: 30_000 })
+      await page.getByRole("heading", { name: "say Codex chat", exact: true }).waitFor()
+      await page.getByText("Codex chat", { exact: true }).waitFor()
+    })
+
     const send = (prompt: string) =>
       attempt("send a prompt from the composer", async () => {
         const box = page.getByRole("textbox", { name: "Prompt" })

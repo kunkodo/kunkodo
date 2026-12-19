@@ -309,20 +309,6 @@ export class UpdateLog extends Context.Service<
           `
       })
 
-      const insertPrompt = SqlSchema.void({
-        Request: Schema.Struct({
-          sessionId: SessionId,
-          cursor: SessionUpdateEnvelope.fields.cursor,
-          messageId: UserMessageId,
-          key: Schema.NullOr(IdempotencyKey)
-        }),
-        execute: ({ sessionId, cursor, messageId, key }) =>
-          sql`
-            INSERT INTO prompts (session_id, cursor, message_id, idempotency_key)
-            VALUES (${sessionId}, ${cursor}, ${messageId}, ${key})
-          `
-      })
-
       const findUndispatched = SqlSchema.findAll({
         Request: SessionId,
         Result: Schema.Unknown,
@@ -411,22 +397,14 @@ export class UpdateLog extends Context.Service<
           if (options?.closing === true || Option.isSome(yield* findClosed(sessionId))) {
             return yield* new SessionClosed({ sessionId })
           }
-          // A `user_message` update may have no content, but a prompt may not.
           // Checked only now, so that a retry is answered whatever it carries.
-          const content = yield* Schema.encodeEffect(Prompt)(message.content).pipe(
-            Effect.flatMap(Schema.decodeEffect(Prompt))
-          )
-          const envelope = yield* log.append(
+          const envelope = yield* log.enqueuePrompt(
             sessionId,
-            { sessionUpdate: "user_message", messageId, content },
+            messageId,
+            message.content,
+            key,
             yield* Clock.currentTimeMillis
           )
-          yield* insertPrompt({
-            sessionId,
-            cursor: envelope.cursor,
-            messageId,
-            key: key ?? null
-          })
           const appended: AppendedUserMessage = {
             duplicate: false,
             messageId,

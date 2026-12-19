@@ -48,6 +48,7 @@ import {
   Project,
   Session
 } from "./Session.ts"
+import { CreatedSession, FirstPrompt } from "./SessionCreation.ts"
 import { SessionListCursor, SessionListUpdate } from "./SessionList.ts"
 import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
 
@@ -138,6 +139,10 @@ const SessionRpcs = RpcGroup.make(
     payload: {
       projectId: ProjectId,
       agent: AgentKind,
+      // The current client always sends this. Older clients can still create
+      // an empty session, optionally titled, and prompt it with PromptSession.
+      firstPrompt: Schema.optionalKey(FirstPrompt),
+      // The legacy title applies only when firstPrompt is omitted.
       title: Schema.optionalKey(DisplayName),
       // Omission asks for the default worktree on kunkodo/<session id>.
       checkout: Schema.optionalKey(Schema.Literals(["worktree", "shared"])),
@@ -145,7 +150,7 @@ const SessionRpcs = RpcGroup.make(
       // Omission asks for the agent's default mode: see `GetAgentDefaults`.
       mode: Schema.optionalKey(Schema.NonEmptyString)
     },
-    success: Session,
+    success: CreatedSession,
     error: Schema.Union([
       ProjectNotFound,
       NotGitRepository,

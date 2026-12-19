@@ -23,6 +23,7 @@ import { type IncomingMessage, request } from "node:http"
 import { AgentDrivers } from "../AgentDrivers.ts"
 import { AgentManagerConfig } from "../AgentManagerConfig.ts"
 import { FakeDriver } from "./FakeDriver.ts"
+import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { Git } from "../Git.ts"
 import { AgentManagerServer } from "../Server.ts"
 import { Shutdown } from "@kunkodo/local-server"
@@ -42,6 +43,7 @@ export const serverAt = (
   }: { port?: number; allowedOrigins?: ReadonlyArray<string>; logged?: Array<string> } = {}
 ) =>
   AgentManagerServer.pipe(
+    Layer.provide(fakeCoordinator()),
     Layer.provide(Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver])))),
     Layer.provideMerge(FakeDriver.layer),
     Layer.provideMerge(Shutdown.layer("Agent Manager")),

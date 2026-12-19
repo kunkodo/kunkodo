@@ -7,7 +7,7 @@ export {
 } from "./AgentManagerClient.ts"
 export { CoordinatorClient } from "./CoordinatorClient.ts"
 export { RetryNow } from "./RetryNow.ts"
-export { layerWebSocketProtocol, type Subprotocols } from "./WebSocketProtocol.ts"
+export { layerWebSocketProtocol, makeWebSocket, type Subprotocols } from "./WebSocketProtocol.ts"
 export {
   createClient,
   clientFromRuntime,

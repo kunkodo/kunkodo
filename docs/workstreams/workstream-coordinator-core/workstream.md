@@ -65,6 +65,10 @@ Recorded as the epic goes, for the operator's review at the end:
   active; an agent writes only to the workstream its session is in now, and
   cannot move a session; references stay within a workstream: 0013.
 - **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014.
+- **First prompt on the wire.** The current client always sends it, while the
+  Agent Manager still accepts the old request: 0015.
+- **Workstream at session start.** Commit the session and prompt first, then
+  record the Coordinator's attachment outcome: 0016.
 
 ## Steps
 
@@ -81,7 +85,8 @@ Recorded as the epic goes, for the operator's review at the end:
    existing or none) and the title from the prompt; attaching and moving
    sessions; a session start moving its workstream to active.
 5. **The MCP server** in the Agent Manager, for Claude and Codex: per-session
-   tokens, the tools of 0003, and 0016's list.
+   tokens, the tools of 0003, and the
+   [Agent Manager's MCP spike checklist](../agent-manager-core/entries/0016-report-effect-mcp-server.md).
 6. **Desktop and client layer:** finding and starting the Coordinator, both
    tokens for the page, a Coordinator client with proof of possession, feeds
    that work for either service, and the workstream collections in the cache.

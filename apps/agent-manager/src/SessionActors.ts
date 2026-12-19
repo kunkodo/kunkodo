@@ -844,6 +844,15 @@ export const makeSessionActors = Effect.gen(function* () {
     Effect.ignore({ log: true })
   )
 
+  /** Hold dispatch until creation has made its initial workstream attempt. */
+  const initialize = Effect.fnUntraced(function* <A, E>(
+    sessionId: SessionId,
+    create: Effect.Effect<A, E>
+  ) {
+    const actor = yield* actorOf(sessionId)
+    return yield* create.pipe(Effect.ensuring(kickIfWaiting(actor)), locked(actor))
+  })
+
   // ── Commands ──────────────────────────────────────────────────────────────
 
   /**
@@ -1115,5 +1124,15 @@ export const makeSessionActors = Effect.gen(function* () {
   yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
   yield* eachOf(sessions.listWithUndispatched, kick)
 
-  return { prompt, cancel, close, setConfig, answer, answerQuestion, rename, removeWorktree }
+  return {
+    initialize,
+    prompt,
+    cancel,
+    close,
+    setConfig,
+    answer,
+    answerQuestion,
+    rename,
+    removeWorktree
+  }
 })

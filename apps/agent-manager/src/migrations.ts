@@ -180,5 +180,19 @@ export const migrations = Migrator.fromRecord({
       CREATE INDEX question_requests_pending ON question_requests (session_id, cursor)
         WHERE resolved IS NULL
     `
+  }),
+
+  // Creation keys, unlike PromptSession keys, are scoped to the whole store.
+  // The optional result is the outcome of the start, never the session's
+  // current workstream. A crash during the Coordinator write leaves it unconfirmed.
+  "0009_session_creation": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE session_creations (
+        idempotency_key TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL UNIQUE REFERENCES sessions (id),
+        workstream_start TEXT
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

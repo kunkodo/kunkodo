@@ -13,6 +13,7 @@ import type { SqlClient } from "effect/sql"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { AgentDrivers } from "../AgentDrivers.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
+import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
@@ -40,7 +41,11 @@ const Fakes = Layer.mergeAll(
 const Manager = SessionManager.layerNoDeps.pipe(Layer.provideMerge(UpdateFeed.layer))
 
 /** A manager with its stores on a new data directory. */
-export const TestManager = Manager.pipe(Layer.provideMerge(Fakes), Layer.provideMerge(TestStores))
+export const TestManager = Manager.pipe(
+  Layer.provide(fakeCoordinator()),
+  Layer.provideMerge(Fakes),
+  Layer.provideMerge(TestStores)
+)
 
 /**
  * The same on a data directory the test names. Providing it twice in a row
@@ -49,9 +54,11 @@ export const TestManager = Manager.pipe(Layer.provideMerge(Fakes), Layer.provide
  */
 export const managerAt = <E = never>(
   dataDir: string,
-  prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void
+  prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
+  coordinator = fakeCoordinator()
 ) =>
   Manager.pipe(
+    Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
     Layer.provideMerge(Fakes),
     Layer.provideMerge(storesAt(dataDir))

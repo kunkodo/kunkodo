@@ -446,7 +446,14 @@ describe("one-off calls", () => {
     Effect.gen(function* () {
       const calls: string[] = []
       const { client } = yield* fakeManager({
-        CreateSession: ({ agent }) => Effect.succeed({ ...summary, agent }),
+        CreateSession: ({ agent, firstPrompt }) => {
+          assert.deepStrictEqual(firstPrompt, {
+            prompt: [{ type: "text", text: "First" }],
+            idempotencyKey: "creation-1",
+            workstream: { type: "none" }
+          })
+          return Effect.succeed({ ...summary, agent })
+        },
         RenameSession: ({ title }) => Effect.succeed({ ...summary, title }),
         GetSession: ({ sessionId: id }) => Effect.succeed({ ...summary, id, title: "asked" }),
         SetSessionConfig: ({ value }) => Effect.succeed({ ...summary, config: { mode: value } }),
@@ -467,7 +474,17 @@ describe("one-off calls", () => {
       })
       const agent = "claude"
       assert.strictEqual(
-        (yield* Effect.tryPromise(() => client.createSession({ agent, projectId }))).agent,
+        (yield* Effect.tryPromise(() =>
+          client.createSession({
+            agent,
+            projectId,
+            firstPrompt: {
+              prompt: [{ type: "text", text: "First" }],
+              idempotencyKey: "creation-1",
+              workstream: { type: "none" }
+            }
+          })
+        )).agent,
         agent
       )
       assert.strictEqual(

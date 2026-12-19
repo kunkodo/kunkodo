@@ -6,6 +6,7 @@ import {
   SessionConfig,
   SessionState,
   type Project,
+  type FirstPrompt,
   type SessionId,
   type SessionSummary,
   SessionListCursor,
@@ -511,7 +512,8 @@ export function clientFromRuntime(
         ...Array.from(views.values(), (view) => view.entries.cleanup())
       ])
     },
-    createSession: (input: Input<"CreateSession">) => call((rpc) => rpc.CreateSession(input)),
+    createSession: (input: Input<"CreateSession"> & { readonly firstPrompt: FirstPrompt }) =>
+      call((rpc) => rpc.CreateSession(input)),
     /** One session, as the Agent Manager has it now, whatever the list says yet. */
     getSession: (input: Input<"GetSession">, signal?: AbortSignal) =>
       call((rpc) => rpc.GetSession(input), signal),

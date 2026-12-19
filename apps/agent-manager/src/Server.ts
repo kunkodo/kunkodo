@@ -14,6 +14,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { DatabaseLive } from "./Database.ts"
 import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
 import { CodexDriver } from "./drivers/CodexDriver.ts"
@@ -94,7 +95,7 @@ const DriversLive = Layer.unwrap(
  * (see `main.ts`).
  */
 export const AgentManagerLive = AgentManagerServer.pipe(
-  Layer.provide([DriversLive, Git.layer]),
+  Layer.provide([DriversLive, Git.layer, CoordinatorConnection.layer]),
   Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provide([AgentManagerConfig.layer, NodeServices.layer])
 )

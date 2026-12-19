@@ -2,6 +2,7 @@ import type {
   AgentDefaults,
   AgentOptions,
   AgentStatus,
+  FirstPrompt,
   Project,
   SessionId
 } from "@kunkodo/protocol"
@@ -11,7 +12,6 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
-import { Input } from "../components/ui/input.tsx"
 import { Label } from "../components/ui/label.tsx"
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group.tsx"
 import {
@@ -58,7 +58,7 @@ export interface NewSession {
   readonly checkout: "worktree" | "shared"
   readonly model?: string
   readonly mode?: string
-  readonly title?: string
+  readonly firstPrompt: FirstPrompt
 }
 
 export interface NewSessionFormProps {
@@ -157,7 +157,8 @@ export function NewSessionForm({
   // Each agent's own, so that switching agent and back finds them again.
   const [selections, setSelections] = useState<Readonly<Record<string, Selection>>>({})
   const [checkout, setCheckout] = useState<"worktree" | "shared">("worktree")
-  const [title, setTitle] = useState("")
+  const [prompt, setPrompt] = useState("")
+  const attempt = useRef<{ input: string; idempotencyKey: string }>(undefined)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
@@ -223,18 +224,25 @@ export function NewSessionForm({
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (chosenMode === undefined || waitingFor !== undefined || pending) return
+    if (chosenMode === undefined || waitingFor !== undefined || pending || prompt.trim() === "")
+      return
+    const selection = {
+      agent,
+      checkout,
+      ...(model === null ? {} : { model }),
+      mode: chosenMode.id
+    }
+    const input = JSON.stringify({ ...selection, prompt, projectId: project.id })
+    const previous = attempt.current
+    const idempotencyKey = previous?.input === input ? previous.idempotencyKey : crypto.randomUUID()
+    attempt.current = { input, idempotencyKey }
     setPending(true)
     setError(undefined)
-    const trimmed = title.trim()
     try {
       await onCreate(
         {
-          agent,
-          checkout,
-          ...(model === null ? {} : { model }),
-          mode: chosenMode.id,
-          ...(trimmed.length === 0 ? {} : { title: trimmed })
+          ...selection,
+          firstPrompt: { prompt: [{ type: "text", text: prompt }], idempotencyKey }
         },
         () => mounted.current
       )
@@ -410,14 +418,17 @@ export function NewSessionForm({
       </fieldset>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${id}-title`}>Title (optional)</Label>
-        <Input
-          id={`${id}-title`}
-          value={title}
+        <Label htmlFor={`${id}-prompt`}>First prompt</Label>
+        <textarea
+          id={`${id}-prompt`}
+          value={prompt}
           onChange={(event) => {
             touch()
-            setTitle(event.target.value)
+            setPrompt(event.target.value)
           }}
+          className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          rows={4}
+          required
           readOnly={pending}
           autoComplete="off"
         />
@@ -439,7 +450,7 @@ export function NewSessionForm({
       <div className="flex flex-wrap items-center gap-3">
         <Button
           type="submit"
-          disabled={pending || waitingFor !== undefined}
+          disabled={pending || waitingFor !== undefined || prompt.trim() === ""}
           focusableWhenDisabled
           aria-describedby={waitingFor === undefined ? undefined : `${id}-waiting`}
         >

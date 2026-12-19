@@ -21,6 +21,7 @@ import { brief, text } from "../src/test/TestManager.ts"
 import {
   type Client,
   connect,
+  connectCoordinator,
   endingAllIn,
   follow,
   isAnswer,
@@ -30,6 +31,7 @@ import {
   makeServers,
   opensFor,
   proofFor,
+  somePort,
   temporaryFolder,
   textOf,
   tokenOf,
@@ -47,6 +49,7 @@ interface Place {
   readonly start: ReturnType<typeof makeServers>["start"]
   /** On a port that the test names: the one that a client still tries. */
   readonly startOn: ReturnType<typeof makeServers>["startOn"]
+  readonly startCoordinator: ReturnType<typeof makeServers>["start"]
   /** What its servers have logged. */
   readonly log: () => string
 }
@@ -62,14 +65,19 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
       mkdirSync(temp)
       const codex = installFakeCodex(folder)
       // Nothing of the engineer's but PATH, which has git.
-      const { start, startOn, log } = makeServers(folder, {
+      const coordinatorPort = somePort()
+      const environment = {
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: temp,
         KUNKODO_CLAUDE_PATH: join(folder, "no claude"),
         ...codex.environment,
-        ...isolatedGit
-      })
+        ...isolatedGit,
+        KUNKODO_COORDINATOR_PORT: String(coordinatorPort)
+      }
+      const { start, startOn, log } = makeServers(folder, environment)
+      const coordinator = makeServers(folder, environment, "workstream-coordinator")
+      const startCoordinator = coordinator.startOn(coordinatorPort)
       const repository = makeRepository(join(folder, "my project"))
       const forbidden = () =>
         codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
@@ -82,13 +90,15 @@ const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Sco
         )
       )
       yield* Effect.raceFirst(
-        test({ folder, repository, codex, start, startOn, log }),
+        test({ folder, repository, codex, start, startOn, startCoordinator, log }),
         refused
       ).pipe(
         Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
         Effect.onError(() =>
           Effect.sync(() => {
             console.error(`The log of the servers in "${name}":\n${log()}`)
+            const coordinatorLog = coordinator.log()
+            if (coordinatorLog !== "") console.error(coordinatorLog)
           })
         )
       )
@@ -109,6 +119,110 @@ const newSession = Effect.fnUntraced(function* (client: Client, { repository }: 
 
 const prompt = (client: Client, sessionId: SessionId, words: string) =>
   client.PromptSession({ sessionId, prompt: text(words) })
+
+e2e(
+  "runs Codex first prompts, reports an unavailable Coordinator, and attaches when it returns",
+  (place) =>
+    Effect.gen(function* () {
+      const server = yield* place.start
+      const client = yield* connect(server)
+      const project = yield* client.RegisterProject({
+        name: "project",
+        path: place.repository.path
+      })
+      const create = (
+        firstPrompt: NonNullable<Parameters<Client["CreateSession"]>[0]["firstPrompt"]>
+      ) => client.CreateSession({ projectId: project.id, agent: "codex", firstPrompt })
+      const awaitAnswer = (sessionId: SessionId, answer: string) =>
+        follow(client, sessionId, 0, isEnd).pipe(
+          Effect.map((log) => assert.strictEqual(textOf(log), answer))
+        )
+      const offline = {
+        prompt: text("say no Coordinator"),
+        idempotencyKey: "offline",
+        workstream: { type: "new" }
+      } as const
+      const startedOffline = yield* create(offline)
+      assert.deepStrictEqual(startedOffline.workstream, { type: "failed", reason: "token" })
+      assert.isFalse(existsSync(join(place.folder, "data", "workstream-coordinator")))
+      yield* awaitAnswer(startedOffline.id, "no Coordinator")
+
+      const running = yield* place.startCoordinator
+      const coordinator = yield* connectCoordinator(running)
+      assert.isNull(
+        (yield* coordinator.FindSessionWorkstream({ sessionId: startedOffline.id })).workstream
+      )
+      const inNew = {
+        prompt: text("say new workstream\nAnother line"),
+        idempotencyKey: "new",
+        workstream: { type: "new" }
+      } as const
+      const fresh = yield* create(inNew)
+      assert.strictEqual(fresh.title, "say new workstream")
+      assert(fresh.workstream?.type === "attached")
+      const found = yield* coordinator.GetWorkstream({
+        workstreamId: fresh.workstream.workstreamId
+      })
+      assert.strictEqual(found.workstream.title, fresh.title)
+      assert.strictEqual(found.workstream.stage, "active")
+      assert.deepStrictEqual(
+        found.sessions.map(({ sessionId }) => sessionId),
+        [fresh.id]
+      )
+      yield* awaitAnswer(fresh.id, "new workstream\nAnother line")
+      const repeated = yield* create(inNew)
+      assert.strictEqual(repeated.id, fresh.id)
+      assert.deepStrictEqual(repeated.workstream, fresh.workstream)
+
+      const { workstream: backlog } = yield* coordinator.CreateWorkstream({
+        title: "Existing workstream",
+        idempotencyKey: "backlog"
+      })
+      const existing = yield* create({
+        prompt: text("say existing"),
+        idempotencyKey: "existing",
+        workstream: { type: "existing", workstreamId: backlog.id }
+      })
+      assert(existing.workstream?.type === "attached")
+      assert.strictEqual(existing.workstream.workstreamId, backlog.id)
+      const activated = yield* coordinator.GetWorkstream({ workstreamId: backlog.id })
+      assert.strictEqual(activated.workstream.stage, "active")
+      assert.deepStrictEqual(
+        activated.sessions.map(({ sessionId }) => sessionId),
+        [existing.id]
+      )
+      yield* awaitAnswer(existing.id, "existing")
+
+      // The port is down now but the token still exists.
+      running.signal("SIGTERM")
+      yield* running.exited
+      const afterShutdown = yield* create({ ...offline, idempotencyKey: "stopped" })
+      assert.deepStrictEqual(afterShutdown.workstream, { type: "failed", reason: "challenge" })
+      yield* awaitAnswer(afterShutdown.id, "no Coordinator")
+
+      // The running Agent Manager picks up the new token on its next call.
+      rmSync(clientTokenPath(running.dataDir))
+      const restarted = yield* place.startCoordinator
+      const back = yield* connectCoordinator(restarted)
+      assert.isNull((yield* back.FindSessionWorkstream({ sessionId: afterShutdown.id })).workstream)
+      assert.strictEqual((yield* back.ListWorkstreams({})).workstreams.length, 2)
+      const retryOffline = yield* create(offline)
+      assert.strictEqual(retryOffline.id, startedOffline.id)
+      assert.deepStrictEqual(retryOffline.workstream, startedOffline.workstream)
+      assert.strictEqual((yield* client.ListSessions({ projectId: project.id })).length, 4)
+      const afterRestart = yield* create({
+        prompt: text("say connected again"),
+        idempotencyKey: "reconnected",
+        workstream: { type: "existing", workstreamId: backlog.id }
+      })
+      assert(afterRestart.workstream?.type === "attached")
+      assert.strictEqual(
+        (yield* back.FindSessionWorkstream({ sessionId: afterRestart.id })).workstream?.id,
+        backlog.id
+      )
+      yield* awaitAnswer(afterRestart.id, "connected again")
+    })
+)
 
 /** Allows the call once, and returns the cursor of that answer. */
 const allow = (client: Client, { id, options }: PermissionRequest) => {
