@@ -44,7 +44,10 @@ touch a project.
   with a session in it, with each stage counting only those; a project none
   touches says "No workstreams in …". The filter offers every project a session
   can start in, and a removed one while a workstream touches it. It is kept
-  while the app is open, not saved.
+  while the app is open, not saved. The project chosen stays chosen, and offered
+  by the name it had, until the engineer changes it, even after it leaves what
+  the filter offers: "All projects" is always in reach, and no change of status
+  resets the engineer's choice.
 - **While either feed is not live** (the Coordinator's attachments, the Agent
   Manager's session list), the page says the list may be incomplete instead of
   "None yet", and the narrowed sidebar says "Still reading sessions…" instead of
@@ -66,6 +69,10 @@ touch a project.
   Agent Manager (agent-manager-core 0010), so a stored project would mean
   nothing on another machine and could disagree with the sessions; it waits for
   an identity shared across machines (backlog).
+- **Resetting the filter when its project leaves the list.** A project can leave
+  it for a moment, as when the Agent Manager's list reloads after a reconnect,
+  and the engineer would find the sidebar changed under them, against the UX
+  sweep's rule that a status change never overrides their choice.
 - **Treating an empty or short set as final while a feed catches up.** Both
   feeds can lag; the UX sweep keeps a state unknown until the data that decides
   it has arrived.

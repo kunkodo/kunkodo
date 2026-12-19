@@ -1118,6 +1118,34 @@ Loaded.test(
   }
 )
 
+Loaded.test(
+  "the sidebar's filter can still be cleared once its project leaves the list",
+  noSnapshot,
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "kunkodo" })
+    )
+    await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
+    // The project is removed, and the one session that kept it on offer leaves.
+    const app = loadedApp(loaded)
+    app.putProject({ ...projects[0]!, removedAt: now })
+    app.coordinator.append({
+      type: "session_detached",
+      sessionId: sessionId(1),
+      workstreamId: coreWorkstream.id
+    })
+    // Named as it was chosen, and still offered, so that All projects stays in reach.
+    await sidebar.findByText("No workstreams in kunkodo")
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "All projects" })
+    )
+    await expect(sidebar.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
+  }
+)
+
 /** The Agent Manager's session list not caught up: the projects may be incomplete, and say so. */
 export const ProjectsWhileSessionsLoad = meta.story({
   ...appStory,

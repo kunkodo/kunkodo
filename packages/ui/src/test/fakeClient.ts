@@ -229,6 +229,8 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
     coordinator,
     putSession: sessions.put,
+    /** Inserts or replaces a project, as the list would, such as one removed. */
+    putProject: projects.put,
     /** As the client reports its connection, such as a reconnection. */
     setConnection: connection.set,
     /** What `getAgentStatus` answers from now on. */

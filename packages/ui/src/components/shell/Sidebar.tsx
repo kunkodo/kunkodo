@@ -238,14 +238,26 @@ function WorkstreamStageSection({
   )
 }
 
+type FilterProject = SidebarProjectFilter["projects"][number]
+
 function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWorkstreams) {
-  const [project, setProject] = useState<ProjectId | null>(null)
+  // The engineer's choice, with the name it had: it stays until the engineer
+  // changes it, even when its project leaves what is offered (removed, or out
+  // of a list that is reloading), so it stays offered too, and with it All
+  // projects. Never reset by a change of status.
+  const [project, setProject] = useState<FilterProject | null>(null)
+  const offered =
+    byProject === undefined
+      ? []
+      : project === null || byProject.projects.some((candidate) => candidate.id === project.id)
+        ? byProject.projects
+        : [...byProject.projects, project]
   const chosen =
     byProject === undefined || project === null
       ? undefined
       : {
-          name: byProject.projects.find((candidate) => candidate.id === project)?.name ?? project,
-          touching: byProject.workstreams.get(project) ?? new Set<WorkstreamId>()
+          name: offered.find((candidate) => candidate.id === project.id)?.name ?? project.name,
+          touching: byProject.workstreams.get(project.id) ?? new Set<WorkstreamId>()
         }
   const filtered =
     chosen === undefined
@@ -272,8 +284,12 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
         >
           Workstreams
         </h2>
-        {byProject === undefined || byProject.projects.length === 0 ? null : (
-          <ProjectFilter projects={byProject.projects} value={project} onChange={setProject} />
+        {offered.length === 0 ? null : (
+          <ProjectFilter
+            projects={offered}
+            value={project?.id ?? null}
+            onChange={(id) => setProject(offered.find((candidate) => candidate.id === id) ?? null)}
+          />
         )}
         <Link
           to="/workstreams/new"
