@@ -9,17 +9,18 @@ over WebSocket, and its SQLite store.
 its client (client decision 0002). Settings come from `Config`
 (`AgentManagerConfig`).
 
-- **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
+- **Who may connect** (`@kunkodo/local-server`). The RPCs start agents that run
   commands as the user.
   - It listens on `127.0.0.1` only, with no setting to widen that. Remote access
     needs a design of its own.
   - Every request and WebSocket upgrade passes the guard before any route, so
     before any RPC is decoded.
-  - **The token** (client decision 0004, `src/ClientAccess.ts`) is what keeps
-    others out. Every request has to prove that it comes from a program that has
-    it, `Health` included. The exceptions are `GET /`, the placeholder page, and
-    `GET /access/challenge`, where a proof starts. A route that is added later
-    needs a proof too, unless the guard names it. Without one the answer is 401.
+  - **The token** (client decision 0004, `ClientAccess.ts` in
+    `@kunkodo/local-server`) is what keeps others out. Every request has to
+    prove that it comes from a program that has it, `Health` included. The
+    exceptions are `GET /`, the placeholder page, and `GET /access/challenge`,
+    where a proof starts. A route that is added later needs a proof too, unless
+    the guard names it. Without one the answer is 401.
     - The token is in the file `client-token` in the data directory, which only
       the engineer's own user can read: mode 0600, in a directory of mode 0700
       (`@kunkodo/data-directory`). Programs that they run read it there, as the
@@ -45,23 +46,23 @@ its client (client decision 0002). Settings come from `Config`
     - **The token never travels.** A program that listens on the port while the
       Agent Manager is down would be handed it. Each side proves that it has it,
       in two requests (`ClientAccess.ts` in `@kunkodo/protocol`):
-      1. The client asks `GET /access/challenge?client=<its nonce>`. The answer
-         is a nonce of the Agent Manager's and its HMAC-SHA256 under the token
-         over both. A client that cannot verify it stops, and has sent nothing
-         but a random number.
+      1. The client asks for `GET /access/challenge` with its nonce in `client`
+         and `agent-manager` in `service`. The answer is a nonce of the Agent
+         Manager's and its HMAC-SHA256 under the token over both. A client that
+         cannot verify it stops, and has sent nothing but a random number.
       2. The client opens the WebSocket with two subprotocols: `kunkodo.rpc`,
          and `kunkodo.proof.<the nonce>.<its HMAC over the nonce>`. The server
          answers with `kunkodo.rpc` and never with the other (`handleProtocols`
-         in `Server.ts`). Chromium and Node end a connection that gets no
-         answer.
+         in `@kunkodo/local-server`). Chromium and Node end a connection that
+         gets no answer.
     - A nonce of the Agent Manager's is good for one try, for 30 seconds by the
       clock that only runs forward, and only in the process that made it. At
       most 1024 wait at a time; beyond that the oldest goes. Asking for a
       challenge needs no proof, so keep what it costs small and bounded.
-    - Each proof covers a label for its direction, so neither side can be made
-      to write the other's, and the address that the client dialled, so a
-      program on another port cannot pass the exchange on. Proofs are verified
-      in constant time.
+    - Each proof covers a label for its direction and service, plus the address
+      that the client dialled. The original Agent Manager labels are used for
+      clients that omit `service`. Each nonce uses the label selected when it
+      was issued. Proofs are verified in constant time.
     - Never log the token, a proof or the `Sec-WebSocket-Protocol` header. The
       guard takes that header off the request before the routes see it, since
       Effect logs a failed request with its headers, and names it among the
@@ -107,12 +108,12 @@ its client (client decision 0002). Settings come from `Config`
   (`Database.ts`), so a second server on the same data directory fails too, and
   so does any other program that queries it meanwhile. The lock goes with the
   process, however that ends. The server stops in the reverse order, on SIGINT,
-  SIGTERM and SIGHUP, and when a client calls `Shutdown` (`src/Shutdown.ts`):
-  `main.ts` runs it until one of those. The desktop app calls it to replace an
-  older Agent Manager with its own, and for Stop Agent Manager (client decision
-  0008). It needs a proof like any call, and its answer can be lost as the
-  connections close. Keep `Health` and `Shutdown` as they are: newer clients
-  send them to older Agent Managers.
+  SIGTERM and SIGHUP, and when a client calls `Shutdown`
+  (`@kunkodo/local-server`): `main.ts` runs it until one of those. The desktop
+  app calls it to replace an older Agent Manager with its own, and for Stop
+  Agent Manager (client decision 0008). It needs a proof like any call, and its
+  answer can be lost as the connections close. Keep `Health` and `Shutdown` as
+  they are: newer clients send them to older Agent Managers.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.
@@ -498,7 +499,8 @@ its client (client decision 0002). Settings come from `Config`
   Agent Manager with its own (client decision 0008). Raise the minor whenever
   the protocol changes, or what the desktop app expects of the Agent Manager:
   two builds with the same version are taken to be the same. 0.1.0 is the first
-  with action cursors, questions, the proof of access and `Shutdown`.
+  with action cursors, questions, the proof of access and `Shutdown`. 0.2.0 adds
+  service-specific proofs.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

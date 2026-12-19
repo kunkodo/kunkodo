@@ -1322,19 +1322,28 @@ layer(TestManager, { buildPerTest: true })("SessionActors: the config in effect"
       const driver = yield* FakeDriver
       const { id } = yield* newSession()
       const agent = yield* startTurn(id)
-      driver.takeConfig = (config) => ({ ...config, mode: "acceptEdits" })
+      driver.takeConfig = (config) => ({ ...config, mode: "plan" })
 
-      const session = yield* manager.setConfig(id, "mode", "default")
+      const session = yield* manager.setConfig(id, "mode", "auto")
       assert.deepStrictEqual(session, yield* manager.get(id))
-      assert.strictEqual(session.config.mode, "acceptEdits")
+      assert.strictEqual(session.config.mode, "plan")
       assert.deepStrictEqual((yield* transcript(id)).slice(2), [
-        "config: default, acceptEdits",
+        "config: default, plan",
         "warning: Claude did not accept the change"
       ])
+      // The modes by the names the engineer sees, as the drivers name them.
+      const { updates } = yield* manager.readUpdates(id, { limit: 100 })
+      assert.deepStrictEqual(updates.at(-1)?.update, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "Claude did not accept the change",
+        description:
+          'Asked for mode "Auto" and model "default", it is using mode "Plan" and model "default".'
+      })
       agent.emit(ended)
       yield* agent.exit
       yield* logged(id, "idle: end_turn")
-      assert.strictEqual((yield* startTurn(id)).options.config.mode, "acceptEdits")
+      assert.strictEqual((yield* startTurn(id)).options.config.mode, "plan")
     })
   )
 

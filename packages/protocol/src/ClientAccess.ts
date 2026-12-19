@@ -23,9 +23,8 @@ import { Base64Url } from "effect/encoding"
  *    after it made it, and answers with the RPC's name.
  *
  * A proof is an HMAC-SHA256 under the token. It is no use for anything else:
- * each covers a label for its direction, so that neither side can be made to
- * write the other's, and the address that the client dialled, so that a
- * program on another port cannot pass an exchange on to the Agent Manager.
+ * each covers a label for its direction and its service, along with the
+ * address that the client dialled.
  * Nonces and proofs are 32 bytes each, written as 43 characters of base64url.
  */
 
@@ -42,13 +41,19 @@ export const rpcSubprotocol = "kunkodo.rpc"
 /** Where a client asks for a challenge, with its nonce as `?client=`. No proof is needed there. */
 export const challengePath = "/access/challenge"
 export const challengeParameter = "client"
+export const accessServiceParameter = "service"
+
+export type AccessService = "agent-manager" | "workstream-coordinator"
+
+/** The original labels belong exclusively to the Agent Manager 0.1 exchange. */
+export type AccessProofService = AccessService | "legacy-agent-manager"
 
 /** How long the Agent Manager takes a proof over a nonce that it made. */
 export const challengeLifetime = "30 seconds"
 
 const proofPrefix = "kunkodo.proof."
-const serverLabel = "kunkodo-server"
-const clientLabel = "kunkodo-client"
+const label = (service: AccessProofService, direction: "server" | "client") =>
+  service === "legacy-agent-manager" ? `kunkodo-${direction}` : `kunkodo-${direction}:${service}`
 
 const unit = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9_-]{43}$/, { expected: "32 bytes as 43 characters of base64url" })
@@ -86,10 +91,18 @@ export type AccessKey = Effect.Success<ReturnType<typeof accessKey>>
 export const authorityOf = (url: string): string => new URL(url).host
 
 /** Where to ask for the challenge of an RPC endpoint, such as `ws://127.0.0.1:7420/rpc`. */
-export const challengeUrl = (rpcUrl: string, clientNonce: string): string => {
+export const challengeUrl = (
+  service: AccessService,
+  rpcUrl: string,
+  clientNonce: string
+): string => {
   const url = new URL(rpcUrl)
   const scheme = url.protocol === "wss:" ? "https:" : "http:"
-  return `${scheme}//${url.host}${challengePath}?${challengeParameter}=${clientNonce}`
+  const query = new URLSearchParams({
+    [challengeParameter]: clientNonce,
+    [accessServiceParameter]: service
+  })
+  return `${scheme}//${url.host}${challengePath}?${query}`
 }
 
 // No part can hold a line break, so the parts cannot run into each other.
@@ -105,10 +118,12 @@ interface ClientExchange {
   readonly serverNonce: string
 }
 
-const serverMessage = ({ authority, clientNonce, serverNonce }: ServerExchange) =>
-  lines(serverLabel, authority, clientNonce, serverNonce)
-const clientMessage = ({ authority, serverNonce }: ClientExchange) =>
-  lines(clientLabel, authority, serverNonce)
+const serverMessage = (
+  service: AccessProofService,
+  { authority, clientNonce, serverNonce }: ServerExchange
+) => lines(label(service, "server"), authority, clientNonce, serverNonce)
+const clientMessage = (service: AccessProofService, { authority, serverNonce }: ClientExchange) =>
+  lines(label(service, "client"), authority, serverNonce)
 
 const prove = Effect.fnUntraced(function* (key: AccessKey, message: Uint8Array) {
   const mac = yield* Mac.Mac
@@ -123,18 +138,32 @@ const verify = Effect.fnUntraced(function* (key: AccessKey, message: Uint8Array,
   return yield* mac.verify(key, tag.success, message)
 })
 
-/** The Agent Manager's proof, for the answer to a challenge. */
-export const proveServer = (key: AccessKey, exchange: ServerExchange) =>
-  prove(key, serverMessage(exchange))
+/** The service's proof, for the answer to a challenge. */
+export const proveServer = (
+  service: AccessProofService,
+  key: AccessKey,
+  exchange: ServerExchange
+) => prove(key, serverMessage(service, exchange))
 /** Whether what answered a challenge has the token. */
-export const verifyServer = (key: AccessKey, exchange: ServerExchange, proof: string) =>
-  verify(key, serverMessage(exchange), proof)
+export const verifyServer = (
+  service: AccessProofService,
+  key: AccessKey,
+  exchange: ServerExchange,
+  proof: string
+) => verify(key, serverMessage(service, exchange), proof)
 /** A client's proof, for the WebSocket that it opens. */
-export const proveClient = (key: AccessKey, exchange: ClientExchange) =>
-  prove(key, clientMessage(exchange))
+export const proveClient = (
+  service: AccessProofService,
+  key: AccessKey,
+  exchange: ClientExchange
+) => prove(key, clientMessage(service, exchange))
 /** Whether what opens a WebSocket has the token. */
-export const verifyClient = (key: AccessKey, exchange: ClientExchange, proof: string) =>
-  verify(key, clientMessage(exchange), proof)
+export const verifyClient = (
+  service: AccessProofService,
+  key: AccessKey,
+  exchange: ClientExchange,
+  proof: string
+) => verify(key, clientMessage(service, exchange), proof)
 
 /** What a client offers as the subprotocols of its WebSocket. */
 export const subprotocolsWith = (serverNonce: string, proof: string): [string, string] => [

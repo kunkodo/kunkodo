@@ -1,0 +1,104 @@
+---
+id: 01a28c92-e3d4-75c9-ad5b-5d05d75f3805
+title: Workstream Coordinator core
+stage: active
+epic: 3 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../client/workstream.md
+  - ../agent-manager-core/workstream.md
+  - ../repo-scaffolding/workstream.md
+sessions:
+  - id: 4940a08d-ee10-404a-97f9-168080743cb9
+    thread: "mcp:launch:0031b5dde4105094d392f7f536d164b9af168590ef7680f75da8841104cd7f42"
+---
+
+Epic 3: build the Workstream Coordinator's core, the service that holds the
+canonical log of workstreams and their entries (design doc, "Workstream
+Coordinator and topology"), on the Agent Manager (epic 1) and the desktop app
+(epic 2). After it, Kunkodo's own development is recorded in Kunkodo: the
+markdown records in this folder are imported into the operator's Coordinator and
+deleted from the repository.
+
+The epic runs as the last two did: the agent works through it without stopping
+for sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end, judging the data layer
+from the rendered UI. There is no checkpoint. The work is pushed as it goes, in
+a draft pull request.
+
+Settled at the start, and approved in 0006:
+
+- **Scope.** Workstreams, the four kinds of entry people and agents write,
+  derived decision status, sessions in workstreams, a cursor feed, the desktop
+  screens, and approving or disputing in the app; what epics 4, 5 and 7
+  keep: 0001.
+- **The records leave git.** Imported once into the operator's Coordinator by a
+  script that is not kept, then deleted; sessions are always Kunkodo sessions.
+  Replaces repo-scaffolding 0004: 0002.
+- **Agents.** Through the Agent Manager's MCP server, for Claude and Codex; they
+  write only to their own session's workstream, and never reviews: 0003.
+- **Access.** The Agent Manager's guard, shared; its own token; proofs that name
+  their service; started by the desktop app: 0004.
+- **First prompt.** Required when creating a session, and the title taken from
+  it: 0005.
+
+Recorded as the epic goes, for the operator's review at the end:
+
+- **Pending questions from the log.** The client finds them in the session's
+  log, as it does permission requests, and does not call
+  `ListPendingQuestionRequests`: 0007.
+- **The Agent SDK's peers stay pinned.** `@modelcontextprotocol/sdk` and `zod`
+  are the Claude Agent SDK's runtime peers, so they stay in the Agent Manager's
+  dependencies; that item of 0001 is dropped: 0008.
+
+- **Shared local server.** One Node package owns the guard and startup. The
+  Agent Manager keeps its 0.1 proof exchange for older clients: 0009.
+
+## Steps
+
+1. **Records and housekeeping:** these records; the backlog lines that list work
+   already done; the small fixes from epic 2's final review.
+2. **The shared guard:** the Agent Manager's guard and token handling made
+   reusable, proofs that name their service, and the Coordinator behind it on
+   `127.0.0.1` with its lock, private directory, version and `Shutdown`.
+3. **Protocol and store:** workstream, entry and review schemas and ids, the
+   Client ↔ Coordinator and Agent Manager ↔ Coordinator calls, the cursor feed,
+   migrations on SQLite and PGlite, derived status, idempotent writes.
+4. **Sessions in workstreams:** the Agent Manager's connection to the
+   Coordinator; creating a session with its first prompt and a workstream (new,
+   existing or none) and the title from the prompt; attaching and moving
+   sessions; a session start moving its workstream to active.
+5. **The MCP server** in the Agent Manager, for Claude and Codex: per-session
+   tokens, the tools of 0003, and 0016's list.
+6. **Desktop and client layer:** finding and starting the Coordinator, both
+   tokens for the page, a Coordinator client with proof of possession, feeds
+   that work for either service, and the workstream collections in the cache.
+7. **The UI:** workstreams in the sidebar, the workstream page, creating a
+   workstream, the new-session form, attaching and moving sessions, approving
+   and disputing, notes and reviews; a story for every state.
+8. **Finish:** live runs for both agents, an end-to-end test of the workstream
+   flow, a review of the whole branch, and the pull request made ready.
+
+## Left to later epics
+
+- **Retiring the Agent Manager 0.1 access exchange:** its unbound labels, the
+  server's path for them and the client's fallback, once no 0.1 Agent Manager or
+  client is left to talk to; and a desktop test against an Agent Manager that
+  answers with them (0009).
+- **Importing the markdown records** into the operator's Coordinator, in a pull
+  request after this epic: how the script writes into the Coordinator, and the
+  old sessions' Claude Code transcripts imported as Kunkodo sessions, decided
+  there first (0002). The transcripts are backed up in
+  `~/kunkodo-transcript-backup/`; epic 2's is to be copied again once its
+  session ends.
+- **A backup command for the Coordinator,** a consistent copy of its database
+  through SQLite's `backup()`, since once the markdown is deleted that file is
+  the only copy of the record.
+- **Session titles written by a model,** as a setting, for Claude and Codex both
+  (0005).
+- **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
+  the stale status (0001).
+- **Epic 5:** finding, pointer and handoff entries derived from the tool log;
+  events and subscriptions; link metadata from integrations (0001).
+- **Epic 7:** the team Coordinator on Postgres, transcripts saved to the
+  Coordinator, a Coordinator on another machine and how a remote Agent Manager
+  authenticates to it (0001, 0004).

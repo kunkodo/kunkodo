@@ -98,7 +98,10 @@ export class AgentManagerProbe extends Context.Service<
       const check = Effect.fn("AgentManagerProbe.check")(function* (
         token: Redacted.Redacted<string>
       ) {
-        const proved = yield* proveAccess(rpc, token).pipe(Effect.provide(context), Effect.result)
+        const proved = yield* proveAccess("agent-manager", rpc, token).pipe(
+          Effect.provide(context),
+          Effect.result
+        )
         if (proved._tag === "Failure") {
           const { step, unreachable } = proved.failure
           if (unreachable === true) return { _tag: "Unreachable" } as const

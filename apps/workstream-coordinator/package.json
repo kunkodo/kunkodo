@@ -1,6 +1,6 @@
 {
   "name": "@kunkodo/workstream-coordinator",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "FSL-1.1-ALv2",
   "type": "module",
@@ -8,18 +8,21 @@
     "build": "vite build",
     "start": "node dist/main.js",
     "test": "vitest run",
-    "typecheck": "effect-tsgo tsc --noEmit"
+    "typecheck": "effect-tsgo tsc --noEmit",
+    "test:e2e": "vite build && vitest run --config vitest.e2e.config.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.2.1",
     "@effect/sql-sqlite-node": "4.2.1",
     "@kunkodo/data-directory": "workspace:*",
+    "@kunkodo/local-server": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
     "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/sql-pglite": "4.2.1",
     "@effect/vitest": "4.2.1",
+    "@kunkodo/client": "workspace:*",
     "@types/node": "24.19.5",
     "typescript": "7.0.2",
     "vite": "8.4.2",

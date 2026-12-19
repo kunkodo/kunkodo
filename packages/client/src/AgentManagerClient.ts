@@ -73,7 +73,7 @@ export class AgentManagerClient extends Context.Service<
         Layer.provide(
           layerWebSocketProtocolNoDeps(
             url,
-            proveAccess(url, token).pipe(Effect.mapError(cannotOpen)),
+            proveAccess("agent-manager", url, token).pipe(Effect.mapError(cannotOpen)),
             ({ reason }) =>
               Effect.sync(() => {
                 if (

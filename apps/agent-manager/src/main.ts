@@ -1,7 +1,7 @@
 import { NodeRuntime } from "@effect/platform-node"
 import { Effect } from "effect"
 import { AgentManagerLive } from "./Server.ts"
-import { Shutdown } from "./Shutdown.ts"
+import { Shutdown } from "@kunkodo/local-server"
 
 // The desktop app runs this with Electron's binary as Node. Every process that
 // this one starts, and what they start, would be Node too: it goes at once.

@@ -22,6 +22,9 @@ A pnpm workspace (decision 0025):
 - `packages/protocol`: Effect Schemas and the RPC groups.
 - `packages/data-directory`: where the services keep their data (decision 0031),
   and the file with the Agent Manager's client token. Node-only.
+- `packages/local-server`: what both services share to listen on this machine
+  (workstream-coordinator-core 0009): the guard and its proofs, the loopback
+  listener, the exclusive SQLite lock and `Shutdown`. Node-only.
 - `packages/client`: RPC clients, the TanStack DB collections and the
   transcript.
 - `packages/workflow`: the workflow engine wiring and interpreter.

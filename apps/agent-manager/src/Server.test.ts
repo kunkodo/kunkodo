@@ -6,6 +6,7 @@ import {
   AbsolutePath,
   AccessChallenge,
   accessKey,
+  accessServiceParameter,
   AgentKind,
   challengeParameter,
   challengePath,
@@ -43,7 +44,8 @@ import { connect as connectTo } from "node:net"
 import { networkInterfaces } from "node:os"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { Git } from "./Git.ts"
-import { contentSecurityPolicy, pageHtml } from "./PlaceholderPage.ts"
+import { contentSecurityPolicy } from "@kunkodo/local-server"
+import { pageHtml } from "./PlaceholderPage.ts"
 import { seedRepository, writeFile } from "./test/TestGit.ts"
 import { asks, brief, ended, says, text } from "./test/TestManager.ts"
 import {
@@ -170,7 +172,7 @@ describe("who may connect", () => {
       const answers = []
       for (const clientNonce of [yield* makeNonce, yield* makeNonce, unit("c"), unit("c")]) {
         const { status, headers, body } = yield* challengeOf(
-          `?${challengeParameter}=${clientNonce}`
+          `?${challengeParameter}=${clientNonce}&${accessServiceParameter}=agent-manager`
         )
         assert.strictEqual(status, 200)
         assert.match(headers.get("content-type") ?? "", /^application\/json/)
@@ -181,16 +183,45 @@ describe("who may connect", () => {
         const { nonce: serverNonce, proof } = yield* decode(body)
         assert.deepStrictEqual(Object.keys(JSON.parse(body)).toSorted(), ["nonce", "proof"])
         const exchange = { authority, clientNonce, serverNonce }
-        assert.isTrue(yield* verifyServer(yield* accessKey(token), exchange, proof))
+        assert.isTrue(
+          yield* verifyServer("agent-manager", yield* accessKey(token), exchange, proof)
+        )
+        assert.isFalse(
+          yield* verifyServer("workstream-coordinator", yield* accessKey(token), exchange, proof)
+        )
         // Not from a server with another token, and not for another address.
-        assert.isFalse(yield* verifyServer(yield* accessKey(foreignToken), exchange, proof))
+        assert.isFalse(
+          yield* verifyServer("agent-manager", yield* accessKey(foreignToken), exchange, proof)
+        )
         const elsewhere = { ...exchange, authority: `127.0.0.1:${port + 1}` }
-        assert.isFalse(yield* verifyServer(yield* accessKey(token), elsewhere, proof))
+        assert.isFalse(
+          yield* verifyServer("agent-manager", yield* accessKey(token), elsewhere, proof)
+        )
         assert.notInclude(body, Redacted.value(token))
         answers.push(serverNonce, proof)
       }
       // A nonce of its own each time, also for the same question.
       assert.strictEqual(new Set(answers).size, answers.length)
+    })
+  )
+
+  serverTest(
+    "accepts the original Agent Manager exchange and keeps its nonce on the original label",
+    Effect.gen(function* () {
+      const legacy = yield* proofFor(undefined, "legacy-agent-manager", true)
+      const { authority, clientNonce, challenge, key } = legacy
+      const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
+      assert.isTrue(yield* verifyServer("legacy-agent-manager", key, exchange, challenge.proof))
+      assert.deepStrictEqual(yield* answerOf(legacy.subprotocols), {
+        status: 101,
+        subprotocol: rpcSubprotocol
+      })
+
+      const scoped = yield* proofFor(undefined, "legacy-agent-manager")
+      const old = yield* proofFor(undefined, "agent-manager", true)
+      for (const { subprotocols } of [scoped, old]) {
+        assert.strictEqual((yield* answerOf(subprotocols)).status, 401)
+      }
     })
   )
 
@@ -272,7 +303,9 @@ describe("who may connect", () => {
       // on it: the right proof for it comes too late.
       const foreign = yield* proofFor(foreignToken)
       yield* refused("another token", foreign.subprotocols)
-      const late = yield* proveClient(yield* accessKey(token), {
+      const coordinator = yield* proofFor(token, "workstream-coordinator")
+      yield* refused("the Coordinator's label under this token", coordinator.subprotocols)
+      const late = yield* proveClient("agent-manager", yield* accessKey(token), {
         authority: foreign.authority,
         serverNonce: foreign.challenge.nonce
       })
@@ -284,7 +317,10 @@ describe("who may connect", () => {
       const own = yield* makeNonce
       yield* refused(
         "a nonce of the client's own",
-        subprotocolsWith(own, yield* proveClient(key, { authority, serverNonce: own }))
+        subprotocolsWith(
+          own,
+          yield* proveClient("agent-manager", key, { authority, serverNonce: own })
+        )
       )
 
       // For another address: what a program on another port could pass on.
@@ -292,7 +328,7 @@ describe("who may connect", () => {
       const elsewhere = { authority: `127.0.0.1:${port + 1}`, serverNonce: challenge.nonce }
       yield* refused(
         "another address",
-        subprotocolsWith(challenge.nonce, yield* proveClient(key, elsewhere))
+        subprotocolsWith(challenge.nonce, yield* proveClient("agent-manager", key, elsewhere))
       )
 
       // The server's own proof, turned back on it.

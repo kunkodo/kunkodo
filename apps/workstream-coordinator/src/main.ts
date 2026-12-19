@@ -1,5 +1,13 @@
 import { NodeRuntime } from "@effect/platform-node"
-import { Layer } from "effect"
+import { Shutdown } from "@kunkodo/local-server"
+import { Effect } from "effect"
 import { CoordinatorLive } from "./Server.ts"
 
-NodeRuntime.runMain(Layer.launch(CoordinatorLive))
+process.on("SIGHUP", () => process.emit("SIGTERM"))
+
+NodeRuntime.runMain(
+  Effect.gen(function* () {
+    const shutdown = yield* Shutdown
+    yield* shutdown.requested
+  }).pipe(Effect.provide(CoordinatorLive))
+)

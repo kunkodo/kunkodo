@@ -7,6 +7,8 @@ import { readClientToken } from "@kunkodo/data-directory"
 import {
   AccessChallenge,
   accessKey,
+  type AccessProofService,
+  accessServiceParameter,
   challengeParameter,
   challengePath,
   makeNonce,
@@ -23,7 +25,7 @@ import { AgentManagerConfig } from "../AgentManagerConfig.ts"
 import { FakeDriver } from "./FakeDriver.ts"
 import { Git } from "../Git.ts"
 import { AgentManagerServer } from "../Server.ts"
-import { Shutdown } from "../Shutdown.ts"
+import { Shutdown } from "@kunkodo/local-server"
 import { isolatedGit } from "./TestGit.ts"
 
 /**
@@ -42,7 +44,7 @@ export const serverAt = (
   AgentManagerServer.pipe(
     Layer.provide(Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver])))),
     Layer.provideMerge(FakeDriver.layer),
-    Layer.provideMerge(Shutdown.layer),
+    Layer.provideMerge(Shutdown.layer("Agent Manager")),
     Layer.provideMerge(Git.layerWith(isolatedGit)),
     Layer.provideMerge(
       Layer.succeed(AgentManagerConfig, AgentManagerConfig.of({ port, allowedOrigins, dataDir }))
@@ -116,14 +118,19 @@ export const challengeOf = Effect.fn("challengeOf")(function* (
  * server's token or the one given: it asks for a challenge, and works out the
  * proof for it. The test decides what to open a WebSocket with.
  */
-export const proofFor = Effect.fn("proofFor")(function* (token?: Redacted.Redacted<string>) {
+export const proofFor = Effect.fn("proofFor")(function* (
+  token?: Redacted.Redacted<string>,
+  proofService: AccessProofService = "agent-manager",
+  legacyChallenge = false
+) {
   const { port } = yield* serverAddress
   const authority = `127.0.0.1:${port}`
   const clientNonce = yield* makeNonce
-  const { body } = yield* challengeOf(`?${challengeParameter}=${clientNonce}`)
+  const serviceQuery = legacyChallenge ? "" : `&${accessServiceParameter}=agent-manager`
+  const { body } = yield* challengeOf(`?${challengeParameter}=${clientNonce}${serviceQuery}`)
   const challenge = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessChallenge))(body)
   const key = yield* accessKey(token ?? (yield* clientToken))
-  const proof = yield* proveClient(key, { authority, serverNonce: challenge.nonce })
+  const proof = yield* proveClient(proofService, key, { authority, serverNonce: challenge.nonce })
   return {
     authority,
     clientNonce,

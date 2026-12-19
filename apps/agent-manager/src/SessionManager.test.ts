@@ -5,7 +5,7 @@ import {
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Clock, Deferred, Duration, Effect, Fiber, References, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Fiber, Logger, References, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
@@ -760,6 +760,38 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       assert.strictEqual((yield* Effect.flip(manager.agentDefaults("claude")))._tag, "StoreError")
       assert.strictEqual((yield* Effect.flip(newSession()))._tag, "StoreError")
       assert.strictEqual((yield* manager.list()).length, 1)
+    })
+  )
+
+  it.effect("warns once of a default mode the driver no longer offers, not on every read", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const defaults = yield* AgentDefaultsStore
+      const warnings: Array<string> = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(String(message))
+      })
+      const stale = () => {
+        driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "old" })
+      }
+      yield* Effect.gen(function* () {
+        yield* defaults.setMode("claude", "a mode of last year")
+        for (let read = 0; read < 3; read++) {
+          stale()
+          assert.strictEqual((yield* manager.agentDefaults("claude")).mode, "default")
+        }
+        stale()
+        assert.strictEqual((yield* newSession()).config.mode, "default")
+        assert.strictEqual(warnings.length, 1)
+        assert.include(warnings[0], "a mode of last year")
+
+        // Another stale choice is news again.
+        yield* defaults.setMode("claude", "a mode of the year before")
+        stale()
+        yield* manager.agentDefaults("claude")
+        assert.strictEqual(warnings.length, 2)
+      }).pipe(Effect.provide(Logger.layer([logger])))
     })
   )
 
