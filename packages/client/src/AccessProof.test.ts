@@ -28,7 +28,9 @@ class HostFailed extends Schema.TaggedError<HostFailed, { readonly brand: unique
 
 /** Runs the exchange against a listener, with the token of the Agent Manager unless told otherwise. */
 const against = (listener: ReturnType<typeof fakeListener>, token = listener.state.token) =>
-  proveAccess(url, Redacted.make(token)).pipe(Effect.provide([listener.layer, CryptoLive]))
+  proveAccess("agent-manager", url, Redacted.make(token)).pipe(
+    Effect.provide([listener.layer, CryptoLive])
+  )
 
 const unit = (character: string) => character.repeat(43)
 
@@ -61,7 +63,11 @@ const SendingOn = HttpRouter.serve(
         const authority = request.headers.host ?? ""
         const serverNonce = yield* makeNonce
         const key = yield* accessKey(token)
-        const proof = yield* proveServer(key, { authority, clientNonce, serverNonce })
+        const proof = yield* proveServer("agent-manager", key, {
+          authority,
+          clientNonce,
+          serverNonce
+        })
         return HttpServerResponse.jsonUnsafe({ nonce: serverNonce, proof })
       }).pipe(Effect.provide(CryptoLive), Effect.orDie)
     )
@@ -83,11 +89,26 @@ describe("proveAccess", () => {
       const [asked] = listener.asked
       assert.match(
         asked?.url ?? "",
-        /^http:\/\/127\.0\.0\.1:7420\/access\/challenge\?client=[A-Za-z0-9_-]{43}$/
+        /^http:\/\/127\.0\.0\.1:7420\/access\/challenge\?client=[A-Za-z0-9_-]{43}&service=agent-manager$/
       )
       assert.deepStrictEqual(asked?.headers, {})
       const sent = JSON.stringify([listener.asked, offered])
       assert.notInclude(sent, listener.state.token)
+    })
+  )
+
+  it.effect("keeps the original Agent Manager exchange exclusive to Agent Manager clients", () =>
+    Effect.gen(function* () {
+      const listener = fakeListener(undefined, "legacy-agent-manager")
+      const offered = yield* against(listener)
+      assert.isTrue(yield* listener.admits(url, offered))
+
+      const error = yield* proveAccess(
+        "workstream-coordinator",
+        url,
+        Redacted.make(listener.state.token)
+      ).pipe(Effect.provide([listener.layer, CryptoLive]), Effect.flip)
+      assert.strictEqual(error.step, "listener")
     })
   )
 
@@ -220,7 +241,9 @@ describe("proveAccess", () => {
     Effect.gen(function* () {
       const server = yield* HttpServer.HttpServer
       const { port } = server.address as NetAddress.InetAddress
-      const error = yield* proveAccess(`ws://127.0.0.1:${port}/rpc`, token).pipe(Effect.flip)
+      const error = yield* proveAccess("agent-manager", `ws://127.0.0.1:${port}/rpc`, token).pipe(
+        Effect.flip
+      )
       assert.strictEqual(error.step, "challenge")
       assert.deepStrictEqual(requested, ["the challenge"])
     }).pipe(
@@ -240,7 +263,7 @@ describe("proveAccess", () => {
 
   it.effect("marks a refused challenge connection as unreachable", () =>
     Effect.gen(function* () {
-      const error = yield* proveAccess(url, token).pipe(
+      const error = yield* proveAccess("agent-manager", url, token).pipe(
         Effect.provide([FetchHttpClient.layer, CryptoLive]),
         Effect.provideService(FetchHttpClient.Fetch, () =>
           Promise.reject(new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }))
@@ -272,7 +295,7 @@ describe("proveAccess", () => {
     Effect.gen(function* () {
       const listener = fakeListener()
       const failing = Effect.fail(new HostFailed({ detail: "SECRET of the host" }))
-      const exit = yield* proveAccess(url, failing).pipe(
+      const exit = yield* proveAccess("agent-manager", url, failing).pipe(
         Effect.provide([listener.layer, CryptoLive]),
         Effect.exit
       )

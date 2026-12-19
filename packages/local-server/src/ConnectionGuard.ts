@@ -1,5 +1,6 @@
 import {
   AccessNonce,
+  accessServiceParameter,
   challengeParameter,
   challengePath,
   desktopOrigin,
@@ -15,16 +16,19 @@ import {
   HttpServerResponse
 } from "effect/http"
 import { NetAddress } from "effect/net"
-import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { ClientAccess } from "./ClientAccess.ts"
+import { listenAddress } from "./LoopbackHttp.ts"
 import { contentSecurityPolicy, pagePath } from "./PlaceholderPage.ts"
 
 /**
- * The only address the Agent Manager listens on. Its RPCs start agents that
- * run commands as the user, so there is no setting to widen this. Remote
- * access needs a design of its own.
+ * A web origin as a browser writes it, with a scheme and host. A local file
+ * or an opaque origin cannot identify the page asking.
  */
-export const listenAddress = "127.0.0.1"
+export const AllowedOrigin = Schema.String.check(
+  Schema.isPattern(/^(?!file:)[a-z][a-z0-9+.-]*:\/\/[^\s/A-Z]+$/, {
+    expected: "an origin such as https://client.example, without a path, and not null or file://"
+  })
+)
 
 /** The header in which a client's proof travels, as the name of a subprotocol. */
 const proofHeader = "sec-websocket-protocol"
@@ -47,7 +51,7 @@ const refuse = (status: 401 | 403, what: string, problem: string) =>
     Effect.as(HttpServerResponse.text(`This ${what} may not connect.\n`, { status }))
   )
 
-/** What anyone may ask for: the page that says the Agent Manager runs, and a challenge. */
+/** What anyone may ask for: the placeholder page and a challenge. */
 const open = new Set([pagePath, challengePath])
 const isOpen = ({ method, url }: HttpServerRequest.HttpServerRequest) =>
   method === "GET" && open.has(url.split("?", 1)[0] ?? "")
@@ -56,7 +60,7 @@ const isNonce = Schema.is(AccessNonce)
 
 /**
  * Answers a client's challenge: the first of the two requests by which a
- * client and the Agent Manager show each other that they have the client
+ * client and the server show each other that they have the client
  * token (`ClientAccess.ts` in `@kunkodo/protocol`). It needs no proof, and
  * gives nothing away: a proof says nothing of the token to who does not have
  * it. `Host` and `Origin` are checked as for every request.
@@ -70,9 +74,8 @@ export const ChallengeRoute = Layer.unwrap(
     return HttpRouter.add("GET", challengePath, (request) =>
       Effect.gen(function* () {
         const { host, origin } = request.headers
-        const nonces = new URL(request.url, "http://localhost").searchParams.getAll(
-          challengeParameter
-        )
+        const query = new URL(request.url, "http://127.0.0.1").searchParams
+        const nonces = query.getAll(challengeParameter)
         const [clientNonce] = nonces
         // The guard has seen to it that the host is this server's own.
         if (host === undefined || nonces.length !== 1 || !isNonce(clientNonce)) {
@@ -81,7 +84,10 @@ export const ChallengeRoute = Layer.unwrap(
             { status: 400 }
           )
         }
-        return HttpServerResponse.jsonUnsafe(yield* access.challenge(host, clientNonce), {
+        // The Agent Manager 0.1 client sent only its nonce. The server chooses
+        // its own proof label, regardless of the service named in the query.
+        const legacy = !query.has(accessServiceParameter)
+        return HttpServerResponse.jsonUnsafe(yield* access.challenge(host, clientNonce, legacy), {
           headers: {
             "cache-control": "no-store",
             ...(origin === undefined
@@ -95,7 +101,7 @@ export const ChallengeRoute = Layer.unwrap(
 )
 
 /**
- * Decides who may talk to the Agent Manager. It runs before any route, for
+ * Decides who may talk to the service. It runs before any route, for
  * plain requests and WebSocket upgrades alike, so a refused client never gets
  * a WebSocket and none of its messages is decoded.
  *
@@ -114,7 +120,7 @@ export const ChallengeRoute = Layer.unwrap(
  *   say which page it is. Only the desktop app's page may, and those of the
  *   origins in the settings. `null` (a local HTML file, a sandboxed frame)
  *   may not. Every browser sends one with a WebSocket, so a WebSocket without
- *   it is not a page's. The Agent Manager's own page has no script and asks
+ *   it is not a page's. The service's own page has no script and asks
  *   for nothing, so its origin is no exception.
  * - **`Host`.** A site can point its own domain name at 127.0.0.1 (DNS
  *   rebinding). The browser still sends the name it used. The only name that
@@ -125,51 +131,55 @@ export const ChallengeRoute = Layer.unwrap(
  * - **`Content-Security-Policy`.** Our page in a frame on another site could
  *   be used to trick the user into clicking in it.
  */
-export const ConnectionGuard = HttpRouter.middleware(
-  Effect.gen(function* () {
-    const { allowedOrigins } = yield* AgentManagerConfig
-    const access = yield* ClientAccess
-    const { address } = yield* HttpServer.HttpServer
-    if (!NetAddress.isInetAddress(address)) {
-      return yield* Effect.die(new Error("The Agent Manager has to listen on a TCP port"))
-    }
-    // As `URL` writes it: without the port when it is HTTP's own.
-    const ownHost = new URL(`http://${listenAddress}:${address.port}`).host
-    const origins = new Set([desktopOrigin, ...allowedOrigins])
+export const connectionGuard = (serviceName: string, allowedOrigins: ReadonlyArray<string>) =>
+  HttpRouter.middleware(
+    Effect.gen(function* () {
+      const access = yield* ClientAccess
+      const { address } = yield* HttpServer.HttpServer
+      if (!NetAddress.isInetAddress(address)) {
+        return yield* Effect.die(new Error(`The ${serviceName} has to listen on a TCP port`))
+      }
+      // As `URL` writes it: without the port when it is HTTP's own.
+      const ownHost = new URL(`http://${listenAddress}:${address.port}`).host
+      const origins = new Set([desktopOrigin, ...allowedOrigins.filter(Schema.is(AllowedOrigin))])
 
-    return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
-      Effect.gen(function* () {
-        // On whatever is answered: a refusal, and an error of a route's, too.
-        yield* HttpEffect.appendPreResponseHandler((_, response) =>
-          Effect.succeed(
-            HttpServerResponse.setHeader(response, "content-security-policy", contentSecurityPolicy)
+      return (app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
+        Effect.gen(function* () {
+          // On whatever is answered: a refusal, and an error of a route's, too.
+          yield* HttpEffect.appendPreResponseHandler((_, response) =>
+            Effect.succeed(
+              HttpServerResponse.setHeader(
+                response,
+                "content-security-policy",
+                contentSecurityPolicy
+              )
+            )
           )
-        )
-        const request = yield* HttpServerRequest.HttpServerRequest
-        const { host, origin } = request.headers
-        if (host !== ownHost) {
-          return yield* refuse(403, "Host", host ?? "missing")
-        }
-        if (origin !== undefined && !origins.has(origin)) {
-          return yield* refuse(403, "Origin", origin)
-        }
-        if (!isOpen(request)) {
-          const presented = presentedProof(request.headers[proofHeader])
-          if (presented === undefined) return yield* refuse(401, "proof", "missing")
-          const answer = yield* access.admits(ownHost, presented)
-          if (answer === "unknown") {
-            return yield* refuse(401, "proof", "for no challenge that waits for one")
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const { host, origin } = request.headers
+          if (host !== ownHost) {
+            return yield* refuse(403, "Host", host ?? "missing")
           }
-          if (answer === "wrong") return yield* refuse(401, "proof", "wrong")
-        }
-        // The routes, and what they log of a request, go without the proof.
-        const headers = Headers.remove(request.headers, proofHeader)
-        return yield* Effect.provideService(
-          app,
-          HttpServerRequest.HttpServerRequest,
-          request.modify({ headers })
-        )
-      })
-  }),
-  { global: true }
-)
+          if (origin !== undefined && !origins.has(origin)) {
+            return yield* refuse(403, "Origin", origin)
+          }
+          if (!isOpen(request)) {
+            const presented = presentedProof(request.headers[proofHeader])
+            if (presented === undefined) return yield* refuse(401, "proof", "missing")
+            const answer = yield* access.admits(ownHost, presented)
+            if (answer === "unknown") {
+              return yield* refuse(401, "proof", "for no challenge that waits for one")
+            }
+            if (answer === "wrong") return yield* refuse(401, "proof", "wrong")
+          }
+          // The routes, and what they log of a request, go without the proof.
+          const headers = Headers.remove(request.headers, proofHeader)
+          return yield* Effect.provideService(
+            app,
+            HttpServerRequest.HttpServerRequest,
+            request.modify({ headers })
+          )
+        })
+    }),
+    { global: true }
+  )

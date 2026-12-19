@@ -16,8 +16,8 @@ const chat = client.session(sessionId)
 Give `token` as a redacted string or an Effect that gets one from the host. The
 Effect runs again on every connection, including after a restart. Check the
 Agent Manager version in the host before connecting (client 0008). The desktop
-app's main process does it with `proveAccess(url, token)`, which is the first
-half of a connection on its own, then `Health`.
+app's main process does it with `proveAccess("agent-manager", url, token)`,
+which is the first half of a connection on its own, then `Health`.
 `rpcUrl("http://127.0.0.1:7420")` gives the endpoint for an Agent Manager's
 address.
 

@@ -1,5 +1,6 @@
-import { SqliteClient } from "@effect/sql-sqlite-node"
-import { Effect, FileSystem, Layer, Path } from "effect"
+import { ensurePrivateDirectory } from "@kunkodo/data-directory"
+import { exclusiveSqlite } from "@kunkodo/local-server"
+import { Effect, Layer, Path } from "effect"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { runMigrations } from "./migrations.ts"
 
@@ -10,11 +11,10 @@ import { runMigrations } from "./migrations.ts"
  */
 const SqliteLive = Layer.unwrap(
   Effect.gen(function* () {
-    const config = yield* CoordinatorConfig
-    const fs = yield* FileSystem.FileSystem
+    const { dataDir } = yield* CoordinatorConfig
     const path = yield* Path.Path
-    yield* fs.makeDirectory(config.dataDir, { recursive: true })
-    return SqliteClient.layer({ filename: path.join(config.dataDir, "coordinator.sqlite") })
+    yield* ensurePrivateDirectory(dataDir)
+    return exclusiveSqlite(path.join(dataDir, "coordinator.sqlite"), "Workstream Coordinator")
   })
 )
 

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { createHash } from "node:crypto"
-import { contentSecurityPolicy, pageHtml } from "./PlaceholderPage.ts"
+import { contentSecurityPolicy } from "@kunkodo/local-server"
+import { pageHtml } from "./PlaceholderPage.ts"
 
 describe("the placeholder page", () => {
   it("says that the Agent Manager runs, and where its client is", () => {

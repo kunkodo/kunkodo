@@ -1,5 +1,7 @@
 import {
   AccessChallenge,
+  type AccessProofService,
+  type AccessService,
   accessKey,
   authorityOf,
   challengeUrl,
@@ -12,12 +14,12 @@ import { Effect, Redacted, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 /**
- * The Agent Manager's client token (client decision 0004), or how to get it.
+ * A service's client token (client decision 0004), or how to get it.
  *
- * The Agent Manager keeps it in a file that only a program of the engineer's
+ * The service keeps it in a file that only a program of the engineer's
  * can read, so this package, which runs in pages too, is given it by its host:
  * the desktop app's page gets it from its main process. Give an effect where
- * the token can change, which it does only when the Agent Manager restarts:
+ * the token can change, which it does only when the service restarts:
  * it is run again for every connection, so a client that was refused with an
  * old token connects with the new one by itself.
  */
@@ -26,7 +28,7 @@ export type ClientToken<E = never> =
   | Effect.Effect<Redacted.Redacted<string>, E>
 
 /**
- * Why a connection to the Agent Manager was not tried, or not to the end.
+ * Why a connection to the service did not complete.
  * It says where the exchange stopped and nothing of what was in it: not the
  * token, and not what the host or the listener answered.
  */
@@ -42,12 +44,14 @@ export class AccessUnproven extends Schema.TaggedError<
       case "token":
         return "The client token could not be had from the host, or is not one."
       case "challenge":
-        return "The Agent Manager did not answer the request for a challenge: it is not running, or something else listens at its address."
+        return "The service did not answer the request for a challenge: it is not running, or something else listens at its address."
       case "listener":
-        return "What listens at the Agent Manager's address did not prove that it has the client token. It was sent nothing but a random number."
+        return "What listens at the service's address did not prove that it has the client token."
     }
   }
 }
+
+const step = (name: AccessUnproven["step"]) => () => new AccessUnproven({ step: name })
 
 /** How long a listener has to answer the challenge. */
 const challengeTimeout = "10 seconds"
@@ -97,7 +101,7 @@ const readChallenge = Effect.fnUntraced(function* (
 })
 
 /**
- * Shows the client that the Agent Manager listens at a URL, and returns the
+ * Shows the client that the expected service listens at a URL, and returns the
  * subprotocols with which the client then proves itself to it
  * (`ClientAccess.ts` in `@kunkodo/protocol` has the exchange).
  *
@@ -118,11 +122,11 @@ const readChallenge = Effect.fnUntraced(function* (
  * Agent Manager that starts next. That gap is accepted (client decision 0004).
  */
 export const proveAccess = Effect.fn("proveAccess")(function* <E>(
+  service: AccessService,
   url: string,
   token: ClientToken<E>
 ) {
   const http = yield* HttpClient.HttpClient
-  const step = (name: AccessUnproven["step"]) => () => new AccessUnproven({ step: name })
 
   // Without their causes: a host's failure and a runtime's can quote anything.
   const current = yield* (Redacted.isRedacted(token) ? Effect.succeed(token) : token).pipe(
@@ -132,7 +136,7 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
   const authority = authorityOf(url)
   const clientNonce = yield* makeNonce
 
-  const challenge = yield* http.get(challengeUrl(url, clientNonce)).pipe(
+  const challenge = yield* http.get(challengeUrl(service, url, clientNonce)).pipe(
     Effect.mapError(() => new AccessUnproven({ step: "challenge", unreachable: true })),
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap(readChallenge),
@@ -146,11 +150,20 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
     Effect.mapError((error) => (error instanceof AccessUnproven ? error : step("challenge")()))
   )
   const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
-  const proved = yield* verifyServer(key, exchange, challenge.proof).pipe(
-    Effect.mapError(step("listener"))
-  )
-  if (!proved) return yield* new AccessUnproven({ step: "listener" })
+  const verifies = (proofService: AccessProofService) =>
+    verifyServer(proofService, key, exchange, challenge.proof).pipe(
+      Effect.mapError(step("listener"))
+    )
+  let proofService: AccessProofService = service
+  if (!(yield* verifies(service))) {
+    // Agent Manager 0.1 ignores the service query parameter and answers with
+    // its original label. It still has to prove the same token and address.
+    if (service !== "agent-manager" || !(yield* verifies("legacy-agent-manager"))) {
+      return yield* new AccessUnproven({ step: "listener" })
+    }
+    proofService = "legacy-agent-manager"
+  }
 
-  const proof = yield* proveClient(key, exchange).pipe(Effect.mapError(step("token")))
+  const proof = yield* proveClient(proofService, key, exchange).pipe(Effect.mapError(step("token")))
   return subprotocolsWith(challenge.nonce, proof)
 })

@@ -1,36 +1,66 @@
-import { NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { ClientCoordinatorRpcs, ManagerCoordinatorRpcs } from "@kunkodo/protocol"
+import { NodeServices } from "@effect/platform-node"
+import {
+  ChallengeRoute,
+  ClientAccess,
+  connectionGuard,
+  HideDefects,
+  layerLoopbackHttp,
+  placeholderHtml,
+  placeholderPage,
+  SensitiveHeaders,
+  Shutdown
+} from "@kunkodo/local-server"
 import { Effect, Layer } from "effect"
 import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
-import { createServer } from "node:http"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { DatabaseLive } from "./Database.ts"
-import { ClientRpcHandlersLive, ManagerRpcHandlersLive } from "./RpcHandlers.ts"
+import {
+  ClientRpcHandlersLive,
+  ClientServerRpcs,
+  ManagerRpcHandlersLive,
+  ManagerServerRpcs
+} from "./RpcHandlers.ts"
 
-/**
- * One WebSocket endpoint per RPC group (decision 0021), each named after
- * the peer on the other side: `/rpc/client` and `/rpc/manager`.
- */
+const serviceName = "Workstream Coordinator"
+
 const RpcRoutes = Layer.mergeAll(
-  RpcServer.layerHttp({ group: ClientCoordinatorRpcs, path: "/rpc/client" }).pipe(
-    Layer.provide(ClientRpcHandlersLive)
-  ),
-  RpcServer.layerHttp({ group: ManagerCoordinatorRpcs, path: "/rpc/manager" }).pipe(
-    Layer.provide(ManagerRpcHandlersLive)
-  )
-).pipe(Layer.provide(RpcSerialization.layerJson))
+  RpcServer.layerHttp({
+    group: ClientServerRpcs,
+    path: "/rpc/client",
+    disableFatalDefects: true
+  }).pipe(Layer.provide(ClientRpcHandlersLive)),
+  RpcServer.layerHttp({
+    group: ManagerServerRpcs,
+    path: "/rpc/manager",
+    disableFatalDefects: true
+  }).pipe(Layer.provide(ManagerRpcHandlersLive))
+).pipe(Layer.provide([HideDefects.layer(serviceName), RpcSerialization.layerJson]))
 
-const HttpLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* CoordinatorConfig
-    return NodeHttpServer.layer(createServer, { port: config.port })
-  })
+const HttpLive = Layer.unwrap(Effect.map(CoordinatorConfig, ({ port }) => layerLoopbackHttp(port)))
+
+const Guard = Layer.unwrap(
+  Effect.map(CoordinatorConfig, ({ allowedOrigins }) =>
+    connectionGuard(serviceName, allowedOrigins)
+  )
 )
 
-/** The whole Coordinator: database, then the HTTP server. */
-export const CoordinatorLive = HttpRouter.serve(RpcRoutes).pipe(
+const PlaceholderPage = placeholderPage(
+  placeholderHtml(serviceName, "Open the Kunkodo desktop app to work with your workstreams.")
+)
+
+const AccessLive = ClientAccess.layer(
+  "workstream-coordinator",
+  Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
+).pipe(Layer.provide(DatabaseLive))
+
+/** Takes the port, locks and migrates the database, and then takes the token. */
+export const CoordinatorLive = HttpRouter.serve(
+  Layer.mergeAll(Guard, ChallengeRoute, PlaceholderPage, RpcRoutes)
+).pipe(
+  Layer.provide(AccessLive),
   Layer.provide(HttpLive),
-  Layer.provide(DatabaseLive),
+  Layer.provide(SensitiveHeaders),
+  Layer.provideMerge(Shutdown.layer(serviceName)),
   Layer.provide([CoordinatorConfig.layer, NodeServices.layer])
 )

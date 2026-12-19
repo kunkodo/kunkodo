@@ -2,7 +2,7 @@ import { assert, layer } from "@effect/vitest"
 import { Effect, Fiber, References } from "effect"
 import { Shutdown } from "./Shutdown.ts"
 
-layer(Shutdown.layer, { buildPerTest: true })("Shutdown", (it) => {
+layer(Shutdown.layer("Agent Manager"), { buildPerTest: true })("Shutdown", (it) => {
   it.effect("waits until a stop is asked for, once or more", () =>
     Effect.gen(function* () {
       const shutdown = yield* Shutdown

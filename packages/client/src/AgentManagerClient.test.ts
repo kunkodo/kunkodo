@@ -50,7 +50,11 @@ const Challenges = HttpRouter.add("GET", challengePath, (request) =>
       new URL(request.url, "http://localhost").searchParams.get(challengeParameter) ?? ""
     const key = yield* accessKey(token)
     const nonce = yield* makeNonce
-    const proof = yield* proveServer(key, { authority, clientNonce, serverNonce: nonce })
+    const proof = yield* proveServer("agent-manager", key, {
+      authority,
+      clientNonce,
+      serverNonce: nonce
+    })
     got.push({ authority, nonce })
     return HttpServerResponse.jsonUnsafe({ nonce, proof })
   }).pipe(Effect.provide(CryptoLive), Effect.orDie)
@@ -245,7 +249,9 @@ describe("AgentManagerClient", () => {
       }
       const key = yield* accessKey(token)
       assert.isTrue(
-        yield* verifyClient(key, exchange, presented?.proof ?? "").pipe(Effect.provide(CryptoLive))
+        yield* verifyClient("agent-manager", key, exchange, presented?.proof ?? "").pipe(
+          Effect.provide(CryptoLive)
+        )
       )
       assert.notInclude(JSON.stringify(got), Redacted.value(token))
     }).pipe(Effect.provide(TestLive))
@@ -277,7 +283,10 @@ describe("AgentManagerClient", () => {
         const nonces = new Set(listener.asked.map(({ clientNonce }) => clientNonce))
         assert.strictEqual(nonces.size, listener.asked.length)
         for (const { url: asked, headers } of listener.asked) {
-          assert.match(asked, /^http:\/\/127\.0\.0\.1:7420\/access\/challenge\?client=[\w-]{43}$/)
+          assert.match(
+            asked,
+            /^http:\/\/127\.0\.0\.1:7420\/access\/challenge\?client=[\w-]{43}&service=agent-manager$/
+          )
           assert.deepStrictEqual(headers, {})
         }
         assert.notInclude(JSON.stringify(listener.asked), Redacted.value(token))

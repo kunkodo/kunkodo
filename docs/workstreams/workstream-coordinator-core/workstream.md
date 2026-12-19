@@ -50,6 +50,9 @@ Recorded as the epic goes, for the operator's review at the end:
   are the Claude Agent SDK's runtime peers, so they stay in the Agent Manager's
   dependencies; that item of 0001 is dropped: 0008.
 
+- **Shared local server.** One Node package owns the guard and startup. The
+  Agent Manager keeps its 0.1 proof exchange for older clients: 0009.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines that list work

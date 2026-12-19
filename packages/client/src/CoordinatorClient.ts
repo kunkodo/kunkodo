@@ -8,7 +8,7 @@ export class CoordinatorClient extends Context.Service<
   CoordinatorClient,
   RpcClient.RpcClient<RpcGroup.Rpcs<typeof ClientCoordinatorRpcs>, RpcClientError.RpcClientError>
 >()("kunkodo/client/CoordinatorClient") {
-  /** Connects to the Coordinator's client RPC endpoint, e.g. `ws://localhost:7430/rpc/client`. */
+  /** Connects to the Coordinator's client RPC endpoint, e.g. `ws://127.0.0.1:7430/rpc/client`. */
   static readonly layer = (url: string): Layer.Layer<CoordinatorClient> =>
     Layer.effect(CoordinatorClient, RpcClient.make(ClientCoordinatorRpcs)).pipe(
       Layer.provide(layerWebSocketProtocol(url))
