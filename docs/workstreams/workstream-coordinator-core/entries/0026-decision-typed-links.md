@@ -77,13 +77,14 @@ this entry's.
   kind in words. A forge item reads `owner/repo#12`, or `owner/repo@abc1234` for
   a commit, and opens after the engineer confirms, as a web address does. A
   workstream or entry link goes to its page (an entry to its place in its
-  workstream's log) and is named by its title once the page has it, by the end
-  of its id until then. A kind the app does not know shows by its name, with the
-  plain link icon, whatever the name (`constructor` included). The editor has a
-  kind per link, "Detect" by default, which shows what the address is detected
-  as; a stored link whose address detects its own kind opens on Detect, any
-  other keeps its kind. Detect is not a kind: a later version's kind named
-  `detect` is kept as it is.
+  workstream's log, which takes the keyboard and is brought into view, where
+  another page's heading otherwise would) and is named by its title once the
+  page has it, by the end of its id until then. A kind the app does not know
+  shows by its name, with the plain link icon, whatever the name (`constructor`
+  included). The editor has a kind per link, "Detect" by default, which shows
+  what the address is detected as; a stored link whose address detects its own
+  kind opens on Detect, any other keeps its kind. Detect is not a kind: a later
+  version's kind named `detect` is kept as it is.
 - **Versions.** The Coordinator goes to 0.3.0 and the Agent Manager to 0.5.0
   (client 0014).
 

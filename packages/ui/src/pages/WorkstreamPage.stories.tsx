@@ -807,6 +807,41 @@ Editing.test(
   }
 )
 
+/** Whether any of `element` is inside the window, as the engineer sees it. */
+const onScreen = (element: Element) => {
+  const box = element.getBoundingClientRect()
+  const height = element.ownerDocument.defaultView?.innerHeight ?? 0
+  return box.height > 0 && box.bottom > 0 && box.top < height
+}
+
+LinksOfEveryKind.test(
+  "goes to an entry in another workstream: the entry has the keyboard, in view",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      // The log is Desktop packaging's here, so the entry is on another page,
+      // far enough down its log to need scrolling to.
+      app: at({
+        workstreams: [everyKind, ...workstreams.slice(1)],
+        entries: coreEntries.map((entry) => ({ ...entry, workstreamId: workstreams[1]!.id }))
+      })
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    const links = canvas.getByRole("list", { name: "Links" })
+    await userEvent.click(within(links).getByRole("link", { name: "The feed decision" }))
+    await canvas.findByRole("heading", { name: "Desktop packaging", level: 1 })
+    const target = canvasElement.ownerDocument.getElementById(`entry-${entryId(8)}`)!
+    await waitFor(() => expect(target).toHaveFocus())
+    await expect(onScreen(target)).toBe(true)
+    // And it stays so once the page has settled.
+    await new Promise((settle) => requestAnimationFrame(() => requestAnimationFrame(settle)))
+    await expect(target).toHaveFocus()
+    await expect(onScreen(target)).toBe(true)
+  }
+)
+
 /** A workstream just created: no sessions, nothing in the log. */
 export const Empty = meta.story({
   ...appStory,

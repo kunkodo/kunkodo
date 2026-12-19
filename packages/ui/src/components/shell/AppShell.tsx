@@ -86,15 +86,26 @@ const useOpenSessionFromNotices = () => {
 
 /**
  * After each navigation, focus goes to the new page's heading, so that a
- * screen reader announces it and the keyboard starts from there. Not on the
- * first page: the window has just opened.
+ * screen reader announces it and the keyboard starts from there; or, when the
+ * address names a place in the page that takes focus, such as an entry of a
+ * workstream's log, to that place, brought into view. Not on the first page:
+ * the window has just opened.
  */
 const useFocusOnNavigation = () => {
   const router = useRouter()
   useEffect(
     () =>
-      router.subscribe("onRendered", ({ fromLocation, pathChanged }) => {
+      router.subscribe("onRendered", ({ fromLocation, toLocation, pathChanged }) => {
         if (fromLocation === undefined || !pathChanged) return
+        const place =
+          toLocation.hash === ""
+            ? null
+            : document.querySelector<HTMLElement>(`main [id="${CSS.escape(toLocation.hash)}"]`)
+        if (place !== null && place.hasAttribute("tabindex")) {
+          place.scrollIntoView({ block: "center" })
+          place.focus({ preventScroll: true })
+          return
+        }
         document.querySelector<HTMLElement>("main h1")?.focus()
       }),
     [router]
