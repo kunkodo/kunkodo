@@ -34,7 +34,7 @@ it("cuts a description between characters, never inside one", () => {
   const { description = "" } = offeredModel({ id: "sonnet", description: long })
   assert.ok(description.length <= maxDescription)
   assert.ok(description.isWellFormed())
-  assert.equal(description, `${"a".repeat(maxDescription - 2)}…`)
+  assert.strictEqual(description, `${"a".repeat(maxDescription - 2)}…`)
 })
 
 it("marks only the model that the agent says is its default", () => {

@@ -2115,7 +2115,7 @@ test("turns off goals, subagents, background and scheduled work", (sdk, driver) 
 test("gives Claude Kunkodo's MCP server and allows its reads, in this process alone", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
-    assert.deepEqual(sdk.options.mcpServers, {
+    assert.deepStrictEqual(sdk.options.mcpServers, {
       kunkodo: {
         type: "http",
         url: kunkodo.url,
@@ -2124,16 +2124,16 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
         timeout: 60_000
       }
     })
-    assert.deepEqual(sdk.options.allowedTools, [
+    assert.deepStrictEqual(sdk.options.allowedTools, [
       "mcp__kunkodo__list_workstreams",
       "mcp__kunkodo__get_workstream",
       "mcp__kunkodo__get_session_workstream"
     ])
     // The engineer's own servers load as before: nothing is made strict, and
     // no settings file is named.
-    assert.equal(sdk.options.strictMcpConfig, undefined)
-    assert.equal(sdk.options.settings, undefined)
-    assert.deepEqual(sdk.options.settingSources, ["user", "project", "local"])
+    assert.strictEqual(sdk.options.strictMcpConfig, undefined)
+    assert.strictEqual(sdk.options.settings, undefined)
+    assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
   }))
 
 for (const [said, shown] of [
@@ -2158,10 +2158,10 @@ for (const [said, shown] of [
       const notices = (yield* untilEnd(session)).flatMap((event) =>
         event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
       )
-      assert.equal(notices.length, 1)
-      assert.equal(notices[0]?.title, "Kunkodo's tools are not available to Claude")
+      assert.strictEqual(notices.length, 1)
+      assert.strictEqual(notices[0]?.title, "Kunkodo's tools are not available to Claude")
       assert.match(notices[0]?.description ?? "", shown)
-      assert.doesNotMatch(notices[0]?.description ?? "", /secret/)
+      assert.notMatch(notices[0]?.description ?? "", /secret/)
     }))
 
 test("asks the engineer about a Kunkodo write in Kunkodo's own words", (sdk, driver) =>
@@ -2179,10 +2179,10 @@ test("asks the engineer about a Kunkodo write in Kunkodo's own words", (sdk, dri
     )
     if (found._tag !== "Some" || found.value.type !== "permission_requested")
       return assert.fail("not asked")
-    assert.equal(found.value.title, "Write a note in this session's workstream?")
+    assert.strictEqual(found.value.title, "Write a note in this session's workstream?")
     assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
     yield* found.value.answer({ outcome: "selected", optionId: "allow_once" })
-    assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "allow" })
+    partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "allow" })
   }))
 
 for (const [later, shown] of [
@@ -2213,11 +2213,11 @@ for (const [later, shown] of [
       const notices = (yield* untilEnd(session)).flatMap((event) =>
         event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
       )
-      assert.equal(notices.length, 1)
+      assert.strictEqual(notices.length, 1)
       assert.match(notices[0]?.description ?? "", shown)
       // Bounded: a few questions, and none after the answer or the window.
       const asked = sdk.calls.filter((call) => call === "mcpServerStatus").length
-      assert.equal(asked, later === "failed" ? 2 : 5)
+      assert.strictEqual(asked, later === "failed" ? 2 : 5)
     }))
 
 test("asks no more once a pending Kunkodo MCP server has connected", (sdk, driver) =>
@@ -2241,7 +2241,7 @@ test("asks no more once a pending Kunkodo MCP server has connected", (sdk, drive
     assert.ok(
       !events.some((event) => event.type === "update" && event.update.sessionUpdate === "notice")
     )
-    assert.equal(sdk.calls.filter((call) => call === "mcpServerStatus").length, 1)
+    assert.strictEqual(sdk.calls.filter((call) => call === "mcpServerStatus").length, 1)
   }))
 
 test("says nothing of Kunkodo's MCP server when it connected", (sdk, driver) =>

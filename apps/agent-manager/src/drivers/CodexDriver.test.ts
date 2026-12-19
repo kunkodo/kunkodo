@@ -2047,10 +2047,10 @@ running("asks the engineer about a Kunkodo write in Kunkodo's own words", (codex
     )
     if (found._tag !== "Some" || found.value.type !== "permission_requested")
       return assert.fail("not asked")
-    assert.equal(found.value.title, "Write a note in this session's workstream?")
+    assert.strictEqual(found.value.title, "Write a note in this session's workstream?")
     assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
     yield* found.value.answer({ outcome: "selected", optionId: "reject_once" })
-    assert.partialDeepStrictEqual(yield* codex.answer(1), [{ result: { action: "decline" } }])
+    partialDeepStrictEqual(yield* codex.answer(1), [{ result: { action: "decline" } }])
     codex.complete()
     yield* untilEnd(session)
   })
@@ -2386,10 +2386,10 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
 test("gives a resumed thread Kunkodo's MCP server too, as overrides of the thread alone", (codex, driver) =>
   Effect.gen(function* () {
     yield* driver.open(resume)
-    assert.partialDeepStrictEqual(codex.sent("thread/resume")[0]?.config, kunkodoConfig)
+    partialDeepStrictEqual(codex.sent("thread/resume")[0]?.config, kunkodoConfig)
     // Not a key of the engineer's own `config.toml` is written: there is no
     // request that writes one.
-    assert.deepEqual(
+    assert.deepStrictEqual(
       codex.received.filter(
         ({ method }) => method?.startsWith("config/") && method !== "config/read"
       ),
@@ -2430,11 +2430,11 @@ for (const status of ["failed", "cancelled"]) {
       const shown = updates(yield* untilEnd(session)).filter(
         (update) => update.sessionUpdate === "notice"
       )
-      assert.deepEqual(
+      assert.deepStrictEqual(
         shown.map(({ title }) => title),
         ["Kunkodo's tools are not available to Codex"]
       )
-      assert.doesNotMatch(shown[0]?.description ?? "", /secret/)
+      assert.notMatch(shown[0]?.description ?? "", /secret/)
     }))
 }
 
@@ -2447,13 +2447,13 @@ for (const status of ["starting", "missing", "ready"]) {
       yield* TestClock.adjust("9 seconds")
       yield* session.startTurn(turn)
       codex.complete()
-      assert.equal(mcpWarnings(yield* untilEnd(session)).length, 0)
+      assert.strictEqual(mcpWarnings(yield* untilEnd(session)).length, 0)
       yield* TestClock.adjust("1 second")
       if (status !== "ready") mcpStartup(codex, "failed")
       yield* session.startTurn(turn)
       codex.complete()
       const warnings = mcpWarnings(yield* untilEnd(session))
-      assert.equal(warnings.length, status === "ready" ? 0 : 1)
+      assert.strictEqual(warnings.length, status === "ready" ? 0 : 1)
       if (status !== "ready") assert.match(JSON.stringify(warnings[0]), /within 10 seconds/)
     }))
 }
