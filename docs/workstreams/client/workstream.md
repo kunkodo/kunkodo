@@ -208,14 +208,15 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   Storybook doesn't document), or the sweep kept as a script, by hand or in CI,
   which also covers the dark theme.
 - **One set of modes across the agents** (0009). Each driver reports its agent's
-  own modes (`GetAgentOptions`), so the engineer learns two vocabularies:
-  Claude's (Ask, Accept edits, Plan, Auto, bypass) and Codex's (Read only,
-  Workspace, Full access), with their own names, descriptions and loosening.
-  Consider a consistent abstraction instead: a small set of Kunkodo modes, each
-  mapped by its driver to the agent's own settings, with the agent's native mode
-  kept visible or reachable where the mapping is lossy. To weigh: which agent
-  modes have no counterpart (Claude's Plan, Codex's sandbox levels), how a
-  session started in one shows the other, what the default mode setting becomes,
+  own modes (`GetAgentOptions`), so the engineer learns two lists that overlap
+  but don't match: Claude's Ask, Accept edits, Plan, Don't ask, Auto and Full
+  access, and Codex's Read only, Workspace, Workspace never ask, Auto and Full
+  access, each with its own descriptions and loosening. Consider a consistent
+  abstraction instead: a small set of Kunkodo modes, each mapped by its driver
+  to the agent's own settings, with the agent's native mode kept visible or
+  reachable where the mapping is lossy. To weigh: which modes have no
+  counterpart (Claude's Plan and Accept edits, Codex's Read only), how a session
+  shows a mode its agent set by itself, what the default mode setting becomes,
   and parity. Goes with the review of how permission modes are presented.
 - **A mode list apart from the model listing,** so the new-session form need not
   wait for model discovery before Start (0015).
