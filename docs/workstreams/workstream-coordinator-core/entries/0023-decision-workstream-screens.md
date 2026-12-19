@@ -1,0 +1,89 @@
+---
+id: 01a28ee7-fd95-71f0-b2fd-de1739175245
+kind: decision
+workstream: 01a28c92-e3d4-75c9-ad5b-5d05d75f3805
+created: 2026-12-19T15:24:58Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 4940a08d-ee10-404a-97f9-168080743cb9,
+    thread: "mcp:launch:0031b5dde4105094d392f7f536d164b9af168590ef7680f75da8841104cd7f42",
+    turn: 6
+  }
+authority: own-call
+needs_review: true
+supersedes: []
+links:
+  - 0001-decision-epic-3-scope.md
+  - 0016-decision-workstream-at-session-start.md
+  - 0022-decision-desktop-workstream-actions.md
+  - ../../client/entries/0019-decision-ux-sweep.md
+  - packages/ui/src/pages/WorkstreamPage.tsx
+  - packages/ui/src/components/workstream/SessionWorkstream.tsx
+---
+
+## Choice
+
+How the desktop app's screens show and change workstreams.
+
+- **The sidebar** lists workstreams above the projects, under Active, Backlog
+  and Done, the one changed last first in each. Done workstreams wait behind a
+  toggle, as closed sessions do. While the Coordinator is unavailable it shows
+  what the cache has and one short line that says so.
+- **A new workstream** has a title and an optional brief, starts in the backlog,
+  and its page opens once the Coordinator answers.
+- **The workstream page** shows the stage, brief and links, which one editor
+  changes together; the sessions in it, named from the Agent Manager's list or
+  by id when the session is on another machine; and the log, oldest first. Each
+  entry names its author, when, and its session and turn, with a link to the
+  session when the Agent Manager has it. A decision shows its derived status,
+  what supersedes it and what it supersedes (each a link within the log), and
+  whether it still needs review.
+- **Approve and dispute** are on each decision that is not superseded. Approve
+  writes a review with no text at once; Dispute asks for a reason, which may be
+  left empty. The engineer's own note is written at the foot of the log.
+- **A session's workstream** is shown in a bar under the session's header: a
+  link, "None", or "Not known yet", from the attachment feed with the creation
+  reply in hand (0022). Attaching, moving and detaching are there. A start that
+  definitely wrote nothing says why under "None".
+- **The New Session form** offers a new workstream (the default, with an
+  optional title, else the session's), an existing one, or none. Choosing an
+  existing one needs the Coordinator's list; a new one or none can be chosen
+  while it is unavailable, and the outcome is read after the start. A host with
+  no Coordinator offers no choice.
+- **Every pending action** keeps its state in the page's memory under its own
+  key (an edit per workstream, a review per decision, a note per workstream, a
+  membership per session), so leaving the page and coming back finds it. A reply
+  applies only while its idempotency key is the latest there. A refusal is shown
+  with the Coordinator's reason; a lost reply offers Retry with the same input
+  and key; an answer the feed has not shown within 15 seconds says so. The
+  creation reply is kept until the session closes, not only until the session
+  list has the session.
+
+## Options rejected
+
+- **Workstreams in a page of their own, not the sidebar.** The design places
+  them beside the sessions, and the engineer moves between the two all day.
+- **Approve asking for a comment too.** Most approvals have nothing to add, and
+  a second click on every decision slows the common case. A comment that matters
+  can go in a note.
+- **A review form with several targets and a free verdict.** The protocol allows
+  one review of many decisions, but nothing in self-hosting needs it yet, and
+  per-decision buttons keep the target unambiguous. Backlog.
+- **Attach and move on the workstream page.** It needs a session picker over
+  every session of every project; the session page already knows its session.
+  The workstream page lists its sessions and links to them.
+- **Inferring "not in a workstream" from the session list or an empty attachment
+  feed.** Both can lag the Coordinator; 0016 and the UX sweep keep that state
+  unknown until the feed has caught up with the reply.
+- **Forgetting the creation reply once the list brings the session,** as the
+  created session is forgotten. The attachment feed can lag the session list,
+  and the reply is what keeps the bar at "Not known yet" until then.
+
+## Rationale
+
+The screens are 0001's list, shaped by the UX sweep's rules: a state is shown
+only from what the Coordinator has said, every pending action is keyed so a late
+reply cannot override a newer choice, and only a lost reply is retried. Keeping
+reviews to one decision and membership changes to the session page keeps each
+action's target plain while the record moves into Kunkodo.

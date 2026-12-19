@@ -87,6 +87,11 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Desktop workstream actions.** Keyed pending edits and memberships,
   confirmation by the write's committed row, and workstream choice in the
   session creation input: 0022.
+- **The workstream screens.** Workstreams by stage above the projects; one
+  editor for stage, brief and links; one-click approve and a dispute with a
+  reason, per decision; a session's workstream in a bar under its header, where
+  it is attached, moved and detached; every pending action kept by its
+  key: 0023.
 
 ## Steps
 
@@ -135,7 +140,11 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A stable change-log identity across restores**, with a projection resume
   protocol for long or divergent histories (0021).
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
-  returns them all.
+  returns them all. The client's cache and the workstream page also hold and
+  render every entry.
+- **More of the record in the app:** the engineer writing a decision (and
+  superseding one), a review of several decisions at once, an approval with a
+  comment, and attaching sessions from the workstream page (0023).
 - **The engineer's name as a setting in the app,** stored by the Coordinator,
   with a rule for entries written under an old name (0014).
 - **Session titles written by a model,** as a setting, for Claude and Codex both

@@ -1,7 +1,7 @@
 import type { ConfigEntry } from "@kunkodo/client"
 import type { UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
-import { expect, waitFor } from "storybook/test"
+import { expect, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
@@ -11,6 +11,7 @@ import { permission, question, stamp } from "../test/chatFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
 import { claudeOptions, now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
+import { coreWorkstream, workstreams } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
 
@@ -554,3 +555,53 @@ export const NotConnected = meta.story({
     )
   }
 })
+
+/** A session in a workstream: the bar under the header links to it. */
+export const InWorkstream = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(1, { title: "Add the projects page" })],
+        coordinator: {
+          workstreams,
+          attachments: [
+            { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
+          ]
+        }
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByRole("link", { name: coreWorkstream.title })
+  }
+})
+
+InWorkstream.test(
+  "moves the session to another workstream, detaches it, and adds it again",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const page = within(canvasElement.ownerDocument.body)
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    const pick = async (name: string) => {
+      await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
+      await userEvent.click(await page.findByRole("option", { name: new RegExp(`^${name}`) }))
+    }
+    await userEvent.click(bar.getByRole("button", { name: "Move…" }))
+    await pick("Desktop packaging")
+    await userEvent.click(bar.getByRole("button", { name: "Move" }))
+    await bar.findByRole("link", { name: "Desktop packaging" })
+    await userEvent.click(bar.getByRole("button", { name: "Detach" }))
+    await bar.findByText("None")
+    await userEvent.click(bar.getByRole("button", { name: "Add to a workstream…" }))
+    await pick("Inbox and checker")
+    await userEvent.click(bar.getByRole("button", { name: "Add" }))
+    await bar.findByRole("link", { name: "Inbox and checker" })
+    // And its page lists the session.
+    await userEvent.click(bar.getByRole("link", { name: "Inbox and checker" }))
+    const sessions = await canvas.findByRole("list", { name: "Sessions" }, { timeout: 5000 })
+    await expect(sessions).toHaveTextContent("Add the projects page")
+  }
+)

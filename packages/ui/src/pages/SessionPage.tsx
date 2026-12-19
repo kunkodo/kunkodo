@@ -11,21 +11,28 @@ import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery } from "@tanstack/react-query"
 import { useParams } from "@tanstack/react-router"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { useApp, useStore } from "../AppContext.tsx"
+import { type AppClient, useApp, useStore } from "../AppContext.tsx"
 import { useAppMemory, useKeyed } from "../AppMemory.tsx"
 import { connectionNoticeId } from "../components/connection/ConnectionNotice.tsx"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { Button } from "../components/ui/button.tsx"
+import { type Membership, SessionWorkstream } from "../components/workstream/SessionWorkstream.tsx"
 import { agentOptionsQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
 import { usePageTitle } from "../hooks/usePageTitle.ts"
+import {
+  useCoordinatorProblem,
+  useSessionMembership,
+  useWorkstreams
+} from "../hooks/useWorkstreams.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
 import { forgetResolvedQuestions } from "../lib/memory.ts"
 import { activityOf, sessionTitle } from "../lib/sessions.ts"
 import { transcriptItems, type AnswerFeedback } from "../lib/transcript.ts"
+import { groupWorkstreams, startFailure } from "../lib/workstreams.ts"
 import { Page } from "./Page.tsx"
 
 const empty: readonly TranscriptEntry[] = []
@@ -246,25 +253,30 @@ function SessionChat({
   return (
     <SessionLayout
       header={
-        <SessionHeader
-          session={header}
-          project={project}
-          options={options.data}
-          optionsError={options.error ?? undefined}
-          waitingPrompts={waitingPrompts}
-          unavailable={unavailable}
-          onOptions={() => {
-            if (options.isError) void options.refetch()
-          }}
-          onRename={async (title) =>
-            setResponse(await client.renameSession({ sessionId: session.id, title }))
-          }
-          onConfig={async (configId, value) =>
-            setResponse(await client.setSessionConfig({ sessionId: session.id, configId, value }))
-          }
-          onClose={async () => setResponse(await client.closeSession({ sessionId: session.id }))}
-          onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
-        />
+        <>
+          <SessionHeader
+            session={header}
+            project={project}
+            options={options.data}
+            optionsError={options.error ?? undefined}
+            waitingPrompts={waitingPrompts}
+            unavailable={unavailable}
+            onOptions={() => {
+              if (options.isError) void options.refetch()
+            }}
+            onRename={async (title) =>
+              setResponse(await client.renameSession({ sessionId: session.id, title }))
+            }
+            onConfig={async (configId, value) =>
+              setResponse(await client.setSessionConfig({ sessionId: session.id, configId, value }))
+            }
+            onClose={async () => setResponse(await client.closeSession({ sessionId: session.id }))}
+            onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
+          />
+          {client.coordinator === undefined ? null : (
+            <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
+          )}
+        </>
       }
       status={
         status !== "live" && (
@@ -363,6 +375,54 @@ function SessionChat({
             onCancel={() => client.cancelSession({ sessionId: session.id })}
           />
         </>
+      }
+    />
+  )
+}
+
+/**
+ * The session's workstream, from the Coordinator's attachments; for a session
+ * this page created, read with the creation's answer (decision 0022).
+ */
+function SessionWorkstreamBar({
+  sessionId,
+  coordinator
+}: {
+  readonly sessionId: SessionId
+  readonly coordinator: NonNullable<AppClient["coordinator"]>
+}) {
+  const memory = useAppMemory()
+  const start = useKeyed(memory?.starts, sessionId)
+  const { committed, shown } = useSessionMembership(sessionId, start)
+  const { workstreams } = useWorkstreams()
+  const unavailable = useCoordinatorProblem()
+  const list = useMemo(
+    () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
+    [workstreams]
+  )
+  const membership: Membership =
+    shown === undefined
+      ? { state: "unknown" }
+      : shown === null
+        ? {
+            state: "none",
+            reason: committed === null ? startFailure(start?.workstream) : undefined
+          }
+        : { state: "in", workstreamId: shown }
+  return (
+    <SessionWorkstream
+      sessionId={sessionId}
+      membership={membership}
+      workstreams={list}
+      unavailable={unavailable}
+      onChange={(input) =>
+        input.type === "attach"
+          ? coordinator.attachSession({
+              sessionId,
+              workstreamId: input.workstreamId,
+              idempotencyKey: input.idempotencyKey
+            })
+          : coordinator.detachSession({ sessionId, idempotencyKey: input.idempotencyKey })
       }
     />
   )

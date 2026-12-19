@@ -1,4 +1,4 @@
-import type { Session } from "@kunkodo/protocol"
+import type { CreatedSession, Session } from "@kunkodo/protocol"
 import {
   createContext,
   useCallback,
@@ -19,11 +19,21 @@ export interface AppMemory {
   readonly drafts: Keyed<unknown>
   /** Each session as `CreateSession` answered, by id. */
   readonly created: Keyed<Session>
+  /**
+   * How putting each session this page created in a workstream went, as
+   * `CreateSession` answered, until the session closes: read against the
+   * Coordinator's feed (`membershipAfterCreate`), which may not have caught up.
+   */
+  readonly starts: Keyed<Pick<CreatedSession, "id" | "workstream">>
 }
 
 const MemoryContext = createContext<AppMemory | undefined>(undefined)
 
-export const makeAppMemory = (): AppMemory => ({ drafts: new Keyed(), created: new Keyed() })
+export const makeAppMemory = (): AppMemory => ({
+  drafts: new Keyed(),
+  created: new Keyed(),
+  starts: new Keyed()
+})
 
 /** Gives `children` a memory of their own for as long as this is mounted. */
 export function AppMemoryProvider({ children }: { readonly children: ReactNode }) {

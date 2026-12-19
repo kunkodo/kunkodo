@@ -1,9 +1,11 @@
 import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { groupSessions } from "../../lib/sessions.ts"
+import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
+import { workstreams } from "../../test/workstreamFixtures.ts"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 
@@ -201,3 +203,74 @@ CheckAgainOffline.test(
     await expect(args.onCheckAgents).not.toHaveBeenCalled()
   }
 )
+
+const byStage = groupWorkstreams(workstreams)
+
+/** Workstreams by stage above the projects: active, then backlog; done waits behind its toggle. */
+export const Workstreams = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("heading", { name: "Workstreams" })).toBeInTheDocument()
+    await expect(canvas.getByRole("heading", { name: "Active" })).toBeInTheDocument()
+    await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
+  }
+})
+
+Workstreams.test(
+  "links each workstream to its page, and New workstream to the form",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toHaveAttribute(
+      "href",
+      `/workstreams/${workstreams[0]!.id}`
+    )
+    await expect(canvas.getByRole("link", { name: "New workstream" })).toHaveAttribute(
+      "href",
+      "/workstreams/new"
+    )
+    // Sessions stay reachable beside them.
+    await expect(canvas.getByRole("link", { name: /Fix the reconnect loop/ })).toBeInTheDocument()
+  }
+)
+
+/** The done workstreams shown on request. */
+export const DoneWorkstreamsShown = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Show done (2)" }))
+    await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeInTheDocument()
+  }
+})
+
+/** No workstream yet: a line, and New workstream. */
+export const NoWorkstreams = meta.story({
+  args: { workstreams: { groups: groupWorkstreams([]), ready: true } },
+  async play({ canvas }) {
+    await expect(canvas.getByText("No workstreams yet")).toBeInTheDocument()
+  }
+})
+
+/** The Coordinator's feed not caught up yet: an empty list says nothing. */
+export const WorkstreamsLoading = meta.story({
+  args: { workstreams: { groups: groupWorkstreams([]), ready: false } },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Loading workstreams…")).toBeInTheDocument()
+  }
+})
+
+/** The Coordinator unavailable: the workstreams from the cache, and a line that says so. */
+export const WorkstreamsUnavailable = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: false,
+      unavailable: "The Workstream Coordinator is unavailable."
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(
+      canvas.getByRole("link", { name: "Workstream Coordinator core" })
+    ).toBeInTheDocument()
+  }
+})

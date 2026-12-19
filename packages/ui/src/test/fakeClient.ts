@@ -19,6 +19,7 @@ import { SessionNotFound } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
+import { fakeCoordinator, type FakeCoordinatorOptions } from "./fakeCoordinator.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "./fixtures.ts"
 
 export const fixed = <T>(value: T): Store<T> => ({
@@ -131,9 +132,11 @@ export interface FakeClientOptions {
   readonly chats?: Readonly<Record<string, FakeChat>>
   /** What each call does instead of answering from the fixtures. */
   readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
+  /** The Workstream Coordinator, in memory; `null` for a client without one. */
+  readonly coordinator?: FakeCoordinatorOptions | null
 }
 
-type Lists = "connection" | "listState" | "sessions" | "projects"
+type Lists = "connection" | "listState" | "sessions" | "projects" | "coordinator"
 
 const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string): T => {
   const value = table[agent as "claude" | "codex"]
@@ -154,6 +157,8 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
   const connection = settable<Connection>(options.connection ?? { status: "live" })
+  const coordinator =
+    options.coordinator === null ? undefined : fakeCoordinator(options.coordinator)
   const getSession = (id: string) => {
     const summary =
       sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
@@ -217,10 +222,13 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     createSession: async (): Promise<Session> => {
       throw new Error("createSession is not faked here.")
     },
-    ...options.calls
+    ...options.calls,
+    ...(coordinator === undefined ? {} : { coordinator: coordinator.coordinator })
   }
   return {
     client,
+    /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
+    coordinator,
     putSession: sessions.put,
     /** As the client reports its connection, such as a reconnection. */
     setConnection: connection.set,

@@ -1,10 +1,11 @@
-import type { AgentKind, SessionSummary } from "@kunkodo/protocol"
+import type { AgentKind, SessionSummary, Workstream } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
-import { FolderGit2, Plus, RefreshCw, Settings, TriangleAlert } from "lucide-react"
-import type { ReactNode } from "react"
+import { FolderGit2, Layers, Plus, RefreshCw, Settings, TriangleAlert } from "lucide-react"
+import { type ReactNode, useState } from "react"
 import { agentName } from "../../lib/agents.ts"
 import { activityOf, type ProjectGroup, sessionTitle } from "../../lib/sessions.ts"
+import { type StageGroup, stageLabel } from "../../lib/workstreams.ts"
 import { Button, buttonVariants } from "../ui/button.tsx"
 import { ActivityIcon } from "./ActivityIcon.tsx"
 
@@ -13,7 +14,18 @@ export interface AgentWarning {
   readonly message: string
 }
 
+/** The workstreams the sidebar lists, by stage (`groupWorkstreams`). */
+export interface SidebarWorkstreams {
+  readonly groups: ReadonlyArray<StageGroup<Pick<Workstream, "id" | "title">>>
+  /** Whether the Coordinator's feed has caught up; until then an empty list means nothing. */
+  readonly ready: boolean
+  /** Why they cannot be read or changed now, such as the Coordinator being unavailable. */
+  readonly unavailable?: string | undefined
+}
+
 export interface SidebarProps {
+  /** Absent where the host has no Workstream Coordinator. */
+  readonly workstreams?: SidebarWorkstreams | undefined
   readonly groups: ReadonlyArray<ProjectGroup>
   /** Whether the lists have been read once; until then an empty list means nothing. */
   readonly ready: boolean
@@ -114,12 +126,87 @@ function ProjectSection({
   )
 }
 
+function WorkstreamsSection({ groups, ready, unavailable }: SidebarWorkstreams) {
+  const [showDone, setShowDone] = useState(false)
+  const done = groups.find((group) => group.stage === "done")?.workstreams.length ?? 0
+  const shown = groups.filter(
+    (group) => group.workstreams.length > 0 && (showDone || group.stage !== "done")
+  )
+  const empty = groups.every((group) => group.workstreams.length === 0)
+  return (
+    <section aria-labelledby="sidebar-workstreams" className="flex flex-col gap-0.5">
+      <div className="flex h-7 items-center gap-1.5 px-2">
+        <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <h2
+          id="sidebar-workstreams"
+          className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground"
+        >
+          Workstreams
+        </h2>
+        <Link
+          to="/workstreams/new"
+          className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
+          aria-label="New workstream"
+        >
+          <Plus />
+        </Link>
+      </div>
+      {unavailable === undefined ? null : (
+        // Short enough for the narrowest sidebar; the pages say the rest.
+        <p className="px-3 pl-7 text-xs text-muted-foreground" title={unavailable}>
+          Coordinator unavailable
+        </p>
+      )}
+      {empty ? (
+        unavailable === undefined ? (
+          <p className="px-3 pl-7 text-xs text-muted-foreground">
+            {ready ? "No workstreams yet" : "Loading workstreams…"}
+          </p>
+        ) : null
+      ) : (
+        shown.map(({ stage, workstreams }) => (
+          <div key={stage} className="flex flex-col gap-px">
+            <h3 className="px-3 pt-1 pl-7 text-[0.6875rem] text-muted-foreground">
+              {stageLabel(stage)}
+            </h3>
+            <ul className="flex flex-col gap-px">
+              {workstreams.map((workstream) => (
+                <li key={workstream.id}>
+                  <Link
+                    to="/workstreams/$workstreamId"
+                    params={{ workstreamId: workstream.id }}
+                    className={cn(rowClass, "pl-7")}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{workstream.title}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      )}
+      {done === 0 ? null : (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="ml-5 justify-start self-start text-muted-foreground"
+          aria-pressed={showDone}
+          onClick={() => setShowDone(!showDone)}
+        >
+          Show done ({done})
+        </Button>
+      )}
+    </section>
+  )
+}
+
 /**
- * The sidebar: the projects and their sessions, each with what it is doing,
+ * The sidebar: the workstreams by stage, the projects and their sessions, each with what it is doing,
  * a way to start a session in each project, the pages, warnings about the
  * agents, and the connection at the foot. Closed sessions show on request.
  */
 export function Sidebar({
+  workstreams,
   groups,
   ready,
   showClosed,
@@ -195,6 +282,7 @@ export function Sidebar({
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto border-t border-sidebar-border p-2"
         data-testid="session-sidebar"
       >
+        {workstreams === undefined ? null : <WorkstreamsSection {...workstreams} />}
         {!ready && shown.length === 0 ? (
           <p className="px-2 text-xs text-muted-foreground">Loading sessions…</p>
         ) : shown.length === 0 ? (

@@ -1,0 +1,342 @@
+import { StoreError } from "@kunkodo/protocol"
+import { Effect } from "effect"
+import { expect, waitFor, within } from "storybook/test"
+import preview from "../../.storybook/preview.ts"
+import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
+import { type FakeCoordinatorOptions, loseReplies } from "../test/fakeCoordinator.ts"
+import { project, session, sessionId } from "../test/fixtures.ts"
+import { noSnapshot } from "../test/storyTest.ts"
+import {
+  coreAttachments,
+  coreEntries,
+  coreWorkstream,
+  entryId,
+  workstreams
+} from "../test/workstreamFixtures.ts"
+import { WorkstreamPage } from "./WorkstreamPage.tsx"
+
+const projects = [project(1, { name: "kunkodo" })]
+const sessions = [session(1, { title: "Build the store", agent: "codex", state: "running" })]
+
+/** The whole app at the core workstream's page, over a Coordinator that has `coordinator`. */
+const at = (coordinator: FakeCoordinatorOptions = {}, path = `/workstreams/${coreWorkstream.id}`) =>
+  ({
+    path,
+    client: () => ({
+      projects,
+      sessions,
+      coordinator: {
+        workstreams,
+        entries: coreEntries,
+        attachments: coreAttachments,
+        ...coordinator
+      }
+    })
+  }) satisfies AppParameters
+
+const meta = preview.meta({
+  component: WorkstreamPage,
+  parameters: { layout: "fullscreen", app: at() }
+})
+
+const heading = (canvas: Pick<ReturnType<typeof within>, "findByRole">) =>
+  canvas.findByRole("heading", { name: coreWorkstream.title, level: 1 }, { timeout: 5000 })
+
+/** An entry of the log, by the fixture's number. */
+const decision = (canvasElement: HTMLElement, id: number) =>
+  within(canvasElement.ownerDocument.getElementById(`entry-${entryId(id)}`)!)
+
+/**
+ * The core workstream: its stage, brief and links, its sessions (one on this
+ * machine, one not), and a log with a note, a report, and a decision in each
+ * status, one still needing review, one superseded, and the engineer's reviews.
+ */
+export const Loaded = meta.story({
+  ...appStory,
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    // Its sessions, named from the Agent Manager's list.
+    const attached = await canvas.findByRole("list", { name: "Sessions" })
+    await within(attached).findByRole("link", { name: /Build the store/ })
+  }
+})
+
+Loaded.test(
+  "shows each decision's status, what supersedes it, and its session and turn",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await expect(declared.getByText("Declared")).toBeInTheDocument()
+    await expect(declared.getByText("Needs review")).toBeInTheDocument()
+    await expect(declared.getByText(/turn 3/)).toBeInTheDocument()
+    await expect(decision(canvasElement, 3).getByText("Approved")).toBeInTheDocument()
+    await expect(
+      decision(canvasElement, 3).getByText(/a session not on this machine/)
+    ).toBeInTheDocument()
+    await expect(decision(canvasElement, 5).getByText("Disputed")).toBeInTheDocument()
+    const superseded = decision(canvasElement, 7)
+    await expect(superseded.getByText("Superseded")).toBeInTheDocument()
+    // No review of a decision that is superseded for good.
+    await expect(superseded.queryByRole("button", { name: "Approve" })).toBeNull()
+    await userEvent.click(
+      superseded.getByRole("button", { name: "Follow the Coordinator's change feed" })
+    )
+    await expect(canvasElement.ownerDocument.getElementById(`entry-${entryId(8)}`)).toHaveFocus()
+    // The entry's session is a link to it.
+    await userEvent.click(declared.getByRole("link", { name: "Build the store" }))
+    await canvas.findByRole("heading", { name: "Build the store", level: 1 }, { timeout: 5000 })
+  }
+)
+
+Loaded.test(
+  "approving a decision writes the engineer's review, and the status follows the log",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Approve" }))
+    await waitFor(() => expect(declared.getByText("Approved")).toBeInTheDocument())
+    await expect(declared.queryByText("Needs review")).toBeNull()
+    // The review is in the log, by the engineer.
+    const log = within(canvasElement.ownerDocument.querySelector("[aria-label=Log]")!)
+    await expect(log.getAllByRole("heading", { name: "Approval" })).toHaveLength(2)
+  }
+)
+
+Loaded.test(
+  "a note is added to the log and the box is emptied",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await userEvent.type(box, "Paging waits for the backlog.")
+    await userEvent.click(canvas.getByRole("button", { name: "Add note" }))
+    await canvas.findByText("Paging waits for the backlog.")
+    await waitFor(() => expect(box).toHaveValue(""))
+  }
+)
+
+/** Disputing a decision: the reason, before it is sent. */
+export const Disputing = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Why (optional)" }),
+      "Status belongs in a column."
+    )
+  }
+})
+
+Disputing.test(
+  "writes the dispute with its reason, and the decision is disputed",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
+    await canvas.findByText("Status belongs in a column.")
+  }
+)
+
+/** An approval waiting for the Coordinator's answer. */
+export const Approving = meta.story({
+  ...appStory,
+  parameters: { app: at({ handlers: { WriteEntry: () => Effect.never } }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("button", { name: "Approving…" })
+  }
+})
+
+/** The Coordinator refused the review: said as such, with no Retry. */
+export const ReviewRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { WriteEntry: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+ReviewRefused.test(
+  "offers no Retry, and the decision stays declared",
+  noSnapshot,
+  async ({ canvas, canvasElement }) => {
+    await expect(canvas.getByRole("alert")).toHaveTextContent(
+      "The Workstream Coordinator could not read or write its data."
+    )
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+    await expect(decision(canvasElement, 2).getByText("Declared")).toBeInTheDocument()
+  }
+)
+
+/** The review was sent and its reply lost: it may have been written, so Retry is offered. */
+export const ReviewReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["WriteEntry"]) }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+ReviewReplyLost.test(
+  "Retry sends the same review under the same key, which writes it once",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    const log = within(canvasElement.ownerDocument.querySelector("[aria-label=Log]")!)
+    // The fixture's approval, and this one: once, though it was sent twice.
+    await expect(log.getAllByRole("heading", { name: "Approval" })).toHaveLength(2)
+    await expect(decision(canvasElement, 2).getByText("Approved")).toBeInTheDocument()
+  }
+)
+
+/** Editing the workstream: its title, stage, brief and links. */
+export const Editing = meta.story({
+  ...appStory,
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await canvas.findByRole("form", { name: "Edit workstream" })
+  }
+})
+
+Editing.test(
+  "saves only what changed, and the page and the sidebar follow",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.clear(title)
+    await userEvent.type(title, "Coordinator core")
+    await userEvent.click(canvas.getByRole("radio", { name: "Done" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "apps/workstream-coordinator"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", { name: "Coordinator core", level: 1 })
+    await expect(canvas.getByText("apps/workstream-coordinator")).toBeInTheDocument()
+    // Done workstreams wait behind the sidebar's toggle.
+    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    await waitFor(() =>
+      expect(within(sidebar).queryByRole("link", { name: "Coordinator core" })).toBeNull()
+    )
+    await expect(within(sidebar).getByRole("button", { name: "Show done (3)" })).toBeInTheDocument()
+  }
+)
+
+/** An edit waiting for the Coordinator's answer: shown over the record meanwhile. */
+export const EditPending = meta.story({
+  ...appStory,
+  parameters: { app: at({ handlers: { UpdateWorkstream: () => Effect.never } }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.click(canvas.getByRole("radio", { name: "Backlog" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+  }
+})
+
+/** The Coordinator refused the edit: the record as it was, and why. */
+export const EditRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { UpdateWorkstream: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.click(canvas.getByRole("radio", { name: "Backlog" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+/** The edit sent, its reply lost: Retry. */
+export const EditReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["UpdateWorkstream"]) }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.click(canvas.getByRole("radio", { name: "Backlog" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+EditReplyLost.test("Retry confirms the same edit", noSnapshot, async ({ canvas, userEvent }) => {
+  await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+  await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+  await expect(canvas.getByText("Backlog", { selector: "span" })).toBeInTheDocument()
+})
+
+/** A workstream just created: no sessions, nothing in the log. */
+export const Empty = meta.story({
+  ...appStory,
+  parameters: { app: at({ entries: [], attachments: [] }, `/workstreams/${workstreams[2]!.id}`) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Inbox and checker", level: 1 }, { timeout: 5000 })
+    await canvas.findByText("Nothing in the log yet.")
+  }
+})
+
+/** The Coordinator unavailable after the page loaded: shown from what was read, and nothing to change. */
+export const CoordinatorUnavailable = meta.story({
+  ...appStory,
+  async play({ canvas, loaded }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    loadedApp(loaded).coordinator?.setConnection({ status: "retrying" })
+    await waitFor(() =>
+      expect(canvas.getByRole("button", { name: "Edit" })).toHaveAttribute("aria-disabled", "true")
+    )
+  }
+})
+
+CoordinatorUnavailable.test(
+  "says so, and blocks every change",
+  noSnapshot,
+  async ({ canvas, canvasElement }) => {
+    await expect(canvas.getAllByText(/Workstream Coordinator is unavailable/)[0]).toBeVisible()
+    await expect(
+      decision(canvasElement, 2).getByRole("button", { name: "Approve" })
+    ).toHaveAttribute("aria-disabled", "true")
+    await expect(canvas.getByRole("button", { name: "Add note" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  }
+)
+
+/** The Coordinator unreachable and nothing read yet: loading, and why. */
+export const NotLoadedWhileUnavailable = meta.story({
+  ...appStory,
+  parameters: { app: at({ connection: { status: "retrying" } }) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Loading the workstream…" }, { timeout: 5000 })
+  }
+})
+
+/** No workstream by this id. */
+export const NoSuchWorkstream = meta.story({
+  ...appStory,
+  parameters: { app: at({}, `/workstreams/${sessionId(99)}`) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "No such workstream" }, { timeout: 5000 })
+  }
+})

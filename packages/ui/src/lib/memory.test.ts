@@ -1,12 +1,16 @@
 import type { QuestionEntry } from "@kunkodo/client"
-import type { QuestionRequestId, Session } from "@kunkodo/protocol"
+import type { CreatedSession, QuestionRequestId, Session } from "@kunkodo/protocol"
 import { describe, expect, it } from "vitest"
 import { question } from "../test/chatFixtures.ts"
 import { now, session, sessionId } from "../test/fixtures.ts"
 import { Keyed } from "./keyed.ts"
 import { cleanMemory, forgetResolvedQuestions, outboxKey, questionDraftKey } from "./memory.ts"
 
-const memory = () => ({ drafts: new Keyed<unknown>(), created: new Keyed<Session>() })
+const memory = () => ({
+  drafts: new Keyed<unknown>(),
+  created: new Keyed<Session>(),
+  starts: new Keyed<Pick<CreatedSession, "id" | "workstream">>()
+})
 
 /** The fixture's question, as request `id`, opened at `cursor`. */
 const asked = (id: string, cursor: number): QuestionEntry => ({
@@ -34,6 +38,19 @@ describe("cleanMemory", () => {
     expect(kept.created.get(sessionId(5))).toBeDefined()
     cleanMemory(kept, [session(4), session(5)])
     expect(kept.created.get(sessionId(5))).toBeUndefined()
+  })
+
+  it("keeps how a session started in a workstream until the session closes", () => {
+    const kept = memory()
+    kept.starts.set(sessionId(5), {
+      id: sessionId(5),
+      workstream: { type: "failed", reason: "unconfirmed" }
+    })
+    // The list bringing the session says nothing of the Coordinator's feed.
+    cleanMemory(kept, [session(5)])
+    expect(kept.starts.get(sessionId(5))).toBeDefined()
+    cleanMemory(kept, [session(5, { closedAt: now })])
+    expect(kept.starts.get(sessionId(5))).toBeUndefined()
   })
 })
 

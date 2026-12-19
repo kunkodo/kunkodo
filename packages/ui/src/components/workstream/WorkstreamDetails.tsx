@@ -1,0 +1,241 @@
+import type { KnownWorkstreamStage, Link, Workstream } from "@kunkodo/protocol"
+import { Plus, X } from "lucide-react"
+import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
+import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
+import { stageLabel } from "../../lib/workstreams.ts"
+import { Markdown } from "../session/Markdown.tsx"
+import { Button } from "../ui/button.tsx"
+import { Input } from "../ui/input.tsx"
+import { Label } from "../ui/label.tsx"
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group.tsx"
+import { ActionFeedback } from "./ActionFeedback.tsx"
+import { LinkList } from "./LinkList.tsx"
+
+/** What an edit sets; what it leaves out stays as it is. */
+export interface WorkstreamEdit {
+  readonly title?: string
+  readonly brief?: string
+  readonly stage?: KnownWorkstreamStage
+  readonly links?: ReadonlyArray<Link>
+  readonly idempotencyKey: string
+}
+
+const knownStages: ReadonlyArray<KnownWorkstreamStage> = ["backlog", "active", "done"]
+
+const sameLinks = (left: ReadonlyArray<Link>, right: ReadonlyArray<Link>) =>
+  left.length === right.length &&
+  left.every(
+    (link, index) => link.target === right[index]?.target && link.label === right[index]?.label
+  )
+
+interface LinkDraft {
+  readonly target: string
+  readonly label: string
+}
+
+function Editor({
+  workstream,
+  onSave,
+  onCancel
+}: {
+  readonly workstream: Workstream
+  readonly onSave: (fields: Omit<WorkstreamEdit, "idempotencyKey">) => void
+  readonly onCancel: () => void
+}) {
+  const id = useId()
+  const [title, setTitle] = useState(workstream.title)
+  const [brief, setBrief] = useState(workstream.brief)
+  const [stage, setStage] = useState<string>(workstream.stage)
+  const [links, setLinks] = useState<ReadonlyArray<LinkDraft>>(
+    workstream.links.map(({ target, label }) => ({ target, label: label ?? "" }))
+  )
+  const titleField = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => titleField.current?.focus(), [])
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (title.trim() === "") return
+    const nextLinks = links
+      .filter((link) => link.target.trim() !== "")
+      .map(({ target, label }) => ({
+        target: target.trim(),
+        ...(label.trim() === "" ? {} : { label: label.trim() })
+      }))
+    onSave({
+      ...(title.trim() === workstream.title ? {} : { title: title.trim() }),
+      ...(brief === workstream.brief ? {} : { brief }),
+      ...(stage === workstream.stage ? {} : { stage: stage as KnownWorkstreamStage }),
+      ...(sameLinks(nextLinks, workstream.links) ? {} : { links: nextLinks })
+    })
+  }
+  const setLink = (index: number, next: Partial<LinkDraft>) =>
+    setLinks((before) => before.map((link, at) => (at === index ? { ...link, ...next } : link)))
+  return (
+    <form onSubmit={submit} aria-label="Edit workstream" className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-title`}>Title</Label>
+        <Input
+          ref={titleField}
+          id={`${id}-title`}
+          value={title}
+          maxLength={200}
+          required
+          autoComplete="off"
+          onChange={(event) => setTitle(event.target.value)}
+        />
+      </div>
+      <fieldset className="flex flex-col gap-2">
+        <legend id={`${id}-stage`} className="mb-2 text-sm font-medium">
+          Stage
+        </legend>
+        <RadioGroup
+          aria-labelledby={`${id}-stage`}
+          value={stage}
+          onValueChange={(value) => setStage(value as string)}
+          className="flex flex-wrap gap-4"
+        >
+          {knownStages.map((candidate) => (
+            <Label key={candidate} className="font-normal">
+              <RadioGroupItem value={candidate} />
+              {stageLabel(candidate)}
+            </Label>
+          ))}
+        </RadioGroup>
+      </fieldset>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-brief`}>Brief</Label>
+        <textarea
+          id={`${id}-brief`}
+          value={brief}
+          rows={6}
+          onChange={(event) => setBrief(event.target.value)}
+          className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        />
+      </div>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="mb-1.5 text-sm font-medium">Links</legend>
+        {links.map((link, index) => (
+          <div key={index} className="flex items-center gap-2">
+            <Input
+              aria-label={`Link ${index + 1}: address or path`}
+              value={link.target}
+              placeholder="https://… or a path"
+              onChange={(event) => setLink(index, { target: event.target.value })}
+            />
+            <Input
+              aria-label={`Link ${index + 1}: label`}
+              value={link.label}
+              placeholder="Label (optional)"
+              className="w-40 shrink-0"
+              onChange={(event) => setLink(index, { label: event.target.value })}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Remove link ${index + 1}`}
+              onClick={() => setLinks((before) => before.filter((_, at) => at !== index))}
+            >
+              <X />
+            </Button>
+          </div>
+        ))}
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="self-start"
+          onClick={() => setLinks((before) => [...before, { target: "", label: "" }])}
+        >
+          <Plus aria-hidden />
+          Add link
+        </Button>
+      </fieldset>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={title.trim() === ""} focusableWhenDisabled>
+          Save
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+/**
+ * A workstream's stage, brief and links, with its editor. An edit shows at
+ * once over the record while it is pending (decision 0022), and goes back if
+ * the Coordinator refuses it; a reply that was lost offers Retry, with the
+ * same edit under the same key.
+ */
+export function WorkstreamDetails({
+  workstream,
+  onEdit,
+  unavailable
+}: {
+  /** With any edit pending shown over it (`withPendingWorkstream`). */
+  readonly workstream: Workstream
+  readonly onEdit: (input: WorkstreamEdit) => Promise<{ readonly confirmation: string }>
+  readonly unavailable?: string | undefined
+}) {
+  const [editing, setEditing] = useState(false)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const { state, run, retry } = useWorkstreamAction(`edit:${workstream.id}`, onEdit)
+  const sending = state?.status === "sending"
+  const close = () => {
+    setEditing(false)
+    requestAnimationFrame(() => editButton.current?.focus())
+  }
+  return (
+    <section aria-label="About the workstream" className="flex flex-col gap-3">
+      {editing ? (
+        <Editor
+          workstream={workstream}
+          onCancel={close}
+          onSave={(fields) => {
+            close()
+            if (Object.keys(fields).length === 0) return
+            void run({ ...fields, idempotencyKey: crypto.randomUUID() })
+          }}
+        />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="rounded-sm border px-1.5 py-px text-xs font-medium">
+              {stageLabel(workstream.stage)}
+            </span>
+            {sending ? (
+              <span role="status" className="text-xs text-muted-foreground">
+                Saving…
+              </span>
+            ) : null}
+            <Button
+              ref={editButton}
+              type="button"
+              variant="outline"
+              size="xs"
+              className="ml-auto"
+              disabled={sending || unavailable !== undefined}
+              focusableWhenDisabled
+              title={unavailable}
+              onClick={() => setEditing(true)}
+            >
+              Edit
+            </Button>
+          </div>
+          {workstream.brief.trim() === "" ? (
+            <p className="text-sm text-muted-foreground">No brief.</p>
+          ) : (
+            <Markdown text={workstream.brief} />
+          )}
+          <LinkList links={workstream.links} label="Links" />
+        </>
+      )}
+      <ActionFeedback
+        state={state}
+        onRetry={retry === undefined ? undefined : () => void retry()}
+        unconfirmed="Saved. The Workstream Coordinator's feed has not shown it yet."
+      />
+    </section>
+  )
+}

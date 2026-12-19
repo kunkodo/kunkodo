@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { type ConnectionLine, connectionLine, connectionProblem } from "./connection.ts"
+import {
+  type ConnectionLine,
+  connectionLine,
+  connectionProblem,
+  coordinatorProblem
+} from "./connection.ts"
 
 describe("connectionProblem", () => {
   it("says nothing while connected", () => {
@@ -228,5 +233,29 @@ describe("connectionLine", () => {
       connectionLine({ status: "connecting" }, "connecting", { state: "restarting", from: "0.0.9" })
         .title
     ).toBe("Updating the Agent Manager: version 0.0.9 is being replaced by this app's own")
+  })
+})
+
+describe("coordinatorProblem", () => {
+  const running = { state: "running", version: "0.1.0" } as const
+
+  it("says nothing while connected, or while first connecting", () => {
+    expect(coordinatorProblem({ status: "live" }, { state: "failed", problem: "Gone." })).toBe(
+      undefined
+    )
+    expect(coordinatorProblem({ status: "connecting" }, running)).toBe(undefined)
+  })
+
+  it("passes on why the main process has none, else says that it reconnects", () => {
+    expect(
+      coordinatorProblem(
+        { status: "retrying" },
+        { state: "failed", problem: "Port 7430 is taken." }
+      )
+    ).toBe("Port 7430 is taken.")
+    expect(coordinatorProblem({ status: "retrying" }, running)).toBe(
+      "The app is trying to reconnect."
+    )
+    expect(coordinatorProblem({ status: "retrying" }, { state: "starting" })).toBe(undefined)
   })
 })

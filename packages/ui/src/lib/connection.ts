@@ -205,3 +205,20 @@ export const connectionLine = (
       return line("bad", "Cannot connect", { context: toTheAgentManager })
   }
 }
+
+/**
+ * What is wrong with the Workstream Coordinator, as the desktop's main
+ * process and the page's connection say, or `undefined` while there is
+ * nothing to say: connected, or still connecting for the first time.
+ */
+export const coordinatorProblem = (
+  connection: Connection,
+  service: AgentManagerStatus
+): string | undefined =>
+  connection.status === "live"
+    ? undefined
+    : service.state === "failed"
+      ? service.problem
+      : service.state === "running" && connection.status !== "connecting"
+        ? "The app is trying to reconnect."
+        : undefined

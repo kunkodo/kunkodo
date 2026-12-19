@@ -4,14 +4,17 @@ import type {
   AgentStatus,
   FirstPrompt,
   Project,
-  SessionId
+  SessionId,
+  Workstream,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
-import { type FormEvent, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
+import { Input } from "../components/ui/input.tsx"
 import { Label } from "../components/ui/label.tsx"
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group.tsx"
 import {
@@ -27,6 +30,7 @@ import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hook
 import { recheckAgents } from "../hooks/useAgentStatus.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects } from "../hooks/useLists.ts"
+import { useCoordinator, useCoordinatorProblem, useWorkstreams } from "../hooks/useWorkstreams.ts"
 import {
   agentName,
   agentProblem,
@@ -38,6 +42,7 @@ import {
 import { describeError, isTagged } from "../lib/errors.ts"
 import { watchNavigation } from "../lib/navigation.ts"
 import { configValueName, defaultModel, defaultModelLabel } from "../lib/options.ts"
+import { groupWorkstreams, stageLabel } from "../lib/workstreams.ts"
 import { Page } from "./Page.tsx"
 
 /** What the page knows of one agent, each part as it arrives. */
@@ -61,9 +66,24 @@ export interface NewSession {
   readonly firstPrompt: FirstPrompt
 }
 
+/** The workstreams a session can start in, as the Coordinator's feed has them. */
+export interface WorkstreamChoices {
+  /** By stage: active, backlog, then done. */
+  readonly list: ReadonlyArray<Pick<Workstream, "id" | "title" | "stage">>
+  /** Whether the feed has caught up; until then the list may be short. */
+  readonly ready: boolean
+  /** Why the list cannot be read now, such as the Coordinator being unavailable. */
+  readonly unavailable?: string | undefined
+}
+
+type WorkstreamChoice = "new" | "existing" | "none"
+
 export interface NewSessionFormProps {
-  /** Workstream choice supplied by the New Session workstream picker. */
-  readonly workstream?: FirstPrompt["workstream"]
+  /**
+   * The workstreams to choose from. Absent where the host has no Coordinator:
+   * then the form offers no choice, and the session starts in none.
+   */
+  readonly workstreams?: WorkstreamChoices | undefined
   readonly project: Project
   readonly choices: Readonly<Record<KnownAgent, AgentChoices>>
   /**
@@ -127,6 +147,125 @@ function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }
 }
 
 /**
+ * Where the session's record goes: a new workstream (the default, named after
+ * the session unless the engineer names it), one that exists, or none
+ * (decision 0001). Whether the session got there is read from the
+ * Coordinator once it starts (decision 0016).
+ */
+function WorkstreamPicker({
+  id,
+  workstreams,
+  choice,
+  onChoice,
+  title,
+  onTitle,
+  existing,
+  onExisting,
+  disabled
+}: {
+  readonly id: string
+  readonly workstreams: WorkstreamChoices
+  readonly choice: WorkstreamChoice
+  readonly onChoice: (choice: WorkstreamChoice) => void
+  readonly title: string
+  readonly onTitle: (title: string) => void
+  readonly existing: WorkstreamId | null
+  readonly onExisting: (workstreamId: WorkstreamId | null) => void
+  readonly disabled: boolean
+}) {
+  const { list, ready, unavailable } = workstreams
+  const noneToChoose = list.length === 0
+  const listNote =
+    unavailable ??
+    (noneToChoose
+      ? ready
+        ? "There are no workstreams yet."
+        : "Loading the workstreams…"
+      : undefined)
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend id={`${id}-workstream-label`} className="mb-2 text-sm font-medium">
+        Workstream
+      </legend>
+      <RadioGroup
+        aria-labelledby={`${id}-workstream-label`}
+        value={choice}
+        onValueChange={(value) => onChoice(value as WorkstreamChoice)}
+        disabled={disabled}
+      >
+        <Label className="items-start font-normal">
+          <RadioGroupItem value="new" />
+          <span className="flex flex-col gap-1">
+            <span className="font-medium">A new workstream</span>
+            <span className="text-xs text-muted-foreground">
+              Named after the session unless you name it. Active from the start.
+            </span>
+          </span>
+        </Label>
+        <Label className="items-start font-normal">
+          <RadioGroupItem value="existing" disabled={noneToChoose && existing === null} />
+          <span className="flex flex-col gap-1">
+            <span className="font-medium">An existing workstream</span>
+            <span className="text-xs text-muted-foreground">
+              {listNote ?? "A workstream in the backlog or done becomes active."}
+            </span>
+          </span>
+        </Label>
+        <Label className="items-start font-normal">
+          <RadioGroupItem value="none" />
+          <span className="flex flex-col gap-1">
+            <span className="font-medium">None</span>
+            <span className="text-xs text-muted-foreground">
+              You can put the session in a workstream later.
+            </span>
+          </span>
+        </Label>
+      </RadioGroup>
+      {choice === "new" ? (
+        <div className="flex flex-col gap-1.5 pl-6">
+          <Label htmlFor={`${id}-workstream-title`}>Workstream title (optional)</Label>
+          <Input
+            id={`${id}-workstream-title`}
+            value={title}
+            maxLength={200}
+            placeholder="The session's title"
+            readOnly={disabled}
+            autoComplete="off"
+            onChange={(event) => onTitle(event.target.value)}
+          />
+        </div>
+      ) : choice === "existing" ? (
+        <div className="flex flex-col gap-1.5 pl-6">
+          <Label id={`${id}-existing-label`} htmlFor={`${id}-existing`}>
+            Workstream to start in
+          </Label>
+          <Select
+            value={existing}
+            onValueChange={(value) => onExisting(value as WorkstreamId | null)}
+            items={list.map((workstream) => ({
+              value: workstream.id,
+              label: `${workstream.title} (${stageLabel(workstream.stage)})`
+            }))}
+            disabled={disabled || noneToChoose}
+          >
+            <SelectTrigger id={`${id}-existing`} className="w-full">
+              <SelectValue placeholder="Choose a workstream" />
+            </SelectTrigger>
+            <SelectContent aria-labelledby={`${id}-existing-label`}>
+              {list.map((workstream) => (
+                <SelectItem key={workstream.id} value={workstream.id}>
+                  {workstream.title} ({stageLabel(workstream.stage)})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+    </fieldset>
+  )
+}
+
+/**
  * Starting a session in a project: the agent, its model and mode (asked of
  * the agent, `GetAgentOptions`), and a worktree of its own or the project's
  * shared checkout. A mode that loosens permissions is marked in the list and
@@ -137,7 +276,7 @@ function RetryButton({ onRetry }: { readonly onRetry: (() => void) | undefined }
  */
 export function NewSessionForm({
   project,
-  workstream,
+  workstreams,
   choices,
   onCreate,
   onRetry,
@@ -161,6 +300,10 @@ export function NewSessionForm({
   const [selections, setSelections] = useState<Readonly<Record<string, Selection>>>({})
   const [checkout, setCheckout] = useState<"worktree" | "shared">("worktree")
   const [prompt, setPrompt] = useState("")
+  // A new workstream unless the engineer chooses otherwise (decision 0001).
+  const [workstreamChoice, setWorkstreamChoice] = useState<WorkstreamChoice>("new")
+  const [newTitle, setNewTitle] = useState("")
+  const [existing, setExisting] = useState<WorkstreamId | null>(null)
   const attempt = useRef<{ input: string; idempotencyKey: string }>(undefined)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -203,8 +346,23 @@ export function NewSessionForm({
     chosenMode === undefined &&
     !(options === undefined && optionsError === undefined) &&
     !(defaults === undefined && defaultsError === undefined)
+  const workstream: FirstPrompt["workstream"] =
+    workstreams === undefined
+      ? undefined
+      : workstreamChoice === "none"
+        ? { type: "none" }
+        : workstreamChoice === "existing"
+          ? existing === null
+            ? undefined
+            : { type: "existing", workstreamId: existing }
+          : { type: "new", ...(newTitle.trim() === "" ? {} : { title: newTitle.trim() }) }
+  const unchosenWorkstream =
+    workstreams !== undefined && workstream === undefined
+      ? "Choose the workstream to start in, or a new one, or none."
+      : undefined
   const waitingFor =
     unavailable ??
+    unchosenWorkstream ??
     (problem !== undefined
       ? describeProblem(agent, problem)
       : chosenMode !== undefined
@@ -443,6 +601,29 @@ export function NewSessionForm({
         />
       </div>
 
+      {workstreams === undefined ? null : (
+        <WorkstreamPicker
+          id={id}
+          workstreams={workstreams}
+          choice={workstreamChoice}
+          onChoice={(next) => {
+            touch()
+            setWorkstreamChoice(next)
+          }}
+          title={newTitle}
+          onTitle={(next) => {
+            touch()
+            setNewTitle(next)
+          }}
+          existing={existing}
+          onExisting={(next) => {
+            touch()
+            setExisting(next)
+          }}
+          disabled={pending}
+        />
+      )}
+
       {defaultsError === undefined || defaults !== undefined ? null : (
         <Alert variant="destructive">
           <AlertDescription>
@@ -527,6 +708,18 @@ const useAgentChoices = () => {
   }
 }
 
+/** The workstreams to start in, by stage, where the host has a Coordinator. */
+const useWorkstreamChoices = (): WorkstreamChoices | undefined => {
+  const coordinator = useCoordinator()
+  const { workstreams, ready } = useWorkstreams()
+  const unavailable = useCoordinatorProblem()
+  const list = useMemo(
+    () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
+    [workstreams]
+  )
+  return coordinator === undefined ? undefined : { list, ready, unavailable }
+}
+
 /** Errors of `CreateSession` that say the agent's status has changed since it was read. */
 const agentRefusals = new Set(["AgentCliMissing", "AgentCliTooOld", "AgentNotLoggedIn"])
 
@@ -541,6 +734,7 @@ export function NewSessionPage() {
   const { choices, checking } = useAgentChoices()
   const unavailable = useNotConnected()
   const project = projects.find((candidate) => candidate.id === projectId)
+  const workstreams = useWorkstreamChoices()
   return (
     <NewSessionView
       // A new form for another project.
@@ -550,6 +744,7 @@ export function NewSessionPage() {
       choices={choices}
       checking={checking}
       unavailable={unavailable}
+      workstreams={workstreams}
       onCheckAgain={() => void recheckAgents(queryClient)}
       onRetry={(agent) =>
         void queryClient.refetchQueries(
@@ -569,6 +764,11 @@ export function NewSessionPage() {
           const session = await client.createSession({ projectId: project.id, ...input })
           // Shown at once, before the list brings it (`SessionPage`).
           memory?.created.set(session.id, session)
+          // Read against the Coordinator's feed, which may not have it yet.
+          memory?.starts.set(session.id, {
+            id: session.id,
+            ...(session.workstream === undefined ? {} : { workstream: session.workstream })
+          })
           // Only from the form that asked, and only if the engineer has not
           // set off elsewhere since.
           if (!shown() || elsewhere.started()) return

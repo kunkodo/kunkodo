@@ -13,12 +13,19 @@ import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
-import { notConnected } from "../../lib/connection.ts"
+import { coordinatorProblem, notConnected } from "../../lib/connection.ts"
 import { cleanMemory } from "../../lib/memory.ts"
 import { groupSessions } from "../../lib/sessions.ts"
+import {
+  useCoordinator,
+  useCoordinatorProblem,
+  useWorkstreams
+} from "../../hooks/useWorkstreams.ts"
+import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { ConnectionNotice } from "../connection/ConnectionNotice.tsx"
+import { CoordinatorNotice } from "../connection/CoordinatorNotice.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
-import { type AgentWarning, Sidebar } from "./Sidebar.tsx"
+import { type AgentWarning, Sidebar, type SidebarWorkstreams } from "./Sidebar.tsx"
 import { ShellLayout } from "./ShellLayout.tsx"
 
 /**
@@ -94,32 +101,28 @@ const useFocusOnNavigation = () => {
   )
 }
 
-function CoordinatorNotice({
+/** The Coordinator's notice, from the main process's status and the page's connection. */
+function CoordinatorStatus({
   client,
   service
 }: {
   readonly client: NonNullable<AppClient["coordinator"]>
   readonly service: Store<AgentManagerStatus>
 }) {
-  const connection = useStore(client.connection)
-  const status = useStore(service)
-  const problem =
-    connection.status === "live"
-      ? undefined
-      : status.state === "failed"
-        ? status.problem
-        : status.state === "running" && connection.status !== "connecting"
-          ? "The app is trying to reconnect."
-          : undefined
   return (
-    <div role="status" aria-label="Workstream Coordinator">
-      {problem !== undefined && (
-        <p className="border-b bg-muted px-4 py-2 text-sm">
-          Workstream Coordinator unavailable. Sessions still work. {problem}
-        </p>
-      )}
-    </div>
+    <CoordinatorNotice
+      problem={coordinatorProblem(useStore(client.connection), useStore(service))}
+    />
   )
+}
+
+/** The sidebar's workstreams, while the host has a Coordinator. */
+const useSidebarWorkstreams = (): SidebarWorkstreams | undefined => {
+  const coordinator = useCoordinator()
+  const { workstreams, ready } = useWorkstreams()
+  const unavailable = useCoordinatorProblem()
+  const groups = useMemo(() => groupWorkstreams(workstreams), [workstreams])
+  return coordinator === undefined ? undefined : { groups, ready, unavailable }
 }
 
 /**
@@ -138,6 +141,7 @@ export function AppShell() {
   const [showClosed, setShowClosed] = useState(false)
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
   const agentStatus = useAgentWarnings(connection.status === "live")
+  const workstreams = useSidebarWorkstreams()
   useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
   useMemoryCleanup(sessions)
   useOpenSessionFromNotices()
@@ -152,12 +156,13 @@ export function AppShell() {
             onRetry={client.reconnect}
           />
           {client.coordinator !== undefined && config.desktop?.coordinator !== undefined && (
-            <CoordinatorNotice client={client.coordinator} service={config.desktop.coordinator} />
+            <CoordinatorStatus client={client.coordinator} service={config.desktop.coordinator} />
           )}
         </>
       }
       sidebar={
         <Sidebar
+          workstreams={workstreams}
           groups={groups}
           ready={sessionsReady && projectsReady}
           showClosed={showClosed}
