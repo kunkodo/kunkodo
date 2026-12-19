@@ -269,6 +269,42 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
+  it.effect("refuses, in words, what the protocol would refuse, and writes nothing", () =>
+    Effect.gen(function* () {
+      const { writes, handlers } = recording()
+      const mcp = yield* client(handlers)
+      const decision = {
+        workstreamId: own,
+        choice: "Keep it",
+        optionsRejected: "",
+        rationale: "It works",
+        authority: "own-call",
+        needsReview: true
+      }
+      const someId = "01a28d6d-51b4-7691-9683-000000000001"
+      for (const [arguments_, said] of [
+        [
+          { ...decision, sourceTrust: "A blog" },
+          /Only an externally informed decision has a source trust/
+        ],
+        [{ ...decision, supersedes: [someId, someId] }, /Expected distinct ids/]
+      ] as const) {
+        const result = yield* mcp.callTool({ name: "write_decision", arguments: arguments_ })
+        assert.isTrue(result.isError)
+        assert.include(textOf(result), "Nothing was written")
+        assert.match(textOf(result), said)
+        assert.notInclude(textOf(result), "internal server error")
+      }
+      // What the parameters' own schema refuses is an MCP error, in the
+      // schema's words, never an internal one.
+      const nul = yield* Effect.flip(
+        mcp.callTool({ name: "write_decision", arguments: { ...decision, choice: "a\u0000b" } })
+      )
+      assert.include(nul.message, "no NUL")
+      assert.deepStrictEqual(writes, [])
+    })
+  )
+
   it.effect("tells the agent, in words, why a write was refused", () =>
     Effect.gen(function* () {
       const elsewhere = yield* client({

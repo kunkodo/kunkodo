@@ -10,7 +10,9 @@
 // - `recall`: answers with the thread's earlier prompts and notices.
 // - `mcp <tool> <json>`: calls the tool of Kunkodo's MCP server, which it
 //   finds in its thread config, with the arguments, and answers with what the
-//   tool answered (`error: ` before it when the tool failed).
+//   tool answered (`error: ` before it when the tool failed). As Codex does
+//   with the approval modes it is given, a tool that writes is first asked
+//   about, or refused under the approval policy `never`.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -56,6 +58,7 @@ interface Message {
   }
   readonly result?: {
     readonly decision?: string
+    readonly action?: string
     readonly answers?: Record<string, { answers: string[] }>
   }
 }
@@ -118,6 +121,10 @@ interface Mcp {
   session?: Promise<string>
 }
 let mcp: Mcp | undefined
+/** The approval policy of the turn, as the driver last gave it. */
+let approvalPolicy: string | undefined
+/** What Codex runs without asking, with the approval mode `writes` (0019). */
+const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
 
 const notify = (method: string, params: object) =>
   print({ method, params: { threadId: thread, ...params } })
@@ -309,10 +316,59 @@ function startMcp(server: Mcp) {
   return server.session
 }
 
+/** Asks for an MCP tool as Codex does, by an elicitation, and says whether it was accepted. */
+async function approved(current: Turn, tool: string, input: unknown) {
+  const id = randomUUID()
+  say(current, "item/started", {
+    item: {
+      type: "mcpToolCall",
+      id,
+      server: "kunkodo",
+      tool,
+      status: "inProgress",
+      arguments: input
+    }
+  })
+  const request = randomUUID()
+  const action = await new Promise<string>((resolve) => {
+    asked.set(request, resolve)
+    print({
+      id: request,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: thread,
+        turnId: current.id,
+        serverName: "kunkodo",
+        mode: "form",
+        message: `Allow kunkodo to run ${tool}?`,
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: input }
+      }
+    })
+  })
+  const item = { type: "mcpToolCall", id, server: "kunkodo", tool, arguments: input }
+  if (action !== "accept") {
+    const error = { message: "user rejected MCP tool call" }
+    say(current, "item/completed", { item: { ...item, status: "failed", error } })
+    return undefined
+  }
+  return (said: string) =>
+    say(current, "item/completed", {
+      item: { ...item, status: "completed", result: { content: [{ type: "text", text: said }] } }
+    })
+}
+
 async function callTool(current: Turn, tool: string, args: string) {
   let text: string
   try {
     if (!mcp) throw new Error("There is no Kunkodo MCP server")
+    let complete: ((said: string) => void) | undefined
+    if (!kunkodoReads.has(tool)) {
+      if (approvalPolicy === "never")
+        throw new Error("MCP tool call requires approval, but approval policy is never")
+      complete = await approved(current, tool, JSON.parse(args))
+      if (!complete) throw new Error("user rejected MCP tool call")
+    }
     const session = await startMcp(mcp)
     const { message } = await postMcp(
       mcp,
@@ -333,6 +389,7 @@ async function callTool(current: Turn, tool: string, args: string) {
       : result.isError
         ? `error: ${said}`
         : said
+    complete?.(text)
   } catch (error) {
     text = `error: ${error instanceof Error ? error.message : String(error)}`
   }
@@ -418,8 +475,12 @@ function open(id: string, resumed: boolean, params: Params) {
   const headers = params.config?.["mcp_servers.kunkodo.http_headers"]
   if (typeof url !== "string" || typeof headers !== "object" || headers === null)
     throw forbid("a thread without Kunkodo's MCP server")
-  if (params.config?.["mcp_servers.kunkodo.default_tools_approval_mode"] !== "approve")
-    throw forbid("Kunkodo's tools left to ask for approval")
+  if (params.config?.["mcp_servers.kunkodo.default_tools_approval_mode"] !== "writes")
+    throw forbid("Kunkodo's writes not left to the approval policy")
+  for (const tool of kunkodoReads)
+    if (params.config?.[`mcp_servers.kunkodo.tools.${tool}.approval_mode`] !== "approve")
+      throw forbid(`Kunkodo's ${tool} left to ask for approval`)
+  approvalPolicy = params.approvalPolicy
   mcp = { url, headers: headers as Record<string, string> }
   const server = mcp
   // As Codex reports the start of each server, after the thread has opened.
@@ -505,6 +566,7 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
       const id = ours()
       if (turn) throw forbid("a turn while another runs")
       if (params.approvalsReviewer !== "user") throw forbid("a reviewer other than the user")
+      if (params.approvalPolicy) approvalPolicy = params.approvalPolicy
       const prompt = textOf(params.input, "text")
       const earlier = history(id)
       keep(id, { kind: "prompt", text: prompt })
@@ -573,7 +635,7 @@ function receive(line: string) {
       }
       return
     }
-    const decision = result?.decision ?? ""
+    const decision = result?.decision ?? result?.action ?? ""
     const decide = asked.get(id)
     asked.delete(id)
     if (!decide) forbid("an answer to no request")

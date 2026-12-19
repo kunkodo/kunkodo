@@ -8,6 +8,7 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
+import { kunkodoApproval, kunkodoServer } from "../AgentMcp.ts"
 import { toolCall } from "./ClaudeMessages.ts"
 import { type NativeIds, ownId } from "./NativeIds.ts"
 import { questionsFor } from "./Questions.ts"
@@ -82,6 +83,8 @@ export interface Plans {
     give: () => boolean
   ) => Effect.Effect<void>
 }
+
+const kunkodoPrefix = `mcp__${kunkodoServer}__`
 
 export class ClaudePermissions {
   private readonly pending = new Map<string, () => void>()
@@ -206,7 +209,12 @@ export class ClaudePermissions {
           ]
         : [])
     ]
-    const { description, decisionReason: why } = options
+    // One of Kunkodo's tools that write: asked in the same words as for Codex.
+    const kunkodo = name.startsWith(kunkodoPrefix)
+      ? kunkodoApproval(name.slice(kunkodoPrefix.length), input)
+      : undefined
+    const { decisionReason: why } = options
+    const description = kunkodo?.description ?? options.description
     // In `auto`, why the user is asked after all.
     const asksNow = options.autoModeUnchecked
       ? "Claude's automatic check could not look at this call, so it is for you to decide."
@@ -218,7 +226,7 @@ export class ClaudePermissions {
       : (description ?? why)
     return this.request(
       {
-        title: this.ids.text(options.title || "Allow " + shown + "?"),
+        title: this.ids.text(kunkodo?.title ?? (options.title || "Allow " + shown + "?")),
         ...(about ? { description: this.ids.text(about) } : {}),
         toolCall: toolCall(id, shown, input),
         options: choices

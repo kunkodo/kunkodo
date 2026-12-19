@@ -335,9 +335,23 @@ e2e(
       const own = session.workstream.workstreamId
       let cursor = 0
       /** Runs one prompt to its end, and returns what the agent answered. */
-      const ask = Effect.fnUntraced(function* (words: string) {
+      /** The titles of what the engineer was asked, in order. */
+      const asked: Array<string> = []
+      /** Runs one prompt to its end, answering a permission request as told. */
+      const ask = Effect.fnUntraced(function* (words: string, allowed = true) {
         const { cursor: sent } = yield* prompt(client, session.id, words)
-        const log = yield* follow(client, session.id, Math.max(cursor, sent - 1), isEnd)
+        let log = yield* follow(client, session.id, Math.max(cursor, sent - 1), isRequestOrEnd)
+        const last = log.at(-1)?.update
+        if (last?.sessionUpdate === "permission_request") {
+          asked.push(last.request.title)
+          if (allowed) yield* allow(client, last.request)
+          else
+            yield* client.ResolvePermissionRequest({
+              requestId: last.request.id,
+              outcome: { outcome: "selected", optionId: "reject_once" }
+            })
+          log = [...log, ...(yield* follow(client, session.id, log.at(-1)?.cursor ?? 0, isEnd))]
+        }
         cursor = log.at(-1)?.cursor ?? cursor
         return textOf(log)
       })
@@ -348,12 +362,14 @@ e2e(
         started.flatMap(({ update }) => (update.sessionUpdate === "notice" ? [update.title] : [])),
         []
       )
-      const mcp = (tool: string, input: object) => ask(`mcp ${tool} ${JSON.stringify(input)}`)
+      const mcp = (tool: string, input: object, allowed?: boolean) =>
+        ask(`mcp ${tool} ${JSON.stringify(input)}`, allowed)
 
-      // Turn 2: it finds its workstream.
+      // Turn 2: it finds its workstream, without asking: reads are approved.
       assert.include(yield* mcp("get_session_workstream", {}), own)
-      // Turn 3 and 4: a note, written once although it was asked twice in its
-      // turn's way, and a decision.
+      assert.deepStrictEqual(asked, [])
+      // Turns 3 to 5: a note, written once although it was asked twice with
+      // its key, and a decision, each asked about first, in Workspace.
       const note = { workstreamId: own, text: "Found it", idempotencyKey: "found" }
       assert.notMatch(yield* mcp("write_note", note), /^error:/)
       assert.notMatch(yield* mcp("write_note", note), /^error:/)
@@ -368,6 +384,14 @@ e2e(
         }),
         /^error:/
       )
+      assert.deepStrictEqual(asked, [
+        "Write a note in this session's workstream?",
+        "Write a note in this session's workstream?",
+        "Record a decision in this session's workstream?"
+      ])
+      // Turn 6: the engineer says no, and nothing is written.
+      const declined = yield* mcp("write_report", { workstreamId: own, text: "No" }, false)
+      assert.match(declined, /^error: user rejected/)
       const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
       assert.deepStrictEqual(
         entries.map(({ author, session: stamped, body }) => ({
@@ -400,6 +424,20 @@ e2e(
         (yield* coordinator.ListEntries({ workstreamId: other.id })).entries,
         []
       )
+
+      // In a mode that never asks, a write is refused without asking, and a
+      // read still runs. A stricter mode has a new process, with a new token.
+      yield* client.SetSessionConfig({
+        sessionId: session.id,
+        configId: "mode",
+        value: "workspace-never-ask"
+      })
+      const before = asked.length
+      const unasked = yield* mcp("write_note", { workstreamId: own, text: "Unasked" })
+      assert.match(unasked, /^error: .*approval policy is never/)
+      assert.include(yield* mcp("get_session_workstream", {}), own)
+      assert.strictEqual(asked.length, before)
+      assert.strictEqual((yield* coordinator.ListEntries({ workstreamId: own })).entries.length, 2)
 
       // The token it was given, which only its own process has.
       const opened = place.codex
@@ -440,6 +478,8 @@ e2e(
       assert.notInclude(place.log(), Object.values(headers)[0] ?? "no token")
     })
 )
+
+const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)
 
 /** Allows the call once, and returns the cursor of that answer. */
 const allow = (client: Client, { id, options }: PermissionRequest) => {

@@ -235,9 +235,12 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const { path } = makeRepository(join(folder, "project"))
         const coordinatorPort = somePort()
         const environment = { ...process.env, KUNKODO_COORDINATOR_PORT: String(coordinatorPort) }
-        const coordinator = yield* connectCoordinator(
-          yield* makeServers(folder, environment, "workstream-coordinator").startOn(coordinatorPort)
-        )
+        const coordinatorServer = yield* makeServers(
+          folder,
+          environment,
+          "workstream-coordinator"
+        ).startOn(coordinatorPort)
+        const coordinator = yield* connectCoordinator(coordinatorServer)
         const server = yield* makeServers(folder, environment).start
         const client = yield* connect(server)
         const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
@@ -263,8 +266,28 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
           session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
         assert(workstreamId !== undefined)
 
-        // The tools are allowed for the session: nothing asks the engineer.
-        const log = yield* followQuietly(client, sessionId, 0, isEnd)
+        // The reads are allowed for the session; the write asks, in the default
+        // mode, and is allowed once. Any other request is rejected.
+        const asked = yield* follow(
+          client,
+          sessionId,
+          0,
+          (entry) =>
+            isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
+        )
+        const request = asked.at(-1)?.update
+        yield* unexpectedQuestion(client, asked.at(-1))
+        assert(request?.sessionUpdate === "permission_request", "the write did not ask")
+        const writes =
+          request.request.title === "Write a note in this session's workstream?"
+            ? request.request.options.find(({ kind }) => kind === "allow_once")
+            : undefined
+        yield* answer(client, request.request, writes?.optionId)
+        assert.isTrue(writes !== undefined, "rejected a request that was not expected")
+        const log = [
+          ...asked,
+          ...(yield* followQuietly(client, sessionId, asked.at(-1)?.cursor ?? 0, isEnd))
+        ]
         const ended = log.at(-1)?.update
         assert.isTrue(
           ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
@@ -292,6 +315,8 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         yield* client.RemoveProject({ projectId })
         server.signal("SIGINT")
         yield* server.exited
+        coordinatorServer.signal("SIGINT")
+        yield* coordinatorServer.exited
         assertNoProcesses(runningIn(folder))
         if (forget) yield* forget
       })

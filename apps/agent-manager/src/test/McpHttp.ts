@@ -24,6 +24,20 @@ const messageOf = (type: string | undefined, body: string) => {
   return type?.startsWith("application/json") ? JSON.parse(body) : undefined
 }
 
+/** The status of a request to `/mcp` with no body, such as Codex's GET and DELETE. */
+export const statusOfMcp = (port: number, method: string, headers: Record<string, string>) =>
+  Effect.tryPromise(
+    (signal) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        request({ host: "127.0.0.1", port, method, path: "/mcp", signal, headers }, (response) => {
+          response.resume()
+          resolve(response.statusCode)
+        })
+          .on("error", reject)
+          .end()
+      })
+  )
+
 /** POSTs one JSON-RPC message to `/mcp` on the port. */
 export const postMcp = Effect.fn("postMcp")(function* (
   port: number,

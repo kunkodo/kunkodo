@@ -55,7 +55,7 @@ import { NativeIds } from "./NativeIds.ts"
 import { claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
 
 type Connection = AsyncIterable<unknown> &
-  Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close"> & {
+  Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close" | "mcpServerStatus"> & {
     initializationResult(): Promise<unknown>
   }
 
@@ -199,24 +199,29 @@ const ServerStatus = Schema.Struct({ name: Schema.String, status: Schema.String 
 const isServerStatus = Schema.is(ServerStatus)
 
 /**
- * What is wrong with Kunkodo's MCP server, from the list of servers in the
- * CLI's first report, or nothing. `alwaysLoad` has the CLI connect before
- * that report, so a server still `pending` is not taken for a failure.
+ * How Kunkodo's MCP server stands in a list of servers that the CLI reports:
+ * `connected`, `pending`, `missing`, or what else the CLI says of it.
+ * `alwaysLoad` has the CLI connect before its first report, but one that is
+ * still `pending` then is asked about again (`mcpRechecks`).
  */
-export const kunkodoProblem = (servers: unknown): string | undefined => {
+export const kunkodoStatus = (servers: unknown): string | undefined => {
   if (!Array.isArray(servers)) return undefined
   const ours = servers.find((server) => isServerStatus(server) && server.name === kunkodoServer)
-  if (!isServerStatus(ours)) return "missing"
-  return ours.status === "connected" || ours.status === "pending" ? undefined : ours.status
+  return isServerStatus(ours) ? ours.status : "missing"
 }
+
+/** How often, and how far apart, a server still `pending` is asked about. */
+export const mcpRechecks = { times: 5, apart: "2 seconds" } as const
 
 /** The notice for it, in our words: the CLI's can name the account. */
 const mcpNotice = (problem: string) =>
   [
     "Kunkodo's tools are not available to Claude",
-    problem === "missing"
-      ? "Claude Code did not load the Agent Manager's MCP server, which your Claude Code settings can rule out. Claude cannot read or write workstreams in this session until it does."
-      : `Claude Code could not connect to the Agent Manager's MCP server (${problem === "needs-auth" ? "it asked for a login" : problem === "disabled" ? "it is turned off" : "it failed"}). Claude cannot read or write workstreams until its next process.`
+    problem === "pending"
+      ? "Claude Code did not connect to the Agent Manager's MCP server in time. Claude cannot read or write workstreams until it does, at the latest with its next process."
+      : problem === "missing"
+        ? "Claude Code did not load the Agent Manager's MCP server, which your Claude Code settings can rule out. Claude cannot read or write workstreams in this session until it does."
+        : `Claude Code could not connect to the Agent Manager's MCP server (${problem === "needs-auth" ? "it asked for a login" : problem === "disabled" ? "it is turned off" : "it failed"}). Claude cannot read or write workstreams until its next process.`
   ] as const
 
 /** The client ids of the user messages that a message of the CLI is about. */
@@ -660,6 +665,25 @@ const open = (sdk: ClaudeSdk) =>
     }).pipe(Effect.onError(() => release))
     connection = q
 
+    /**
+     * Asks the CLI again about a Kunkodo MCP server that was still connecting
+     * at its first report, a few times, and says so if it does not connect.
+     * Bounded: a CLI that does not answer counts as a server still pending.
+     */
+    const recheckMcp = Effect.gen(function* () {
+      for (let tries = 0; tries < mcpRechecks.times; tries++) {
+        yield* Effect.sleep(mcpRechecks.apart)
+        const servers = yield* control(
+          () => q.mcpServerStatus(),
+          "Claude Code did not report its MCP servers."
+        ).pipe(Effect.orElseSucceed(() => "silent" as const))
+        const reported = servers === "silent" ? "pending" : kunkodoStatus(servers)
+        if (reported === "connected" || reported === undefined) return
+        if (reported !== "pending") return messages.notice(...mcpNotice(reported))
+      }
+      messages.notice(...mcpNotice("pending"))
+    })
+
     // ── The config ──────────────────────────────────────────────────────────
 
     const changed = (next: SessionConfig, nextLater = later) => {
@@ -854,8 +878,9 @@ const open = (sdk: ClaudeSdk) =>
       const ours = turn && isOurs(turn)
       if (m.type === "system" && m.subtype === "init" && !mcpReported) {
         mcpReported = true
-        const problem = kunkodoProblem(m.mcp_servers)
-        if (problem) messages.notice(...mcpNotice(problem))
+        const first = kunkodoStatus(m.mcp_servers)
+        if (first === "pending") yield* Effect.forkIn(recheckMcp, scope, { startImmediately: true })
+        else if (first !== undefined && first !== "connected") messages.notice(...mcpNotice(first))
       }
       switch (m.type) {
         case "system":

@@ -25,6 +25,57 @@ export const kunkodoToolNames = [
 export type KunkodoToolName = (typeof kunkodoToolNames)[number]
 
 /**
+ * The tools that only read the record, approved for the session for both
+ * agents. The others add to it, so they go by the session's mode like any
+ * other change (0019, agent-manager-core 0018).
+ */
+export const kunkodoReadTools = [
+  "list_workstreams",
+  "get_workstream",
+  "get_session_workstream"
+] as const satisfies ReadonlyArray<KunkodoToolName>
+
+const writeTitles: Record<string, string> = {
+  write_note: "Write a note in this session's workstream?",
+  write_report: "Write a report in this session's workstream?",
+  write_decision: "Record a decision in this session's workstream?",
+  create_workstream: "Create a workstream for this session?"
+}
+
+const excerpt = (text: unknown, length = 400) => {
+  if (typeof text !== "string" || !text.trim()) return undefined
+  const one = text.trim()
+  return one.length > length ? `${one.slice(0, length)}…` : one
+}
+
+/**
+ * What the engineer is asked when an agent wants to use one of Kunkodo's
+ * tools that write, the same for both agents, or nothing for another tool.
+ * The words are the agent's, shown as such.
+ */
+export const kunkodoApproval = (
+  tool: string,
+  input: unknown
+): { readonly title: string; readonly description: string } | undefined => {
+  const title = writeTitles[tool]
+  if (title === undefined) return undefined
+  const fields =
+    typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {}
+  const said = excerpt(fields.text ?? fields.choice ?? fields.title)
+  return {
+    title,
+    description: [
+      said === undefined ? undefined : `The agent wrote: ${said}`,
+      tool === "create_workstream"
+        ? "The session goes into the new workstream, which becomes active."
+        : "Entries are never changed afterwards; a later entry can correct it."
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+  }
+}
+
+/**
  * How long an agent waits for one of the tools. The longest a tool can take
  * is the Coordinator's limits, 3 seconds to connect and 10 to answer (0018):
  * none of them waits for a person.
@@ -42,8 +93,9 @@ const headersOf = ({ token }: KunkodoEndpoint) => ({ [agentTokenHeader]: Redacte
 
 /**
  * Claude Code's options for the server: an HTTP server of the SDK's
- * `mcpServers`, which adds to the engineer's own, and its tools allowed
- * without asking (0019). `alwaysLoad` has Claude Code connect before the
+ * `mcpServers`, which adds to the engineer's own, and its reading tools
+ * allowed without asking (0019). The others go by the mode, through
+ * `canUseTool` where it asks. `alwaysLoad` has Claude Code connect before the
  * first prompt, so that its report of the servers says whether it did.
  */
 export const claudeMcpOptions = (endpoint: KunkodoEndpoint) => ({
@@ -56,14 +108,16 @@ export const claudeMcpOptions = (endpoint: KunkodoEndpoint) => ({
       timeout: toolTimeoutSeconds * 1000
     }
   },
-  allowedTools: kunkodoToolNames.map((name) => `mcp__${kunkodoServer}__${name}`)
+  allowedTools: kunkodoReadTools.map((name) => `mcp__${kunkodoServer}__${name}`)
 })
 
 /**
  * Codex's thread config for the server: keys of `config.toml`, as overrides
  * of this thread alone, which keep the engineer's other `mcp_servers`. Its
- * tools are approved without asking (0019). Not `required`: a server that
- * fails to start must not stop the session, which says so instead.
+ * reading tools are approved; the others need approval (`writes`), which
+ * Codex asks for, has its reviewer decide, or refuses, as its approval policy
+ * says (0019). Not `required`: a server that fails to start must not stop the
+ * session, which says so instead.
  */
 export const codexMcpConfig = (endpoint: KunkodoEndpoint): Record<string, unknown> => {
   const key = `mcp_servers.${kunkodoServer}`
@@ -73,6 +127,9 @@ export const codexMcpConfig = (endpoint: KunkodoEndpoint): Record<string, unknow
     [`${key}.enabled`]: true,
     [`${key}.required`]: false,
     [`${key}.tool_timeout_sec`]: toolTimeoutSeconds,
-    [`${key}.default_tools_approval_mode`]: "approve"
+    [`${key}.default_tools_approval_mode`]: "writes",
+    ...Object.fromEntries(
+      kunkodoReadTools.map((tool) => [`${key}.tools.${tool}.approval_mode`, "approve"])
+    )
   }
 }

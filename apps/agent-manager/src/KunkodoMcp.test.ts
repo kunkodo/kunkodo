@@ -5,7 +5,7 @@ import { desktopOrigin, type SessionId } from "@kunkodo/protocol"
 import { Effect, Redacted } from "effect"
 import { kunkodoToolNames } from "./AgentMcp.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
-import { initializeLegacy, postMcp, statelessRequest } from "./test/McpHttp.ts"
+import { initializeLegacy, postMcp, statelessRequest, statusOfMcp } from "./test/McpHttp.ts"
 import { seedRepository } from "./test/TestGit.ts"
 import { text } from "./test/TestManager.ts"
 import { connect, serverAddress, serverAt } from "./test/TestServer.ts"
@@ -115,6 +115,19 @@ describe("Kunkodo's MCP server", () => {
         assert.deepStrictEqual(names(stateless), [...kunkodoToolNames])
         // The session is known by the token, not by an MCP session.
         assert.isUndefined(stateless.headers["mcp-session-id"])
+      })
+    )
+  )
+
+  it.live("answers Codex's GET and DELETE with 405, which it takes", () =>
+    withAgent(({ port, token }) =>
+      Effect.gen(function* () {
+        const { headers } = yield* initializeLegacy(port, { [agentTokenHeader]: token })
+        assert.strictEqual(
+          yield* statusOfMcp(port, "GET", { ...headers, accept: "text/event-stream" }),
+          405
+        )
+        assert.strictEqual(yield* statusOfMcp(port, "DELETE", headers), 405)
       })
     )
   )

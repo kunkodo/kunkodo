@@ -55,7 +55,11 @@ session's workstream and passes its id, and the Coordinator refuses any other.
   not set up, not running, or not answering; a write that may have been made
   ("repeat the same call: it is not written twice"); another workstream; no
   workstream; a reference to an entry that is not an earlier decision of the
-  workstream; a key used for another kind of write.
+  workstream; a key used for another kind of write. What the Coordinator's
+  schemas would refuse and the tools' parameters cannot say, such as a source
+  trust on a decision that is not externally informed or the same decision twice
+  in `supersedes`, is checked against the protocol's own schema before anything
+  is sent, and refused in its words.
 - **Bounded.** Each call dials the Coordinator afresh, with 3 seconds to prove
   access and 10 for the calls, and nothing is retried. Both agents are told 60
   seconds per call, far under Codex's 300.

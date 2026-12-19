@@ -121,11 +121,17 @@ class TestSdk implements ClaudeSdk {
         this.calls.push(model ?? "default")
         return this.setModel()
       },
+      mcpServerStatus: async () => {
+        this.calls.push("mcpServerStatus")
+        return (this.mcpStatuses.shift() ?? []) as never
+      },
       close: () => {
         this.calls.push("close")
       }
     }
   }
+  /** What the CLI answers when asked about its MCP servers, once each. */
+  mcpStatuses: Array<ReadonlyArray<{ name: string; status: string }>> = []
   /** Runs the driver's hook for a prompt, as the CLI does before a turn. */
   hook(input: { session_id?: string; permission_mode?: string } = {}) {
     const hook = this.options.hooks?.UserPromptSubmit?.[0]?.hooks[0]
@@ -2106,7 +2112,7 @@ test("turns off goals, subagents, background and scheduled work", (sdk, driver) 
     assert.strictEqual(sdk.options.askWhenAutoModeCannotCheck, true)
   }))
 
-test("gives Claude Kunkodo's MCP server and allows its tools, in this process alone", (sdk, driver) =>
+test("gives Claude Kunkodo's MCP server and allows its reads, in this process alone", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
     assert.deepEqual(sdk.options.mcpServers, {
@@ -2121,11 +2127,7 @@ test("gives Claude Kunkodo's MCP server and allows its tools, in this process al
     assert.deepEqual(sdk.options.allowedTools, [
       "mcp__kunkodo__list_workstreams",
       "mcp__kunkodo__get_workstream",
-      "mcp__kunkodo__get_session_workstream",
-      "mcp__kunkodo__write_note",
-      "mcp__kunkodo__write_report",
-      "mcp__kunkodo__write_decision",
-      "mcp__kunkodo__create_workstream"
+      "mcp__kunkodo__get_session_workstream"
     ])
     // The engineer's own servers load as before: nothing is made strict, and
     // no settings file is named.
@@ -2161,6 +2163,86 @@ for (const [said, shown] of [
       assert.match(notices[0]?.description ?? "", shown)
       assert.doesNotMatch(notices[0]?.description ?? "", /secret/)
     }))
+
+test("asks the engineer about a Kunkodo write in Kunkodo's own words", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const answer = yield* asked(
+      sdk,
+      { title: "Claude wants to use write_note" },
+      "mcp__kunkodo__write_note",
+      { workstreamId: "w", text: "Found the bug" }
+    )
+    const found = yield* Stream.runHead(
+      Stream.filter(session.events, (e) => e.type === "permission_requested")
+    )
+    if (found._tag !== "Some" || found.value.type !== "permission_requested")
+      return assert.fail("not asked")
+    assert.equal(found.value.title, "Write a note in this session's workstream?")
+    assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
+    yield* found.value.answer({ outcome: "selected", optionId: "allow_once" })
+    assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "allow" })
+  }))
+
+for (const [later, shown] of [
+  ["failed", /could not connect.*it failed/],
+  ["pending", /did not connect .* in time/]
+] as const)
+  test(`asks again about a pending Kunkodo MCP server, and shows it ${later}`, (sdk, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      sdk.mcpStatuses = [
+        [{ name: "kunkodo", status: "pending" }],
+        ...Array.from({ length: 10 }, () => [{ name: "kunkodo", status: later }])
+      ]
+      sdk.output.enqueue({
+        type: "system",
+        subtype: "init",
+        permissionMode: "default",
+        mcp_servers: [{ name: "kunkodo", status: "pending" }],
+        user_message_uuid: messageId
+      })
+      for (let i = 0; i < 6; i++) {
+        yield* settle
+        yield* TestClock.adjust("2 seconds")
+      }
+      yield* settle
+      sdk.output.enqueue(ok)
+      const notices = (yield* untilEnd(session)).flatMap((event) =>
+        event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
+      )
+      assert.equal(notices.length, 1)
+      assert.match(notices[0]?.description ?? "", shown)
+      // Bounded: a few questions, and none after the answer or the window.
+      const asked = sdk.calls.filter((call) => call === "mcpServerStatus").length
+      assert.equal(asked, later === "failed" ? 2 : 5)
+    }))
+
+test("asks no more once a pending Kunkodo MCP server has connected", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.mcpStatuses = [[{ name: "kunkodo", status: "connected" }]]
+    sdk.output.enqueue({
+      type: "system",
+      subtype: "init",
+      permissionMode: "default",
+      mcp_servers: [{ name: "kunkodo", status: "pending" }],
+      user_message_uuid: messageId
+    })
+    for (let i = 0; i < 6; i++) {
+      yield* settle
+      yield* TestClock.adjust("2 seconds")
+    }
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.ok(
+      !events.some((event) => event.type === "update" && event.update.sessionUpdate === "notice")
+    )
+    assert.equal(sdk.calls.filter((call) => call === "mcpServerStatus").length, 1)
+  }))
 
 test("says nothing of Kunkodo's MCP server when it connected", (sdk, driver) =>
   Effect.gen(function* () {

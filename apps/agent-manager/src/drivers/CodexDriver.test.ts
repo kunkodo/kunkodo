@@ -28,7 +28,10 @@ const kunkodoConfig = {
   "mcp_servers.kunkodo.enabled": true,
   "mcp_servers.kunkodo.required": false,
   "mcp_servers.kunkodo.tool_timeout_sec": 60,
-  "mcp_servers.kunkodo.default_tools_approval_mode": "approve"
+  "mcp_servers.kunkodo.default_tools_approval_mode": "writes",
+  "mcp_servers.kunkodo.tools.list_workstreams.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.get_workstream.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.get_session_workstream.approval_mode": "approve"
 }
 const resume = { ...openOptions, nativeSessionId: thread }
 
@@ -2028,6 +2031,29 @@ test("an MCP tool is approved like any other call", (codex, driver) =>
       yield* untilEnd(session)
     }
   }))
+
+running("asks the engineer about a Kunkodo write in Kunkodo's own words", (codex, session) =>
+  Effect.gen(function* () {
+    const params = { workstreamId: "w", text: "Found the bug" }
+    codex.item("started", { ...tool, server: "kunkodo", tool: "write_note", arguments: params })
+    codex.ask(1, "mcpServer/elicitation/request", {
+      ...approval,
+      serverName: "kunkodo",
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "write_note", tool_params: params }
+    })
+    const found = yield* Stream.runHead(
+      Stream.filter(session.events, (e) => e.type === "permission_requested")
+    )
+    if (found._tag !== "Some" || found.value.type !== "permission_requested")
+      return assert.fail("not asked")
+    assert.equal(found.value.title, "Write a note in this session's workstream?")
+    assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
+    yield* found.value.answer({ outcome: "selected", optionId: "reject_once" })
+    assert.partialDeepStrictEqual(yield* codex.answer(1), [{ result: { action: "decline" } }])
+    codex.complete()
+    yield* untilEnd(session)
+  })
+)
 
 running(
   "offers always for an MCP tool only where Codex keeps it for the session",

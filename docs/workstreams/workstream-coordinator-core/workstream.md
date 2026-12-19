@@ -76,8 +76,8 @@ Recorded as the epic goes, for the operator's review at the end:
   Agent Manager's prompt count; a derived key writes a repeated call once;
   bounded calls and tool errors in our words: 0018.
 - **Giving the agents the server.** Claude's `mcpServers`, Codex's thread
-  config, neither's settings files; Kunkodo's tools approved for the session; a
-  notice when the server did not connect: 0019.
+  config, neither's settings files; the reads approved for the session, the
+  writes by the session's mode; a notice when the server did not connect: 0019.
 
 ## Steps
 
@@ -131,11 +131,10 @@ Recorded as the epic goes, for the operator's review at the end:
   (0005).
 - **Telling the agent's model why Kunkodo's tools are missing,** for both
   agents, beside the engineer's notice (0019).
-- **A Kunkodo MCP server that Claude reports `pending` at first and that fails
-  later** is not noticed: Claude Code sends no later report of its own, and
-  asking it (`mcpServerStatus`) needs a poll (0019).
 - **Live runs of the MCP tools** for both agents (the cases in
-  `apps/agent-manager/e2e/live/Server.test.ts`), with step 8's live runs.
+  `apps/agent-manager/e2e/live/Server.test.ts`), with step 8's live runs; and
+  what Codex's Full access and Claude's Plan mode do with a Kunkodo write
+  (0019).
 - **Epic 4:** the inbox, the checker, a queue of decisions that need review, and
   the stale status (0001).
 - **Epic 5:** finding, pointer and handoff entries derived from the tool log;

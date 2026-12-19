@@ -1,5 +1,5 @@
 import {
-  type AgentEntryInput,
+  AgentEntryInput,
   AgentKind,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
@@ -326,6 +326,28 @@ const read = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
 const write = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
   Effect.mapError(effect, explain(true))
 
+const NewSessionWorkstream = Schema.Struct({
+  title: WorkstreamTitle,
+  brief: Schema.optionalKey(Markdown),
+  links: Schema.optionalKey(Links)
+})
+
+/**
+ * What a tool would send, checked against the protocol's own schema before
+ * it goes: the tools' parameters cannot say all of it (one field that depends
+ * on another, ids that must differ), and a value the RPC client refuses to
+ * encode would reach the agent as an internal error.
+ */
+const checked = <S extends Schema.Codec<unknown, unknown>>(schema: S, value: S["Encoded"]) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError(
+      (error) =>
+        new KunkodoToolError({
+          message: `Nothing was written: the Workstream Coordinator would refuse this. ${error.message}`
+        })
+    )
+  ) as Effect.Effect<S["Type"], KunkodoToolError>
+
 /** The handlers, for the session in `McpCaller`. */
 export const KunkodoToolsLive = KunkodoTools.toLayer(
   Effect.gen(function* () {
@@ -377,13 +399,14 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         input: { readonly idempotencyKey?: string }
       ) {
         const { sessionId, agent } = yield* McpCaller
+        const valid = yield* checked(AgentEntryInput, entry)
         const turn = yield* currentTurn(sessionId)
         return yield* coordinator.manager((client) =>
           client.WriteSessionEntry({
             session: { id: sessionId, turn },
             agent: authorNames[agent] ?? agent,
             workstreamId: id,
-            entry,
+            entry: valid,
             idempotencyKey: writeKey(turn, tool, input)
           })
         )
@@ -449,13 +472,16 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         write(
           Effect.gen(function* () {
             const { sessionId } = yield* McpCaller
+            const asked = yield* checked(NewSessionWorkstream, {
+              title: input.title,
+              ...(input.brief === undefined ? {} : { brief: input.brief }),
+              ...(input.links === undefined ? {} : { links: input.links })
+            })
             const turn = yield* currentTurn(sessionId)
             const { workstream } = yield* coordinator.manager((client) =>
               client.CreateSessionWorkstream({
                 sessionId,
-                title: input.title,
-                ...(input.brief === undefined ? {} : { brief: input.brief }),
-                ...(input.links === undefined ? {} : { links: input.links }),
+                ...asked,
                 idempotencyKey: writeKey(turn, "create_workstream", input)
               })
             )

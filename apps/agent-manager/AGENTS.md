@@ -214,11 +214,18 @@ its client (client decision 0002). Settings come from `Config`
     Failures reach the model as tool errors with our own text (`explain`).
   - How each agent gets it is in `src/AgentMcp.ts`, in the options of the
     session's own process only: Claude's `mcpServers` (with `alwaysLoad`) and
-    `allowedTools`, Codex's thread config (`mcp_servers.kunkodo.*`, approval
-    mode `approve`). Never write either agent's settings files. Each driver
-    shows the engineer a notice, once per process, when the agent reports that
-    `kunkodo` did not connect. A change to one agent's wiring needs the same for
-    the other.
+    `allowedTools` for the reads, Codex's thread config
+    (`mcp_servers.kunkodo.*`: approval mode `writes`, and `approve` for each
+    read). Only the reads are approved for the session; the writes go by the
+    session's mode, as any other change, and are asked about in the same words
+    for both agents (`kunkodoApproval`). Never write either agent's settings
+    files. Each driver shows the engineer a notice, once per process, when the
+    agent reports that `kunkodo` did not connect; Claude's, still `pending` at
+    its first report, is asked about again a few times. A change to one agent's
+    wiring needs the same for the other.
+  - What a write sends is checked against the protocol's own schemas first
+    (`checked`), so what the Coordinator would refuse reaches the agent in
+    words, never as an internal error.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -571,11 +578,12 @@ its client (client decision 0002). Settings come from `Config`
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
     `ask`, `run <command>`, `recall`, or `mcp <tool> <json>`, which calls a tool
     of the MCP server in its thread config, with its headers, and answers with
-    what the tool said. It refuses a thread without that server, starts it as
-    Codex does, and reports whether it did. It lists two models. A request that
-    it does not know, or one that the driver must not make (`forbid`), fails the
-    test. When `CodexDriver` comes to use more of the protocol, add that to the
-    fake too.
+    what the tool said. A tool that writes is first asked about, as Codex does
+    with approval mode `writes`, or refused under the approval policy `never`.
+    It refuses a thread without that server, starts it as Codex does, and
+    reports whether it did. It lists two models. A request that it does not
+    know, or one that the driver must not make (`forbid`), fails the test. When
+    `CodexDriver` comes to use more of the protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is

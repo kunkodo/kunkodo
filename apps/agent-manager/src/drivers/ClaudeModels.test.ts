@@ -43,6 +43,7 @@ class TestSdk implements ClaudeSdk {
       interrupt: async () => undefined,
       setPermissionMode: async (mode) => ({ mode }),
       setModel: async () => {},
+      mcpServerStatus: async () => [],
       close: () => {
         this.closed++
       }
