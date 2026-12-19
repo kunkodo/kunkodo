@@ -4,7 +4,7 @@ import { McpProtocol, McpServer } from "effect/ai"
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { NetAddress } from "effect/net"
 import packageJson from "../package.json" with { type: "json" }
-import { kunkodoInstructions, kunkodoServer, mcpPath } from "./AgentMcp.ts"
+import { eventTrustRule, kunkodoInstructions, kunkodoServer, mcpPath } from "./AgentMcp.ts"
 import { KunkodoTools, KunkodoToolsLive, KunkodoToolVisibility, McpCaller } from "./KunkodoTools.ts"
 import { McpTokens } from "./McpTokens.ts"
 
@@ -81,7 +81,7 @@ const Caller = HttpRouter.middleware<{ provides: McpCaller }>()(
 export const KunkodoMcpRoutes = McpServer.layerHttp({
   name: kunkodoServer,
   version: packageJson.version,
-  instructions: kunkodoInstructions,
+  instructions: `${kunkodoInstructions}\n\n${eventTrustRule}`,
   path: mcpPath,
   protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25, McpProtocol.v2025_06_18],
   registrations: McpServer.toolkit(KunkodoTools).pipe(

@@ -62,6 +62,8 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       GetSession: ({ sessionId }) => manager.get(sessionId),
       PromptSession: ({ sessionId, prompt, idempotencyKey }) =>
         manager.prompt(sessionId, prompt, idempotencyKey),
+      SendEvent: ({ sessionId, event, idempotencyKey }) =>
+        manager.sendEvent(sessionId, event, idempotencyKey),
       CancelSession: ({ sessionId }) => manager.cancel(sessionId),
       CloseSession: ({ sessionId }) => manager.close(sessionId),
       RenameSession: ({ sessionId, title }) => manager.rename(sessionId, title),

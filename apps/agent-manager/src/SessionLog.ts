@@ -8,6 +8,7 @@ import {
   type QuestionOutcome,
   QuestionRequestId,
   Prompt,
+  type PromptOrigin,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -183,7 +184,8 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     messageId: UserMessageId,
     prompt: Prompt,
     key: IdempotencyKey | undefined,
-    now: number
+    now: number,
+    origin?: PromptOrigin
   ) {
     // A user_message update may have no content, but a prompt may not.
     const content = yield* Schema.encodeEffect(Prompt)(prompt).pipe(
@@ -191,7 +193,12 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     )
     const envelope = yield* append(
       sessionId,
-      { sessionUpdate: "user_message", messageId, content },
+      {
+        sessionUpdate: "user_message",
+        messageId,
+        content,
+        ...(origin === undefined ? {} : { origin })
+      },
       now
     )
     yield* insertPrompt({ sessionId, cursor: envelope.cursor, messageId, key: key ?? null })

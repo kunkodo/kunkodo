@@ -44,6 +44,7 @@ export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Han
     ListSessions: unused,
     GetSession: () => Effect.succeed(summary),
     PromptSession: unused,
+    SendEvent: unused,
     CancelSession: unused,
     CloseSession: unused,
     RenameSession: unused,

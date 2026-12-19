@@ -8,6 +8,7 @@ import {
   type PermissionOutcome,
   type PermissionRequestId,
   type Prompt,
+  type PromptOrigin,
   type QuestionOutcome,
   type QuestionRequestId,
   type Session,
@@ -697,7 +698,8 @@ export const makeSessionActors = Effect.gen(function* () {
     const start = agent.session.startTurn({
       messageId: prompt.messageId,
       prompt: prompt.prompt,
-      ...(agent.context === undefined ? {} : { context: agent.context })
+      ...(agent.context === undefined ? {} : { context: agent.context }),
+      ...(prompt.event ? { event: true } : {})
     })
     const accepted = yield* call(
       agent,
@@ -878,7 +880,8 @@ export const makeSessionActors = Effect.gen(function* () {
   const prompt = Effect.fn("SessionActors.prompt")(function* (
     sessionId: SessionId,
     content: Prompt,
-    idempotencyKey?: IdempotencyKey
+    idempotencyKey?: IdempotencyKey,
+    origin?: PromptOrigin
   ) {
     const actor = yield* find(sessionId)
     return yield* Effect.gen(function* () {
@@ -887,7 +890,8 @@ export const makeSessionActors = Effect.gen(function* () {
           sessionId,
           messageId: yield* ids.userMessageId,
           content,
-          ...(idempotencyKey === undefined ? {} : { idempotencyKey })
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          ...(origin === undefined ? {} : { origin })
         },
         { closing: actor.closing }
       )

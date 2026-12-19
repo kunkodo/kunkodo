@@ -112,4 +112,9 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   (`null` takes the agent or the model back to the reporting session's). A
   checker session has `Session.checker`: the report it checks, the session that
   wrote it and the workstream. An older client lists it as any other session.
+- **Events** (`AgentEvent.ts`, decision-review 0006, 0014): `SendEvent` takes a
+  closed `AgentEventInput`; the prompt's `user_message` carries it as an open
+  `origin`. A client shows an event as a card; an older one drops `origin` and
+  shows the element as a user message. A checker refuses an event with
+  `SessionIsChecker`.
 - **Tests:** each schema round-trips through JSON.

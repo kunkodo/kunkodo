@@ -66,6 +66,7 @@ const expectedErrors = {
   ListSessions: ["ProjectNotFound", "StoreError"],
   GetSession: read,
   PromptSession: [...read, "SessionClosed"],
+  SendEvent: [...read, "SessionClosed", "SessionIsChecker"],
   CancelSession: [...read, "SessionClosed"],
   CloseSession: read,
   RenameSession: read,

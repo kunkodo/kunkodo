@@ -15,6 +15,8 @@
 //   about; under the approval policy `never` it is refused in a sandbox and
 //   runs unasked with full access. One that the thread config approves runs
 //   unasked.
+// - An event (decision-review 0014): it answers with the event's kind. It
+//   refuses one before its process was given the rule for events.
 // - A checker's prompt (decision-review 0003): it calls `write_check` for the
 //   report it names, with each decision it names corroborated. It refuses a
 //   checker's thread that is not read-only, never asking, with no questions.
@@ -138,6 +140,8 @@ const sandboxTypes: Record<string, string> = {
 }
 /** What Codex runs without asking, with the approval mode `writes` (0019). */
 const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
+/** Whether this process was given the rule for events, as a developer message. */
+let toldOfEvents = false
 /** The tools that the thread config approves, which run unasked. */
 let approvedTools = new Set<string>()
 
@@ -434,6 +438,11 @@ function checkOf(prompt: string) {
 }
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
+  if (prompt.startsWith("<kunkodo-event ")) {
+    if (!toldOfEvents) throw forbid("an event before the rule for events")
+    answer(current, `event ${/ kind="([^"]+)"/.exec(prompt)?.[1] ?? "of no kind"}`)
+    return endTurn("completed")
+  }
   if (prompt.startsWith("You are Kunkodo's checker"))
     return void callTool(current, "write_check", JSON.stringify(checkOf(prompt)))
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
@@ -611,7 +620,9 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
       for (const { type, role, content } of params.items ?? []) {
         // From anyone else, it would read as the user's words.
         if (type !== "message" || role !== "developer") throw forbid(`a ${type} of the ${role}`)
-        keep(ours(), { kind: "notice", text: textOf(content, "input_text") })
+        const text = textOf(content, "input_text")
+        if (text.includes("<kunkodo-event>")) toldOfEvents = true
+        keep(ours(), { kind: "notice", text })
       }
       return { result: {} }
     case "turn/start": {

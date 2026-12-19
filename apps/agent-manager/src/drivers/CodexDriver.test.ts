@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
-import { kunkodoInstructions } from "../AgentMcp.ts"
+import { eventTrustRule, kunkodoInstructions } from "../AgentMcp.ts"
 import { maxDescription } from "./AgentModels.ts"
 import type { CodexCli } from "./CodexCli.ts"
 import { CodexDriver } from "./CodexDriver.ts"
@@ -444,6 +444,24 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
     const moved = yield* driver.open({ ...resume, nativeSessionId: "another-thread" })
     yield* moved.startTurn(turn)
     assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on a moved resume")
+  }))
+
+test("gives the rule for events before the first event of a process, once", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(resume)
+    const runs = Effect.fnUntraced(function* (next: DriverTurn) {
+      yield* session.startTurn(next)
+      codex.complete()
+      yield* untilEnd(session)
+    })
+    yield* runs(turn)
+    assert.deepStrictEqual(codex.sent("thread/inject_items"), [])
+    yield* runs({ ...turn, event: true })
+    yield* runs({ ...turn, event: true })
+    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+      { items: [{ role: "developer", content: [{ type: "input_text", text: eventTrustRule }] }] }
+    ])
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1)
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>

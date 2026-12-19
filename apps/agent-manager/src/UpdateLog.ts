@@ -1,6 +1,7 @@
 import {
   IdempotencyKey,
   Prompt,
+  PromptOrigin,
   SessionClosed,
   SessionId,
   SessionNotFound,
@@ -43,7 +44,9 @@ export const NewUserMessage = Schema.Struct({
   sessionId: SessionId,
   messageId: UserMessageId,
   content: Prompt,
-  idempotencyKey: Schema.optionalKey(IdempotencyKey)
+  idempotencyKey: Schema.optionalKey(IdempotencyKey),
+  /** Where it came from, when it is not the engineer's own words. */
+  origin: Schema.optionalKey(PromptOrigin)
 })
 export type NewUserMessage = typeof NewUserMessage.Type
 
@@ -64,6 +67,8 @@ export type AppendedUserMessage = {
 export interface AcceptedPrompt {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
+  /** Set when it is an event (decision-review 0014), and not the engineer's words. */
+  readonly event?: true
 }
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
@@ -80,7 +85,8 @@ const PromptRow = Schema.Struct({
     Schema.Struct({
       sessionUpdate: Schema.Literal("user_message"),
       messageId: UserMessageId,
-      content: Prompt
+      content: Prompt,
+      origin: Schema.optionalKey(PromptOrigin)
     })
   )
 }).check(
@@ -97,7 +103,8 @@ const RawPromptRow = Schema.Struct({
 
 const toPrompt = ({ message }: typeof PromptRow.Type): AcceptedPrompt => ({
   messageId: message.messageId,
-  prompt: message.content
+  prompt: message.content,
+  ...(message.origin?.type === "event" ? { event: true } : {})
 })
 
 // An update is decoded on its own, so that one bad row cannot fail a page.
@@ -403,7 +410,8 @@ export class UpdateLog extends Context.Service<
             messageId,
             message.content,
             key,
-            yield* Clock.currentTimeMillis
+            yield* Clock.currentTimeMillis,
+            message.origin
           )
           const appended: AppendedUserMessage = {
             duplicate: false,

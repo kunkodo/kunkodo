@@ -62,6 +62,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Checker sessions.** Settings on the client protocol, a session marked as a
   checker, `write_check` held to the decisions it was given, closed after its
   turn (0013).
+- **The event element.** `SendEvent`, one `<kunkodo-event>` per prompt, escaped
+  and never cut, its origin on the `user_message` (0014).
+- **The trust rule.** In the MCP server's instructions; for Codex also as a
+  developer message before its first event (0015).
 
 ## Steps
 

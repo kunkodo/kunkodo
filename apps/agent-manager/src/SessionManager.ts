@@ -1,4 +1,5 @@
 import {
+  type AgentEventInput,
   AgentCliMissing,
   AgentCliTooOld,
   type AgentDefaults,
@@ -35,6 +36,7 @@ import {
   type SessionConfig,
   type SessionHasNoWorktree,
   type SessionId,
+  SessionIsChecker,
   type SessionListCursor,
   type SessionListUpdate,
   type SessionNotClosed,
@@ -61,6 +63,7 @@ import {
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
+import { eventPrompt } from "./AgentEvents.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -247,6 +250,20 @@ export class SessionManager extends Context.Service<
     ): Effect.Effect<
       { readonly messageId: UserMessageId; readonly cursor: number },
       SessionNotFound | SessionClosed | StoreError
+    >
+    /**
+     * Accepts an event for the session's agent (decision-review 0006, 0014):
+     * a prompt of its own, written as one `<kunkodo-event>` element, with the
+     * event as its origin. Once per key, as `prompt` is. A checker refuses
+     * it, and so does a closed session, unless the key was used before.
+     */
+    sendEvent(
+      sessionId: SessionId,
+      event: AgentEventInput,
+      idempotencyKey: IdempotencyKey
+    ): Effect.Effect<
+      { readonly messageId: UserMessageId; readonly cursor: number },
+      SessionNotFound | SessionClosed | SessionIsChecker | StoreError
     >
     /** Returns once the turn has ended. Does nothing when there is none. */
     cancel(sessionId: SessionId): Effect.Effect<void, SessionNotFound | SessionClosed | StoreError>
@@ -610,6 +627,22 @@ export class SessionManager extends Context.Service<
         return yield* permissions.listPending(sessionId)
       })
 
+      const sendEvent = Effect.fn("SessionManager.sendEvent")(function* (
+        sessionId: SessionId,
+        event: AgentEventInput,
+        idempotencyKey: IdempotencyKey
+      ) {
+        const session = yield* sessions.get(sessionId)
+        if (session.checker !== undefined) return yield* new SessionIsChecker({ sessionId })
+        return yield* actors.prompt(
+          sessionId,
+          [{ type: "text", text: eventPrompt(event) }],
+          // Apart from the engineer's own prompts' keys.
+          `event:${idempotencyKey}`,
+          { type: "event", event }
+        )
+      })
+
       const agentStatus = Effect.fn("SessionManager.agentStatus")(function* (agent: AgentKind) {
         const driver = yield* drivers.get(agent)
         return yield* checkStatus(driver, false)
@@ -623,7 +656,9 @@ export class SessionManager extends Context.Service<
         create,
         list,
         get: sessions.get,
-        prompt: actors.prompt,
+        prompt: (sessionId, prompt, idempotencyKey) =>
+          actors.prompt(sessionId, prompt, idempotencyKey),
+        sendEvent,
         cancel: actors.cancel,
         close: actors.close,
         rename: actors.rename,

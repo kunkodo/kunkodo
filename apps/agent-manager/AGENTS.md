@@ -279,6 +279,14 @@ its client (client decision 0002). Settings come from `Config`
     no check. When it cannot even start, the reporting session gets a notice.
     The checkers that a restart finds open are watched again. A checker writes
     no report, so it never starts another.
+- **Events** (`src/AgentEvents.ts`, decision-review 0006, 0014, 0015):
+  `SendEvent` accepts the event as a prompt of its own, one `<kunkodo-event>`
+  element, escaped and never cut, queued as prompts are, its key apart from the
+  engineer's prompts' (`event:`). The `user_message` carries the event as its
+  origin, and the dispatched prompt tells the driver (`DriverTurn.event`). The
+  trust rule (`eventTrustRule`) is in the MCP server's instructions; the Codex
+  driver also gives it as a developer message before the first event of each
+  process, since Codex does not pass the instructions on.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -606,7 +614,8 @@ its client (client decision 0002). Settings come from `Config`
   service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
   to session creation. 0.4.0 adds the workstream start outcome to the session
   list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
-  0.7.0 adds the checker (its settings, `Session.checker`).
+  0.7.0 adds the checker (its settings, `Session.checker`) and events
+  (`SendEvent`, a prompt's origin).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -646,11 +655,12 @@ its client (client decision 0002). Settings come from `Config`
     with approval mode `writes`; under the approval policy `never` it is refused
     in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
     refuses a thread without that server, starts it as Codex does, and reports
-    whether it did. It plays a checker too: given a checker's prompt, it writes
-    the check of the decisions it names, all corroborated, and refuses a
-    checker's thread that could change something or ask. It lists two models. A
-    request that it does not know, or one that the driver must not make
-    (`forbid`), fails the test. When `CodexDriver` comes to use more of the
+    whether it did. It answers an event with its kind, and refuses one before it
+    was given the rule for events. It plays a checker too: given a checker's
+    prompt, it writes the check of the decisions it names, all corroborated, and
+    refuses a checker's thread that could change something or ask. It lists two
+    models. A request that it does not know, or one that the driver must not
+    make (`forbid`), fails the test. When `CodexDriver` comes to use more of the
     protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
@@ -667,13 +677,14 @@ its client (client decision 0002). Settings come from `Config`
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
   runs the drivers, one short journey per agent through the built server, and
   one note per agent through the MCP server into a built Coordinator, one
-  checked report per agent, and a canary in an MCP server's instructions per
-  agent, against the installed CLIs. The drivers' own tests give the agent an
-  MCP server with no tools (`e2e/support/LiveMcp.ts`). Add a file's name
-  (`CodexDriver`) or `-t "name"` for a part. They spend model capacity and run
-  the engineer's hooks, so they take minutes: keep them out of CI and
-  `pnpm test`. Run the part that fits after changing a driver, the process code
-  or how the server recovers, and when an agent's CLI has a new version.
+  checked report and one event per agent, and a canary in an MCP server's
+  instructions per agent, against the installed CLIs. The drivers' own tests
+  give the agent an MCP server with no tools (`e2e/support/LiveMcp.ts`). Add a
+  file's name (`CodexDriver`) or `-t "name"` for a part. They spend model
+  capacity and run the engineer's hooks, so they take minutes: keep them out of
+  CI and `pnpm test`. Run the part that fits after changing a driver, the
+  process code or how the server recovers, and when an agent's CLI has a new
+  version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a

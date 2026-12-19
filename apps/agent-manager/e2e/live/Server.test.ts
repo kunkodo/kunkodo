@@ -2,11 +2,13 @@
 // it spends model capacity (see `AGENTS.md`). `e2e/Server.test.ts` tests the
 // server itself, with a fake agent.
 import { assert, describe, it } from "@effect/vitest"
-import type {
-  PermissionRequest,
-  SessionId,
-  SessionUpdateEnvelope,
-  ToolCallUpdate
+import {
+  EntryId,
+  type PermissionRequest,
+  type SessionId,
+  type SessionUpdateEnvelope,
+  type ToolCallUpdate,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
 import { execFileSync } from "node:child_process"
@@ -458,6 +460,77 @@ describe.concurrent("the built server's checker, with the installed agents", () 
         yield* server.exited
         coordinatorServer.signal("SIGINT")
         yield* coordinatorServer.exited
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+})
+
+// Events (decision-review 0006, 0014), with each agent: the event comes as a
+// prompt of its own, and the agent tells it apart from the engineer's words.
+describe.concurrent("the built server's events, with the installed agents", () => {
+  for (const { agent, model, records } of journeys)
+    it.live(`hands ${agent} a dispute of its decision as an event`, () =>
+      Effect.gen(function* () {
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const server = yield* makeServers(folder, process.env).start
+        const client = yield* connect(server)
+        const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          firstPrompt: {
+            prompt: text(
+              "I will send you an event from Kunkodo next. When it comes, use no tools and reply with just ok. For now, reply with just ok."
+            ),
+            idempotencyKey: "live-event"
+          }
+        })
+        const { id: sessionId, checkout } = session
+        assert(checkout.type === "worktree")
+        ending.cover(sessionId)
+        cover(checkout.path)
+        let cursor = (yield* followQuietly(client, sessionId, 0, isEnd)).at(-1)?.cursor ?? 0
+
+        const code = word()
+        const sent = yield* client.SendEvent({
+          sessionId,
+          event: {
+            type: "decision_disputed",
+            workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
+            decisionId: EntryId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3806"),
+            author: { type: "person", name: "Engineer" },
+            reason: `The code is ${code}.`
+          },
+          idempotencyKey: "dispute"
+        })
+        const event = yield* followQuietly(client, sessionId, Math.max(cursor, sent.cursor), isEnd)
+        cursor = event.at(-1)?.cursor ?? cursor
+        const ended = event.at(-1)?.update
+        assert.isTrue(
+          ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+          "the event's turn did not end well"
+        )
+
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            "Use no tools. Was your last message from me, or an event from Kunkodo? And what code was in it? Reply with just event or me, then the code."
+          )
+        })
+        const said = textOf(yield* followQuietly(client, sessionId, cursor, isEnd))
+        assert.isTrue(said.includes(code), "the agent did not get the event's body")
+        assert.isTrue(/event/i.test(said), "the agent took the event for the engineer's words")
+
+        yield* client.CloseSession({ sessionId })
+        yield* client.RemoveSessionWorktree({ sessionId })
+        yield* client.RemoveProject({ projectId })
+        server.signal("SIGINT")
+        yield* server.exited
         assertNoProcesses(runningIn(folder))
         if (forget) yield* forget
       })
