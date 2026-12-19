@@ -8,6 +8,15 @@ import "../src/styles.css"
 export default definePreview({
   addons: [addonDocs(), addonA11y(), addonThemes(), addonVitest()],
   tags: ["autodocs"],
+  // Every story renders in Geist, not the fallback font, before its play
+  // measures anything: a web font loads only once some text asks for it, and
+  // the fallbacks differ by platform (Linux's is wider than macOS's).
+  loaders: [
+    async () => {
+      await document.fonts.load('12px "Geist Variable"')
+      return {}
+    }
+  ],
   decorators: [
     withThemeByClassName<ReactRenderer>({
       themes: { light: "", dark: "dark" },
