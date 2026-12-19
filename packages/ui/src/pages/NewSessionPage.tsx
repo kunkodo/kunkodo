@@ -8,6 +8,7 @@ import type {
   Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
+import { maxWorkstreamTitleLength } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react"
@@ -227,7 +228,7 @@ function WorkstreamPicker({
           <Input
             id={`${id}-workstream-title`}
             value={title}
-            maxLength={200}
+            maxLength={maxWorkstreamTitleLength}
             placeholder="The session's title"
             readOnly={disabled}
             autoComplete="off"

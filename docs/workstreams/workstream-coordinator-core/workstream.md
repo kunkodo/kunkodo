@@ -124,6 +124,13 @@ Recorded as the epic goes, for the operator's review at the end:
 
 ## Left to later epics
 
+- **Validation messages in the engineer's words.** A refused write shows the
+  schema's own message (for example the path and the pattern a title failed),
+  without the value and without Retry; a worded check per field, or the path
+  mapped to the field's label, would read better (0022, 0023).
+- **Taking back an MCP notice when the server connects late,** for both agents:
+  the warning after 10 seconds without a ready report stays even if the server
+  becomes ready afterwards (0019).
 - **Retiring the Agent Manager 0.1 access exchange:** its unbound labels, the
   server's path for them and the client's fallback, once no 0.1 Agent Manager or
   client is left to talk to; and a desktop test against an Agent Manager that
