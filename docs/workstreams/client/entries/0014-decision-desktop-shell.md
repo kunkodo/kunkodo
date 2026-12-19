@@ -69,6 +69,13 @@ How the desktop app carries out 0002.
   its Electron IPC bridge, over a driver of our own on Electron's built-in
   `node:sqlite`. Only the app's collections and cache version are accepted. A
   cache that is not a database is moved aside and made again.
+  - **An accepted risk:** in Node 24.23, the Node of Electron 45, `node:sqlite`
+    is a release candidate (stability 1.2): no flag or warning, but its API may
+    still change. It is stable in Node 26. The driver uses little of it
+    (`DatabaseSync`, `exec`, `prepare` with `all` and `run`, `isTransaction`), a
+    change can come only with an Electron upgrade, which runs the driver's tests
+    and the desktop end-to-end tests, and a broken cache is rebuilt from the
+    Agent Manager.
 - **Electron's `userData`** is `<data root>/desktop`, private, holding the
   cache.
 - **Closing the window hides it,** on every platform, and a second launch shows

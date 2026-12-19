@@ -165,6 +165,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   modes that are more and more the default, such as Claude's auto, accept-edits
   and bypass modes. To review for Claude and Codex alike: its wording, its
   severity styling, and when it shows.
+- **Offering the `node:sqlite` driver to TanStack DB,** once Electron's Node is
+  26, where `node:sqlite` is stable (0014). TanStack's Node persistence uses the
+  native `better-sqlite3`, and its Electron package ships no driver, so
+  `apps/desktop/src/main/NodeSqliteDriver.ts` fills a gap no package covers. If
+  TanStack took it, the app could depend on theirs. Posting to their repository
+  waits for the operator.
 - **A size limit for the Agent Manager's log** (0014).
 - **Timers in the hidden window** (0014). Closing the window hides it, and no
   `backgroundThrottling` setting is made, so Chromium probably throttles the
