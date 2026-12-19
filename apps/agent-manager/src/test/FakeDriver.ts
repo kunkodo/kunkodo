@@ -1,6 +1,7 @@
 import {
   AgentError,
   type AgentKind,
+  type AgentModel,
   type AgentStatus,
   type InvalidConfigOption,
   type SessionConfig,
@@ -39,7 +40,18 @@ interface Controls {
   readonly overlapped: boolean
   /** The sessions whose leftovers were ended, each with the opens before it. */
   readonly leftovers: ReadonlyArray<{ readonly sessionId: SessionId; readonly opens: number }>
+  /** What a status check finds: as it is when the check starts. */
   agentStatus: AgentStatus
+  /** How often its status was checked. */
+  readonly statusChecks: number
+  failStatus?: AgentError
+  holdStatus?: Effect.Effect<void>
+  /** What the agent lists, each time it is asked. */
+  models: ReadonlyArray<AgentModel>
+  /** How often it was asked for its models. */
+  readonly modelLists: number
+  failListModels?: AgentError
+  holdListModels?: Effect.Effect<void>
   failOpen?: OpenError
   failStartTurn?: AgentError
   failEndLeftovers?: AgentError
@@ -76,6 +88,8 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
         const opens: OpenOptions[] = []
         const leftovers: Array<{ readonly sessionId: SessionId; readonly opens: number }> = []
         let overlapped = false
+        let modelLists = 0
+        let statusChecks = 0
         const driver: AgentDriver & Controls = FakeDriver.of({
           kind,
           sessions,
@@ -91,18 +105,51 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
           agentStatus: {
             found: true,
             path: "/fake/" + kind,
-            version: "1",
-            requiredVersion: "1",
+            version: "1.0.0",
+            requiredVersion: "1.0.0",
             loggedIn: true
           },
           defaultConfig: { mode: "default" },
+          modes: [
+            { id: "default", name: "Ask", loosens: false },
+            { id: "plan", name: "Plan", loosens: false },
+            { id: "auto", name: "Auto", description: "A reviewer decides.", loosens: true }
+          ],
+          models: [{ id: "fake-large", name: "Large", isDefault: true }],
+          fallbackModels: [{ id: "fake", name: "Fake" }],
+          get modelLists() {
+            return modelLists
+          },
+          get statusChecks() {
+            return statusChecks
+          },
+          listModels: Effect.gen(function* () {
+            modelLists++
+            if (driver.holdListModels) yield* driver.holdListModels
+            if (driver.failListModels) {
+              const error = driver.failListModels
+              delete driver.failListModels
+              return yield* error
+            }
+            return driver.models
+          }),
           validateConfig: () =>
             Effect.suspend(() => {
               const error = driver.failValidateConfig
               delete driver.failValidateConfig
               return error === undefined ? Effect.void : Effect.fail(error)
             }),
-          status: Effect.sync(() => driver.agentStatus),
+          status: Effect.gen(function* () {
+            statusChecks++
+            const found = driver.agentStatus
+            if (driver.holdStatus) yield* driver.holdStatus
+            if (driver.failStatus) {
+              const error = driver.failStatus
+              delete driver.failStatus
+              return yield* error
+            }
+            return found
+          }),
           endLeftovers: Effect.fn("FakeDriver.endLeftovers")(function* (sessionId: SessionId) {
             leftovers.push({ sessionId, opens: opens.length })
             if (driver.holdEndLeftovers) yield* driver.holdEndLeftovers

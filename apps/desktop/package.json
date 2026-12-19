@@ -1,24 +1,43 @@
 {
   "name": "@kunkodo/desktop",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
+  "description": "Kunkodo's desktop app",
   "license": "Apache-2.0",
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
     "build": "electron-vite build",
     "dev": "electron-vite dev",
+    "package": "pnpm --filter @kunkodo/agent-manager build && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron-builder.config.ts --publish never",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @kunkodo/agent-manager build && electron-vite build && vitest run --config vitest.e2e.config.ts",
+    "test:e2e:packaged": "vitest run --config vitest.packaged.config.ts",
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
-    "@kunkodo/ui": "workspace:*"
+    "@effect/platform-node": "4.2.1",
+    "@kunkodo/client": "workspace:*",
+    "@kunkodo/data-directory": "workspace:*",
+    "@kunkodo/protocol": "workspace:*",
+    "@kunkodo/ui": "workspace:*",
+    "@tanstack/db": "1.0.0-rc.1.8",
+    "@tanstack/db-sqlite-persistence-core": "1.0.0-rc.1.8",
+    "@tanstack/electron-db-sqlite-persistence": "1.0.0-rc.1.8",
+    "effect": "4.2.1"
   },
   "devDependencies": {
+    "@effect/vitest": "4.2.1",
+    "@electron/fuses": "1.8.0",
+    "@kunkodo/agent-manager": "workspace:*",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.19.5",
     "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
+    "playwright": "1.66.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   }
 }

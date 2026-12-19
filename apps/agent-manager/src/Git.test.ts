@@ -20,7 +20,10 @@ const hostile = {
   GIT_CONFIG_VALUE_0: "true",
   GIT_EDITOR: "vi",
   GIT_PAGER: "less",
-  GIT_TERMINAL_PROMPT: "1"
+  GIT_TERMINAL_PROMPT: "1",
+  ELECTRON_RUN_AS_NODE: "1",
+  KUNKODO_DATA_DIR: "/data",
+  KUNKODO_AGENT_MANAGER_PORT: "7420"
 }
 
 layer(testGit())("Git", (it) => {
@@ -109,6 +112,18 @@ layer(testGit(hostile))("Git, with variables for git in its own environment", (i
         'echo "$GIT_TERMINAL_PROMPT|$GIT_ASKPASS|$SSH_ASKPASS_REQUIRE"; cat'
       )
       assert.strictEqual(output, "0||never\n")
+    })
+  )
+
+  it.effect("passes on none of what only started the Agent Manager, to git or its hooks", () =>
+    Effect.gen(function* () {
+      const git = yield* Git
+      const output = yield* runScript(
+        git,
+        yield* tempFolder,
+        'echo "$ELECTRON_RUN_AS_NODE|$KUNKODO_DATA_DIR|$KUNKODO_AGENT_MANAGER_PORT"; cat'
+      )
+      assert.strictEqual(output, "||\n")
     })
   )
 })

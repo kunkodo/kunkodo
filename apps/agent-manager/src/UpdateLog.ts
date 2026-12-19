@@ -10,6 +10,7 @@ import {
   SessionUpdateRange,
   type StoreError,
   Timestamp,
+  unreadablePromptNotice,
   UserMessageId
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -21,7 +22,7 @@ import { readableRows, storeFailures } from "./StoreFailure.ts"
  * What `append` takes. The other updates record a change to something a store
  * keeps, so the method that makes the change logs them with it: prompts here
  * with `appendUserMessage`, config, title, closing and checkout in
- * `SessionStore`, and permission requests in `PermissionStore`.
+ * `SessionStore`, permissions in `PermissionStore` and questions in `QuestionStore`.
  */
 export type LoggedUpdate = Exclude<
   SessionUpdate,
@@ -32,6 +33,8 @@ export type LoggedUpdate = Exclude<
       | "session_info_update"
       | "permission_request"
       | "permission_resolved"
+      | "question_request"
+      | "question_resolved"
   }
 >
 
@@ -48,24 +51,19 @@ export type NewUserMessage = typeof NewUserMessage.Type
  * What `appendUserMessage` did. A repeated key appends nothing and returns
  * the message id the key first inserted.
  */
-export type AppendedUserMessage =
-  | {
-      readonly duplicate: false
-      readonly messageId: UserMessageId
-      readonly envelope: SessionUpdateEnvelope
-    }
-  | { readonly duplicate: true; readonly messageId: UserMessageId }
+export type AppendedUserMessage = {
+  readonly messageId: UserMessageId
+  /** Of the message's `user_message`: for a repeated key, the first one's. */
+  readonly cursor: number
+} & (
+  | { readonly duplicate: false; readonly envelope: SessionUpdateEnvelope }
+  | { readonly duplicate: true }
+)
 
 /** An accepted prompt, as the driver's `startTurn` takes it. */
 export interface AcceptedPrompt {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
-}
-
-const unreadablePrompt: SessionUpdate = {
-  sessionUpdate: "notice",
-  severity: "error",
-  title: "A waiting prompt could not be read, and was not sent"
 }
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
@@ -300,10 +298,13 @@ export class UpdateLog extends Context.Service<
 
       const findByKey = SqlSchema.findOneOption({
         Request: Schema.Struct({ sessionId: SessionId, key: IdempotencyKey }),
-        Result: Schema.Struct({ messageId: UserMessageId }),
+        Result: Schema.Struct({
+          messageId: UserMessageId,
+          cursor: SessionUpdateEnvelope.fields.cursor
+        }),
         execute: ({ sessionId, key }) =>
           sql`
-            SELECT message_id AS "messageId" FROM prompts
+            SELECT message_id AS "messageId", cursor FROM prompts
             WHERE session_id = ${sessionId} AND idempotency_key = ${key}
           `
       })
@@ -403,10 +404,7 @@ export class UpdateLog extends Context.Service<
           if (key !== undefined) {
             const existing = yield* findByKey({ sessionId, key })
             if (Option.isSome(existing)) {
-              const repeated: AppendedUserMessage = {
-                duplicate: true,
-                messageId: existing.value.messageId
-              }
+              const repeated: AppendedUserMessage = { duplicate: true, ...existing.value }
               return repeated
             }
           }
@@ -429,7 +427,12 @@ export class UpdateLog extends Context.Service<
             messageId,
             key: key ?? null
           })
-          const appended: AppendedUserMessage = { duplicate: false, messageId, envelope }
+          const appended: AppendedUserMessage = {
+            duplicate: false,
+            messageId,
+            cursor: envelope.cursor,
+            envelope
+          }
           return appended
         },
         committed,
@@ -468,7 +471,7 @@ export class UpdateLog extends Context.Service<
                 `UpdateLog: the prompt at cursor ${cursor} of session ${sessionId} could not be read`
               )
               yield* markDropped({ sessionId, cursor, at })
-              yield* log.appendExisting(sessionId, unreadablePrompt, at)
+              yield* log.appendExisting(sessionId, unreadablePromptNotice, at)
               continue
             }
             yield* markDispatched({ sessionId, cursor, at })

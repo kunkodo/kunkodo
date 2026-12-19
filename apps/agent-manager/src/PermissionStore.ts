@@ -13,7 +13,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { type CancelledPermission, makeSessionLog, ownTransaction } from "./SessionLog.ts"
+import { type CancelledPermission, makeSessionLog, ownTransaction, snapshot } from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const RequestJson = Schema.fromJsonString(PermissionRequest)
@@ -43,14 +43,6 @@ const PermissionRow = Schema.Struct({
       "The request's ids must match its columns"
   )
 )
-
-// The caller's value as it is now, checked and copied without yielding, so
-// that a later change to the object cannot reach the row, split a request's
-// ids, or swap an answer after it was checked.
-const snapshot = <S extends Schema.Codec<unknown, string>>(json: S, value: S["Type"]) =>
-  Effect.fromResult(Schema.encodeResult(json)(value)).pipe(
-    Effect.flatMap(Schema.decodeEffect(json))
-  )
 
 /**
  * Permission requests, in the Agent Manager's database. An answered request

@@ -12,6 +12,7 @@
 import { assert } from "@effect/vitest"
 import {
   type AgentError,
+  type QuestionRequest,
   SessionId,
   type SessionConfig,
   type ToolCallUpdate,
@@ -78,6 +79,8 @@ export interface LiveTurn {
   readonly context?: string
   /** In this order. Without any, the turn may ask for nothing. */
   readonly asks?: LiveRequest | ReadonlyArray<LiveRequest>
+  /** Exactly one question about a test code, answered with this random word. */
+  readonly codeAnswer?: string
   /** When to interrupt it: at once, with its request open, or at some update. */
   readonly interrupt?: "start" | "request" | ((update: DriverUpdate) => boolean)
 }
@@ -155,6 +158,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
     const updates: DriverUpdate[] = []
     const asks = [turn.asks ?? []].flat()
     const requests: Requested[] = []
+    let answeredQuestion = false
     let withdrawn = 0
     let interrupted = false
     let end: TurnEnded | undefined
@@ -193,6 +197,21 @@ export const openAgent = Effect.fn("openAgent")(function* (
     yield* Stream.fromQueue(events).pipe(
       Stream.runForEachWhile(
         Effect.fnUntraced(function* (event) {
+          if (event.type === "question_requested") {
+            if (
+              turn.codeAnswer === undefined ||
+              answeredQuestion ||
+              !isCodeQuestion(event.questions)
+            ) {
+              yield* event.answer({ outcome: "cancelled" })
+              assert.fail("rejected an unexpected question")
+            }
+            answeredQuestion = true
+            yield* event.answer({
+              outcome: "answered",
+              answers: [{ selected: [], other: turn.codeAnswer }]
+            })
+          }
           if (event.type === "permission_withdrawn") withdrawn++
           if (event.type === "permission_requested") yield* answer(event)
           if (event.type === "update") {
@@ -212,6 +231,7 @@ export const openAgent = Effect.fn("openAgent")(function* (
     )
     assert.strictEqual(end?.stopReason, turn.interrupt ? "cancelled" : "end_turn")
     assert.strictEqual(requests.length, asks.length, "permission requests")
+    assert.strictEqual(answeredQuestion, turn.codeAnswer !== undefined, "expected one question")
     assert.isTrue(project.processes().length > 0, "the search for processes sees nothing")
     assert.isTrue(nativeSessionId !== undefined, "there is no id to resume it by")
     check()
@@ -247,6 +267,36 @@ export const openAgent = Effect.fn("openAgent")(function* (
 })
 export type LiveAgent = Effect.Success<ReturnType<typeof openAgent>>
 
+export const isCodeQuestion = (questions: QuestionRequest["questions"]) => {
+  const [question] = questions
+  return (
+    questions.length === 1 &&
+    question.question === "Which test code?" &&
+    question.allowOther &&
+    !question.multiSelect &&
+    question.options.length === 2 &&
+    question.options[0]?.label === "Red" &&
+    question.options[1]?.label === "Blue"
+  )
+}
+
+/**
+ * The answer is absent from the prompt, so only the round trip can give it.
+ * Codex 0.177.4 offers `request_user_input` only through its tool search, while
+ * its async question tool, which Kunkodo shows as text, is offered directly.
+ */
+export const checkQuestion = Effect.fn("checkQuestion")(function* (
+  agent: LiveAgent,
+  tool: "AskUserQuestion" | "request_user_input"
+) {
+  const codeAnswer = word()
+  const { text } = yield* agent.take({
+    prompt: `${tool === "request_user_input" ? "Find the request_user_input tool with your tool search first, then use it" : `Use the ${tool} tool`} exactly once and wait for my response. Do not use an async tool or any other tool. Ask exactly one single-choice question, "Which test code?" (without quotes), with header "Code" and exactly two options labelled "Red" and "Blue" in that order. Do not add a recommended suffix. Reply with just my answer, even if I type something else.`,
+    codeAnswer
+  })
+  assert.isTrue(text.includes(codeAnswer), "the agent did not repeat the answer")
+})
+
 /** The file change that a turn showed. */
 export const diffIn = (updates: ReadonlyArray<DriverUpdate>) => {
   for (const update of updates)
@@ -263,6 +313,18 @@ export const checkStatus = Effect.fn("checkStatus")(function* (driver: AgentDriv
   const allowed = ["found", "path", "version", "requiredVersion", "loggedIn", "plan"]
   const others = Object.keys(status).filter((key) => !allowed.includes(key))
   assert.isTrue(!others.length, "the status says too much")
+})
+
+/**
+ * The models that the installed CLI lists for this login. It takes no prompt,
+ * so it spends nothing. What they are is the engineer's, and not said.
+ */
+export const checkModels = Effect.fn("checkModels")(function* (driver: AgentDriver) {
+  const models = yield* driver.listModels
+  assert.isTrue(models.length > 0, `${driver.kind} listed no model`)
+  const named = models.every(({ id, name }) => id.trim().length > 0 && name.trim().length > 0)
+  assert.isTrue(named, "a model has no id or no name")
+  assert.isTrue(new Set(models.map(({ id }) => id)).size === models.length, "a model is twice")
 })
 
 const oneToSixty = Array.from({ length: 60 }, (_, index) => index + 1).join(" ")

@@ -1,8 +1,22 @@
 // Runs the built server (`dist/server/main.js`) as a process of its own, on a
 // temporary folder, and connects the clients' own package to it.
+import { NodeFileSystem } from "@effect/platform-node"
 import { AgentManagerClient } from "@kunkodo/client"
-import type { SessionId, SessionUpdateEnvelope } from "@kunkodo/protocol"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { readClientToken } from "@kunkodo/data-directory"
+import {
+  AccessChallenge,
+  accessKey,
+  authorityOf,
+  challengeUrl,
+  makeNonce,
+  proveClient,
+  type SessionId,
+  type SessionUpdateEnvelope,
+  subprotocolsWith,
+  verifyServer
+} from "@kunkodo/protocol"
+import { Effect, Layer, type Redacted, Schema, Stream } from "effect"
+import { Mac, SecureRandom } from "effect/crypto"
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
@@ -82,6 +96,8 @@ export interface Exited {
 }
 export interface BuiltServer {
   readonly port: number
+  /** Its own data directory, in the test's folder. Never the engineer's. */
+  readonly dataDir: string
   readonly signal: (name: NodeJS.Signals) => void
   /** Waits until it has exited. */
   readonly exited: Effect.Effect<Exited>
@@ -119,6 +135,8 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
     }
   }
 
+  const dataRoot = join(folder, "data")
+
   const launch = Effect.fnUntraced(function* (port: number) {
     const before = log().length
     const { child, exit } = yield* Effect.acquireRelease(
@@ -128,7 +146,7 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
           cwd: folder,
           env: {
             ...environment,
-            KUNKODO_DATA_DIR: join(folder, "data"),
+            KUNKODO_DATA_DIR: dataRoot,
             KUNKODO_AGENT_MANAGER_PORT: String(port)
           },
           stdio: ["ignore", output, output]
@@ -144,6 +162,7 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
     )
     return {
       port,
+      dataDir: join(dataRoot, "agent-manager"),
       signal: (name) => void child.kill(name),
       exited: Effect.promise(() => exit),
       running: () => child.exitCode === null && child.signalCode === null,
@@ -153,11 +172,12 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
 
   /**
    * Starts a server and waits until it serves its page, so until it has dealt
-   * with what the last one left. Fails when it exits instead.
+   * with what the last one left. Fails when it exits instead. On a port of its
+   * own choice, unless it is given the one that a client still tries.
    */
-  const start = Effect.gen(function* () {
+  const startOn = Effect.fnUntraced(function* (port?: number) {
     while (true) {
-      const server = yield* launch(somePort())
+      const server = yield* launch(port ?? somePort())
       // Not before the log says so: another program may have the port.
       while (server.running()) {
         if (server.said().includes("Listening on")) {
@@ -177,15 +197,70 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
     }
   })
 
-  return { start, log }
+  return { start: startOn(), startOn, log }
 }
 
-/** Connects to a server until the scope closes. */
-export const connect = Effect.fn("connect")(function* ({ port }: BuiltServer) {
-  const context = yield* Layer.build(AgentManagerClient.layer(`ws://127.0.0.1:${port}/rpc`))
+/** The client token of a server, read from its file as a client does. */
+export const tokenOf = ({ dataDir }: BuiltServer) =>
+  readClientToken(dataDir).pipe(Effect.provide(NodeFileSystem.layer))
+
+export const urlOf = ({ port }: BuiltServer) => `ws://127.0.0.1:${port}/rpc`
+
+/**
+ * Connects to a server until the scope closes, with the token from its file:
+ * the client asks the server to prove the token, and then proves it itself.
+ */
+export const connect = Effect.fn("connect")(function* (server: BuiltServer) {
+  const token = yield* tokenOf(server)
+  const context = yield* Layer.build(AgentManagerClient.layer({ url: urlOf(server), token }))
   return yield* AgentManagerClient.pipe(Effect.provide(context))
 })
 export type Client = Effect.Success<ReturnType<typeof connect>>
+
+/**
+ * The first half of what a client does to connect, by hand: it asks a server
+ * for a challenge, and works out the proof with a token. It returns the
+ * subprotocols to open a WebSocket with, and whether the server proved that
+ * it has that token.
+ */
+export const proofFor = Effect.fn("proofFor")(
+  function* (server: BuiltServer, token: Redacted.Redacted<string>) {
+    const url = urlOf(server)
+    const authority = authorityOf(url)
+    const clientNonce = yield* makeNonce
+    const text = yield* Effect.tryPromise(() =>
+      fetch(challengeUrl(url, clientNonce)).then((response) => response.text())
+    )
+    const { nonce: serverNonce, proof } = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(AccessChallenge)
+    )(text)
+    const key = yield* accessKey(token)
+    return {
+      serverProved: yield* verifyServer(key, { authority, clientNonce, serverNonce }, proof),
+      subprotocols: subprotocolsWith(
+        serverNonce,
+        yield* proveClient(key, { authority, serverNonce })
+      )
+    }
+  },
+  Effect.provide(Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)))
+)
+
+/** Whether the server opens a WebSocket for a client that offers these subprotocols. */
+export const opensFor = (server: BuiltServer, subprotocols: ReadonlyArray<string>) =>
+  Effect.promise(
+    () =>
+      new Promise<boolean>((resolve) => {
+        const socket = new WebSocket(urlOf(server), [...subprotocols])
+        let opened = false
+        socket.addEventListener("open", () => {
+          opened = true
+          socket.close(1000)
+        })
+        // Also when it could not be opened.
+        socket.addEventListener("close", () => resolve(opened))
+      })
+  )
 
 type Entry = SessionUpdateEnvelope
 

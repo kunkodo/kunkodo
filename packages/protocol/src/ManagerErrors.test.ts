@@ -1,7 +1,7 @@
 import { describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { PermissionRequestId, ProjectId, SessionId } from "./Ids.ts"
+import { PermissionRequestId, QuestionRequestId, ProjectId, SessionId } from "./Ids.ts"
 import {
   AgentCliMissing,
   AgentCliTooOld,
@@ -10,6 +10,9 @@ import {
   GitError,
   InvalidConfigOption,
   InvalidPermissionOption,
+  QuestionRequestNotFound,
+  QuestionAlreadyAnswered,
+  InvalidQuestionAnswer,
   NotGitRepository,
   PermissionAlreadyAnswered,
   PermissionRequestNotFound,
@@ -28,6 +31,7 @@ import {
 const projectId = ProjectId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
 const requestId = PermissionRequestId.make("01a27717-87aa-78f6-b04f-0728457e899e")
+const question = { requestId: QuestionRequestId.make("01a27717-87aa-78f6-b04f-0728457e899e") }
 const Errors = Schema.Union([
   ProjectNotFound,
   ProjectAlreadyRegistered,
@@ -40,6 +44,9 @@ const Errors = Schema.Union([
   PermissionRequestNotFound,
   PermissionAlreadyAnswered,
   InvalidPermissionOption,
+  QuestionRequestNotFound,
+  QuestionAlreadyAnswered,
+  InvalidQuestionAnswer,
   AgentCliMissing,
   AgentCliTooOld,
   GitError,
@@ -61,6 +68,9 @@ describe("Agent Manager errors", () => {
     new SessionNotClosed({ sessionId }),
     new SessionHasNoWorktree({ sessionId }),
     new SessionClosed({ sessionId }),
+    new QuestionRequestNotFound(question),
+    new QuestionAlreadyAnswered(question),
+    new InvalidQuestionAnswer(question),
     new PermissionRequestNotFound({ requestId }),
     new PermissionAlreadyAnswered({ requestId }),
     new InvalidPermissionOption({ requestId, optionId: "invalid" }),

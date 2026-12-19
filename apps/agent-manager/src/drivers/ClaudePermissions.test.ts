@@ -73,7 +73,7 @@ it.effect("rewrites matching allow rules only and resolves once", () =>
 )
 
 it.effect(
-  "offers no unsupported grant, fails closed on unknown answers, and rejects elicitation",
+  "offers no unsupported grant, fails closed on unknown answers, and rejects malformed questions",
   () =>
     Effect.gen(function* () {
       for (const optionId of [
@@ -97,7 +97,7 @@ it.effect(
       assert.strictEqual((yield* suppressed.result)?.behavior, "deny")
       const question = yield* request([rule], "AskUserQuestion")
       assert.strictEqual((yield* question.result)?.behavior, "deny")
-      assert.lengthOf(question.events, 0)
+      assert.strictEqual(question.events[0]?.type, "update")
     })
 )
 

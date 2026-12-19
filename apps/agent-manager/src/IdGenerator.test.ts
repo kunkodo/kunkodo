@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest"
-import { PermissionRequestId, ProjectId, SessionId, UserMessageId } from "@kunkodo/protocol"
+import {
+  PermissionRequestId,
+  QuestionRequestId,
+  ProjectId,
+  SessionId,
+  UserMessageId
+} from "@kunkodo/protocol"
 import { Effect, Layer, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
@@ -20,6 +26,7 @@ const mintAll = Effect.gen(function* () {
     yield* ids.projectId,
     yield* ids.sessionId,
     yield* ids.permissionRequestId,
+    yield* ids.questionRequestId,
     yield* ids.userMessageId
   ] as const
 })
@@ -30,10 +37,12 @@ const timestampOf = (id: string) => Number.parseInt(id.replaceAll("-", "").slice
 describe("IdGenerator", () => {
   it.effect("mints ids that match their protocol schemas", () =>
     Effect.gen(function* () {
-      const [projectId, sessionId, permissionRequestId, userMessageId] = yield* mintAll
+      const [projectId, sessionId, permissionRequestId, questionRequestId, userMessageId] =
+        yield* mintAll
       assert.isTrue(Schema.is(ProjectId)(projectId))
       assert.isTrue(Schema.is(SessionId)(sessionId))
       assert.isTrue(Schema.is(PermissionRequestId)(permissionRequestId))
+      assert.isTrue(Schema.is(QuestionRequestId)(questionRequestId))
       assert.isTrue(Schema.is(UserMessageId)(userMessageId))
     }).pipe(Effect.provide(IdGenerator.layer))
   )

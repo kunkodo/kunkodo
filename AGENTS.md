@@ -10,17 +10,20 @@ entries in
 
 A pnpm workspace (decision 0025):
 
-- `apps/agent-manager`: the per-machine service. Also serves its own browser
-  bundle of `packages/ui`.
+- `apps/agent-manager`: the per-machine service. Clients prove that they have
+  its token to connect. It serves a browser one page, which says that it runs.
 - `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
   the rest of the repository (Apache-2.0).
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
-  bundle of `packages/ui`.
+  bundle of `packages/ui`. Its page is the Agent Manager's client; its main
+  process starts the Agent Manager, hands the page the token and keeps the
+  SQLite cache.
 - `apps/mobile`: the Expo phone app.
 - `packages/protocol`: Effect Schemas and the RPC groups.
-- `packages/data-directory`: where the services keep their data (decision 0031).
-  Node-only.
-- `packages/client`: RPC clients (and, later, the TanStack DB adapter).
+- `packages/data-directory`: where the services keep their data (decision 0031),
+  and the file with the Agent Manager's client token. Node-only.
+- `packages/client`: RPC clients, the TanStack DB collections and the
+  transcript.
 - `packages/workflow`: the workflow engine wiring and interpreter.
 - `packages/ui`: the shared React application.
 
@@ -45,9 +48,31 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
   `pnpm --filter @kunkodo/ui exec playwright install --only-shell chromium`).
 - `pnpm --filter @kunkodo/ui storybook` starts Storybook on port 6006. Use
   `pnpm --filter @kunkodo/ui build-storybook` for the static site.
+- Storybook's agent skills (`write-stories`, `test-stories`, `component-docs`,
+  `ui-review`) are in `.agents/skills/`, linked from `.claude/skills/`, and
+  pinned in `skills-lock.json`. When Storybook's version changes, re-run with
+  its tag, from the root:
+  `DISABLE_TELEMETRY=1 pnpm dlx skills@1.11.0 add storybookjs/skills@v<version> --skill write-stories test-stories component-docs ui-review --agent claude-code universal --no-gitignore --yes`.
+  Don't run `storybook automigrate skills`. Where the skills or Storybook's
+  output say `npx storybook ...`, run `pnpm exec storybook ...` from
+  `packages/ui`. Storybook's advice to change the `typescript` dependency for
+  docgen waits for TypeScript 7.1 (the client workstream's backlog); don't act
+  on it.
 - `pnpm build`: every app's build
 - `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
-  against its build. They need no model and no login, and run in CI.
+  against its build. They need no model and no login, and run in CI. The desktop
+  app's run Electron, which needs a display on Linux (`xvfb-run`).
+- `pnpm --filter @kunkodo/desktop package`: the desktop app, unsigned, for this
+  machine, in `apps/desktop/dist/`: on macOS `Kunkodo-<version>-mac-<arch>.zip`
+  (and `mac-arm64/Kunkodo.app`), on Linux
+  `Kunkodo-<version>-linux-<arch>.tar.gz` (and `linux-unpacked/`). Built on the
+  Mac that runs it, the app opens as it is. A downloaded copy is blocked by
+  Gatekeeper: try to open it, then choose Open Anyway in System Settings,
+  Privacy & Security (for a copy you built yourself,
+  `xattr -dr com.apple.quarantine Kunkodo.app` works too). The Linux tarball
+  needs unprivileged user namespaces for Chromium's sandbox. Then
+  `pnpm --filter @kunkodo/desktop test:e2e:packaged` checks the package and runs
+  it.
 - `pnpm --filter @kunkodo/agent-manager test:live`: the same against the
   installed agents. By hand only: it spends model capacity. See its `AGENTS.md`
   for when to run it.
@@ -120,4 +145,13 @@ the package's `src/test/`, and only tests import from it. End-to-end tests are
 in the package's `e2e/`, and what they share is in `e2e/support/`. Test Effect
 code with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake
 layers for services instead of real processes, databases or network. Use
-`TestClock` rather than real waits.
+`TestClock` rather than real waits. Effect tests assert with the `assert` that
+`@effect/vitest` exports, other tests with Vitest's `expect`, and neither uses
+`node:assert`.
+
+## Chromatic
+
+This repository is tested by Chromatic. After pushing UI changes, wait for the
+Chromatic build for that commit as the Chromatic MCP's instructions say, and
+before saying a branch can merge, check it is ready in Chromatic. If the
+Chromatic tools are missing, tell the person to sign in to the Chromatic MCP.

@@ -43,6 +43,60 @@ export const AgentStatus = Schema.Union([
 ])
 export type AgentStatus = typeof AgentStatus.Type
 
+/**
+ * A permission mode an agent offers. The id is what a session's config holds:
+ * a free string, so that a client can show the mode of an agent, or of a
+ * version of one, that it has never heard of.
+ */
+export const AgentMode = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  description: Schema.optionalKey(Schema.String),
+  // Whether the agent can then do, without asking the engineer, something
+  // that it asks about in its standard mode. In doubt it is true. A client says
+  // so before such a mode is chosen, for a session or as the default.
+  loosens: Schema.Boolean
+})
+export type AgentMode = typeof AgentMode.Type
+
+/**
+ * A model an agent offers. The id is what a session's config holds, and with
+ * the name it is passed on as the agent has it: both are the engineer's own
+ * configuration, and can name their account, as the ARN of a model at a cloud
+ * provider does. The description is a line of the agent's own catalogue, cut
+ * short. See `AGENTS.md`.
+ */
+export const AgentModel = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  description: Schema.optionalKey(Schema.String),
+  // The one the agent uses for a session without a model, where it says.
+  isDefault: Schema.optionalKey(Schema.Boolean)
+})
+export type AgentModel = typeof AgentModel.Type
+
+/**
+ * What can be chosen for a session of an agent. Lists to pick from, not
+ * limits: a config takes any string, and the agent has the last word.
+ */
+export const AgentOptions = Schema.Struct({
+  modes: Schema.Array(AgentMode),
+  models: Schema.Array(AgentModel),
+  // `fallback`: the agent could not be asked, so these are the names that it
+  // is known to take. The list can be empty: then only its own default is sure.
+  modelsFrom: openEnum(["agent", "fallback"])
+})
+export type AgentOptions = typeof AgentOptions.Type
+
+/** What a new session of an agent gets when its creator does not say. */
+export const AgentDefaults = Schema.Struct({
+  // The engineer's own choice, or the agent's standard mode.
+  mode: Schema.NonEmptyString,
+  // The agent's standard mode, which a session gets without such a choice.
+  standardMode: Schema.NonEmptyString
+})
+export type AgentDefaults = typeof AgentDefaults.Type
+
 export const SessionState = openEnum(["idle", "running", "requires_action"])
 export type SessionState = typeof SessionState.Type
 

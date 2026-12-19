@@ -2,6 +2,8 @@ import {
   AgentCliMissing,
   AgentCliTooOld,
   type AgentError,
+  type AgentMode,
+  type AgentModel,
   AgentNotLoggedIn,
   type AgentStatus,
   InvalidConfigOption,
@@ -31,6 +33,7 @@ import {
   type TurnEnded
 } from "../AgentDriver.ts"
 import { atLeast } from "./AgentCli.ts"
+import { offeredModel } from "./AgentModels.ts"
 import { CodexApprovals } from "./CodexApprovals.ts"
 import { type CodexCli, installedCodex, requiredVersion } from "./CodexCli.ts"
 import { CodexMessages, Turn } from "./CodexMessages.ts"
@@ -101,6 +104,43 @@ const within: Record<Mode, ReadonlyArray<Mode>> = {
   auto: ["auto", "workspace", "read-only", "workspace-never-ask"],
   "full-access": ["full-access", "workspace", "read-only", "workspace-never-ask"]
 }
+const standardMode: Mode = "workspace"
+// No description promises that the engineer is asked, or that the sandbox is
+// only the session's folder: in every mode their own Codex rules, hooks, MCP
+// settings and trusted projects can allow a call in their place, and their
+// settings can widen the sandbox (decision 0018).
+const shown: Record<Mode, Pick<AgentMode, "name" | "description">> = {
+  "read-only": {
+    name: "Read only",
+    description:
+      "Reads, and asks you before it changes anything. Your own Codex rules, hooks and trusted projects can still allow a change without asking."
+  },
+  workspace: {
+    name: "Workspace",
+    description:
+      "Works in the session's folder, and asks you to go beyond it. Your own Codex settings can widen that sandbox, or allow more without asking."
+  },
+  "workspace-never-ask": {
+    name: "Workspace, never ask",
+    description:
+      "Works in the session's folder without permission prompts. What the sandbox stops fails, usually a commit too. What your own Codex settings allow still runs."
+  },
+  auto: {
+    name: "Auto",
+    description:
+      "As Workspace, but Codex's automatic reviewer answers permission requests in your place."
+  },
+  "full-access": {
+    name: "Full access",
+    description: "No sandbox, and no permission prompts."
+  }
+}
+/** What a client shows of each mode. One loosens if the standard mode does not allow all of it. */
+const offeredModes = (Object.keys(modes) as Mode[]).map((id): AgentMode => ({
+  id,
+  ...shown[id],
+  loosens: !within[standardMode].includes(id)
+}))
 const same = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
 
 const validateConfig = Effect.fn("CodexDriver.validateConfig")(function* (config: SessionConfig) {
@@ -114,15 +154,12 @@ const validateConfig = Effect.fn("CodexDriver.validateConfig")(function* (config
 // Work that goes on after a turn has ended is not part of epic 1 (decision
 // 0007): nothing would show it, and nobody could answer its requests. Goals
 // start turns of their own, and subagents can outlive the turn that started
-// them. Questions need an answer that no client can give yet, so Codex has to
-// ask in its reply. The last two would ask for permissions that a request does
-// not show.
+// them. The last two would ask for permissions that a request does not show.
 const turnedOff = {
   "features.goals": false,
   "agents.enabled": false,
   // This one wins over the line above.
   "features.multi_agent_v2": false,
-  "tools.experimental_request_user_input.enabled": false,
   "features.exec_permission_approvals": false,
   "features.request_permissions_tool": false
 }
@@ -275,6 +312,78 @@ const status = (cli: CodexCli): Effect.Effect<AgentStatus, AgentError> =>
     ).pipe(Effect.mapError(() => codexError("Codex was found but does not run.")))
     return { ...info, ...(yield* readLogin(rpc)) }
   }).pipe(Effect.scoped)
+
+// One page of `model/list`, and one model in it: the catalogue of Codex's own
+// picker. Decode only what is shown (`offeredModel`).
+const ModelPage = Schema.Struct({
+  data: Schema.Array(Schema.Unknown),
+  nextCursor: maybe(Schema.String)
+})
+const ListedModel = Schema.Struct({
+  model: Schema.NonEmptyString,
+  displayName: maybe(Schema.String),
+  description: maybe(Schema.String),
+  isDefault: maybe(Schema.Boolean)
+})
+// Far more than Codex has models. A list that does not end is not followed.
+const modelPages = 20
+
+/**
+ * Asks the installed Codex which models it offers: what its own picker shows
+ * for these settings. As `status` does, it starts an app-server for this alone,
+ * without a thread, and ends it.
+ *
+ * The login is not looked at first, as it is for Claude Code, whose driver
+ * starts no CLI that is logged out. Here that would cost one more request, and
+ * decide nothing: if Codex lists its models without a login, they are as good,
+ * and if it refuses, that fails here like any other refusal.
+ */
+const listModels = (cli: CodexCli): Effect.Effect<ReadonlyArray<AgentModel>, AgentError> =>
+  Effect.gen(function* () {
+    const found = yield* cli.find
+    if (!found || !atLeast(found.version, requiredVersion)) {
+      return yield* codexError(
+        "Codex cannot be asked for its models: it is not installed or too old."
+      )
+    }
+    const { rpc } = yield* connect(
+      cli,
+      found.path,
+      homedir(),
+      { notification: () => Effect.void, request: () => Effect.void },
+      () => Effect.void
+    )
+    const offered: AgentModel[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < modelPages; page++) {
+      const { data, nextCursor } = yield* rpc.request(
+        "model/list",
+        cursor === undefined ? {} : { cursor },
+        ModelPage
+      )
+      for (const entry of data) {
+        // An entry that cannot be read is passed over, and so is a model that
+        // a session would refuse.
+        const listed = yield* Schema.decodeUnknownEffect(ListedModel)(entry).pipe(
+          Effect.tap(({ model }) => validateConfig({ mode: standardMode, model })),
+          Effect.catchTags({
+            SchemaError: () => Effect.undefined,
+            InvalidConfigOption: () => Effect.undefined
+          })
+        )
+        if (listed === undefined || offered.some(({ id }) => id === listed.model)) continue
+        offered.push(offeredModel({ id: listed.model, ...listed }))
+      }
+      if (!nextCursor) break
+      cursor = nextCursor
+    }
+    return offered
+  }).pipe(
+    Effect.catchTag("CodexRefused", () =>
+      Effect.fail(codexError("Codex did not say which models it offers."))
+    ),
+    Effect.scoped
+  )
 
 interface RunningTurn {
   /** Codex's id for it, once it has accepted the turn. */
@@ -497,8 +606,11 @@ const open = (cli: CodexCli) =>
       // Codex runs threads of its own, for a reviewer for example. Their
       // turns and messages are not this session's.
       if (raw.threadId !== threadId) return
-      const handled = handle(method, ids.json(raw), client)
-      const ofTurn = isTurnOf(raw) || method === "turn/completed"
+      // A withdrawal has no turn id, but can follow a request before turn/start
+      // replies. Keep the two in order and match the original RPC id.
+      const resolved = method === "serverRequest/resolved"
+      const handled = handle(method, resolved ? raw : ids.json(raw), client)
+      const ofTurn = isTurnOf(raw) || method === "turn/completed" || resolved
       if (turn && turn.id === undefined && ofTurn) return void turn.early.push(handled)
       yield* handled
     })
@@ -541,6 +653,12 @@ const open = (cli: CodexCli) =>
         ...(options.config.model ? { model: options.config.model } : {}),
         config: {
           ...turnedOff,
+          // Kunkodo's modes control permissions. Codex's collaboration mode
+          // stays Default, where questions need this opt-in. The tool itself
+          // is on by default; an engineer who turned it off keeps it off. The
+          // feature is still under development in Codex 0.177.4: check it,
+          // with the live question test, when Codex has a new version.
+          "features.default_mode_request_user_input": true,
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [
@@ -801,10 +919,18 @@ const open = (cli: CodexCli) =>
       const requested = yield* validateConfig(next)
       if (closed) return yield* exited()
       const model = next.model ?? config.model
-      // Where the machine's managed settings rule a mode out, the old one stays.
+      // Where the machine's managed settings rule a mode out, the old one
+      // stays, and the session says so, as Claude's does.
       const before = config
+      const refused = !allowed(requested)
+      if (refused)
+        messages.notice(
+          "warning",
+          `The mode "${requested}" is not available here`,
+          `Codex stays in "${config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
+        )
       changed({
-        mode: allowed(requested) ? requested : config.mode,
+        mode: refused ? config.mode : requested,
         ...(model ? { model } : {})
       })
       // Codex takes a config with a turn. The user must not think that a
@@ -841,8 +967,11 @@ export class CodexDriver extends Context.Service<CodexDriver, AgentDriver>()(
       CodexDriver,
       CodexDriver.of({
         kind: "codex",
-        defaultConfig: { mode: "workspace" },
+        defaultConfig: { mode: standardMode },
         validateConfig: (config) => Effect.asVoid(validateConfig(config)),
+        modes: offeredModes,
+        listModels: listModels(cli),
+        fallbackModels: [],
         status: status(cli),
         endLeftovers: cli.endLeftovers,
         open: open(cli)

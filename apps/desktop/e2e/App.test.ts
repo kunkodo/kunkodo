@@ -1,0 +1,371 @@
+// The built app, as the engineer runs it: it starts its own Agent Manager on a
+// data directory of the test's own, its page connects, proves the token and
+// reads the session list, and the Agent Manager outlives the app.
+import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
+import { assert, it } from "@effect/vitest"
+import { Effect, type Scope } from "effect"
+import { existsSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { execFileSync } from "node:child_process"
+import {
+  answers,
+  attempt,
+  connect,
+  logOf,
+  openApp,
+  type Place,
+  type RunningApp,
+  stopAgentManager,
+  temporaryPlace,
+  until
+} from "./support/BuiltApp.ts"
+
+/**
+ * A test with a place of its own. Its apps close with its own scope; then the
+ * Agent Manager that they left running is stopped, and the test fails if it
+ * does not stop. When the test itself fails, it is stopped all the same.
+ */
+const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
+  it.live(name, () =>
+    Effect.gen(function* () {
+      const place = yield* temporaryPlace
+      yield* Effect.addFinalizer(() => Effect.ignore(stopAgentManager(place)))
+      yield* Effect.scoped(test(place)).pipe(
+        Effect.tapCause(() =>
+          Effect.sync(() => console.error(`The Agent Manager's log:\n${logOf(place)}`))
+        )
+      )
+      yield* stopAgentManager(place)
+    })
+  )
+
+/** Connected, with the session list read: the sidebar says there is nothing yet. */
+const live = ({ page, shows }: RunningApp) =>
+  until(
+    Effect.zipWith(
+      shows("connection"),
+      attempt("read the sidebar", () => page.getByTestId("session-sidebar").innerText()),
+      (connection, sidebar) => connection === "Connected" && sidebar.includes("No projects yet.")
+    )
+  )
+
+e2e(
+  "starts its Agent Manager, connects with the token, and leaves it running when it quits",
+  (place) =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* answers(place))
+      const opened = yield* openApp(place)
+      yield* live(opened)
+      assert.match(yield* opened.shows("connection-detail"), /^v\d+\.\d+\.\d+/)
+      // Served from its own scheme, never from a file; the routes are in the hash.
+      assert.match(opened.page.url(), /^kunkodo:\/\/app\/(#\/)?$/)
+      // Chromium's sandbox is on unless the test turned it off.
+      const argv = yield* attempt("read the app's arguments", () =>
+        opened.app.evaluate(() => process.argv)
+      )
+      assert.strictEqual(argv.includes("--no-sandbox"), !opened.sandboxed)
+      // Small enough for a laptop beside a terminal, never so small that a
+      // session's transcript has no room.
+      const minimum = yield* attempt("read the window's minimum size", () =>
+        opened.app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0]?.getMinimumSize()
+        )
+      )
+      assert.deepStrictEqual(minimum, [720, 520])
+
+      // Closing the window hides it; the app goes on.
+      yield* attempt("close the window", () =>
+        opened.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close())
+      )
+      const visible = yield* attempt("see the window", () =>
+        opened.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible())
+      )
+      assert.isFalse(visible)
+      assert.strictEqual(yield* opened.shows("connection"), "Connected")
+
+      // Quitting leaves the Agent Manager, which still proves the token.
+      yield* attempt("quit the app", () => opened.app.close())
+      const client = yield* connect(place)
+      assert.strictEqual((yield* client.Health()).status, "ok")
+      // Its cache and its log are in the test's data directory.
+      assert.isTrue(existsSync(join(place.dataRoot, "desktop", "collections.sqlite")))
+      assert.include(logOf(place), "Listening on")
+    })
+)
+
+e2e("connects to the Agent Manager that is already running, and starts no other", (place) =>
+  Effect.gen(function* () {
+    const first = yield* openApp(place)
+    yield* live(first)
+    yield* attempt("quit the app", () => first.app.close())
+    const listening = logOf(place).split("Listening on").length
+
+    const second = yield* openApp(place)
+    yield* live(second)
+    assert.strictEqual(logOf(place).split("Listening on").length, listening)
+  })
+)
+
+e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (place) =>
+  Effect.gen(function* () {
+    const opened = yield* openApp(place)
+    yield* live(opened)
+    const click = (id: string) =>
+      attempt(`choose ${id}`, () =>
+        opened.app.evaluate(
+          ({ Menu }, item) => Menu.getApplicationMenu()?.getMenuItemById(item)?.click(),
+          id
+        )
+      )
+
+    yield* click("stop-agent-manager")
+    yield* until(
+      Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
+    )
+    assert.isFalse(yield* answers(place))
+    // Stopped on purpose: the footer says only that, not that the connection failed.
+    const footer = yield* attempt("read the sidebar's foot", () =>
+      opened.page.getByRole("status", { name: "Connection to the Agent Manager" }).innerText()
+    )
+    assert.notInclude(footer, "Cannot connect")
+
+    yield* click("start-agent-manager")
+    yield* live(opened)
+    assert.isTrue(yield* answers(place))
+
+    // Stopped again, and started from the page's notice: the same start as the menu's.
+    yield* click("stop-agent-manager")
+    yield* until(
+      Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
+    )
+    assert.isFalse(yield* answers(place))
+    yield* attempt("start it from the notice", () =>
+      opened.page.getByRole("button", { name: "Start Agent Manager" }).click({ timeout: 30_000 })
+    )
+    yield* live(opened)
+    assert.isTrue(yield* answers(place))
+  })
+)
+
+e2e("shows the shell: the sidebar, and the projects page that registers a project", (place) =>
+  Effect.gen(function* () {
+    const opened = yield* openApp(place)
+    const { page } = opened
+    yield* live(opened)
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    // Neither agent's CLI is there (`environmentOf`): both are warned about.
+    const warnings = sidebar.getByRole("list", { name: "Agent warnings" })
+    yield* attempt("see the agent warnings", () =>
+      warnings.getByText("Codex is not installed.", { exact: false }).waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("see Claude's warning", () =>
+      warnings.getByText("Claude is not installed.", { exact: false }).waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("open the projects page", () =>
+      sidebar.getByRole("link", { name: "Projects", exact: true }).click()
+    )
+    yield* attempt("see the projects page", () =>
+      page.getByRole("heading", { name: "Projects", level: 1 }).waitFor({ timeout: 30_000 })
+    )
+    assert.strictEqual(page.url(), "kunkodo://app/#/projects")
+
+    // A git repository of the test's own.
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    // As the engineer types: the folder, then into the name field, and a name of their own.
+    yield* attempt("register the project", async () => {
+      await page.getByRole("textbox", { name: "Folder", exact: true }).click()
+      await page.keyboard.type(repository)
+      await page.getByRole("textbox", { name: "Name (optional)", exact: true }).click()
+      await page.keyboard.type("e2e-project")
+      await page.getByRole("button", { name: "Register", exact: true }).click()
+    })
+    yield* attempt("see the project listed by the name typed", () =>
+      page
+        .getByTestId("project-list")
+        .getByText("e2e-project", { exact: true })
+        .waitFor({ timeout: 30_000 })
+    )
+    yield* attempt("see the project in the sidebar", () =>
+      sidebar
+        .getByRole("heading", { name: "e2e-project", exact: true })
+        .waitFor({ timeout: 30_000 })
+    )
+    // A reload keeps the page: the hash holds the route, the scheme serves `/`.
+    yield* attempt("reload the page", () => page.reload())
+    yield* attempt("see the projects page again", () =>
+      page.getByRole("heading", { name: "Projects", level: 1 }).waitFor({ timeout: 30_000 })
+    )
+  })
+)
+
+e2e("chats with Codex in the built renderer under the production CSP", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, fake.environment)
+    yield* live(opened)
+    const { page } = opened
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const manager = yield* connect(place)
+    const project = yield* manager.RegisterProject({ path: repository, name: "Chat project" })
+    yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      title: "Codex chat",
+      checkout: "shared"
+    })
+
+    yield* attempt("open the session and track CSP violations", async () => {
+      await page.evaluate(() => {
+        document.addEventListener("securitypolicyviolation", (event) => {
+          const violations = document.documentElement.dataset.cspViolations ?? ""
+          document.documentElement.dataset.cspViolations = `${violations}${event.effectiveDirective} `
+        })
+      })
+      await page.getByRole("link", { name: /Codex chat/ }).click({ timeout: 30_000 })
+      await page.getByRole("heading", { name: "Codex chat", exact: true }).waitFor()
+    })
+    const send = (prompt: string) =>
+      attempt("send a prompt from the composer", async () => {
+        const box = page.getByRole("textbox", { name: "Prompt" })
+        await box.fill(prompt)
+        await box.press("Enter")
+        // Sent, and in the transcript: the box is empty, and says nothing more.
+        await page.waitForFunction(() => {
+          const form = document.querySelector("form[aria-label='Prompt the agent']")
+          return (
+            form?.querySelector("textarea")?.value === "" &&
+            form.querySelector("[role=status]")?.textContent === ""
+          )
+        })
+      })
+
+    yield* send("say ```ts\nconst answer = 42\n```")
+    yield* attempt("see highlighted Markdown and measured transcript rows", async () => {
+      // The closed fence (a `div`; the streaming one is a plain `pre`, whose text
+      // can be just `const`), once highlighted: until the grammar loads, it
+      // shows a span per line, so only a highlighted block has `const` alone.
+      const code = page.locator("div[data-streamdown=code-block-body]")
+      await code.getByText("const", { exact: true }).waitFor({ state: "visible" })
+      const colors = await code
+        .locator("span")
+        .evaluateAll((spans) => [
+          ...new Set(
+            spans
+              .filter((node) => node.textContent?.trim())
+              .map((node) => getComputedStyle(node).color)
+          )
+        ])
+      assert.isAbove(colors.length, 1)
+      const rows = await page
+        .getByRole("list", { name: "Messages and activity" })
+        .locator("li[data-index]")
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
+      assert.isAbove(rows.length, 1)
+      assert.isAbove(new Set(rows).size, 1)
+    })
+
+    yield* attempt("follow the system theme and start measuring streaming", async () => {
+      await page.emulateMedia({ colorScheme: "dark" })
+      await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
+      await page.emulateMedia({ colorScheme: "light" })
+      await page.waitForFunction(() => !document.documentElement.classList.contains("dark"))
+      await page.evaluate(() => {
+        let since: number | undefined
+        const durations: PerformanceEntry[] = []
+        const performanceObserver = new PerformanceObserver((list) =>
+          durations.push(...list.getEntries())
+        )
+        performanceObserver.observe({ type: "longtask" })
+        const domObserver = new MutationObserver(() => {
+          const blocks = Array.from(document.querySelectorAll("[data-streamdown=code-block-body]"))
+          const block = blocks.find((candidate) => candidate.textContent?.includes("sample999"))
+          if (block?.tagName === "PRE") since ??= performance.now()
+          if (since === undefined || block?.tagName !== "DIV") return
+          const measured = durations.filter((entry) => entry.startTime >= since!)
+          document.documentElement.dataset.streamingMeasurement = JSON.stringify({
+            milliseconds: Math.round(performance.now() - since),
+            longTasks: measured.length,
+            longestMilliseconds: Math.round(Math.max(0, ...measured.map((entry) => entry.duration)))
+          })
+          performanceObserver.disconnect()
+          domObserver.disconnect()
+        })
+        domObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
+      })
+    })
+    yield* send("code")
+    yield* attempt(
+      "render a 1,000-line fence plain while streaming and highlighted once closed",
+      async () => {
+        const block = page
+          .locator("pre[data-streamdown=code-block-body]")
+          .filter({ hasText: "sample999" })
+        await block.waitFor()
+        assert.strictEqual(await block.locator("span").count(), 0)
+        const closed = page
+          .locator("div[data-streamdown=code-block-body]")
+          .filter({ hasText: "sample999" })
+        await closed.getByText("sample999", { exact: true }).waitFor()
+        const measurement = await page.evaluate(
+          () => document.documentElement.dataset.streamingMeasurement
+        )
+        console.info("Streaming code measurement", measurement)
+      }
+    )
+
+    yield* send("edit")
+    yield* attempt("see a highlighted Pierre diff", async () => {
+      await page.locator("summary").filter({ hasText: "Completed" }).last().click()
+      const diff = page.locator("figure").filter({ hasText: "fixture.ts" })
+      await diff.getByText("2", { exact: true }).waitFor()
+      const colors = await diff
+        .locator(".session-diff-token")
+        .evaluateAll((tokens) => new Set(tokens.map((token) => getComputedStyle(token).color)).size)
+      assert.isAbove(colors, 1)
+    })
+
+    yield* send("ask")
+    yield* attempt("answer a Codex question", async () => {
+      await page.getByRole("radio", { name: "Blue Cool" }).check()
+      await page.getByRole("button", { name: "Send answer" }).click()
+      await page.getByText("Confirmed", { exact: true }).waitFor()
+    })
+
+    yield* send("count")
+    yield* send("say that will wait")
+    yield* attempt("observe and cancel the queued prompt", async () => {
+      await page.getByText("You · Waiting for its turn", { exact: true }).waitFor()
+      await page.getByRole("button", { name: "Cancel turn and drop waiting prompts" }).click()
+      await page.getByText("1 waiting prompt was dropped", { exact: true }).waitFor()
+    })
+
+    yield* attempt("verify inline CSS is still refused", async () => {
+      assert.isUndefined(await page.evaluate(() => document.documentElement.dataset.cspViolations))
+      const styles = await page.evaluate(() => {
+        const target = document.createElement("span")
+        target.className = "csp-test-target"
+        const style = document.createElement("style")
+        style.textContent = ".csp-test-target { opacity: 0.17 }"
+        target.setAttribute("style", "letter-spacing: 99px")
+        document.head.append(style)
+        document.body.append(target)
+        const applied = getComputedStyle(target)
+        return { opacity: applied.opacity, spacing: applied.letterSpacing }
+      })
+      assert.deepEqual(styles, { opacity: "1", spacing: "normal" })
+      await page.waitForFunction(() => {
+        const violations = document.documentElement.dataset.cspViolations
+        return violations?.includes("style-src-elem") && violations.includes("style-src-attr")
+      })
+    })
+    assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+  })
+)

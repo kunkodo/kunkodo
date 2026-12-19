@@ -1,8 +1,11 @@
 // What the stores share to write to a session's update log. Only the stores
 // use this: everything else goes through their services.
 import {
+  droppedPromptsNotice,
   PermissionOutcome,
   PermissionRequestId,
+  type QuestionOutcome,
+  QuestionRequestId,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -41,6 +44,14 @@ export const ownTransaction =
       )
     )
 
+// The caller's value as it is now, checked and copied without yielding, so
+// that a later change to the object cannot reach the row, split a request's
+// ids, or swap an answer after it was checked.
+export const snapshot = <S extends Schema.Codec<unknown, string>>(json: S, value: S["Type"]) =>
+  Effect.fromResult(Schema.encodeResult(json)(value)).pipe(
+    Effect.flatMap(Schema.decodeEffect(json))
+  )
+
 /** The prompts a cancel or a close dropped, and the notice that says so. */
 export interface DroppedPrompts {
   /** Oldest first. Their content is in the transcript. */
@@ -57,11 +68,29 @@ export interface CancelledPermission {
 
 const cancelled: PermissionOutcome = { outcome: "cancelled" }
 
-const droppedNotice = (count: number): SessionUpdate => ({
-  sessionUpdate: "notice",
-  severity: "info",
-  title: count === 1 ? "1 waiting prompt was dropped" : `${count} waiting prompts were dropped`
-})
+/**
+ * The updates that announce a change to a session's summary (`SessionSummary`):
+ * its state, its pending requests, its config, title, checkout and
+ * closing. Everything else in a transcript, streamed output above all, leaves
+ * the list of sessions as it is.
+ */
+const listed = new Set<SessionUpdate["sessionUpdate"]>([
+  "state_update",
+  "permission_request",
+  "permission_resolved",
+  "question_request",
+  "question_resolved",
+  "config_option_update",
+  "session_info_update"
+])
+
+/**
+ * The next revision in the list of sessions: one more than the highest so far.
+ * Writes run one at a time, so no two sessions get the same, and a reader that
+ * has seen a revision has seen every change before it.
+ */
+export const nextRevision = (sql: SqlClient.SqlClient) =>
+  sql`(SELECT COALESCE(MAX(revision), 0) + 1 FROM sessions)`
 
 /** Statements on the update log. Each runs in the calling store's transaction. */
 export const makeSessionLog = (sql: SqlClient.SqlClient) => {
@@ -101,10 +130,17 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       `
   })
 
+  const setRevision = SqlSchema.void({
+    Request: SessionId,
+    execute: (sessionId) =>
+      sql`UPDATE sessions SET revision = ${nextRevision(sql)} WHERE id = ${sessionId}`
+  })
+
   /**
    * Gives the update the session's next cursor. A `state_update` also sets the
    * session's state, from the row as stored: the caller's object may have
-   * changed since it was encoded.
+   * changed since it was encoded. An update that changes what a list of
+   * sessions shows gives the session its next revision.
    */
   const append = Effect.fnUntraced(function* (
     sessionId: SessionId,
@@ -117,6 +153,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     if (stored.sessionUpdate === "state_update") {
       yield* setSessionState({ sessionId, state: stored.state, at: timestamp })
     }
+    if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
     return row.value
   })
 
@@ -131,7 +168,9 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       // RETURNING promises no order.
       droppedPrompts: rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId),
       envelopes:
-        rows.length === 0 ? [] : [yield* appendExisting(sessionId, droppedNotice(rows.length), at)]
+        rows.length === 0
+          ? []
+          : [yield* appendExisting(sessionId, droppedPromptsNotice(rows.length), at)]
     }
     return dropped
   })
@@ -187,5 +226,51 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     )
   })
 
-  return { append, appendExisting, dropPrompts, answerPermission, cancelPermissions }
+  const resolveQuestion = SqlSchema.void({
+    Request: Schema.Struct({ id: QuestionRequestId, cursor: SessionUpdateEnvelope.fields.cursor }),
+    execute: ({ id, cursor }) =>
+      sql`UPDATE question_requests SET resolved = ${cursor} WHERE id = ${id}`
+  })
+
+  /** Only for a request this transaction found pending. */
+  const answerQuestion = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    requestId: QuestionRequestId,
+    outcome: QuestionOutcome,
+    now: number
+  ) {
+    const envelope = yield* appendExisting(
+      sessionId,
+      { sessionUpdate: "question_resolved", requestId, outcome },
+      now
+    )
+    yield* resolveQuestion({ id: requestId, cursor: envelope.cursor })
+    return envelope
+  })
+
+  const pendingQuestions = SqlSchema.findAll({
+    Request: SessionId,
+    Result: Schema.Struct({ id: QuestionRequestId }),
+    execute: (sessionId) => sql`
+      SELECT id FROM question_requests WHERE session_id = ${sessionId} AND resolved IS NULL
+      ORDER BY cursor
+    `
+  })
+
+  // Even a request whose content is unreadable can be cancelled.
+  const cancelQuestions = Effect.fnUntraced(function* (sessionId: SessionId, now: number) {
+    return yield* Effect.forEach(yield* pendingQuestions(sessionId), ({ id }) =>
+      answerQuestion(sessionId, id, { outcome: "cancelled" }, now)
+    )
+  })
+
+  return {
+    append,
+    appendExisting,
+    dropPrompts,
+    answerPermission,
+    cancelPermissions,
+    answerQuestion,
+    cancelQuestions
+  }
 }

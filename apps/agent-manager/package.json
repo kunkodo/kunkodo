@@ -1,6 +1,6 @@
 {
   "name": "@kunkodo/agent-manager",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -19,7 +19,6 @@
     "@effect/sql-sqlite-node": "4.2.1",
     "@kunkodo/data-directory": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
-    "@kunkodo/ui": "workspace:*",
     "@modelcontextprotocol/sdk": "1.29.0",
     "effect": "4.2.1",
     "zod": "4.3.6"

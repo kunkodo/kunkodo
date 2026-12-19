@@ -1,0 +1,137 @@
+import { ensureClientToken } from "@kunkodo/data-directory"
+import {
+  type AccessChallenge,
+  accessKey,
+  challengeLifetime,
+  makeNonce,
+  proveServer,
+  verifyClient
+} from "@kunkodo/protocol"
+import { Clock, Context, Duration, Effect, Layer, type Redacted } from "effect"
+import { Mac, SecureRandom } from "effect/crypto"
+import { SqlClient } from "effect/sql"
+import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+
+/**
+ * How many challenges can wait for their proof at a time. Asking for one needs
+ * no token, so anything on this machine can ask for any number: each takes a
+ * few dozen bytes for half a minute, and beyond this many the oldest goes. A
+ * client proves within moments of asking, so to push its challenge out, a
+ * flood has to make this many in that time.
+ */
+const mostChallenges = 1024
+
+export interface AccessOptions {
+  readonly capacity?: number
+  readonly lifetime?: Duration.Input
+}
+
+/**
+ * Lets in the clients that have the client token (client decision 0004), and
+ * shows them that this is the Agent Manager, without the token ever leaving
+ * either of them (`ClientAccess.ts` in `@kunkodo/protocol` has the exchange).
+ *
+ * The token is in a file in the data directory that only the engineer's own
+ * user can read (`@kunkodo/data-directory`), so other users of the machine
+ * cannot connect, which no check of a header can see to. It is taken once, at
+ * the start, and is the same for as long as its file is left alone. Nothing
+ * here logs it or hands it out.
+ */
+export class ClientAccess extends Context.Service<
+  ClientAccess,
+  {
+    /**
+     * Answers a client's nonce with a nonce of its own, and with the proof
+     * that this is the Agent Manager that the client dialled, at `authority`.
+     */
+    readonly challenge: (authority: string, clientNonce: string) => Effect.Effect<AccessChallenge>
+    /**
+     * Whether a client proved that it has the token, over a nonce that was
+     * made here, not too long ago, and has not been presented before. A nonce
+     * is good for one try, whatever comes of it.
+     */
+    readonly admits: (
+      authority: string,
+      presented: { readonly nonce: string; readonly proof: string }
+    ) => Effect.Effect<"admitted" | "unknown" | "wrong">
+  }
+>()("kunkodo/agent-manager/ClientAccess") {
+  /** For a token that is known, as a test's is. Needs a `Mac` and a `SecureRandom`. */
+  static readonly layerWith = (token: Redacted.Redacted<string>, options: AccessOptions = {}) =>
+    Layer.effect(
+      ClientAccess,
+      Effect.gen(function* () {
+        const mac = yield* Mac.Mac
+        const random = yield* SecureRandom.SecureRandom
+        // The token is one that the file may hold, so it makes a key.
+        const key = yield* accessKey(token).pipe(Effect.orDie)
+        const capacity = options.capacity ?? mostChallenges
+        const lifetime =
+          BigInt(Duration.toMillis(options.lifetime ?? challengeLifetime)) * BigInt(1_000_000)
+        // The nonces that wait for their proof, with when each runs out, in the
+        // order in which they were made, which is the order in which they run
+        // out. Gone with the process: a restart ends every exchange.
+        //
+        // By the clock that only runs forward, in nanoseconds. Setting the time
+        // of day back would give a nonce more time, and put those made after
+        // it ahead of it in that order.
+        const waiting = new Map<string, bigint>()
+
+        const challenge = Effect.fn("ClientAccess.challenge")(
+          function* (authority: string, clientNonce: string) {
+            const serverNonce = yield* makeNonce
+            // HMAC with a key that was made for it does not fail.
+            const proof = yield* Effect.orDie(
+              proveServer(key, { authority, clientNonce, serverNonce })
+            )
+            const now = yield* Clock.monotonicTimeNanos
+            for (const [nonce, expires] of waiting) {
+              if (expires > now && waiting.size < capacity) break
+              waiting.delete(nonce)
+            }
+            waiting.set(serverNonce, now + lifetime)
+            return { nonce: serverNonce, proof }
+          },
+          Effect.provideService(Mac.Mac, mac),
+          Effect.provideService(SecureRandom.SecureRandom, random)
+        )
+
+        const admits = Effect.fn("ClientAccess.admits")(
+          function* (
+            authority: string,
+            presented: { readonly nonce: string; readonly proof: string }
+          ) {
+            const expires = waiting.get(presented.nonce)
+            waiting.delete(presented.nonce)
+            if (expires === undefined || expires <= (yield* Clock.monotonicTimeNanos)) {
+              return "unknown" as const
+            }
+            const proved = yield* Effect.orDie(
+              verifyClient(key, { authority, serverNonce: presented.nonce }, presented.proof)
+            )
+            return proved ? ("admitted" as const) : ("wrong" as const)
+          },
+          Effect.provideService(Mac.Mac, mac)
+        )
+
+        return ClientAccess.of({ challenge, admits })
+      })
+    )
+
+  /** Needs the database, a `Mac` and a `SecureRandom`. */
+  static readonly layerNoDeps = Layer.unwrap(
+    Effect.gen(function* () {
+      const { dataDir } = yield* AgentManagerConfig
+      // Only for its lock (`Database.ts`): the one process that holds it writes
+      // the token. A second start by mistake fails there, before it could
+      // replace the token that the first one checks.
+      yield* SqlClient.SqlClient
+      return ClientAccess.layerWith(yield* ensureClientToken(dataDir))
+    })
+  )
+
+  static readonly layer = ClientAccess.layerNoDeps.pipe(
+    Layer.provide(Mac.layerWebCrypto),
+    Layer.provide(SecureRandom.layerWebCrypto)
+  )
+}

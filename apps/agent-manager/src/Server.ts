@@ -1,23 +1,31 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
+import { rpcSubprotocol } from "@kunkodo/protocol"
 import { Context, Effect, Layer } from "effect"
-import { HttpRouter, HttpStaticServer } from "effect/http"
+import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { createServer } from "node:http"
-import { fileURLToPath } from "node:url"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
-import { ConnectionGuard, listenAddress } from "./ConnectionGuard.ts"
+import { ClientAccess } from "./ClientAccess.ts"
+import {
+  ChallengeRoute,
+  ConnectionGuard,
+  listenAddress,
+  SensitiveHeaders
+} from "./ConnectionGuard.ts"
 import { DatabaseLive } from "./Database.ts"
 import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
 import { CodexDriver } from "./drivers/CodexDriver.ts"
 import { Git } from "./Git.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { PlaceholderPage } from "./PlaceholderPage.ts"
 import { Repositories } from "./Repositories.ts"
 import { HideDefects, RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
+import { Shutdown } from "./Shutdown.ts"
 import { StoresLive } from "./Stores.ts"
 import { Worktrees } from "./Worktrees.ts"
 
@@ -29,15 +37,6 @@ const RpcRoutes = RpcServer.layerHttp({
   disableFatalDefects: true
 }).pipe(Layer.provide([RpcHandlersLive, HideDefects.layer, RpcSerialization.layerJson]))
 
-/**
- * The Agent Manager's browser bundle of `packages/ui`, as a single-page app.
- * The build puts it in `dist/public`, next to the server's `dist/server`.
- */
-const UiRoutes = HttpStaticServer.layer({
-  root: fileURLToPath(new URL("../public", import.meta.url)),
-  spa: true
-})
-
 const HttpLive = Layer.unwrap(
   Effect.gen(function* () {
     const { port } = yield* AgentManagerConfig
@@ -47,9 +46,15 @@ const HttpLive = Layer.unwrap(
       // Clients have this long to close their connections when it stops. The
       // agent processes are ended after that.
       gracefulShutdownTimeout: "2 seconds",
-      // A larger message closes its connection. Reading one blocks every
-      // client, and nothing a client sends comes near this.
-      websocket: { maxPayload: 16 * 1024 * 1024 }
+      websocket: {
+        // A larger message closes its connection. Reading one blocks every
+        // client, and nothing a client sends comes near this.
+        maxPayload: 16 * 1024 * 1024,
+        // The answer to the subprotocols that a client offers: the RPC's own
+        // name, without which Chromium and Node end the connection, and never
+        // the one that carries its proof (`ClientAccess.ts` in the protocol).
+        handleProtocols: (offered) => (offered.has(rpcSubprotocol) ? rpcSubprotocol : false)
+      }
     })
   })
 )
@@ -58,7 +63,7 @@ const ServicesLive = SessionManager.layer.pipe(
   Layer.provide([SessionCheckouts.layerNoDeps, SessionSettings.layer]),
   Layer.provide(Worktrees.layerNoDeps),
   Layer.provideMerge(Repositories.layerNoDeps),
-  Layer.provideMerge(Layer.merge(StoresLive, IdGenerator.layer)),
+  Layer.provideMerge(Layer.mergeAll(StoresLive, IdGenerator.layer, ClientAccess.layer)),
   Layer.provide(DatabaseLive)
 )
 
@@ -74,8 +79,8 @@ const ServicesLive = SessionManager.layer.pipe(
  * then the database.
  */
 export const AgentManagerServer = HttpRouter.serve(
-  Layer.mergeAll(ConnectionGuard, RpcRoutes, UiRoutes)
-).pipe(Layer.provide(ServicesLive), Layer.provideMerge(HttpLive))
+  Layer.mergeAll(ConnectionGuard, RpcRoutes, ChallengeRoute, PlaceholderPage)
+).pipe(Layer.provide(ServicesLive), Layer.provideMerge(HttpLive), Layer.provide(SensitiveHeaders))
 
 const driver = <Id>(service: Context.Key<Id, AgentDriver>, layer: Layer.Layer<Id>) =>
   Layer.build(layer).pipe(Effect.map((built) => Context.get(built, service)))
@@ -88,7 +93,12 @@ const DriversLive = Layer.unwrap(
   ]).pipe(Effect.map(AgentDrivers.layer))
 )
 
+/**
+ * What `main.ts` runs. It also gives `Shutdown`, whose request ends the run
+ * (see `main.ts`).
+ */
 export const AgentManagerLive = AgentManagerServer.pipe(
   Layer.provide([DriversLive, Git.layer]),
+  Layer.provideMerge(Shutdown.layer),
   Layer.provide([AgentManagerConfig.layer, NodeServices.layer])
 )

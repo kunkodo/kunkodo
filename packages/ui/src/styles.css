@@ -3,6 +3,8 @@
 @import "./shadcn.css";
 @import "@fontsource-variable/geist";
 
+@source "../node_modules/streamdown/dist/*.js";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -60,10 +62,10 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.53 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: oklch(0.53 0.22 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -84,6 +86,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -126,5 +129,90 @@
   }
   html {
     @apply font-sans;
+  }
+}
+
+/*
+ * Base UI's select and scroll area hide native scrollbars with an inline
+ * <style> element, which the desktop page's Content-Security-Policy refuses.
+ * The app turns those elements off (`CSPProvider`), and the rule is here.
+ */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Shiki's colors are set as DOM style properties by React. */
+.session-diff-token {
+  color: var(--shiki-light, inherit);
+}
+.dark .session-diff-token {
+  color: var(--shiki-dark, inherit);
+}
+
+/*
+ * Streamdown numbers a fence's lines in half the muted grey, 2.1:1 on the
+ * light background and 2.7:1 on the dark one; the whole grey reads.
+ */
+.session-markdown [data-streamdown="code-block-body"] code > span::before {
+  color: var(--muted-foreground);
+}
+
+/*
+ * A link in an agent's message that the desktop cannot open (a relative path,
+ * an anchor, mail) keeps no target, so it must not look like a link either.
+ */
+.session-markdown a:not([href]) {
+  color: inherit;
+  text-decoration: none;
+  cursor: text;
+}
+
+/*
+ * The session header scrolls once it reaches its height limit. While more of
+ * it is below its bottom edge, a shadow below that edge says so, cast onto the
+ * transcript and never over the header's own controls.
+ *
+ * The header is the scroll-state container, and a container query styles only
+ * the container's descendants, so the shadow is a child of the header. It is
+ * absolutely positioned, and its containing block is the frame around the
+ * header (the header itself is not positioned): the header's overflow clips
+ * and scrolls only descendants whose containing block is the header or inside
+ * it, so the shadow is neither clipped nor scrolled, takes no room, and adds
+ * nothing to what scrolls. The frame's stacking order puts the shadow over the
+ * transcript. A browser without scroll-state queries shows no shadow.
+ */
+.session-header-frame {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.session-header-scroll {
+  container-type: scroll-state;
+}
+.session-header-shadow {
+  position: absolute;
+  /* From the header's bottom border, which it redraws, down over the transcript. */
+  top: calc(100% - 1px);
+  right: 0;
+  left: 0;
+  height: calc(0.75rem + 1px);
+  pointer-events: none;
+  visibility: hidden;
+  border-top: 1px solid var(--border);
+  background: linear-gradient(oklch(0 0 0 / 8%), transparent);
+}
+/* Black on the near-black page reads only next to a lighter edge. */
+.dark .session-header-shadow {
+  border-top-color: var(--input);
+  background: linear-gradient(oklch(0 0 0 / 60%), transparent);
+}
+@container scroll-state(scrollable: bottom) {
+  .session-header-shadow {
+    visibility: visible;
   }
 }

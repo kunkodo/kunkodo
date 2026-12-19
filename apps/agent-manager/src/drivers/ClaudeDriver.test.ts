@@ -1,6 +1,5 @@
-import assert from "node:assert/strict"
 import type { CanUseTool, SDKUserMessage, Query } from "@anthropic-ai/claude-agent-sdk"
-import { it } from "@effect/vitest"
+import { assert, it } from "@effect/vitest"
 import { AgentError, SessionId, UserMessageId, type AgentStatus } from "@kunkodo/protocol"
 import { Effect, Exit, Fiber, type Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -9,6 +8,7 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
 import { ownId } from "./NativeIds.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
+import { partialDeepStrictEqual } from "../test/PartialDeepStrictEqual.ts"
 
 const messageId = UserMessageId.make("019bad50-1234-7000-8000-000000000000")
 const turn: DriverTurn = {
@@ -45,7 +45,7 @@ class TestSdk implements ClaudeSdk {
   /** Transcripts of the session on disk, or undefined when they cannot be read. */
   transcripts: number | undefined = 0
   findTranscripts = (_id: string, cwd: string) => {
-    assert.equal(cwd, "/repo")
+    assert.strictEqual(cwd, "/repo")
     return Effect.succeed(this.transcripts)
   }
   options!: Parameters<ClaudeSdk["query"]>[0]["options"]
@@ -143,12 +143,17 @@ class TestSdk implements ClaudeSdk {
       { signal: new AbortController().signal }
     )
   }
-  ask(opts: Partial<Parameters<CanUseTool>[2]> = {}, name = "Bash") {
-    return this.options.canUseTool(
-      name,
-      { command: "ls" },
-      { toolUseID: "tool", requestId: "request", signal: new AbortController().signal, ...opts }
-    )
+  ask(
+    opts: Partial<Parameters<CanUseTool>[2]> = {},
+    name = "Bash",
+    input: Record<string, unknown> = { command: "ls" }
+  ) {
+    return this.options.canUseTool(name, input, {
+      toolUseID: "tool",
+      requestId: "request",
+      signal: new AbortController().signal,
+      ...opts
+    })
   }
 }
 
@@ -170,14 +175,14 @@ test("uses the installed executable, sends context by hook and reuses one query"
     yield* Effect.scoped(
       Effect.gen(function* () {
         const session = yield* driver.open(openOptions)
-        assert.partialDeepStrictEqual(sdk.options, {
+        partialDeepStrictEqual(sdk.options, {
           pathToClaudeCodeExecutable: status.path,
           settingSources: ["user", "project", "local"],
           permissionMode: "default",
           includePartialMessages: true
         })
         yield* session.startTurn(turn)
-        assert.partialDeepStrictEqual((yield* sdk.received(1))[0], {
+        partialDeepStrictEqual((yield* sdk.received(1))[0], {
           uuid: messageId,
           origin: { kind: "human" },
           message: {
@@ -188,36 +193,75 @@ test("uses the installed executable, sends context by hook and reuses one query"
           }
         })
         const context = yield* Effect.promise(() => sdk.hook())
-        assert.partialDeepStrictEqual(context, {
+        partialDeepStrictEqual(context, {
           hookSpecificOutput: {
             additionalContext:
               "This notice is from the Kunkodo Agent Manager, not from the user: restarted"
           }
         })
         sdk.output.enqueue({ ...ok, session_id: "first-id" })
-        assert.deepEqual((yield* untilEnd(session))[0], {
+        assert.deepStrictEqual((yield* untilEnd(session))[0], {
           type: "native_session_id",
           nativeSessionId: "first-id"
         })
         const next = { model: "sonnet", mode: "plan" }
-        assert.deepEqual(yield* session.setConfig(next), next)
+        assert.deepStrictEqual(yield* session.setConfig(next), next)
         yield* session.startTurn(turn)
         sdk.output.enqueue({ ...ok, session_id: "second-id" })
-        assert.deepEqual((yield* untilEnd(session)).slice(0, 3), [
+        assert.deepStrictEqual((yield* untilEnd(session)).slice(0, 3), [
           { type: "config_changed", config: { model: "sonnet", mode: "default" } },
           { type: "config_changed", config: next },
           { type: "native_session_id", nativeSessionId: "second-id" }
         ])
-        assert.equal((yield* sdk.received(2)).length, 2)
+        assert.strictEqual((yield* sdk.received(2)).length, 2)
       })
     )
-    assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
+    assert.deepStrictEqual(sdk.calls, ["query", "sonnet", "plan", "close"])
+  }))
+
+test("lists the modes it takes, and says which of them loosen permissions", (_, driver) =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(
+      driver.modes.map(({ id, loosens }) => [id, loosens]),
+      [
+        ["default", false],
+        ["acceptEdits", true],
+        // Where there is an `auto` mode, the classifier lets commands run.
+        ["plan", true],
+        // It refuses what the engineer's own rules do not allow.
+        ["dontAsk", false],
+        ["auto", true],
+        ["bypassPermissions", true]
+      ]
+    )
+    for (const { id, name, description } of driver.modes) {
+      assert.strictEqual(yield* driver.validateConfig({ mode: id }), undefined)
+      assert.ok(name && description, id)
+      // No promise that the engineer is asked: their own rules and hooks can
+      // allow a call in every mode that asks (decision 0017).
+      assert.notMatch(description, /\b(each|every|always|nothing|anything)\b/i, id)
+    }
+    for (const id of ["default", "acceptEdits", "dontAsk"]) {
+      const mode = driver.modes.find((offered) => offered.id === id)
+      assert.match(mode?.description ?? "", /[Yy]our own Claude Code rules (and|or) hooks/, id)
+    }
+    // What a session gets when nobody chose: a mode that asks.
+    assert.strictEqual(driver.defaultConfig.mode, "default")
+    assert.deepStrictEqual(
+      driver.fallbackModels.map(({ id }) => id),
+      ["sonnet", "opus", "haiku"]
+    )
+    for (const { id } of driver.fallbackModels)
+      assert.strictEqual(yield* driver.validateConfig({ mode: "default", model: id }), undefined)
   }))
 
 test("rejects unknown modes and broken model names before control requests", (_, driver) =>
   Effect.gen(function* () {
-    assert.equal((yield* Effect.flip(driver.validateConfig({ mode: "yolo" }))).configId, "mode")
-    assert.equal(
+    assert.strictEqual(
+      (yield* Effect.flip(driver.validateConfig({ mode: "yolo" }))).configId,
+      "mode"
+    )
+    assert.strictEqual(
       (yield* Effect.flip(driver.validateConfig({ mode: "default", model: " " }))).configId,
       "model"
     )
@@ -231,9 +275,9 @@ test("checks presence, version and login before spawning", (sdk, driver) =>
       [{ ...status, loggedIn: false }, "AgentNotLoggedIn"]
     ] as const) {
       sdk.status = Effect.succeed<AgentStatus>(info)
-      assert.equal((yield* Effect.flip(driver.open(openOptions)))._tag, tag)
+      assert.strictEqual((yield* Effect.flip(driver.open(openOptions)))._tag, tag)
     }
-    assert.deepEqual(sdk.calls, [])
+    assert.deepStrictEqual(sdk.calls, [])
   }))
 
 // What the CLI does when it cannot resume: the handshake fails, then a last
@@ -247,6 +291,17 @@ const refuse = (sdk: TestSdk, message: string, result?: Schema.JsonObject) => {
 }
 const missing = "No conversation found with session ID: secret-id"
 const resume = { ...openOptions, nativeSessionId: "secret-id" }
+
+test("names no model for a new session, and gives a resumed one the model it was on", (sdk, driver) =>
+  Effect.gen(function* () {
+    // A first start: Claude Code takes its own (the engineer's setting).
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.ok(!("model" in sdk.options))
+    // The process after: the model the session's config kept.
+    yield* Effect.scoped(driver.open({ ...resume, config: { mode: "default", model: "opus" } }))
+    assert.strictEqual(sdk.options.resume, "secret-id")
+    assert.strictEqual(sdk.options.model, "opus")
+  }))
 
 test("tells a lost conversation from every other failure to resume", (sdk, driver) =>
   Effect.gen(function* () {
@@ -263,11 +318,11 @@ test("tells a lost conversation from every other failure to resume", (sdk, drive
       sdk.calls = []
       refuse(sdk, message, result)
       const error = yield* Effect.flip(Effect.scoped(driver.open(resume)))
-      assert.equal(error._tag, tag, message)
+      assert.strictEqual(error._tag, tag, message)
       assert.ok(!JSON.stringify(error).includes("secret-id"))
-      assert.equal(sdk.options.resume, "secret-id")
+      assert.strictEqual(sdk.options.resume, "secret-id")
       // One attempt, and its process is ended. The manager decides what next.
-      assert.deepEqual(sdk.calls, ["query", "close"])
+      assert.deepStrictEqual(sdk.calls, ["query", "close"])
     }
   }))
 
@@ -281,7 +336,7 @@ test("a conversation that is on disk, or out of reach, is not lost", (sdk, drive
       sdk.transcripts = transcripts
       refuse(sdk, missing, { startup_failure_reason: "resume_target_not_found" })
       const error = yield* Effect.flip(driver.open(resume))
-      assert.equal(error._tag, "AgentError")
+      assert.strictEqual(error._tag, "AgentError")
       assert.match("message" in error ? error.message : "", message)
       assert.ok(!JSON.stringify(error).includes("secret-id"))
     }
@@ -290,7 +345,7 @@ test("a conversation that is on disk, or out of reach, is not lost", (sdk, drive
 test("a new session cannot be lost", (sdk, driver) =>
   Effect.gen(function* () {
     refuse(sdk, missing, { startup_failure_reason: "resume_target_not_found" })
-    assert.equal((yield* Effect.flip(driver.open(openOptions)))._tag, "AgentError")
+    assert.strictEqual((yield* Effect.flip(driver.open(openOptions)))._tag, "AgentError")
   }))
 
 test("a CLI that hangs while resuming keeps the session", (sdk, driver) =>
@@ -300,8 +355,8 @@ test("a CLI that hangs while resuming keeps the session", (sdk, driver) =>
       startImmediately: true
     })
     yield* TestClock.adjust("70 seconds")
-    assert.equal((yield* Fiber.join(opening))._tag, "AgentError")
-    assert.deepEqual(sdk.calls, ["query", "close"])
+    assert.strictEqual((yield* Fiber.join(opening))._tag, "AgentError")
+    assert.deepStrictEqual(sdk.calls, ["query", "close"])
   }))
 
 test("streams text and thoughts once, handles config and hides native ids", (sdk, driver) =>
@@ -343,16 +398,19 @@ test("streams text and thoughts once, handles config and hides native ids", (sdk
     sdk.output.enqueue({ type: "future" })
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.deepEqual(events[1], { type: "config_changed", config: { mode: "plan", model: "opus" } })
+    assert.deepStrictEqual(events[1], {
+      type: "config_changed",
+      config: { mode: "plan", model: "opus" }
+    })
     assert.ok(!JSON.stringify(events.slice(1)).includes("secret-id"))
-    assert.partialDeepStrictEqual(
+    partialDeepStrictEqual(
       events.slice(2, 5),
       ["why", "he", "llo"].map((text) => ({ update: { content: { text } } }))
     )
-    assert.partialDeepStrictEqual(events[5], {
+    partialDeepStrictEqual(events[5], {
       update: { kind: "execute", rawInput: { command: "echo [session]" } }
     })
-    assert.partialDeepStrictEqual(events[6], {
+    partialDeepStrictEqual(events[6], {
       update: { status: "completed", rawOutput: "[session]" }
     })
   }))
@@ -378,8 +436,8 @@ test("an interrupt racing a natural result wins once, even before its receipt", 
     )
     receipt.resolve(undefined)
     yield* Fiber.join(fiber)
-    assert.deepEqual(events, [{ type: "turn_ended", stopReason: "cancelled" }])
-    assert.deepEqual(sdk.calls, ["query", "interrupt"])
+    assert.deepStrictEqual(events, [{ type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepStrictEqual(sdk.calls, ["query", "interrupt"])
   }))
 
 test("exit during a turn emits its error then fails the stream", (sdk, driver) =>
@@ -392,10 +450,10 @@ test("exit during a turn emits its error then fails the stream", (sdk, driver) =
       Stream.runForEach(session.events, (e) => Effect.sync(() => events.push(e)))
     )
     assert.ok(!error.message.includes("raw"))
-    assert.partialDeepStrictEqual(events, [
+    partialDeepStrictEqual(events, [
       { type: "turn_ended", stopReason: "error", error: { code: 1 } }
     ])
-    assert.equal((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
+    assert.strictEqual((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
   }))
 
 test("interrupt withdraws pending permission, rejects late approval and cancels the turn", (sdk, driver) =>
@@ -410,14 +468,14 @@ test("interrupt withdraws pending permission, rejects late approval and cancels 
     yield* session.interrupt
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.partialDeepStrictEqual(events, [
+    partialDeepStrictEqual(events, [
       { type: "permission_requested" },
       { type: "permission_withdrawn", toolCallId: ownId("tool") },
       { type: "turn_ended", stopReason: "cancelled" }
     ])
     if (events[0]?.type === "permission_requested")
       yield* events[0].answer({ outcome: "selected", optionId: "allow_once" })
-    assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+    partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
   }))
 
 test("interruption during initialization closes the partially opened process", (sdk, driver) =>
@@ -426,7 +484,7 @@ test("interruption during initialization closes the partially opened process", (
     sdk.initialize = () => pending.promise
     const opening = yield* Effect.forkChild(driver.open(openOptions), { startImmediately: true })
     yield* Fiber.interrupt(opening)
-    assert.deepEqual(sdk.calls, ["query", "close"])
+    assert.deepStrictEqual(sdk.calls, ["query", "close"])
     pending.resolve({})
   }))
 
@@ -443,17 +501,17 @@ test("an interrupt that overtakes its prompt is repeated when the turn starts", 
       event: { type: "message_start", message: { id: "a" } }
     })
     sdk.output.enqueue(ok)
-    assert.deepEqual((yield* untilEnd(session)).at(-1), {
+    assert.deepStrictEqual((yield* untilEnd(session)).at(-1), {
       type: "turn_ended",
       stopReason: "cancelled"
     })
-    assert.deepEqual(sdk.calls, ["query", ...Array.from({ length: 4 }, () => "interrupt")])
+    assert.deepStrictEqual(sdk.calls, ["query", ...Array.from({ length: 4 }, () => "interrupt")])
     // A turn nobody cancelled is left alone.
     yield* startUnsaid(sdk, session)
     sdk.output.enqueue({ type: "system", subtype: "init" })
     sdk.output.enqueue(ok)
-    assert.partialDeepStrictEqual((yield* untilEnd(session)).at(-1), { stopReason: "end_turn" })
-    assert.equal(sdk.calls.length, 5)
+    partialDeepStrictEqual((yield* untilEnd(session)).at(-1), { stopReason: "end_turn" })
+    assert.strictEqual(sdk.calls.length, 5)
   }))
 
 test("a CLI that does not answer an interrupt ends the turn and fails the stream", (sdk, driver) =>
@@ -465,12 +523,15 @@ test("a CLI that does not answer an interrupt ends the turn and fails the stream
       startImmediately: true
     })
     yield* TestClock.adjust("15 seconds")
-    assert.equal((yield* Fiber.join(stopping))._tag, "AgentError")
+    assert.strictEqual((yield* Fiber.join(stopping))._tag, "AgentError")
     const events: unknown[] = []
     yield* Effect.flip(
       Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event)))
     )
-    assert.deepEqual(events, [{ type: "retired" }, { type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepStrictEqual(events, [
+      { type: "retired" },
+      { type: "turn_ended", stopReason: "cancelled" }
+    ])
   }))
 
 test("giving up on an interrupt request does not end the process", (sdk, driver) =>
@@ -480,8 +541,10 @@ test("giving up on an interrupt request does not end the process", (sdk, driver)
     sdk.interrupt = () => new Promise(() => {})
     yield* Fiber.interrupt(yield* Effect.forkChild(session.interrupt, { startImmediately: true }))
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "cancelled" }])
-    assert.deepEqual(sdk.calls, ["query"])
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "cancelled" }
+    ])
+    assert.deepStrictEqual(sdk.calls, ["query"])
   }))
 
 test("the result of a turn the CLI started itself does not end the user's turn", (sdk, driver) =>
@@ -501,14 +564,14 @@ test("the result of a turn the CLI started itself does not end the user's turn",
       user_message_uuid: "another",
       user_message_uuids: [messageId, "another"]
     })
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+    partialDeepStrictEqual(yield* untilEnd(session), [
       { update: { content: { text: "mine" } } },
       { type: "turn_ended", stopReason: "end_turn" }
     ])
     // A result that names no message, such as a fatal error, does end it.
     yield* startUnsaid(sdk, session)
     sdk.output.enqueue({ type: "result", subtype: "error_during_execution", is_error: true })
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [{ stopReason: "error" }])
+    partialDeepStrictEqual(yield* untilEnd(session), [{ stopReason: "error" }])
   }))
 
 test("context waits for a prompt that runs the hook", (sdk, driver) =>
@@ -532,7 +595,7 @@ test("context waits for a prompt that runs the hook", (sdk, driver) =>
       catch: sdkFailure
     })
     assert.match(JSON.stringify(yield* deliver), /not from the user: restarted/)
-    assert.deepEqual(yield* deliver, {})
+    assert.deepStrictEqual(yield* deliver, {})
   }))
 
 test("a config change that half fails is reported and can be retried", (sdk, driver) =>
@@ -540,21 +603,21 @@ test("a config change that half fails is reported and can be retried", (sdk, dri
     const session = yield* driver.open(openOptions)
     sdk.setMode = async () => Promise.reject(new Error("refused"))
     const next = { model: "sonnet", mode: "plan" }
-    assert.equal((yield* Effect.flip(session.setConfig(next)))._tag, "AgentError")
+    assert.strictEqual((yield* Effect.flip(session.setConfig(next)))._tag, "AgentError")
     const first = yield* Stream.runCollect(Stream.take(session.events, 1))
-    assert.deepEqual(first, [
+    assert.deepStrictEqual(first, [
       { type: "config_changed", config: { model: "sonnet", mode: "default" } }
     ])
     sdk.setMode = async () => ({ mode: "plan" })
     yield* session.setConfig(next)
-    assert.deepEqual(sdk.calls, ["query", "sonnet", "plan", "plan"])
+    assert.deepStrictEqual(sdk.calls, ["query", "sonnet", "plan", "plan"])
   }))
 
 test("returns the mode the CLI is in, not the one it was asked for", (sdk, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
     sdk.setMode = async () => ({ mode: "acceptEdits" })
-    assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "acceptEdits" })
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "plan" }), { mode: "acceptEdits" })
   }))
 
 test("says nothing of a change that lands after the process was given up", (sdk, driver) =>
@@ -566,10 +629,10 @@ test("says nothing of a change that lands after the process was given up", (sdk,
       startImmediately: true
     })
     yield* TestClock.adjust("15 seconds")
-    assert.equal((yield* Fiber.join(change))._tag, "AgentError")
+    assert.strictEqual((yield* Fiber.join(change))._tag, "AgentError")
     reply.resolve({ mode: "plan" })
     yield* settle
-    assert.deepEqual((yield* untilFailure(session)).events, [])
+    assert.deepStrictEqual((yield* untilFailure(session)).events, [])
   }))
 
 test("a message from before a change was confirmed does not undo it", (sdk, driver) =>
@@ -579,10 +642,10 @@ test("a message from before a change was confirmed does not undo it", (sdk, driv
       sdk.output.enqueue({ type: "system", subtype: "status", permissionMode: "default" })
       return { mode }
     }
-    assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
     // So this is a change, and not skipped as one that is in effect.
     yield* session.setConfig({ mode: "default" })
-    assert.deepEqual(sdk.calls, ["query", "plan", "default"])
+    assert.deepStrictEqual(sdk.calls, ["query", "plan", "default"])
   }))
 
 test("a change ends in the mode the CLI named last, whatever is handled first", (sdk, driver) =>
@@ -622,11 +685,15 @@ test("a change ends in the mode the CLI named last, whatever is handled first", 
             event.type === "config_changed" ? [event.config.mode] : []
           )
           // Restoring can take the driver more than this one change.
-          assert.equal(modes.at(-1) ?? "plan", actual, which)
+          assert.strictEqual(modes.at(-1) ?? "plan", actual, which)
           // Only the user's choice leads there, and what the CLI says after it
           // has confirmed that may lead away again.
-          assert.equal(actual === "auto", to === "auto" && (after ?? "auto") === "auto", which)
-          assert.equal(taken.mode, actual, which)
+          assert.strictEqual(
+            actual === "auto",
+            to === "auto" && (after ?? "auto") === "auto",
+            which
+          )
+          assert.strictEqual(taken.mode, actual, which)
         }
   }))
 
@@ -634,8 +701,8 @@ test("gives up a process whose answer to a change never showed in its output", (
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
     sdk.said = () => {}
-    assert.equal((yield* Effect.flip(session.setConfig({ mode: "plan" })))._tag, "AgentError")
-    assert.deepEqual((yield* untilFailure(session)).events, [])
+    assert.strictEqual((yield* Effect.flip(session.setConfig({ mode: "plan" })))._tag, "AgentError")
+    assert.deepStrictEqual((yield* untilFailure(session)).events, [])
   }))
 
 test("knows the default mode by its other name", (sdk, driver) =>
@@ -649,16 +716,16 @@ test("knows the default mode by its other name", (sdk, driver) =>
       sdk.said = () => {}
       return { mode: "default" }
     }
-    assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
     yield* session.startTurn(turn)
     sdk.reports("manual")
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [
+    assert.deepStrictEqual(yield* untilEnd(session), [
       { type: "config_changed", config: { mode: "plan" } },
       { type: "config_changed", config: { mode: "default" } },
       { type: "turn_ended", stopReason: "end_turn" }
     ])
-    assert.deepEqual(sdk.calls, ["query", "plan", "default"])
+    assert.deepStrictEqual(sdk.calls, ["query", "plan", "default"])
   }))
 
 test("a report that follows a hook's counts, not what the hook said", (sdk, driver) =>
@@ -669,7 +736,7 @@ test("a report that follows a hook's counts, not what the hook said", (sdk, driv
     sdk.reports("acceptEdits")
     yield* Effect.promise(() => hook)
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [
+    assert.deepStrictEqual(yield* untilEnd(session), [
       { type: "config_changed", config: { mode: "plan" } },
       { type: "config_changed", config: { mode: "acceptEdits" } },
       { type: "turn_ended", stopReason: "end_turn" }
@@ -686,17 +753,17 @@ test("a mode that is not offered, reported during a change, is set back after it
     })
     sdk.output.enqueue({ type: "system", subtype: "status", permissionMode: "auto" })
     yield* settle
-    assert.deepEqual(sdk.calls, ["query", "opus"])
+    assert.deepStrictEqual(sdk.calls, ["query", "opus"])
     reply.resolve()
-    assert.deepEqual(yield* Fiber.join(change), { mode: "default", model: "opus" })
-    assert.deepEqual(sdk.calls, ["query", "opus", "default"])
+    assert.deepStrictEqual(yield* Fiber.join(change), { mode: "default", model: "opus" })
+    assert.deepStrictEqual(sdk.calls, ["query", "opus", "default"])
     // What a change itself is answered with counts as a report too.
     sdk.setMode = async (mode) => ({ mode: mode === "plan" ? "auto" : mode })
-    assert.deepEqual(yield* session.setConfig({ mode: "plan", model: "opus" }), {
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "plan", model: "opus" }), {
       mode: "default",
       model: "opus"
     })
-    assert.deepEqual(sdk.calls.slice(3), ["plan", "default"])
+    assert.deepStrictEqual(sdk.calls.slice(3), ["plan", "default"])
   }))
 
 // ── The modes that only the user chooses ────────────────────────────────────
@@ -725,22 +792,24 @@ const noticed = (events: ReadonlyArray<DriverEvent>) =>
 test("takes the modes that ask nobody when the user chooses them", (sdk, driver) =>
   Effect.gen(function* () {
     for (const mode of unasked) {
-      assert.equal(yield* driver.validateConfig({ mode }), undefined)
+      assert.strictEqual(yield* driver.validateConfig({ mode }), undefined)
       // By the config that a session starts with.
       const session = yield* driver.open({ ...openOptions, config: { mode } })
-      assert.equal(sdk.options.permissionMode, mode)
+      assert.strictEqual(sdk.options.permissionMode, mode)
       yield* session.startTurn(turn)
       sdk.output.enqueue({ type: "system", subtype: "init", permissionMode: mode })
       sdk.output.enqueue(ok)
-      assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+      assert.deepStrictEqual(yield* untilEnd(session), [
+        { type: "turn_ended", stopReason: "end_turn" }
+      ])
       // And back, at once.
-      assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
-      assert.deepEqual(yield* session.setConfig({ mode }), { mode })
+      assert.deepStrictEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+      assert.deepStrictEqual(yield* session.setConfig({ mode }), { mode })
       yield* session.startTurn(turn)
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual(configs(events), ["default", mode])
-      assert.equal(events.length, 3)
+      assert.deepStrictEqual(configs(events), ["default", mode])
+      assert.strictEqual(events.length, 3)
     }
   }))
 
@@ -758,9 +827,9 @@ test("a mode that asks nobody is undone when the user did not choose it", (sdk, 
           else sdk.output.enqueue({ type: "system", subtype: how, permissionMode: mode })
           sdk.output.enqueue(ok)
           const events = yield* untilEnd(session)
-          assert.deepEqual(sdk.calls, [from], which)
-          assert.deepEqual(configs(events), [], which)
-          assert.deepEqual(noticed(events), [
+          assert.deepStrictEqual(sdk.calls, [from], which)
+          assert.deepStrictEqual(configs(events), [], which)
+          assert.deepStrictEqual(noticed(events), [
             `Claude Code switched to the permission mode "${mode}", which you did not choose. It is back in "${from}".`
           ])
         }
@@ -776,8 +845,8 @@ test("a choice counts once: what comes after it is undone", (sdk, driver) =>
       sdk.reports(mode)
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.equal(configs(events).at(-1), "default")
-      assert.equal(noticed(events).length, 1)
+      assert.strictEqual(configs(events).at(-1), "default")
+      assert.strictEqual(noticed(events).length, 1)
       // Nor does a choice count that the CLI refused.
       refusing(sdk, { [mode]: disabled(mode) })
       yield* Effect.flip(session.setConfig({ mode }))
@@ -786,7 +855,7 @@ test("a choice counts once: what comes after it is undone", (sdk, driver) =>
       sdk.reports(mode)
       sdk.output.enqueue(ok)
       const after = yield* untilEnd(session)
-      assert.deepEqual([configs(after), noticed(after).length], [[], 1])
+      assert.deepStrictEqual([configs(after), noticed(after).length], [[], 1])
     }
   }))
 
@@ -797,7 +866,7 @@ test("only a process that is opened for full access may go there", (sdk, driver)
       assert.ok(!("allowDangerouslySkipPermissions" in sdk.options), mode)
     }
     yield* driver.open({ ...openOptions, config: { mode: "bypassPermissions" } })
-    assert.equal(sdk.options.allowDangerouslySkipPermissions, true)
+    assert.strictEqual(sdk.options.allowDangerouslySkipPermissions, true)
   }))
 
 test("a change to full access waits for a new process", (sdk, driver) =>
@@ -806,30 +875,30 @@ test("a change to full access waits for a new process", (sdk, driver) =>
     refusing(sdk, { bypassPermissions: notLaunched })
     const session = yield* driver.open(openOptions)
     yield* session.startTurn(turn)
-    assert.deepEqual(yield* session.setConfig(full), full)
-    assert.deepEqual(yield* session.setConfig(full), full)
+    assert.deepStrictEqual(yield* session.setConfig(full), full)
+    assert.deepStrictEqual(yield* session.setConfig(full), full)
     // The running turn goes on in the mode it has, and this is not news.
     sdk.reports("default")
     sdk.output.enqueue(says("still here"))
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.deepEqual(
+    assert.deepStrictEqual(
       events.map((e) => e.type),
       ["config_changed", "retired", "update", "update", "turn_ended"]
     )
-    assert.deepEqual([configs(events), texts(events)], [[full.mode], ["still here"]])
-    assert.deepEqual(noticed(events), ["The change applies from the next turn"])
+    assert.deepStrictEqual([configs(events), texts(events)], [[full.mode], ["still here"]])
+    assert.deepStrictEqual(noticed(events), ["The change applies from the next turn"])
     assert.match((yield* Effect.flip(session.startTurn(turn))).message, /new process/)
-    assert.equal(sdk.inputs.length, 1)
+    assert.strictEqual(sdk.inputs.length, 1)
     // The user thinks again. The process stays retired.
-    assert.deepEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
-    assert.deepEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
-    assert.deepEqual(yield* session.setConfig(full), full)
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "default" }), { mode: "default" })
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "plan" }), { mode: "plan" })
+    assert.deepStrictEqual(yield* session.setConfig(full), full)
     yield* Effect.flip(session.startTurn(turn))
     sdk.output.close()
     const rest = (yield* untilFailure(session)).events
-    assert.deepEqual(configs(rest), ["default", "plan", full.mode])
-    assert.equal(rest.length, 3)
+    assert.deepStrictEqual(configs(rest), ["default", "plan", full.mode])
+    assert.strictEqual(rest.length, 3)
   }))
 
 test("keeps the mode when the next one is ruled out, and says so in fixed words", (sdk, driver) =>
@@ -844,7 +913,9 @@ test("keeps the mode when the next one is ruled out, and says so in fixed words"
     }
     yield* session.startTurn(turn)
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 test("returns the mode that is left when a new model rules out the old one", (sdk, driver) =>
@@ -852,8 +923,8 @@ test("returns the mode that is left when a new model rules out the old one", (sd
     const session = yield* driver.open({ ...openOptions, config: { mode: "auto" } })
     sdk.setModel = async () => sdk.reports("default")
     const kept = { mode: "default", model: "old" }
-    assert.deepEqual(yield* session.setConfig({ mode: "auto", model: "old" }), kept)
-    assert.deepEqual(sdk.calls, ["query", "old"])
+    assert.deepStrictEqual(yield* session.setConfig({ mode: "auto", model: "old" }), kept)
+    assert.deepStrictEqual(sdk.calls, ["query", "old"])
   }))
 
 test("does not open in a mode that is ruled out, and says so in fixed words", (sdk, driver) =>
@@ -867,7 +938,7 @@ test("does not open in a mode that is ruled out, and says so in fixed words", (s
         const error = yield* Effect.flip(driver.open({ ...openOptions, config: { mode } }))
         assert.ok(error._tag === "AgentError")
         assert.match(error.message, /does not allow .* here\..*Choose another mode/)
-        assert.equal(sdk.calls.at(-1), "close")
+        assert.strictEqual(sdk.calls.at(-1), "close")
       }
   }))
 
@@ -888,7 +959,7 @@ test("says that full access does not start as root", (sdk, driver) =>
       process.getuid = () => uid
       const error = yield* Effect.flip(driver.open({ ...openOptions, config: { mode } }))
       assert.ok(error._tag === "AgentError")
-      assert.equal(error.message.includes("as root"), says)
+      assert.strictEqual(error.message.includes("as root"), says)
     }
   }))
 
@@ -923,18 +994,18 @@ test("a plan's mode is asked for once the CLI has left plan mode", (sdk, driver)
       const { answer, request } = yield* submitPlan(sdk, session)
       sdk.calls = []
       yield* request.answer({ outcome: "selected", optionId: mode })
-      assert.deepEqual(yield* Fiber.join(answer), approval)
+      assert.deepStrictEqual<unknown>(yield* Fiber.join(answer), approval)
       // The CLI can put the approval's mode in the place of one asked for now.
       sdk.reports("default")
       yield* settle
-      assert.deepEqual(sdk.calls, [])
+      assert.deepStrictEqual(sdk.calls, [])
       leavePlan(sdk, "default")
       yield* settle
-      assert.deepEqual(sdk.calls, [mode])
+      assert.deepStrictEqual(sdk.calls, [mode])
       sdk.reports(mode)
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual(
+      assert.deepStrictEqual(
         [configs(events), noticed(events)],
         [mode === "default" ? [mode] : ["default", mode], []]
       )
@@ -957,7 +1028,7 @@ test("stays in the mode that asks when a plan's other one is ruled out, and says
       yield* settle
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual([configs(events), noticed(events)], [["default"], [title]])
+      assert.deepStrictEqual([configs(events), noticed(events)], [["default"], [title]])
       assert.match(JSON.stringify(events), /asks before each edit and command instead/)
       assert.ok(!JSON.stringify(events).includes("Cannot set"))
       refusing(sdk, {})
@@ -972,8 +1043,8 @@ test("stays in the mode that asks when a plan's other one is ruled out, and says
     yield* settle
     yield* TestClock.adjust("15 seconds")
     const { events } = yield* untilFailure(session)
-    assert.deepEqual(configs(events), ["default"])
-    assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+    assert.deepStrictEqual(configs(events), ["default"])
+    partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
   }))
 
 test("asks for no mode after a plan whose approval did not go through", (sdk, driver) =>
@@ -987,8 +1058,8 @@ test("asks for no mode after a plan whose approval did not go through", (sdk, dr
     sdk.output.enqueue({ type: "user", message: { content } })
     yield* settle
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), [])
-    assert.deepEqual(sdk.calls, [])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), [])
+    assert.deepStrictEqual(sdk.calls, [])
   }))
 
 test("approving a plan into one mode allows no other", (sdk, driver) =>
@@ -1008,7 +1079,7 @@ test("approving a plan into one mode allows no other", (sdk, driver) =>
       sdk.reports(then)
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.equal(configs(events).at(-1) ?? "plan", kept)
+      assert.strictEqual(configs(events).at(-1) ?? "plan", kept)
       assert.match(noticed(events).join(), new RegExp(`"${then}", which you did not.*"${kept}"`))
     }
   }))
@@ -1029,19 +1100,19 @@ test("offers full access after a plan only where the session came from it", (sdk
     })
     const always = ["default", "acceptEdits", "auto"]
     const toPlan = Effect.sync(() => sdk.reports("plan"))
-    assert.deepEqual(yield* offered(yield* openIn(driver, "plan")), always)
-    assert.deepEqual(yield* offered(yield* openIn(driver, "default"), toPlan), always)
+    assert.deepStrictEqual(yield* offered(yield* openIn(driver, "plan")), always)
+    assert.deepStrictEqual(yield* offered(yield* openIn(driver, "default"), toPlan), always)
 
     const full = yield* openIn(driver, "bypassPermissions")
     yield* full.setConfig({ mode: "plan" })
-    assert.deepEqual(yield* offered(full), [...always, "bypassPermissions"])
+    assert.deepStrictEqual(yield* offered(full), [...always, "bypassPermissions"])
     // It was in another mode since.
     yield* full.setConfig({ mode: "default" })
     yield* full.setConfig({ mode: "plan" })
-    assert.deepEqual(yield* offered(full), always)
+    assert.deepStrictEqual(yield* offered(full), always)
     // Also when Claude went to plan mode by itself.
     const itself = yield* openIn(driver, "bypassPermissions")
-    assert.deepEqual(yield* offered(itself, toPlan), [...always, "bypassPermissions"])
+    assert.deepStrictEqual(yield* offered(itself, toPlan), [...always, "bypassPermissions"])
   }))
 
 test("refuses a model that plans with another, and says so when the settings have it", (sdk, driver) =>
@@ -1049,11 +1120,18 @@ test("refuses a model that plans with another, and says so when the settings hav
     const session = yield* driver.open(openOptions)
     for (const model of ["opusplan", "OpusPlan", " opusplan ", "opusplan[1m]", "OPUSPLAN [1M]"]) {
       const config = { mode: "default", model }
-      assert.equal((yield* Effect.flip(driver.validateConfig(config))).configId, "model", model)
-      assert.equal((yield* Effect.flip(session.setConfig(config)))._tag, "InvalidConfigOption")
+      assert.strictEqual(
+        (yield* Effect.flip(driver.validateConfig(config))).configId,
+        "model",
+        model
+      )
+      assert.strictEqual(
+        (yield* Effect.flip(session.setConfig(config)))._tag,
+        "InvalidConfigOption"
+      )
     }
     for (const model of ["opus", "opus[1m]", "claude-opus-5-5", "my-opusplan"])
-      assert.equal(yield* driver.validateConfig({ mode: "default", model }), undefined)
+      assert.strictEqual(yield* driver.validateConfig({ mode: "default", model }), undefined)
 
     const usual = [{ value: "default" }, { value: "opus" }]
     for (const [models, config, says] of [
@@ -1068,7 +1146,7 @@ test("refuses a model that plans with another, and says so when the settings hav
       yield* opened.startTurn(turn)
       sdk.output.enqueue(ok)
       const said = noticed(yield* untilEnd(opened))
-      assert.equal(said.filter((title) => title.includes("opusplan")).length, says)
+      assert.strictEqual(said.filter((title) => title.includes("opusplan")).length, says)
     }
   }))
 
@@ -1089,11 +1167,11 @@ test("a plan that is kept, cancelled or interrupted leaves the session in plan m
           const events = yield* how === "close"
             ? Effect.map(untilFailure(session), (failed) => failed.events)
             : untilEnd(session)
-          assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+          partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
           // Too late, or a second time.
           yield* request.answer({ outcome: "selected", optionId: "auto" })
           const ends = how === "interrupt" || how === "close"
-          assert.deepEqual(
+          assert.deepStrictEqual(
             events.map((e) => e.type),
             [
               ...(ends ? ["permission_withdrawn"] : []),
@@ -1102,7 +1180,7 @@ test("a plan that is kept, cancelled or interrupted leaves the session in plan m
             ],
             how
           )
-          assert.deepEqual(configs(events), [])
+          assert.deepStrictEqual(configs(events), [])
         })
       )
     }
@@ -1138,15 +1216,15 @@ test("a mode that asks nobody does not count before the CLI has confirmed it", (
         if (how === "another") answer.resolve({ mode: "default" })
         if (how === "silent") yield* TestClock.adjust("15 seconds")
         const exit = yield* Fiber.join(change)
-        if (how === "another") assert.deepEqual(exit, Exit.succeed({ mode: "default" }))
-        else assert.equal(exit._tag, "Failure")
+        if (how === "another") assert.deepStrictEqual(exit, Exit.succeed({ mode: "default" }))
+        else assert.strictEqual(exit._tag, "Failure")
         if (how !== "silent") sdk.output.enqueue(ok)
         const events = yield* how === "silent"
           ? Effect.map(untilFailure(session), (failed) => failed.events)
           : untilEnd(session)
         assert.ok(!configs(events).includes(mode), `${mode} ${how}`)
         // Nor is the CLI left in it: set back, or given up.
-        if (how === "refused") assert.deepEqual(sdk.calls, [mode, "default"])
+        if (how === "refused") assert.deepStrictEqual(sdk.calls, [mode, "default"])
         sdk.setMode = async (to) => ({ mode: to })
       }
   }))
@@ -1166,7 +1244,7 @@ test("a plan's mode that is dropped while the CLI is asked for it is undone", (s
       yield* request.answer({ outcome: "selected", optionId: "auto" })
       leavePlan(sdk, "default")
       yield* settle
-      assert.equal(sdk.calls.at(-1), "auto")
+      assert.strictEqual(sdk.calls.at(-1), "auto")
       if (how === "interrupt") yield* session.interrupt
       // It waits for the change that is on its way, and counts from now on.
       const change = yield* Effect.forkChild(
@@ -1181,9 +1259,9 @@ test("a plan's mode that is dropped while the CLI is asked for it is undone", (s
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
       const last = configs(events).at(-1)
-      assert.equal(last, kept, how)
+      assert.strictEqual(last, kept, how)
       if (how === "nothing") {
-        assert.deepEqual([left, noticed(events)], [[], []])
+        assert.deepStrictEqual([left, noticed(events)], [[], []])
         continue
       }
       assert.ok(!configs(events).includes("auto"), how)
@@ -1205,7 +1283,7 @@ test("of a plan's mode and a queued full access, the later choice stands", (sdk,
       yield* request.answer({ outcome: "selected", optionId: "default" })
       leavePlan(sdk, "default")
       sdk.output.enqueue(ok)
-      assert.equal(configs(yield* untilEnd(session)).at(-1), "default", running)
+      assert.strictEqual(configs(yield* untilEnd(session)).at(-1), "default", running)
     }
     // Full access last.
     const session = yield* driver.open(inPlan)
@@ -1214,9 +1292,9 @@ test("of a plan's mode and a queued full access, the later choice stands", (sdk,
     yield* request.answer({ outcome: "selected", optionId: "acceptEdits" })
     const choosing = yield* Effect.forkChild(session.setConfig(full), { startImmediately: true })
     leavePlan(sdk, "default")
-    assert.deepEqual(yield* Fiber.join(choosing), full)
+    assert.deepStrictEqual(yield* Fiber.join(choosing), full)
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), ["default", full.mode])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), ["default", full.mode])
   }))
 
 /**
@@ -1276,12 +1354,12 @@ test("an explicit choice wins over a plan's, whenever it is made", (sdk, driver)
           yield* settle
           yield* result
           const choosing = before ?? at ?? (yield* choose)
-          assert.deepEqual(yield* Fiber.join(choosing), { mode: explicit }, which)
+          assert.deepStrictEqual(yield* Fiber.join(choosing), { mode: explicit }, which)
           yield* settle
           sdk.output.enqueue(ok)
           const events = yield* untilEnd(session)
           // What the CLI is in, what is shown, and what was chosen last.
-          assert.deepEqual([cli.mode, configs(events).at(-1)], [explicit, explicit], which)
+          assert.deepStrictEqual([cli.mode, configs(events).at(-1)], [explicit, explicit], which)
         }
   }))
 
@@ -1294,13 +1372,13 @@ test("no change of the mode crosses an approval", (sdk, driver) =>
     })
     yield* settle
     yield* report
-    assert.deepEqual(sdk.calls, [])
+    assert.deepStrictEqual(sdk.calls, [])
     yield* result
     yield* Fiber.join(choosing)
     // Nor is the plan's mode asked for any more, but the one that asks.
-    assert.deepEqual(sdk.calls, ["default", "dontAsk"])
+    assert.deepStrictEqual(sdk.calls, ["default", "dontAsk"])
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), ["default", "dontAsk"])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), ["default", "dontAsk"])
   }))
 
 // ── Nothing is left for a late message to act on ────────────────────────────
@@ -1347,7 +1425,7 @@ test("an answer that follows the report that the prompt is over enables nothing"
         yield* TestClock.adjust("2 seconds")
         yield* settle
         assert.ok(types(seen).includes("turn_ended"))
-        assert.equal(configs(seen).at(-1), "default", `${state} ${mode}`)
+        assert.strictEqual(configs(seen).at(-1), "default", `${state} ${mode}`)
         assert.ok(mode !== "auto" || !configs(seen).includes(mode))
       }
   }))
@@ -1375,7 +1453,7 @@ test("a replaced choice that the CLI confirms after an aborted turn is not left 
     yield* Fiber.join(choosing)
     yield* settle
     assert.ok(types(seen).includes("turn_ended"))
-    assert.notEqual(configs(seen).at(-1), "acceptEdits")
+    assert.notStrictEqual(configs(seen).at(-1), "acceptEdits")
   }))
 
 test("a choice that could not wait for an approval does not come back", (sdk, driver) =>
@@ -1391,7 +1469,7 @@ test("a choice that could not wait for an approval does not come back", (sdk, dr
       yield* TestClock.adjust("5 seconds")
       const exit = yield* Fiber.join(choosing)
       // Told to wait, rather than told that it has worked.
-      assert.equal(exit._tag, "Failure", order)
+      assert.strictEqual(exit._tag, "Failure", order)
       assert.match(JSON.stringify(exit), /still acting on the approved plan/)
       if (order === "result first") yield* result
       yield* report
@@ -1400,13 +1478,13 @@ test("a choice that could not wait for an approval does not come back", (sdk, dr
         const content = [{ type: "tool_result", tool_use_id: "tool", is_error: true, content: "" }]
         sdk.output.enqueue({ type: "user", message: { content } })
         yield* settle
-        assert.deepEqual([cli.mode, sdk.calls], ["default", []])
+        assert.deepStrictEqual([cli.mode, sdk.calls], ["default", []])
       }
       sdk.output.enqueue(ok)
       yield* settle
       const last = configs(seen).at(-1)
-      if (order === "report first") assert.deepEqual([cli.mode, last], ["auto", "auto"])
-      else assert.equal(last, "default", order)
+      if (order === "report first") assert.deepStrictEqual([cli.mode, last], ["auto", "auto"])
+      else assert.strictEqual(last, "default", order)
     }
   }))
 
@@ -1427,8 +1505,8 @@ test("a choice made while an approval is on its way counts once, and as confirme
     yield* report
     yield* result
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), ["default"])
-    assert.deepEqual([cli.mode, sdk.calls], ["default", ["default"]])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), ["default"])
+    assert.deepStrictEqual([cli.mode, sdk.calls], ["default", ["default"]])
   }))
 
 test("a switch that nobody chose is judged once the approval is through", (sdk, driver) =>
@@ -1440,16 +1518,16 @@ test("a switch that nobody chose is judged once the approval is through", (sdk, 
       cli.mode = "auto"
       sdk.reports("auto")
       yield* settle
-      assert.deepEqual(sdk.calls, [])
+      assert.deepStrictEqual(sdk.calls, [])
       const content = [{ type: "tool_result", tool_use_id: "tool", is_error: failed, content: "" }]
       sdk.output.enqueue({ type: "user", message: { content } })
       yield* settle
       // Set back, and then asked for as after any approval.
       const calls = failed ? ["default"] : ["default", "default"]
-      assert.deepEqual([cli.mode, sdk.calls], ["default", calls])
+      assert.deepStrictEqual([cli.mode, sdk.calls], ["default", calls])
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepEqual([configs(events), noticed(events).length], [["default"], 1])
+      assert.deepStrictEqual([configs(events), noticed(events).length], [["default"], 1])
     }
   }))
 
@@ -1499,22 +1577,22 @@ test("a turn that ends with an approval on its way retires the process", (sdk, d
           yield* approve(mode)
           if (reported) yield* report
           const events = yield* endBy(how, sdk, session, seen)
-          assert.deepEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
-          assert.equal(configs(events).at(-1) ?? "plan", reported ? "default" : "plan", which)
+          assert.deepStrictEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
+          assert.strictEqual(configs(events).at(-1) ?? "plan", reported ? "default" : "plan", which)
           if (how !== "by a crash") {
             if (!reported) yield* report
             yield* result
             sdk.reports("auto")
           }
-          assert.deepEqual(
+          assert.deepStrictEqual(
             sdk.calls.filter((call) => call !== "interrupt"),
             [],
             which
           )
-          assert.equal(cli.mode, reported || how !== "by a crash" ? "default" : "plan")
+          assert.strictEqual(cli.mode, reported || how !== "by a crash" ? "default" : "plan")
           yield* settle
           yield* TestClock.adjust("1 minute")
-          assert.deepEqual(seen.slice(events.length), [], which)
+          assert.deepStrictEqual(seen.slice(events.length), [], which)
           yield* Effect.flip(session.startTurn(turn))
         }
   }))
@@ -1539,24 +1617,24 @@ test("a turn that ends with a change of the mode on its way retires the process"
                 })
           yield* settle
           const events = yield* endBy(how, sdk, session, seen)
-          assert.deepEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
-          assert.equal(configs(events).at(-1), "default", which)
+          assert.deepStrictEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
+          assert.strictEqual(configs(events).at(-1), "default", which)
           const said = `Claude Code did not confirm the mode "${mode}"`
-          assert.equal(noticed(events).includes(said), by === "plan", which)
+          assert.strictEqual(noticed(events).includes(said), by === "plan", which)
           const after: DriverEvent[] = []
           if (choosing && how !== "by a crash") {
             // The user chose it for the session, so the next process has it.
-            assert.deepEqual(yield* Fiber.join(choosing), Exit.succeed({ mode }), which)
+            assert.deepStrictEqual(yield* Fiber.join(choosing), Exit.succeed({ mode }), which)
             after.push({ type: "config_changed", config: { mode } })
           }
           const calls = [...sdk.calls]
           answer.resolve()
           yield* settle
-          assert.deepEqual(sdk.calls, calls, which)
+          assert.deepStrictEqual(sdk.calls, calls, which)
           if (how !== "by a crash") sdk.reports("bypassPermissions")
           yield* settle
           yield* TestClock.adjust("1 minute")
-          assert.deepEqual(seen.slice(events.length), after, which)
+          assert.deepStrictEqual(seen.slice(events.length), after, which)
           yield* Effect.flip(session.startTurn(turn))
         }
   }))
@@ -1574,12 +1652,12 @@ test("a turn that ends together with an approval's result retires the process", 
         sdk.output.enqueue({ type: "user", message: { content } })
         sdk.output.enqueue(end)
         yield* settle
-        assert.deepEqual(types(seen).slice(-2), ["retired", "turn_ended"], mode)
-        assert.equal(configs(seen).at(-1), "default", mode)
+        assert.deepStrictEqual(types(seen).slice(-2), ["retired", "turn_ended"], mode)
+        assert.strictEqual(configs(seen).at(-1), "default", mode)
         // The next process is in the mode that asks, as the user is told when
         // they had chosen another.
-        assert.equal(noticed(seen).length, mode === "default" ? 0 : 1, mode)
-        assert.deepEqual(sdk.calls, [], mode)
+        assert.strictEqual(noticed(seen).length, mode === "default" ? 0 : 1, mode)
+        assert.deepStrictEqual(sdk.calls, [], mode)
       }
   }))
 
@@ -1600,7 +1678,7 @@ test("a process that is given up takes no other turn, whatever it is given up fo
       yield* settle
       // The manager hands out the next prompt at the end of the turn. That can
       // be before it hears that the process is gone.
-      assert.deepEqual(types(seen).slice(-2), ["retired", "turn_ended"], how)
+      assert.deepStrictEqual(types(seen).slice(-2), ["retired", "turn_ended"], how)
       yield* Effect.flip(session.startTurn(turn))
     }
   }))
@@ -1616,17 +1694,17 @@ test("a process with nothing unsettled goes on after its turn", (sdk, driver) =>
         yield* report
         yield* result
         yield* endBy(how, sdk, session, seen)
-        assert.deepEqual([cli.mode, configs(seen).at(-1)], [mode, mode])
+        assert.deepStrictEqual([cli.mode, configs(seen).at(-1)], [mode, mode])
         // So is a change that was refused, or undone.
         const other = mode === "auto" ? "acceptEdits" : "auto"
         refusing(sdk, { [other]: "refused" })
         yield* session.startTurn(turn)
-        assert.equal((yield* Effect.exit(session.setConfig({ mode: other })))._tag, "Failure")
+        assert.strictEqual((yield* Effect.exit(session.setConfig({ mode: other })))._tag, "Failure")
         sdk.reports("bypassPermissions")
         sdk.output.enqueue(ok)
         yield* settle
         yield* session.startTurn(turn)
-        assert.equal(types(seen).filter((type) => type === "turn_ended").length, 2)
+        assert.strictEqual(types(seen).filter((type) => type === "turn_ended").length, 2)
         assert.ok(!types(seen).includes("retired"), `${mode} ${how}`)
       }
   }))
@@ -1657,12 +1735,12 @@ test("every approval is followed by one request for the mode that was chosen", (
         if (order === "report first") yield* Effect.andThen(plan.report, plan.result)
         else yield* resultFirst(sdk, plan)
         yield* settle
-        assert.deepEqual([sdk.calls, plan.cli.mode], [[mode], mode], which)
-        assert.equal(configs(seen).at(-1), mode, which)
-        assert.deepEqual(noticed(seen), [], which)
+        assert.deepStrictEqual([sdk.calls, plan.cli.mode], [[mode], mode], which)
+        assert.strictEqual(configs(seen).at(-1), mode, which)
+        assert.deepStrictEqual(noticed(seen), [], which)
         // Once that is through, only a change is asked for, as ever.
         yield* plan.session.setConfig({ mode })
-        assert.deepEqual(sdk.calls, [mode], which)
+        assert.deepStrictEqual(sdk.calls, [mode], which)
       }
   }))
 
@@ -1680,10 +1758,10 @@ test("what is chosen during an approval is asked for, whatever is shown by then"
           })
           if (order === "report first") yield* Effect.andThen(plan.report, plan.result)
           else yield* resultFirst(sdk, plan)
-          assert.deepEqual(yield* Fiber.join(choosing), { mode: explicit }, which)
+          assert.deepStrictEqual(yield* Fiber.join(choosing), { mode: explicit }, which)
           yield* settle
-          assert.deepEqual(sdk.calls, ["default", explicit], which)
-          assert.deepEqual([plan.cli.mode, configs(seen).at(-1)], [explicit, explicit], which)
+          assert.deepStrictEqual(sdk.calls, ["default", explicit], which)
+          assert.deepStrictEqual([plan.cli.mode, configs(seen).at(-1)], [explicit, explicit], which)
         }
   }))
 
@@ -1695,10 +1773,10 @@ test("a plan's mode that is refused before the CLI says it left the plan", (sdk,
     yield* plan.approve("auto")
     yield* plan.result
     yield* settle
-    assert.deepEqual(sdk.calls, ["auto", "default"])
-    assert.deepEqual(configs(seen), ["default"])
+    assert.deepStrictEqual(sdk.calls, ["auto", "default"])
+    assert.deepStrictEqual(configs(seen), ["default"])
     // Claude has not switched to plan mode by itself.
-    assert.deepEqual(noticed(seen), ['The mode "auto" is not available here'])
+    assert.deepStrictEqual(noticed(seen), ['The mode "auto" is not available here'])
   }))
 
 test("a refusal of default changes nothing when the CLI has said that it is there", (sdk, driver) =>
@@ -1709,7 +1787,10 @@ test("a refusal of default changes nothing when the CLI has said that it is ther
     yield* plan.approve("default")
     yield* Effect.andThen(plan.report, plan.result)
     yield* settle
-    assert.deepEqual([sdk.calls, configs(seen), noticed(seen)], [["default"], ["default"], []])
+    assert.deepStrictEqual(
+      [sdk.calls, configs(seen), noticed(seen)],
+      [["default"], ["default"], []]
+    )
   }))
 
 test("a process that does not confirm the mode after an approval is given up", (sdk, driver) =>
@@ -1722,12 +1803,12 @@ test("a process that does not confirm the mode after an approval is given up", (
       yield* plan.result
       yield* TestClock.adjust("15 seconds")
       const { events } = yield* untilFailure(plan.session)
-      assert.deepEqual(
+      assert.deepStrictEqual(
         [configs(events), noticed(events)],
         [["default"], ['Claude Code did not confirm the mode "default"']],
         how
       )
-      assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+      partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
     }
   }))
 
@@ -1739,10 +1820,10 @@ test("the mode of a plan whose turn was cancelled is default, also when nobody s
     yield* plan.session.interrupt
     yield* resultFirst(sdk, plan)
     yield* settle
-    assert.deepEqual(sdk.calls, ["interrupt", "default"])
+    assert.deepStrictEqual(sdk.calls, ["interrupt", "default"])
     sdk.output.enqueue(ok)
     yield* settle
-    assert.deepEqual([plan.cli.mode, configs(seen)], ["default", ["default"]])
+    assert.deepStrictEqual([plan.cli.mode, configs(seen)], ["default", ["default"]])
     assert.ok(!types(seen).includes("retired"))
   }))
 
@@ -1757,10 +1838,10 @@ test("a change that is confirmed right before the end of the turn is settled", (
       sdk.afterMode = () => sdk.output.enqueue(ok)
       if (by === "plan") yield* result
       if (by === "config")
-        assert.deepEqual(yield* session.setConfig({ mode: "auto" }), { mode: "auto" })
+        assert.deepStrictEqual(yield* session.setConfig({ mode: "auto" }), { mode: "auto" })
       yield* settle
-      assert.deepEqual([cli.mode, configs(seen)], ["auto", ["default", "auto"]], by)
-      assert.deepEqual(types(seen).slice(-1), ["turn_ended"])
+      assert.deepStrictEqual([cli.mode, configs(seen)], ["auto", ["default", "auto"]], by)
+      assert.deepStrictEqual(types(seen).slice(-1), ["turn_ended"])
       assert.ok(!types(seen).includes("retired"), by)
       sdk.afterMode = () => {}
     }
@@ -1777,12 +1858,12 @@ test("a config on a process that is done is only for the next one", (sdk, driver
     yield* settle
     yield* endBy("aborted", sdk, session, seen)
     // It had waited for the approval, and is not lost with it.
-    assert.deepEqual(yield* Fiber.join(waiting), { mode: "acceptEdits" })
+    assert.deepStrictEqual(yield* Fiber.join(waiting), { mode: "acceptEdits" })
     const full = { mode: "bypassPermissions", model: "opus" }
-    assert.deepEqual(yield* session.setConfig(full), full)
-    assert.deepEqual(sdk.calls, [])
+    assert.deepStrictEqual(yield* session.setConfig(full), full)
+    assert.deepStrictEqual(sdk.calls, [])
     yield* settle
-    assert.deepEqual(configs(seen), ["acceptEdits", "bypassPermissions"])
+    assert.deepStrictEqual(configs(seen), ["acceptEdits", "bypassPermissions"])
   }))
 
 test("an approval holds the mode for as long as it takes, and an interrupt does not wait", (sdk, driver) =>
@@ -1792,16 +1873,16 @@ test("an approval holds the mode for as long as it takes, and an interrupt does 
     yield* report
     // Such as by a hook of the engineer's.
     yield* TestClock.adjust("5 minutes")
-    assert.deepEqual([sdk.calls, cli.mode], [[], "default"])
+    assert.deepStrictEqual([sdk.calls, cli.mode], [[], "default"])
     yield* result
-    assert.equal(cli.mode, "auto")
+    assert.strictEqual(cli.mode, "auto")
     sdk.output.enqueue(ok)
     yield* untilEnd(session)
 
     const other = yield* planning(sdk, driver)
     yield* other.approve("auto")
     yield* other.session.interrupt
-    assert.deepEqual(sdk.calls, ["interrupt"])
+    assert.deepStrictEqual(sdk.calls, ["interrupt"])
   }))
 
 test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
@@ -1819,7 +1900,7 @@ test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
       yield* report
       yield* result
       const { events } = yield* untilFailure(session)
-      assert.deepEqual(
+      assert.deepStrictEqual(
         [configs(events), noticed(events)],
         [["default"], ['Claude Code did not confirm the mode "auto"']],
         how
@@ -1848,9 +1929,9 @@ test("a choice is not taken for an earlier one of the same mode", (sdk, driver) 
     })
     yield* settle
     answer.resolve({ mode: "auto" })
-    assert.equal((yield* Fiber.join(again))._tag, "Failure")
+    assert.strictEqual((yield* Fiber.join(again))._tag, "Failure")
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), ["default"])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), ["default"])
   }))
 
 test("of two choices of the same mode, the one between them parts them", (sdk, driver) =>
@@ -1870,9 +1951,9 @@ test("of two choices of the same mode, the one between them parts them", (sdk, d
     yield* settle
     answer.resolve({ mode: "auto" })
     const exits = yield* Effect.forEach(choosing, (fiber) => Fiber.join(fiber))
-    assert.equal(exits.at(-1)?._tag, "Failure")
+    assert.strictEqual(exits.at(-1)?._tag, "Failure")
     sdk.output.enqueue(ok)
-    assert.deepEqual(configs(yield* untilEnd(session)), ["plan"])
+    assert.deepStrictEqual(configs(yield* untilEnd(session)), ["plan"])
   }))
 
 test("when a plan's mode is not to be had, the session really is in default", (sdk, driver) =>
@@ -1895,7 +1976,7 @@ test("when a plan's mode is not to be had, the session really is in default", (s
         yield* settle
         sdk.output.enqueue(ok)
         const events = yield* untilEnd(session)
-        assert.deepEqual([cli.mode, configs(events).at(-1)], ["default", "default"])
+        assert.deepStrictEqual([cli.mode, configs(events).at(-1)], ["default", "default"])
         const said = noticed(events).join("\n")
         assert.match(said, /not available here/)
         assert.match(said, /"dontAsk", which you did not choose\. It is back in "default"/)
@@ -1907,8 +1988,8 @@ test("when a plan's mode is not to be had, the session really is in default", (s
     yield* report
     yield* result
     const { events } = yield* untilFailure(session)
-    assert.equal(configs(events).at(-1), "default")
-    assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+    assert.strictEqual(configs(events).at(-1), "default")
+    partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
   }))
 
 test("says that a plan's mode was not confirmed before it gives the process up", (sdk, driver) =>
@@ -1921,11 +2002,11 @@ test("says that a plan's mode was not confirmed before it gives the process up",
       yield* result
       yield* TestClock.adjust("15 seconds")
       const { events } = yield* untilFailure(session)
-      assert.deepEqual(
+      assert.deepStrictEqual(
         [configs(events), noticed(events)],
         [["default"], [`Claude Code did not confirm the mode "${mode}"`]]
       )
-      assert.deepEqual(types(events).slice(-3), ["update", "retired", "turn_ended"])
+      assert.deepStrictEqual(types(events).slice(-3), ["update", "retired", "turn_ended"])
     }
   }))
 
@@ -1944,15 +2025,16 @@ test("only a process that lacks the flag hands full access to the next one", (sd
       assert.match(error.message, /does not allow full access here/)
       yield* session.startTurn(turn)
       sdk.output.enqueue(ok)
-      assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "end_turn" }])
+      assert.deepStrictEqual(yield* untilEnd(session), [
+        { type: "turn_ended", stopReason: "end_turn" }
+      ])
     }
   }))
 
-test("turns off goals, subagents, questions, background and scheduled work", (sdk, driver) =>
+test("turns off goals, subagents, background and scheduled work", (sdk, driver) =>
   Effect.gen(function* () {
     yield* driver.open(openOptions)
-    assert.deepEqual(sdk.options.disallowedTools, [
-      "AskUserQuestion",
+    assert.deepStrictEqual(sdk.options.disallowedTools, [
       "SetGoal",
       "Agent",
       "Task",
@@ -1967,8 +2049,8 @@ test("turns off goals, subagents, questions, background and scheduled work", (sd
       "ScheduleWakeup",
       "Workflow"
     ])
-    assert.equal(sdk.options.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1")
-    assert.equal(sdk.options.askWhenAutoModeCannotCheck, true)
+    assert.strictEqual(sdk.options.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1")
+    assert.strictEqual(sdk.options.askWhenAutoModeCannotCheck, true)
   }))
 
 test("a call that the classifier refused does not read as running", (sdk, driver) =>
@@ -1985,7 +2067,7 @@ test("a call that the classifier refused does not read as running", (sdk, driver
       decision_reason: "Deletes a."
     })
     sdk.output.enqueue(ok)
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+    partialDeepStrictEqual(yield* untilEnd(session), [
       { update: { toolCallId: ownId("call"), status: "in_progress" } },
       {
         update: {
@@ -2006,8 +2088,8 @@ test("idle process exit fails the stream without inventing a turn", (sdk, driver
     const error = yield* Effect.flip(
       Stream.runForEach(session.events, (e) => Effect.sync(() => events.push(e)))
     )
-    assert.equal(error._tag, "AgentError")
-    assert.deepEqual(events, [])
+    assert.strictEqual(error._tag, "AgentError")
+    assert.deepStrictEqual(events, [])
   }))
 
 /**
@@ -2064,13 +2146,16 @@ test("a change whose outcome is unknown gives up the process", (sdk, driver) =>
       if (how === "interruption") yield* Fiber.interrupt(change)
       else {
         yield* TestClock.adjust("15 seconds")
-        assert.equal((yield* Fiber.join(change))._tag, "Failure", how)
+        assert.strictEqual((yield* Fiber.join(change))._tag, "Failure", how)
       }
       const { events } = yield* untilFailure(session)
       // So the stored config stays the one before, for the next process.
-      assert.deepEqual(events, [], how)
-      assert.equal((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
-      assert.equal((yield* Effect.flip(session.setConfig({ mode: "default" })))._tag, "AgentError")
+      assert.deepStrictEqual(events, [], how)
+      assert.strictEqual((yield* Effect.flip(session.startTurn(turn)))._tag, "AgentError")
+      assert.strictEqual(
+        (yield* Effect.flip(session.setConfig({ mode: "default" })))._tag,
+        "AgentError"
+      )
     }
   }))
 
@@ -2083,8 +2168,8 @@ test("a model change whose outcome is unknown gives up the process", (sdk, drive
       { startImmediately: true }
     )
     yield* TestClock.adjust("15 seconds")
-    assert.equal((yield* Fiber.join(change))._tag, "AgentError")
-    assert.deepEqual((yield* untilFailure(session)).events, [])
+    assert.strictEqual((yield* Fiber.join(change))._tag, "AgentError")
+    assert.deepStrictEqual((yield* untilFailure(session)).events, [])
   }))
 
 test("no turn starts before a change of mode is confirmed", (sdk, driver) =>
@@ -2098,11 +2183,11 @@ test("no turn starts before a change of mode is confirmed", (sdk, driver) =>
     })
     const starting = yield* Effect.forkChild(session.startTurn(turn), { startImmediately: true })
     yield* settle
-    assert.deepEqual(sdk.inputs, [])
+    assert.deepStrictEqual(sdk.inputs, [])
     answer.resolve({ mode: "default" })
-    assert.deepEqual(yield* Fiber.join(change), { mode: "default", model: "opus" })
+    assert.deepStrictEqual(yield* Fiber.join(change), { mode: "default", model: "opus" })
     yield* Fiber.join(starting)
-    assert.equal((yield* sdk.received(1)).length, 1)
+    assert.strictEqual((yield* sdk.received(1)).length, 1)
   }))
 
 test("a mode that is not offered is set back, with a notice", (sdk, driver) =>
@@ -2115,11 +2200,11 @@ test("a mode that is not offered is set back, with a notice", (sdk, driver) =>
     sdk.output.enqueue({ type: "system", subtype: "status", permissionMode: "acceptEdits" })
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.partialDeepStrictEqual(events, [
+    partialDeepStrictEqual(events, [
       { type: "update", update: { sessionUpdate: "notice", severity: "warning" } },
       { type: "turn_ended", stopReason: "end_turn" }
     ])
-    assert.equal(events.length, 2)
+    assert.strictEqual(events.length, 2)
     assert.match(JSON.stringify(events[0]), /back in .*acceptEdits/)
     assert.ok(sdk.calls.includes("acceptEdits"))
   }))
@@ -2140,7 +2225,7 @@ test("a process that stays in a mode that is not offered is given up", (sdk, dri
       yield* TestClock.adjust("15 seconds")
       const { events } = yield* untilFailure(session)
       assert.ok(!events.some((e) => e.type === "config_changed"))
-      assert.partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
+      partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
     }
   }))
 
@@ -2148,10 +2233,10 @@ test("a process that starts in another mode than asked is corrected or refused",
   Effect.gen(function* () {
     sdk.handshake = { current_permission_mode: "acceptEdits" }
     yield* driver.open(openOptions)
-    assert.deepEqual(sdk.calls, ["query", "default"])
+    assert.deepStrictEqual(sdk.calls, ["query", "default"])
     sdk.setMode = async () => ({ mode: "acceptEdits" })
-    assert.equal((yield* Effect.flip(driver.open(openOptions)))._tag, "AgentError")
-    assert.equal(sdk.calls.at(-1), "close")
+    assert.strictEqual((yield* Effect.flip(driver.open(openOptions)))._tag, "AgentError")
+    assert.strictEqual(sdk.calls.at(-1), "close")
   }))
 
 test("a status message reports a change the agent made itself", (sdk, driver) =>
@@ -2160,7 +2245,7 @@ test("a status message reports a change the agent made itself", (sdk, driver) =>
     yield* session.startTurn(turn)
     sdk.output.enqueue({ type: "system", subtype: "status", permissionMode: "plan" })
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [
+    assert.deepStrictEqual(yield* untilEnd(session), [
       { type: "config_changed", config: { mode: "plan" } },
       { type: "turn_ended", stopReason: "end_turn" }
     ])
@@ -2185,11 +2270,11 @@ test("what a hook says of id and mode is known before the request that follows",
     yield* session.interrupt
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.deepEqual(events.slice(0, 2), [
+    assert.deepStrictEqual(events.slice(0, 2), [
       { type: "native_session_id", nativeSessionId: "secret-id" },
       { type: "config_changed", config: { mode: "acceptEdits" } }
     ])
-    assert.partialDeepStrictEqual(events.slice(2), [
+    partialDeepStrictEqual(events.slice(2), [
       {
         type: "permission_requested",
         subject: { toolCall: { toolCallId: ownId("call-secret-id") } }
@@ -2197,7 +2282,65 @@ test("what a hook says of id and mode is known before the request that follows",
       { type: "permission_withdrawn", toolCallId: ownId("call-secret-id") }
     ])
     assert.ok(!JSON.stringify(events.slice(1)).includes("secret-id"))
-    assert.partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+    partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+  }))
+
+test("answers AskUserQuestion by original question and label, and honours withdrawal", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue(says("before", { session_id: "secret-id" }))
+    const options = [
+      { label: "A", description: "First" },
+      { label: "B secret-id", description: "Second", preview: "example" }
+    ]
+    const input = {
+      questions: [
+        { header: "First", question: "Which secret-id?", options, multiSelect: true },
+        { header: "Next", question: "What else?", options, multiSelect: false }
+      ]
+    }
+    for (const withdraw of [false, true]) {
+      const abort = new AbortController()
+      const reply = yield* asked(sdk, { signal: abort.signal }, "AskUserQuestion", input)
+      const event = (yield* session.events.pipe(
+        Stream.takeUntil((e) => e.type === "question_requested"),
+        Stream.runCollect
+      )).at(-1)
+      assert.ok(event?.type === "question_requested")
+      assert.strictEqual(event.toolCallId, ownId("tool"))
+      assert.ok(!JSON.stringify(event).includes("secret-id"))
+      partialDeepStrictEqual(event.questions, [
+        {
+          question: "Which [session]?",
+          options: [{ label: "A" }, { label: "B [session]", preview: "example" }],
+          multiSelect: true,
+          allowOther: true
+        },
+        { question: "What else?", multiSelect: false, allowOther: true }
+      ])
+      if (withdraw) abort.abort()
+      yield* event.answer({
+        outcome: "answered",
+        answers: [{ selected: [1, 0] }, { selected: [], other: "Custom" }]
+      })
+      yield* event.answer({ outcome: "cancelled" })
+      const result = yield* Fiber.join(reply)
+      if (withdraw) assert.strictEqual(result?.behavior, "deny")
+      else
+        assert.deepStrictEqual(result, {
+          behavior: "allow",
+          updatedInput: {
+            ...input,
+            answers: { "Which secret-id?": "B secret-id, A", "What else?": "Custom" }
+          }
+        })
+    }
+    sdk.output.enqueue(ok)
+    assert.deepStrictEqual<unknown>(yield* untilEnd(session), [
+      { type: "question_withdrawn", toolCallId: ownId("tool") },
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 test("a request waits for the messages the CLI sent before it", (sdk, driver) =>
@@ -2210,7 +2353,7 @@ test("a request waits for the messages the CLI sent before it", (sdk, driver) =>
     yield* settle
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.deepEqual(
+    assert.deepStrictEqual(
       events.map((e) => e.type),
       [
         "native_session_id",
@@ -2221,18 +2364,20 @@ test("a request waits for the messages the CLI sent before it", (sdk, driver) =>
         "turn_ended"
       ]
     )
-    assert.partialDeepStrictEqual(events[3], { title: "Run [session]?" })
+    partialDeepStrictEqual(events[3], { title: "Run [session]?" })
   }))
 
 test("nobody is asked outside a turn, or once it was cancelled", (sdk, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
-    assert.partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
+    partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
     yield* session.startTurn(turn)
     yield* session.interrupt
-    assert.partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
+    partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
     sdk.output.enqueue(ok)
-    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "cancelled" }])
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "cancelled" }
+    ])
   }))
 
 test("a tool call resumed at the start does not end or fill the user's turn", (sdk, driver) =>
@@ -2242,13 +2387,13 @@ test("a tool call resumed at the start does not end or fill the user's turn", (s
     yield* startUnsaid(sdk, session)
     const { user_message_uuid: _, ...anonymous } = ok
     sdk.output.enqueue(says("from before"))
-    assert.partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
+    partialDeepStrictEqual(yield* Fiber.join(yield* asked(sdk)), { behavior: "deny" })
     sdk.output.enqueue({ ...anonymous, queued_turn_count: 1 })
     sdk.output.enqueue(says("mine"))
     sdk.output.enqueue(ok)
     const events = yield* untilEnd(session)
-    assert.deepEqual(texts(events), ["mine"])
-    assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
+    assert.deepStrictEqual(texts(events), ["mine"])
+    partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
   }))
 
 test("only what answers the user's message is in the user's turn", (sdk, driver) =>
@@ -2277,8 +2422,8 @@ test("only what answers the user's message is in the user's turn", (sdk, driver)
     sdk.output.enqueue(ok)
     yield* Fiber.join(starting)
     const events = yield* untilEnd(session)
-    assert.deepEqual(texts(events), ["mine 1", "mine 2"])
-    assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
+    assert.deepStrictEqual(texts(events), ["mine 1", "mine 2"])
+    partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
   }))
 
 test("a prompt that the CLI reports as over ends its turn without a result", (sdk, driver) =>
@@ -2297,14 +2442,14 @@ test("a prompt that the CLI reports as over ends its turn without a result", (sd
       sdk.lifecycle(state, "another")
       yield* Fiber.join(starting)
       yield* TestClock.adjust("1 minute")
-      assert.equal(
+      assert.strictEqual(
         (yield* Effect.flip(session.startTurn(turn))).message,
         "A turn is already active."
       )
       sdk.lifecycle(state)
       yield* settle
       yield* TestClock.adjust("2 seconds")
-      assert.partialDeepStrictEqual(yield* untilEnd(session), [{ type: "turn_ended", ...end }])
+      partialDeepStrictEqual(yield* untilEnd(session), [{ type: "turn_ended", ...end }])
     }
   }))
 
@@ -2317,13 +2462,15 @@ test("a result that follows the report that the prompt is over still counts", (s
     yield* settle
     yield* TestClock.adjust("1 second")
     sdk.output.enqueue({ ...ok, stop_reason: "max_tokens" })
-    assert.deepEqual(yield* untilEnd(session), [{ type: "turn_ended", stopReason: "max_tokens" }])
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "max_tokens" }
+    ])
     // Nor does the report reach into the next turn.
     yield* session.startTurn(turn)
     yield* TestClock.adjust("1 minute")
     sdk.output.enqueue(says("fine"))
     sdk.output.enqueue(ok)
-    assert.deepEqual(texts(yield* untilEnd(session)), ["fine"])
+    assert.deepStrictEqual(texts(yield* untilEnd(session)), ["fine"])
   }))
 
 test("the result of another turn changes nothing for one that has begun", (sdk, driver) =>
@@ -2339,8 +2486,8 @@ test("the result of another turn changes nothing for one that has begun", (sdk, 
     sdk.output.enqueue(says("mine 3"))
     sdk.output.enqueue(anonymous)
     const events = yield* untilEnd(session)
-    assert.deepEqual(texts(events), ["mine 1", "mine 2", "mine 3"])
-    assert.partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
+    assert.deepStrictEqual(texts(events), ["mine 1", "mine 2", "mine 3"])
+    partialDeepStrictEqual(events.at(-1), { stopReason: "end_turn" })
   }))
 
 test("nothing the CLI writes itself gets into a notice or an error", (sdk, driver) =>
@@ -2360,7 +2507,7 @@ test("nothing the CLI writes itself gets into a notice or an error", (sdk, drive
     sdk.reports(raw)
     const { events, error } = yield* untilFailure(session)
     assert.ok(!/example|acct/.test(JSON.stringify([events, error])), JSON.stringify(events))
-    assert.deepEqual(
+    assert.deepStrictEqual(
       events.map((e) => (e.type === "update" ? e.update.sessionUpdate : e.type)),
       ["notice", "notice", "notice", "retired", "turn_ended"]
     )
@@ -2376,14 +2523,14 @@ test("a late answer to one turn's interrupt leaves the next turn alone", (sdk, d
       startImmediately: true
     })
     sdk.output.enqueue(ok)
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [{ stopReason: "cancelled" }])
+    partialDeepStrictEqual(yield* untilEnd(session), [{ stopReason: "cancelled" }])
     yield* session.startTurn(turn)
     late.reject(new Error("too late"))
     yield* Fiber.join(stopping)
     yield* TestClock.adjust("1 minute")
     sdk.output.enqueue(says("fine"))
     sdk.output.enqueue(ok)
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+    partialDeepStrictEqual(yield* untilEnd(session), [
       { type: "update" },
       { stopReason: "end_turn" }
     ])
@@ -2403,11 +2550,11 @@ test("a prompt that the CLI does not take fails in time, without an ended turn",
       })
       yield* settle
       yield* TestClock.adjust("29 seconds")
-      assert.equal(starting.pollUnsafe(), undefined)
+      assert.strictEqual(starting.pollUnsafe(), undefined)
       yield* TestClock.adjust("1 second")
-      assert.equal((yield* Fiber.join(starting))._tag, "AgentError")
+      assert.strictEqual((yield* Fiber.join(starting))._tag, "AgentError")
       // It may take it yet, so nothing more is sent to this process.
-      assert.deepEqual((yield* untilFailure(session)).events, [])
+      assert.deepStrictEqual((yield* untilFailure(session)).events, [])
     }
   }))
 
@@ -2417,12 +2564,12 @@ test("takes a prompt for accepted once it is written to a CLI that does not say"
     const session = yield* driver.open(openOptions)
     const starting = yield* Effect.forkChild(session.startTurn(turn), { startImmediately: true })
     yield* settle
-    assert.equal(starting.pollUnsafe(), undefined)
+    assert.strictEqual(starting.pollUnsafe(), undefined)
     yield* TestClock.adjust("2 seconds")
     yield* Fiber.join(starting)
     sdk.output.enqueue(says("mine"))
     sdk.output.enqueue(ok)
-    assert.deepEqual(texts(yield* untilEnd(session)), ["mine"])
+    assert.deepStrictEqual(texts(yield* untilEnd(session)), ["mine"])
   }))
 
 test("a turn whose process dies before taking the prompt ends once, by its event", (sdk, driver) =>
@@ -2433,7 +2580,7 @@ test("a turn whose process dies before taking the prompt ends once, by its event
     yield* settle
     sdk.output.close()
     yield* Fiber.join(starting)
-    assert.partialDeepStrictEqual((yield* untilFailure(session)).events, [
+    partialDeepStrictEqual((yield* untilFailure(session)).events, [
       { type: "turn_ended", stopReason: "error" }
     ])
   }))
@@ -2444,7 +2591,7 @@ test("an interrupt that is answered but ends nothing gives up the process", (sdk
     yield* session.startTurn(turn)
     yield* session.interrupt
     yield* TestClock.adjust("8 seconds")
-    assert.deepEqual((yield* untilFailure(session)).events, [
+    assert.deepStrictEqual((yield* untilFailure(session)).events, [
       { type: "retired" },
       { type: "turn_ended", stopReason: "cancelled" }
     ])
@@ -2459,9 +2606,9 @@ test("an MCP server's question is declined with a notice", (sdk, driver) =>
     const answer = yield* Effect.promise((signal) =>
       onElicitation({ serverName: "files", message: "Your password?" }, { signal, requestId: "r" })
     )
-    assert.deepEqual(answer, { action: "decline" })
+    assert.deepStrictEqual(answer, { action: "decline" })
     sdk.output.enqueue(ok)
-    assert.partialDeepStrictEqual(yield* untilEnd(session), [
+    partialDeepStrictEqual(yield* untilEnd(session), [
       { update: { sessionUpdate: "notice", severity: "warning" } },
       { type: "turn_ended" }
     ])

@@ -31,11 +31,13 @@ import {
   text
 } from "./test/TestManager.ts"
 import { refuse, seedProject } from "./test/TestStores.ts"
+import { Shutdown } from "./Shutdown.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
 // The real handlers, manager and stores, with a fake agent and fake worktrees.
 const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(HideDefects.layer),
+  Layer.provideMerge(Shutdown.layer),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
   Layer.provideMerge(TestManager)
@@ -68,6 +70,17 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
         status: "ok",
         version: packageJson.version
       })
+    })
+  )
+
+  it.effect("Shutdown answers, and asks the server to stop", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const shutdown = yield* Shutdown
+      const waiting = yield* shutdown.requested.pipe(Effect.forkChild({ startImmediately: true }))
+      assert.isUndefined(waiting.pollUnsafe())
+      assert.deepStrictEqual(yield* client.Shutdown(), {})
+      yield* Fiber.join(waiting)
     })
   )
 
@@ -207,12 +220,12 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
       assert.strictEqual(yield* fails, "InvalidConfigOption")
 
       const ready = driver.agentStatus
-      driver.agentStatus = { found: false, requiredVersion: "1", loggedIn: false }
+      driver.agentStatus = { found: false, requiredVersion: "1.0.0", loggedIn: false }
       assert.strictEqual(yield* fails, "AgentCliMissing")
-      const found = { found: true, path: "/fake/claude", requiredVersion: "2" } as const
-      driver.agentStatus = { ...found, version: "1", loggedIn: true }
+      const found = { found: true, path: "/fake/claude", requiredVersion: "2.0.0" } as const
+      driver.agentStatus = { ...found, version: "1.0.0", loggedIn: true }
       assert.strictEqual(yield* fails, "AgentCliTooOld")
-      driver.agentStatus = { ...found, version: "2", loggedIn: false }
+      driver.agentStatus = { ...found, version: "2.0.0", loggedIn: false }
       assert.strictEqual(yield* fails, "AgentNotLoggedIn")
       driver.agentStatus = ready
 
@@ -239,8 +252,11 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
       )
 
       const prompt = { sessionId, prompt: text("go"), idempotencyKey: "key" }
-      const { messageId } = yield* client.PromptSession(prompt)
-      assert.deepStrictEqual(yield* client.PromptSession(prompt), { messageId })
+      const before = yield* client.GetSession({ sessionId })
+      const sent = yield* client.PromptSession(prompt)
+      const { messageId } = sent
+      assert.strictEqual(sent.cursor, before.headCursor + 1)
+      assert.deepStrictEqual(yield* client.PromptSession(prompt), sent)
       const agent = yield* driver.nextSession
       assert.strictEqual((yield* agent.nextTurn).messageId, messageId)
       agent.emit(says("working"))
@@ -290,6 +306,174 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
         ),
         "PermissionRequestNotFound"
       )
+    })
+  )
+
+  it.effect("answers a permission with the cursor of its resolution, or with nothing", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const { id: sessionId } = yield* newSession()
+      const agent = yield* startTurn(sessionId)
+      agent.emit(asks("one"))
+      agent.emit(asks("two"))
+      yield* logged(sessionId, "asked: Run two?")
+      const [one, two] = yield* client.ListPendingPermissionRequests({ sessionId })
+      assert.isDefined(one)
+      assert.isDefined(two)
+      const yes = { outcome: "selected", optionId: "yes" } as const
+
+      const { cursor } = yield* client.ResolvePermissionRequest({ requestId: one.id, outcome: yes })
+      const { updates } = yield* client.ReadSessionUpdates({
+        sessionId,
+        afterCursor: cursor - 1,
+        limit: 1
+      })
+      assert.deepStrictEqual(
+        updates.map(({ update }) => update),
+        [{ sessionUpdate: "permission_resolved", requestId: one.id, outcome: yes }]
+      )
+      // The call of earlier clients does the same, and still answers nothing.
+      assert.isUndefined(yield* client.AnswerPermissionRequest({ requestId: two.id, outcome: yes }))
+      assert.strictEqual((yield* client.GetSession({ sessionId })).state, "running")
+
+      const again = client.ResolvePermissionRequest({ requestId: one.id, outcome: yes })
+      assert.strictEqual(yield* failure(again), "PermissionAlreadyAnswered")
+      const wrong = { outcome: "selected", optionId: "maybe" } as const
+      agent.emit(asks("three"))
+      yield* logged(sessionId, "asked: Run three?")
+      const [three] = yield* client.ListPendingPermissionRequests({ sessionId })
+      assert.isDefined(three)
+      assert.strictEqual(
+        yield* failure(client.ResolvePermissionRequest({ requestId: three.id, outcome: wrong })),
+        "InvalidPermissionOption"
+      )
+      assert.strictEqual(
+        yield* failure(
+          client.ResolvePermissionRequest({
+            requestId: PermissionRequestId.make(noSession),
+            outcome: yes
+          })
+        ),
+        "PermissionRequestNotFound"
+      )
+    })
+  )
+
+  it.effect("renames a session", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const { id: sessionId, headCursor } = yield* newSession()
+      const renamed = yield* client.RenameSession({ sessionId, title: "A name" })
+      assert.strictEqual(renamed.title, "A name")
+      assert.strictEqual(renamed.headCursor, headCursor + 1)
+      assert.deepStrictEqual(yield* client.GetSession({ sessionId }), renamed)
+      assert.strictEqual(
+        yield* failure(client.RenameSession({ sessionId: noSession, title: "A name" })),
+        "SessionNotFound"
+      )
+      yield* breakTable("session_updates")
+      assert.strictEqual(
+        yield* failure(client.RenameSession({ sessionId, title: "Another" })),
+        "StoreError"
+      )
+    })
+  )
+
+  it.effect("lists an agent's modes and models, and keeps the engineer's default mode", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const driver = yield* FakeDriver
+      const project = yield* seedProject()
+      const agent = "claude"
+
+      assert.deepStrictEqual(yield* client.GetAgentOptions({ agent }), {
+        modes: driver.modes,
+        models: driver.models,
+        modelsFrom: "agent"
+      })
+      assert.strictEqual(yield* failure(client.GetAgentOptions({ agent: "codex" })), "AgentError")
+
+      const standard = { mode: "default", standardMode: "default" }
+      assert.deepStrictEqual(yield* client.GetAgentDefaults({ agent }), standard)
+      const chosen = yield* client.SetAgentDefaultMode({ agent, mode: "auto" })
+      assert.deepStrictEqual(chosen, { ...standard, mode: "auto" })
+      assert.deepStrictEqual(yield* client.GetAgentDefaults({ agent }), chosen)
+      const session = yield* client.CreateSession({ projectId: project.id, agent })
+      assert.strictEqual(session.config.mode, "auto")
+
+      driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "yolo" })
+      assert.strictEqual(
+        yield* failure(client.SetAgentDefaultMode({ agent, mode: "yolo" })),
+        "InvalidConfigOption"
+      )
+      for (const call of [
+        client.GetAgentDefaults({ agent: "codex" }),
+        client.SetAgentDefaultMode({ agent: "codex", mode: "auto" })
+      ]) {
+        assert.strictEqual(yield* failure(call), "AgentError")
+      }
+      yield* breakTable("agent_defaults")
+      assert.strictEqual(yield* failure(client.GetAgentDefaults({ agent })), "StoreError")
+      assert.strictEqual(
+        yield* failure(client.SetAgentDefaultMode({ agent, mode: "plan" })),
+        "StoreError"
+      )
+    })
+  )
+
+  it.effect("streams the list of sessions, and goes on from where a client was", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const first = yield* newSession({ title: "First" })
+      const untilCaughtUp = (after?: { storeId: string; revision: number }) =>
+        client.SessionListUpdates(after === undefined ? {} : { after }).pipe(
+          Stream.takeUntil((update) => update.type === "caught_up"),
+          Stream.runCollect
+        )
+
+      const all = yield* untilCaughtUp()
+      const end = all.at(-1)
+      assert(end?.type === "caught_up")
+      assert.isTrue(end.snapshot)
+      assert.deepStrictEqual(all.slice(0, -1), [
+        {
+          type: "session",
+          revision: 1,
+          session: { ...first, pendingPermissions: 0, pendingQuestions: 0 }
+        }
+      ])
+
+      // Live, from the cursor: a session that asks for something.
+      const live = yield* client.SessionListUpdates({ after: end.cursor }).pipe(
+        Stream.filter((update) => update.type === "session"),
+        Stream.takeUntil(({ session }) => session.pendingPermissions === 1),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true })
+      )
+      const second = yield* newSession({ title: "Second" })
+      const agent = yield* startTurn(second.id)
+      agent.emit(asks("touch"))
+      const last = (yield* Fiber.join(live)).at(-1)
+      assert.isDefined(last)
+      assert.deepStrictEqual(
+        [last.session.id, last.session.state, last.session.pendingPermissions],
+        [second.id, "requires_action", 1]
+      )
+
+      // A client that was away gets what changed meanwhile, and nothing else.
+      const since = yield* untilCaughtUp(end.cursor)
+      assert.deepStrictEqual(
+        since.map((update) =>
+          update.type === "session"
+            ? update.session.id
+            : update.type === "caught_up" && !update.snapshot
+              ? "caught up, from the cursor"
+              : update.type
+        ),
+        [second.id, "caught up, from the cursor"]
+      )
+      yield* breakTable("store_identity")
+      assert.strictEqual(yield* failure(untilCaughtUp()), "StoreError")
     })
   )
 

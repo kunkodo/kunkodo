@@ -9,7 +9,7 @@ import { Config, Context, Effect, Layer, Schema } from "effect"
  */
 export const AllowedOrigin = Schema.String.check(
   Schema.isPattern(/^(?!file:)[a-z][a-z0-9+.-]*:\/\/[^\s/A-Z]+$/, {
-    expected: "an origin such as http://localhost:5173, without a path, and not null or file://"
+    expected: "an origin such as https://client.example, without a path, and not null or file://"
   })
 )
 
@@ -18,12 +18,13 @@ export const AllowedOrigin = Schema.String.check(
  *
  * - `KUNKODO_AGENT_MANAGER_PORT`: HTTP port (default 7420). Always on loopback:
  *   there is no setting for the address (see `ConnectionGuard`).
- * - `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`: web origins, besides the Agent
- *   Manager's own, whose pages may connect, separated by commas. A page that
- *   may connect can run commands as the user. Empty by default.
- * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
- *   `agent-manager` folder. Defaults to the OS app-data location
- *   (decision 0031, see `@kunkodo/data-directory`).
+ * - `KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS`: web origins, besides the desktop
+ *   app's, whose pages may connect when they prove the client token,
+ *   separated by commas. A page that connects can run commands as the user.
+ *   Empty by default.
+ * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file and the client
+ *   token live in its `agent-manager` folder. Defaults to the OS app-data
+ *   location (decision 0031, see `@kunkodo/data-directory`).
  */
 export class AgentManagerConfig extends Context.Service<
   AgentManagerConfig,

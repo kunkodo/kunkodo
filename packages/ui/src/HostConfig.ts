@@ -1,17 +1,77 @@
-/**
- * Capabilities only the desktop shell has. Empty until the desktop app
- * needs one (opening a folder, spawning the local services, ...).
- */
-export interface DesktopCapabilities {}
+import type { Store, WrapCollection } from "@kunkodo/client"
 
 /**
- * What a host passes to the UI at boot (decision 0025). The Agent Manager's
- * browser bundle derives it from the page's location; the desktop shell
- * gets it from its preload script.
+ * Where the desktop app's main process is with the Agent Manager: looking for
+ * one, starting one, or why it has none (client decision 0002). The page
+ * connects by itself; this says why it cannot.
+ */
+export type AgentManagerStatus =
+  | { readonly state: "checking" }
+  | { readonly state: "starting" }
+  /** An older Agent Manager answered, and is being replaced by this app's. */
+  | { readonly state: "restarting"; readonly from: string }
+  | { readonly state: "running"; readonly version: string }
+  | { readonly state: "stopping" }
+  /** The engineer stopped it. It starts again when they ask for it. */
+  | { readonly state: "stopped" }
+  /** What the engineer has to know, or do, to get one. */
+  | { readonly state: "failed"; readonly problem: string }
+
+/** A notice for the operating system to show, as from the app. */
+export interface Notice {
+  readonly title: string
+  readonly body: string
+  /** The session it is about: clicking it opens that session (`onOpenSession`). */
+  readonly sessionId?: string
+}
+
+/** Capabilities only the desktop shell has, each one narrow function of its preload. */
+export interface DesktopCapabilities {
+  /**
+   * Shows a notice, unless the window has focus: the main process knows that
+   * of its own window, which the page cannot learn reliably.
+   */
+  readonly notify: (notice: Notice) => void
+  /** The number on the app's icon; 0 clears it. */
+  readonly setBadge: (count: number) => void
+  readonly agentManager: Store<AgentManagerStatus>
+  /**
+   * Starts the Agent Manager again, as the app menu's Start Agent Manager
+   * does; resolves once that start has ended, however it went (see
+   * `agentManager`). Absent where the host cannot start one.
+   */
+  readonly startAgentManager?: () => Promise<void>
+  /**
+   * Asks the engineer for a folder with the system's own dialog. Resolves to
+   * its absolute path, or `undefined` when they cancel.
+   */
+  readonly pickFolder?: () => Promise<string | undefined>
+  readonly openExternal?: (url: string) => Promise<void>
+  readonly copyText?: (text: string) => Promise<void>
+  /**
+   * Calls `open` with a session's id when the engineer clicks the notice
+   * about it. Returns a function that stops listening.
+   */
+  readonly onOpenSession?: (open: (sessionId: string) => void) => () => void
+}
+
+/**
+ * What a host passes to the UI at boot (decision 0025). The desktop shell
+ * builds it from its preload script. A web client, when there is one again,
+ * derives it from the page's location.
  */
 export interface HostConfig {
-  /** WebSocket URL of the Agent Manager's RPC endpoint. */
+  /** The Agent Manager's address, such as `http://127.0.0.1:7420`. Never `localhost`. */
   readonly agentManagerUrl: string
+  /**
+   * The client token (client decision 0004), asked for before each
+   * connection: an Agent Manager that starts makes a new one when the file is
+   * missing, malformed or open to others. It rejects when the host has none
+   * to give.
+   */
+  readonly clientToken: () => Promise<string>
+  /** Keeps the collections in a store of the host's, such as SQLite (client 0013). */
+  readonly wrapCollection?: WrapCollection
   /** WebSocket URL of the Coordinator's client RPC endpoint, if one is known. */
   readonly coordinatorUrl: string | null
   /** Present only when running inside the desktop shell. */

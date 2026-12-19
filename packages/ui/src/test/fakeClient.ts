@@ -1,0 +1,270 @@
+// A client of an Agent Manager that is not there, for tests and stories only:
+// live lists over in-memory collections, and calls answered from fixtures.
+import type {
+  Connection,
+  FeedStatus,
+  Store,
+  TranscriptEntry,
+  TranscriptStatus
+} from "@kunkodo/client"
+import type {
+  AgentDefaults,
+  AgentOptions,
+  AgentStatus,
+  Project,
+  Session,
+  SessionSummary
+} from "@kunkodo/protocol"
+import { SessionNotFound } from "@kunkodo/protocol"
+import { createCollection } from "@tanstack/db"
+import type { AppClient } from "../AppContext.tsx"
+import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
+import { claudeOptions, codexOptions, defaults, readyStatus } from "./fixtures.ts"
+
+export const fixed = <T>(value: T): Store<T> => ({
+  getSnapshot: () => value,
+  subscribe: () => () => {}
+})
+
+/** A store whose value a test sets. */
+export const settable = <T>(initial: T) => {
+  let value = initial
+  const listeners = new Set<() => void>()
+  return {
+    store: {
+      getSnapshot: () => value,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      }
+    } satisfies Store<T>,
+    set(next: T) {
+      value = next
+      for (const listener of listeners) listener()
+    }
+  }
+}
+
+// TanStack DB names a live query by its sources' ids: every fake list gets
+// an id of its own, so that stories rendered side by side never share one.
+let lists = 0
+
+/** A collection that holds `rows` as soon as it is read, and that a test can change. */
+const listOf = <T extends { readonly id: string }>(name: string, rows: ReadonlyArray<T>) => {
+  let write: ((row: T) => void) | undefined
+  const collection = createCollection<T, string>({
+    id: `${name}-fake-${++lists}`,
+    getKey: (row) => row.id,
+    sync: {
+      sync: ({ begin, write: put, commit, markReady }) => {
+        begin()
+        for (const row of rows) put({ type: "insert", value: row })
+        commit()
+        markReady()
+        write = (row) => {
+          begin()
+          put({ type: collection.has(row.id) ? "update" : "insert", value: row })
+          commit()
+        }
+      }
+    }
+  })
+  return {
+    collection,
+    /** Inserts or replaces a row, as the feed would. */
+    put: (row: T) => {
+      if (write === undefined) throw new Error("The list is not being read.")
+      write(row)
+    }
+  }
+}
+
+export type FakeChat = ReturnType<AppClient["session"]>
+
+const unavailable = async (): Promise<never> => {
+  throw new Error("This chat action is not faked here.")
+}
+
+export function fakeChat(
+  rows: readonly TranscriptEntry[] = [],
+  transcript: TranscriptStatus = { plans: {} }
+) {
+  const entries = listOf("transcript", rows)
+  const progress = settable<ReturnType<FakeChat["progress"]["getSnapshot"]>>({
+    status: "live",
+    position: { cursor: 0, inFlight: [], status: transcript }
+  })
+  const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
+    status: "live",
+    transcript
+  })
+  const chat: FakeChat = {
+    entries: entries.collection as unknown as FakeChat["entries"],
+    state: state.store,
+    progress: progress.store,
+    pending: fixed([]),
+    prompt: unavailable,
+    resolvePermission: unavailable,
+    resolveQuestion: unavailable
+  }
+  return {
+    chat,
+    putEntry: entries.put,
+    setProgress(next: ReturnType<FakeChat["progress"]["getSnapshot"]>) {
+      progress.set(next)
+      state.set({ status: next.status, transcript: next.position.status })
+    }
+  }
+}
+
+export interface FakeClientOptions {
+  readonly projects?: ReadonlyArray<Project>
+  readonly sessions?: ReadonlyArray<SessionSummary>
+  readonly connection?: Connection
+  readonly list?: FeedStatus
+  readonly status?: Partial<Record<"claude" | "codex", AgentStatus>>
+  readonly options?: Partial<Record<"claude" | "codex", AgentOptions>>
+  readonly defaults?: Partial<Record<"claude" | "codex", AgentDefaults>>
+  /** Each session's chat, by its id; the others get an empty one. */
+  readonly chats?: Readonly<Record<string, FakeChat>>
+  /** What each call does instead of answering from the fixtures. */
+  readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
+}
+
+type Lists = "connection" | "listState" | "sessions" | "projects"
+
+const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string): T => {
+  const value = table[agent as "claude" | "codex"]
+  if (value === undefined) throw new Error(`No fixture for the agent ${agent}.`)
+  return value
+}
+
+/** A client over fixtures. Calls resolve at once unless `calls` says otherwise. */
+export const fakeClient = (options: FakeClientOptions = {}) => {
+  const projects = listOf("projects", options.projects ?? [])
+  const sessions = listOf("sessions", options.sessions ?? [])
+  // A test may change it, as when the engineer installs or logs in.
+  const status: Partial<Record<"claude" | "codex", AgentStatus>> = {
+    ...readyStatus,
+    ...options.status
+  }
+  const agentOptions = { claude: claudeOptions, codex: codexOptions, ...options.options }
+  const agentDefaults = { ...defaults, ...options.defaults }
+  const views = new Map<string, FakeChat>()
+  const connection = settable<Connection>(options.connection ?? { status: "live" })
+  const getSession = (id: string) => {
+    const summary =
+      sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
+    if (!summary) throw new Error("No fixture for this session.")
+    return summary
+  }
+  const client: AppClient = {
+    session: (id) => {
+      const given = options.chats?.[id]
+      if (given) return given
+      const existing = views.get(id)
+      if (existing) return existing
+      const { chat } = fakeChat()
+      views.set(id, chat)
+      return chat
+    },
+    renameSession: async ({ sessionId, title }) => {
+      const updated = { ...getSession(sessionId), title }
+      sessions.put(updated)
+      return updated
+    },
+    setSessionConfig: async ({ sessionId, configId, value }) => {
+      const previous = getSession(sessionId)
+      const updated = { ...previous, config: { ...previous.config, [configId]: value } }
+      sessions.put(updated)
+      return updated
+    },
+    closeSession: async ({ sessionId }) => {
+      const updated = { ...getSession(sessionId), closedAt: Date.now() }
+      sessions.put(updated)
+      return updated
+    },
+    removeSessionWorktree: async ({ sessionId }) => {
+      const previous = getSession(sessionId)
+      if (previous.checkout.type === "worktree")
+        sessions.put({ ...previous, checkout: { ...previous.checkout, removed: true } })
+    },
+    cancelSession: async () => {},
+    getSession: async ({ sessionId }) => {
+      const found = sessions.collection.get(sessionId)
+      if (found === undefined) throw new SessionNotFound({ sessionId })
+      return found
+    },
+    connection: connection.store,
+    // The fake has no transport: trying again finds the connection as it is.
+    reconnect: async () => connection.store.getSnapshot(),
+    listState: fixed({ status: options.list ?? "live", position: undefined }),
+    projects: projects.collection as unknown as AppClient["projects"],
+    sessions: sessions.collection as unknown as AppClient["sessions"],
+    getAgentStatus: async ({ agent }) => byAgent(status, agent),
+    getAgentOptions: async ({ agent }) => byAgent(agentOptions, agent),
+    getAgentDefaults: async ({ agent }) => byAgent(agentDefaults, agent),
+    setAgentDefaultMode: async ({ agent, mode }) => ({
+      ...byAgent(agentDefaults, agent),
+      mode
+    }),
+    registerProject: async () => {
+      throw new Error("registerProject is not faked here.")
+    },
+    removeProject: async () => {},
+    createSession: async (): Promise<Session> => {
+      throw new Error("createSession is not faked here.")
+    },
+    ...options.calls
+  }
+  return {
+    client,
+    putSession: sessions.put,
+    /** As the client reports its connection, such as a reconnection. */
+    setConnection: connection.set,
+    /** What `getAgentStatus` answers from now on. */
+    setStatus: (agent: "claude" | "codex", next: AgentStatus) => {
+      status[agent] = next
+    }
+  }
+}
+
+/** A host as the desktop shell makes it, recording what the page asks of it. */
+export const fakeHost = (
+  agentManager: AgentManagerStatus | undefined = { state: "running", version: "0.1.0" },
+  extra: Partial<NonNullable<HostConfig["desktop"]>> = {}
+) => {
+  const notices: Array<Notice> = []
+  const badges: Array<number> = []
+  const opening = new Set<(sessionId: string) => void>()
+  const config: HostConfig = {
+    agentManagerUrl: "http://127.0.0.1:7420",
+    clientToken: () => Promise.reject(new Error("No token in a test.")),
+    coordinatorUrl: null,
+    ...(agentManager === undefined
+      ? {}
+      : {
+          desktop: {
+            notify: (notice) => notices.push(notice),
+            setBadge: (count) => badges.push(count),
+            agentManager: fixed(agentManager),
+            onOpenSession: (open) => {
+              opening.add(open)
+              return () => opening.delete(open)
+            },
+            ...extra
+          }
+        })
+  }
+  return {
+    config,
+    notices,
+    badges,
+    /** As the main process does when the engineer clicks a session's notice. */
+    clickNotice: (sessionId: string) => {
+      for (const open of opening) open(sessionId)
+    }
+  }
+}

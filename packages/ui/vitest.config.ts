@@ -13,7 +13,7 @@ export default defineConfig({
       {
         test: {
           name: "ui",
-          include: ["src/**/*.test.tsx"]
+          include: ["src/**/*.test.ts", "src/**/*.test.tsx"]
         }
       },
       {

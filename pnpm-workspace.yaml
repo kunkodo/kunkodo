@@ -7,6 +7,10 @@ packages:
 overrides:
   "@anthropic-ai/claude-agent-sdk-*:optional": "-"
 
-# Storybook uses esbuild's platform package directly. Skip the postinstall.
 allowBuilds:
+  # Storybook uses esbuild's platform package directly. Skip the postinstall.
   esbuild: false
+  # electron-builder's peer for Windows installers (Squirrel) picks a 7-Zip
+  # binary for the host at install. The desktop app is packaged for macOS and
+  # Linux only.
+  electron-winstaller: false

@@ -11,6 +11,9 @@ export type SessionId = typeof SessionId.Type
 export const PermissionRequestId = UUIDv7.pipe(Schema.brand("PermissionRequestId"))
 export type PermissionRequestId = typeof PermissionRequestId.Type
 
+export const QuestionRequestId = UUIDv7.pipe(Schema.brand("QuestionRequestId"))
+export type QuestionRequestId = typeof QuestionRequestId.Type
+
 // Agent ids are unique only within their kind. Key messages by (kind, messageId).
 // Kunkodo assigns the user subset.
 export const MessageId = Schema.NonEmptyString.pipe(Schema.brand("MessageId"))
