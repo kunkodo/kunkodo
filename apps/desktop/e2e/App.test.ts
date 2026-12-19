@@ -220,7 +220,10 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
 
     yield* send("say ```ts\nconst answer = 42\n```")
     yield* attempt("see highlighted Markdown and measured transcript rows", async () => {
-      const code = page.locator("[data-streamdown=code-block-body]")
+      // The closed fence (a `div`; the streaming one is a plain `pre`, whose text
+      // can be just `const`), once highlighted: until the grammar loads, it
+      // shows a span per line, so only a highlighted block has `const` alone.
+      const code = page.locator("div[data-streamdown=code-block-body]")
       await code.getByText("const", { exact: true }).waitFor({ state: "visible" })
       const colors = await code
         .locator("span")
