@@ -87,6 +87,20 @@ Streaming.test(
   }
 )
 
+/** The same fence once its closing line has come: highlighted. */
+export const StreamingClosed = meta.story({
+  args: { text: fence + "\n```", streaming: true },
+  async play({ canvas }) {
+    const block = canvas.getByRole("group", { name: "Code block" })
+    // The snapshot waits for the highlighted picture, not the plain one.
+    await waitFor(() => expect(block.querySelector("span[style]")).not.toBeNull(), {
+      timeout: 5000
+    })
+    await expect(block.tagName).not.toBe("PRE")
+    await expect(block).toHaveTextContent("const row999 = 999")
+  }
+})
+
 export const UntrustedContent = meta.story({
   args: { text: unsafe },
   async play({ canvas, canvasElement }) {
