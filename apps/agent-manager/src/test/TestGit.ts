@@ -62,6 +62,7 @@ const InterruptedGit = (env: Record<string, string>) =>
     Effect.gen(function* () {
       const git = yield* Git
       return Git.of({
+        runLimited: git.runLimited,
         run: (directory, args, options) =>
           Effect.suspend(() => {
             const command = git.run(directory, args, options)

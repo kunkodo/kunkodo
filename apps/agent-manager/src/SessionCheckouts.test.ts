@@ -37,6 +37,7 @@ const HangingGit = Layer.effect(
   Effect.gen(function* () {
     const git = yield* Git
     return Git.of({
+      runLimited: git.runLimited,
       run: (directory, args, options) =>
         Effect.suspend(() => {
           if (!args.join(" ").startsWith(hang.on)) return git.run(directory, args, options)

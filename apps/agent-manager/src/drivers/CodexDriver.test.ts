@@ -68,6 +68,9 @@ class TestCodex implements CodexCli {
   find = Effect.sync(() => this.found)
   readable = true
   threadsReadable = () => Effect.succeed(this.readable)
+  /** The folders with execpolicy rules that Codex would load. */
+  rules: Array<string> = []
+  rulesFolders = () => Effect.succeed(this.rules)
   endLeftovers = () => Effect.void
   /** The session each process was started for. */
   sessions: Array<SessionId | undefined> = []
@@ -2466,6 +2469,42 @@ test("runs a checker read-only, never asking, with its check approved", (codex, 
     codex.complete()
     const events = yield* untilEnd(session)
     assert.ok(!events.some((event) => event.type === "permission_requested"))
+  }))
+
+test("turns off the engineer's MCP servers for a checker, and runs none with rules or plugins", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["config/read"] = () => ({
+      result: {
+        config: { mcp_servers: { github: { url: "https://example.com" }, kunkodo: {} } }
+      }
+    })
+    yield* driver.open({ ...openOptions, checker: true })
+    partialDeepStrictEqual(codex.sent("thread/start")[0]?.config, {
+      "mcp_servers.github.enabled": false
+    })
+    partialDeepStrictEqual(codex.sent("thread/start")[0]?.config, {
+      "mcp_servers.kunkodo.enabled": true
+    })
+    // A session that is no checker keeps them.
+    yield* driver.open(openOptions)
+    assert.notInclude(JSON.stringify(codex.sent("thread/start")[1]?.config), "github")
+
+    const starts = codex.sent("thread/start").length
+    codex.rules = ["/home/.codex/rules"]
+    const ruled = yield* Effect.flip(driver.open({ ...openOptions, checker: true }))
+    assert.match(ruled.message, /execpolicy rules in \/home\/\.codex\/rules/)
+    codex.rules = []
+    codex.replies["config/read"] = () => ({
+      result: { config: { plugins: { helper: { enabled: true }, off: { enabled: false } } } }
+    })
+    const plugged = yield* Effect.flip(driver.open({ ...openOptions, checker: true }))
+    assert.match(plugged.message, /plugins turned on \(helper\)/)
+    codex.replies["config/read"] = () => ({
+      result: { config: { mcp_servers: { "a.b": {} } } }
+    })
+    const named = yield* Effect.flip(driver.open({ ...openOptions, checker: true }))
+    assert.match(named.message, /MCP server named "a\.b"/)
+    assert.strictEqual(codex.sent("thread/start").length, starts)
   }))
 
 test("gives a resumed thread Kunkodo's MCP server too, as overrides of the thread alone", (codex, driver) =>

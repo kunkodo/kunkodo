@@ -2,6 +2,7 @@ import {
   AgentKind,
   CheckerSettings,
   type CheckerSettingsChange,
+  Entry,
   EntryId,
   SessionId,
   type StoreError,
@@ -75,13 +76,23 @@ export class CheckerStore extends Context.Service<
     setSettings(change: CheckerSettingsChange): Effect.Effect<CheckerSettings, StoreError>
     /**
      * Keeps a snapshot, once per session and point. Returns false when there
-     * was one already, as for a report that a retried call wrote again.
+     * was one already, as for a report that a retried call wrote again. With
+     * `pending`, the report is due a checker, until `clearPending`: a crash
+     * in between leaves it for the next start (`pendingReports`).
      */
     recordSnapshot(
       sessionId: SessionId,
       point: SnapshotPoint,
-      snapshot: Snapshot
+      snapshot: Snapshot,
+      pending?: Entry
     ): Effect.Effect<boolean, StoreError>
+    /** The reports due a checker whose session was not made, oldest first. */
+    readonly pendingReports: Effect.Effect<
+      ReadonlyArray<{ readonly sessionId: SessionId; readonly report: Entry }>,
+      StoreError
+    >
+    /** The report has its checker, or the engineer was told why not. */
+    clearPending(sessionId: SessionId, reportId: EntryId): Effect.Effect<void, StoreError>
     snapshot(
       sessionId: SessionId,
       point: SnapshotPoint
@@ -124,13 +135,15 @@ export class CheckerStore extends Context.Service<
           point: Schema.String,
           tree: Schema.NullOr(Schema.String),
           logCursor: Schema.Natural,
+          pending: Schema.NullOr(Schema.fromJsonString(Entry)),
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, logCursor, at }) =>
+        execute: ({ sessionId, point, tree, logCursor, pending, at }) =>
           sql`
-            INSERT INTO report_snapshots (session_id, point, tree, log_cursor, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${at})
+            INSERT INTO report_snapshots
+              (session_id, point, tree, log_cursor, pending_report, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${pending}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -142,6 +155,26 @@ export class CheckerStore extends Context.Service<
         execute: ({ sessionId, point }) =>
           sql`
             SELECT tree, log_cursor AS "logCursor" FROM report_snapshots
+            WHERE session_id = ${sessionId} AND point = ${point}
+          `
+      })
+
+      // Decoded one by one, so that one that cannot be read does not hide the rest.
+      const findPending = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ sessionId: SessionId, report: Schema.String }),
+        execute: () =>
+          sql`
+            SELECT session_id AS "sessionId", pending_report AS report FROM report_snapshots
+            WHERE pending_report IS NOT NULL ORDER BY created_at
+          `
+      })
+
+      const updateCleared = SqlSchema.void({
+        Request: Schema.Struct({ sessionId: SessionId, point: Schema.String }),
+        execute: ({ sessionId, point }) =>
+          sql`
+            UPDATE report_snapshots SET pending_report = NULL
             WHERE session_id = ${sessionId} AND point = ${point}
           `
       })
@@ -212,12 +245,18 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (sessionId: SessionId, point: SnapshotPoint, { tree, logCursor }: Snapshot) {
+        function* (
+          sessionId: SessionId,
+          point: SnapshotPoint,
+          { tree, logCursor }: Snapshot,
+          pending?: Entry
+        ) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
             logCursor,
+            pending: pending ?? null,
             at: yield* Clock.currentTimeMillis
           })
           return inserted.length > 0
@@ -246,6 +285,31 @@ export class CheckerStore extends Context.Service<
         Effect.catchTags(storeFailures("CheckerStore.markChecked"))
       )
 
+      const pendingReports = findPending(undefined).pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, ({ sessionId, report }) =>
+            Schema.decodeEffect(Schema.fromJsonString(Entry))(report).pipe(
+              Effect.map((decoded) => [{ sessionId, report: decoded }]),
+              Effect.catchTag("SchemaError", () =>
+                Effect.logError(
+                  `A report due a checker in session ${sessionId} could not be read`
+                ).pipe(Effect.as([]))
+              )
+            )
+          )
+        ),
+        Effect.map((found) => found.flat()),
+        Effect.catchTags(storeFailures("CheckerStore.pendingReports")),
+        Effect.withSpan("CheckerStore.pendingReports")
+      )
+
+      const clearPending = Effect.fn("CheckerStore.clearPending")(
+        function* (sessionId: SessionId, reportId: EntryId) {
+          yield* updateCleared({ sessionId, point: reportId })
+        },
+        Effect.catchTags(storeFailures("CheckerStore.clearPending"))
+      )
+
       const openRuns = findOpen(undefined).pipe(
         Effect.map((rows) => rows.map(({ id }) => id)),
         Effect.catchTags(storeFailures("CheckerStore.openRuns")),
@@ -256,6 +320,8 @@ export class CheckerStore extends Context.Service<
         settings,
         setSettings,
         recordSnapshot,
+        pendingReports,
+        clearPending,
         snapshot,
         run,
         markChecked,

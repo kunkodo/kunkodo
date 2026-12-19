@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
 import { ownId } from "./NativeIds.ts"
+import { eventTrustRule } from "../AgentMcp.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
 import { partialDeepStrictEqual } from "../test/PartialDeepStrictEqual.ts"
 
@@ -2134,6 +2135,13 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
     assert.strictEqual(sdk.options.strictMcpConfig, undefined)
     assert.strictEqual(sdk.options.settings, undefined)
     assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
+    // The rule for events comes with the system prompt too, so that Claude
+    // has it when the server does not connect.
+    assert.deepStrictEqual(sdk.options.systemPrompt, {
+      type: "preset",
+      preset: "claude_code",
+      append: eventTrustRule
+    })
   }))
 
 test("runs a checker with the tools that read and Kunkodo's alone, and asks nobody", (sdk, driver) =>

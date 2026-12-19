@@ -39,7 +39,8 @@ layer(TestSnapshots, { timeout: 60_000 })("Snapshots", (it) => {
       const now = yield* snapshots.take(repository)
       assert.deepStrictEqual(yield* stateOf(repository), before)
 
-      const diff = yield* snapshots.diff(repository, start, now)
+      const { text: diff, dropped } = yield* snapshots.diff(repository, start, now, 100_000)
+      assert.strictEqual(dropped, 0)
       assert.include(diff, "src/a.ts")
       assert.include(diff, "-one")
       assert.include(diff, "+two")
@@ -47,7 +48,10 @@ layer(TestSnapshots, { timeout: 60_000 })("Snapshots", (it) => {
       assert.notInclude(diff, "secret.txt")
       // The same folder, the same tree.
       assert.strictEqual(yield* snapshots.take(repository), now)
-      assert.strictEqual(yield* snapshots.diff(repository, now, now), "")
+      assert.deepStrictEqual(yield* snapshots.diff(repository, now, now, 100), {
+        text: "",
+        dropped: 0
+      })
     })
   )
 
@@ -57,8 +61,63 @@ layer(TestSnapshots, { timeout: 60_000 })("Snapshots", (it) => {
       const repository = yield* emptyRepository
       const start = yield* snapshots.take(repository, { committed: true })
       yield* writeFile(repository, "first.txt", "first\n")
-      const diff = yield* snapshots.diff(repository, start, yield* snapshots.take(repository))
-      assert.include(diff, "+first")
+      const { text } = yield* snapshots.diff(
+        repository,
+        start,
+        yield* snapshots.take(repository),
+        1000
+      )
+      assert.include(text, "+first")
+    })
+  )
+
+  it.effect("runs no hook and no filter of the repository's", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* Snapshots
+      const git = yield* Git
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const repository = yield* seedRepository
+      const ran = path.join(repository, "..", "ran")
+      // A hook that git runs when an index changes, and a clean filter.
+      for (const hook of ["post-index-change", "post-checkout"]) {
+        const file = yield* writeFile(
+          repository,
+          `.git/hooks/${hook}`,
+          `#!/bin/sh\necho ${hook} >> "${ran}"\n`
+        )
+        yield* fs.chmod(file, 0o755)
+      }
+      yield* git.run(repository, [
+        "config",
+        "filter.record.clean",
+        `sh -c 'echo filter >> "${ran}"; cat'`
+      ])
+      yield* git.run(repository, ["config", "filter.record.required", "true"])
+      yield* writeFile(repository, ".gitattributes", "*.txt filter=record\n")
+      yield* writeFile(repository, "data.txt", "as it is\n")
+      const tree = yield* snapshots.take(repository)
+      assert.isFalse(yield* fs.exists(ran), "a hook or a filter ran")
+      // The file goes in as it is in the folder.
+      assert.strictEqual(
+        yield* git.run(repository, ["cat-file", "-p", `${tree}:data.txt`]),
+        "as it is\n"
+      )
+    })
+  )
+
+  it.effect("keeps at most the length of diff it is asked for, and counts the rest", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* Snapshots
+      const repository = yield* seedRepository
+      const start = yield* snapshots.take(repository)
+      yield* writeFile(repository, "big.txt", "line of text\n".repeat(20_000))
+      const now = yield* snapshots.take(repository)
+      const whole = yield* snapshots.diff(repository, start, now, Number.POSITIVE_INFINITY)
+      const cut = yield* snapshots.diff(repository, start, now, 1000)
+      assert.strictEqual(cut.text.length, 1000)
+      assert.strictEqual(cut.dropped, whole.text.length - 1000)
+      assert.strictEqual(cut.text, whole.text.slice(0, 1000))
     })
   )
 })

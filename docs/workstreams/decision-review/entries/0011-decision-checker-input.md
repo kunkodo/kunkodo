@@ -30,21 +30,35 @@ The checker gets everything it checks in its first prompt:
 - **The diff** between two snapshots of the session's folder. A snapshot is a
   tree object in the repository's object database, written through an index of
   its own in a temporary folder (`read-tree HEAD`, `add --all`, `write-tree`):
-  the engineer's index, branches, stash and files are never touched, no hook
-  runs, and files that git ignores are left out. One is taken as a session is
-  created (only HEAD's tree for a worktree just made, which holds nothing else),
-  and one at each report, once per report. The diff is `git diff-tree` between
-  the previous report's tree, or the start's, and this report's.
+  the engineer's index, branches, stash and files are never touched, and files
+  that git ignores are left out. No hook of the repository's runs
+  (`core.hooksPath` is an empty folder of the snapshot's own), and no filter:
+  every filter driver that git's config names has its `clean` and `process`
+  emptied for the snapshot, so a file under Git LFS, for one, goes into the tree
+  as it is in the folder, and no command of the repository's runs. The cost:
+  such a file is stored whole in the object database until git prunes it. One is
+  taken as a session is created (only HEAD's tree for a worktree just made,
+  which holds nothing else), and one at each report, once per report. The diff
+  is `git diff-tree` between the previous report's tree, or the start's, and
+  this report's.
 - **The tool calls** from the Agent Manager's own log between the cursors that
   the two snapshots noted: name, kind, status, input and output, each cut short.
+  The log is read a page at a time, and only what a prompt holds is kept: at
+  most 500 calls, each input and output cut at its bound, with what was left out
+  counted.
 - **The engineer's rules,** up to 10,000 characters.
 
 What others wrote is in `<kunkodo-*>` elements, escaped as events are (0014).
 The diff is cut at 200,000 characters and the tool calls at 100,000, at a line,
-and the prompt says how much is left out. Without a snapshot (a session from
-before this version, a snapshot that failed or took more than 30 seconds, a tree
-that git has since pruned), the prompt says there is no diff, and the checker
-reads the files.
+and the prompt says how much is left out. Git's output past the diff's bound is
+read and counted, never kept.
+
+A report due a checker is stored as such with its snapshot, in the same row, and
+stays due until its checker session exists or the engineer was told why not. A
+start of the Agent Manager starts the checkers that a crash left due. Without a
+snapshot (a session from before this version, a snapshot that failed or took
+more than 30 seconds, a tree that git has since pruned), the prompt says there
+is no diff, and the checker reads the files.
 
 ## Options rejected
 
@@ -57,6 +71,10 @@ reads the files.
   engineer sees in git; a tree that nothing refers to does not.
 - **The whole diff, uncut.** One large generated file would fill the model's
   context before the evidence it needs.
+- **Running the repository's clean filters.** They are commands of the
+  repository's, and Git LFS's writes to the repository's own store.
+- **No snapshot where a filter is configured.** Git LFS is often configured for
+  every repository, so its users would never get a diff.
 
 ## Rationale
 

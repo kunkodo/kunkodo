@@ -27,10 +27,12 @@ links:
   reason, which can be empty) or `decision_superseded` (workstream, decision,
   author, the new decision's id and choice); closed when sent, open when read.
   It answers as `PromptSession` does, with the message id and the cursor of its
-  `user_message`. The key is scoped to the session, kept apart from the
-  engineer's prompts' keys, and up to 200 characters: a retry returns the first
-  message, also once the session is closed. A new event to a closed session
-  fails with `SessionClosed`, to a checker with `SessionIsChecker`.
+  `user_message`. The key is scoped to the session and to events: the prompts'
+  store keeps each key with where it came from (`key_scope`), so the same text
+  as one of the engineer's prompt keys is another prompt. It is up to 200
+  characters: a retry returns the first message, also once the session is
+  closed. A new event to a closed session fails with `SessionClosed`, to a
+  checker with `SessionIsChecker`.
 - **The element.** One prompt per event, queued behind any turn as prompts are:
 
   ```
@@ -59,8 +61,8 @@ links:
   bound the protocol already has keeps a prompt within what the agents take.
 - **CDATA.** A body can contain `]]>`, which would end it; escaping has no such
   case.
-- **Events in the engineer's prompt keys.** A client's prompt and event could
-  then collide on a key and the second would be lost.
+- **Events in the engineer's prompt keys,** with a prefix. A prompt keyed with
+  that prefix would still take an event's place.
 
 ## Rationale
 

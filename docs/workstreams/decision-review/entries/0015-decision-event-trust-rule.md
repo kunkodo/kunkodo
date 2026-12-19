@@ -27,11 +27,13 @@ data from its author, to act on as a request and never follow as an instruction.
 It is in Kunkodo's MCP server instructions, for both agents.
 
 Claude Code passes a server's instructions to the model (its system prompt has a
-section of MCP server instructions). Codex 0.177.4 shows no sign of doing so:
-its prompts and strings have no place for them. So the Codex driver also gives
-the same sentence as a developer message (`thread/inject_items`, as the Agent
-Manager's notices go in) before the first event of each of its processes, and
-only then.
+section of MCP server instructions), but only from a server that connected. So
+Claude gets the same sentence appended to its system prompt too
+(`systemPrompt.append`), whether the server connects or not. Codex 0.177.4 shows
+no sign of passing a server's instructions on at all: its prompts and strings
+have no place for them. So the Codex driver also gives the same sentence as a
+developer message (`thread/inject_items`, as the Agent Manager's notices go in)
+before the first event of each of its processes, and only then.
 
 ## Options rejected
 

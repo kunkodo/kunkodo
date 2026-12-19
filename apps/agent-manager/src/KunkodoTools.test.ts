@@ -3,6 +3,7 @@ import {
   type AgentKind,
   type Entry,
   EntryId,
+  IdempotencyKeyReused,
   type SessionWorkstreamStart,
   NotSessionWorkstream,
   SessionId,
@@ -18,6 +19,7 @@ import { type CheckerRun, CheckerStore } from "./CheckerStore.ts"
 import {
   KunkodoTools,
   KunkodoToolsLive,
+  checkKey,
   KunkodoToolVisibility,
   McpCaller,
   whyNoWorkstream,
@@ -104,6 +106,8 @@ const client = (
       settings: Effect.die("not used"),
       setSettings: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
+      pendingReports: Effect.die("not used"),
+      clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
       run: () => Effect.succeed(Option.fromNullishOr(run)),
       markChecked: (_session, checkId) =>
@@ -659,7 +663,7 @@ describe("Kunkodo's MCP tools", () => {
           agent: "Claude",
           workstreamId: own,
           entry: { type: "check", reportId, results, undeclared: "A new dependency." },
-          idempotencyKey: writeKey(1, "write_check", asked)
+          idempotencyKey: checkKey(reportId)
         }
       ])
       assert.strictEqual(checked.length, 1)
@@ -707,6 +711,56 @@ describe("Kunkodo's MCP tools", () => {
         "Expected distinct decision ids"
       )
       assert.deepStrictEqual(writes, [])
+    })
+  )
+
+  it.effect("writes one check per checker, also when two different ones come at once", () =>
+    Effect.gen(function* () {
+      // As the Coordinator keeps keys: a repeat answers as the first, and the
+      // same key for another check is refused.
+      const kept = new Map<string, string>()
+      const written: Array<string> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.gen(function* () {
+              const said = JSON.stringify(payload.entry)
+              const before = kept.get(payload.idempotencyKey)
+              if (before !== undefined && before !== said)
+                return yield* new IdempotencyKeyReused({ operation: "WriteSessionCheck" })
+              if (before === undefined) {
+                kept.set(payload.idempotencyKey, said)
+                written.push(said)
+              }
+              const { body: _, ...rest } = entryOf(payload.entry, agent)
+              return {
+                entry: { ...rest, body: payload.entry, session: payload.session },
+                cursor: 1
+              }
+            })
+        },
+        { run }
+      )
+      const [one, two] = yield* Effect.all(
+        [
+          mcp.callTool({ name: "write_check", arguments: { reportId, results, undeclared: "" } }),
+          mcp.callTool({
+            name: "write_check",
+            arguments: { reportId, results, undeclared: "Something else." }
+          })
+        ],
+        { concurrency: "unbounded" }
+      )
+      assert.strictEqual(written.length, 1)
+      assert.deepStrictEqual([one.isError, two.isError].toSorted(), [false, true])
+      assert.include(textOf(one.isError ? one : two), "written your check of this report already")
+      // And once it is recorded, another is refused before it is sent.
+      const after = yield* client(undefined, { run: { ...run, checkId: reportId } })
+      const refused = yield* after.callTool({
+        name: "write_check",
+        arguments: { reportId, results, undeclared: "" }
+      })
+      assert.include(textOf(refused), "written your check of this report already")
     })
   )
 })

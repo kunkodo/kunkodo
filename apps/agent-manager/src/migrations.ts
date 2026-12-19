@@ -216,7 +216,11 @@ export const migrations = Migrator.fromRecord({
   // the snapshot could not be taken; `log_cursor` is the head of the session's
   // log at that point. `checker_runs` makes a session a checker, as it is
   // created: the report it checks, and the decisions it may judge, as JSON.
-  // `check_id` is the check it wrote, once it has.
+  // `check_id` is the check it wrote, once it has. `pending_report` is the
+  // report, as JSON, from when the checker is due until its session exists:
+  // a start finds what a crash left (decision-review 0011). A prompt's key is
+  // scoped to the session and to where it came from (`key_scope`): an event's
+  // key never meets one of the engineer's prompts (0014).
   "0011_checker": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
@@ -235,6 +239,7 @@ export const migrations = Migrator.fromRecord({
         point TEXT NOT NULL,
         tree TEXT,
         log_cursor INTEGER NOT NULL,
+        pending_report TEXT,
         created_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, point)
       ) STRICT, WITHOUT ROWID
@@ -248,6 +253,16 @@ export const migrations = Migrator.fromRecord({
         decision_ids TEXT NOT NULL,
         check_id TEXT
       ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      ALTER TABLE prompts ADD COLUMN key_scope TEXT NOT NULL DEFAULT 'prompt'
+        CHECK (key_scope IN ('prompt', 'event'))
+    `
+    yield* sql`DROP INDEX prompts_idempotency_key`
+    yield* sql`
+      CREATE UNIQUE INDEX prompts_idempotency_key
+        ON prompts (session_id, key_scope, idempotency_key)
+        WHERE idempotency_key IS NOT NULL
     `
   })
 })

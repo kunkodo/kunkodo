@@ -34,17 +34,21 @@ links:
   the reporting session and the workstream) in the store, in `Session` and in
   the session list. It is created in the reporting session's folder, as a
   `shared` checkout of that path, so closing it removes nothing; attached to the
-  report's workstream with the role `checker`; once per report (its creation key
-  is the report's id).
+  report's workstream with the role `checker`; once per report, found by its
+  report (`checker_runs`), never by a creation key, which a client could send
+  too.
 - **`write_check`.** Only a checker sees it (`McpServer.visibility`), and a
   checker sees only it and the reads. It takes the report it was started for and
   a result for each decision it was given, each once, and no other: the
   Coordinator accepts any decision in the workstream, so the Agent Manager holds
-  the interval.
-- **Its end.** It is closed once its first turn ends. A turn that wrote no check
-  leaves a notice in its transcript first; a checker that cannot start leaves
-  one in the reporting session. A restart watches the open checkers again. A
-  checker cannot write a report, and is never checked.
+  the interval. It writes with one Coordinator key per run
+  (`check:<report id>`), and refuses once a check is recorded: a second,
+  different check, also one sent at the same moment, is refused, never written.
+- **Its end.** It is closed once its first turn ends, or once its agent could
+  not start (as a Codex checker that cannot be kept read-only, 0012). A turn
+  that wrote no check leaves a notice in its transcript first; a checker that
+  cannot start leaves one in the reporting session. A restart watches the open
+  checkers again. A checker cannot write a report, and is never checked.
 
 ## Options rejected
 

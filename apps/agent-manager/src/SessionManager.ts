@@ -12,6 +12,7 @@ import {
   type KnownCheckout,
   type ConfigId,
   type CreatedSession,
+  type EntryId,
   type FirstPrompt,
   type IdempotencyKey,
   type InvalidConfigOption,
@@ -349,6 +350,9 @@ export class SessionManager extends Context.Service<
       const checkerStore = yield* CheckerStore
       const actors = yield* makeSessionActors
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
+      const creatingCheckers = yield* RcMap.make({
+        lookup: (_report: EntryId) => Semaphore.make(1)
+      })
 
       const knownModels = new Map<AgentKind, KnownModels>()
       const asking = new Map<AgentKind, Semaphore.Semaphore>()
@@ -593,6 +597,19 @@ export class SessionManager extends Context.Service<
       })
 
       const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
+        const { checker } = options
+        // One checker per report, found by the report: a client's creation
+        // key can be any text, a checker's included.
+        if (checker !== undefined)
+          return yield* Effect.gen(function* () {
+            const lock = yield* RcMap.get(creatingCheckers, checker.reportId)
+            return yield* lock.withPermit(
+              Effect.gen(function* () {
+                const prior = yield* sessions.findChecker(checker.reportId)
+                return Option.isSome(prior) ? prior.value : yield* createNew(options)
+              })
+            )
+          }).pipe(Effect.scoped)
         const key = options.firstPrompt?.idempotencyKey
         if (key === undefined) return yield* createNew(options)
         return yield* Effect.gen(function* () {
@@ -637,8 +654,8 @@ export class SessionManager extends Context.Service<
         return yield* actors.prompt(
           sessionId,
           [{ type: "text", text: eventPrompt(event) }],
-          // Apart from the engineer's own prompts' keys.
-          `event:${idempotencyKey}`,
+          // Its key counts among events only (`KeyScope`).
+          idempotencyKey,
           { type: "event", event }
         )
       })

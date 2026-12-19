@@ -101,9 +101,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A checker that cannot start** keeps its prompt waiting, with the notice that
   says why, until the next restart or prompt, like any session; nothing closes
   it by itself.
-- **Codex's checker and the engineer's own Codex rules and MCP servers**, which
-  still count in its thread (0012). Turning them off for one thread needs a
-  Codex setting that does not exist in 0.177.4.
+- **A Codex checker on a machine with Codex execpolicy rules or plugins** does
+  not start (0012): Codex 0.177.4's app-server cannot leave them out of one
+  thread. A Codex setting for that, or the login without the engineer's home,
+  would let it run there.
 - **Snapshots that git prunes** after two weeks leave a later report without a
   diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
   the engineer's repository.

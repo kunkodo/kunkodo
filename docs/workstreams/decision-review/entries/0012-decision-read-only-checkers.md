@@ -34,15 +34,21 @@ A checker session is read-only and asks nobody, for each agent in its own way
 - **Codex** runs in a new mode, `read-only-never-ask`: the read-only sandbox
   with the approval policy `never`. `write_check` is approved in the thread's
   config, questions (`default_mode_request_user_input`) are off, and any request
-  Codex sends anyway is declined unasked.
+  Codex sends anyway is declined unasked. Every MCP server of the engineer's
+  that Codex reports for the folder (`config/read`) is turned off for the thread
+  (`mcp_servers.<name>.enabled = false`). What Codex 0.177.4's app-server cannot
+  turn off for one thread, its execpolicy rules (an `allow` rule runs a command
+  outside the sandbox) and its plugins, keeps a Codex checker from starting:
+  with any `.rules` file in Codex's home or in `.codex/rules` of the folder or
+  above it, any plugin turned on, or an MCP server whose name a dotted key
+  cannot spell, the driver refuses to open it. The checker session shows why,
+  and is closed; the engineer can choose Claude for the checker. (`codex exec`
+  has `--ignore-rules` and `--ignore-user-config`; the app-server has neither.)
 
 The mode is offered to the engineer too, as "Read only, never ask": it allows
 nothing that `read-only` does not. A checker's mode cannot be changed.
 
-Known limits: the engineer's own hooks run for both agents, as in every mode.
-For Codex, the engineer's own rules and MCP servers still count, as they do in
-every mode (agent-manager-core 0018); Kunkodo cannot turn them off for one
-thread.
+Known limit: the engineer's own hooks run for both agents, as in every mode.
 
 ## Options rejected
 
@@ -52,6 +58,11 @@ thread.
   `canUseTool`; a tool that is not there cannot be allowed.
 - **Codex's `read-only` mode.** It asks before any change, and a checker must
   ask nobody.
+- **A Codex home of the checker's own,** without the engineer's settings. It
+  needs their login, and a copy of it that Codex refreshes could end the
+  engineer's own.
+- **Running a Codex checker with the engineer's rules,** as before: an `allow`
+  rule could let it change the work it checks.
 - **A mode for Codex that only the checker can have.** Every mode that the
   driver takes is listed for clients (agent-manager-core 0018); a hidden one
   would be a second kind of mode.

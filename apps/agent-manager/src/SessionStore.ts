@@ -228,6 +228,8 @@ export class SessionStore extends Context.Service<
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
     findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
+    /** The checker session of a report, if one was created. */
+    findChecker(reportId: EntryId): Effect.Effect<Option.Option<Session>, StoreError>
     setWorkstreamStart(
       sessionId: SessionId,
       workstream: SessionWorkstreamStart
@@ -709,11 +711,14 @@ export class SessionStore extends Context.Service<
           const envelope = yield* log
             .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
-          yield* insertCreation({
-            key: first.idempotencyKey,
-            sessionId: input.id,
-            workstream: first.workstream
-          })
+          // A checker is found by its report, never by a key that a client
+          // could also send (`findChecker`).
+          if (checker === undefined)
+            yield* insertCreation({
+              key: first.idempotencyKey,
+              sessionId: input.id,
+              workstream: first.workstream
+            })
           return toSession({ ...created, headCursor: envelope.cursor })
         },
         committed,
@@ -731,6 +736,24 @@ export class SessionStore extends Context.Service<
           return Option.some(workstream === null ? session : { ...session, workstream })
         },
         Effect.catchTags(storeFailures("SessionStore.findCreation"))
+      )
+
+      const findCheckerRow = SqlSchema.findOneOption({
+        Request: EntryId,
+        Result: IdRow,
+        execute: (reportId) =>
+          sql`SELECT session_id AS id FROM checker_runs WHERE report_id = ${reportId}`
+      })
+
+      const findChecker = Effect.fn("SessionStore.findChecker")(
+        function* (reportId: EntryId) {
+          const row = yield* findCheckerRow(reportId)
+          if (Option.isNone(row)) return Option.none<Session>()
+          return Option.some(
+            yield* load(row.value.id).pipe(Effect.catchTag("SessionNotFound", Effect.die))
+          )
+        },
+        Effect.catchTags(storeFailures("SessionStore.findChecker"))
       )
 
       const setWorkstreamStart = Effect.fn("SessionStore.setWorkstreamStart")(
@@ -961,6 +984,7 @@ export class SessionStore extends Context.Service<
       return SessionStore.of({
         create,
         findCreation,
+        findChecker,
         setWorkstreamStart,
         get,
         list,

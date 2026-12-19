@@ -74,6 +74,14 @@ layer(TestManager, { buildPerTest: true })("SendEvent", (test) => {
       // Its key is apart from the engineer's own prompts' keys.
       const prompted = yield* manager.prompt(session.id, [{ type: "text", text: "x" }], "dispute-1")
       assert.notStrictEqual(prompted.messageId, sent.messageId)
+      // Whatever the engineer's prompt is keyed with.
+      const prefixed = yield* manager.prompt(
+        session.id,
+        [{ type: "text", text: "y" }],
+        "event:dispute-2"
+      )
+      const second = yield* manager.sendEvent(session.id, superseded, "dispute-2")
+      assert.notStrictEqual(second.messageId, prefixed.messageId)
     })
   )
 

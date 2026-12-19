@@ -2,7 +2,7 @@ import type { AgentError, SessionId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { constants } from "node:fs"
 import { access, readdir } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join, resolve as absolute } from "node:path"
 import type { AgentDriver } from "../AgentDriver.ts"
 import { type CliSpec, endLeftoversOf, findCli } from "./AgentCli.ts"
 import { agentEnvironment } from "./AgentEnvironment.ts"
@@ -41,7 +41,35 @@ export interface CodexCli {
    * folder that is not mounted yet. Such a thread is not lost.
    */
   readonly threadsReadable: (codexHome: string) => Effect.Effect<boolean>
+  /**
+   * The folders with execpolicy rules that Codex would load for a thread in
+   * `cwd`: its own home's `rules`, and `.codex/rules` in `cwd` and the folders
+   * above it. A folder that cannot be read counts as one with rules.
+   */
+  readonly rulesFolders: (codexHome: string, cwd: string) => Effect.Effect<ReadonlyArray<string>>
 }
+
+const hasRules = async (folder: string): Promise<boolean> => {
+  try {
+    return (await readdir(folder)).some((name) => name.endsWith(".rules"))
+  } catch (error) {
+    const code = (error as { readonly code?: unknown }).code
+    // None there. Anything else is not proof that there are none.
+    return code !== "ENOENT" && code !== "ENOTDIR"
+  }
+}
+
+export const rulesFolders: CodexCli["rulesFolders"] = (codexHome, cwd) =>
+  Effect.promise(async () => {
+    const folders = [join(codexHome, "rules")]
+    for (let at = absolute(cwd); ; at = dirname(at)) {
+      folders.push(join(at, ".codex", "rules"))
+      if (dirname(at) === at) break
+    }
+    const found: Array<string> = []
+    for (const folder of folders) if (await hasRules(folder)) found.push(folder)
+    return found
+  })
 
 const folderReadable = async (folder: string): Promise<void> => {
   for (const entry of await readdir(folder, { withFileTypes: true })) {
@@ -60,6 +88,7 @@ export const threadsReadable: CodexCli["threadsReadable"] = (codexHome) =>
 export const installedCodex: CodexCli = {
   find: findCli(codexCli),
   threadsReadable,
+  rulesFolders,
   endLeftovers: endLeftoversOf(codexCli),
   start: (path, cwd, sessionId) => {
     const { child, end, marks } = startAgentProcess(

@@ -253,40 +253,48 @@ its client (client decision 0002). Settings come from `Config`
   - `write_report` hands the written report to `Checker.reported`, which never
     fails the tool: it takes a snapshot of the session's folder (`Snapshots`, a
     tree object written through an index of its own, so the engineer's index,
-    branches, stash and files are untouched) and notes the head of the session's
-    log, once per report. A session's start has one too, taken as it is created
-    (only HEAD's tree for a worktree just made). Then, when the checker is on,
-    it starts one in the background.
+    branches, stash and files are untouched, with no hook and no filter of the
+    repository's) and notes the head of the session's log, once per report. A
+    session's start has one too, taken as it is created (only HEAD's tree for a
+    worktree just made). When the checker is on, the same row says the report is
+    due one until its session exists, and it starts one in the background. A
+    start of the Agent Manager starts what a crash left due.
   - The checker session is created through `SessionManager.create` with
-    `checker`: in the reporting session's folder, which it shares (a `shared`
-    checkout of that path, so closing it removes nothing), in the driver's
-    `checkerMode`, attached to the report's workstream with the role `checker`.
-    Its agent and model are the settings', or the reporting session's. Its mode
-    cannot be changed. `OpenOptions.checker` has the driver make it read-only
-    and ask nobody, whatever its mode (see the drivers below).
-  - Its first prompt (`CheckerPrompt.ts`) has the report, the decisions that the
-    session wrote since its previous report (by log order, at most 100, the most
-    one check has), the engineer's rules, the session's tool calls from this log
-    between the two snapshots' cursors, and the diff between the two trees:
-    since the previous report's snapshot, or the session's start. Others' text
-    is in `<kunkodo-*>` elements, escaped (`KunkodoXml.ts`). The diff is cut at
-    200,000 characters and the tool calls at 100,000, and the prompt says so.
+    `checker`, found by its report and never by a creation key: in the reporting
+    session's folder, which it shares (a `shared` checkout of that path, so
+    closing it removes nothing), in the driver's `checkerMode`, attached to the
+    report's workstream with the role `checker`. Its agent and model are the
+    settings', or the reporting session's. Its mode cannot be changed.
+    `OpenOptions.checker` has the driver make it read-only and ask nobody,
+    whatever its mode (see the drivers below).
+  - Its first prompt (`CheckerPrompt.ts`) has the engineer's rules, quoted
+    before the data and outside every element, then the report, the decisions
+    that the session wrote since its previous report (by log order, at most 100,
+    the most one check has), the session's tool calls from this log between the
+    two snapshots' cursors, and the diff between the two trees: since the
+    previous report's snapshot, or the session's start. That data is in
+    `<kunkodo-*>` elements, escaped (`KunkodoXml.ts`). The diff is cut at
+    200,000 characters and the tool calls at 100,000, and the prompt says so;
+    neither is ever held whole in memory (`ToolCalls`, `Git.runLimited`).
     Without a snapshot, it says there is no diff.
   - `write_check` takes only the report and the decisions that the checker was
     given, each once and all of them (the Coordinator would take any decision in
-    the workstream), and records the check it wrote.
-  - The checker is closed once its first turn ends, with a notice when it wrote
-    no check. When it cannot even start, the reporting session gets a notice.
-    The checkers that a restart finds open are watched again. A checker writes
-    no report, so it never starts another.
+    the workstream), writes with one Coordinator key per run, and records the
+    check it wrote: a second one is refused.
+  - The checker is closed once its first turn ends, or its agent could not
+    start, with a notice when it wrote no check. When it cannot even be made,
+    the reporting session gets a notice. The checkers that a restart finds open
+    are watched again. A checker writes no report, so it never starts another.
 - **Events** (`src/AgentEvents.ts`, decision-review 0006, 0014, 0015):
   `SendEvent` accepts the event as a prompt of its own, one `<kunkodo-event>`
-  element, escaped and never cut, queued as prompts are, its key apart from the
-  engineer's prompts' (`event:`). The `user_message` carries the event as its
-  origin, and the dispatched prompt tells the driver (`DriverTurn.event`). The
-  trust rule (`eventTrustRule`) is in the MCP server's instructions; the Codex
-  driver also gives it as a developer message before the first event of each
-  process, since Codex does not pass the instructions on.
+  element, escaped and never cut, queued as prompts are. Its key counts among
+  events only (`key_scope` in `prompts`). The `user_message` carries the event
+  as its origin, and the dispatched prompt tells the driver
+  (`DriverTurn.event`). The trust rule (`eventTrustRule`) is in the MCP server's
+  instructions and in Claude's appended system prompt, which it has whether the
+  server connects or not; the Codex driver gives it as a developer message
+  before the first event of each process, since Codex does not pass the
+  instructions on.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -490,8 +498,10 @@ its client (client decision 0002). Settings come from `Config`
     server alone (`strictMcpConfig`), the checker's tools allowed, and every
     `canUseTool` refused at once. Codex runs in `read-only-never-ask`, with
     `write_check` approved, questions turned off, and every request declined
-    unasked. The engineer's own hooks still run for both, and for Codex the
-    engineer's own rules and MCP servers count, as in every mode.
+    unasked, and the engineer's MCP servers turned off for the thread. A Codex
+    checker does not start where Codex has execpolicy rules or plugins, which
+    its app-server cannot leave out of one thread. The engineer's own hooks
+    still run for both.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use

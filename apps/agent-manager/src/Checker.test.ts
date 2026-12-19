@@ -1,5 +1,7 @@
+import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import {
+  AgentError,
   type Entry,
   EntryId,
   InvalidConfigOption,
@@ -13,7 +15,15 @@ import { CheckerStore } from "./CheckerStore.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
-import { ended, logged, newSession, testChecker, transcript } from "./test/TestManager.ts"
+import {
+  checkerAt,
+  ended,
+  logged,
+  newSession,
+  testChecker,
+  transcript
+} from "./test/TestManager.ts"
+import { tempDataDir } from "./test/TestStores.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
@@ -227,5 +237,83 @@ describe("The checker", () => {
         rules: ""
       })
     }).pipe(Effect.provide(testChecker()))
+  )
+
+  it.effect("starts the checker that a crash kept from starting, at the next start", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const coordinator = coordinatorOf(log, [])
+      // The report was due a checker, and the Agent Manager stopped before its
+      // session existed.
+      const session = yield* Effect.gen(function* () {
+        const made = yield* newSession({ title: "Crashed" })
+        const report = entryOf(made.id, { type: "report", text: "Done." })
+        log.push(report)
+        yield* (yield* CheckerStore).recordSnapshot(
+          made.id,
+          report.id,
+          { tree: null, logCursor: made.headCursor },
+          report
+        )
+        return made
+      }).pipe(Effect.provide(checkerAt(dataDir, coordinator)))
+      yield* Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const agent = yield* driver.nextSession
+        assert.isTrue(agent.options.checker)
+        const checker = (yield* (yield* SessionManager).list()).find(
+          ({ id }) => id === agent.options.sessionId
+        )
+        assert.strictEqual(checker?.checker?.reportingSessionId, session.id)
+        // Due no longer: one more start starts no second one.
+        assert.deepStrictEqual(yield* (yield* CheckerStore).pendingReports, [])
+      }).pipe(Effect.provide(checkerAt(dataDir, coordinator)))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("is found by its report, never by a client's creation key", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const session = yield* reporting
+      const report = entryOf(session.id, { type: "report", text: "Done." })
+      log.push(report)
+      // A client that happens to use the checker's key for a session of its own.
+      const theirs = yield* manager.create({
+        projectId: session.projectId,
+        agent: "claude",
+        firstPrompt: {
+          prompt: [{ type: "text", text: "mine" }],
+          idempotencyKey: `checker:${report.id}`
+        }
+      })
+      yield* checker.reported(session.id, report)
+      const opened = [yield* driver.nextSession, yield* driver.nextSession]
+      const agent = opened.find(({ options }) => options.checker === true)
+      assert.isDefined(agent)
+      assert.notStrictEqual(agent?.options.sessionId, theirs.id)
+      agent?.emit(ended)
+      yield* logged(agent?.options.sessionId ?? theirs.id, "closed")
+      assert.isUndefined((yield* manager.get(theirs.id)).closedAt)
+    }).pipe(Effect.provide(testChecker(coordinatorOf(log, []))))
+  )
+
+  it.effect("is closed when its agent cannot start, with the reason in its transcript", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const session = yield* reporting
+      const report = entryOf(session.id, { type: "report", text: "Done." })
+      log.push(report)
+      driver.failOpen = new AgentError({ agent: "claude", message: "It cannot be kept read-only." })
+      yield* checker.reported(session.id, report)
+      const opening = yield* driver.nextOpen
+      yield* logged(opening.sessionId, "closed")
+      const said = yield* transcript(opening.sessionId)
+      assert.include(said, "error: Claude could not start")
+      assert.isDefined((yield* manager.get(opening.sessionId)).closedAt)
+    }).pipe(Effect.provide(testChecker(coordinatorOf(log, []))))
   )
 })

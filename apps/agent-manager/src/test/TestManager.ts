@@ -68,6 +68,18 @@ export const testChecker = (coordinator = fakeCoordinator()) =>
   )
 
 /**
+ * The same, on a data directory the test names: providing it twice in a row
+ * stops the Agent Manager and starts it again.
+ */
+export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
+  Checker.layer.pipe(
+    Layer.provideMerge(Manager),
+    Layer.provideMerge(coordinator),
+    Layer.provideMerge(Fakes),
+    Layer.provideMerge(storesAt(dataDir))
+  )
+
+/**
  * The same on a data directory the test names. Providing it twice in a row
  * stops the Agent Manager and starts it again. `prepare` runs before the
  * manager starts, to script the fakes or to change the database.

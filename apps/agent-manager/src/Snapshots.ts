@@ -4,10 +4,11 @@ import { Git, type GitError } from "./Git.ts"
 // Snapshots of a session's folder, for the checker's diff (decision-review
 // 0003, 0011). A snapshot is a tree object in the repository's own object
 // database, written through an index of its own in a temporary folder: the
-// engineer's index, branches, stash and working files are never touched, and
-// no hook runs. Git keeps the tree as long as it keeps loose objects that
-// nothing refers to (two weeks by default), so a diff against an older one
-// can be unavailable.
+// engineer's index, branches, stash and working files are never touched. No
+// hook of the repository's runs, and no filter: a file under a clean filter,
+// such as Git LFS's, goes into the tree as it is in the folder. Git keeps the
+// tree as long as it keeps loose objects that nothing refers to (two weeks by
+// default), so a diff against an older one can be unavailable.
 
 /** A temporary folder for the index could not be made. */
 export class SnapshotFolderError extends Schema.TaggedError<
@@ -35,8 +36,16 @@ export class Snapshots extends Context.Service<
       folder: string,
       options?: { readonly committed?: boolean }
     ): Effect.Effect<string, SnapshotError>
-    /** What changed from one tree to the other, as a patch after a summary of the files. */
-    diff(folder: string, from: string, to: string): Effect.Effect<string, GitError>
+    /**
+     * What changed from one tree to the other, as a patch after a summary of
+     * the files: at most `limit` characters, and how many more there were.
+     */
+    diff(
+      folder: string,
+      from: string,
+      to: string,
+      limit: number
+    ): Effect.Effect<{ readonly text: string; readonly dropped: number }, GitError>
   }
 >()("kunkodo/agent-manager/Snapshots") {
   /** Needs `Git` and the platform's file system. */
@@ -52,9 +61,12 @@ export class Snapshots extends Context.Service<
         options?: { readonly committed?: boolean }
       ) {
         const temporary = yield* fs.makeTempDirectoryScoped().pipe(Effect.mapError(folderError))
-        const own = { indexFile: paths.join(temporary, "index") }
+        // A folder for hooks that stays empty: no hook of the repository's runs.
+        const hooks = paths.join(temporary, "hooks")
+        yield* fs.makeDirectory(hooks).pipe(Effect.mapError(folderError))
+        const quiet = { config: { "core.hooksPath": hooks } }
         const head = yield* git
-          .run(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+          .run(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], quiet)
           .pipe(
             Effect.map((line) => line.trim()),
             // With `--quiet`, 1 means a branch without commits.
@@ -63,6 +75,29 @@ export class Snapshots extends Context.Service<
             )
           )
         if (options?.committed === true) return head
+        // Every filter that the repository's config names, turned off: with
+        // no command, git takes the file as it is in the folder.
+        const filters = yield* git
+          .run(
+            folder,
+            ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|process)$"],
+            quiet
+          )
+          .pipe(
+            // 1: there is none.
+            Effect.catchTag("GitCommandFailed", (error) =>
+              error.exitCode === 1 ? Effect.succeed("") : Effect.fail(error)
+            )
+          )
+        const config: Record<string, string> = { ...quiet.config }
+        for (const name of filters.split("\n")) {
+          const driver = /^filter\.(.+)\.(?:clean|process)$/.exec(name.trim())?.[1]
+          if (driver === undefined) continue
+          config[`filter.${driver}.clean`] = ""
+          config[`filter.${driver}.process`] = ""
+          config[`filter.${driver}.required`] = "false"
+        }
+        const own = { indexFile: paths.join(temporary, "index"), config }
         yield* git.run(folder, ["read-tree", head], own)
         // Every file, as `git add` sees it: what the repository ignores is
         // left out, and nothing is committed.
@@ -73,19 +108,25 @@ export class Snapshots extends Context.Service<
       const diff = Effect.fn("Snapshots.diff")(function* (
         folder: string,
         from: string,
-        to: string
+        to: string,
+        limit: number
       ) {
-        return yield* git.run(folder, [
-          "diff-tree",
-          "-r",
-          "--patch-with-stat",
-          "--find-renames",
-          "--no-color",
-          "--no-ext-diff",
-          "--no-textconv",
-          from,
-          to
-        ])
+        const { output, dropped } = yield* git.runLimited(
+          folder,
+          [
+            "diff-tree",
+            "-r",
+            "--patch-with-stat",
+            "--find-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to
+          ],
+          limit
+        )
+        return { text: output, dropped }
       })
 
       return Snapshots.of({ take, diff })

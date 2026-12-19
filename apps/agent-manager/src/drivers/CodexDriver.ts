@@ -213,6 +213,23 @@ const WorkspaceWrite = Schema.Struct({
 const ConfigRead = Schema.Struct({
   config: Schema.Struct({ sandbox_workspace_write: maybe(WorkspaceWrite) })
 })
+/** What could let a checker's thread change something, as Codex reports it. */
+const OwnExtensions = Schema.Struct({
+  config: Schema.Struct({
+    mcp_servers: maybe(Schema.Record(Schema.String, Schema.Json)),
+    plugins: maybe(Schema.Record(Schema.String, Schema.Json))
+  })
+})
+const isDisabled = Schema.is(Schema.Struct({ enabled: Schema.Literal(false) }))
+
+/**
+ * Codex's own way for a checker's thread to change something, which Kunkodo
+ * cannot turn off for one thread (decision-review 0012): it does not start.
+ */
+const notIsolated = (what: string) =>
+  codexError(
+    `${what}, and Kunkodo cannot turn them off for one thread, so a Codex checker could change something. Choose Claude for the checker in Settings, or remove them.`
+  )
 const Requirements = Schema.Struct({
   requirements: maybe(
     Schema.Struct({
@@ -708,6 +725,31 @@ const open = (cli: CodexCli) =>
       const { loggedIn } = yield* readLogin(rpc)
       if (!loggedIn) return yield* new AgentNotLoggedIn({ agent })
       const { approvalPolicy, reviewer: approvalsReviewer, sandbox } = modes[initialMode]
+      // A checker has Kunkodo's MCP server alone, and no rules or plugins of
+      // the engineer's that could let it change something (decision-review 0012).
+      const isolation: Record<string, unknown> = {}
+      if (options.checker) {
+        const rules = yield* cli.rulesFolders(connection.codexHome, options.cwd)
+        if (rules.length > 0)
+          return yield* notIsolated(`Codex has execpolicy rules in ${rules.join(", ")}`)
+        const { config: own } = yield* rpc.request(
+          "config/read",
+          { cwd: options.cwd },
+          OwnExtensions
+        )
+        const plugins = Object.entries(own.plugins ?? {}).filter(([, value]) => !isDisabled(value))
+        if (plugins.length > 0)
+          return yield* notIsolated(
+            `Codex has plugins turned on (${plugins.map(([name]) => name).join(", ")})`
+          )
+        for (const name of Object.keys(own.mcp_servers ?? {})) {
+          if (name === kunkodoServer) continue
+          // A name that a dotted key cannot spell cannot be turned off.
+          if (!/^[A-Za-z0-9_-]+$/.test(name))
+            return yield* notIsolated(`Codex has an MCP server named "${name}"`)
+          isolation[`mcp_servers.${name}.enabled`] = false
+        }
+      }
       const shared = {
         approvalPolicy,
         approvalsReviewer,
@@ -724,6 +766,7 @@ const open = (cli: CodexCli) =>
           "features.default_mode_request_user_input": !options.checker,
           // Kunkodo's MCP server for this thread, beside the engineer's own.
           ...codexMcpConfig(options.kunkodo, options.checker),
+          ...isolation,
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [

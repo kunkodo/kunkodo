@@ -13,7 +13,13 @@ import {
 import { Context, Effect, FiberMap, FiberSet, Layer, Option, Stream } from "effect"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { CheckerStore, type Snapshot } from "./CheckerStore.ts"
-import { type CheckerDiff, checkerPrompt, decisionIdsOf, toolCallsOf } from "./CheckerPrompt.ts"
+import {
+  type CheckerDiff,
+  checkerPrompt,
+  decisionIdsOf,
+  maxDiffLength,
+  ToolCalls
+} from "./CheckerPrompt.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { SessionManager, snapshotTime } from "./SessionManager.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -27,11 +33,18 @@ import { UpdateLog } from "./UpdateLog.ts"
 /** How many updates of a log are read at a time, for the tool calls. */
 const pageSize = 1000
 
-/** A turn has ended: the update that says so. */
-const isTurnEnd = ({ update }: SessionUpdateEnvelope) =>
-  update.sessionUpdate === "state_update" &&
-  update.state === "idle" &&
-  update.stopReason !== undefined
+/**
+ * What ends a checker: its turn's end, or the notice that its agent could not
+ * start (`SessionActors`), as for a Codex checker that cannot be kept
+ * read-only (decision-review 0012). Its prompt would wait for ever.
+ */
+const isDone = ({ update }: SessionUpdateEnvelope) =>
+  (update.sessionUpdate === "state_update" &&
+    update.state === "idle" &&
+    update.stopReason !== undefined) ||
+  (update.sessionUpdate === "notice" &&
+    update.severity === "error" &&
+    update.title.endsWith(" could not start"))
 
 const unavailable = (reason: string): CheckerDiff => ({ type: "unavailable", reason })
 
@@ -94,13 +107,16 @@ export class Checker extends Context.Service<
           .append(sessionId, { sessionUpdate: "notice", severity: "error", title, description })
           .pipe(Effect.andThen(feed.wake(sessionId)), Effect.ignore({ log: true }))
 
-      /** What the session logged after one cursor, up to and with another. */
-      const updatesBetween = Effect.fnUntraced(function* (
+      /**
+       * The tool calls that the session logged after one cursor, up to and
+       * with another, a page at a time: only what a prompt holds is kept.
+       */
+      const toolCallsBetween = Effect.fnUntraced(function* (
         sessionId: SessionId,
         after: number,
         upTo: number
       ) {
-        const found: Array<SessionUpdateEnvelope> = []
+        const calls = new ToolCalls()
         let cursor = after
         while (cursor < upTo) {
           const { updates } = yield* log.readPage(sessionId, {
@@ -108,10 +124,10 @@ export class Checker extends Context.Service<
             limit: pageSize
           })
           if (updates.length === 0) break
-          for (const update of updates) if (update.cursor <= upTo) found.push(update)
+          calls.add(updates.filter((update) => update.cursor <= upTo))
           cursor = updates.at(-1)?.cursor ?? upTo
         }
-        return found
+        return calls
       })
 
       const diffBetween = Effect.fnUntraced(function* (
@@ -129,8 +145,14 @@ export class Checker extends Context.Service<
         if (Option.isNone(to) || to.value.tree === null)
           return unavailable("the Agent Manager could not take a snapshot of the folder now.")
         const [old, now] = [from.value.tree, to.value.tree]
-        return yield* snapshots.diff(folder, old, now).pipe(
-          Effect.map((text): CheckerDiff => ({ type: "diff", from: old, to: now, text })),
+        return yield* snapshots.diff(folder, old, now, maxDiffLength).pipe(
+          Effect.map(({ text, dropped }): CheckerDiff => ({
+            type: "diff",
+            from: old,
+            to: now,
+            text,
+            dropped
+          })),
           Effect.catch((error) =>
             Effect.logWarning("The checker's diff failed", error).pipe(
               Effect.as(unavailable("git could not compare the snapshots."))
@@ -147,7 +169,7 @@ export class Checker extends Context.Service<
         Effect.gen(function* () {
           yield* manager
             .updates(checkerId)
-            .pipe(Stream.filter(isTurnEnd), Stream.take(1), Stream.runDrain)
+            .pipe(Stream.filter(isDone), Stream.take(1), Stream.runDrain)
           const run = yield* store.run(checkerId)
           if (Option.isSome(run) && run.value.checkId === null)
             yield* notice(
@@ -185,7 +207,7 @@ export class Checker extends Context.Service<
         const sincePrevious = previous !== undefined
         const from = yield* store.snapshot(session.id, previous?.id ?? "start")
         const to = yield* store.snapshot(session.id, report.id)
-        const updates = yield* updatesBetween(
+        const calls = yield* toolCallsBetween(
           session.id,
           Option.match(from, { onNone: () => 0, onSome: ({ logCursor }) => logCursor }),
           Option.match(to, {
@@ -201,7 +223,8 @@ export class Checker extends Context.Service<
           decisionsLeftOut: all.length - decisions.length,
           sincePrevious,
           rules: settings.rules,
-          toolCalls: toolCallsOf(updates),
+          toolCalls: calls.lines(),
+          toolCallsLeftOut: calls.leftOut,
           diff: yield* diffBetween(session.checkout.path, from, to, sincePrevious)
         })
         const agent = settings.agent ?? session.agent
@@ -228,7 +251,10 @@ export class Checker extends Context.Service<
         yield* startWatching(created.id)
       })
 
-      /** Starts a checker, or says in the reporting session why it could not. */
+      /**
+       * Starts a checker, or says in the reporting session why it could not.
+       * Either way the report is no longer due one.
+       */
       const startOrTell = (session: Session, report: Entry, settings: CheckerSettings) =>
         start(session, report, settings).pipe(
           Effect.catchCause((cause) =>
@@ -241,6 +267,9 @@ export class Checker extends Context.Service<
                 )
               )
             )
+          ),
+          Effect.andThen(
+            store.clearPending(session.id, report.id).pipe(Effect.ignore({ log: true }))
           )
         )
 
@@ -261,14 +290,17 @@ export class Checker extends Context.Service<
                     )
                   )
                 )
-          const first = yield* store.recordSnapshot(sessionId, report.id, {
-            tree,
-            logCursor: session.headCursor
-          })
-          // A report written again, as after a lost answer, is checked once.
-          if (!first) return
           const settings = yield* store.settings
-          if (!settings.enabled) return
+          // Due a checker from here on: a crash before its session exists
+          // leaves it for the next start.
+          const first = yield* store.recordSnapshot(
+            sessionId,
+            report.id,
+            { tree, logCursor: session.headCursor },
+            settings.enabled ? report : undefined
+          )
+          // A report written again, as after a lost answer, is checked once.
+          if (!first || !settings.enabled) return
           yield* FiberSet.run(starting, startOrTell(session, report, settings))
         },
         Effect.catchCause((cause) =>
@@ -285,6 +317,21 @@ export class Checker extends Context.Service<
         )
       )
       for (const checkerId of open) yield* startWatching(checkerId)
+
+      // And a report that was due a checker when the last run ended gets one,
+      // with the settings as they are now.
+      const due = yield* store.pendingReports.pipe(
+        Effect.catch((error) =>
+          Effect.logError("The reports due a checker could not be listed", error).pipe(
+            Effect.as([])
+          )
+        )
+      )
+      for (const { sessionId, report } of due)
+        yield* Effect.gen(function* () {
+          const session = yield* sessions.get(sessionId)
+          yield* FiberSet.run(starting, startOrTell(session, report, yield* store.settings))
+        }).pipe(Effect.ignore({ log: true }))
 
       return Checker.of({ settings: store.settings, setSettings, reported })
     })

@@ -323,8 +323,7 @@ const WriteCheck = Tool.make("write_check", {
     undeclared: Markdown.annotate({
       description:
         "What the evidence shows that no decision declares. Markdown; empty if you found nothing."
-    }),
-    idempotencyKey
+    })
   }),
   success: Written
 })
@@ -355,6 +354,12 @@ export const KunkodoToolVisibility = McpServer.visibility(({ target }) =>
     return checker ? checkerTools.has(target) : target !== "write_check"
   })
 )
+
+/** The Coordinator's key for a checker's check: one per report it checks. */
+export const checkKey = (reportId: EntryId) => `check:${reportId}`
+
+const alreadyChecked =
+  "Nothing was written: you have written your check of this report already, and a checker writes one."
 
 /** JSON with its keys sorted, so that equal values give one text. */
 const canonical = (value: unknown): string =>
@@ -642,6 +647,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const found = yield* checkerStore.run(sessionId)
             if (Option.isNone(found)) return yield* fail("Only a checker session writes checks.")
             const run = found.value
+            if (run.checkId !== null) return yield* fail(alreadyChecked)
             if (input.reportId !== run.reportId)
               return yield* fail(
                 `Nothing was written: you check the report ${run.reportId}, and no other.`
@@ -669,15 +675,19 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               undeclared: input.undeclared
             })
             const turn = yield* currentTurn(sessionId)
-            const written = yield* coordinator.manager((client) =>
-              client.WriteSessionCheck({
-                session: { id: sessionId, turn },
-                agent: authorNames[agent] ?? agent,
-                workstreamId: run.workstreamId,
-                entry,
-                idempotencyKey: writeKey(turn, "write_check", input)
-              })
-            )
+            const written = yield* coordinator
+              .manager((client) =>
+                client.WriteSessionCheck({
+                  session: { id: sessionId, turn },
+                  agent: authorNames[agent] ?? agent,
+                  workstreamId: run.workstreamId,
+                  entry,
+                  // One key for the run: a checker writes one check, and a
+                  // second, different one is refused (decision-review 0013).
+                  idempotencyKey: checkKey(run.reportId)
+                })
+              )
+              .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
             // The check is written: what fails here only keeps the session
             // from knowing, and it then says that it wrote none.
             yield* checkerStore
