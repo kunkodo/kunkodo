@@ -101,28 +101,33 @@ export const linkText = (link: Link, name?: string): LinkText => {
     : { text: label, detail: link.target, code: false }
 }
 
-/** The editor's choice of kind: one of the kinds, or `detect` to recognise it from the target. */
-export type KindChoice = "detect" | string
-
 /** A link as the editor has it while it is being edited. */
 export interface LinkDraft {
   readonly target: string
   readonly label: string
-  readonly kind: KindChoice
+  /**
+   * The kind chosen, or `undefined` to recognise it from the target when it
+   * is saved. Kept apart from the kinds, so that any kind, even one a later
+   * version names `detect`, stays as it is.
+   */
+  readonly kind: string | undefined
 }
 
+/** A link the editor adds: no address yet, its kind to be recognised. */
+export const emptyLinkDraft: LinkDraft = { target: "", label: "", kind: undefined }
+
 /**
- * A stored link in the editor: `detect` when recognising its target gives
- * the kind it has, so that a changed address is recognised again; else its
- * own kind, kept.
+ * A stored link in the editor: its kind recognised when recognising its
+ * target gives the kind it has, so that a changed address is recognised
+ * again; else its own kind, kept.
  */
 export const linkDraft = ({ target, label, kind }: Link): LinkDraft => ({
   target,
   label: label ?? "",
-  kind: recogniseLink(target).kind === kind ? "detect" : kind
+  kind: recogniseLink(target).kind === kind ? undefined : kind
 })
 
-/** What `detect` would make of the target, for the editor to show. */
+/** What recognising the target would make of it, for the editor to show. */
 export const detectedKind = (target: string): KnownLinkKind => recogniseLink(target.trim()).kind
 
 /** The links the editor saves: empty rows dropped, the rest trimmed and their kinds resolved. */
@@ -133,6 +138,6 @@ export const linksFromDrafts = (drafts: ReadonlyArray<LinkDraft>): ReadonlyArray
       makeLink({
         target: target.trim(),
         ...(label.trim() === "" ? {} : { label: label.trim() }),
-        ...(kind === "detect" ? {} : { kind })
+        ...(kind === undefined ? {} : { kind })
       })
     )

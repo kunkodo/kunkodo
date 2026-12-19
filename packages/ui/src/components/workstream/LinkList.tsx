@@ -19,15 +19,17 @@ import { useCoordinator, useWorkstreams } from "../../hooks/useWorkstreams.ts"
 import { entryName, type LinkText, linkKindLabel, linkText } from "../../lib/links.ts"
 import { MarkdownLink } from "../session/MarkdownLink.tsx"
 
-const icons: Record<string, LucideIcon> = {
-  url: Globe,
-  path: FileText,
-  workstream: Layers,
-  entry: ScrollText,
-  "pull-request": GitPullRequest,
-  issue: CircleDot,
-  commit: GitCommitHorizontal
-}
+// A Map, so that a later version's kind named as an object's own property
+// is, such as `constructor`, finds no icon and gets the plain link's.
+const icons = new Map<string, LucideIcon>([
+  ["url", Globe],
+  ["path", FileText],
+  ["workstream", Layers],
+  ["entry", ScrollText],
+  ["pull-request", GitPullRequest],
+  ["issue", CircleDot],
+  ["commit", GitCommitHorizontal]
+])
 
 const linkClass = "text-left underline underline-offset-2 hover:text-foreground"
 
@@ -149,7 +151,7 @@ export function LinkList({
   return (
     <ul aria-label={label} className="flex flex-col gap-0.5 text-sm">
       {links.map((link, index) => {
-        const Icon = icons[link.kind] ?? LinkIcon
+        const Icon = icons.get(link.kind) ?? LinkIcon
         return (
           <li key={index} className="flex min-w-0 items-baseline gap-x-2">
             <Icon aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />

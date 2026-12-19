@@ -693,6 +693,69 @@ LinksOfEveryKind.test(
   }
 )
 
+// Kinds of a later version, named as an object's own properties are, and as
+// the editor's choice to detect a kind is.
+const laterKinds = {
+  ...coreWorkstream,
+  links: [
+    { kind: "constructor", target: "s3://runs/1", label: "Run one" },
+    { kind: "toString", target: "s3://runs/2" },
+    { kind: "__proto__", target: "s3://runs/3" },
+    { kind: "detect", target: "s3://runs/4" }
+  ]
+}
+
+Loaded.test(
+  "shows a kind it does not know by its name, with the plain link icon, whatever the name",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [laterKinds, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas }) => {
+    const links = await canvas.findByRole("list", { name: "Links" })
+    const items = within(links).getAllByRole("listitem")
+    await expect(items.map((item) => item.textContent)).toEqual([
+      "constructor: Run ones3://runs/1",
+      "toString: s3://runs/2",
+      "__proto__: s3://runs/3",
+      "detect: s3://runs/4"
+    ])
+    for (const item of items) {
+      await expect(item.querySelector("svg")).toHaveClass("lucide-link")
+    }
+  }
+)
+
+Editing.test(
+  "keeps a later version's kind named detect, which is not detecting a kind",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [laterKinds, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const kind = canvas.getByRole("combobox", { name: "Link 4: kind" })
+    await expect(kind).toHaveTextContent("detect")
+    await expect(kind).not.toHaveTextContent("Detect")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 4: label" }), "Run four")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await waitFor(() =>
+      expect(within(links).getAllByRole("listitem")[3]).toHaveTextContent(
+        "detect: Run fours3://runs/4"
+      )
+    )
+    await expect(within(links).getAllByRole("listitem")[0]).toHaveTextContent(
+      "constructor: Run ones3://runs/1"
+    )
+  }
+)
+
 /** A workstream just created: no sessions, nothing in the log. */
 export const Empty = meta.story({
   ...appStory,

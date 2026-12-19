@@ -48,7 +48,7 @@ describe("links", () => {
     expect(linkDraft(makeLink({ target: "https://github.com/a/b/pull/3" }))).toEqual({
       target: "https://github.com/a/b/pull/3",
       label: "",
-      kind: "detect"
+      kind: undefined
     })
     // An old link of a pull request stays a web page until the engineer says otherwise.
     expect(linkDraft({ kind: "url", target: "https://github.com/a/b/pull/3" }).kind).toBe("url")
@@ -59,8 +59,8 @@ describe("links", () => {
     })
     expect(
       linksFromDrafts([
-        { target: "  https://github.com/a/b/commit/abcdef1 ", label: " ", kind: "detect" },
-        { target: "", label: "dropped", kind: "detect" },
+        { target: "  https://github.com/a/b/commit/abcdef1 ", label: " ", kind: undefined },
+        { target: "", label: "dropped", kind: undefined },
         { target: ws, label: "Core", kind: "workstream" }
       ])
     ).toEqual([
@@ -71,5 +71,12 @@ describe("links", () => {
       },
       { kind: "workstream", target: ws, label: "Core" }
     ])
+  })
+
+  it("keeps a kind it does not know, even one named as the choice to detect", () => {
+    for (const kind of ["detect", "constructor", "dataset"]) {
+      const stored = { kind, target: "s3://x" }
+      expect(linksFromDrafts([linkDraft(stored)])).toEqual([stored])
+    }
   })
 })

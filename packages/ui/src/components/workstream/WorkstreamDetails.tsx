@@ -14,6 +14,7 @@ import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   detectedKind,
+  emptyLinkDraft,
   isKnownLinkKind,
   type LinkDraft,
   linkDraft,
@@ -50,6 +51,11 @@ const stageOptions = (["backlog", "active", "done"] as const).map((value) => ({
 
 type Field = "title" | "brief" | "links"
 
+// The select's values: one to detect the kind, and one per kind, prefixed, so
+// that no kind, even one a later version names `detect`, is taken for it.
+const detectValue = "detect"
+const kindValue = (kind: string) => `kind:${kind}`
+
 /**
  * A link's kind: detected from its address by default, as the protocol
  * recognises one (a GitHub or Gitea pull request, issue or commit, another
@@ -63,23 +69,31 @@ function KindSelect({
 }: {
   readonly index: number
   readonly draft: LinkDraft
-  readonly onChange: (kind: string) => void
+  readonly onChange: (kind: string | undefined) => void
 }) {
   const detected =
     draft.target.trim() === "" ? "Detect" : `Detect: ${linkKindLabel(detectedKind(draft.target))}`
-  const items = [
-    { value: "detect", label: detected },
+  const kinds = [
     ...linkKindOptions,
-    ...(draft.kind === "detect" || isKnownLinkKind(draft.kind)
+    ...(draft.kind === undefined || isKnownLinkKind(draft.kind)
       ? []
       : [{ value: draft.kind, label: draft.kind }])
+  ]
+  const items = [
+    { value: detectValue, label: detected, kind: undefined },
+    ...kinds.map((option) => ({
+      value: kindValue(option.value),
+      label: option.label,
+      kind: option.value
+    }))
   ]
   return (
     <Select
       items={items}
-      value={draft.kind}
+      value={draft.kind === undefined ? detectValue : kindValue(draft.kind)}
       onValueChange={(value) => {
-        if (typeof value === "string") onChange(value)
+        const item = items.find((candidate) => candidate.value === value)
+        if (item !== undefined) onChange(item.kind)
       }}
     >
       <SelectTrigger aria-label={`Link ${index + 1}: kind`} size="sm" className="w-40 shrink-0">
@@ -209,9 +223,7 @@ function Editor({
           disabled={links.length >= maxListLength}
           focusableWhenDisabled
           title={links.length >= maxListLength ? `Maximum ${maxListLength} links` : undefined}
-          onClick={() =>
-            setLinks((before) => [...before, { target: "", label: "", kind: "detect" }])
-          }
+          onClick={() => setLinks((before) => [...before, emptyLinkDraft])}
         >
           <Plus aria-hidden />
           Add link
