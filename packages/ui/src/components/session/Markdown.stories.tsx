@@ -3,6 +3,7 @@ import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { AppContextProvider } from "../../AppContext.tsx"
 import { fakeClient, fakeHost } from "../../test/fakeClient.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { Markdown } from "./Markdown.tsx"
 
 const meta = preview.meta({
@@ -10,6 +11,7 @@ const meta = preview.meta({
   args: { text: "[Notes](https://example.test/notes)" }
 })
 const fence = "```ts\n" + Array.from({ length: 1000 }, (_, i) => `const row${i} = ${i}`).join("\n")
+const shortFence = "```ts\nconst color = 'blue'\nexport { color }\n```"
 const unsafe = [
   "<strong>Raw markup</strong>",
   "![Remote image](https://example.test/image.png)",
@@ -18,6 +20,48 @@ const unsafe = [
   "[Safe link](https://example.test/notes)"
 ].join("\n\n")
 
+/** An agent's ordinary answer: headings, a list, a link and a short fence. */
+export const Default = meta.story({
+  args: {
+    text: [
+      "## Changes",
+      "The config now reads its color from the theme.",
+      "- Moved `color` into **config.ts**",
+      "- Updated the tests",
+      "### Next",
+      "See the [notes](https://example.test/notes) before merging.",
+      shortFence
+    ].join("\n\n")
+  }
+})
+
+Default.test(
+  "keeps an oversized fence plain",
+  {
+    ...noSnapshot,
+    args: { text: shortFence + "\n\n```ts\n" + "const row = 1\n".repeat(2100) + "```" }
+  },
+  async ({ canvas }) => {
+    const [short, oversized] = canvas.getAllByLabelText("Code block")
+    // Once the short fence is highlighted, the oversized one would have been too.
+    await waitFor(() => expect(short!.querySelector("span[style]")).not.toBeNull())
+    await expect(oversized!.tagName).toBe("PRE")
+    await expect(oversized!.querySelectorAll("span")).toHaveLength(0)
+  }
+)
+
+/** A long fence still being written: plain until it closes. */
+export const Streaming = meta.story({
+  args: { text: fence, streaming: true },
+  async play({ canvas }) {
+    const plain = canvas.getByLabelText("Code block")
+    await expect(plain.tagName).toBe("PRE")
+    await expect(plain).toHaveTextContent("const row999 = 999")
+    await expect(plain.querySelectorAll("span")).toHaveLength(0)
+  }
+})
+
+/** The streaming fence, with a way to close it. */
 function StreamingFence() {
   const [closed, setClosed] = useState(false)
   return (
@@ -30,26 +74,16 @@ function StreamingFence() {
   )
 }
 
-export const Streaming = meta.story({
-  render: () => <StreamingFence />,
-  async play({ canvas, userEvent }) {
-    const plain = canvas.getByLabelText("Code block")
-    await expect(plain.tagName).toBe("PRE")
-    await expect(plain).toHaveTextContent("const row999 = 999")
-    await expect(plain.querySelectorAll("span")).toHaveLength(0)
+Streaming.test(
+  "highlights the fence once it closes",
+  { ...noSnapshot, render: () => <StreamingFence /> },
+  async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Close fence" }))
     await waitFor(() =>
       expect(canvas.getByLabelText("Code block").querySelector("span[style]")).not.toBeNull()
     )
   }
-})
-
-export const Oversized = meta.story({
-  args: { text: "```ts\n" + "const row = 1\n".repeat(2100) + "```" },
-  async play({ canvas }) {
-    await expect(canvas.getByLabelText("Code block").querySelectorAll("span")).toHaveLength(0)
-  }
-})
+)
 
 export const UntrustedContent = meta.story({
   args: { text: unsafe },
@@ -65,21 +99,34 @@ export const UntrustedContent = meta.story({
   }
 })
 
-export const NonDesktop = meta.story({
+const linkDialog = () => within(document.body).findByRole("dialog", { name: "Open external link?" })
+
+/** A link clicked outside the desktop app, which cannot open it. */
+export const ExternalLinkDialog = meta.story({
   async play({ canvas, userEvent }) {
     await userEvent.click(canvas.getByRole("button", { name: "Notes" }))
-    const dialog = await within(document.body).findByRole("dialog", { name: "Open external link?" })
+    await linkDialog()
+  }
+})
+
+ExternalLinkDialog.test(
+  "says links open in the desktop app, and Escape closes",
+  noSnapshot,
+  async ({ userEvent }) => {
+    const dialog = await linkDialog()
     await expect(within(dialog).getByText(/available in the desktop app/)).toBeVisible()
     await expect(within(dialog).getByRole("button", { name: "Open link" })).toBeDisabled()
     await expect(within(dialog).getByRole("button", { name: "Copy link" })).toBeDisabled()
     await userEvent.keyboard("{Escape}")
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
   }
-})
+)
 
 const openExternal = fn(async (_url: string) => {})
 const copyText = fn(async (_text: string) => {})
-export const DesktopLinks = meta.story({
+
+/** A link clicked in the desktop app, which can open and copy it. */
+export const ExternalLinkDialogOnDesktop = meta.story({
   decorators: [
     (Story) => (
       <AppContextProvider
@@ -93,9 +140,17 @@ export const DesktopLinks = meta.story({
     )
   ],
   async play({ canvas, userEvent }) {
-    const notes = canvas.getByRole("button", { name: "Notes" })
-    await userEvent.click(notes)
-    const dialog = await within(document.body).findByRole("dialog", { name: "Open external link?" })
+    await userEvent.click(canvas.getByRole("button", { name: "Notes" }))
+    await linkDialog()
+  }
+})
+
+ExternalLinkDialogOnDesktop.test(
+  "copies and opens the link through the host",
+  noSnapshot,
+  async ({ userEvent }) => {
+    const dialog = await linkDialog()
+    // Clicking the link only asks.
     await expect(openExternal).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole("button", { name: "Copy link" }))
     await expect(copyText).toHaveBeenCalledWith("https://example.test/notes")
@@ -104,4 +159,4 @@ export const DesktopLinks = meta.story({
     await expect(openExternal).toHaveBeenCalledWith("https://example.test/notes")
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
   }
-})
+)

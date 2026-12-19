@@ -2,6 +2,7 @@ import { expect, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
@@ -62,7 +63,7 @@ const meta = preview.meta({
 })
 
 export const Sessions = meta.story({
-  async play({ canvas, args, userEvent }) {
+  async play({ canvas }) {
     await expect(canvas.getByRole("heading", { name: "kunkodo" })).toBeInTheDocument()
     await expect(canvas.getByRole("link", { name: /Fix the reconnect loop/ })).toHaveAttribute(
       "data-activity",
@@ -78,9 +79,21 @@ export const Sessions = meta.story({
     await expect(canvas.queryByRole("heading", { name: /old-tool/ })).toBeNull()
     await expect(canvas.getByRole("link", { name: "New session in kunkodo" })).toBeInTheDocument()
     await expect(canvas.queryByRole("link", { name: "New session in old-tool" })).toBeNull()
+  }
+})
+
+Sessions.test(
+  "Show closed sessions asks for them",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: /Show closed sessions/ }))
     await expect(args.onShowClosedChange).toHaveBeenCalledWith(true)
   }
+)
+
+Sessions.test("the app's name leads home", noSnapshot, async ({ canvas }) => {
+  // To what waits for the engineer.
+  await expect(canvas.getByRole("link", { name: "Kunkodo" })).toHaveAttribute("href", "/")
 })
 
 export const ClosedShown = meta.story({
@@ -128,12 +141,17 @@ export const Reconnecting = meta.story({
 })
 
 export const AgentWarnings = meta.story({
-  args: { agentWarnings: warnings, onCheckAgents: fn() },
-  async play({ canvas, args, userEvent }) {
+  args: { agentWarnings: warnings, onCheckAgents: fn() }
+})
+
+AgentWarnings.test(
+  "Check again asks for another check",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
     await expect(args.onCheckAgents).toHaveBeenCalledOnce()
   }
-})
+)
 
 export const CheckingAgents = meta.story({
   args: { agentWarnings: warnings, onCheckAgents: fn(), checkingAgents: true },
@@ -142,13 +160,6 @@ export const CheckingAgents = meta.story({
       "aria-disabled",
       "true"
     )
-  }
-})
-
-export const HomeLink = meta.story({
-  async play({ canvas }) {
-    // The app's name leads home, to what waits for the engineer.
-    await expect(canvas.getByRole("link", { name: "Kunkodo" })).toHaveAttribute("href", "/")
   }
 })
 
@@ -174,10 +185,19 @@ export const CheckAgainOffline = meta.story({
     onCheckAgents: fn(),
     checkUnavailable: "Not connected to the Agent Manager."
   },
-  async play({ canvas, args, userEvent }) {
-    const check = canvas.getByRole("button", { name: "Check again" })
-    await expect(check).toHaveAttribute("aria-disabled", "true")
-    await userEvent.click(check)
-    await expect(args.onCheckAgents).not.toHaveBeenCalled()
+  async play({ canvas }) {
+    await expect(canvas.getByRole("button", { name: "Check again" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
+
+CheckAgainOffline.test(
+  "Check again does nothing while offline",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
+    await expect(args.onCheckAgents).not.toHaveBeenCalled()
+  }
+)

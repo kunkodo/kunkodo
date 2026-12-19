@@ -5,6 +5,7 @@ import { useState } from "react"
 import { expect, fn, waitFor } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { permission, question, stamp } from "../../test/chatFixtures.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { TranscriptView } from "./TranscriptView.tsx"
 
 const meta = preview.meta({
@@ -99,6 +100,27 @@ export const StreamingCode = meta.story({
   }
 })
 
+const longHistory = Array.from({ length: 220 }, (_, index) =>
+  agent(`Message number ${index + 1}`, index + 1)
+)
+
+const latest = (extra: number) =>
+  agent("Latest message" + (extra ? "\n\n" + "New paragraph.\n\n".repeat(25 * extra) : ""), 221)
+
+/** Distance from the bottom of the transcript, in pixels. */
+const fromBottom = (transcript: HTMLElement) =>
+  transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
+
+export const LongTranscript = meta.story({
+  args: { items: [...longHistory, latest(0)], flowing: new Set(["agent:221"]) },
+  async play({ canvas }) {
+    const transcript = canvas.getByRole("region", { name: "Transcript" })
+    await canvas.findByText("Latest message")
+    await waitFor(() => expect(fromBottom(transcript)).toBeLessThan(21))
+  }
+})
+
+/** The long transcript, with a way to stream more of its latest message. */
 function LongDemo({ args }: { readonly args: React.ComponentProps<typeof TranscriptView> }) {
   const [extra, setExtra] = useState(0)
   return (
@@ -106,53 +128,49 @@ function LongDemo({ args }: { readonly args: React.ComponentProps<typeof Transcr
       <button type="button" onClick={() => setExtra((before) => before + 1)}>
         Stream more text
       </button>
-      <TranscriptView
-        {...args}
-        items={[
-          ...Array.from({ length: 220 }, (_, index) =>
-            agent(`Message number ${index + 1}`, index + 1)
-          ),
-          agent(
-            "Latest message" + (extra ? "\n\n" + "New paragraph.\n\n".repeat(25 * extra) : ""),
-            221
-          )
-        ]}
-        flowing={new Set(["agent:221"])}
-      />
+      <TranscriptView {...args} items={[...longHistory, latest(extra)]} />
     </>
   )
 }
 
-export const LongTranscript = meta.story({
-  render: (args) => <LongDemo args={args} />,
-  async play({ canvas, userEvent }) {
+LongTranscript.test(
+  "renders only the rows in view, and follows the stream unless the engineer scrolled away",
+  { ...noSnapshot, render: (args) => <LongDemo args={args} /> },
+  async ({ canvas, userEvent }) => {
     const transcript = canvas.getByRole("region", { name: "Transcript" })
-    await canvas.findByText("Latest message")
-    await waitFor(() =>
-      expect(transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop).toBeLessThan(
-        21
-      )
-    )
     await expect(transcript.querySelectorAll("li[data-index]").length).toBeLessThan(40)
     await userEvent.click(canvas.getByRole("button", { name: "Stream more text" }))
-    await waitFor(() =>
-      expect(transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop).toBeLessThan(
-        21
-      )
-    )
+    await waitFor(() => expect(fromBottom(transcript)).toBeLessThan(21))
     transcript.scrollTop = 400
     await waitFor(() => expect(transcript.scrollTop).toBeLessThan(2000))
     await userEvent.click(canvas.getByRole("button", { name: "Stream more text" }))
     await expect(transcript.scrollTop).toBeLessThan(2000)
     await userEvent.click(canvas.getByRole("button", { name: /^Latest$/ }))
-    await waitFor(() =>
-      expect(transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop).toBeLessThan(
-        21
-      )
-    )
+    await waitFor(() => expect(fromBottom(transcript)).toBeLessThan(21))
+  }
+)
+
+const notice = {
+  ...stamp("notice", 5),
+  type: "notice",
+  title: "Agent restarted",
+  severity: "info"
+} as const
+
+/** A settled answer, then a permission, a question and a notice. */
+export const RequestsAndNotices = meta.story({
+  args: {
+    items: [
+      agent("Existing history", 1),
+      agent("A finished answer", 2),
+      permission,
+      question,
+      notice
+    ]
   }
 })
 
+/** The transcript as it grows, one update per click of "Apply update". */
 function AnnouncementDemo({
   args
 }: {
@@ -160,12 +178,6 @@ function AnnouncementDemo({
 }) {
   const [updates, setUpdates] = useState(0)
   const streamed = agent(updates === 0 ? "Early token" : "A finished answer", 2)
-  const notice = {
-    ...stamp("notice", 5),
-    type: "notice",
-    title: "Agent restarted",
-    severity: "info"
-  } as const
   const items = [
     agent("Existing history", 1),
     streamed,
@@ -182,9 +194,10 @@ function AnnouncementDemo({
   )
 }
 
-export const AnnouncesOnlySettledContent = meta.story({
-  render: (args) => <AnnouncementDemo args={args} />,
-  async play({ canvas, canvasElement, userEvent }) {
+RequestsAndNotices.test(
+  "announces only settled content",
+  { ...noSnapshot, render: (args) => <AnnouncementDemo args={args} /> },
+  async ({ canvas, canvasElement, userEvent }) => {
     const region = canvasElement.querySelector("[aria-live=polite]")
     await expect(region?.textContent).toBe("")
     const apply = canvas.getByRole("button", { name: "Apply update" })
@@ -198,4 +211,4 @@ export const AnnouncesOnlySettledContent = meta.story({
     await waitFor(() => expect(region).toHaveTextContent("Notice. Agent restarted"))
     await expect(region).not.toHaveTextContent("Existing history")
   }
-})
+)

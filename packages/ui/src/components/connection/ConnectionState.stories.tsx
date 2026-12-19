@@ -112,7 +112,7 @@ export const Stopped = meta.story({
 })
 
 /** The longest phrase, at the sidebar's narrowest: one line, all of it shown. */
-export const Narrow = meta.story({
+export const NotRunningNarrow = meta.story({
   args: {
     connection: { status: "unproven", step: "listener" },
     list: "retrying",

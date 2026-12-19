@@ -1,5 +1,6 @@
 import { expect } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
+import { noSnapshot } from "../../test/storyTest.ts"
 import { Label } from "./label.tsx"
 import { RadioGroup, RadioGroupItem } from "./radio-group.tsx"
 
@@ -19,13 +20,17 @@ const meta = preview.meta({
   )
 })
 
-export const Default = meta.story({
-  async play({ canvas, userEvent }) {
+export const Default = meta.story()
+
+Default.test(
+  "choosing an option checks it and clears the other",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     const shared = canvas.getByRole("radio", { name: "The project's checkout" })
     await userEvent.click(shared)
     await expect(shared).toBeChecked()
     await expect(canvas.getByRole("radio", { name: "A worktree of its own" })).not.toBeChecked()
   }
-})
+)
 
 export const Disabled = meta.story({ args: { disabled: true } })
