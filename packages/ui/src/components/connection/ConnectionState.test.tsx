@@ -14,8 +14,8 @@ describe("ConnectionState", () => {
       />
     )
     expect(html).toContain(">Reconnecting…<")
-    // In the text once (the tooltip says it again, whole).
-    expect(html.replace(/title="[^"]*"/, "").match(/reconnecting/gi)).toHaveLength(1)
+    // Once: the tooltip, which says it again whole, opens only on hover or focus.
+    expect(html.match(/reconnecting/gi)).toHaveLength(1)
     expect(html).not.toContain("session list")
     expect(statuses(html)).toBe(1)
   })
@@ -28,7 +28,7 @@ describe("ConnectionState", () => {
         agentManager={{ state: "failed", problem: "The data directory is a link." }}
       />
     )
-    expect(html).toContain(">Agent Manager not running<")
+    expect(html).toContain(">Agent Manager failed<")
     expect(html).not.toContain("The data directory is a link.")
     expect(html).not.toContain("Cannot connect")
     expect(html).not.toContain("unproven")
@@ -62,7 +62,8 @@ describe("ConnectionState", () => {
     const html = renderToString(<ConnectionState connection={{ status: "live" }} list="failed" />)
     expect(html).toContain('data-tone="bad"')
     expect(html).toContain(">Session list not updating<")
-    expect(html).toContain('title="Session list not updating: it could not be read"')
+    // Why is the tooltip's, not a native title's.
+    expect(html).not.toContain("title=")
   })
 
   it("says only that the Agent Manager is stopped, once the engineer stopped it", () => {

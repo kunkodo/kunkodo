@@ -104,32 +104,32 @@ describe("connectionLine", () => {
     [
       "failed",
       [{ status: "retrying" }, "retrying", failed],
-      { tone: "bad", text: "Agent Manager not running" }
+      { tone: "bad", text: "Agent Manager failed" }
     ],
     [
       "failed, and nothing proves the token",
       [{ status: "unproven", step: "listener" }, "retrying", failed],
-      { tone: "bad", text: "Agent Manager not running" }
+      { tone: "bad", text: "Agent Manager failed" }
     ],
     [
       "checking",
       [{ status: "connecting" }, "connecting", { state: "checking" }],
-      { tone: "busy", text: "Starting Agent Manager…" }
+      { tone: "busy", text: "Starting…" }
     ],
     [
       "starting",
       [{ status: "retrying" }, "retrying", { state: "starting" }],
-      { tone: "busy", text: "Starting Agent Manager…" }
+      { tone: "busy", text: "Starting…" }
     ],
     [
       "restarting",
       [{ status: "connecting" }, "connecting", { state: "restarting", from: "0.0.9" }],
-      { tone: "busy", text: "Replacing Agent Manager…" }
+      { tone: "busy", text: "Updating…" }
     ],
     [
       "stopping",
       [{ status: "retrying" }, "retrying", { state: "stopping" }],
-      { tone: "busy", text: "Stopping Agent Manager…" }
+      { tone: "busy", text: "Stopping…" }
     ],
     [
       "connecting",
@@ -215,5 +215,18 @@ describe("connectionLine", () => {
     expect(connectionLine({ status: "connecting" }, "connecting", undefined).title).toBe(
       "Connecting to the Agent Manager…"
     )
+  })
+
+  it("names the Agent Manager after a short verb, for a screen reader and in its title", () => {
+    const starting = connectionLine({ status: "connecting" }, "connecting", { state: "starting" })
+    expect(starting.context).toBe(" the Agent Manager")
+    expect(starting.title).toBe("Starting the Agent Manager…")
+    expect(connectionLine({ status: "retrying" }, "retrying", { state: "stopping" }).title).toBe(
+      "Stopping the Agent Manager…"
+    )
+    expect(
+      connectionLine({ status: "connecting" }, "connecting", { state: "restarting", from: "0.0.9" })
+        .title
+    ).toBe("Updating the Agent Manager: version 0.0.9 is being replaced by this app's own")
   })
 })

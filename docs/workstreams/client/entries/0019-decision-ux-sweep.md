@@ -86,11 +86,27 @@ rounds of fixes and review. Amends 0015 where noted.
 
 - **The sidebar's connection row is one line with one phrase,** chosen with the
   same precedence as the connection notice, so the two cannot disagree:
-  "Connected" with the version, "Starting Agent Manager…", "Reconnecting…",
-  "Cannot connect", "Agent Manager stopped" and the like. The session list is
-  named only while the connection is live. Explanations, problem text and
-  actions are only in the notice. The row's phrase is the one live region; the
-  notice's outcome of Start or Retry has its own.
+  "Connected" with the version, "Starting…", "Updating…", "Stopping…",
+  "Reconnecting…", "Cannot connect", "Agent Manager stopped", "Agent Manager
+  failed" and the like. The session list is named only while the connection is
+  live. Explanations, problem text and actions are only in the notice. The row's
+  phrase is the one live region; the notice's outcome of Start or Retry has its
+  own.
+- **Every row phrase keeps room at the sidebar's narrowest (200px) on both macOS
+  and Linux.** Linux's Chromium rounds each Geist glyph's advance to a whole
+  pixel, so a phrase is up to about 6px wider there: "Agent Manager not running"
+  fit the 150px phrase box exactly on macOS and was cut short on Linux. The
+  longest phrases are now "Session list not updating" and "Agent Manager
+  stopped" (138 and 137px on Linux). The verbs take the short "Starting…" form,
+  with "the Agent Manager" said to a screen reader and in the tooltip. A story
+  renders every phrase at 200px, and its test asks each for 8px to spare, so a
+  phrase too long for Linux fails on macOS as well.
+- **Hovering or focusing the row shows its whole line in a tooltip,** the phrase
+  with any detail cut short and why (Base UI's Tooltip, through shadcn). It
+  replaces the native `title`, which was slow and never shown to the keyboard.
+  The row is the focusable trigger, rendered as a plain element so that the live
+  region is not inside a control. The tooltip is for sight only: it is no live
+  region and nothing points to it, so nothing is announced twice.
 
 ## Options rejected
 

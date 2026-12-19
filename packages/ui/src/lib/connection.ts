@@ -92,6 +92,12 @@ export type ConnectionTone = "good" | "busy" | "retrying" | "bad" | "off"
 /**
  * The line at the sidebar's foot: one short phrase, never wrapped. The
  * notice above the main area explains it and offers the action.
+ *
+ * Every phrase fits the row at the sidebar's narrowest (200px) with room to
+ * spare on every platform: Linux's Chromium rounds each glyph's advance to a
+ * whole pixel, so the same phrase is a few pixels wider there than on macOS.
+ * Long verbs take the short "Starting…" form, with the Agent Manager named
+ * for a screen reader and in the tooltip.
  */
 export interface ConnectionLine {
   readonly tone: ConnectionTone
@@ -108,6 +114,7 @@ export interface ConnectionLine {
 }
 
 const toTheAgentManager = " to the Agent Manager"
+const theAgentManager = " the Agent Manager"
 
 const listNotUpdating: Record<Extract<FeedStatus, "failed" | "missing" | "stopped">, string> = {
   failed: "it could not be read",
@@ -173,17 +180,18 @@ export const connectionLine = (
     case "stopped":
       return line("off", "Agent Manager stopped")
     case "failed":
-      // Why stays in the notice: the line only says that it is not running.
-      return line("bad", "Agent Manager not running")
+      // Why stays in the notice: the line only says that it failed.
+      return line("bad", "Agent Manager failed")
     case "checking":
     case "starting":
-      return line("busy", "Starting Agent Manager…")
+      return line("busy", "Starting…", { context: theAgentManager })
     case "restarting":
-      return line("busy", "Replacing Agent Manager…", {
+      return line("busy", "Updating…", {
+        context: theAgentManager,
         why: `version ${agentManager.from} is being replaced by this app's own`
       })
     case "stopping":
-      return line("busy", "Stopping Agent Manager…")
+      return line("busy", "Stopping…", { context: theAgentManager })
     case "running":
     case undefined:
       break
