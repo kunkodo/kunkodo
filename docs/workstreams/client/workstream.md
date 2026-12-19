@@ -166,6 +166,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   and bypass modes. To review for Claude and Codex alike: its wording, its
   severity styling, and when it shows.
 - **A size limit for the Agent Manager's log** (0014).
+- **Timers in the hidden window** (0014). Closing the window hides it, and no
+  `backgroundThrottling` setting is made, so Chromium probably throttles the
+  hidden page's timers. Messages over the WebSocket are not affected, but
+  timer-driven work may slow while hidden, such as the reconnect backoff after
+  the Agent Manager restarts. To measure, then decide whether to turn throttling
+  off for the window.
 - **A tray icon on Linux and Windows,** where a hidden window leaves the app
   with nothing to click (0014).
 - **Clipboard writes from the page,** which the permission handler refuses
