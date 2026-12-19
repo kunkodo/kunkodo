@@ -112,7 +112,7 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
   plan: {
     name: "Plan",
     description:
-      "Reads and plans, and asks you to approve the plan before it changes files. Where Claude Code has an automatic mode, its classifier can let commands run meanwhile without asking you.",
+      "Reads and plans, and asks you to approve the plan before it changes files. Your own Claude Code rules and hooks can still allow a change without asking, and where Claude Code has an automatic mode, its classifier can let commands run meanwhile.",
     loosens: true
   },
   dontAsk: {
@@ -1002,7 +1002,7 @@ const open = (sdk: ClaudeSdk) =>
       }
       if (stands(wanted) && wanted.mode !== "default")
         messages.notice(
-          `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${wanted.mode}"`} is not available here`,
+          `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${modes[wanted.mode].name}"`} is not available here`,
           `Claude asks before each edit and command instead. ${ruledOut(wanted.mode)}`
         )
     })

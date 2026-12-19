@@ -775,10 +775,19 @@ const rule = (codex: TestCodex, requirements: Schema.JsonObject) => {
 }
 test("shows a notice and keeps the old mode when Codex requirements rule out a change", (codex, driver) =>
   Effect.gen(function* () {
-    for (const [requirements, refused] of [
-      [{ allowedApprovalsReviewers: ["user"] }, "auto"],
-      [{ allowedSandboxModes: ["read-only", "workspace-write"] }, "full-access"],
-      [{ allowedApprovalPolicies: ["on-request"] }, "full-access"]
+    // Named as the engineer sees the modes, as Claude's notice names them.
+    for (const [requirements, refused, title] of [
+      [{ allowedApprovalsReviewers: ["user"] }, "auto", 'The mode "Auto" is not available here'],
+      [
+        { allowedSandboxModes: ["read-only", "workspace-write"] },
+        "full-access",
+        "Full access is not available here"
+      ],
+      [
+        { allowedApprovalPolicies: ["on-request"] },
+        "full-access",
+        "Full access is not available here"
+      ]
     ] as const) {
       rule(codex, requirements)
       const session = yield* driver.open(openOptions)
@@ -789,9 +798,9 @@ test("shows a notice and keeps the old mode when Codex requirements rule out a c
         {
           sessionUpdate: "notice",
           severity: "warning",
-          title: `The mode "${refused}" is not available here`,
+          title,
           description:
-            'Codex stays in "workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
+            'Codex stays in "Workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
         }
       ])
     }

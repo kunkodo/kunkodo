@@ -926,8 +926,9 @@ const open = (cli: CodexCli) =>
       if (refused)
         messages.notice(
           "warning",
-          `The mode "${requested}" is not available here`,
-          `Codex stays in "${config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
+          // Named as the engineer sees them, as Claude's notice names them.
+          `${requested === "full-access" ? "Full access" : `The mode "${shown[requested].name}"`} is not available here`,
+          `Codex stays in "${isMode(config.mode) ? shown[config.mode].name : config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
         )
       changed({
         mode: refused ? config.mode : requested,

@@ -41,6 +41,12 @@ Settled at the start, and approved in 0006:
 - **First prompt.** Required when creating a session, and the title taken from
   it: 0005.
 
+Recorded as the epic goes, for the operator's review at the end:
+
+- **Pending questions from the log.** The client finds them in the session's
+  log, as it does permission requests, and does not call
+  `ListPendingQuestionRequests`: 0007.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines that list work
