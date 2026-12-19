@@ -145,7 +145,9 @@ the package's `src/test/`, and only tests import from it. End-to-end tests are
 in the package's `e2e/`, and what they share is in `e2e/support/`. Test Effect
 code with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake
 layers for services instead of real processes, databases or network. Use
-`TestClock` rather than real waits.
+`TestClock` rather than real waits. Effect tests assert with the `assert` that
+`@effect/vitest` exports, other tests with Vitest's `expect`, and neither uses
+`node:assert`.
 
 ## Chromatic
 

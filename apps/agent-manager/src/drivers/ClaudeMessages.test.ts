@@ -1,5 +1,4 @@
-import { it } from "@effect/vitest"
-import assert from "node:assert/strict"
+import { assert, it } from "@effect/vitest"
 import { SessionUpdate } from "@kunkodo/protocol"
 import { Schema } from "effect"
 import type { DriverUpdate } from "../AgentDriver.ts"
@@ -50,7 +49,7 @@ it("uses complete text when partials are absent and emits any missing suffix", (
   messages.assistant({
     message: { id: "two", content: [{ type: "text", text: "partial" }, { type: "new_block" }] }
   })
-  assert.deepStrictEqual(
+  assert.deepStrictEqual<unknown>(
     updates.map((u) => ("content" in u ? u.content : null)),
     ["full", "part", "ial"].map((text) => ({ type: "text", text }))
   )
@@ -381,7 +380,7 @@ it("shows a call that the classifier refused as refused, with its reason and not
     ["a", "Claude's automatic check refused this call.\nDeletes [session]."],
     ["b", "Claude's automatic check refused this call."]
   ] as const
-  assert.deepStrictEqual(
+  assert.deepStrictEqual<unknown>(
     updates.slice(before),
     said.map(([id, why]) => ({
       sessionUpdate: "tool_call_update",
@@ -411,7 +410,7 @@ it("settles tool calls that have no result when the turn ends", () => {
     })
     messages.endTurn(cancelled)
     messages.endTurn(cancelled)
-    assert.deepStrictEqual(updates.slice(1), [
+    assert.deepStrictEqual<unknown>(updates.slice(1), [
       {
         sessionUpdate: "tool_call_update",
         toolCallId: ownId("t"),
@@ -482,7 +481,7 @@ it("upserts todos and tasks and ignores malformed or unknown ones", () => {
   call("TaskUpdate", { taskId: "1", status: "completed" })
   call("TaskUpdate", { taskId: "from-before-the-restart", status: "completed" })
   const plans = updates.flatMap((u) => (u.sessionUpdate === "plan_update" ? [u.plan] : []))
-  assert.deepStrictEqual(plans, [
+  assert.deepStrictEqual<unknown>(plans, [
     {
       type: "items",
       planId: "todos",
