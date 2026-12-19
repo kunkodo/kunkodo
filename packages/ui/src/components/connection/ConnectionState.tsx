@@ -11,6 +11,12 @@ export interface ConnectionStateProps {
   readonly list: FeedStatus
   /** What the desktop app's main process says, when there is one. */
   readonly agentManager?: AgentManagerStatus | undefined
+  /**
+   * Whether the tooltip starts open. It stays uncontrolled: hover, focus and
+   * Escape open and close it as usual. For a picture of the tooltip that does
+   * not depend on a simulated hover.
+   */
+  readonly defaultTooltipOpen?: boolean | undefined
 }
 
 // Emerald and amber at -600: -500 is under 3:1 against the light sidebar.
@@ -37,10 +43,15 @@ const dot: Record<ConnectionTone, string> = {
  * The row is the trigger, rendered as a plain element rather than a button,
  * so that the live region does not sit inside a control.
  */
-export function ConnectionState({ connection, list, agentManager }: ConnectionStateProps) {
+export function ConnectionState({
+  connection,
+  list,
+  agentManager,
+  defaultTooltipOpen = false
+}: ConnectionStateProps) {
   const line = connectionLine(connection, list, agentManager)
   return (
-    <Tooltip>
+    <Tooltip defaultOpen={defaultTooltipOpen}>
       <TooltipTrigger
         render={<div />}
         tabIndex={0}

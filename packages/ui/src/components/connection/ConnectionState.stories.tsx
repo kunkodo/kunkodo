@@ -236,59 +236,62 @@ export const NarrowWithDetail = meta.story({
 const tooltip = () =>
   within(document.body).findByTestId("connection-tooltip", undefined, { timeout: 3000 })
 
-/** The whole line, in a tooltip, over a detail cut short at the sidebar's narrowest. */
+/**
+ * The whole line, in a tooltip, over a detail cut short at the sidebar's
+ * narrowest. Open from the start rather than hovered: Chromatic's browser did
+ * not open it on a simulated hover (build 22), though Vitest's Chromium does.
+ */
 export const WholeLineInATooltip = meta.story({
-  args: { list: "retrying" },
+  args: { list: "retrying", defaultTooltipOpen: true },
   parameters: { footerWidth: 200 },
-  async play({ canvas, userEvent }) {
-    await userEvent.hover(canvas.getByTestId("connection-row"))
+  async play({ args }) {
+    // The tests start with it closed and open it themselves.
+    if (args.defaultTooltipOpen !== true) return
     // Once it has faded in.
     const popup = await tooltip()
     await waitFor(() => expect(popup).toBeVisible())
   }
 })
 
+/** No tooltip in the page. */
+const closed = () =>
+  waitFor(() => expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull())
+
 WholeLineInATooltip.test(
   "hovering shows the whole line, for sight only, until Escape",
-  noSnapshot,
+  { ...noSnapshot, args: { defaultTooltipOpen: false } },
   async ({ canvas, userEvent }) => {
+    const row = canvas.getByTestId("connection-row")
+    await expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull()
+    await userEvent.hover(row)
     const popup = await tooltip()
     await expect(popup).toHaveTextContent(
       /^Connected to the Agent Manager: session list reconnecting…$/
     )
     // Not announced: the row's phrase stays the one live region, and nothing
     // points a screen reader at the tooltip or a native title.
-    const row = canvas.getByTestId("connection-row")
     await expect(within(document.body).getAllByRole("status")).toHaveLength(1)
     await expect(popup.closest("[role=status], [aria-live]")).toBeNull()
     await expect(row).not.toHaveAttribute("aria-describedby")
     await expect(row).not.toHaveAttribute("title")
     await userEvent.keyboard("{Escape}")
-    await waitFor(() =>
-      expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull()
-    )
+    await closed()
   }
 )
 
 WholeLineInATooltip.test(
   "the keyboard opens it too, and Escape closes it",
-  noSnapshot,
+  { ...noSnapshot, args: { defaultTooltipOpen: false } },
   async ({ canvas, userEvent }) => {
     const row = canvas.getByTestId("connection-row")
-    await userEvent.unhover(row)
-    await userEvent.keyboard("{Escape}")
-    await waitFor(() =>
-      expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull()
-    )
+    await expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull()
     await userEvent.tab()
     await expect(row).toHaveFocus()
     await expect(await tooltip()).toHaveTextContent(
       /^Connected to the Agent Manager: session list reconnecting…$/
     )
     await userEvent.keyboard("{Escape}")
-    await waitFor(() =>
-      expect(within(document.body).queryByTestId("connection-tooltip")).toBeNull()
-    )
+    await closed()
     await expect(row).toHaveFocus()
   }
 )
