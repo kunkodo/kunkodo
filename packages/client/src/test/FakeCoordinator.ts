@@ -58,6 +58,32 @@ export const coordinatorLog = () => {
   }
 }
 
+/**
+ * A Coordinator client over handlers that fail every call, and feeds that
+ * never answer: for a test of something beside it, such as `createClient`'s
+ * connection to the Agent Manager.
+ */
+export const idleCoordinatorLayer = () =>
+  Layer.effect(CoordinatorClient, RpcTest.makeClient(ClientCoordinatorRpcs)).pipe(
+    Layer.provide(
+      ClientCoordinatorRpcs.toLayer({
+        Health: unused,
+        Shutdown: unused,
+        CreateWorkstream: unused,
+        UpdateWorkstream: unused,
+        ListWorkstreams: unused,
+        GetWorkstream: unused,
+        ListEntries: unused,
+        WriteEntry: unused,
+        AttachSession: unused,
+        DetachSession: unused,
+        FindSessionWorkstream: unused,
+        ReadChanges: () => Effect.never,
+        Changes: () => Stream.never
+      })
+    )
+  )
+
 export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   log: ReturnType<typeof coordinatorLog>,
   handlers: Partial<Handlers> = {},

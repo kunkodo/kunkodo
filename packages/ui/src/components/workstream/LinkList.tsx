@@ -94,7 +94,7 @@ function WorkstreamLink({ link }: { readonly link: Link }) {
 /** An entry, by what it says once the page has it, to its place in its workstream's log. */
 function EntryLink({ link }: { readonly link: Link }) {
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator?.entries)
+  const { data } = useLiveQuery(() => coordinator.entries)
   const found = ((data as ReadonlyArray<EntryRow> | undefined) ?? []).find(
     (entry) => entry.id === link.target
   )

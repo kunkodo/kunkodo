@@ -17,7 +17,7 @@ const client = createClient({
     token: coordinatorToken
   }
 })
-client.coordinator?.start()
+client.coordinator.start()
 const chat = client.session(sessionId)
 ```
 
@@ -27,8 +27,9 @@ service's version in the host before connecting (client 0008). The desktop app's
 main process does it with `proveAccess(service, url, token)`, which is the first
 half of a connection on its own, then `Health`, for the Agent Manager and for
 the Workstream Coordinator. `rpcUrl` and `coordinatorRpcUrl` give each service's
-endpoint for its address. Hosts that only connect to the Agent Manager can omit
-`coordinator`.
+endpoint for its address. Every host gives both services' addresses and tokens:
+`coordinator` is required (workstream-coordinator-core 0027), and the workstream
+features read from the cache while it cannot be reached.
 
 The first call or collection subscription starts the shared ManagedRuntime. Read
 `client.projects`, `client.sessions` and `chat.entries` with TanStack DB live

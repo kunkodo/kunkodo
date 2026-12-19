@@ -57,8 +57,8 @@ How the desktop app's screens show and change workstreams.
 - **The New Session form** offers a new workstream (the default, with an
   optional title, else the session's), an existing one, or none. Choosing an
   existing one needs the Coordinator's list; a new one or none can be chosen
-  while it is unavailable, and the outcome is read after the start. A host with
-  no Coordinator offers no choice.
+  while it is unavailable, and the outcome is read after the start. Every host
+  has a Coordinator (0027), so the choice is always offered.
 - **Form limits** follow the protocol: 100,000 UTF-16 code units for notes,
   dispute reasons and briefs, 200 for titles and link labels, 2,048 for link
   targets, and at most 100 links.

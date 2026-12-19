@@ -18,8 +18,8 @@ const tokenFrom = (read: () => Promise<string>) =>
   )
 
 /** The client for a host: its addresses, tokens and collection store. */
-export function clientFor(config: HostConfig) {
-  const client = createClient(
+export const clientFor = (config: HostConfig) =>
+  createClient(
     {
       url: rpcUrl(config.agentManagerUrl),
       token: tokenFrom(config.clientToken),
@@ -30,11 +30,6 @@ export function clientFor(config: HostConfig) {
     },
     config.wrapCollection
   )
-  const { coordinator } = client
-  // Given its options, the client always has one; this tells the types so.
-  if (coordinator === undefined) throw new Error("The client has no Coordinator.")
-  return { ...client, coordinator }
-}
 
 /**
  * Renders the application into `element` with the host's configuration, and

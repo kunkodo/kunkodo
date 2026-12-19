@@ -598,12 +598,21 @@ function watchConnection<E>(options: AgentManagerOptions<E>) {
   }
 }
 
+/**
+ * The page's clients of both local services: the Agent Manager's and the
+ * Workstream Coordinator's, each with its own connection state. Every host
+ * gives both (workstream-coordinator-core 0027). `layer` and
+ * `coordinatorLayer` stand in for the transports in tests.
+ */
 export function createClient<E, CoError = never>(
-  options: AgentManagerOptions<E> & { readonly coordinator?: CoordinatorOptions<CoError> },
+  options: AgentManagerOptions<E> & { readonly coordinator: CoordinatorOptions<CoError> },
   wrap?: WrapCollection,
   layer: (
     options: AgentManagerOptions<E>
-  ) => Layer.Layer<AgentManagerClient> = AgentManagerClient.layer
+  ) => Layer.Layer<AgentManagerClient> = AgentManagerClient.layer,
+  coordinatorLayer: (
+    options: CoordinatorOptions<CoError>
+  ) => Layer.Layer<CoordinatorClient> = CoordinatorClient.layer
 ) {
   const { coordinator: coordinatorOptions, ...managerOptions } = options
   const manager = watchConnection(managerOptions)
@@ -627,13 +636,8 @@ export function createClient<E, CoError = never>(
     }
   }
 
-  if (coordinatorOptions === undefined)
-    return { ...makeManager(ManagedRuntime.make(managerLayer)), coordinator: undefined }
-
   const link = watchConnection(coordinatorOptions)
-  const runtime = ManagedRuntime.make(
-    Layer.merge(managerLayer, CoordinatorClient.layer(link.options))
-  )
+  const runtime = ManagedRuntime.make(Layer.merge(managerLayer, coordinatorLayer(link.options)))
   const client = makeManager(runtime)
   const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch)
   return {
