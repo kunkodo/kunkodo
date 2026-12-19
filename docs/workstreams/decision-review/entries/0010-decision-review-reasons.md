@@ -31,8 +31,10 @@ whenever the list is nonempty.
 
 A person reviewing or superseding the decision clears all reasons open at that
 point. A later result short of corroborated can open review again. A
-corroborated result leaves any earlier reasons open. An author of a type this
-build does not know counts as an agent here, never as a person.
+corroborated result leaves any earlier reasons open. For a decision's own flag
+and its supersedes, an author of a type this build does not know counts as an
+agent, never as a person; checks count only from an agent, the only author the
+Coordinator writes them with.
 
 ## Options rejected
 
