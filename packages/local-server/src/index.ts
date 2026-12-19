@@ -5,7 +5,7 @@ export {
   connectionGuard,
   SensitiveHeaders
 } from "./ConnectionGuard.ts"
-export { exclusiveSqlite } from "./ExclusiveSqlite.ts"
+export { DataDirectoryInUse, exclusiveSqlite } from "./ExclusiveSqlite.ts"
 export { HideDefects } from "./HideDefects.ts"
 export { layerLoopbackHttp, listenAddress } from "./LoopbackHttp.ts"
 export { contentSecurityPolicy, placeholderHtml, placeholderPage } from "./PlaceholderPage.ts"
