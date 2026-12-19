@@ -1,6 +1,8 @@
 import { ensureClientToken } from "@kunkodo/data-directory"
 import {
   type AccessChallenge,
+  type AccessProofService,
+  type AccessService,
   accessKey,
   challengeLifetime,
   makeNonce,
@@ -10,7 +12,6 @@ import {
 import { Clock, Context, Duration, Effect, Layer, type Redacted } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { SqlClient } from "effect/sql"
-import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 
 /**
  * How many challenges can wait for their proof at a time. Asking for one needs
@@ -28,7 +29,7 @@ export interface AccessOptions {
 
 /**
  * Lets in the clients that have the client token (client decision 0004), and
- * shows them that this is the Agent Manager, without the token ever leaving
+ * shows them which service answers, without the token ever leaving
  * either of them (`ClientAccess.ts` in `@kunkodo/protocol` has the exchange).
  *
  * The token is in a file in the data directory that only the engineer's own
@@ -42,9 +43,13 @@ export class ClientAccess extends Context.Service<
   {
     /**
      * Answers a client's nonce with a nonce of its own, and with the proof
-     * that this is the Agent Manager that the client dialled, at `authority`.
+     * that this is the service that the client dialled, at `authority`.
      */
-    readonly challenge: (authority: string, clientNonce: string) => Effect.Effect<AccessChallenge>
+    readonly challenge: (
+      authority: string,
+      clientNonce: string,
+      legacy?: boolean
+    ) => Effect.Effect<AccessChallenge>
     /**
      * Whether a client proved that it has the token, over a nonce that was
      * made here, not too long ago, and has not been presented before. A nonce
@@ -55,9 +60,13 @@ export class ClientAccess extends Context.Service<
       presented: { readonly nonce: string; readonly proof: string }
     ) => Effect.Effect<"admitted" | "unknown" | "wrong">
   }
->()("kunkodo/agent-manager/ClientAccess") {
+>()("kunkodo/local-server/ClientAccess") {
   /** For a token that is known, as a test's is. Needs a `Mac` and a `SecureRandom`. */
-  static readonly layerWith = (token: Redacted.Redacted<string>, options: AccessOptions = {}) =>
+  static readonly layerWith = (
+    service: AccessService,
+    token: Redacted.Redacted<string>,
+    options: AccessOptions = {}
+  ) =>
     Layer.effect(
       ClientAccess,
       Effect.gen(function* () {
@@ -75,21 +84,23 @@ export class ClientAccess extends Context.Service<
         // By the clock that only runs forward, in nanoseconds. Setting the time
         // of day back would give a nonce more time, and put those made after
         // it ahead of it in that order.
-        const waiting = new Map<string, bigint>()
+        const waiting = new Map<string, { expires: bigint; proofService: AccessProofService }>()
 
         const challenge = Effect.fn("ClientAccess.challenge")(
-          function* (authority: string, clientNonce: string) {
+          function* (authority: string, clientNonce: string, legacy = false) {
+            const proofService =
+              legacy && service === "agent-manager" ? "legacy-agent-manager" : service
             const serverNonce = yield* makeNonce
             // HMAC with a key that was made for it does not fail.
             const proof = yield* Effect.orDie(
-              proveServer(key, { authority, clientNonce, serverNonce })
+              proveServer(proofService, key, { authority, clientNonce, serverNonce })
             )
             const now = yield* Clock.monotonicTimeNanos
-            for (const [nonce, expires] of waiting) {
+            for (const [nonce, { expires }] of waiting) {
               if (expires > now && waiting.size < capacity) break
               waiting.delete(nonce)
             }
-            waiting.set(serverNonce, now + lifetime)
+            waiting.set(serverNonce, { expires: now + lifetime, proofService })
             return { nonce: serverNonce, proof }
           },
           Effect.provideService(Mac.Mac, mac),
@@ -101,13 +112,18 @@ export class ClientAccess extends Context.Service<
             authority: string,
             presented: { readonly nonce: string; readonly proof: string }
           ) {
-            const expires = waiting.get(presented.nonce)
+            const pending = waiting.get(presented.nonce)
             waiting.delete(presented.nonce)
-            if (expires === undefined || expires <= (yield* Clock.monotonicTimeNanos)) {
+            if (pending === undefined || pending.expires <= (yield* Clock.monotonicTimeNanos)) {
               return "unknown" as const
             }
             const proved = yield* Effect.orDie(
-              verifyClient(key, { authority, serverNonce: presented.nonce }, presented.proof)
+              verifyClient(
+                pending.proofService,
+                key,
+                { authority, serverNonce: presented.nonce },
+                presented.proof
+              )
             )
             return proved ? ("admitted" as const) : ("wrong" as const)
           },
@@ -118,20 +134,15 @@ export class ClientAccess extends Context.Service<
       })
     )
 
-  /** Needs the database, a `Mac` and a `SecureRandom`. */
-  static readonly layerNoDeps = Layer.unwrap(
-    Effect.gen(function* () {
-      const { dataDir } = yield* AgentManagerConfig
-      // Only for its lock (`Database.ts`): the one process that holds it writes
-      // the token. A second start by mistake fails there, before it could
-      // replace the token that the first one checks.
-      yield* SqlClient.SqlClient
-      return ClientAccess.layerWith(yield* ensureClientToken(dataDir))
-    })
-  )
-
-  static readonly layer = ClientAccess.layerNoDeps.pipe(
-    Layer.provide(Mac.layerWebCrypto),
-    Layer.provide(SecureRandom.layerWebCrypto)
-  )
+  /** Supply the database after it has taken its exclusive lock. */
+  static readonly layer = <R>(service: AccessService, directory: Effect.Effect<string, never, R>) =>
+    Layer.unwrap(
+      Effect.gen(function* () {
+        // The process that holds the lock owns the token file. A second start
+        // fails before it can replace the token that the first one checks.
+        yield* SqlClient.SqlClient
+        const token = yield* ensureClientToken(yield* directory)
+        return ClientAccess.layerWith(service, token)
+      })
+    ).pipe(Layer.provide(Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))))
 }

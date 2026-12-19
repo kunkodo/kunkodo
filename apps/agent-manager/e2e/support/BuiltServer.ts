@@ -229,17 +229,22 @@ export const proofFor = Effect.fn("proofFor")(
     const authority = authorityOf(url)
     const clientNonce = yield* makeNonce
     const text = yield* Effect.tryPromise(() =>
-      fetch(challengeUrl(url, clientNonce)).then((response) => response.text())
+      fetch(challengeUrl("agent-manager", url, clientNonce)).then((response) => response.text())
     )
     const { nonce: serverNonce, proof } = yield* Schema.decodeUnknownEffect(
       Schema.fromJsonString(AccessChallenge)
     )(text)
     const key = yield* accessKey(token)
     return {
-      serverProved: yield* verifyServer(key, { authority, clientNonce, serverNonce }, proof),
+      serverProved: yield* verifyServer(
+        "agent-manager",
+        key,
+        { authority, clientNonce, serverNonce },
+        proof
+      ),
       subprotocols: subprotocolsWith(
         serverNonce,
-        yield* proveClient(key, { authority, serverNonce })
+        yield* proveClient("agent-manager", key, { authority, serverNonce })
       )
     }
   },

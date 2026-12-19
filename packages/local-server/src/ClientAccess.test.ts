@@ -5,10 +5,9 @@ import { accessKey, makeNonce, proveClient, verifyServer } from "@kunkodo/protoc
 import { Effect, FileSystem, Layer, Redacted } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
-import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+import { join } from "node:path"
 import { type AccessOptions, ClientAccess } from "./ClientAccess.ts"
-import { DatabaseLive } from "./Database.ts"
-import { tempDataDir } from "./test/TestStores.ts"
+import { exclusiveSqlite } from "./ExclusiveSqlite.ts"
 
 const CryptoLive = Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))
 
@@ -17,18 +16,16 @@ const authority = "127.0.0.1:7420"
 
 /** The service for a known token, with the crypto that the tests prove with. */
 const accessWith = (options?: AccessOptions) =>
-  ClientAccess.layerWith(token, options).pipe(Layer.provideMerge(CryptoLive))
+  ClientAccess.layerWith("agent-manager", token, options).pipe(Layer.provideMerge(CryptoLive))
 
-/** As the server builds it: on the database of a data directory. */
+const tempDataDir = FileSystem.FileSystem.pipe(
+  Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "kunkodo-access-test-" }))
+)
+
+/** As the server builds it: after locking the database of a data directory. */
 const accessAt = (dataDir: string) =>
-  ClientAccess.layer.pipe(
-    Layer.provide(DatabaseLive),
-    Layer.provide(
-      Layer.succeed(
-        AgentManagerConfig,
-        AgentManagerConfig.of({ port: 0, allowedOrigins: [], dataDir })
-      )
-    ),
+  ClientAccess.layer("agent-manager", Effect.succeed(dataDir)).pipe(
+    Layer.provide(exclusiveSqlite(join(dataDir, "access.sqlite"), "Agent Manager")),
     Layer.provideMerge(CryptoLive)
   )
 
@@ -38,7 +35,10 @@ const prove = Effect.fnUntraced(function* (as: Redacted.Redacted<string> = token
   const clientNonce = yield* makeNonce
   const challenge = yield* access.challenge(authority, clientNonce)
   const key = yield* accessKey(as)
-  const proof = yield* proveClient(key, { authority, serverNonce: challenge.nonce })
+  const proof = yield* proveClient("agent-manager", key, {
+    authority,
+    serverNonce: challenge.nonce
+  })
   return { clientNonce, challenge, key, presented: { nonce: challenge.nonce, proof } }
 })
 
@@ -53,7 +53,7 @@ describe("ClientAccess", () => {
     Effect.gen(function* () {
       const { clientNonce, challenge, key, presented } = yield* prove()
       const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
-      assert.isTrue(yield* verifyServer(key, exchange, challenge.proof))
+      assert.isTrue(yield* verifyServer("agent-manager", key, exchange, challenge.proof))
       assert.strictEqual(yield* admits(presented), "admitted")
       assert.strictEqual(yield* admits(presented), "unknown")
     }).pipe(Effect.provide(accessWith()))
@@ -64,7 +64,10 @@ describe("ClientAccess", () => {
       const foreign = yield* prove(Redacted.make("the-token-of-another-agent-manager_23456789"))
       assert.strictEqual(yield* admits(foreign.presented), "wrong")
       const { nonce } = foreign.presented
-      const right = yield* proveClient(yield* accessKey(token), { authority, serverNonce: nonce })
+      const right = yield* proveClient("agent-manager", yield* accessKey(token), {
+        authority,
+        serverNonce: nonce
+      })
       assert.strictEqual(yield* admits({ nonce, proof: right }), "unknown")
 
       // The server's own proof, and one for another address.
@@ -76,7 +79,10 @@ describe("ClientAccess", () => {
 
       // A nonce that was never made here, with the right proof over it.
       const own = yield* makeNonce
-      const proof = yield* proveClient(yield* accessKey(token), { authority, serverNonce: own })
+      const proof = yield* proveClient("agent-manager", yield* accessKey(token), {
+        authority,
+        serverNonce: own
+      })
       assert.strictEqual(yield* admits({ nonce: own, proof }), "unknown")
     }).pipe(Effect.provide(accessWith()))
   )

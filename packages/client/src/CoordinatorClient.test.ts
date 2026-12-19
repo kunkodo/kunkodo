@@ -13,6 +13,7 @@ const ServerLive = HttpRouter.serve(
   RpcServer.layerHttp({ group: ClientCoordinatorRpcs, path: "/rpc/client" }).pipe(
     Layer.provide(
       ClientCoordinatorRpcs.toLayer({
+        Shutdown: () => Effect.succeed({}),
         Health: () => Effect.succeed({ status: "ok", version: "co" })
       })
     )

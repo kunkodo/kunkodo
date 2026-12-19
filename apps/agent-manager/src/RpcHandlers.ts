@@ -1,39 +1,15 @@
+import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientManagerRpcs, GitError } from "@kunkodo/protocol"
-import { Effect, Layer } from "effect"
-import { RpcMiddleware } from "effect/rpc"
+import { Effect } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import { explainGitError } from "./GitFailure.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { Repositories } from "./Repositories.ts"
 import { SessionManager } from "./SessionManager.ts"
-import { Shutdown } from "./Shutdown.ts"
 
 /** The most updates one `ReadSessionUpdates` returns. The client asks again. */
 export const maxPageSize = 1000
-
-/**
- * Logs a defect in a call, and tells the client only that there was one: what
- * a defect says can be anything, such as a path or a native session id.
- */
-export class HideDefects extends RpcMiddleware.Service<HideDefects>()(
-  "kunkodo/agent-manager/HideDefects"
-) {
-  static readonly layer = Layer.succeed(
-    HideDefects,
-    HideDefects.of((call, { rpc }) =>
-      call.pipe(
-        Effect.catchDefect((defect) =>
-          Effect.logError(`${rpc._tag} failed unexpectedly`, defect).pipe(
-            Effect.andThen(
-              Effect.die("Something went wrong in the Agent Manager. Its log has the details.")
-            )
-          )
-        )
-      )
-    )
-  )
-}
 
 /** `ClientManagerRpcs` as this server runs it. Clients see no difference. */
 export const ServerRpcs = ClientManagerRpcs.middleware(HideDefects)

@@ -43,7 +43,11 @@ export const fakeAgentManager = (state: FakeAgentManagerState) => {
         new URL(request.url, "http://localhost").searchParams.get(challengeParameter) ?? ""
       const key = yield* accessKey(state.token)
       const nonce = yield* makeNonce
-      const proof = yield* proveServer(key, { authority, clientNonce, serverNonce: nonce })
+      const proof = yield* proveServer("agent-manager", key, {
+        authority,
+        clientNonce,
+        serverNonce: nonce
+      })
       return HttpServerResponse.jsonUnsafe({ nonce, proof })
     }).pipe(Effect.provide(CryptoLive), Effect.orDie)
   )

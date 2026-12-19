@@ -1,17 +1,6 @@
 import { dataDirectory } from "@kunkodo/data-directory"
-import { Config, Context, Effect, Layer, Schema } from "effect"
-
-/**
- * A web origin as a browser writes it in the `Origin` header: a scheme and a
- * host, in lower case, with no path. `null` and `file://` are not accepted:
- * they name no page in particular, so allowing one would let in every local
- * HTML file, sandboxed frame and other app that sends it.
- */
-export const AllowedOrigin = Schema.String.check(
-  Schema.isPattern(/^(?!file:)[a-z][a-z0-9+.-]*:\/\/[^\s/A-Z]+$/, {
-    expected: "an origin such as https://client.example, without a path, and not null or file://"
-  })
-)
+import { AllowedOrigin } from "@kunkodo/local-server"
+import { Config, Context, Effect, Layer } from "effect"
 
 /**
  * The Agent Manager's settings, read from the environment:
