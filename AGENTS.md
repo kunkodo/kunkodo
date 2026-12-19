@@ -48,6 +48,16 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
   `pnpm --filter @kunkodo/ui exec playwright install --only-shell chromium`).
 - `pnpm --filter @kunkodo/ui storybook` starts Storybook on port 6006. Use
   `pnpm --filter @kunkodo/ui build-storybook` for the static site.
+- Storybook's agent skills (`write-stories`, `test-stories`, `component-docs`,
+  `ui-review`) are in `.agents/skills/`, linked from `.claude/skills/`, and
+  pinned in `skills-lock.json`. When Storybook's version changes, re-run with
+  its tag, from the root:
+  `DISABLE_TELEMETRY=1 pnpm dlx skills@1.11.0 add storybookjs/skills@v<version> --skill write-stories test-stories component-docs ui-review --agent claude-code universal --no-gitignore --yes`.
+  Don't run `storybook automigrate skills`. Where the skills or Storybook's
+  output say `npx storybook ...`, run `pnpm exec storybook ...` from
+  `packages/ui`. Storybook's advice to change the `typescript` dependency for
+  docgen waits for TypeScript 7.1 (the client workstream's backlog); don't act
+  on it.
 - `pnpm build`: every app's build
 - `pnpm test:e2e`: the end-to-end tests of every app that has them (`e2e/`),
   against its build. They need no model and no login, and run in CI. The desktop
