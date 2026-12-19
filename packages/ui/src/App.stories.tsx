@@ -22,8 +22,14 @@ const sessions = [
   session(4, { projectId: projectId(2), title: "Update the pricing table", agent: "codex" })
 ]
 
-/** The whole app over a fake client, at `path`. */
-const app = (path: string, options: Parameters<typeof fakeClient>[0] = { projects, sessions }) => {
+/**
+ * The whole app over a fake client, at `path`; or at the last of several
+ * paths, with the others behind it in the history.
+ */
+const app = (
+  path: string | readonly [string, ...string[]],
+  options: Parameters<typeof fakeClient>[0] = { projects, sessions }
+) => {
   const { client, putSession, setStatus, setConnection } = fakeClient(options)
   const host = fakeHost()
   return {
@@ -36,7 +42,9 @@ const app = (path: string, options: Parameters<typeof fakeClient>[0] = { project
       <App
         config={host.config}
         client={client}
-        history={createMemoryHistory({ initialEntries: [path] })}
+        history={createMemoryHistory({
+          initialEntries: typeof path === "string" ? [path] : [...path]
+        })}
       />
     )
   }
@@ -183,10 +191,26 @@ export const NoticeClicked = meta.story({
   }
 })
 
+// Opened at an address with no page, as from a notification or a link: there
+// is nothing to go back to, so it goes Home.
 export const NotFound = meta.story({
   render: () => app("/nowhere").element,
-  async play({ canvas }) {
+  async play({ canvas, userEvent }) {
     await expect(await canvas.findByRole("heading", { name: "Nothing here" })).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole("button", { name: "Go back" }))
+    const home = await canvas.findByRole("heading", { name: "Sessions" })
+    await waitFor(() => expect(home).toHaveFocus())
+  }
+})
+
+// Reached from another page: going back returns to it, not Home.
+export const NotFoundAfterAPage = meta.story({
+  render: () => app(["/projects", "/nowhere"]).element,
+  async play({ canvas, userEvent }) {
+    await expect(await canvas.findByRole("heading", { name: "Nothing here" })).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole("button", { name: "Go back" }))
+    const previous = await canvas.findByRole("heading", { name: "Projects" })
+    await waitFor(() => expect(previous).toHaveFocus())
   }
 })
 

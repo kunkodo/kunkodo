@@ -150,6 +150,12 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   project" pages are dead ends; the plan card shows raw JSON arguments; question
   cards do not say which question needs an answer, Other erases a typed answer,
   and the answer field is one line; small copy gaps.
+- **How permission modes are presented.** The warning on a mode that loosens
+  permissions (`LoosensWarning` in `components/agents/Warnings.tsx`, and the
+  "(loosens permissions)" mark in mode lists; 0009, 0015) reads as alarming for
+  modes that are more and more the default, such as Claude's auto, accept-edits
+  and bypass modes. To review for Claude and Codex alike: its wording, its
+  severity styling, and when it shows.
 - **A size limit for the Agent Manager's log** (0014).
 - **A tray icon on Linux and Windows,** where a hidden window leaves the app
   with nothing to click (0014).
