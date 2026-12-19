@@ -16,8 +16,11 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   desktop app's origin, and the proofs themselves, so that both sides work them
   out with the same code. A proof is an HMAC-SHA256 under the token over a label
   for its direction and service, the address that the client dialled, and the
-  nonces, one to a line. The original labels are specific to the Agent Manager
-  0.1 exchange. The token's file is in `@kunkodo/data-directory`.
+  nonces, one to a line. Changing any of that locks out every client of another
+  version, so it needs a new label, and a server that takes both for a while:
+  the original labels are kept for the Agent Manager 0.1 exchange alone
+  (workstream-coordinator-core 0009). The token's file is in
+  `@kunkodo/data-directory`.
 - **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
   update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
   while advancing the cursor.

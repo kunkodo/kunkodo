@@ -132,6 +132,37 @@ describe("ClientAccess", () => {
     }).pipe(Effect.provide(accessWith({ capacity: 3 })))
   )
 
+  it.effect("keeps the Coordinator off the Agent Manager 0.1 exchange, when asked for it", () =>
+    Effect.gen(function* () {
+      const access = yield* ClientAccess
+      const key = yield* accessKey(token)
+      const clientNonce = yield* makeNonce
+      const challenge = yield* access.challenge(authority, clientNonce, true)
+      const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
+      // It proves itself as the Coordinator, never with the unbound labels.
+      assert.isTrue(yield* verifyServer("workstream-coordinator", key, exchange, challenge.proof))
+      assert.isFalse(yield* verifyServer("legacy-agent-manager", key, exchange, challenge.proof))
+      // And it takes no unbound client proof over that nonce.
+      const legacy = yield* proveClient("legacy-agent-manager", key, {
+        authority,
+        serverNonce: challenge.nonce
+      })
+      assert.strictEqual(yield* admits({ nonce: challenge.nonce, proof: legacy }), "wrong")
+
+      // Only its own, over a nonce it made the same way.
+      const next = yield* access.challenge(authority, yield* makeNonce, true)
+      const own = yield* proveClient("workstream-coordinator", key, {
+        authority,
+        serverNonce: next.nonce
+      })
+      assert.strictEqual(yield* admits({ nonce: next.nonce, proof: own }), "admitted")
+    }).pipe(
+      Effect.provide(
+        ClientAccess.layerWith("workstream-coordinator", token).pipe(Layer.provideMerge(CryptoLive))
+      )
+    )
+  )
+
   it.effect("goes by the token in the data directory's file, made at the first start", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

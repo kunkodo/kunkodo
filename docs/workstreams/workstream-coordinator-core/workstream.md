@@ -80,6 +80,10 @@ Recorded as the epic goes, for the operator's review at the end:
 
 ## Left to later epics
 
+- **Retiring the Agent Manager 0.1 access exchange:** its unbound labels, the
+  server's path for them and the client's fallback, once no 0.1 Agent Manager or
+  client is left to talk to; and a desktop test against an Agent Manager that
+  answers with them (0009).
 - **Importing the markdown records** into the operator's Coordinator, in a pull
   request after this epic: how the script writes into the Coordinator, and the
   old sessions' Claude Code transcripts imported as Kunkodo sessions, decided
