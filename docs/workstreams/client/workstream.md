@@ -68,6 +68,10 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **What runs the Agent Manager.** Electron's own binary as Node for now, with
   the `runAsNode` fuse on; `utilityProcess` cannot outlive the app; revisited
   before signing: 0018.
+- **The UX sweep.** Unavailable agents shown but not chosen; status kept only
+  when ready; "missing" only on `SessionNotFound`; a session's model fixed at
+  first start; pending prompts, saves and answers kept in memory by their key;
+  forgetting only what is known; late replies yield to the engineer: 0019.
 
 ## Steps
 
@@ -135,7 +139,16 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   project registered by another client show under it at once (0013).
 - **Carrying the message id on the update that dispatches a prompt,** and the
   ids of dropped prompts, so the waiting list need not be inferred (0016).
-- **Keeping a failed prompt's draft** when the session page closes (0016).
+- **Keeping drafts and pending prompts across app restarts.** Since 0019 they
+  survive leaving the page, in memory; they are lost when the app quits (0016).
+- **UX polish left from the sweep** (0019): tool cards and thoughts close when
+  scrolled out of view; "Stop Agent Manager" asks no confirmation while sessions
+  run; the "Show closed sessions" toggle forgets its state; truncated text has
+  no tooltip; very wide windows waste space; terms differ ("Remove worktree"
+  beside "Remove checkout", title beside name); "No such session" and "No such
+  project" pages are dead ends; the plan card shows raw JSON arguments; question
+  cards do not say which question needs an answer, Other erases a typed answer,
+  and the answer field is one line; small copy gaps.
 - **A size limit for the Agent Manager's log** (0014).
 - **A tray icon on Linux and Windows,** where a hidden window leaves the app
   with nothing to click (0014).
