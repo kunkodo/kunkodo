@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest"
-import { forgeItemOf, isWebAddress, legacyLinkKind, recogniseLink } from "./LinkRecognition.ts"
+import {
+  type ForgeLinkKind,
+  forgeItemOf,
+  isWebAddress,
+  legacyLinkKind,
+  type RecognisedLink,
+  recogniseLink
+} from "./LinkRecognition.ts"
 
 describe("recogniseLink", () => {
   it("reads GitHub pull requests, issues and commits", () => {
@@ -72,10 +79,12 @@ describe("recogniseLink", () => {
   })
 
   it("reads the item a browser opens: the address as the URL standard normalises it", () => {
-    const item = (kind: string, provider: string, repo: string, number: number) => ({
-      kind,
-      forge: { provider, repo, number }
-    })
+    const item = (
+      kind: ForgeLinkKind,
+      provider: string,
+      repo: string,
+      number: number
+    ): RecognisedLink => ({ kind, forge: { provider, repo, number } })
     for (const [target, expected] of [
       // Dot segments, plain and percent-encoded, are resolved before the path is read.
       ["https://github.com/a/b/pull/1/../../issues/3", item("issue", "github", "a/b", 3)],
