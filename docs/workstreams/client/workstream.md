@@ -65,6 +65,9 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Packaging.** electron-builder, never signed, the fuses, remote debugging
   refused, the login shell's PATH, and the packaged app tested in CI on Linux
   and macOS: 0017.
+- **What runs the Agent Manager.** Electron's own binary as Node for now, with
+  the `runAsNode` fuse on; `utilityProcess` cannot outlive the app; revisited
+  before signing: 0018.
 
 ## Steps
 
@@ -98,6 +101,11 @@ Recorded as the epic goes, for the operator's review at the end (0005):
 - **Remote access** to an Agent Manager on another machine, with pairing (0004).
 - **Signing, notarization and automatic updates** of the desktop app; Windows
   and Linux builds that are released, not only built (0001).
+- **What runs the Agent Manager, before signing** (0018). With a signed app, the
+  `runAsNode` fuse lets anyone run code under Kunkodo's identity. Revisit the
+  requirement that the Agent Manager outlives the app (0014), and the approach:
+  for example installing it as a launchd service through `SMAppService`, on the
+  system's Node or on one the app ships, so the fuse can go off.
 - **Visual design** beyond a dense, quiet default (0001).
 - From epic 1, still waiting: subagents; goals, background work and scheduled
   work; `opusplan`; starting a worktree from the remote; cleaning up worktrees
