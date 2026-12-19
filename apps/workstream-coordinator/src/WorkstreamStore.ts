@@ -4,6 +4,8 @@ import {
   type Author,
   type Change,
   ChangeCursor,
+  CheckerWriteForbidden,
+  type CheckEntryInput,
   type DisplayName,
   Entry,
   EntryId,
@@ -11,6 +13,7 @@ import {
   type IdempotencyKey,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidReportReference,
   type KnownWorkstreamStage,
   Link,
   NotSessionWorkstream,
@@ -18,6 +21,7 @@ import {
   SessionAlreadyAttached,
   SessionId,
   SessionNotAttached,
+  SessionNotChecker,
   type StoreError,
   Workstream,
   WorkstreamId,
@@ -44,6 +48,13 @@ export interface Idempotency {
 const scopeName = (scope: KeyScope) => ("session" in scope ? `session:${scope.session}` : "client")
 
 type AgentName = typeof DisplayName.Type
+
+interface SessionEntry<Body> {
+  readonly session: EntrySession
+  readonly agent: AgentName
+  readonly workstreamId: WorkstreamId
+  readonly body: Body
+}
 
 export interface NewWorkstream {
   readonly title: Workstream["title"]
@@ -116,8 +127,8 @@ const workstreamColumns = (sql: SqlClient.SqlClient) => sql`
  * key is checked first, so a retry is answered even when the call would now
  * fail.
  *
- * Entries are only ever inserted. A review's targets, and a decision's
- * `supersedes`, must be decisions already in the same workstream.
+ * Entries are only ever inserted. Reviews, supersedes and checks reference
+ * entries of the expected kind already in the same workstream.
  */
 export class WorkstreamStore extends Context.Service<
   WorkstreamStore,
@@ -164,16 +175,26 @@ export class WorkstreamStore extends Context.Service<
      */
     writeSessionEntry(
       key: IdempotencyKey,
-      entry: {
-        readonly session: EntrySession
-        readonly agent: AgentName
-        readonly workstreamId: WorkstreamId
-        readonly body: AgentEntryInput
-      }
+      entry: SessionEntry<AgentEntryInput>
     ): Effect.Effect<
       WrittenEntry,
+      | CheckerWriteForbidden
       | SessionNotAttached
       | NotSessionWorkstream
+      | InvalidDecisionReference
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /** A check from a session the Agent Manager declared a checker at startup. */
+    writeSessionCheck(
+      key: IdempotencyKey,
+      entry: SessionEntry<CheckEntryInput>
+    ): Effect.Effect<
+      WrittenEntry,
+      | SessionNotChecker
+      | SessionNotAttached
+      | NotSessionWorkstream
+      | InvalidReportReference
       | InvalidDecisionReference
       | IdempotencyKeyReused
       | StoreError
@@ -203,16 +224,20 @@ export class WorkstreamStore extends Context.Service<
       key: IdempotencyKey,
       sessionId: SessionId,
       input: Omit<NewWorkstream, "stage">
-    ): Effect.Effect<StartedSession, SessionAlreadyAttached | IdempotencyKeyReused | StoreError>
+    ): Effect.Effect<
+      StartedSession,
+      CheckerWriteForbidden | SessionAlreadyAttached | IdempotencyKeyReused | StoreError
+    >
     /**
      * Attaches a session that is starting now, and is in no workstream. A
      * workstream in the backlog or done becomes active. Its key is in the
-     * session's scope.
+     * session's scope. A checker declaration survives moves and detachment.
      */
     attachStartedSession(
       key: IdempotencyKey,
       sessionId: SessionId,
-      workstreamId: WorkstreamId
+      workstreamId: WorkstreamId,
+      role?: "checker"
     ): Effect.Effect<
       StartedSession,
       WorkstreamNotFound | SessionAlreadyAttached | IdempotencyKeyReused | StoreError
@@ -307,6 +332,22 @@ export class WorkstreamStore extends Context.Service<
         Result: AttachmentRow,
         execute: (sessionId) =>
           sql`SELECT ${attachmentColumns} FROM session_attachments WHERE session_id = ${sessionId}`
+      })
+
+      const findChecker = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({ sessionId: SessionId }),
+        execute: (sessionId) =>
+          sql`SELECT session_id AS "sessionId" FROM checker_sessions WHERE session_id = ${sessionId}`
+      })
+
+      const declareChecker = SqlSchema.void({
+        Request: SessionId,
+        execute: (sessionId) =>
+          sql`
+            INSERT INTO checker_sessions (session_id) VALUES (${sessionId})
+            ON CONFLICT (session_id) DO NOTHING
+          `
       })
 
       const findSessions = SqlSchema.findAll({
@@ -498,17 +539,39 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
+      const checkReport = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        entryId: EntryId
+      ) {
+        const [row] = yield* findReferences([entryId])
+        const problem =
+          row === undefined
+            ? "missing"
+            : row.kind !== "report"
+              ? "not_a_report"
+              : row.workstreamId !== workstreamId
+                ? "other_workstream"
+                : undefined
+        if (problem !== undefined) {
+          return yield* new InvalidReportReference({ entryId, problem })
+        }
+      })
+
       const appendEntry = Effect.fnUntraced(function* (entry: {
         readonly workstreamId: WorkstreamId
         readonly author: Author
         readonly session?: EntrySession
-        readonly body: PersonEntryInput | AgentEntryInput
+        readonly body: PersonEntryInput | AgentEntryInput | CheckEntryInput
       }) {
         const { body } = entry
-        yield* checkReferences(
-          entry.workstreamId,
-          body.type === "review" ? body.targets : body.type === "decision" ? body.supersedes : []
-        )
+        if (body.type === "decision") yield* checkReferences(entry.workstreamId, body.supersedes)
+        if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
+        if (body.type === "check") {
+          yield* checkReferences(
+            entry.workstreamId,
+            body.results.map(({ decisionId }) => decisionId)
+          )
+        }
         const now = yield* Clock.currentTimeMillis
         const written: Entry = {
           id: yield* ids.entryId,
@@ -627,39 +690,62 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteEntry")))
 
-      const writeSessionEntry = (
-        key: IdempotencyKey,
-        entry: {
-          readonly session: EntrySession
-          readonly agent: AgentName
-          readonly workstreamId: WorkstreamId
-          readonly body: AgentEntryInput
+      const requireOrdinarySession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        if (Option.isSome(yield* findChecker(sessionId))) {
+          return yield* new CheckerWriteForbidden({ sessionId })
         }
-      ) => {
-        const sessionId = entry.session.id
-        return keyed(
+      })
+
+      const requireSessionWorkstream = Effect.fnUntraced(function* (
+        sessionId: SessionId,
+        workstreamId: WorkstreamId
+      ) {
+        const current = yield* findAttachment(sessionId)
+        if (Option.isNone(current)) return yield* new SessionNotAttached({ sessionId })
+        if (current.value.workstreamId !== workstreamId) {
+          return yield* new NotSessionWorkstream({
+            sessionId,
+            workstreamId,
+            current: current.value.workstreamId
+          })
+        }
+      })
+
+      const appendSessionEntry = ({
+        session,
+        agent,
+        workstreamId,
+        body
+      }: SessionEntry<AgentEntryInput | CheckEntryInput>) =>
+        appendEntry({ workstreamId, author: { type: "agent", name: agent }, session, body })
+
+      const writeSessionEntry = (key: IdempotencyKey, entry: SessionEntry<AgentEntryInput>) =>
+        keyed(
           "WriteSessionEntry",
           WrittenEntry,
-          { scope: { session: sessionId }, key },
+          { scope: { session: entry.session.id }, key },
           Effect.gen(function* () {
-            const current = yield* findAttachment(sessionId)
-            if (Option.isNone(current)) return yield* new SessionNotAttached({ sessionId })
-            if (current.value.workstreamId !== entry.workstreamId) {
-              return yield* new NotSessionWorkstream({
-                sessionId,
-                workstreamId: entry.workstreamId,
-                current: current.value.workstreamId
-              })
-            }
-            return yield* appendEntry({
-              workstreamId: entry.workstreamId,
-              author: { type: "agent", name: entry.agent },
-              session: entry.session,
-              body: entry.body
-            })
+            yield* requireOrdinarySession(entry.session.id)
+            yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
+            return yield* appendSessionEntry(entry)
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
-      }
+
+      const writeSessionCheck = (key: IdempotencyKey, entry: SessionEntry<CheckEntryInput>) =>
+        keyed(
+          "WriteSessionCheck",
+          WrittenEntry,
+          { scope: { session: entry.session.id }, key },
+          Effect.gen(function* () {
+            const { session, workstreamId, body } = entry
+            if (Option.isNone(yield* findChecker(session.id))) {
+              return yield* new SessionNotChecker({ sessionId: session.id })
+            }
+            yield* requireSessionWorkstream(session.id, workstreamId)
+            yield* checkReport(workstreamId, body.reportId)
+            return yield* appendSessionEntry(entry)
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))
 
       const attachSession = (
         idempotency: Idempotency,
@@ -722,6 +808,7 @@ export class WorkstreamStore extends Context.Service<
           StartedSession,
           { scope: { session: sessionId }, key },
           Effect.gen(function* () {
+            yield* requireOrdinarySession(sessionId)
             yield* requireUnattached(sessionId)
             const now = yield* Clock.currentTimeMillis
             const { workstream } = yield* newWorkstream(input, "active", now)
@@ -733,7 +820,8 @@ export class WorkstreamStore extends Context.Service<
       const attachStartedSession = (
         key: IdempotencyKey,
         sessionId: SessionId,
-        workstreamId: WorkstreamId
+        workstreamId: WorkstreamId,
+        role?: "checker"
       ) =>
         keyed(
           "AttachStartedSession",
@@ -742,6 +830,7 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             const current = yield* requireWorkstream(workstreamId)
             yield* requireUnattached(sessionId)
+            if (role === "checker") yield* declareChecker(sessionId)
             const now = yield* Clock.currentTimeMillis
             const attached = yield* attach(sessionId, workstreamId, undefined, now)
             // From the backlog or from done (0013). A stage this build does
@@ -766,6 +855,7 @@ export class WorkstreamStore extends Context.Service<
         updateWorkstream,
         writeEntry,
         writeSessionEntry,
+        writeSessionCheck,
         attachSession,
         detachSession,
         createSessionWorkstream,

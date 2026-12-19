@@ -2,8 +2,9 @@ import { assert, layer } from "@effect/vitest"
 import {
   type AgentEntryInput,
   type Change,
+  type CheckEntryInput,
   deriveDecisionStates,
-  type EntryId,
+  EntryId,
   type PersonEntryInput,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -272,14 +273,177 @@ for (const [name, client] of dialects) {
           status: "superseded",
           supersededBy: [replacement],
           reviewedBy: [disputed.entry.id],
-          needsReview: false
+          needsReview: false,
+          reviewReasons: []
         })
         assert.strictEqual(states.get(second)?.status, "approved")
         assert.deepStrictEqual(states.get(replacement), {
           status: "declared",
           supersededBy: [],
           reviewedBy: [],
-          needsReview: true
+          needsReview: true,
+          reviewReasons: [{ type: "agent_flag" }]
+        })
+      })
+    )
+
+    it.effect(
+      "writes one check for its key and keeps the checker role across attachment changes",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const reporter = newSessionId()
+          const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+            title: "W"
+          })
+          const workstreamId = workstream.id
+          const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
+          const report = yield* store.writeSessionEntry("report", {
+            session: { id: reporter, turn: 1 },
+            agent: "Claude",
+            workstreamId,
+            body: { type: "report", text: "Done." }
+          })
+          const checker = newSessionId()
+          const entry = {
+            session: { id: checker, turn: 1 },
+            agent: "Codex",
+            workstreamId,
+            body: {
+              type: "check",
+              reportId: report.entry.id,
+              results: [],
+              undeclared: "Found an undeclared dependency."
+            }
+          } as const
+
+          const ordinary = yield* store
+            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .pipe(Effect.flip)
+          assert.deepInclude(ordinary, { _tag: "SessionNotChecker", sessionId: reporter })
+          const failedDeclaration = yield* store
+            .attachStartedSession("declare", reporter, workstreamId, "checker")
+            .pipe(Effect.flip)
+          assert.strictEqual(failedDeclaration._tag, "SessionAlreadyAttached")
+          const stillOrdinary = yield* store
+            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .pipe(Effect.flip)
+          assert.strictEqual(stillOrdinary._tag, "SessionNotChecker")
+
+          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          const forbidden = yield* store
+            .writeSessionEntry("note", { ...entry, body: note("No.") })
+            .pipe(Effect.flip)
+          assert.deepInclude(forbidden, { _tag: "CheckerWriteForbidden", sessionId: checker })
+          const head = (yield* allChanges).headCursor
+          const written = yield* store.writeSessionCheck("check", entry)
+          assert.strictEqual(written.cursor, head + 1)
+          assert.deepInclude(written.entry, {
+            author: { type: "agent", name: entry.agent },
+            session: entry.session,
+            body: entry.body
+          })
+          assert.deepStrictEqual(yield* store.listEntries(workstreamId), [
+            report.entry,
+            written.entry
+          ])
+          const changes = (yield* allChanges).changes.slice(head)
+          assert.deepStrictEqual(
+            changes.map(({ change }) => change),
+            [{ type: "entry", entry: written.entry }]
+          )
+
+          const reused = yield* store
+            .writeSessionEntry("check", { ...entry, body: note("No.") })
+            .pipe(Effect.flip)
+          assert.deepInclude(reused, {
+            _tag: "IdempotencyKeyReused",
+            operation: "WriteSessionCheck"
+          })
+          yield* store.attachSession(fresh(), checker, other)
+          const moved = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          assert.deepInclude(moved, { _tag: "NotSessionWorkstream", current: other })
+          yield* store.detachSession(fresh(), checker)
+          const unattached = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          assert.deepInclude(unattached, { _tag: "SessionNotAttached", sessionId: checker })
+          const create = yield* store
+            .createSessionWorkstream("new", checker, { title: "No" })
+            .pipe(Effect.flip)
+          assert.deepInclude(create, { _tag: "CheckerWriteForbidden", sessionId: checker })
+          const finalHead = (yield* allChanges).headCursor
+          assert.deepStrictEqual(yield* store.writeSessionCheck("check", entry), written)
+          assert.strictEqual((yield* allChanges).headCursor, finalHead)
+        })
+    )
+
+    it.effect("checks every reference before writing and lets the same key retry a refusal", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const reporter = newSessionId()
+        const checker = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          title: "W"
+        })
+        const own = workstream.id
+        const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
+        yield* store.attachStartedSession("start", checker, own, "checker")
+        const writeReport = (key: string, workstreamId: WorkstreamId) =>
+          store.writeSessionEntry(key, {
+            session: { id: reporter, turn: 1 },
+            agent: "Claude",
+            workstreamId,
+            body: { type: "report", text: "Done." }
+          })
+        const reportId = (yield* writeReport("own-report", own)).entry.id
+        yield* store.attachSession(fresh(), reporter, other)
+        const otherReport = (yield* writeReport("other-report", other)).entry.id
+        const decide = (workstreamId: WorkstreamId) =>
+          store.writeEntry(fresh(), { workstreamId, author: engineer, body: decision() })
+        const ownDecision = (yield* decide(own)).entry.id
+        const otherDecision = (yield* decide(other)).entry.id
+        const missing = EntryId.make("01a27717-87aa-7011-8a18-a0168c7e899e")
+        const check = (report: EntryId, decisions: ReadonlyArray<EntryId>) => {
+          const body: CheckEntryInput = {
+            type: "check",
+            reportId: report,
+            results: decisions.map((decisionId) => ({
+              decisionId,
+              result: "unsupported",
+              reason: "Test did not run."
+            })),
+            undeclared: ""
+          }
+          return store.writeSessionCheck("check", {
+            session: { id: checker, turn: 1 },
+            agent: "Codex",
+            workstreamId: own,
+            body
+          })
+        }
+        const head = (yield* allChanges).headCursor
+        for (const [entryId, problem] of [
+          [missing, "missing"],
+          [ownDecision, "not_a_report"],
+          [otherReport, "other_workstream"]
+        ] as const) {
+          const error = yield* check(entryId, [ownDecision]).pipe(Effect.flip)
+          assert.deepInclude(error, { _tag: "InvalidReportReference", entryId, problem })
+        }
+        for (const [entryId, problem] of [
+          [missing, "missing"],
+          [reportId, "not_a_decision"],
+          [otherDecision, "other_workstream"]
+        ] as const) {
+          const error = yield* check(reportId, [ownDecision, entryId]).pipe(Effect.flip)
+          assert.deepInclude(error, { _tag: "InvalidDecisionReference", entryId, problem })
+        }
+        assert.strictEqual((yield* allChanges).headCursor, head)
+        const written = yield* check(reportId, [ownDecision])
+        const states = deriveDecisionStates(yield* store.listEntries(own))
+        assert.deepInclude(states.get(ownDecision), {
+          status: "approved",
+          needsReview: true,
+          reviewReasons: [{ type: "check", checkId: written.entry.id }]
         })
       })
     )

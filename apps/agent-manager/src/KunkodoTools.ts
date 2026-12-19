@@ -1,6 +1,7 @@
 import {
   AgentEntryInput,
   AgentKind,
+  type CheckerWriteForbidden,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   type NotSessionWorkstream,
@@ -10,6 +11,7 @@ import {
   type WorkstreamNotFound,
   Attachment,
   CoordinatorIdempotencyKey,
+  DecisionReviewReason,
   DecisionStatus,
   deriveDecisionStates,
   Entry,
@@ -114,7 +116,8 @@ const DecisionView = Schema.Struct({
   status: DecisionStatus,
   supersededBy: Schema.Array(EntryId),
   reviewedBy: Schema.Array(EntryId),
-  needsReview: Schema.Boolean
+  needsReview: Schema.Boolean,
+  reviewReasons: Schema.Array(DecisionReviewReason)
 })
 
 /** An entry, and for a decision its status as derived from the log. */
@@ -332,6 +335,7 @@ export const writeKey = (
 type ToolFailure =
   | KunkodoToolError
   | CoordinatorConnectionError
+  | CheckerWriteForbidden
   | WorkstreamNotFound
   | SessionNotAttached
   | NotSessionWorkstream
@@ -386,6 +390,8 @@ const explain =
         return told(
           `This session is in the workstream ${error.workstreamId} already. create_workstream is only for a session in none; the engineer moves sessions.`
         )
+      case "CheckerWriteForbidden":
+        return told("A checker session can only write checks.")
       case "InvalidDecisionReference":
         return told(
           `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
@@ -449,17 +455,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               sessions,
               entries: entries.map((entry) => {
                 const state = states.get(entry.id)
-                return state === undefined
-                  ? { entry }
-                  : {
-                      entry,
-                      decision: {
-                        status: state.status,
-                        supersededBy: state.supersededBy,
-                        reviewedBy: state.reviewedBy,
-                        needsReview: state.needsReview
-                      }
-                    }
+                return state === undefined ? { entry } : { entry, decision: state }
               })
             }
           })

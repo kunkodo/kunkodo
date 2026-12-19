@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
+import { unknownType } from "./Extensible.ts"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   AgentEntryInput,
@@ -7,6 +8,7 @@ import {
   LinkInput,
   makeLink,
   ChangeEnvelope,
+  CheckEntryInput,
   CoordinatorIdempotencyKey,
   Entry,
   EntryId,
@@ -58,6 +60,13 @@ const entry: Entry = {
   createdAt: 5,
   body: decision
 }
+
+const check = {
+  type: "check",
+  reportId: entryId,
+  results: [{ decisionId: otherId, result: "unsupported", reason: "No test ran." }],
+  undeclared: "A dependency was added."
+} as const
 
 describe("Workstream schemas", () => {
   it.effect("round-trip workstreams, every kind of entry, and changes", () =>
@@ -305,4 +314,54 @@ describe("Workstream schemas", () => {
       })
     })
   })
+
+  it.effect("reads checks openly and takes writes only in the checker input", () =>
+    Effect.gen(function* () {
+      yield* assertRoundTrip(Entry, { ...entry, body: check })
+      yield* assertRoundTrip(CheckEntryInput, check)
+      yield* assertRoundTrip(CheckEntryInput, { ...check, results: [], undeclared: "" })
+      yield* assertRejected(PersonEntryInput, check)
+      yield* assertRejected(AgentEntryInput, check)
+      const fromLater = {
+        ...check,
+        results: [{ ...check.results[0], result: "inconclusive" }]
+      }
+      yield* assertRoundTrip(Entry, { ...entry, body: fromLater })
+      yield* assertRejected(CheckEntryInput, fromLater)
+
+      // Exercise the same fallback used by Coordinator 0.2 readers on a
+      // check emitted by the new schema.
+      const OlderEntry = Schema.Struct({
+        ...Entry.fields,
+        body: unknownType(["note", "report", "decision", "review"])
+      })
+      const encoded = yield* Schema.encodeEffect(Entry)({ ...entry, body: check })
+      const older = yield* Schema.decodeEffect(OlderEntry)(encoded)
+      assert.deepStrictEqual(older.body, { type: "unknown", raw: check })
+    })
+  )
+
+  it.effect("bounds check text and requires distinct decision references", () =>
+    Effect.gen(function* () {
+      for (const body of [
+        { ...check, reportId: "not-an-entry-id" },
+        { ...check, results: [check.results[0], check.results[0]] },
+        {
+          ...check,
+          results: Array.from({ length: 101 }, (_, n) => ({
+            ...check.results[0],
+            decisionId: EntryId.make(`01a27717-87aa-7000-8000-${String(n).padStart(12, "0")}`)
+          }))
+        },
+        ...["", "x".repeat(501), "\u0000", "\uD83D"].map((reason) => ({
+          ...check,
+          results: [{ ...check.results[0], reason }]
+        })),
+        { ...check, undeclared: "x".repeat(100_001) }
+      ]) {
+        yield* assertRejected(CheckEntryInput, body)
+        yield* assertRejected(Entry, { ...entry, body })
+      }
+    })
+  )
 })

@@ -1,11 +1,14 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import {
+  CheckerWriteForbidden,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidReportReference,
   NotSessionWorkstream,
   SessionAlreadyAttached,
   SessionNotAttached,
+  SessionNotChecker,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
@@ -17,6 +20,7 @@ import {
   AgentName,
   Attachment,
   ChangeCursor,
+  CheckEntryInput,
   Entry,
   EntrySession,
   LinkInputs,
@@ -34,6 +38,7 @@ import {
 // - it reads any workstream;
 // - it writes a note, a report or a decision only to its session's
 //   workstream, and never a review;
+// - a checker session can read and write checks in its workstream;
 // - it creates a workstream only for a session that has none, which attaches
 //   the session;
 // - it never edits a workstream, changes a stage, or moves or detaches a
@@ -47,6 +52,13 @@ const Logged = { cursor: ChangeCursor }
 const ReadError = Schema.Union([WorkstreamNotFound, StoreError])
 
 const Started = Schema.Struct({ workstream: Workstream, attachment: Attachment, ...Logged })
+const Written = Schema.Struct({ entry: Entry, ...Logged })
+const sessionWriteFields = {
+  session: EntrySession,
+  agent: AgentName,
+  workstreamId: WorkstreamId,
+  idempotencyKey: CoordinatorIdempotencyKey
+}
 
 /**
  * Agent Manager ↔ Workstream Coordinator (decision 0021). The Agent Manager
@@ -86,17 +98,25 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // session is in now: a session moved meanwhile does not take the entry with
   // it.
   Rpc.make("WriteSessionEntry", {
-    payload: {
-      session: EntrySession,
-      agent: AgentName,
-      workstreamId: WorkstreamId,
-      entry: AgentEntryInput,
-      idempotencyKey: CoordinatorIdempotencyKey
-    },
-    success: Schema.Struct({ entry: Entry, ...Logged }),
+    payload: { ...sessionWriteFields, entry: AgentEntryInput },
+    success: Written,
     error: Schema.Union([
+      CheckerWriteForbidden,
       SessionNotAttached,
       NotSessionWorkstream,
+      InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  Rpc.make("WriteSessionCheck", {
+    payload: { ...sessionWriteFields, entry: CheckEntryInput },
+    success: Written,
+    error: Schema.Union([
+      SessionNotChecker,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      InvalidReportReference,
       InvalidDecisionReference,
       IdempotencyKeyReused,
       StoreError
@@ -114,7 +134,12 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Started,
-    error: Schema.Union([SessionAlreadyAttached, IdempotencyKeyReused, StoreError])
+    error: Schema.Union([
+      CheckerWriteForbidden,
+      SessionAlreadyAttached,
+      IdempotencyKeyReused,
+      StoreError
+    ])
   }),
   // Attaches a session that is starting now, and is in no workstream, to an
   // existing workstream, as the client asked when it created the session. A
@@ -124,6 +149,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     payload: {
       sessionId: SessionId,
       workstreamId: WorkstreamId,
+      role: Schema.optionalKey(Schema.Literal("checker")),
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Started,

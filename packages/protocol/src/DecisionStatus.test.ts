@@ -40,20 +40,34 @@ const review = (author: Entry["author"], verdict: string, ...targets: Array<Entr
     text: ""
   })
 
+const check = (target: Entry, result = "unsupported", author: Entry["author"] = agent) =>
+  entry(author, {
+    type: "check",
+    reportId: id(0),
+    results: [{ decisionId: target.id, result, reason: "Checked the diff." }],
+    undeclared: ""
+  })
+
 const state = (overrides: Partial<DecisionState>): DecisionState => ({
   status: "declared",
   supersededBy: [],
   reviewedBy: [],
   needsReview: false,
+  reviewReasons: [],
   ...overrides
 })
+
+const agentFlag = { type: "agent_flag" } as const
 
 describe("deriveDecisionStates", () => {
   it("declares an agent's decision and approves a person's", () => {
     const byAgent = decision(agent, { needsReview: true })
     const byPerson = decision(person, { needsReview: true })
     const states = deriveDecisionStates([byAgent, byPerson])
-    assert.deepStrictEqual(states.get(byAgent.id), state({ needsReview: true }))
+    assert.deepStrictEqual(
+      states.get(byAgent.id),
+      state({ needsReview: true, reviewReasons: [agentFlag] })
+    )
     assert.deepStrictEqual(states.get(byPerson.id), state({ status: "approved" }))
   })
 
@@ -76,7 +90,7 @@ describe("deriveDecisionStates", () => {
     const byAgent = review(agent, "approve", d)
     assert.deepStrictEqual(
       deriveDecisionStates([d, byAgent]).get(d.id),
-      state({ needsReview: true })
+      state({ needsReview: true, reviewReasons: [agentFlag] })
     )
     const approve = review(person, "approve", d)
     const later = review(person, "abstain", d)
@@ -102,7 +116,12 @@ describe("deriveDecisionStates", () => {
     )
     assert.deepStrictEqual(
       deriveDecisionStates([d, byAgent]).get(d.id),
-      state({ status: "superseded", supersededBy: [byAgent.id], needsReview: true })
+      state({
+        status: "superseded",
+        supersededBy: [byAgent.id],
+        needsReview: true,
+        reviewReasons: [agentFlag]
+      })
     )
     const byPerson = decision(person, { supersedes: [d.id] })
     const both = deriveDecisionStates([d, byAgent, byPerson])
@@ -111,6 +130,102 @@ describe("deriveDecisionStates", () => {
       state({ status: "superseded", supersededBy: [byAgent.id, byPerson.id] })
     )
     assert.deepStrictEqual(both.get(byPerson.id), state({ status: "approved" }))
+  })
+
+  it("raises review again when a check follows a review, and clears it on a later review", () => {
+    const d = decision(agent, { needsReview: true })
+    const approve = review(person, "approve", d)
+    const unsupported = check(d)
+    const dispute = review(person, "dispute", d)
+    assert.deepStrictEqual(
+      deriveDecisionStates([d, approve, unsupported]).get(d.id),
+      state({
+        status: "approved",
+        reviewedBy: [approve.id],
+        needsReview: true,
+        reviewReasons: [{ type: "check", checkId: unsupported.id }]
+      })
+    )
+    assert.deepStrictEqual(
+      deriveDecisionStates([d, approve, unsupported, dispute]).get(d.id),
+      state({ status: "disputed", reviewedBy: [approve.id, dispute.id] })
+    )
+  })
+
+  it("keeps each unsupported reason until a person supersedes or reviews the decision", () => {
+    const d = decision(agent, { needsReview: true })
+    const first = check(d)
+    const second = check(d)
+    const byAgent = decision(agent, { supersedes: [d.id] })
+    const byPerson = decision(person, { supersedes: [d.id] })
+    const entries = [d, first, byAgent, check(d, "corroborated"), second]
+    assert.deepStrictEqual(
+      deriveDecisionStates(entries).get(d.id),
+      state({
+        status: "superseded",
+        supersededBy: [byAgent.id],
+        needsReview: true,
+        reviewReasons: [
+          agentFlag,
+          { type: "check", checkId: first.id },
+          { type: "check", checkId: second.id }
+        ]
+      })
+    )
+    assert.deepStrictEqual(
+      deriveDecisionStates([...entries, byPerson]).get(d.id),
+      state({ status: "superseded", supersededBy: [byAgent.id, byPerson.id] })
+    )
+    const abstain = review(person, "abstain", d)
+    assert.deepStrictEqual(
+      deriveDecisionStates([...entries, abstain]).get(d.id),
+      state({ status: "superseded", supersededBy: [byAgent.id], reviewedBy: [abstain.id] })
+    )
+  })
+
+  it("opens review for an agent's replacement only for targets approved at the time", () => {
+    const approved = decision(person)
+    const declared = decision(agent)
+    const disputed = decision(agent)
+    const dispute = review(person, "dispute", disputed)
+    const replacement = decision(agent, { supersedes: [approved.id, declared.id, disputed.id] })
+    assert.deepStrictEqual(
+      deriveDecisionStates([approved, declared, disputed, dispute, replacement]).get(
+        replacement.id
+      ),
+      state({
+        needsReview: true,
+        reviewReasons: [{ type: "agent_supersede", decisionId: approved.id }]
+      })
+    )
+    const replacesUnapproved = decision(agent, { supersedes: [declared.id, disputed.id] })
+    assert.deepStrictEqual(
+      deriveDecisionStates([declared, disputed, dispute, replacesUnapproved]).get(
+        replacesUnapproved.id
+      ),
+      state({})
+    )
+    const approval = review(person, "approve", declared)
+    assert.deepStrictEqual(
+      deriveDecisionStates([declared, disputed, dispute, replacesUnapproved, approval]).get(
+        replacesUnapproved.id
+      ),
+      state({})
+    )
+    const replaceDeclared = decision(agent, { supersedes: [declared.id], needsReview: true })
+    const entries = [declared, approval, replaceDeclared]
+    assert.deepStrictEqual(
+      deriveDecisionStates(entries).get(replaceDeclared.id),
+      state({
+        needsReview: true,
+        reviewReasons: [agentFlag, { type: "agent_supersede", decisionId: declared.id }]
+      })
+    )
+    const approveReplacement = review(person, "approve", replaceDeclared)
+    assert.deepStrictEqual(
+      deriveDecisionStates([...entries, approveReplacement]).get(replaceDeclared.id),
+      state({ status: "approved", reviewedBy: [approveReplacement.id] })
+    )
   })
 
   it("skips references to anything but an earlier decision, and unknown kinds", () => {
@@ -123,6 +238,11 @@ describe("deriveDecisionStates", () => {
       d,
       review(person, "dispute", note, later),
       decision(agent, { supersedes: [note.id] }),
+      check(note),
+      check(later),
+      check(d, "corroborated"),
+      check(d, "inconclusive"),
+      check(d, "unsupported", person),
       later,
       unknown
     ])

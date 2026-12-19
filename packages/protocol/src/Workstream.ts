@@ -271,12 +271,44 @@ const reviewFields = {
 const Review = Schema.Struct({ ...reviewFields, verdict: openEnum(KnownVerdict.literals) })
 const NewReview = Schema.Struct({ ...reviewFields, verdict: KnownVerdict })
 
-const KnownEntryBody = Schema.Union([Note, Report, Decision, Review])
+const KnownCheckResult = Schema.Literals(["corroborated", "unsupported"])
+const checkResultFields = {
+  decisionId: EntryId,
+  reason: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(500))
+}
+const checkFields = {
+  type: Schema.Literal("check"),
+  reportId: EntryId,
+  undeclared: Markdown
+}
+const distinctDecisions = Schema.makeFilter(
+  (results: ReadonlyArray<{ readonly decisionId: EntryId }>) =>
+    new Set(results.map(({ decisionId }) => decisionId)).size === results.length ||
+    "Expected distinct decision ids"
+)
+const Check = Schema.Struct({
+  ...checkFields,
+  results: Schema.Array(
+    Schema.Struct({ ...checkResultFields, result: openEnum(KnownCheckResult.literals) })
+  ).check(distinctDecisions, Schema.isMaxLength(maxListLength))
+})
+
+/** What a checker writes, through the Agent Manager's dedicated call. */
+export const CheckEntryInput = Schema.Struct({
+  ...checkFields,
+  results: Schema.Array(Schema.Struct({ ...checkResultFields, result: KnownCheckResult })).check(
+    distinctDecisions,
+    Schema.isMaxLength(maxListLength)
+  )
+})
+export type CheckEntryInput = typeof CheckEntryInput.Type
+
+const KnownEntryBody = Schema.Union([Note, Report, Decision, Review, Check])
 
 /**
  * What an entry says, by kind. Open (agent-manager-core 0011): a kind that a
  * later Coordinator adds decodes to `unknown`, which a client skips. Within a
- * known kind, the authority and the verdict are open too.
+ * known kind, the authority, review verdict and check result are open too.
  */
 export const EntryBody = Schema.Union([
   KnownEntryBody,
@@ -288,12 +320,14 @@ export type EntryBody = typeof EntryBody.Type
 export type DecisionBody = Extract<EntryBody, { readonly type: "decision" }>
 /** A review as it is read. */
 export type ReviewBody = Extract<EntryBody, { readonly type: "review" }>
+/** A check as it is read. */
+export type CheckBody = Extract<EntryBody, { readonly type: "check" }>
 
 /** What the engineer writes: a note, a decision, or a review of decisions. */
 export const PersonEntryInput = Schema.Union([Note, NewDecision, NewReview])
 export type PersonEntryInput = typeof PersonEntryInput.Type
 
-/** What an agent writes, through the Agent Manager (0003): never a review. */
+/** What an ordinary agent writes, through the Agent Manager. */
 export const AgentEntryInput = Schema.Union([Note, Report, NewDecision])
 export type AgentEntryInput = typeof AgentEntryInput.Type
 

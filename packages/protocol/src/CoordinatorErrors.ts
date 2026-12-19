@@ -11,8 +11,8 @@ export class WorkstreamNotFound extends Schema.TaggedError<
 >()("WorkstreamNotFound", { workstreamId: WorkstreamId }) {}
 
 /**
- * A review's target, or a decision's `supersedes`, is not a decision of the
- * same workstream that is already in the log.
+ * A reference in a review, supersede or check is not a decision of the same
+ * workstream that is already in the log.
  */
 export class InvalidDecisionReference extends Schema.TaggedError<
   InvalidDecisionReference,
@@ -21,6 +21,26 @@ export class InvalidDecisionReference extends Schema.TaggedError<
   entryId: EntryId,
   problem: Schema.Literals(["missing", "not_a_decision", "other_workstream"])
 }) {}
+
+export class InvalidReportReference extends Schema.TaggedError<
+  InvalidReportReference,
+  { readonly brand: unique symbol }
+>()("InvalidReportReference", {
+  entryId: EntryId,
+  problem: Schema.Literals(["missing", "not_a_report", "other_workstream"])
+}) {}
+
+/** The Agent Manager has not declared this session a checker. */
+export class SessionNotChecker extends Schema.TaggedError<
+  SessionNotChecker,
+  { readonly brand: unique symbol }
+>()("SessionNotChecker", { sessionId: SessionId }) {}
+
+/** A checker session's only agent write is a check. */
+export class CheckerWriteForbidden extends Schema.TaggedError<
+  CheckerWriteForbidden,
+  { readonly brand: unique symbol }
+>()("CheckerWriteForbidden", { sessionId: SessionId }) {}
 
 export class SessionNotAttached extends Schema.TaggedError<
   SessionNotAttached,

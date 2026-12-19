@@ -164,6 +164,16 @@ describe("Kunkodo's MCP tools", () => {
         person
       )
       const note = entryOf({ type: "note", text: "A note" }, agent)
+      const report = entryOf({ type: "report", text: "Done." }, agent)
+      const check = entryOf(
+        {
+          type: "check",
+          reportId: report.id,
+          results: [{ decisionId: declared.id, result: "unsupported", reason: "No MCP call." }],
+          undeclared: ""
+        },
+        agent
+      )
       const asked: Array<string> = []
       const mcp = yield* client({
         GetWorkstream: (payload) =>
@@ -171,7 +181,7 @@ describe("Kunkodo's MCP tools", () => {
             asked.push(`get ${payload.sessionId} ${payload.workstreamId}`)
             return { workstream, sessions: [] }
           }),
-        ListEntries: () => Effect.succeed({ entries: [declared, review, note] })
+        ListEntries: () => Effect.succeed({ entries: [declared, review, note, report, check] })
       })
       const result = yield* mcp.callTool({
         name: "get_workstream",
@@ -186,7 +196,8 @@ describe("Kunkodo's MCP tools", () => {
         status: "disputed",
         supersededBy: [],
         reviewedBy: [review.id],
-        needsReview: false
+        needsReview: true,
+        reviewReasons: [{ type: "check", checkId: check.id }]
       })
       assert.isUndefined(read.entries[2]?.decision)
     })

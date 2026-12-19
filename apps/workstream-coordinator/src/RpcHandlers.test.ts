@@ -116,4 +116,56 @@ describe("Coordinator RPC handlers", () => {
       )
     }).pipe(Effect.provide(handlers))
   )
+
+  it.effect("takes checker declarations and writes on the manager group", () =>
+    Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(ClientServerRpcs)
+      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const reporter = newSessionId()
+      const { workstream } = yield* manager.CreateSessionWorkstream({
+        sessionId: reporter,
+        title: "Workstream",
+        idempotencyKey: "start"
+      })
+      const workstreamId = workstream.id
+      const report = yield* manager.WriteSessionEntry({
+        session: { id: reporter, turn: 1 },
+        agent: "Claude",
+        workstreamId,
+        entry: { type: "report", text: "Done." },
+        idempotencyKey: "report"
+      })
+      const input = {
+        session: { id: reporter, turn: 2 },
+        agent: "Claude",
+        workstreamId,
+        entry: { type: "check", reportId: report.entry.id, results: [], undeclared: "" },
+        idempotencyKey: "check"
+      } as const
+      const error = yield* manager.WriteSessionCheck(input).pipe(Effect.flip)
+      assert.deepInclude(error, { _tag: "SessionNotChecker", sessionId: reporter })
+
+      const checker = newSessionId()
+      yield* manager.AttachStartedSession({
+        sessionId: checker,
+        workstreamId,
+        role: "checker",
+        idempotencyKey: "start"
+      })
+      const session = { id: checker, turn: 1 }
+      const check = yield* manager.WriteSessionCheck({ ...input, session, agent: "Codex" })
+      assert.deepInclude(check.entry, {
+        session,
+        author: { type: "agent", name: "Codex" },
+        body: input.entry
+      })
+      const { entries } = yield* client.ListEntries({ workstreamId })
+      assert.deepStrictEqual(entries, [report.entry, check.entry])
+      const page = yield* client.ReadChanges({ afterCursor: check.cursor - 1, limit: 10 })
+      assert.deepStrictEqual(
+        page.changes.map(({ change }) => change),
+        [{ type: "entry", entry: check.entry }]
+      )
+    }).pipe(Effect.provide(handlers))
+  )
 })

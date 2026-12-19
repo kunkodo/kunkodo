@@ -47,6 +47,13 @@ Settled at the start, and approved in 0007:
 
 Recorded as the epic goes, for the operator's review at the end:
 
+- **Check entries.** Report and decision references, bounded results and
+  undeclared findings (0008).
+- **Checker sessions.** The Agent Manager declares the role on attachment and
+  the Coordinator enforces it on writes (0009).
+- **Review reasons.** The decision fold keeps all open reasons until the
+  engineer acts (0010).
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines below; the
