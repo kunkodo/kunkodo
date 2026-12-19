@@ -137,14 +137,12 @@ function LeaveAndReturn(props: React.ComponentProps<typeof Composer>) {
   )
 }
 
-const awayAndBack = {
-  ...noSnapshot,
-  render: (args) => <LeaveAndReturn {...args} />
-} satisfies Parameters<typeof Sending.test>[1]
+/** The render of each test below: the composer left and opened again. */
+const awayAndBack = (args: React.ComponentProps<typeof Composer>) => <LeaveAndReturn {...args} />
 
 Sending.test(
   "a send still under way on return is shown, and is not sent again",
-  awayAndBack,
+  { ...noSnapshot, render: awayAndBack },
   async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
     await userEvent.click(canvas.getByRole("button", { name: "Return" }))
@@ -166,7 +164,7 @@ Sending.test(
 
 Sending.test(
   "a send that failed while away can be retried under its key",
-  awayAndBack,
+  { ...noSnapshot, render: awayAndBack },
   async ({ canvas, userEvent }) => {
     const field = () => canvas.getByRole("textbox", { name: "Prompt" })
     // Still sending on return: the prompt sent cannot be edited under its key.
@@ -193,7 +191,7 @@ Sending.test(
 
 Sending.test(
   "a send accepted while away says so on return",
-  awayAndBack,
+  { ...noSnapshot, render: awayAndBack },
   async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Leave" }))
     sending.resolve({ confirmation: "sent-but-unconfirmed", messageId: sentId })

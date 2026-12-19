@@ -1,7 +1,10 @@
 import type { Parameters as StoryParameters, StoryContext } from "@storybook/react-vite"
 import { createMemoryHistory } from "@tanstack/react-router"
 import { App } from "../App.tsx"
-import { fakeClient, fakeHost, type FakeClientOptions } from "./fakeClient.ts"
+import { fakeChat, fakeClient, fakeHost, type FakeClientOptions } from "./fakeClient.ts"
+
+/** A session's fake chat, with what a story does to it: as `fakeChat` makes it. */
+export type FakeChatControls = ReturnType<typeof fakeChat>
 
 /** What a whole-app story sets in `parameters.app`; a test overrides parts. */
 export interface AppParameters {
@@ -9,15 +12,26 @@ export interface AppParameters {
   readonly path: string | readonly [string, ...string[]]
   /** The fake client's options, made afresh for each render. */
   readonly client?: () => FakeClientOptions
+  /** Sessions' chats by session id, made afresh for each render; the others get an empty one. */
+  readonly chats?: () => Readonly<Record<string, FakeChatControls>>
   /** The desktop host's arguments: its Agent Manager, and what else it offers. */
   readonly host?: Parameters<typeof fakeHost>
 }
 
-const loadApp = ({ path, client = () => ({}), host = [] }: AppParameters) => {
-  const fake = fakeClient(client())
+const loadApp = ({ path, client = () => ({}), chats: makeChats, host = [] }: AppParameters) => {
+  const options = client()
+  const chats = makeChats?.() ?? {}
+  const fake = fakeClient({
+    ...options,
+    chats: {
+      ...options.chats,
+      ...Object.fromEntries(Object.entries(chats).map(([id, { chat }]) => [id, chat]))
+    }
+  })
   const desktop = fakeHost(...host)
   return {
     ...fake,
+    chats,
     host: desktop,
     element: (
       <App

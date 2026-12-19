@@ -1,50 +1,61 @@
 import type { ConfigEntry } from "@kunkodo/client"
 import type { UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
-import { createMemoryHistory } from "@tanstack/react-router"
 import { expect, waitFor } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
-import { App } from "../App.tsx"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
+import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { permission, question, stamp } from "../test/chatFixtures.ts"
-import { fakeChat, fakeClient, fakeHost } from "../test/fakeClient.ts"
+import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
 import { claudeOptions, now, project, session, sessionId } from "../test/fixtures.ts"
+import { held } from "../test/held.ts"
+import { noSnapshot } from "../test/storyTest.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
 
+// The stories of the whole app open a session's page, the first session's
+// unless they say otherwise, over the client and chats they give.
 const meta = preview.meta({
   component: SessionView,
-  parameters: { layout: "fullscreen" },
+  parameters: {
+    layout: "fullscreen",
+    app: { path: `/sessions/${sessionId(1)}` } satisfies AppParameters
+  },
   args: { shown: "missing" }
 })
 
-export const Claude = meta.story({
-  render: () => {
-    const { chat } = fakeChat([], {
-      plans: {},
-      usage: { used: 800, size: 100000, cost: { amount: 0.02, currency: "USD" } }
-    })
-    const { client } = fakeClient({
-      calls: { session: () => chat },
-      projects: [project(1, { name: "kunkodo" })],
-      sessions: [session(1, { title: "Add the projects page", state: "running" })]
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={client}
-        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
-      />
-    )
+/** A running session's page at rest: its name, mode and usage, over an empty transcript. */
+export const Running = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(1, { title: "Add the projects page", state: "running" })]
+      }),
+      chats: () => ({
+        [sessionId(1)]: fakeChat([], {
+          plans: {},
+          usage: { used: 800, size: 100000, cost: { amount: 0.02, currency: "USD" } }
+        })
+      })
+    } satisfies Partial<AppParameters>
   },
-  async play({ canvas, userEvent }) {
-    await expect(
-      await canvas.findByRole("heading", { name: "Add the projects page" })
-    ).toBeInTheDocument()
+  async play({ canvas }) {
+    // A session of Claude's, whichever a test gives: its mode named from the start,
+    // not by its id until the editor opens.
+    await canvas.findByRole("button", { name: "Mode: Ask" })
+  }
+})
+
+Running.test(
+  "changes the mode and renames from the header",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("heading", { name: "Add the projects page" })).toBeInTheDocument()
     await expect(canvas.getByRole("group", { name: "Usage" })).toHaveTextContent("0.02 USD")
-    // Named from the start, not by its id until the editor opens.
-    await userEvent.click(await canvas.findByRole("button", { name: "Mode: Ask" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Mode: Ask" }))
     const mode = await canvas.findByRole("combobox", { name: "New mode" })
     // The keyboard is in the editor.
     await expect(mode).toHaveFocus()
@@ -62,36 +73,148 @@ export const Claude = meta.story({
       await canvas.findByRole("heading", { name: "Add the projects page now" })
     ).toBeVisible()
   }
+)
+
+// Two sessions, the first with a question waiting, to leave and come back to.
+Running.test(
+  "keeps a session's drafts until it is closed",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects: [project(1, { name: "kunkodo" })],
+          sessions: [
+            session(1, { title: "Ask about colors", pendingQuestions: 1 }),
+            session(2, { title: "Other work" })
+          ]
+        }),
+        chats: () => ({ [sessionId(1)]: fakeChat([question], { plans: {} }) })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Half a thought")
+    await userEvent.click(await canvas.findByRole("radio", { name: /Blue/ }))
+    // Elsewhere, and back.
+    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
+    await canvas.findByRole("heading", { name: "Other work", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
+    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("Half a thought")
+    await expect(await canvas.findByRole("radio", { name: /Blue/ })).toBeChecked()
+    // Closed while the engineer is elsewhere: its draft goes, though its page was not open.
+    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
+    await canvas.findByRole("heading", { name: "Other work", level: 1 })
+    loadedApp(loaded).putSession(
+      session(1, { title: "Ask about colors", pendingQuestions: 0, closedAt: now })
+    )
+    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
+    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
+    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
+    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
+  }
+)
+
+// Two sessions, each with a send whose reply a test gives when it chooses.
+type Reply = { messageId: UserMessageId; cursor: number; confirmation: "confirmed" }
+const firstSend = held<Parameters<FakeChat["prompt"]>, Reply>()
+const secondSend = held<Parameters<FakeChat["prompt"]>, Reply>()
+const sendingThrough = (send: typeof firstSend) => {
+  const fake = fakeChat()
+  return { ...fake, chat: { ...fake.chat, prompt: send.fn } }
+}
+const twoSessions = {
+  client: () => ({
+    projects: [project(1, { name: "kunkodo" })],
+    sessions: [session(1, { title: "First" }), session(2, { title: "Second" })]
+  }),
+  chats: () => ({
+    [sessionId(1)]: sendingThrough(firstSend),
+    [sessionId(2)]: sendingThrough(secondSend)
+  })
+} satisfies Partial<AppParameters>
+const reply = (id: string): Reply => ({
+  messageId: `${id}-message` as UserMessageId,
+  cursor: 11,
+  confirmation: "confirmed"
 })
 
-export const Closed = meta.story({
-  render: () => {
-    const { client } = fakeClient({
-      projects: [project(1)],
-      sessions: [
-        session(2, {
-          agent: "codex",
-          config: { model: "gpt-5.5-codex", mode: "workspace" },
-          title: "Pricing table",
-          closedAt: now
-        })
-      ],
-      calls: {
-        removeSessionWorktree: async () => {
-          throw {
-            _tag: "WorktreeError",
-            message: "This worktree is still registered as a project."
+Running.test(
+  "a reply settles only its own session",
+  { ...noSnapshot, parameters: { ...noSnapshot.parameters, app: twoSessions } },
+  async ({ canvas, userEvent }) => {
+    const open = async (title: string) => {
+      await userEvent.click(canvas.getByRole("link", { name: new RegExp(title) }))
+      await canvas.findByRole("heading", { name: title, level: 1 })
+      return canvas.getByRole("textbox", { name: "Prompt" })
+    }
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "To the first{Enter}")
+    await userEvent.type(await open("Second"), "To the second{Enter}")
+    // The second's reply comes first: it settles the second alone.
+    secondSend.resolve(reply(sessionId(2)))
+    await waitFor(async () => expect(await open("Second")).toHaveValue(""))
+    const first = await open("First")
+    await expect(first).toHaveValue("To the first")
+    await expect(canvas.getByRole("button", { name: "Sending…" })).toBeInTheDocument()
+    firstSend.resolve(reply(sessionId(1)))
+    await waitFor(() => expect(first).toHaveValue(""))
+  }
+)
+
+Running.test(
+  "a reply after closing brings nothing back",
+  { ...noSnapshot, parameters: { ...noSnapshot.parameters, app: twoSessions } },
+  async ({ canvas, loaded, userEvent }) => {
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Late{Enter}")
+    await userEvent.click(canvas.getByRole("link", { name: /Second/ }))
+    await canvas.findByRole("heading", { name: "Second", level: 1 })
+    // Closed elsewhere while its send waits; then the reply comes.
+    loadedApp(loaded).putSession(session(1, { title: "First", closedAt: now }))
+    firstSend.resolve(reply(sessionId(1)))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
+    await userEvent.click(canvas.getByRole("link", { name: /First/ }))
+    await canvas.findByRole("heading", { name: "First", level: 1 })
+    // Nothing of it comes back: the box is closed and empty, with no error.
+    const field = canvas.getByRole("textbox", { name: "Prompt" })
+    await expect(field).toHaveValue("")
+    await expect(field).toBeDisabled()
+    await expect(canvas.queryByText(/Could not send/)).toBeNull()
+  }
+)
+
+/** A closed session whose worktree the Agent Manager refused to remove. */
+export const ClosedWorktreeRemovalRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/sessions/${sessionId(2)}`,
+      client: () => ({
+        projects: [project(1)],
+        sessions: [
+          session(2, {
+            agent: "codex",
+            config: { model: "gpt-5.5-codex", mode: "workspace" },
+            title: "Pricing table",
+            closedAt: now
+          })
+        ],
+        calls: {
+          removeSessionWorktree: async () => {
+            throw {
+              _tag: "WorktreeError",
+              message: "This worktree is still registered as a project."
+            }
           }
         }
-      }
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={client}
-        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(2)}`] })}
-      />
-    )
+      })
+    } satisfies Partial<AppParameters>
   },
   async play({ canvas, userEvent }) {
     await canvas.findByRole("heading", { name: "Pricing table" })
@@ -116,27 +239,23 @@ export const Closed = meta.story({
 export const Missing = meta.story({})
 export const Loading = meta.story({ args: { shown: "loading" } })
 
-export const CloseSharedCheckout = meta.story({
-  render: () => {
-    const { client } = fakeClient({
-      sessions: [
-        session(2, {
-          title: "Shared checkout",
-          agent: "codex",
-          config: { mode: "workspace", model: "gpt-5.5-codex" },
-          checkout: { type: "shared", path: "/projects/kunkodo" }
-        })
-      ]
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={client}
-        history={createMemoryHistory({
-          initialEntries: [`/sessions/${sessionId(2)}`]
-        })}
-      />
-    )
+/** A session on a shared checkout, closed: there is no worktree to remove. */
+export const ClosedSharedCheckout = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/sessions/${sessionId(2)}`,
+      client: () => ({
+        sessions: [
+          session(2, {
+            title: "Shared checkout",
+            agent: "codex",
+            config: { mode: "workspace", model: "gpt-5.5-codex" },
+            checkout: { type: "shared", path: "/projects/kunkodo" }
+          })
+        ]
+      })
+    } satisfies Partial<AppParameters>
   },
   async play({ canvas, userEvent }) {
     await canvas.findByRole("heading", { name: "Shared checkout" })
@@ -149,187 +268,129 @@ export const CloseSharedCheckout = meta.story({
   }
 })
 
-function ChatJourney() {
-  const [fixture] = useState(() => {
-    const userId = "queued" as UserMessageId
-    const pending = {
-      ...stamp("queued", 2),
-      type: "user_message",
-      messageId: userId,
-      content: [{ type: "text", text: "Queued follow-up" }]
-    } as const
-    const fake = fakeChat([permission, pending], { plans: {}, waitingPrompts: [userId] })
-    fake.setProgress({
-      status: "live",
-      position: {
-        cursor: 1,
-        inFlight: [],
-        status: { plans: {}, waitingPrompts: [userId] }
-      }
-    })
-    let answer = 0
-    return {
-      fake,
-      userId,
-      client: fakeClient({
-        sessions: [session(1, { title: "Chat review", headCursor: 1, state: "running" })],
-        calls: {
-          session: () => ({
-            ...fake.chat,
-            resolvePermission: async () => {
-              answer++
-              if (answer === 1) throw { _tag: "RpcClientError" }
-              return { cursor: 8, confirmation: "sent-but-unconfirmed" }
-            }
-          })
-        }
-      })
-    }
-  })
-  const [history] = useState(() =>
-    createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })
-  )
-  const [host] = useState(() => fakeHost())
-  return (
-    <>
-      <App config={host.config} client={fixture.client.client} history={history} />
-      <div className="fixed right-4 bottom-20 flex gap-2 bg-background p-2">
-        <button
-          type="button"
-          onClick={() => {
-            fixture.fake.setProgress({
-              status: "retrying",
-              position: {
-                cursor: 5,
-                inFlight: [],
-                status: {
-                  plans: {},
-                  waitingPrompts: [fixture.userId],
-                  config: { mode: "acceptEdits", model: "opus" },
-                  state: "idle"
-                }
-              }
-            })
-          }}
-        >
-          Replay ahead of list
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            fixture.client.putSession(
-              session(1, {
-                title: "Chat review",
-                headCursor: 12,
-                state: "running",
-                config: { mode: "plan", model: "sonnet" }
-              })
-            )
-            fixture.fake.setProgress({
-              status: "live",
-              position: { cursor: 5, inFlight: [], status: { plans: {} } }
-            })
-          }}
-        >
-          List catches up
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            fixture.fake.putEntry({
-              ...permission,
-              resolution: {
-                outcome: { outcome: "selected", optionId: "once" },
-                cursor: 8,
-                timestamp: now
-              }
-            })
-          }}
-        >
-          Confirm from the log
-        </button>
-      </div>
-    </>
-  )
-}
+const queuedId = "queued" as UserMessageId
+const queued = {
+  ...stamp("queued", 2),
+  type: "user_message",
+  messageId: queuedId,
+  content: [{ type: "text", text: "Queued follow-up" }]
+} as const
 
-export const ChatWiring = meta.story({
-  render: () => <ChatJourney />,
-  async play({ canvas, userEvent }) {
+/** A running session with a permission to answer and a prompt waiting behind the turn. */
+export const PermissionAndQueuedPrompt = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        sessions: [session(1, { title: "Chat review", headCursor: 1, state: "running" })]
+      }),
+      chats: () => {
+        const fake = fakeChat([permission, queued], { plans: {}, waitingPrompts: [queuedId] })
+        fake.setProgress({
+          status: "live",
+          position: { cursor: 1, inFlight: [], status: { plans: {}, waitingPrompts: [queuedId] } }
+        })
+        // The first answer is lost on the way; the second is sent, not yet confirmed.
+        let answers = 0
+        return {
+          [sessionId(1)]: {
+            ...fake,
+            chat: {
+              ...fake.chat,
+              resolvePermission: async () => {
+                answers++
+                if (answers === 1) throw { _tag: "RpcClientError" }
+                return { cursor: 8, confirmation: "sent-but-unconfirmed" as const }
+              }
+            }
+          }
+        }
+      }
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
     await canvas.findByRole("heading", { name: "Chat review" })
     await waitFor(() =>
       expect(
         canvas.getByRole("button", { name: "Cancel turn and drop waiting prompts" })
       ).toBeVisible()
     )
-    // Closing says what it drops.
+  }
+})
+
+PermissionAndQueuedPrompt.test(
+  "closing says what it drops",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
     await expect(canvas.getByRole("form", { name: "Close session" })).toHaveTextContent(
       "The active turn will stop. The waiting prompt will be dropped."
     )
-    await userEvent.keyboard("{Escape}")
-    await userEvent.click(canvas.getByRole("button", { name: "Replay ahead of list" }))
-    await expect(canvas.getByText("Reconnecting to the transcript…")).toBeVisible()
+  }
+)
+
+PermissionAndQueuedPrompt.test(
+  "follows a replay ahead of the list, then the list catching up",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const { chats, putSession } = loadedApp(loaded)
+    const chat = chats[sessionId(1)]!
+    // The transcript replays past what the list knows of the session.
+    chat.setProgress({
+      status: "retrying",
+      position: {
+        cursor: 5,
+        inFlight: [],
+        status: {
+          plans: {},
+          waitingPrompts: [queuedId],
+          config: { mode: "acceptEdits", model: "opus" },
+          state: "idle"
+        }
+      }
+    })
+    await expect(await canvas.findByText("Reconnecting to the transcript…")).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Model: Opus" })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Drop waiting prompts" })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Allow once" })).toBeDisabled()
-    await userEvent.click(canvas.getByRole("button", { name: "List catches up" }))
+    // Then the list catches up, and the transcript is live again.
+    putSession(
+      session(1, {
+        title: "Chat review",
+        headCursor: 12,
+        state: "running",
+        config: { mode: "plan", model: "sonnet" }
+      })
+    )
+    chat.setProgress({
+      status: "live",
+      position: { cursor: 5, inFlight: [], status: { plans: {} } }
+    })
     await expect(await canvas.findByRole("button", { name: "Model: sonnet" })).toBeVisible()
     await expect(canvas.getByRole("button", { name: "Cancel turn" })).toBeVisible()
+  }
+)
+
+PermissionAndQueuedPrompt.test(
+  "an answer that failed is sent again, then confirmed from the log",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Allow once" }))
     await expect(await canvas.findByText(/Could not send the answer/)).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Allow once" }))
     await expect(await canvas.findByText("Sent, awaiting confirmation")).toBeVisible()
-    await userEvent.click(canvas.getByRole("button", { name: "Confirm from the log" }))
+    // The log records the answer.
+    loadedApp(loaded).chats[sessionId(1)]!.putEntry({
+      ...permission,
+      resolution: {
+        outcome: { outcome: "selected", optionId: "once" },
+        cursor: 8,
+        timestamp: now
+      }
+    })
     await expect(await canvas.findByText("Confirmed", { exact: true })).toBeVisible()
   }
-})
-
-// Two sessions, the first with a question waiting, to leave and come back to.
-let drafting: ReturnType<typeof fakeClient> | undefined
-export const DraftsKept = meta.story({
-  render: () => {
-    const { chat } = fakeChat([question], { plans: {} })
-    drafting = fakeClient({
-      projects: [project(1, { name: "kunkodo" })],
-      sessions: [
-        session(1, { title: "Ask about colors", pendingQuestions: 1 }),
-        session(2, { title: "Other work" })
-      ],
-      calls: { session: (id) => (id === sessionId(1) ? chat : fakeChat().chat) }
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={drafting.client}
-        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
-      />
-    )
-  },
-  async play({ canvas, userEvent }) {
-    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
-    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Half a thought")
-    await userEvent.click(await canvas.findByRole("radio", { name: /Blue/ }))
-    // Elsewhere, and back.
-    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
-    await canvas.findByRole("heading", { name: "Other work", level: 1 })
-    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
-    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
-    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
-    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("Half a thought")
-    await expect(await canvas.findByRole("radio", { name: /Blue/ })).toBeChecked()
-    // Closed while the engineer is elsewhere: its draft goes, though its page was not open.
-    await userEvent.click(canvas.getByRole("link", { name: /Other work/ }))
-    await canvas.findByRole("heading", { name: "Other work", level: 1 })
-    drafting?.putSession(
-      session(1, { title: "Ask about colors", pendingQuestions: 0, closedAt: now })
-    )
-    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
-    await userEvent.click(canvas.getByRole("link", { name: /Ask about colors/ }))
-    await canvas.findByRole("heading", { name: "Ask about colors", level: 1 })
-    await expect(canvas.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
-  }
-})
+)
 
 /**
  * A session's parts as the page lays them out, in a page of 700 by 440: what
@@ -398,35 +459,31 @@ export const SmallWindowWithEditorOpen = meta.story({
   }
 })
 
-export const NamesInTheTranscript = meta.story({
-  render: () => {
-    const { chat } = fakeChat(
-      [
-        {
-          ...stamp("config-1", 1),
-          type: "config",
-          config: { mode: "default" }
-        },
-        {
-          ...stamp("config-2", 2),
-          type: "config",
-          config: { mode: "acceptEdits", model: "opus" },
-          previous: { mode: "default" }
-        }
-      ] satisfies ReadonlyArray<ConfigEntry>,
-      { plans: {} }
-    )
-    const { client } = fakeClient({
-      calls: { session: () => chat },
-      sessions: [session(1, { title: "Config rows" })]
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={client}
-        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
-      />
-    )
+/** Configuration changes in the transcript, named from the agent's options. */
+export const ConfigRows = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({ sessions: [session(1, { title: "Config rows" })] }),
+      chats: () => ({
+        [sessionId(1)]: fakeChat(
+          [
+            {
+              ...stamp("config-1", 1),
+              type: "config",
+              config: { mode: "default" }
+            },
+            {
+              ...stamp("config-2", 2),
+              type: "config",
+              config: { mode: "acceptEdits", model: "opus" },
+              previous: { mode: "default" }
+            }
+          ] satisfies ReadonlyArray<ConfigEntry>,
+          { plans: {} }
+        )
+      })
+    } satisfies Partial<AppParameters>
   },
   async play({ canvas }) {
     await canvas.findByRole("heading", { name: "Config rows" })
@@ -440,20 +497,15 @@ export const NamesInTheTranscript = meta.story({
 })
 
 export const NotConnected = meta.story({
-  render: () => {
-    const { chat } = fakeChat([question], { plans: {} })
-    const { client } = fakeClient({
-      connection: { status: "retrying" },
-      sessions: [session(1, { title: "Offline", state: "running", pendingQuestions: 1 })],
-      calls: { session: () => chat }
-    })
-    return (
-      <App
-        config={fakeHost().config}
-        client={client}
-        history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
-      />
-    )
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        connection: { status: "retrying" },
+        sessions: [session(1, { title: "Offline", state: "running", pendingQuestions: 1 })]
+      }),
+      chats: () => ({ [sessionId(1)]: fakeChat([question], { plans: {} }) })
+    } satisfies Partial<AppParameters>
   },
   async play({ canvas, userEvent }) {
     await canvas.findByRole("heading", { name: "Offline", level: 1 })
@@ -483,90 +535,5 @@ export const NotConnected = meta.story({
       "aria-disabled",
       "true"
     )
-  }
-})
-
-// Two sessions, each with a send whose reply the story gives when it chooses.
-type Reply = PromiseWithResolvers<{
-  messageId: UserMessageId
-  cursor: number
-  confirmation: "confirmed"
-}>
-let sends:
-  | { readonly replies: Map<string, Reply>; readonly client: ReturnType<typeof fakeClient> }
-  | undefined
-const twoSessions = () => {
-  const replies = new Map<string, Reply>()
-  const chatFor = (id: string) => ({
-    ...fakeChat().chat,
-    prompt: () => {
-      const reply: Reply = Promise.withResolvers()
-      replies.set(id, reply)
-      return reply.promise
-    }
-  })
-  const chats = new Map([sessionId(1), sessionId(2)].map((id) => [id, chatFor(id)]))
-  const client = fakeClient({
-    projects: [project(1, { name: "kunkodo" })],
-    sessions: [session(1, { title: "First" }), session(2, { title: "Second" })],
-    calls: { session: (id) => chats.get(id) ?? fakeChat().chat }
-  })
-  sends = { replies, client }
-  return (
-    <App
-      config={fakeHost().config}
-      client={client.client}
-      history={createMemoryHistory({ initialEntries: [`/sessions/${sessionId(1)}`] })}
-    />
-  )
-}
-const answer = (id: string) =>
-  sends?.replies.get(id)?.resolve({
-    messageId: `${id}-message` as UserMessageId,
-    cursor: 11,
-    confirmation: "confirmed"
-  })
-
-export const TwoSessionsSending = meta.story({
-  render: twoSessions,
-  async play({ canvas, userEvent }) {
-    const open = async (title: string) => {
-      await userEvent.click(canvas.getByRole("link", { name: new RegExp(title) }))
-      await canvas.findByRole("heading", { name: title, level: 1 })
-      return canvas.getByRole("textbox", { name: "Prompt" })
-    }
-    await canvas.findByRole("heading", { name: "First", level: 1 })
-    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "To the first{Enter}")
-    await userEvent.type(await open("Second"), "To the second{Enter}")
-    // The second's reply comes first: it settles the second alone.
-    answer(sessionId(2))
-    await waitFor(async () => expect(await open("Second")).toHaveValue(""))
-    const first = await open("First")
-    await expect(first).toHaveValue("To the first")
-    await expect(canvas.getByRole("button", { name: "Sending…" })).toBeInTheDocument()
-    answer(sessionId(1))
-    await waitFor(() => expect(first).toHaveValue(""))
-  }
-})
-
-export const ReplyAfterClosing = meta.story({
-  render: twoSessions,
-  async play({ canvas, userEvent }) {
-    await canvas.findByRole("heading", { name: "First", level: 1 })
-    await userEvent.type(canvas.getByRole("textbox", { name: "Prompt" }), "Late{Enter}")
-    await userEvent.click(canvas.getByRole("link", { name: /Second/ }))
-    await canvas.findByRole("heading", { name: "Second", level: 1 })
-    // Closed elsewhere while its send waits; then the reply comes.
-    sends?.client.putSession(session(1, { title: "First", closedAt: now }))
-    answer(sessionId(1))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    await userEvent.click(await canvas.findByRole("button", { name: /Show closed sessions/ }))
-    await userEvent.click(canvas.getByRole("link", { name: /First/ }))
-    await canvas.findByRole("heading", { name: "First", level: 1 })
-    // Nothing of it comes back: the box is closed and empty, with no error.
-    const field = canvas.getByRole("textbox", { name: "Prompt" })
-    await expect(field).toHaveValue("")
-    await expect(field).toBeDisabled()
-    await expect(canvas.queryByText(/Could not send/)).toBeNull()
   }
 })

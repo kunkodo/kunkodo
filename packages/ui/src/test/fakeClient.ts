@@ -127,6 +127,8 @@ export interface FakeClientOptions {
   readonly status?: Partial<Record<"claude" | "codex", AgentStatus>>
   readonly options?: Partial<Record<"claude" | "codex", AgentOptions>>
   readonly defaults?: Partial<Record<"claude" | "codex", AgentDefaults>>
+  /** Each session's chat, by its id; the others get an empty one. */
+  readonly chats?: Readonly<Record<string, FakeChat>>
   /** What each call does instead of answering from the fixtures. */
   readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
 }
@@ -160,6 +162,8 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   }
   const client: AppClient = {
     session: (id) => {
+      const given = options.chats?.[id]
+      if (given) return given
       const existing = views.get(id)
       if (existing) return existing
       const { chat } = fakeChat()
