@@ -3,6 +3,12 @@
 `@kunkodo/ui` (`packages/ui`): the shared React application, with its stories.
 What follows adds to the root `AGENTS.md`; the layout is in `README.md`.
 
+## Exports
+
+`src/index.ts` exports only `mount`, the app as a host starts it, and the types
+of the contract that host implements (`HostConfig` and what it names). Hosts
+import nothing else; the app's components stay internal.
+
 ## Story, test or unit test
 
 Every component is tested the same way, in Storybook: a component check is never

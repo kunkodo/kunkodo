@@ -1,12 +1,9 @@
-export { App, type AppClient, type AppProps } from "./App.tsx"
-export {
-  ConnectionState,
-  type ConnectionStateProps
-} from "./components/connection/ConnectionState.tsx"
+// The package's public surface: the mounted app and the contract its host
+// implements. Everything else is internal to the app.
 export {
   type AgentManagerStatus,
   type DesktopCapabilities,
   type HostConfig,
   type Notice
 } from "./HostConfig.ts"
-export { clientFor, mount, TokenUnavailable } from "./mount.tsx"
+export { mount } from "./mount.tsx"
