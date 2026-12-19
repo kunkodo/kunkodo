@@ -82,3 +82,29 @@ export const FocusableWhenDisabled = meta.story({
     await expect(args.onClick).not.toHaveBeenCalled()
   }
 })
+
+// Spike: does Chromatic snapshot `.test` entries?
+Compact.test("(a) plain test clicks once", async ({ args, canvas, userEvent }) => {
+  await userEvent.click(canvas.getByRole("button"))
+  await expect(args.onClick).toHaveBeenCalledOnce()
+})
+
+Compact.test(
+  "(b) snapshot disabled",
+  { parameters: { chromatic: { disableSnapshot: true } } },
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("button")).toHaveTextContent("New session")
+  }
+)
+
+Compact.test(
+  "(c) render replaced",
+  {
+    render: () => <Button variant="destructive">Replaced</Button>
+  },
+  async ({ canvas }) => {
+    const button = canvas.getByRole("button")
+    await expect(button).toHaveTextContent("Replaced")
+    await expect(button).not.toHaveTextContent("New session")
+  }
+)
