@@ -6,8 +6,10 @@ markdown. The format follows the workstream and entry model in
 a Workstream Coordinator rather than translated.
 
 The authoritative rules are the record-format decision entries in
-[repo-scaffolding](repo-scaffolding/) (0001–0005). This page is a reader's
-summary and gives way to them where the two differ.
+[repo-scaffolding](repo-scaffolding/) (0001–0005; 0004 is superseded by
+workstream-coordinator-core 0002), with derived status as
+workstream-coordinator-core 0011 settles it. This page is a reader's summary and
+gives way to them where the two differ.
 
 ## Layout
 
@@ -31,8 +33,14 @@ kind: decision | review | report | note
 workstream: <workstream id>
 created: <ISO 8601 UTC>
 author: { type: person | agent, name: <name> }
+recorded_by: { type: agent, name: <name> } # only when an agent transcribes
 session: { id: <agent session id>, thread: <T3 thread id>, turn: <n> }
 ```
+
+`recorded_by` marks a person's verdict given in chat and written down by an
+agent (repo-scaffolding 0005). It belongs to these markdown records only: in the
+Workstream Coordinator the engineer reviews in the app, an agent never writes a
+review (workstream-coordinator-core 0003), and new writes never set it.
 
 ## Kinds
 
@@ -48,10 +56,16 @@ session: { id: <agent session id>, thread: <T3 thread id>, turn: <n> }
 
 ## Derived state
 
-Nothing below is written down. It is computed from the entries:
+Nothing below is written down. It is computed from the entries, in log order, by
+the rules of workstream-coordinator-core 0011 (`deriveDecisionStates` in
+`packages/protocol`), which this summarises:
 
-- A decision's **status** is `declared` until a review targets it. `approve`
-  makes it `approved` and `dispute` makes it `disputed`. A later decision that
-  lists it in `supersedes` makes it `superseded`.
+- A decision's **status** starts `approved` when a person wrote it and
+  `declared` when an agent did.
+- The **latest review by a person** wins: `approve` makes it `approved`,
+  `dispute` makes it `disputed`. Reviews by anyone else count for nothing.
+- A later decision that lists it in `supersedes` makes it `superseded`, for
+  good: no review changes that, whoever wrote the later decision.
 - **superseded_by** is the reverse of `supersedes`.
-- **needs_review** clears when a person's review targets the decision.
+- **needs_review** stays open while the flag is set and no person has acted on
+  the decision: written it, reviewed it, or superseded it.
