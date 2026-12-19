@@ -46,12 +46,14 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Pending questions from the log.** The client finds them in the session's
   log, as it does permission requests, and does not call
   `ListPendingQuestionRequests`: 0007.
+- **The Agent SDK's peers stay pinned.** `@modelcontextprotocol/sdk` and `zod`
+  are the Claude Agent SDK's runtime peers, so they stay in the Agent Manager's
+  dependencies; that item of 0001 is dropped: 0008.
 
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines that list work
-   already done; removing the Agent Manager's unused MCP SDK and `zod`; the
-   small fixes from epic 2's final review.
+   already done; the small fixes from epic 2's final review.
 2. **The shared guard:** the Agent Manager's guard and token handling made
    reusable, proofs that name their service, and the Coordinator behind it on
    `127.0.0.1` with its lock, private directory, version and `Shutdown`.

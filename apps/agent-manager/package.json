@@ -19,7 +19,9 @@
     "@effect/sql-sqlite-node": "4.2.1",
     "@kunkodo/data-directory": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
-    "effect": "4.2.1"
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "effect": "4.2.1",
+    "zod": "4.3.6"
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",
