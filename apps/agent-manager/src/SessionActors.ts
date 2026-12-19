@@ -4,7 +4,7 @@ import {
   type AgentKind,
   type ConfigId,
   type IdempotencyKey,
-  type InvalidConfigOption,
+  InvalidConfigOption,
   type PermissionOutcome,
   type PermissionRequestId,
   type Prompt,
@@ -636,7 +636,12 @@ export const makeSessionActors = Effect.gen(function* () {
         "The agent did not start in time."
       )
     })
-    const options = { sessionId: actor.id, cwd: session.checkout.path, config: session.config }
+    const options = {
+      sessionId: actor.id,
+      cwd: session.checkout.path,
+      config: session.config,
+      ...(session.checker === undefined ? {} : { checker: true })
+    }
     const { nativeSessionId } = yield* sessions.resumeState(actor.id)
     const opened = yield* nativeSessionId === null
       ? open(options)
@@ -963,6 +968,9 @@ export const makeSessionActors = Effect.gen(function* () {
       const session = yield* sessions.get(sessionId)
       if (session.closedAt !== undefined) return yield* new SessionClosed({ sessionId })
       const driver = yield* drivers.get(session.agent)
+      // A checker stays in the mode that keeps it from changing anything.
+      if (session.checker !== undefined && configId === "mode" && value !== session.config.mode)
+        return yield* new InvalidConfigOption({ configId, value })
       const change = { [configId]: value }
       yield* driver.validateConfig({ ...session.config, ...change })
       while (true) {

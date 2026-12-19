@@ -107,4 +107,9 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `LinkInput`, which reads a forge item's `forge` from the target and drops any
   the client sent. Build one with `makeLink`, which recognises a GitHub or Gitea
   address when no kind is given. Recognition is pure and fetches nothing.
+- **The checker** (`Checker.ts`, decision-review 0003, 0013): its settings, read
+  with `GetCheckerSettings` and changed field by field with `SetCheckerSettings`
+  (`null` takes the agent or the model back to the reporting session's). A
+  checker session has `Session.checker`: the report it checks, the session that
+  wrote it and the workstream. An older client lists it as any other session.
 - **Tests:** each schema round-trips through JSON.

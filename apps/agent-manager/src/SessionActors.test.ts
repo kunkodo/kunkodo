@@ -110,7 +110,10 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
       // The MCP server, with a token of this process's own for the session.
       assert.strictEqual(kunkodo.url, testMcpUrl)
       const caller = yield* (yield* McpTokens).callerOf(Redacted.value(kunkodo.token))
-      assert.deepStrictEqual(caller, Option.some({ sessionId: id, agent: "claude" as const }))
+      assert.deepStrictEqual(
+        caller,
+        Option.some({ sessionId: id, agent: "claude" as const, checker: false })
+      )
       assert.deepStrictEqual(yield* agent.nextTurn, { messageId, prompt: text("hello") })
       agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
       agent.emit(says("hi"))

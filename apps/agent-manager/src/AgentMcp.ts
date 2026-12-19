@@ -38,7 +38,8 @@ export const kunkodoToolNames = [
   "write_note",
   "write_report",
   "write_decision",
-  "create_workstream"
+  "create_workstream",
+  "write_check"
 ] as const
 export type KunkodoToolName = (typeof kunkodoToolNames)[number]
 
@@ -52,6 +53,22 @@ export const kunkodoReadTools = [
   "get_workstream",
   "get_session_workstream"
 ] as const satisfies ReadonlyArray<KunkodoToolName>
+
+/**
+ * A checker session's tools (decision-review 0003): the reads and
+ * `write_check`, which no other session has. All of them are approved: a
+ * checker never asks the engineer, and its check is what it is started for.
+ */
+export const kunkodoCheckerTools = [
+  ...kunkodoReadTools,
+  "write_check"
+] as const satisfies ReadonlyArray<KunkodoToolName>
+
+/**
+ * Claude Code's built-in tools in a checker session: they read, and nothing
+ * else. Every tool that writes or runs a command is left out.
+ */
+export const claudeCheckerTools = ["Read", "Grep", "Glob"] as const
 
 const writeTitles: Record<string, string> = {
   write_note: "Write a note in this session's workstream?",
@@ -116,7 +133,7 @@ const headersOf = ({ token }: KunkodoEndpoint) => ({ [agentTokenHeader]: Redacte
  * `canUseTool` where it asks. `alwaysLoad` has Claude Code connect before the
  * first prompt, so that its report of the servers says whether it did.
  */
-export const claudeMcpOptions = (endpoint: KunkodoEndpoint) => ({
+export const claudeMcpOptions = (endpoint: KunkodoEndpoint, checker = false) => ({
   mcpServers: {
     [kunkodoServer]: {
       type: "http" as const,
@@ -126,7 +143,12 @@ export const claudeMcpOptions = (endpoint: KunkodoEndpoint) => ({
       timeout: toolTimeoutSeconds * 1000
     }
   },
-  allowedTools: kunkodoReadTools.map((name) => `mcp__${kunkodoServer}__${name}`)
+  allowedTools: [
+    ...(checker ? kunkodoCheckerTools : kunkodoReadTools).map(
+      (name) => `mcp__${kunkodoServer}__${name}`
+    ),
+    ...(checker ? claudeCheckerTools : [])
+  ]
 })
 
 /**
@@ -137,7 +159,10 @@ export const claudeMcpOptions = (endpoint: KunkodoEndpoint) => ({
  * says (0019). Not `required`: a server that fails to start must not stop the
  * session, which says so instead.
  */
-export const codexMcpConfig = (endpoint: KunkodoEndpoint): Record<string, unknown> => {
+export const codexMcpConfig = (
+  endpoint: KunkodoEndpoint,
+  checker = false
+): Record<string, unknown> => {
   const key = `mcp_servers.${kunkodoServer}`
   return {
     [`${key}.url`]: endpoint.url,
@@ -147,7 +172,10 @@ export const codexMcpConfig = (endpoint: KunkodoEndpoint): Record<string, unknow
     [`${key}.tool_timeout_sec`]: toolTimeoutSeconds,
     [`${key}.default_tools_approval_mode`]: "writes",
     ...Object.fromEntries(
-      kunkodoReadTools.map((tool) => [`${key}.tools.${tool}.approval_mode`, "approve"])
+      (checker ? kunkodoCheckerTools : kunkodoReadTools).map((tool) => [
+        `${key}.tools.${tool}.approval_mode`,
+        "approve"
+      ])
     )
   }
 }

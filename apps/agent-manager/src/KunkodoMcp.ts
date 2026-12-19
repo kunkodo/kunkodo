@@ -5,7 +5,7 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import { NetAddress } from "effect/net"
 import packageJson from "../package.json" with { type: "json" }
 import { kunkodoInstructions, kunkodoServer, mcpPath } from "./AgentMcp.ts"
-import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
+import { KunkodoTools, KunkodoToolsLive, KunkodoToolVisibility, McpCaller } from "./KunkodoTools.ts"
 import { McpTokens } from "./McpTokens.ts"
 
 // Kunkodo's MCP server, for the agents of the sessions that this Agent Manager
@@ -84,5 +84,8 @@ export const KunkodoMcpRoutes = McpServer.layerHttp({
   instructions: kunkodoInstructions,
   path: mcpPath,
   protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25, McpProtocol.v2025_06_18],
-  registrations: McpServer.toolkit(KunkodoTools).pipe(Layer.provide(KunkodoToolsLive))
+  registrations: McpServer.toolkit(KunkodoTools).pipe(
+    Layer.provide(KunkodoToolVisibility.layer),
+    Layer.provide(KunkodoToolsLive)
+  )
 }).pipe(Layer.provide(Caller.layer))

@@ -52,7 +52,7 @@ import { asSpawned, fallbackModels, listModels } from "./ClaudeModels.ts"
 import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
-import { claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
+import { claudeCheckerTools, claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
 
 type Connection = AsyncIterable<unknown> &
   Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close" | "mcpServerStatus"> & {
@@ -134,6 +134,13 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
     loosens: true
   }
 }
+/**
+ * A checker session's mode (decision-review 0003): it asks nobody, and with
+ * only the tools that read (`claudeCheckerTools`), Kunkodo's MCP server alone
+ * (`strictMcpConfig`) and every request refused, it can change nothing.
+ */
+const checkerMode: Mode = "dontAsk"
+
 /** What the engineer sees a mode called, in every notice and error. */
 const nameOf = (mode: string) => (isMode(mode) ? modes[mode].name : mode)
 /** The CLI also calls the default mode "manual". The SDK knows, in some places. */
@@ -406,7 +413,7 @@ const open = (sdk: ClaudeSdk) =>
       })
     if (!info.loggedIn) return yield* new AgentNotLoggedIn({ agent })
     /** The model, and the mode that the CLI is in. */
-    let config = options.config
+    let config = options.checker ? { ...options.config, mode: checkerMode } : options.config
     const permissionMode = config.mode
     if (!isMode(permissionMode)) return yield* claudeError("Invalid Claude permission mode.")
     // The CLI can switch to full access only when it was started with a flag.
@@ -553,6 +560,12 @@ const open = (sdk: ClaudeSdk) =>
     }
 
     const canUseTool: CanUseTool = async (...request) => {
+      // Nothing of a checker's ever reaches the engineer.
+      if (options.checker)
+        return {
+          behavior: "deny",
+          message: "This checker session is read-only: it cannot ask for permission."
+        }
       const denied = { behavior: "deny", message: "No active turn." } as const
       let answer: ReturnType<CanUseTool> | undefined
       await inOrder(() =>
@@ -619,7 +632,10 @@ const open = (sdk: ClaudeSdk) =>
             canUseTool,
             disallowedTools,
             // Kunkodo's MCP server for this process, beside the engineer's own.
-            ...claudeMcpOptions(options.kunkodo),
+            ...claudeMcpOptions(options.kunkodo, options.checker),
+            // A checker reads, and has Kunkodo's MCP server alone: the
+            // engineer's own servers have tools that can write.
+            ...(options.checker ? { tools: [...claudeCheckerTools], strictMcpConfig: true } : {}),
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
@@ -1270,6 +1286,7 @@ export class ClaudeDriver extends Context.Service<ClaudeDriver, AgentDriver>()(
       ClaudeDriver.of({
         kind: "claude",
         defaultConfig: { mode: "default" },
+        checkerMode,
         validateConfig,
         modes: Mode.literals.map((id) => ({ id, ...modes[id] })),
         listModels: listModels(sdk, (model) => validateConfig({ mode: "default", model })),

@@ -58,7 +58,8 @@ const everyMigration = [
   { migration_id: 7, name: "agent_defaults" },
   { migration_id: 8, name: "question_requests" },
   { migration_id: 9, name: "session_creation" },
-  { migration_id: 10, name: "mcp_tokens" }
+  { migration_id: 10, name: "mcp_tokens" },
+  { migration_id: 11, name: "checker" }
 ]
 
 describe("Agent Manager database", () => {
@@ -74,12 +75,15 @@ describe("Agent Manager database", () => {
       assert.deepStrictEqual(yield* appliedMigrations, everyMigration)
       assert.deepStrictEqual(yield* tableNames, [
         "agent_defaults",
+        "checker_runs",
+        "checker_settings",
         "effect_sql_migrations",
         "mcp_tokens",
         "permission_requests",
         "projects",
         "prompts",
         "question_requests",
+        "report_snapshots",
         "session_creations",
         "session_updates",
         "sessions",

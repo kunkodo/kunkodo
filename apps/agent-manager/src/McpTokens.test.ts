@@ -37,7 +37,7 @@ layer(TestStores, { buildPerTest: true })("McpTokens", (it) => {
 
       assert.deepStrictEqual(
         yield* tokens.callerOf(token),
-        Option.some({ sessionId: session.id, agent: "codex" as const })
+        Option.some({ sessionId: session.id, agent: "codex" as const, checker: false })
       )
       assert.isTrue(Option.isNone(yield* tokens.callerOf("not a token")))
       assert.isTrue(Option.isNone(yield* tokens.callerOf("")))

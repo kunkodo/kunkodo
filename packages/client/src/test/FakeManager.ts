@@ -38,6 +38,8 @@ export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Han
     GetAgentOptions: unused,
     GetAgentDefaults: unused,
     SetAgentDefaultMode: unused,
+    GetCheckerSettings: unused,
+    SetCheckerSettings: unused,
     CreateSession: unused,
     ListSessions: unused,
     GetSession: () => Effect.succeed(summary),

@@ -1,6 +1,6 @@
 import { Schema, SchemaGetter } from "effect"
 import { futureTag, openEnum } from "./Extensible.ts"
-import { ProjectId, SessionId } from "./Ids.ts"
+import { EntryId, ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
 
 /** All protocol timestamps are Unix milliseconds. */
 export const Timestamp = Schema.Natural
@@ -149,6 +149,18 @@ export const Checkout = Schema.Union([
 ])
 export type Checkout = typeof Checkout.Type
 
+/**
+ * What a checker session checks (decision-review 0003): the report, the
+ * session that wrote it, and the workstream both are in. Set when the Agent
+ * Manager starts the checker, and never changed.
+ */
+export const SessionChecker = Schema.Struct({
+  reportId: EntryId,
+  reportingSessionId: SessionId,
+  workstreamId: WorkstreamId
+})
+export type SessionChecker = typeof SessionChecker.Type
+
 /** Public session metadata. Driver-specific resume ids stay in the Agent Manager. */
 export const Session = Schema.Struct({
   id: SessionId,
@@ -162,6 +174,8 @@ export const Session = Schema.Struct({
   // Last committed update at the time of this snapshot, or zero for an empty log.
   headCursor: Schema.Natural,
   config: SessionConfig,
+  // Only on a checker session, which an older client lists as any other.
+  checker: Schema.optionalKey(SessionChecker),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

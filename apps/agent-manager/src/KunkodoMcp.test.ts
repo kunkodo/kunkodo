@@ -11,6 +11,9 @@ import { text } from "./test/TestManager.ts"
 import { connect, serverAddress, serverAt } from "./test/TestServer.ts"
 import { tempDataDir } from "./test/TestStores.ts"
 
+/** What an ordinary session sees: every tool but the checker's own. */
+const ordinaryTools = kunkodoToolNames.filter((name) => name !== "write_check")
+
 /**
  * A server with a session whose agent has started, and the MCP endpoint and
  * token that the agent was given.
@@ -110,11 +113,11 @@ describe("Kunkodo's MCP server", () => {
         )
         const names = (answer: typeof legacy) =>
           (answer.message?.result?.tools ?? []).map(({ name }: { name: string }) => name)
-        assert.deepStrictEqual(names(legacy), [...kunkodoToolNames])
+        assert.deepStrictEqual(names(legacy), ordinaryTools)
 
         const stateless = yield* statelessRequest(port, "tools/list", {}, ours)
         assert.strictEqual(stateless.status, 200)
-        assert.deepStrictEqual(names(stateless), [...kunkodoToolNames])
+        assert.deepStrictEqual(names(stateless), ordinaryTools)
         // The session is known by the token, not by an MCP session.
         assert.isUndefined(stateless.headers["mcp-session-id"])
       })

@@ -1,12 +1,15 @@
 import {
   AgentEntryInput,
   AgentKind,
+  CheckEntryInput,
   type CheckerWriteForbidden,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
+  type InvalidReportReference,
   type NotSessionWorkstream,
   type SessionAlreadyAttached,
   type SessionNotAttached,
+  type SessionNotChecker,
   type StoreError,
   type WorkstreamNotFound,
   Attachment,
@@ -31,8 +34,11 @@ import {
   recogniseLink
 } from "@kunkodo/protocol"
 import { Context, Effect, Option, Schema } from "effect"
-import { Tool, Toolkit } from "effect/ai"
+import { McpServer, Tool, Toolkit } from "effect/ai"
 import { createHash } from "node:crypto"
+import { kunkodoCheckerTools } from "./AgentMcp.ts"
+import { Checker } from "./Checker.ts"
+import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { McpTokens } from "./McpTokens.ts"
 
@@ -43,7 +49,12 @@ import { McpTokens } from "./McpTokens.ts"
 /** The session that calls, known by its token (`KunkodoMcp.ts`). */
 export class McpCaller extends Context.Service<
   McpCaller,
-  { readonly sessionId: SessionId; readonly agent: AgentKind }
+  {
+    readonly sessionId: SessionId
+    readonly agent: AgentKind
+    /** A checker session (decision-review 0003) has tools of its own. */
+    readonly checker: boolean
+  }
 >()("kunkodo/agent-manager/McpCaller") {}
 
 /**
@@ -289,6 +300,37 @@ const CreateWorkstream = Tool.make("create_workstream", {
   .annotate(Tool.Title, "Create a workstream for this session")
   .annotateMerge(appends)
 
+const WriteCheck = Tool.make("write_check", {
+  ...common(),
+  description:
+    "Records your check of the report you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
+  parameters: Schema.Struct({
+    reportId: EntryId.annotate({ description: "The id of the report you check." }),
+    results: Schema.Array(
+      Schema.Struct({
+        decisionId: EntryId,
+        result: Schema.Literals(["corroborated", "unsupported"]).annotate({
+          description:
+            "corroborated: the evidence shows what the decision declares. unsupported: it does not."
+        }),
+        reason: Schema.NonEmptyString.check(Schema.isMaxLength(500)).annotate({
+          description: "Why, in at most 500 characters."
+        })
+      })
+    )
+      .check(Schema.isMaxLength(maxListLength))
+      .annotate({ description: "One for each decision you were given, and for no other." }),
+    undeclared: Markdown.annotate({
+      description:
+        "What the evidence shows that no decision declares. Markdown; empty if you found nothing."
+    }),
+    idempotencyKey
+  }),
+  success: Written
+})
+  .annotate(Tool.Title, "Write the check of a report")
+  .annotateMerge(appends)
+
 export const KunkodoTools = Toolkit.make(
   ListWorkstreams,
   GetWorkstream,
@@ -296,7 +338,22 @@ export const KunkodoTools = Toolkit.make(
   WriteNote,
   WriteReport,
   WriteDecision,
-  CreateWorkstream
+  CreateWorkstream,
+  WriteCheck
+)
+
+const checkerTools = new Set<string>(kunkodoCheckerTools)
+
+/**
+ * Which tools a session sees and may call: a checker its own, the reads and
+ * `write_check`; any other session every tool but that one. A tool that a
+ * session does not see fails as one that does not exist.
+ */
+export const KunkodoToolVisibility = McpServer.visibility(({ target }) =>
+  Effect.gen(function* () {
+    const { checker } = yield* McpCaller
+    return checker ? checkerTools.has(target) : target !== "write_check"
+  })
 )
 
 /** JSON with its keys sorted, so that equal values give one text. */
@@ -336,6 +393,8 @@ type ToolFailure =
   | KunkodoToolError
   | CoordinatorConnectionError
   | CheckerWriteForbidden
+  | SessionNotChecker
+  | InvalidReportReference
   | WorkstreamNotFound
   | SessionNotAttached
   | NotSessionWorkstream
@@ -355,6 +414,12 @@ const coordinatorDown = {
 const referenceProblems = {
   missing: "is not in the record",
   not_a_decision: "is not a decision",
+  other_workstream: "is in another workstream"
+} as const
+
+const reportProblems = {
+  missing: "is not in the record",
+  not_a_report: "is not a report",
   other_workstream: "is in another workstream"
 } as const
 
@@ -392,6 +457,12 @@ const explain =
         )
       case "CheckerWriteForbidden":
         return told("A checker session can only write checks.")
+      case "SessionNotChecker":
+        return told("Only a checker session writes checks.")
+      case "InvalidReportReference":
+        return told(
+          `The entry ${error.entryId} ${reportProblems[error.problem]}. A check is of a report in the session's workstream.`
+        )
       case "InvalidDecisionReference":
         return told(
           `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
@@ -441,6 +512,8 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
   Effect.gen(function* () {
     const coordinator = yield* CoordinatorConnection
     const tokens = yield* McpTokens
+    const checker = yield* Checker
+    const checkerStore = yield* CheckerStore
 
     const detail = (sessionId: SessionId, id: WorkstreamId) =>
       coordinator.manager((client) =>
@@ -534,7 +607,16 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             { type: "report", text: input.text },
             input
           )
-        ).pipe(Effect.map(({ entry }) => ({ entry }))),
+        ).pipe(
+          // Once it is written: a snapshot, and the checker if it is on.
+          Effect.tap(({ entry }) =>
+            Effect.gen(function* () {
+              const { sessionId } = yield* McpCaller
+              yield* checker.reported(sessionId, entry)
+            })
+          ),
+          Effect.map(({ entry }) => ({ entry }))
+        ),
       write_decision: (input) =>
         write(
           writeEntry("write_decision")(
@@ -553,6 +635,57 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             input
           )
         ).pipe(Effect.map(({ entry }) => ({ entry }))),
+      write_check: (input) =>
+        write(
+          Effect.gen(function* () {
+            const { sessionId, agent } = yield* McpCaller
+            const found = yield* checkerStore.run(sessionId)
+            if (Option.isNone(found)) return yield* fail("Only a checker session writes checks.")
+            const run = found.value
+            if (input.reportId !== run.reportId)
+              return yield* fail(
+                `Nothing was written: you check the report ${run.reportId}, and no other.`
+              )
+            const given = new Set(run.decisionIds)
+            const named = input.results.map(({ decisionId }) => decisionId)
+            const others = named.filter((id) => !given.has(id))
+            if (others.length > 0)
+              return yield* fail(
+                `Nothing was written: you were not given ${others.join(", ")} to check. Give a result for each decision you were given, and for no other.`
+              )
+            const missing = run.decisionIds.filter((id) => !named.includes(id))
+            if (missing.length > 0)
+              return yield* fail(
+                `Nothing was written: there is no result for ${missing.join(", ")}. Give one for each decision you were given.`
+              )
+            const entry = yield* checked(CheckEntryInput, {
+              type: "check",
+              reportId: run.reportId,
+              results: input.results.map(({ decisionId, result, reason }) => ({
+                decisionId,
+                result,
+                reason
+              })),
+              undeclared: input.undeclared
+            })
+            const turn = yield* currentTurn(sessionId)
+            const written = yield* coordinator.manager((client) =>
+              client.WriteSessionCheck({
+                session: { id: sessionId, turn },
+                agent: authorNames[agent] ?? agent,
+                workstreamId: run.workstreamId,
+                entry,
+                idempotencyKey: writeKey(turn, "write_check", input)
+              })
+            )
+            // The check is written: what fails here only keeps the session
+            // from knowing, and it then says that it wrote none.
+            yield* checkerStore
+              .markChecked(sessionId, written.entry.id)
+              .pipe(Effect.ignore({ log: true }))
+            return { entry: written.entry }
+          })
+        ),
       create_workstream: (input) =>
         write(
           Effect.gen(function* () {

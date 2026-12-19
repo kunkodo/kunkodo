@@ -9,6 +9,7 @@ import type {
   ToolCallUpdate
 } from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
+import { execFileSync } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { text } from "../../src/test/TestManager.ts"
@@ -30,7 +31,7 @@ import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
 import { endingSession } from "../support/LiveCleanUp.ts"
-import { isExpectedNote } from "../support/LiveMcp.ts"
+import { isExpectedCall, isExpectedNote } from "../support/LiveMcp.ts"
 import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
@@ -310,6 +311,145 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
           "the note is not stamped with the session and its first turn"
         )
         assert.isTrue(note?.author.type === "agent", "the note is not the agent's")
+
+        yield* client.CloseSession({ sessionId })
+        yield* client.RemoveSessionWorktree({ sessionId })
+        yield* client.RemoveProject({ projectId })
+        server.signal("SIGINT")
+        yield* server.exited
+        coordinatorServer.signal("SIGINT")
+        yield* coordinatorServer.exited
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+})
+
+// The checker (decision-review 0003), with each agent: once the agent's report
+// is written, a checker session of the same agent reads the evidence in the
+// session's folder and writes a check, asking nobody, and is closed.
+describe.concurrent("the built server's checker, with the installed agents", () => {
+  for (const { agent, model, records } of journeys)
+    it.live(`checks a report of ${agent}'s with a read-only ${agent} checker`, () =>
+      Effect.gen(function* () {
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const endingChecker = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const coordinatorPort = somePort()
+        const environment = { ...process.env, KUNKODO_COORDINATOR_PORT: String(coordinatorPort) }
+        const coordinatorServer = yield* makeServers(
+          folder,
+          environment,
+          "workstream-coordinator"
+        ).startOn(coordinatorPort)
+        const coordinator = yield* connectCoordinator(coordinatorServer)
+        const server = yield* makeServers(folder, environment).start
+        const client = yield* connect(server)
+        // The checker's settings are this Agent Manager's own, in the test's folder.
+        yield* client.SetCheckerSettings({ enabled: true, model })
+        const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+        const code = word()
+        const decision = {
+          choice: `Keep the code ${code}`,
+          optionsRejected: "",
+          rationale: "The test asks for it.",
+          authority: "instructed",
+          needsReview: false
+        }
+        const report = `Recorded the code ${code}.`
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          firstPrompt: {
+            prompt: text(
+              `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_decision with that workstream's id and exactly these fields: ${JSON.stringify(decision)}. Then call write_report with that workstream's id and exactly this text: ${report}\nUse no other tools. Then reply with just ok.`
+            ),
+            idempotencyKey: "live-checker",
+            workstream: { type: "new", title: "Live checker" }
+          }
+        })
+        const { id: sessionId, checkout } = session
+        assert(checkout.type === "worktree")
+        ending.cover(sessionId)
+        cover(checkout.path)
+        const workstreamId =
+          session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
+        assert(workstreamId !== undefined, "the session is in no workstream")
+
+        // The two writes ask, in the default mode, and each is allowed once.
+        // Any other request is rejected.
+        const expected = [
+          ["write_decision", { workstreamId, ...decision }],
+          ["write_report", { workstreamId, text: report }]
+        ] as const
+        let cursor = 0
+        for (const [tool, fields] of expected) {
+          const asked = yield* follow(
+            client,
+            sessionId,
+            cursor,
+            (entry) =>
+              isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
+          )
+          const request = asked.at(-1)?.update
+          yield* unexpectedQuestion(client, asked.at(-1))
+          assert(request?.sessionUpdate === "permission_request", `${tool} did not ask`)
+          const allowed = isExpectedCall(request.request, tool, fields)
+            ? request.request.options.find(({ kind }) => kind === "allow_once")
+            : undefined
+          yield* answer(client, request.request, allowed?.optionId)
+          assert.isTrue(allowed !== undefined, "rejected a request that was not expected")
+          cursor = asked.at(-1)?.cursor ?? cursor
+        }
+        const ended = (yield* followQuietly(client, sessionId, cursor, isEnd)).at(-1)?.update
+        assert.isTrue(
+          ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+          "the turn did not end well"
+        )
+
+        // A checker session of the same agent checks it, and is closed.
+        const checker = yield* Effect.gen(function* () {
+          while (true) {
+            const sessions = yield* client.ListSessions({ projectId })
+            const found = sessions.find((one) => one.checker !== undefined)
+            if (found !== undefined) endingChecker.cover(found.id)
+            if (found?.closedAt !== undefined) return found
+            yield* Effect.sleep("1 second")
+          }
+        })
+        assert.isTrue(checker.agent === agent, "the checker runs on another agent")
+        assert.isTrue(checker.checkout.path === checkout.path, "the checker is in another folder")
+        const { updates } = yield* client.ReadSessionUpdates({ sessionId: checker.id, limit: 1000 })
+        assert.isFalse(
+          updates.some(({ update }) =>
+            ["permission_request", "question_request", "notice"].includes(update.sessionUpdate)
+          ),
+          "the checker asked for something, or there is a notice"
+        )
+        const { entries } = yield* coordinator.ListEntries({ workstreamId })
+        const decided = entries.find(({ body }) => body.type === "decision")
+        const reported = entries.find(({ body }) => body.type === "report")
+        const checks = entries.filter(({ body }) => body.type === "check")
+        assert.isTrue(checks.length === 1, "not one check was written")
+        const [check] = checks
+        assert.isTrue(
+          check?.body.type === "check" &&
+            check.body.reportId === reported?.id &&
+            check.body.results.length === 1 &&
+            check.body.results[0]?.decisionId === decided?.id,
+          "the check is not of the report and its decision"
+        )
+        assert.isTrue(check?.session?.id === checker.id, "the check is not the checker's")
+        // The checker changed nothing in the folder.
+        assert.isTrue(
+          execFileSync("git", ["-C", checkout.path, "status", "--porcelain"], {
+            encoding: "utf8"
+          }).trim() === "",
+          "the folder changed"
+        )
 
         yield* client.CloseSession({ sessionId })
         yield* client.RemoveSessionWorktree({ sessionId })

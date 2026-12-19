@@ -61,6 +61,7 @@ import {
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
+import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
@@ -69,7 +70,8 @@ import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
-import { SessionStore } from "./SessionStore.ts"
+import { type NewCheckerRun, SessionStore } from "./SessionStore.ts"
+import { Snapshots } from "./Snapshots.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
@@ -83,9 +85,27 @@ export interface CreateSession {
   readonly model?: string
   /** Default: the engineer's own default for the agent, or else the driver's. */
   readonly mode?: string
+  /**
+   * Makes the session a checker (decision-review 0003): in the reporting
+   * session's folder, which it shares, in the driver's `checkerMode`, and
+   * attached to the workstream as a checker.
+   */
+  readonly checker?: NewChecker
+}
+
+/** What a checker session checks, and the folder it reads. */
+export interface NewChecker extends NewCheckerRun {
+  readonly folder: string
 }
 
 const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
+
+/**
+ * How long the snapshot at a session's start may take. It reads every file
+ * of a shared checkout; one that takes longer leaves the first report without
+ * a diff, and the session is not held up.
+ */
+export const snapshotTime = Duration.seconds(30)
 
 const titleFrom = (prompt: Prompt) => {
   for (const block of prompt) {
@@ -308,6 +328,8 @@ export class SessionManager extends Context.Service<
       const defaults = yield* AgentDefaultsStore
       const settings = yield* SessionSettings
       const coordinator = yield* CoordinatorConnection
+      const snapshots = yield* Snapshots
+      const checkerStore = yield* CheckerStore
       const actors = yield* makeSessionActors
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
 
@@ -424,10 +446,39 @@ export class SessionManager extends Context.Service<
         return options
       })
 
+      /**
+       * The folder as the session starts, for the diff at its first report
+       * (decision-review 0011). A worktree just made has only what HEAD has.
+       * Never fails: without one, that diff is unavailable.
+       */
+      const snapshotStart = (sessionId: SessionId, checkout: KnownCheckout) =>
+        snapshots.take(checkout.path, { committed: checkout.type === "worktree" }).pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(snapshotTime),
+          Effect.map(Option.getOrNull),
+          Effect.catch((error) =>
+            Effect.logWarning(`Session ${sessionId}: no snapshot of its start`, error).pipe(
+              Effect.as(null)
+            )
+          ),
+          Effect.flatMap((tree) =>
+            checkerStore.recordSnapshot(sessionId, "start", { tree, logCursor: 0 })
+          ),
+          Effect.ignore({ log: true })
+        )
+
       const createNew = Effect.fn("SessionManager.createNew")(function* (options: CreateSession) {
-        const { projectId, agent, firstPrompt, checkout: type = "worktree", model, mode } = options
+        const {
+          projectId,
+          agent,
+          firstPrompt,
+          checkout: type = "worktree",
+          model,
+          checker
+        } = options
         const { path: projectPath } = yield* projects.get(projectId)
         const driver = yield* drivers.get(agent)
+        const mode = checker === undefined ? options.mode : driver.checkerMode
         const config: SessionConfig = {
           ...driver.defaultConfig,
           ...(model === undefined ? {} : { model }),
@@ -437,7 +488,11 @@ export class SessionManager extends Context.Service<
         // Fresh, not kept: the engineer may just have installed or logged in.
         yield* checkAgent(driver, yield* checkStatus(driver, true))
         const id = yield* ids.sessionId
-        const title = firstPrompt === undefined ? options.title : titleFrom(firstPrompt.prompt)
+        // A checker's prompt is the Agent Manager's, so its title is too.
+        const title =
+          firstPrompt === undefined || checker !== undefined
+            ? options.title
+            : titleFrom(firstPrompt.prompt)
         const choice = firstPrompt?.workstream
         const wantsWorkstream = choice !== undefined && choice.type !== "none"
         const first =
@@ -450,11 +505,15 @@ export class SessionManager extends Context.Service<
                 workstream: wantsWorkstream ? unconfirmed : null
               }
         const createLocal = Effect.gen(function* () {
-          const { checkout, hookFailure, discard } = yield* checkouts.create({
-            sessionId: id,
-            projectPath,
-            type
-          })
+          // A checker reads the reporting session's folder, and makes none.
+          const { checkout, hookFailure, discard } =
+            checker === undefined
+              ? yield* checkouts.create({ sessionId: id, projectPath, type })
+              : {
+                  checkout: { type: "shared", path: checker.folder } as const,
+                  hookFailure: undefined,
+                  discard: Effect.void
+                }
           const session = yield* sessions
             .create(
               {
@@ -465,10 +524,12 @@ export class SessionManager extends Context.Service<
                 config,
                 ...(title === undefined ? {} : { title })
               },
-              first
+              first,
+              checker
             )
             .pipe(Effect.onError(() => discard))
           yield* feed.wake(id)
+          if (checker === undefined) yield* snapshotStart(id, checkout)
           if (hookFailure === undefined) return session
           // The session exists by now, so nothing here may fail its creation.
           return yield* log
@@ -496,7 +557,12 @@ export class SessionManager extends Context.Service<
             // remote attempt independently, leaving the durable fallback if it
             // is cut off before we get an answer.
             const outcome = yield* coordinator
-              .start(id, choice, title ?? "Untitled session")
+              .start(
+                id,
+                choice,
+                title ?? "Untitled session",
+                checker === undefined ? undefined : "checker"
+              )
               .pipe(Effect.interruptible)
             const workstream = yield* sessions.setWorkstreamStart(id, outcome).pipe(
               Effect.as(outcome),
@@ -574,6 +640,9 @@ export class SessionManager extends Context.Service<
     })
   )
 
-  /** Needs the stores, the ids, the drivers, the checkouts and the settings. */
-  static readonly layer = SessionManager.layerNoDeps.pipe(Layer.provide(UpdateFeed.layer))
+  /**
+   * Needs the stores, the ids, the drivers, the checkouts, the snapshots and
+   * the settings. Gives its `UpdateFeed` too, for the checker.
+   */
+  static readonly layer = SessionManager.layerNoDeps.pipe(Layer.provideMerge(UpdateFeed.layer))
 }

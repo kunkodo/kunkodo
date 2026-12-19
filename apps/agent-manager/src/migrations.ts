@@ -207,5 +207,47 @@ export const migrations = Migrator.fromRecord({
         issued_at INTEGER NOT NULL
       ) STRICT, WITHOUT ROWID
     `
+  }),
+
+  // The checker (decision-review 0003). `checker_settings` has one row at
+  // most: none means the defaults, off. `report_snapshots` holds a tree object
+  // of a session's folder, written through an index of its own, at a point of
+  // the session: `start`, or the id of a report it wrote. `tree` is NULL when
+  // the snapshot could not be taken; `log_cursor` is the head of the session's
+  // log at that point. `checker_runs` makes a session a checker, as it is
+  // created: the report it checks, and the decisions it may judge, as JSON.
+  // `check_id` is the check it wrote, once it has.
+  "0011_checker": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE checker_settings (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        agent TEXT,
+        model TEXT,
+        rules TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE report_snapshots (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        point TEXT NOT NULL,
+        tree TEXT,
+        log_cursor INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, point)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE checker_runs (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        report_id TEXT NOT NULL UNIQUE,
+        reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
+        workstream_id TEXT NOT NULL,
+        decision_ids TEXT NOT NULL,
+        check_id TEXT
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

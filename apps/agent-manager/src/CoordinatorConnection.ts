@@ -53,10 +53,15 @@ const managerCallTime = "10 seconds"
 export class CoordinatorConnection extends Context.Service<
   CoordinatorConnection,
   {
+    /**
+     * Puts a session that is starting in a workstream, as its creator chose.
+     * A checker declares its role as it is attached (decision-review 0009).
+     */
     start(
       sessionId: SessionId,
       choice: WorkstreamChoice,
-      title: string
+      title: string,
+      role?: "checker"
     ): Effect.Effect<SessionWorkstreamStart>
     /**
      * Connects, runs `use` with the client, and disconnects. Every call dials
@@ -105,7 +110,12 @@ export class CoordinatorConnection extends Context.Service<
       })
 
       const start = Effect.fn("CoordinatorConnection.start")(
-        function* (sessionId: SessionId, choice: WorkstreamChoice, title: string) {
+        function* (
+          sessionId: SessionId,
+          choice: WorkstreamChoice,
+          title: string,
+          role?: "checker"
+        ) {
           const client = yield* dial
           // This key belongs to the creation-time write, in the session's
           // scope. It is independent of any later user or agent writes.
@@ -114,7 +124,8 @@ export class CoordinatorConnection extends Context.Service<
             if (choice.type === "existing") {
               return yield* client.AttachStartedSession({
                 ...key,
-                workstreamId: choice.workstreamId
+                workstreamId: choice.workstreamId,
+                ...(role === undefined ? {} : { role })
               })
             }
             return yield* client.CreateSessionWorkstream({

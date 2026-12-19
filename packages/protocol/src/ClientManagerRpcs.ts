@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { CheckerSettings, CheckerSettingsChange } from "./Checker.ts"
 import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
 import {
@@ -133,6 +134,20 @@ const SessionRpcs = RpcGroup.make(
   Rpc.make("SetAgentDefaultMode", {
     payload: { agent: AgentKind, mode: Schema.NonEmptyString },
     success: AgentDefaults,
+    error: Schema.Union([AgentError, InvalidConfigOption, StoreError])
+  }),
+  // The checker that runs at each report (decision-review 0003), off until
+  // the engineer turns it on.
+  Rpc.make("GetCheckerSettings", {
+    payload: Schema.Struct({}),
+    success: CheckerSettings,
+    error: StoreError
+  }),
+  // Changes what is given, keeps the rest, and returns the settings as stored.
+  // An agent without a driver, or a model that agent refuses, is refused.
+  Rpc.make("SetCheckerSettings", {
+    payload: CheckerSettingsChange,
+    success: CheckerSettings,
     error: Schema.Union([AgentError, InvalidConfigOption, StoreError])
   }),
   Rpc.make("CreateSession", {

@@ -3,12 +3,14 @@ import {
   Checkout,
   type CreatedSession,
   DisplayName,
+  EntryId,
   IdempotencyKey,
   ProjectId,
   ProjectNotFound,
   type Prompt,
   type Session,
   SessionClosed,
+  SessionChecker,
   SessionConfig,
   SessionHasNoWorktree,
   SessionId,
@@ -50,6 +52,11 @@ interface InitialMessage {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
   readonly workstream: SessionWorkstreamStart | null
+}
+
+/** What makes a new session a checker (`CheckerStore.run` reads it back). */
+export interface NewCheckerRun extends SessionChecker {
+  readonly decisionIds: ReadonlyArray<EntryId>
 }
 
 const CreationRow = Schema.Struct({
@@ -99,21 +106,24 @@ const SessionRow = Schema.Struct({
   closedAt: Schema.NullOr(Timestamp),
   headCursor: Schema.Natural,
   config: Schema.fromJsonString(SessionConfig),
+  checker: Schema.NullOr(Schema.fromJsonString(SessionChecker)),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
 type SessionRow = typeof SessionRow.Type
 
-const toSession = ({ title, closedAt, ...row }: SessionRow): Session => ({
+const toSession = ({ title, closedAt, checker, ...row }: SessionRow): Session => ({
   ...row,
   ...(title === null ? {} : { title }),
-  ...(closedAt === null ? {} : { closedAt })
+  ...(closedAt === null ? {} : { closedAt }),
+  ...(checker === null ? {} : { checker })
 })
 
 const toRow = (session: Session): SessionRow => ({
   ...session,
   title: session.title ?? null,
-  closedAt: session.closedAt ?? null
+  closedAt: session.closedAt ?? null,
+  checker: session.checker ?? null
 })
 
 const unchanged = (session: Session): SessionChange => ({ session, envelopes: [] })
@@ -213,7 +223,8 @@ export class SessionStore extends Context.Service<
      */
     create(
       session: NewSession,
-      first?: InitialMessage
+      first?: InitialMessage,
+      checker?: NewCheckerRun
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
     findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
@@ -374,6 +385,9 @@ export class SessionStore extends Context.Service<
       const columns = sql`
         id, project_id AS "projectId", agent, title, checkout, state, closed_at AS "closedAt", config,
         COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = sessions.id), 0) AS "headCursor",
+        (SELECT json_object('reportId', c.report_id, 'reportingSessionId', c.reporting_session_id,
+                            'workstreamId', c.workstream_id)
+         FROM checker_runs c WHERE c.session_id = sessions.id) AS checker,
         created_at AS "createdAt", updated_at AS "updatedAt"
       `
 
@@ -417,6 +431,20 @@ export class SessionStore extends Context.Service<
         Request: SessionId,
         Result: SessionRow,
         execute: (id) => sql`SELECT ${columns} FROM sessions WHERE id = ${id}`
+      })
+
+      const insertCheckerRun = SqlSchema.void({
+        Request: Schema.Struct({
+          sessionId: SessionId,
+          ...SessionChecker.fields,
+          decisionIds: Schema.fromJsonString(Schema.Array(EntryId))
+        }),
+        execute: ({ sessionId, reportId, reportingSessionId, workstreamId, decisionIds }) =>
+          sql`
+            INSERT INTO checker_runs
+              (session_id, report_id, reporting_session_id, workstream_id, decision_ids)
+            VALUES (${sessionId}, ${reportId}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
+          `
       })
 
       const insertCreation = SqlSchema.void({
@@ -636,7 +664,7 @@ export class SessionStore extends Context.Service<
       })
 
       const create = Effect.fn("SessionStore.create")(
-        function* (input: NewSession, first?: InitialMessage) {
+        function* (input: NewSession, first?: InitialMessage, checker?: NewCheckerRun) {
           // Read once, so that the project checked is the one inserted.
           const { projectId } = input
           const project = yield* findLiveProject(projectId)
@@ -652,11 +680,32 @@ export class SessionStore extends Context.Service<
             closedAt: null,
             headCursor: 0,
             config: input.config,
+            checker: null,
             createdAt: now,
             updatedAt: now
             // An insert that succeeds returns its row.
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
-          if (first === undefined) return toSession(inserted)
+          const created: SessionRow =
+            checker === undefined
+              ? inserted
+              : {
+                  ...inserted,
+                  checker: {
+                    reportId: checker.reportId,
+                    reportingSessionId: checker.reportingSessionId,
+                    workstreamId: checker.workstreamId
+                  }
+                }
+          if (checker !== undefined) {
+            yield* insertCheckerRun({
+              sessionId: input.id,
+              reportId: checker.reportId,
+              reportingSessionId: checker.reportingSessionId,
+              workstreamId: checker.workstreamId,
+              decisionIds: checker.decisionIds
+            })
+          }
+          if (first === undefined) return toSession(created)
           const envelope = yield* log
             .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
@@ -665,7 +714,7 @@ export class SessionStore extends Context.Service<
             sessionId: input.id,
             workstream: first.workstream
           })
-          return toSession({ ...inserted, headCursor: envelope.cursor })
+          return toSession({ ...created, headCursor: envelope.cursor })
         },
         committed,
         Effect.catchTags(storeFailures("SessionStore.create"))

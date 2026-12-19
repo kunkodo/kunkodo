@@ -110,8 +110,10 @@ export class FakeDriver extends Context.Service<FakeDriver, AgentDriver & Contro
             loggedIn: true
           },
           defaultConfig: { mode: "default" },
+          checkerMode: "read",
           modes: [
             { id: "default", name: "Ask", loosens: false },
+            { id: "read", name: "Read, never ask", loosens: false },
             { id: "plan", name: "Plan", loosens: false },
             { id: "auto", name: "Auto", description: "A reviewer decides.", loosens: true }
           ],

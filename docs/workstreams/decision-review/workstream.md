@@ -53,6 +53,15 @@ Recorded as the epic goes, for the operator's review at the end:
   the Coordinator enforces it on writes (0009).
 - **Review reasons.** The decision fold keeps all open reasons until the
   engineer acts (0010).
+- **The checker's input.** Report, decisions, rules, tool calls and a diff
+  between tree snapshots, all in its first prompt, the diff and tool calls
+  bounded (0011).
+- **Read-only checkers.** Claude in `dontAsk` with only reading tools and
+  Kunkodo's MCP server; Codex in a new `read-only-never-ask` mode; nothing ever
+  asks the engineer (0012).
+- **Checker sessions.** Settings on the client protocol, a session marked as a
+  checker, `write_check` held to the decisions it was given, closed after its
+  turn (0013).
 
 ## Steps
 
@@ -82,6 +91,18 @@ Recorded as the epic goes, for the operator's review at the end:
    Kunkodo write in Claude's Plan mode; an end-to-end test of the review flow; a
    review of the whole branch; the pull request ready for review, CI passing and
    the Chromatic build finished with nothing broken.
+
+## Backlog
+
+- **A checker that cannot start** keeps its prompt waiting, with the notice that
+  says why, until the next restart or prompt, like any session; nothing closes
+  it by itself.
+- **Codex's checker and the engineer's own Codex rules and MCP servers**, which
+  still count in its thread (0012). Turning them off for one thread needs a
+  Codex setting that does not exist in 0.177.4.
+- **Snapshots that git prunes** after two weeks leave a later report without a
+  diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
+  the engineer's repository.
 
 ## Left to later epics
 

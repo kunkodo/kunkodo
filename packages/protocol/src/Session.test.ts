@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { ProjectId, SessionId } from "./Ids.ts"
+import { EntryId, ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
 import { AgentDefaults, AgentOptions, Project, Session } from "./Session.ts"
 
 const project: Project = {
@@ -48,6 +48,23 @@ describe("Projects and sessions", () => {
     })
   )
 
+  it.effect("marks a checker session with the report it checks", () =>
+    Effect.gen(function* () {
+      const checker = {
+        reportId: EntryId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0b"),
+        reportingSessionId: session.id,
+        workstreamId: WorkstreamId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0c")
+      }
+      yield* assertRoundTrip(Session, { ...session, checker })
+      yield* assertRejected(Session, { ...session, checker: { ...checker, reportId: "report" } })
+      // An older client keeps the session, without the mark.
+      const { checker: _checker, ...olderFields } = Session.fields
+      const older = Schema.Struct(olderFields)
+      const read = yield* Schema.decodeUnknownEffect(older)({ ...session, checker })
+      assert.isFalse("checker" in read)
+    })
+  )
+
   it.effect("rejects a name that UTF-8 cannot hold, and keeps one that it can", () =>
     Effect.gen(function* () {
       yield* assertRejected(Project, { ...project, name: "work\uD800" })
@@ -76,6 +93,7 @@ describe("Projects and sessions", () => {
   it("exposes only public session fields, excluding driver ids", () => {
     assert.deepStrictEqual(Object.keys(Session.fields).toSorted(), [
       "agent",
+      "checker",
       "checkout",
       "closedAt",
       "config",

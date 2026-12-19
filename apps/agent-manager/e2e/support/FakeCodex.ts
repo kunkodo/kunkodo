@@ -13,7 +13,11 @@
 //   tool answered (`error: ` before it when the tool failed). As Codex does
 //   with the approval modes it is given, a tool that writes is first asked
 //   about; under the approval policy `never` it is refused in a sandbox and
-//   runs unasked with full access.
+//   runs unasked with full access. One that the thread config approves runs
+//   unasked.
+// - A checker's prompt (decision-review 0003): it calls `write_check` for the
+//   report it names, with each decision it names corroborated. It refuses a
+//   checker's thread that is not read-only, never asking, with no questions.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -134,6 +138,8 @@ const sandboxTypes: Record<string, string> = {
 }
 /** What Codex runs without asking, with the approval mode `writes` (0019). */
 const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
+/** The tools that the thread config approves, which run unasked. */
+let approvedTools = new Set<string>()
 
 const notify = (method: string, params: object) =>
   print({ method, params: { threadId: thread, ...params } })
@@ -376,7 +382,7 @@ async function callTool(current: Turn, tool: string, args: string) {
     // unasked (codex-mcp `mcp_permission_prompt_is_auto_approved`); under
     // `never` in a sandbox, one that needs approval is refused.
     if (
-      !kunkodoReads.has(tool) &&
+      !approvedTools.has(tool) &&
       !(approvalPolicy === "never" && sandbox === "dangerFullAccess")
     ) {
       if (approvalPolicy === "never")
@@ -413,7 +419,23 @@ async function callTool(current: Turn, tool: string, args: string) {
   endTurn("completed")
 }
 
+/** What a checker's prompt names: the report, and the decisions to judge. */
+function checkOf(prompt: string) {
+  const reportId = /with the reportId ([0-9a-f-]{36})/.exec(prompt)?.[1]
+  if (!reportId) throw forbid("a checker's prompt that names no report")
+  const results = [...prompt.matchAll(/<kunkodo-decision id="([0-9a-f-]{36})"/g)].map(
+    ([, decisionId]) => ({
+      decisionId,
+      result: "corroborated",
+      reason: "The fake Codex corroborates it."
+    })
+  )
+  return { reportId, results, undeclared: "" }
+}
+
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
+  if (prompt.startsWith("You are Kunkodo's checker"))
+    return void callTool(current, "write_check", JSON.stringify(checkOf(prompt)))
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
   if (verb === "ask" && !rest) {
     if (!questionsEnabled) throw forbid("questions are not enabled")
@@ -497,6 +519,20 @@ function open(id: string, resumed: boolean, params: Params) {
       throw forbid(`Kunkodo's ${tool} left to ask for approval`)
   approvalPolicy = params.approvalPolicy
   sandbox = sandboxTypes[params.sandbox ?? ""] ?? "workspaceWrite"
+  approvedTools = new Set(
+    Object.entries(params.config ?? {}).flatMap(([key, value]) => {
+      const [, tool] = /^mcp_servers\.kunkodo\.tools\.(\w+)\.approval_mode$/.exec(key) ?? []
+      return tool && value === "approve" ? [tool] : []
+    })
+  )
+  // A checker changes nothing, and asks nobody (decision-review 0003).
+  if (
+    approvedTools.has("write_check") &&
+    (sandbox !== "readOnly" ||
+      approvalPolicy !== "never" ||
+      params.config?.["features.default_mode_request_user_input"] !== false)
+  )
+    throw forbid("a checker that can change something or ask")
   mcp = { url, headers: headers as Record<string, string> }
   const server = mcp
   // As Codex reports the start of each server, after the thread has opened.

@@ -60,6 +60,16 @@ const modes = {
     sandbox: "read-only",
     type: "readOnly"
   },
+  /**
+   * Reads anything, and never asks: what the sandbox stops fails. A checker
+   * session's mode (decision-review 0003).
+   */
+  "read-only-never-ask": {
+    approvalPolicy: "never",
+    reviewer: "user",
+    sandbox: "read-only",
+    type: "readOnly"
+  },
   /** Works freely in the session's folder, and asks to go beyond it. */
   workspace: {
     approvalPolicy: "on-request",
@@ -99,12 +109,21 @@ const isMode = (value: string): value is Mode => Object.hasOwn(modes, value)
  * `full-access`: whoever chose that has not chosen the reviewer.
  */
 const within: Record<Mode, ReadonlyArray<Mode>> = {
-  "read-only": ["read-only"],
-  "workspace-never-ask": ["workspace-never-ask"],
-  workspace: ["workspace", "read-only", "workspace-never-ask"],
-  auto: ["auto", "workspace", "read-only", "workspace-never-ask"],
-  "full-access": ["full-access", "workspace", "read-only", "workspace-never-ask"]
+  "read-only": ["read-only", "read-only-never-ask"],
+  "read-only-never-ask": ["read-only-never-ask"],
+  "workspace-never-ask": ["workspace-never-ask", "read-only-never-ask"],
+  workspace: ["workspace", "read-only", "workspace-never-ask", "read-only-never-ask"],
+  auto: ["auto", "workspace", "read-only", "workspace-never-ask", "read-only-never-ask"],
+  "full-access": [
+    "full-access",
+    "workspace",
+    "read-only",
+    "workspace-never-ask",
+    "read-only-never-ask"
+  ]
 }
+/** A checker session's mode, which never asks and changes nothing. */
+const checkerMode: Mode = "read-only-never-ask"
 const standardMode: Mode = "workspace"
 // No description promises that the engineer is asked, or that the sandbox is
 // only the session's folder: in every mode their own Codex rules, hooks, MCP
@@ -115,6 +134,11 @@ const shown: Record<Mode, Pick<AgentMode, "name" | "description">> = {
     name: "Read only",
     description:
       "Reads, and asks you before it changes anything. Your own Codex rules, hooks and trusted projects can still allow a change without asking."
+  },
+  "read-only-never-ask": {
+    name: "Read only, never ask",
+    description:
+      "Reads without permission prompts. What the sandbox stops fails. What your own Codex settings allow still runs."
   },
   workspace: {
     name: "Workspace",
@@ -430,7 +454,7 @@ const open = (cli: CodexCli) =>
     if (!found) return yield* new AgentCliMissing({ agent, requiredVersion })
     if (!atLeast(found.version, requiredVersion))
       return yield* new AgentCliTooOld({ agent, foundVersion: found.version, requiredVersion })
-    const initialMode = options.config.mode
+    const initialMode = options.checker ? checkerMode : options.config.mode
     if (!isMode(initialMode)) return yield* codexError("Invalid Codex mode.")
 
     const scope = yield* Effect.scope
@@ -447,7 +471,7 @@ const open = (cli: CodexCli) =>
       () => turn?.config.mode === "auto"
     )
     /** The config for the next turn. */
-    let config: SessionConfig = options.config
+    let config: SessionConfig = { ...options.config, mode: initialMode }
     /** The one Codex has. Undefined when it may have taken part of a change. */
     let applied: SessionConfig | undefined
     /** The loosest mode that Codex can be in, from what it was told and has said. */
@@ -657,7 +681,8 @@ const open = (cli: CodexCli) =>
           return Effect.sync(() => turn?.early.push(request(id, method, params)))
         const running = ours && turn && !turn.cancelled && !turn.result
         const answer = approvals.receive(id, method, params, {
-          ask: Boolean(running && named === turn?.id),
+          // Nothing of a checker's ever reaches the engineer.
+          ask: Boolean(running && named === turn?.id && !options.checker),
           tell: Boolean(running && (named === undefined || named === turn?.id))
         })
         return inBackground(answer || (client?.refuse(id) ?? Effect.void))
@@ -693,9 +718,10 @@ const open = (cli: CodexCli) =>
           // is on by default; an engineer who turned it off keeps it off. The
           // feature is still under development in Codex 0.177.4: check it,
           // with the live question test, when Codex has a new version.
-          "features.default_mode_request_user_input": true,
+          // A checker asks the engineer nothing.
+          "features.default_mode_request_user_input": !options.checker,
           // Kunkodo's MCP server for this thread, beside the engineer's own.
-          ...codexMcpConfig(options.kunkodo),
+          ...codexMcpConfig(options.kunkodo, options.checker),
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [
@@ -1015,6 +1041,7 @@ export class CodexDriver extends Context.Service<CodexDriver, AgentDriver>()(
       CodexDriver.of({
         kind: "codex",
         defaultConfig: { mode: standardMode },
+        checkerMode,
         validateConfig: (config) => Effect.asVoid(validateConfig(config)),
         modes: offeredModes,
         listModels: listModels(cli),

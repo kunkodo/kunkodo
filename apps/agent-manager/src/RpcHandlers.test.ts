@@ -27,7 +27,7 @@ import {
   newSession,
   says,
   startTurn,
-  TestManager,
+  testChecker,
   text
 } from "./test/TestManager.ts"
 import { refuse, seedProject } from "./test/TestStores.ts"
@@ -40,7 +40,7 @@ const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
-  Layer.provideMerge(TestManager)
+  Layer.provideMerge(testChecker())
 )
 
 const makeClient = RpcTest.makeClient(ServerRpcs, { disableFatalDefects: true })

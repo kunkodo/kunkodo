@@ -2136,6 +2136,38 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
     assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
   }))
 
+test("runs a checker with the tools that read and Kunkodo's alone, and asks nobody", (sdk, driver) =>
+  Effect.gen(function* () {
+    // Whatever mode its session names, a checker does not ask.
+    const session = yield* driver.open({ ...openOptions, checker: true })
+    assert.strictEqual(driver.checkerMode, "dontAsk")
+    assert.strictEqual(sdk.options.permissionMode, "dontAsk")
+    assert.deepStrictEqual(sdk.options.tools, ["Read", "Grep", "Glob"])
+    assert.strictEqual(sdk.options.strictMcpConfig, true)
+    assert.deepStrictEqual(sdk.options.allowedTools, [
+      "mcp__kunkodo__list_workstreams",
+      "mcp__kunkodo__get_workstream",
+      "mcp__kunkodo__get_session_workstream",
+      "mcp__kunkodo__write_check",
+      "Read",
+      "Grep",
+      "Glob"
+    ])
+    yield* session.startTurn(turn)
+    // Should Claude Code ask, nobody is: the request is refused at once.
+    const answer = yield* Effect.tryPromise({ try: () => sdk.ask(), catch: sdkFailure })
+    assert.strictEqual(answer?.behavior, "deny")
+    const write = yield* Effect.tryPromise({
+      try: () => sdk.ask({}, "Write", { file_path: "/repo/a", content: "" }),
+      catch: sdkFailure
+    })
+    assert.strictEqual(write?.behavior, "deny")
+    sdk.output.enqueue(ok)
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
+  }))
+
 for (const [said, shown] of [
   [{ name: "kunkodo", status: "failed", error: "secret detail" }, /could not connect.*it failed/],
   [{ name: "kunkodo", status: "needs-auth" }, /asked for a login/],

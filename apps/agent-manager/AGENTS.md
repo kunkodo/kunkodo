@@ -124,7 +124,7 @@ its client (client decision 0002). Settings come from `Config`
   `src/migrations.ts`. Migrations only go forward: add the next id, never edit
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
-- **Stores:** seven services over that database, merged as `StoresLive`
+- **Stores:** eight services over that database, merged as `StoresLive`
   (`src/Stores.ts`). Nothing else queries it.
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
@@ -157,6 +157,10 @@ its client (client decision 0002). Settings come from `Config`
   - `McpTokens`: the token that each session's latest agent process sends to the
     MCP server, as its SHA-256 only, and the session's turn for the tools (how
     many of its prompts were dispatched).
+  - `CheckerStore`: the checker's settings (one row, none for the defaults:
+    off), the snapshots of each session's folder at its start and at each
+    report, and what each checker session was given (`checker_runs`, written by
+    `SessionStore.create` with the session's row).
 
   The list of sessions is read from `SessionStore` too (`listChanged`). Each
   session has a `revision`: its place in the order in which the summaries of all
@@ -206,6 +210,9 @@ its client (client decision 0002). Settings come from `Config`
   - The tools read any workstream, and append a note, a report or a decision to
     the session's own workstream, or create one for a session in none. Nothing
     else: no review, stage or attachment, which the Coordinator refuses as well.
+    A checker session sees the reads and `write_check` alone, and no other
+    session sees `write_check` (`KunkodoToolVisibility`, Effect's
+    `McpServer.visibility`): a hidden tool fails as one that does not exist.
     Each is annotated. Writes name the workstream they mean; the turn is
     `McpTokens.turnOf`; the Coordinator key is the agent's (`agent:`) or one
     made from the tool and the arguments (`writeKey`), so a repeat is written
@@ -241,6 +248,37 @@ its client (client decision 0002). Settings come from `Config`
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
+- **The checker** (`src/Checker.ts`, decision-review 0003, 0011 to 0013): at
+  each report of an agent's, a session of its own that checks it.
+  - `write_report` hands the written report to `Checker.reported`, which never
+    fails the tool: it takes a snapshot of the session's folder (`Snapshots`, a
+    tree object written through an index of its own, so the engineer's index,
+    branches, stash and files are untouched) and notes the head of the session's
+    log, once per report. A session's start has one too, taken as it is created
+    (only HEAD's tree for a worktree just made). Then, when the checker is on,
+    it starts one in the background.
+  - The checker session is created through `SessionManager.create` with
+    `checker`: in the reporting session's folder, which it shares (a `shared`
+    checkout of that path, so closing it removes nothing), in the driver's
+    `checkerMode`, attached to the report's workstream with the role `checker`.
+    Its agent and model are the settings', or the reporting session's. Its mode
+    cannot be changed. `OpenOptions.checker` has the driver make it read-only
+    and ask nobody, whatever its mode (see the drivers below).
+  - Its first prompt (`CheckerPrompt.ts`) has the report, the decisions that the
+    session wrote since its previous report (by log order, at most 100, the most
+    one check has), the engineer's rules, the session's tool calls from this log
+    between the two snapshots' cursors, and the diff between the two trees:
+    since the previous report's snapshot, or the session's start. Others' text
+    is in `<kunkodo-*>` elements, escaped (`KunkodoXml.ts`). The diff is cut at
+    200,000 characters and the tool calls at 100,000, and the prompt says so.
+    Without a snapshot, it says there is no diff.
+  - `write_check` takes only the report and the decisions that the checker was
+    given, each once and all of them (the Coordinator would take any decision in
+    the workstream), and records the check it wrote.
+  - The checker is closed once its first turn ends, with a notice when it wrote
+    no check. When it cannot even start, the reporting session gets a notice.
+    The checkers that a restart finds open are watched again. A checker writes
+    no report, so it never starts another.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -344,6 +382,7 @@ its client (client decision 0002). Settings come from `Config`
     is used, and ignore what is unknown.
   - Codex modes: `workspace` (the default: works in the session's folder, asks
     to go beyond it), `read-only` (asks before any change),
+    `read-only-never-ask` (what the sandbox stops fails; a checker's mode),
     `workspace-never-ask` (what the sandbox stops fails), `auto` (as
     `workspace`, but Codex's automatic reviewer answers) and `full-access` (no
     sandbox, and nobody is asked). Only `auto` has that reviewer, and only
@@ -438,6 +477,13 @@ its client (client decision 0002). Settings come from `Config`
       before the user's. What it writes there appears in the user's turn.
     - When the CLI streams a later block of a message and not an earlier one,
       the earlier one comes after it, since text can only be added at the end.
+  - A checker session (`OpenOptions.checker`): Claude runs in `dontAsk`, with
+    only `Read`, `Grep` and `Glob` of its own tools (`tools`), Kunkodo's MCP
+    server alone (`strictMcpConfig`), the checker's tools allowed, and every
+    `canUseTool` refused at once. Codex runs in `read-only-never-ask`, with
+    `write_check` approved, questions turned off, and every request declined
+    unasked. The engineer's own hooks still run for both, and for Codex the
+    engineer's own rules and MCP servers count, as in every mode.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use
@@ -560,6 +606,7 @@ its client (client decision 0002). Settings come from `Config`
   service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
   to session creation. 0.4.0 adds the workstream start outcome to the session
   list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
+  0.7.0 adds the checker (its settings, `Session.checker`).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -599,9 +646,12 @@ its client (client decision 0002). Settings come from `Config`
     with approval mode `writes`; under the approval policy `never` it is refused
     in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
     refuses a thread without that server, starts it as Codex does, and reports
-    whether it did. It lists two models. A request that it does not know, or one
-    that the driver must not make (`forbid`), fails the test. When `CodexDriver`
-    comes to use more of the protocol, add that to the fake too.
+    whether it did. It plays a checker too: given a checker's prompt, it writes
+    the check of the decisions it names, all corroborated, and refuses a
+    checker's thread that could change something or ask. It lists two models. A
+    request that it does not know, or one that the driver must not make
+    (`forbid`), fails the test. When `CodexDriver` comes to use more of the
+    protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
@@ -616,14 +666,14 @@ its client (client decision 0002). Settings come from `Config`
     engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
   runs the drivers, one short journey per agent through the built server, and
-  one note per agent through the MCP server into a built Coordinator, and a
-  canary in an MCP server's instructions per agent, against the installed CLIs.
-  The drivers' own tests give the agent an MCP server with no tools
-  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
-  for a part. They spend model capacity and run the engineer's hooks, so they
-  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
-  after changing a driver, the process code or how the server recovers, and when
-  an agent's CLI has a new version.
+  one note per agent through the MCP server into a built Coordinator, one
+  checked report per agent, and a canary in an MCP server's instructions per
+  agent, against the installed CLIs. The drivers' own tests give the agent an
+  MCP server with no tools (`e2e/support/LiveMcp.ts`). Add a file's name
+  (`CodexDriver`) or `-t "name"` for a part. They spend model capacity and run
+  the engineer's hooks, so they take minutes: keep them out of CI and
+  `pnpm test`. Run the part that fits after changing a driver, the process code
+  or how the server recovers, and when an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a

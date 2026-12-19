@@ -14,6 +14,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+import { Checker } from "./Checker.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { DatabaseLive } from "./Database.ts"
 import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
@@ -28,6 +29,7 @@ import { RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
+import { Snapshots } from "./Snapshots.ts"
 import { StoresLive } from "./Stores.ts"
 import { Worktrees } from "./Worktrees.ts"
 
@@ -50,7 +52,9 @@ const Guard = Layer.unwrap(
   )
 )
 
-const ServicesLive = SessionManager.layer.pipe(
+const ServicesLive = Checker.layer.pipe(
+  Layer.provideMerge(SessionManager.layer),
+  Layer.provideMerge(Snapshots.layerNoDeps),
   Layer.provide([SessionCheckouts.layerNoDeps, SessionSettings.layer]),
   Layer.provide(Worktrees.layerNoDeps),
   Layer.provideMerge(Repositories.layerNoDeps),
