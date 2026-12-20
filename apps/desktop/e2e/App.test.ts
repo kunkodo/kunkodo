@@ -14,6 +14,7 @@ import {
   cachedRow,
   connect,
   connectCoordinator,
+  coordinatorLive,
   coordinatorsAt,
   logOf,
   openApp,
@@ -50,7 +51,12 @@ const e2e = <E>(
     timeout
   )
 
-/** Connected, with the session list read: the sidebar says there is nothing yet. */
+/**
+ * Connected, with the session list read: the sidebar says there is nothing yet.
+ * It does not wait for the Coordinator, which one test keeps from starting; a
+ * test that needs it, or quits the app and opens it again, waits for it
+ * (`coordinatorLive`).
+ */
 const live = ({ page, shows }: RunningApp) =>
   until(
     Effect.zipWith(
@@ -229,16 +235,22 @@ e2e("reports an unavailable Coordinator and still starts a session", (place) =>
   })
 )
 
-e2e("connects to the Agent Manager that is already running, and starts no other", (place) =>
+e2e("connects to the services that are already running, and starts no others", (place) =>
   Effect.gen(function* () {
     const first = yield* openApp(place)
     yield* live(first)
+    // Its Coordinator too, so that none of the first app's is still starting.
+    assert.strictEqual((yield* coordinatorLive(place)).status, "ok")
+    const coordinators = yield* coordinatorsAt(place)
+    assert.lengthOf(coordinators, 1)
     yield* attempt("quit the app", () => first.app.close())
     const listening = logOf(place).split("Listening on").length
 
     const second = yield* openApp(place)
     yield* live(second)
     assert.strictEqual(logOf(place).split("Listening on").length, listening)
+    assert.strictEqual((yield* coordinatorLive(place)).status, "ok")
+    assert.deepStrictEqual(yield* coordinatorsAt(place), coordinators)
   })
 )
 

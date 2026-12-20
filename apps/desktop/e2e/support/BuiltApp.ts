@@ -176,6 +176,22 @@ export const connectCoordinator = Effect.fn("connectCoordinator")(function* (pla
   return Context.get(built, CoordinatorClient)
 })
 
+/**
+ * Once the Coordinator that the app started proves its token and answers
+ * `Health`. An app that quits before then leaves it starting, and an app opened
+ * next starts one of its own: the first can then come up after the test has
+ * stopped the second.
+ */
+export const coordinatorLive = Effect.fn("coordinatorLive")(function* (place: Place) {
+  // It writes the token once it holds its database, before it serves.
+  yield* until(
+    Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+  )
+  // Calls wait for the first connection, while it comes up.
+  const coordinator = yield* connectCoordinator(place)
+  return yield* coordinator.Health()
+})
+
 /** A Coordinator row persisted by the renderer through its collection wrapper. */
 export const cachedRow = (place: Place, collection: string, key: string) =>
   Effect.sync(() => {
