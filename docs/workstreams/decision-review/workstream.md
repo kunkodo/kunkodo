@@ -43,7 +43,7 @@ Settled at the start, and approved in 0007:
   and the sessions' pending permission requests and questions: 0005.
 - **Events to the agent.** A typed event the Agent Manager delivers as an XML
   element, shown as its own card; dispute and supersede first, subscriptions in
-  epic 5: 0006.
+  epic 5: 0006, superseded by 0031.
 
 Recorded as the epic goes, for the operator's review at the end:
 
@@ -109,6 +109,9 @@ Settled with the operator during the epic:
   appended system prompt in every session, Codex's developer message when its
   driver starts a thread; none in the MCP server's instructions. Supersedes
   workstream-coordinator-core 0028, whose policy stands; approved in 0030: 0029.
+- **Events to the agent, restated.** 0006 as it was, its trust rule now in the
+  session's guidance (0029) rather than the MCP server's instructions.
+  Supersedes 0006; approved in 0032: 0031.
 
 ## Steps
 
