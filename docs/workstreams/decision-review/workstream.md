@@ -170,6 +170,11 @@ Settled with the operator during the epic:
 
 ## Left to later epics
 
+- **Two Codex live tests are intermittent.** In epic 4's live run, Codex once
+  asked for a permission the note test did not expect, and once did not repeat a
+  question's answer; each passed on every rerun (three and two). Epic 3 saw the
+  first once in six runs. Capture the unexpected request in the test's failure
+  message to find out what Codex asks for.
 - **A "capturing" state for a session:** after a turn that wrote decisions, the
   snapshot is taken under the session's lock, so the session shows running and a
   prompt, cancel or close waits until it is captured (up to the snapshot's 30 s
