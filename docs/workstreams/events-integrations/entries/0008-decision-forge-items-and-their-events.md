@@ -7,7 +7,8 @@ author: { type: agent, name: mAAdclanKKer }
 session:
   {
     id: 72e062a6-961b-488b-9789-168d5b0062c7,
-    thread: "mcp:launch:f3e1cb91f49a3bae371788e4672a012ef20c63752fedc0d00c4556283700aeed"
+    thread: "mcp:launch:f3e1cb91f49a3bae371788e4672a012ef20c63752fedc0d00c4556283700aeed",
+    turn: 5
   }
 authority: own-call
 needs_review: true
