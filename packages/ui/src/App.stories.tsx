@@ -540,7 +540,7 @@ export const CoordinatorUnavailable = meta.story({
     } satisfies Partial<AppParameters>
   },
   async play({ canvas, loaded }) {
-    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    const sidebar = await canvas.findByRole("complementary", { name: "Projects and sessions" })
     await within(sidebar).findByRole("link", { name: coreWorkstream.title }, { timeout: 5000 })
     loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
     await waitFor(() =>
