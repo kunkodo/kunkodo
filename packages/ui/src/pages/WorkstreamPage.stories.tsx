@@ -1,9 +1,13 @@
-import type { CoordinatorClient } from "@kunkodo/client"
+import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
 import { type Link, makeLink, StoreError } from "@kunkodo/protocol"
 import { Effect } from "effect"
+import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
-import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
+import { AppContextProvider } from "../AppContext.tsx"
+import { useInbox } from "../hooks/useInbox.ts"
+import { appStory, loadedApp, type AppParameters, type LoadedApp } from "../test/appStory.tsx"
+import { settable } from "../test/fakeClient.ts"
 import { type FakeCoordinatorOptions, holdReplies, loseReplies } from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
@@ -85,6 +89,56 @@ export const Loaded = meta.story({
     await within(attached).findByRole("link", { name: /Build the store/ })
   }
 })
+
+function InboxCount() {
+  const { count, entryStatus, ready } = useInbox()
+  return (
+    <output aria-label="Inbox count">
+      {count}, {entryStatus}, {ready ? "ready" : "cached"}
+    </output>
+  )
+}
+
+function InboxFeedProbe({ app }: { readonly app: LoadedApp }) {
+  const coordinator = app.client.coordinator!
+  const [entryState] = useState(() =>
+    settable({ ...coordinator.entryState.getSnapshot(), status: "live" as FeedStatus })
+  )
+  const client = { ...app.client, coordinator: { ...coordinator, entryState: entryState.store } }
+  return (
+    <AppContextProvider value={{ client, config: app.host.config }}>
+      <InboxCount />
+      <button
+        type="button"
+        onClick={() => entryState.set({ ...entryState.store.getSnapshot(), status: "retrying" })}
+      >
+        Disconnect entry feed
+      </button>
+    </AppContextProvider>
+  )
+}
+
+Loaded.test(
+  "marks the inbox count as cached when the entry feed disconnects",
+  {
+    ...noSnapshot,
+    render: (_, { loaded }) => {
+      const app = loadedApp(loaded)
+      return (
+        <>
+          {app.element}
+          <InboxFeedProbe app={app} />
+        </>
+      )
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const count = canvas.getByRole("status", { name: "Inbox count" })
+    await waitFor(() => expect(count).toHaveTextContent("1, live, ready"))
+    await userEvent.click(canvas.getByRole("button", { name: "Disconnect entry feed" }))
+    await waitFor(() => expect(count).toHaveTextContent("1, retrying, cached"))
+  }
+)
 
 Loaded.test(
   "shows each decision's status, what supersedes it, and its session and turn",

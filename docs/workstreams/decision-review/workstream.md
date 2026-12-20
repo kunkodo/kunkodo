@@ -67,14 +67,14 @@ Recorded as the epic goes, for the operator's review at the end:
   and never cut, its origin on the `user_message` (0014).
 - **The trust rule.** In the MCP server's instructions and Claude's appended
   system prompt; for Codex as a developer message before its first event (0015).
-- **Client decision writes.** One pending action per review, field validation
-  for decisions, and exact retries (0016).
+- **Client decision writes.** One pending action per review, field validation,
+  and exact receipt recovery when the entry feed returns (0016).
 - **Inbox projection.** Report intervals and session requests from the existing
   feeds, with a count for the sidebar and dock badge (0017).
 - **Client event delivery.** After commit confirmation, one keyed event per
   affected decision, with an independent retry and transcript row (0018).
-- **Checker settings.** Client-keyed saves of changed fields, applied in order
-  while newer edits keep precedence (0019).
+- **Checker settings.** Client-keyed saves of changed fields, sent in order with
+  a reply timeout and the last confirmed settings kept visible (0019).
 
 ## Steps
 
@@ -121,6 +121,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Delivery across a client restart.** An in-flight event or one waiting for
   confirmation or retry lives in the app's memory (0018). Epic 5's subscriptions
   can own delivery outside the window.
+- **Undeclared findings in the inbox.** Give them an inbox item of their own
+  even when the report has no decisions to review, with a way to dismiss it
+  (0017).
 
 ## Left to later epics
 

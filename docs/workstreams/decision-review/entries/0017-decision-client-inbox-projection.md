@@ -30,10 +30,16 @@ naming the report. Decisions still waiting for a report appear together under
 their session in that workstream. The latest report or unreported decision in
 the log gives the item its place.
 
-The current session list provides one link per open session with pending
-permission requests or questions, with both counts on its summary. The total
-counts inbox items. A separate count of decision groups can be added to the
-existing dock badge without counting those session links again.
+The current session list provides one link per open session that the badge
+counts as needing input. Pending permission requests, pending questions and the
+session's `requires_action` state each qualify. The total counts inbox items. A
+separate count of decision groups can be added to the existing dock badge
+alongside its session count. The inbox exposes the entry feed status so a page
+can identify counts based on cached rows while the feed catches up.
+
+Undeclared findings are visible in a report's inbox item when it has decisions
+to review and on the workstream page in step 5. Giving undeclared findings their
+own dismissible inbox items is in the backlog.
 
 ## Options rejected
 

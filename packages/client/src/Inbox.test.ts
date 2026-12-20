@@ -100,16 +100,37 @@ it("groups open reasons by report interval and keeps subsequent decisions under 
   ])
 })
 
-it("counts one link per session with permission or question requests, excluding closed sessions", () => {
+it("counts one link per session needing input, including a state-only request", () => {
+  const closed = SessionId.make("01a28001-0000-7000-8000-000000000003")
   const projection = inbox(
     [row(1, decision(true))],
     [
       { ...summary, pendingPermissions: 2, pendingQuestions: 1 },
-      { ...summary, id: otherSession, pendingQuestions: 4, closedAt: 2 }
+      { ...summary, id: otherSession, state: "requires_action" },
+      { ...summary, id: closed, state: "requires_action", pendingQuestions: 4, closedAt: 2 }
     ]
   )
-  expect(projection).toMatchObject({ count: 2, decisionCount: 1 })
+  expect(projection).toMatchObject({ count: 3, decisionCount: 1 })
   expect(projection.requests).toMatchObject([
-    { type: "session-input", sessionId, session: { pendingPermissions: 2, pendingQuestions: 1 } }
+    { type: "session-input", sessionId, session: { pendingPermissions: 2, pendingQuestions: 1 } },
+    {
+      type: "session-input",
+      sessionId: otherSession,
+      session: { pendingPermissions: 0, pendingQuestions: 0 }
+    }
+  ])
+})
+
+it("includes undeclared findings only when their report has a decision to review", () => {
+  const report = row(2, { type: "report", text: "Changes" })
+  const check = row(3, {
+    type: "check",
+    reportId: report.id,
+    results: [],
+    undeclared: "New dependency"
+  })
+  expect(inbox([row(1, decision(false)), report, check], []).decisions).toEqual([])
+  expect(inbox([row(1, decision(true)), report, check], []).decisions).toMatchObject([
+    { report, checks: [check] }
   ])
 })

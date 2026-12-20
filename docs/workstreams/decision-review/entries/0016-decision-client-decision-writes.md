@@ -27,9 +27,11 @@ single-decision review calls the batch action with one target. It sends an event
 only when the caller supplies the choice, since existing callers have no
 checkbox. The client retains the submitted fields and the "Tell the agent"
 choice under that key. Retry reuses both. The write settles against its
-immutable entry and cursor. A lost answer can be resolved by retry. When a
-receipt is known, the same entry can settle the shared action if it arrives
-later.
+immutable entry and cursor. When the entry feed becomes live again, the client
+retries writes without receipts using their original submissions. It makes one
+automatic attempt per return to live. A known receipt can settle against its
+entry when the row arrives later. A definite refusal of a write without a
+receipt marks it failed, and the engineer can dismiss a failed write.
 
 An engineer's decision uses the payload schema for person writes. The client
 supplies the required empty text and lists, sets its review flag to false, and

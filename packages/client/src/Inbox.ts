@@ -105,13 +105,16 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
   return items.toSorted((a, b) => b.cursor - a.cursor)
 }
 
+/** The session list's badge and the inbox count the same open sessions. */
+export const sessionNeedsInput = (session: SessionSummary): boolean =>
+  session.closedAt === undefined &&
+  (session.state === "requires_action" ||
+    session.pendingPermissions > 0 ||
+    session.pendingQuestions > 0)
+
 export function sessionInbox(sessions: Iterable<SessionSummary>): readonly SessionInboxItem[] {
   return Array.from(sessions)
-    .filter(
-      (session) =>
-        session.closedAt === undefined &&
-        (session.pendingPermissions > 0 || session.pendingQuestions > 0)
-    )
+    .filter(sessionNeedsInput)
     .toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     .map((session) => ({ id: session.id, type: "session-input", sessionId: session.id, session }))
 }

@@ -1,3 +1,4 @@
+import { sessionNeedsInput } from "@kunkodo/client"
 import type { Project, SessionSummary } from "@kunkodo/protocol"
 
 /**
@@ -13,12 +14,7 @@ export type Activity = "working" | "needs-input" | "idle" | "closed"
  */
 export const activityOf = (session: SessionSummary): Activity => {
   if (session.closedAt !== undefined) return "closed"
-  if (
-    session.state === "requires_action" ||
-    session.pendingPermissions > 0 ||
-    session.pendingQuestions > 0
-  )
-    return "needs-input"
+  if (sessionNeedsInput(session)) return "needs-input"
   if (session.state === "running") return "working"
   return "idle"
 }

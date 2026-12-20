@@ -32,9 +32,10 @@ a checker.
 The event key is a bounded digest of the source write key, the committed entry
 id and the affected decision id. A retry of the event uses the exact event and
 key even if its first reply was lost. The Agent Manager's receipt confirms its
-durable queue entry. Delivery failures and unconfirmed replies have a state and
-retry of their own. The original decision write remains confirmed. Both action
-stores live for the life of the client.
+durable queue entry. The client validates the event request before delivery. An
+encoding error fails before dispatch. Delivery failures and unconfirmed replies
+have a state and retry of their own. The original decision write remains
+confirmed.
 
 A prompt whose origin carries an event folds to a transcript row with the
 structured event and the same message id. The waiting queue continues to use

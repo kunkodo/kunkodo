@@ -94,11 +94,11 @@ export function checkerSettingsClient(
             ? { ...previous, cause: reply.cause }
             : reply
         const current = state.view.getSnapshot()
-        if (current.save?.input === input) {
+        if (save.status === "confirmed" || current.save?.input === input) {
           state.set({
             ...current,
             ...(save.status === "confirmed" ? { settings: save.settings } : {}),
-            save
+            ...(current.save?.input === input ? { save } : {})
           })
         }
         return save

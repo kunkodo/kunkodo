@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
   EntryId,
+  type AgentEvent,
   WorkstreamId,
   SessionClosed,
   SessionNotFound,
@@ -39,6 +40,45 @@ const coordinator = { url: "ws://127.0.0.1:7430/rpc/client", token: Redacted.mak
 const withoutCoordinator = () =>
   // @ts-expect-error: a client with no Coordinator is not one any host makes
   createClient({ url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake") })
+
+it.effect("times out a hung checker settings save so the queued save can proceed", () =>
+  Effect.gen(function* () {
+    const patches: unknown[] = []
+    const { client } = yield* fakeManager({
+      SetCheckerSettings: (change) => {
+        patches.push(change)
+        return change.enabled ? Effect.never : Effect.succeed({ enabled: false, rules: "Next" })
+      }
+    })
+    const first = yield* Effect.forkChild(
+      Effect.tryPromise(() =>
+        client.setCheckerSettings({
+          idempotencyKey: "hung",
+          change: { enabled: true }
+        })
+      )
+    )
+    yield* until(() => patches.length === 1)
+    const second = yield* Effect.forkChild(
+      Effect.tryPromise(() =>
+        client.setCheckerSettings({
+          idempotencyKey: "next",
+          change: { rules: "Next" }
+        })
+      )
+    )
+    yield* until(() => client.checkerSettings.getSnapshot().save?.input.idempotencyKey === "next")
+    assert.deepStrictEqual(patches, [{ enabled: true }])
+    yield* TestClock.adjust("15 seconds")
+    yield* until(() => patches.length === 2)
+    assert.deepInclude(yield* Fiber.join(first), { status: "sent-but-unconfirmed" })
+    assert.deepInclude(yield* Fiber.join(second), { status: "confirmed" })
+    assert.deepStrictEqual(client.checkerSettings.getSnapshot().settings, {
+      enabled: false,
+      rules: "Next"
+    })
+  })
+)
 
 describe("session feeds", () => {
   it.effect("shares a live session until cleanup and replays a fresh view on the next visit", () =>
@@ -1304,8 +1344,130 @@ const listReady = (storeId: string): SessionListUpdate => ({
   cursor: { storeId, revision: 1 }
 })
 
+/** Let the real collection keep its rows, but supply the old format on reload. */
+function withLegacyCheckpoint(id: string, checkpoint: () => unknown): WrapCollection {
+  return (options) => ({
+    ...options,
+    sync: {
+      ...options.sync,
+      sync(params) {
+        const metadata = params.metadata
+        if (options.id !== id || metadata === undefined) return options.sync.sync(params)
+        return options.sync.sync({
+          ...params,
+          metadata: {
+            ...metadata,
+            collection: {
+              ...metadata.collection,
+              get: (key) =>
+                (key === "kunkodo.position" ? checkpoint() : undefined) ??
+                metadata.collection.get(key)
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
 describe("resuming a collection", () => {
   const notice = event(2, { sessionUpdate: "notice", severity: "info", title: "Saved" })
+
+  it.effect("replays a legacy session list once to recover the checker role", () =>
+    Effect.gen(function* () {
+      const cursor = { storeId: "a", revision: 1 }
+      const requests: Array<SessionListCursor | undefined> = []
+      const checker = {
+        reportId: EntryId.make("01960000-1111-7111-8111-111111111115"),
+        reportingSessionId: SessionId.make("01960000-1111-7111-8111-111111111119"),
+        workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111116")
+      }
+      let legacy: SessionListCursor | undefined
+      let current = summary
+      const { client } = yield* fakeManager(
+        {
+          SessionListUpdates: ({ after }) => {
+            requests.push(after)
+            return Stream.concat(
+              after
+                ? Stream.succeed({ type: "caught_up", snapshot: false, cursor } as const)
+                : Stream.make(
+                    { type: "session", revision: 1, session: current } as const,
+                    listReady("a")
+                  ),
+              Stream.never
+            )
+          }
+        },
+        withLegacyCheckpoint("sessions", () => legacy)
+      )
+      yield* Effect.tryPromise(() => client.sessions.preload())
+      assert.isUndefined(client.sessions.get(sessionId)?.checker)
+      legacy = cursor
+      current = { ...summary, checker }
+      yield* Effect.tryPromise(() => client.sessions.reload())
+      assert.deepStrictEqual(client.sessions.get(sessionId)?.checker, checker)
+      legacy = undefined
+      yield* Effect.tryPromise(() => client.sessions.reload())
+      assert.deepStrictEqual(requests, [undefined, undefined, cursor])
+      assert.deepStrictEqual(client.sessions.get(sessionId)?.checker, checker)
+    })
+  )
+
+  it.effect("replays a legacy transcript once to recover an event origin", () =>
+    Effect.gen(function* () {
+      const cursors: number[] = []
+      const prompt = {
+        sessionUpdate: "user_message",
+        messageId: userId,
+        content: [text("Review")]
+      } as const
+      const dispute: AgentEvent = {
+        type: "decision_disputed",
+        workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111116"),
+        decisionId: EntryId.make("01960000-1111-7111-8111-111111111115"),
+        author: { type: "person", name: "Engineer" },
+        reason: "Review"
+      }
+      let legacy = false
+      const { session } = yield* fakeManager(
+        {
+          SessionListUpdates: () => Stream.concat(Stream.succeed(listReady("a")), Stream.never),
+          GetSession: () => Effect.succeed({ ...summary, headCursor: 2 }),
+          SessionUpdates: ({ afterCursor = 0 }) => {
+            cursors.push(afterCursor)
+            const update = legacy
+              ? { ...prompt, origin: { type: "event", event: dispute } as const }
+              : prompt
+            return Stream.concat(
+              Stream.fromIterable([event(1, update), event(2, idle)].slice(afterCursor)),
+              Stream.never
+            )
+          }
+        },
+        withLegacyCheckpoint("transcript:" + sessionId, () =>
+          legacy
+            ? { storeId: "a", cursor: 2, head: 2, status: { state: "idle", plans: {} } }
+            : undefined
+        )
+      )
+      yield* Effect.tryPromise(() => session.entries.preload())
+      assert.isFalse([...session.entries.values()].some((row) => row.type === "event"))
+      legacy = true
+      yield* Effect.tryPromise(() => session.entries.reload())
+      assert.deepInclude(
+        [...session.entries.values()].find((row) => row.type === "event"),
+        {
+          event: dispute,
+          messageId: userId
+        }
+      )
+      legacy = false
+      yield* Effect.tryPromise(() => session.entries.reload())
+      yield* until(() => cursors.length === 3)
+      assert.deepStrictEqual(cursors, [0, 0, 2])
+    })
+  )
 
   it.effect("restarts a cleaned-up list when a transcript is opened", () =>
     Effect.gen(function* () {

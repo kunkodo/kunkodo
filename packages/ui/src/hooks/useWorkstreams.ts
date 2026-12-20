@@ -1,6 +1,7 @@
 import {
   type AttachmentRow,
   type EntryRow,
+  type FeedStatus,
   type WorkstreamAction,
   type WorkstreamRow,
   withPendingMembership,
@@ -26,6 +27,8 @@ const none: ReadonlyArray<never> = []
 
 /** The page's client of the Workstream Coordinator: every host gives one (0027). */
 export const useCoordinator = () => useApp().client.coordinator
+
+export const useEntryFeedStatus = (): FeedStatus => useStore(useCoordinator().entryState).status
 
 /** Why an action waits while the Coordinator's feeds catch up: they confirm every write. */
 export const coordinatorCatchingUp = "Waiting for the Workstream Coordinator's record to catch up."
@@ -90,7 +93,7 @@ export const useWorkstreams = (): {
 export const useWorkstreamHistory = (workstreamId: WorkstreamId) => {
   const coordinator = useCoordinator()
   const { data } = useLiveQuery(() => coordinator.entries)
-  const { status } = useStore(coordinator.entryState)
+  const status = useEntryFeedStatus()
   const history = useMemo(
     () => workstreamHistory(workstreamId, (data as ReadonlyArray<EntryRow> | undefined) ?? none),
     [workstreamId, data]

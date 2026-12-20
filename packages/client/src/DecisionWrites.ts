@@ -86,7 +86,7 @@ export interface WrittenDecisionEntry {
   readonly cursor: number
 }
 
-/** A transport loss has no receipt. It can be retried under the same key. */
+/** Only an exact retry under the same key can recover a missing receipt. */
 export type DecisionWriteResult =
   | (WrittenDecisionEntry & { readonly confirmation: "confirmed" | "sent-but-unconfirmed" })
   | {

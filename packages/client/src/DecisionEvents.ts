@@ -1,5 +1,6 @@
 import {
   type AgentEventInput,
+  ClientManagerRpcs,
   type Entry,
   type EntryId,
   type Session,
@@ -66,6 +67,9 @@ const closed = Schema.is(SessionClosed)
 const checker = Schema.is(SessionIsChecker)
 const missing = Schema.is(SessionNotFound)
 const storeError = Schema.is(StoreError)
+const encodeRequest = Schema.encodeUnknownSync(
+  ClientManagerRpcs.requests.get("SendEvent")!.payloadSchema
+)
 
 function events(entry: Entry): readonly AgentEventInput[] {
   const { body, author, workstreamId } = entry
@@ -139,7 +143,9 @@ export function decisionEvents(
         if (reason) return skipped(reason)
         const idempotencyKey = await eventKey(writeKey, record.entryId, event.decisionId)
         if (!active) return skipped("manager-unavailable")
-        record.request = { sessionId, event, idempotencyKey }
+        const request = { sessionId, event, idempotencyKey }
+        encodeRequest(request)
+        record.request = request
       }
       // A retry can retrieve an already logged event even after closure.
       sent = true

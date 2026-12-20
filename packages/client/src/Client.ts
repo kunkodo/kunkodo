@@ -100,8 +100,8 @@ interface Position {
   readonly inFlight: readonly TranscriptEntry[]
 }
 
-/** How long an accepted action waits for its own update to show. */
-const confirmationTimeout = "15 seconds"
+/** The transcript confirmation wait and the checker settings save limit. */
+const actionTimeout = "15 seconds"
 
 // The cache holds decoded values, including the protocol's open unions.
 // Version 2 folds event-origin prompts into event rows. Replay earlier
@@ -414,7 +414,7 @@ function sessionView(
       // or the timer interrupted.
       const unconfirmed = () => confirmation.resolve("sent-but-unconfirmed")
       runtime
-        .runPromise(Effect.sleep(confirmationTimeout), { signal: timer.signal })
+        .runPromise(Effect.sleep(actionTimeout), { signal: timer.signal })
         .then(unconfirmed, unconfirmed)
       return { ...answer, confirmation: await confirmation.promise }
     } catch (cause) {
@@ -541,7 +541,7 @@ export function clientFromRuntime(
   return {
     ...checkerSettingsClient(
       (signal) => call((rpc) => rpc.GetCheckerSettings({}), signal),
-      (change) => call((rpc) => rpc.SetCheckerSettings(change))
+      (change) => call((rpc) => rpc.SetCheckerSettings(change).pipe(Effect.timeout(actionTimeout)))
     ),
     sendEvent: (input: Input<"SendEvent">) => call((rpc) => rpc.SendEvent(input)),
     projects: projects.collection,

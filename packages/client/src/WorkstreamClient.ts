@@ -263,35 +263,49 @@ export function workstreamClientFromRuntime(
     readonly submission: DecisionSubmission
     state: DecisionWriteState
     result?: Promise<DecisionWriteResult>
+    generation?: number
   }
   const writes = new Map<string, DecisionAttempt>()
   const decisionWrites = store<readonly DecisionWriteState[]>([])
   const publishWrites = () =>
     decisionWrites.set(Array.from(writes.values(), (write) => write.state))
-  const awaitingEntry = new Set<DecisionAttempt>()
+  const unconfirmedWrites = new Set<DecisionAttempt>()
+  let entryLive = false
+  let entryGeneration = 0
   const confirmWrite = (write: DecisionAttempt, answer: WrittenDecisionEntry) => {
-    awaitingEntry.delete(write)
+    unconfirmedWrites.delete(write)
     write.state = { ...write.submission, status: "confirmed", answer }
     publishWrites()
     events.notify(write.submission, answer.entry)
   }
-  const confirmLateEntries = () => {
+  const reconcileWrites = () => {
     const { status, position } = entries.state.getSnapshot()
     if (status !== "live") return
-    for (const write of awaitingEntry) {
+    for (const write of unconfirmedWrites) {
       const state = write.state
-      if (
-        state.status === "sent-but-unconfirmed" &&
-        state.answer &&
-        showsEntry(state.answer, position?.last.cursor ?? 0)
-      ) {
-        confirmWrite(write, state.answer)
+      if (state.status !== "sent-but-unconfirmed") continue
+      if (state.answer) {
+        if (showsEntry(state.answer, position?.last.cursor ?? 0)) confirmWrite(write, state.answer)
+      } else if (write.generation !== entryGeneration) {
+        // Request the receipt once per live feed. A later row alone cannot
+        // identify this write, and another lost reply must not spin retries.
+        void dispatch(write).catch(() => {
+          // dispatch records the refusal for the engineer to see.
+        })
       }
     }
   }
 
+  const onEntryStateChange = () => {
+    const live = entries.state.getSnapshot().status === "live"
+    if (live && !entryLive) entryGeneration++
+    entryLive = live
+    reconcileWrites()
+  }
+
   function dispatch(write: DecisionAttempt) {
-    awaitingEntry.delete(write)
+    unconfirmedWrites.delete(write)
+    write.generation = entryGeneration
     const previous = write.state
     const { submission } = write
     write.state = { ...submission, status: "sending" }
@@ -303,16 +317,16 @@ export function workstreamClientFromRuntime(
           if (answer.confirmation === "confirmed") confirmWrite(write, answer)
           else {
             write.state = { ...submission, status: "sent-but-unconfirmed", answer }
-            awaitingEntry.add(write)
+            unconfirmedWrites.add(write)
             publishWrites()
-            confirmLateEntries()
+            reconcileWrites()
           }
           return answer
         },
         (cause: unknown) => {
-          if (previous.status === "sent-but-unconfirmed") {
+          const rejected = cause instanceof WorkstreamActionFailed && cause.outcome === "rejected"
+          if (previous.status === "sent-but-unconfirmed" && (previous.answer || !rejected)) {
             write.state = { ...previous, cause }
-            if (previous.answer) awaitingEntry.add(write)
           } else if (
             cause instanceof WorkstreamActionFailed &&
             cause.outcome === "reply-unconfirmed"
@@ -323,8 +337,9 @@ export function workstreamClientFromRuntime(
             publishWrites()
             throw cause
           }
+          unconfirmedWrites.add(write)
           publishWrites()
-          confirmLateEntries()
+          reconcileWrites()
           const receipt = previous.status === "sent-but-unconfirmed" ? previous.answer : undefined
           return receipt
             ? { ...receipt, confirmation: "sent-but-unconfirmed" as const }
@@ -385,6 +400,11 @@ export function workstreamClientFromRuntime(
       const write = writes.get(key)
       return write && retryWrite(write)
     },
+    dismissDecisionWrite(key: string) {
+      if (writes.get(key)?.state.status !== "failed") return
+      writes.delete(key)
+      publishWrites()
+    },
     retryDecisionEvent: events.retry,
     history: (workstreamId: WorkstreamId) =>
       workstreamHistory(workstreamId, entries.collection.values()),
@@ -420,7 +440,8 @@ export function workstreamClientFromRuntime(
     start() {
       if (subscriptions.length > 0) return
       events.start()
-      unwatchEntries = entries.state.subscribe(confirmLateEntries)
+      unwatchEntries = entries.state.subscribe(onEntryStateChange)
+      onEntryStateChange()
       // Keep these app-wide projections live when the engineer changes pages.
       subscriptions = [
         workstreams.collection.subscribeChanges(() => {}),
@@ -432,6 +453,7 @@ export function workstreamClientFromRuntime(
       events.stop()
       unwatchEntries?.()
       unwatchEntries = undefined
+      entryLive = false
       for (const subscription of subscriptions) subscription.unsubscribe()
       subscriptions = []
       await Promise.all(feeds.map(({ collection }) => collection.cleanup()))

@@ -24,10 +24,12 @@ links:
 The client reads the Agent Manager's checker settings and sends a patch of the
 fields the engineer changed. A null agent or model resets that field to the
 reporting session's preference. Each save has a client-local key and a snapshot
-of that patch. Saves are sent in order, and only the current save can update the
-displayed record. A read overtaken by a save or a newer read has no effect.
-Retry is available for the current failed or unconfirmed save and sends the
-saved patch. The form owns its draft.
+of that patch. Saves are sent in order, and each confirmed reply updates the
+saved settings. The latest save owns the action's status. A save waiting more
+than 15 seconds for its reply becomes unconfirmed, and the queue can proceed. A
+read overtaken by a save or a newer read has no effect. Retry is available for
+the current failed or unconfirmed save and sends the saved patch. The form owns
+its draft.
 
 ## Options rejected
 
