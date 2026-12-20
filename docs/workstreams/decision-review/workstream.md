@@ -75,6 +75,21 @@ Recorded as the epic goes, for the operator's review at the end:
   affected decision, with an independent retry and transcript row (0018).
 - **Checker settings.** Client-keyed saves of changed fields, sent in order with
   a reply timeout and the last confirmed settings kept visible (0019).
+- **The inbox page.** One item per report with its checks, decisions selected by
+  default, the count in the sidebar marked while it is as last read, and the
+  dock badge and notices counting decision items from the live log (0020).
+- **Review in the app.** One review form for a decision or a selection, with a
+  comment and "Tell the agent" for disputes; each decision's review and event
+  states from the client's keyed state, with Retry and Dismiss (0021).
+- **The decision form.** The engineer's decisions and supersedes, a draft kept
+  per workstream and closed only if unchanged, and field problems in words
+  (0022).
+- **Checks, events and checkers shown.** Checks in the log and the inbox, review
+  reasons per decision, the event card in the chat, and checker sessions marked
+  (0023).
+- **The checker's settings form.** Only edited fields saved, the model reset
+  with the agent; a store error during a write's recovery stays unconfirmed
+  (0024).
 
 ## Steps
 
@@ -121,6 +136,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Delivery across a client restart.** An in-flight event or one waiting for
   confirmation or retry lives in the app's memory (0018). Epic 5's subscriptions
   can own delivery outside the window.
+- **Opening the inbox from a notice.** A notice of an inbox item brings the
+  window forward; opening the inbox needs a page target in the host's notice
+  contract beside the session one (0020).
 - **Undeclared findings in the inbox.** Give them an inbox item of their own
   even when the report has no decisions to review, with a way to dismiss it
   (0017).
