@@ -78,6 +78,7 @@ export interface AcceptedPrompt {
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
 export interface DispatchedPrompt extends AcceptedPrompt {
+  readonly origin?: PromptOrigin
   readonly envelope: SessionUpdateEnvelope
 }
 
@@ -474,7 +475,12 @@ export class UpdateLog extends Context.Service<
               { sessionUpdate: "state_update", state: "running" },
               at
             )
-            return Option.some<DispatchedPrompt>({ ...toPrompt(prompt.value), envelope })
+            const { origin } = prompt.value.message
+            return Option.some<DispatchedPrompt>({
+              ...toPrompt(prompt.value),
+              ...(origin === undefined ? {} : { origin }),
+              envelope
+            })
           }
         },
         committed,

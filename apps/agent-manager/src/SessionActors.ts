@@ -48,6 +48,7 @@ import type {
   TurnEnded
 } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
+import { eventTrustRule } from "./AgentMcp.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpEndpoint } from "./KunkodoMcp.ts"
 import { McpTokens } from "./McpTokens.ts"
@@ -716,10 +717,21 @@ export const makeSessionActors = (
       agent: Agent,
       { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
     ) {
+      const event = prompt.origin?.type === "event" ? prompt.origin.event : undefined
+      // Older Codex threads kept the guidance from when they started. Give
+      // forge events the current rule in the manager's own context as well.
+      const context = [
+        agent.context,
+        event !== undefined && "author" in event && "trust" in event.author
+          ? eventTrustRule
+          : undefined
+      ]
+        .filter(Boolean)
+        .join("\n")
       const start = agent.session.startTurn({
         messageId: prompt.messageId,
         prompt: prompt.prompt,
-        ...(agent.context === undefined ? {} : { context: agent.context })
+        ...(context === "" ? {} : { context })
       })
       const accepted = yield* call(
         agent,

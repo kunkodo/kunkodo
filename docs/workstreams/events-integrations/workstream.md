@@ -62,6 +62,9 @@ Recorded as the epic goes, for the operator's review at the end:
   from a workstream; its metadata appended only when it changes; the four forge
   kinds, each with its author and trust; each change worked out by the store
   from the poller's versioned reading; the `unvouchedEvent` stamp: 0008.
+- **Delivery and subscription cleanup in the Agent Manager.** One scoped event
+  stream, durable prompt keys and delivery acknowledgements, closure
+  reconciliation, and a fresh subscribe key to follow an item again: 0009.
 
 ## Steps
 

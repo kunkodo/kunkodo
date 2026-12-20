@@ -1,5 +1,6 @@
 import {
   AgentKind,
+  PromptOrigin,
   SessionId,
   SessionWorkstreamStart,
   type StoreError,
@@ -48,6 +49,9 @@ export class McpTokens extends Context.Service<
      * prompts have been handed to its agent. Zero before the first.
      */
     turnOf(sessionId: SessionId): Effect.Effect<number, StoreError>
+    decisionTurn(
+      sessionId: SessionId
+    ): Effect.Effect<{ readonly turn: number; readonly unvouchedEvent: boolean }, StoreError>
     /**
      * How the session's start went with the Coordinator (0016): null when no
      * workstream was chosen, none for a session created without a first
@@ -102,6 +106,26 @@ export class McpTokens extends Context.Service<
           `
       })
 
+      // Prompts dispatch in cursor order, one per turn. Read the turn number and
+      // its origin together so they cannot describe different prompts.
+      const decisionTurns = SqlSchema.findOne({
+        Request: SessionId,
+        Result: Schema.Struct({
+          turn: Schema.Int,
+          origin: Schema.NullOr(Schema.fromJsonString(PromptOrigin))
+        }),
+        execute: (sessionId) =>
+          sql`
+            WITH dispatched AS (
+              SELECT cursor FROM prompts WHERE session_id = ${sessionId} AND dispatched_at IS NOT NULL
+            )
+            SELECT (SELECT COUNT(*) FROM dispatched) AS turn,
+              (SELECT update_json -> '$.origin' FROM session_updates
+                WHERE session_id = ${sessionId} AND cursor = (SELECT MAX(cursor) FROM dispatched)
+              ) AS origin
+          `
+      })
+
       const starts = SqlSchema.findOneOption({
         Request: SessionId,
         Result: Schema.Struct({
@@ -139,6 +163,23 @@ export class McpTokens extends Context.Service<
         Effect.catchTags(storeFailures("McpTokens.turnOf"))
       )
 
+      const decisionTurn = Effect.fn("McpTokens.decisionTurn")(
+        function* (sessionId: SessionId) {
+          const { turn, origin } = yield* decisionTurns(sessionId)
+          const event = origin?.type === "event" ? origin.event : undefined
+          return {
+            turn,
+            unvouchedEvent:
+              event !== undefined &&
+              "author" in event &&
+              "trust" in event.author &&
+              event.author.trust === "unvouched"
+          }
+        },
+        Effect.catchTag("NoSuchElementError", Effect.die),
+        Effect.catchTags(storeFailures("McpTokens.decisionTurn"))
+      )
+
       const startOf = Effect.fn("McpTokens.startOf")(
         function* (sessionId: SessionId) {
           return Option.map(yield* starts(sessionId), ({ start }) => start)
@@ -146,7 +187,7 @@ export class McpTokens extends Context.Service<
         Effect.catchTags(storeFailures("McpTokens.startOf"))
       )
 
-      return McpTokens.of({ issue, callerOf, turnOf, startOf })
+      return McpTokens.of({ issue, callerOf, turnOf, decisionTurn, startOf })
     })
   )
 

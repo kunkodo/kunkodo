@@ -3,6 +3,9 @@ import {
   AgentKind,
   CheckEntryInput,
   type CheckerWriteForbidden,
+  type CheckerSubscriptionForbidden,
+  type SessionClosed,
+  type SubscriptionNotFound,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   type InvalidDecisionSourceTrust,
@@ -27,6 +30,9 @@ import {
   maxListLength,
   NonEmptyMarkdown,
   SessionId,
+  Subscription,
+  SubscriptionId,
+  SubscriptionTargetInput,
   type SessionWorkstreamStart,
   sourceTrustRequired,
   Workstream,
@@ -329,6 +335,43 @@ const WriteCheck = Tool.make("write_check", {
   .annotate(Tool.Title, "Write the check of a turn")
   .annotateMerge(appends)
 
+const Subscribe = Tool.make("subscribe", {
+  ...common(),
+  description:
+    "Follow a decision or a GitHub or Gitea item in this session's workstream. Kunkodo sends its changes to this session as events.",
+  parameters: Schema.Struct({
+    target: SubscriptionTargetInput.annotate({
+      description:
+        "A decision by id, or a GitHub or Gitea pull request, issue or commit by URL. Include this session's workstream id."
+    }),
+    idempotencyKey: AgentKey.annotate({
+      description:
+        "Give a new key for each intentional subscribe, including following an item again after removal. Repeat the same key after a lost reply."
+    })
+  }),
+  success: Schema.Struct({ subscription: Subscription })
+})
+  .annotate(Tool.Title, "Follow an item")
+  .annotateMerge(appends)
+
+const Unsubscribe = Tool.make("unsubscribe", {
+  ...common(),
+  description: "End one of this session's subscriptions, by id from list_subscriptions.",
+  parameters: Schema.Struct({ subscriptionId: SubscriptionId, idempotencyKey }),
+  success: Schema.Struct({ subscription: Subscription })
+})
+  .annotate(Tool.Title, "End a subscription")
+  .annotateMerge(appends)
+
+const ListSubscriptions = Tool.make("list_subscriptions", {
+  ...common(),
+  description: "List the items this session currently follows.",
+  parameters: Tool.EmptyParams,
+  success: Schema.Struct({ subscriptions: Schema.Array(Subscription) })
+})
+  .annotate(Tool.Title, "List subscriptions")
+  .annotateMerge(readOnly)
+
 export const KunkodoTools = Toolkit.make(
   ListWorkstreams,
   GetWorkstream,
@@ -337,6 +380,9 @@ export const KunkodoTools = Toolkit.make(
   WriteReport,
   WriteDecision,
   CreateWorkstream,
+  Subscribe,
+  Unsubscribe,
+  ListSubscriptions,
   WriteCheck
 )
 
@@ -397,6 +443,9 @@ type ToolFailure =
   | KunkodoToolError
   | CoordinatorConnectionError
   | CheckerWriteForbidden
+  | CheckerSubscriptionForbidden
+  | SessionClosed
+  | SubscriptionNotFound
   | SessionNotChecker
   | WorkstreamNotFound
   | SessionNotAttached
@@ -424,7 +473,7 @@ const referenceProblems = {
 
 /** What failed, in words for the model, which gets nothing else of it. */
 const explain =
-  (writes: boolean) =>
+  (writes: boolean, subscription = false) =>
   (error: ToolFailure): KunkodoToolError => {
     const told = (message: string) => new KunkodoToolError({ message })
     switch (error._tag) {
@@ -454,13 +503,21 @@ const explain =
         return told(
           `This session is in the workstream ${error.workstreamId} already. create_workstream is only for a session in none; the engineer moves sessions.`
         )
+      case "CheckerSubscriptionForbidden":
+        return told("Checker sessions have no subscriptions.")
+      case "SessionClosed":
+        return told("This session is closed and cannot follow an item.")
+      case "SubscriptionNotFound":
+        return told(
+          "This session has no subscription with that id. Use list_subscriptions to find its subscriptions."
+        )
       case "CheckerWriteForbidden":
         return told("A checker session can only write checks.")
       case "SessionNotChecker":
         return told("Only a checker session writes checks.")
       case "InvalidDecisionReference":
         return told(
-          `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
+          `The entry ${error.entryId} ${referenceProblems[error.problem]}. ${subscription ? "Follow a decision in this session’s workstream." : "A decision supersedes only earlier decisions of the same workstream."}`
         )
       case "InvalidDecisionSourceTrust":
         return told(error.message)
@@ -479,8 +536,8 @@ const explain =
 
 const read = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
   Effect.mapError(effect, explain(false))
-const write = <A, R>(effect: Effect.Effect<A, ToolFailure, R>) =>
-  Effect.mapError(effect, explain(true))
+const write = <A, R>(effect: Effect.Effect<A, ToolFailure, R>, subscription = false) =>
+  Effect.mapError(effect, explain(true, subscription))
 
 const NewSessionWorkstream = Schema.Struct({
   title: WorkstreamTitle,
@@ -551,12 +608,18 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         const { sessionId, agent } = yield* McpCaller
         const valid = yield* checked(AgentEntryInput, entry)
         const send = Effect.gen(function* () {
-          const turn = yield* currentTurn(sessionId)
-          if (valid.type === "decision")
+          const { turn, unvouchedEvent } =
+            valid.type === "decision"
+              ? yield* tokens.decisionTurn(sessionId)
+              : { turn: yield* currentTurn(sessionId), unvouchedEvent: false }
+          if (valid.type === "decision") {
+            if (turn === 0)
+              return yield* fail("This session has had no prompt yet, so nothing is written.")
             yield* checkerStore.recordDecisionWrite({ sessionId, turn, workstreamId: id })
+          }
           return yield* coordinator.manager((client) =>
             client.WriteSessionEntry({
-              session: { id: sessionId, turn },
+              session: { id: sessionId, turn, ...(unvouchedEvent ? { unvouchedEvent } : {}) },
               agent: authorNames[agent] ?? agent,
               workstreamId: id,
               entry: valid,
@@ -596,6 +659,43 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               .startOf(sessionId)
               .pipe(Effect.orElseSucceed(() => Option.none()))
             return { workstream, noWorkstream: whyNoWorkstream(start, detachedAt) }
+          })
+        ),
+      subscribe: (input) =>
+        write(
+          Effect.gen(function* () {
+            const { sessionId, agent } = yield* McpCaller
+            const { subscription } = yield* coordinator.manager((client) =>
+              client.Subscribe({
+                sessionId,
+                agent: authorNames[agent] ?? agent,
+                target: input.target,
+                idempotencyKey: writeKey("subscribe", input)
+              })
+            )
+            return { subscription }
+          }),
+          true
+        ),
+      unsubscribe: (input) =>
+        write(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            const { subscription } = yield* coordinator.manager((client) =>
+              client.Unsubscribe({
+                sessionId,
+                subscriptionId: input.subscriptionId,
+                idempotencyKey: writeKey("unsubscribe", input)
+              })
+            )
+            return { subscription }
+          })
+        ),
+      list_subscriptions: () =>
+        read(
+          Effect.gen(function* () {
+            const { sessionId } = yield* McpCaller
+            return yield* coordinator.manager((client) => client.ListSubscriptions({ sessionId }))
           })
         ),
       write_note: (input) =>

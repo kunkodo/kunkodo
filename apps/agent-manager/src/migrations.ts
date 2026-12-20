@@ -270,5 +270,17 @@ export const migrations = Migrator.fromRecord({
         ON prompts (session_id, key_scope, idempotency_key)
         WHERE idempotency_key IS NOT NULL
     `
+  }),
+
+  // The last event handled from the Coordinator's change log.
+  "0012_coordinator_events": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE coordinator_events (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        cursor INTEGER NOT NULL CHECK (cursor >= 0)
+      ) STRICT
+    `
+    yield* sql`INSERT INTO coordinator_events (id, cursor) VALUES (1, 0)`
   })
 })

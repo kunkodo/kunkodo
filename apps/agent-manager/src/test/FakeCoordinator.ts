@@ -1,5 +1,5 @@
 import { ManagerCoordinatorRpcs } from "@kunkodo/protocol"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { type RpcGroup, RpcTest } from "effect/rpc"
 import { CoordinatorConnection, CoordinatorConnectionError } from "../CoordinatorConnection.ts"
 
@@ -27,13 +27,17 @@ export const fakeCoordinator = (
       if (handlers === undefined) {
         return CoordinatorConnection.of({
           start,
+          events: () => Stream.fail(new CoordinatorConnectionError({ step: "listener" })),
           manager: () => Effect.fail(new CoordinatorConnectionError({ step: "listener" }))
         })
       }
       const all = Object.fromEntries(
         [...ManagerCoordinatorRpcs.requests.keys()].map((tag) => [
           tag,
-          (handlers as Record<string, unknown>)[tag] ?? notFaked(tag)
+          (handlers as Record<string, unknown>)[tag] ??
+            (tag === "EndSessionSubscriptions"
+              ? () => Effect.succeed({ subscriptions: [], cursor: null })
+              : notFaked(tag))
         ])
       ) as RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ManagerCoordinatorRpcs>>
       // The handlers need nothing: the fakes are plain effects.
@@ -43,6 +47,13 @@ export const fakeCoordinator = (
       const client = yield* RpcTest.makeClient(ManagerCoordinatorRpcs).pipe(
         Effect.provide(handlerLayer)
       )
-      return CoordinatorConnection.of({ start, manager: (use) => use(client) as never })
+      return CoordinatorConnection.of({
+        start,
+        manager: (use) => use(client) as never,
+        events: (afterCursor, connected) =>
+          handlers.Events === undefined
+            ? Stream.never
+            : Stream.unwrap(Effect.as(connected, client.Events({ afterCursor })))
+      })
     })
   )

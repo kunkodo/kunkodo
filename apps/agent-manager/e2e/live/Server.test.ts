@@ -27,7 +27,8 @@ import {
   makeServers,
   somePort,
   temporaryFolder,
-  textOf
+  textOf,
+  until
 } from "../support/BuiltServer.ts"
 import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
@@ -595,4 +596,237 @@ describe.concurrent("the built server's events, with the installed agents", () =
         if (forget) yield* forget
       })
     )
+})
+
+// The suite's built Coordinator uses a test data directory. These decisions
+// and reviews exercise the stream without a forge or a forge account.
+const following = Effect.fnUntraced(function* ({
+  agent,
+  model,
+  records
+}: Pick<Journey, "agent" | "model" | "records">) {
+  const folder = yield* temporaryFolder(outsideTemp)
+  const { cover, forget } = yield* records
+  const ending = yield* endingSession(agent)
+  const { path } = makeRepository(join(folder, "project"))
+  const port = somePort()
+  const environment = {
+    ...process.env,
+    KUNKODO_COORDINATOR_PORT: String(port),
+    KUNKODO_AGENT_IDLE_TIMEOUT: "2 seconds"
+  }
+  const coordinatorServer = yield* makeServers(
+    folder,
+    environment,
+    "workstream-coordinator"
+  ).startOn(port)
+  const coordinator = yield* connectCoordinator(coordinatorServer)
+  const server = yield* makeServers(folder, environment).start
+  const client = yield* connect(server)
+  const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+  const { workstream } = yield* coordinator.CreateWorkstream({
+    title: "Live subscriptions",
+    idempotencyKey: "workstream"
+  })
+  const { entry: decision } = yield* coordinator.WriteEntry({
+    workstreamId: workstream.id,
+    entry: {
+      type: "decision",
+      choice: "Follow this decision.",
+      optionsRejected: "",
+      rationale: "Exercise event delivery.",
+      authority: "own-call",
+      needsReview: false,
+      links: [],
+      supersedes: []
+    },
+    idempotencyKey: "decision"
+  })
+  const session = yield* client.CreateSession({
+    projectId,
+    agent,
+    model,
+    firstPrompt: {
+      prompt: text(
+        "Use no tools. If Kunkodo later sends a dispute with a code, reply with just that code. For now reply with just ok."
+      ),
+      idempotencyKey: "following",
+      workstream: { type: "existing", workstreamId: workstream.id }
+    }
+  })
+  const { id: sessionId, checkout } = session
+  assert(checkout.type === "worktree")
+  ending.cover(sessionId)
+  cover(checkout.path)
+  assert.isTrue(session.workstream?.type === "attached", "the session is in no workstream")
+  const ready = (yield* followQuietly(client, sessionId, 0, isEnd)).at(-1)
+  assert(ready !== undefined)
+  const target = { type: "decision", workstreamId: workstream.id, decisionId: decision.id } as const
+  const clean = Effect.gen(function* () {
+    yield* client.CloseSession({ sessionId })
+    yield* client.RemoveSessionWorktree({ sessionId })
+    yield* client.RemoveProject({ projectId })
+    server.signal("SIGINT")
+    yield* server.exited
+    coordinatorServer.signal("SIGINT")
+    yield* coordinatorServer.exited
+    assertNoProcesses(runningIn(folder))
+    if (forget) yield* forget
+  })
+  return { client, coordinator, sessionId, target, ready, clean, checkout }
+})
+
+/** Allows the one expected write, or rejects the call and fails the test. */
+const allowWrite = Effect.fnUntraced(function* (
+  client: Client,
+  sessionId: SessionId,
+  afterCursor: number,
+  tool: string,
+  fields: Readonly<Record<string, unknown>>
+) {
+  const asked = (yield* follow(
+    client,
+    sessionId,
+    afterCursor,
+    (entry) => isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
+  )).at(-1)
+  yield* unexpectedQuestion(client, asked)
+  assert(asked?.update.sessionUpdate === "permission_request", "the write did not ask")
+  const request = asked.update.request
+  const allowed = isExpectedCall(request, tool, fields)
+    ? request.options.find(({ kind }) => kind === "allow_once")
+    : undefined
+  if (allowed === undefined) {
+    yield* answer(client, request)
+    assert.fail("rejected a request that was not expected")
+  }
+  return { request, cursor: asked.cursor, optionId: allowed.optionId }
+})
+
+describe.concurrent("Coordinator subscriptions, with the installed agents", () => {
+  for (const journey of journeys) {
+    const { agent } = journey
+    it.live(`streams events to a busy and an idle ${agent} session`, () =>
+      Effect.gen(function* () {
+        const { client, coordinator, sessionId, target, ready, clean, checkout } =
+          yield* following(journey)
+        yield* coordinator.Subscribe({ sessionId, target, idempotencyKey: "subscribe-for-stream" })
+        const note = { workstreamId: target.workstreamId, text: `Test note ${word()}` }
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Call mcp__kunkodo__write_note once with these fields: ${JSON.stringify(note)}. Use no other tools. Reply with just ok.`
+          )
+        })
+        const asked = yield* allowWrite(client, sessionId, ready.cursor, "write_note", note)
+        const dispute = (code: string) =>
+          coordinator.WriteEntry({
+            workstreamId: target.workstreamId,
+            entry: {
+              type: "review",
+              verdict: "dispute",
+              targets: [target.decisionId],
+              text: `The code is ${code}.`
+            },
+            idempotencyKey: code,
+            tellAgent: true
+          })
+        const originOf =
+          (code: string) =>
+          ({ update }: SessionUpdateEnvelope) =>
+            update.sessionUpdate === "user_message" &&
+            update.origin?.type === "event" &&
+            update.origin.event.type === "decision_disputed" &&
+            update.origin.event.decisionId === target.decisionId &&
+            update.origin.event.reason === `The code is ${code}.`
+
+        const busyCode = word()
+        const inCheckout = runningIn(checkout.path)
+        assert.isTrue(inCheckout.processes().length > 0, "the active agent process was not found")
+        yield* dispute(busyCode)
+        const queued = yield* followQuietly(client, sessionId, asked.cursor, originOf(busyCode))
+        assert.isFalse(queued.some(isEnd), "the active turn ended before the event queued")
+        yield* answer(client, asked.request, asked.optionId)
+        const noteEnd = (yield* followQuietly(client, sessionId, asked.cursor, isEnd)).at(-1)
+        assert(noteEnd !== undefined)
+        const busy = yield* followQuietly(client, sessionId, noteEnd.cursor, isEnd)
+        assert.isTrue(textOf(busy).includes(busyCode), "the agent did not answer the queued event")
+
+        // Let the idle timeout end the process, so the next event exercises native resume.
+        yield* until(() => inCheckout.processes().length === 0)
+        const idleCode = word()
+        yield* dispute(idleCode)
+        const idle = yield* followQuietly(
+          client,
+          sessionId,
+          busy.at(-1)?.cursor ?? noteEnd.cursor,
+          isEnd
+        )
+        assert.isTrue(idle.some(originOf(idleCode)), "the idle event prompt has no event origin")
+        assert.isTrue(textOf(idle).includes(idleCode), "the resumed agent did not answer the event")
+        yield* clean
+      })
+    )
+
+    it.live(`lets ${agent} subscribe, list subscriptions and unsubscribe through MCP`, () =>
+      Effect.gen(function* () {
+        const { client, coordinator, sessionId, target, ready, clean } = yield* following(journey)
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Call mcp__kunkodo__subscribe once with these arguments: ${JSON.stringify({ target, idempotencyKey: "live-subscribe" })}. Use no other tools. Reply with just ok.`
+          )
+        })
+        const subscribe = yield* allowWrite(client, sessionId, ready.cursor, "subscribe", {
+          target
+        })
+        yield* answer(client, subscribe.request, subscribe.optionId)
+        const subscribed = (yield* followQuietly(client, sessionId, subscribe.cursor, isEnd)).at(-1)
+        assert(subscribed !== undefined)
+        // Subscribing through the client returns the existing subscription.
+        // The author confirms the MCP tool created it first.
+        const { subscription } = yield* coordinator.Subscribe({
+          sessionId,
+          target,
+          idempotencyKey: "read-followed-target"
+        })
+        assert.isTrue(subscription.createdBy.type === "agent", "the agent did not subscribe")
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            "Call mcp__kunkodo__list_subscriptions exactly once. Use no other tools. Reply with just the subscription id returned by the tool."
+          )
+        })
+        const listed = yield* followQuietly(client, sessionId, subscribed.cursor, isEnd)
+        assert.isTrue(
+          textOf(listed).includes(subscription.id),
+          "the agent did not list the subscription"
+        )
+        const removing = { subscriptionId: subscription.id }
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Call mcp__kunkodo__unsubscribe once with these arguments: ${JSON.stringify(removing)}. Use no other tools. Reply with just ok.`
+          )
+        })
+        const unsubscribe = yield* allowWrite(
+          client,
+          sessionId,
+          listed.at(-1)?.cursor ?? subscribed.cursor,
+          "unsubscribe",
+          removing
+        )
+        yield* answer(client, unsubscribe.request, unsubscribe.optionId)
+        yield* followQuietly(client, sessionId, unsubscribe.cursor, isEnd)
+        // A new subscription to the target can be made only after the old one ended.
+        const refollow = yield* coordinator.Subscribe({
+          sessionId,
+          target,
+          idempotencyKey: "refollow"
+        })
+        assert.isTrue(refollow.subscription.id !== subscription.id, "the agent did not unsubscribe")
+        yield* clean
+      })
+    )
+  }
 })

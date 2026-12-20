@@ -457,6 +457,41 @@ e2e(
         ["Found it", "decision", "Full access"]
       )
 
+      const decided = afterAll.find(({ body }) => body.type === "decision")
+      assert(decided !== undefined)
+      const review = yield* coordinator.WriteEntry({
+        workstreamId: own,
+        entry: {
+          type: "review",
+          verdict: "dispute",
+          targets: [decided.id],
+          text: "Reconsider it."
+        },
+        idempotencyKey: "dispute-for-stream",
+        tellAgent: true
+      })
+      const told = yield* follow(client, session.id, cursor, isEnd)
+      assert.include(textOf(told), "decision_disputed")
+      assert.isTrue(
+        told.some(
+          ({ update }) =>
+            update.sessionUpdate === "user_message" &&
+            update.origin?.type === "event" &&
+            update.origin.event.type === "decision_disputed" &&
+            update.origin.event.decisionId === decided.id
+        )
+      )
+      yield* coordinator.Changes({ afterCursor: review.cursor - 1 }).pipe(
+        Stream.filter(
+          ({ change }) =>
+            change.type === "event" &&
+            change.record.sourceEntryId === review.entry.id &&
+            change.record.delivery.type === "delivered"
+        ),
+        Stream.take(1),
+        Stream.runDrain
+      )
+
       // The token it was given, which only its own process has.
       const opened = place.codex
         .journal()

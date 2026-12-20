@@ -1,5 +1,5 @@
 import {
-  type AgentEventInput,
+  type AgentEvent,
   AgentCliMissing,
   AgentCliTooOld,
   type AgentDefaults,
@@ -65,6 +65,7 @@ import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { eventPrompt } from "./AgentEvents.ts"
 import { CheckerStore } from "./CheckerStore.ts"
+import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
@@ -261,7 +262,7 @@ export class SessionManager extends Context.Service<
      */
     sendEvent(
       sessionId: SessionId,
-      event: AgentEventInput,
+      event: Exclude<AgentEvent, { type: "unknown" }>,
       idempotencyKey: IdempotencyKey
     ): Effect.Effect<
       { readonly messageId: UserMessageId; readonly cursor: number },
@@ -709,7 +710,7 @@ export class SessionManager extends Context.Service<
 
       const sendEvent = Effect.fn("SessionManager.sendEvent")(function* (
         sessionId: SessionId,
-        event: AgentEventInput,
+        event: Exclude<AgentEvent, { type: "unknown" }>,
         idempotencyKey: IdempotencyKey
       ) {
         const session = yield* sessions.get(sessionId)
@@ -721,6 +722,18 @@ export class SessionManager extends Context.Service<
           idempotencyKey,
           { type: "event", event }
         )
+      })
+
+      const recordClosure = yield* startCoordinatorEvents(sendEvent)
+      const close = Effect.fn("SessionManager.close")(function* (sessionId: SessionId) {
+        // A close can commit even if reading the closed session fails.
+        const notify = Effect.gen(function* () {
+          if (yield* sessions.isClosed(sessionId)) yield* recordClosure(sessionId)
+        }).pipe(
+          Effect.catchTag("SessionNotFound", () => Effect.void),
+          Effect.ignore({ log: true })
+        )
+        return yield* actors.close(sessionId).pipe(Effect.ensuring(notify))
       })
 
       const agentStatus = Effect.fn("SessionManager.agentStatus")(function* (agent: AgentKind) {
@@ -740,7 +753,7 @@ export class SessionManager extends Context.Service<
           actors.prompt(sessionId, prompt, idempotencyKey),
         sendEvent,
         cancel: actors.cancel,
-        close: actors.close,
+        close,
         rename: actors.rename,
         setConfig: actors.setConfig,
         updates: feed.subscribe,

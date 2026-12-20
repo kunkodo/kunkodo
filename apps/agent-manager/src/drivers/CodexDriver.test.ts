@@ -23,7 +23,7 @@ const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
 const kunkodo = { url: "http://127.0.0.1:7420/mcp", token: Redacted.make("session-token") }
 const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" }, kunkodo }
 /** What the thread is told of Kunkodo's MCP server (`AgentMcp.ts`). */
-const kunkodoConfig = {
+const sharedKunkodoConfig = {
   "mcp_servers.kunkodo.url": kunkodo.url,
   "mcp_servers.kunkodo.http_headers": { "x-kunkodo-agent-token": "session-token" },
   "mcp_servers.kunkodo.enabled": true,
@@ -33,6 +33,10 @@ const kunkodoConfig = {
   "mcp_servers.kunkodo.tools.list_workstreams.approval_mode": "approve",
   "mcp_servers.kunkodo.tools.get_workstream.approval_mode": "approve",
   "mcp_servers.kunkodo.tools.get_session_workstream.approval_mode": "approve"
+}
+const kunkodoConfig = {
+  ...sharedKunkodoConfig,
+  "mcp_servers.kunkodo.tools.list_subscriptions.approval_mode": "approve"
 }
 const resume = { ...openOptions, nativeSessionId: thread }
 
@@ -2496,7 +2500,7 @@ test("runs a checker read-only, never asking, with its check approved", (codex, 
       sandbox: "read-only"
     })
     partialDeepStrictEqual(params?.config, {
-      ...kunkodoConfig,
+      ...sharedKunkodoConfig,
       "mcp_servers.kunkodo.tools.write_check.approval_mode": "approve",
       "features.default_mode_request_user_input": false
     })
