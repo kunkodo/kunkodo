@@ -73,7 +73,10 @@ export interface FakeCoordinatorOptions {
   readonly entries?: ReadonlyArray<Entry>
   readonly attachments?: ReadonlyArray<Attachment>
   readonly subscriptions?: ReadonlyArray<Subscription>
-  readonly eventDelivery?: EventRecord["delivery"]
+  /** How each event recorded is delivered; by its session, when a function. */
+  readonly eventDelivery?:
+    | EventRecord["delivery"]
+    | ((sessionId: EventRecord["sessionId"]) => EventRecord["delivery"])
   /** Events recorded already, after the subscriptions, such as a forge change's. */
   readonly events?: ReadonlyArray<EventRecord>
   /** What the Coordinator last read of forge items, after the events. */
@@ -212,7 +215,9 @@ export const coordinatorStore = (
         sourceEntryId: entry.id,
         createdAt: at(),
         event,
-        delivery: options.eventDelivery ?? { type: "delivered", at: at() }
+        delivery: (typeof options.eventDelivery === "function"
+          ? options.eventDelivery(subscriber.sessionId)
+          : options.eventDelivery) ?? { type: "delivered", at: at() }
       }
       cursor = append({ type: "event", record })
     }

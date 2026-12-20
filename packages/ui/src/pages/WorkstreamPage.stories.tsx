@@ -2033,7 +2033,7 @@ AgentNotTold.test(
     await expect(
       disputed.getByText("Your dispute: The agent could not be told. Its session closed.")
     ).toBeVisible()
-    await userEvent.click(disputed.getByRole("button", { name: "Dismiss" }))
+    await userEvent.click(disputed.getByRole("button", { name: /^Dismiss the event for/ }))
     await disputed.findByText("Your dispute: Delivery dismissed.")
   }
 )
@@ -2051,7 +2051,9 @@ AgentNotTold.test(
     const reload = coordinator.events.reload()
     try {
       await waitFor(() => expect(coordinator.eventState.getSnapshot().status).toBe("connecting"))
-      const dismiss = decision(canvasElement, 2).getByRole("button", { name: "Dismiss" })
+      const dismiss = decision(canvasElement, 2).getByRole("button", {
+        name: /^Dismiss the event for/
+      })
       await expect(dismiss).toHaveAttribute("aria-disabled", "true")
       await expect(dismiss).toHaveAttribute(
         "title",
@@ -2087,7 +2089,7 @@ export const DeliveryDismissed = meta.story({
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute")
     const disputed = decision(canvasElement, 2)
-    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
     await disputed.findByText("Your dispute: Delivery dismissed.")
   }
 })
@@ -2101,7 +2103,7 @@ export const DeliveryDismissing = meta.story({
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute")
     const disputed = decision(canvasElement, 2)
-    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
     await disputed.findByRole("button", { name: "Dismissing…" })
   }
 })
@@ -2115,8 +2117,8 @@ export const DismissalReplyLost = meta.story({
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute")
     const disputed = decision(canvasElement, 2)
-    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
-    await disputed.findByRole("button", { name: "Retry dismissal" })
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
+    await disputed.findByRole("button", { name: /^Retry dismissal of the event for/ })
   }
 })
 
@@ -2125,7 +2127,9 @@ DismissalReplyLost.test(
   noSnapshot,
   async ({ canvasElement, userEvent }) => {
     const disputed = decision(canvasElement, 2)
-    await userEvent.click(disputed.getByRole("button", { name: "Retry dismissal" }))
+    await userEvent.click(
+      disputed.getByRole("button", { name: /^Retry dismissal of the event for/ })
+    )
     await disputed.findByText("Your dispute: Delivery dismissed.")
   }
 )
@@ -2437,5 +2441,64 @@ DisputeToEveryFollower.test(
       ({ sessionId: id }) => id
     )
     await expect(told.toSorted()).toEqual([sessionId(1), sessionId(9)].toSorted())
+  }
+)
+
+// Three sessions follow decision 2: its author's, told; and two the engineer
+// set to follow it, closed before they could be told.
+const threeFollowers = at({
+  eventDelivery: (id) =>
+    id === sessionId(1) ? { type: "delivered", at: now } : { ...undelivered, at: now },
+  subscriptions: [1, 9, 2].map((n) => ({
+    id: SubscriptionId.make(`01a28005-0000-7000-8000-0000000000${60 + n}`),
+    subscriber: { type: "session", sessionId: sessionId(n) },
+    target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+    createdBy: { type: "person", name: "Engineer" },
+    createdAt: now - 1_000_000 + n
+  }))
+})
+
+/**
+ * A dispute told to one session and not to two others: each delivery names
+ * its session, by its title or, for one this machine does not know, its id.
+ */
+export const DeliveriesBySession = meta.story({
+  ...appStory,
+  parameters: { app: threeFollowers },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await waitFor(() =>
+      expect(
+        decision(canvasElement, 2).getAllByText(
+          "Your dispute: The agent could not be told. Its session closed."
+        )
+      ).toHaveLength(2)
+    )
+  }
+})
+
+DeliveriesBySession.test(
+  "dismisses the delivery of the session named, and keeps the keyboard in the decision's deliveries",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const disputed = decision(canvasElement, 2)
+    const deliveries = within(disputed.getByRole("group", { name: "Deliveries to the agents" }))
+    await expect(deliveries.getByRole("link", { name: "Build the store" })).toBeVisible()
+    const nine = `Session ${sessionId(9).slice(-8)}`
+    await userEvent.click(disputed.getByRole("button", { name: `Dismiss the event for ${nine}` }))
+    await waitFor(() =>
+      expect(disputed.getAllByRole("button", { name: /^Dismiss the event for/ })).toHaveLength(1)
+    )
+    const delivery = (n: number) =>
+      [...loadedApp(loaded).client.coordinator.events.values()].find(
+        ({ sessionId: id }) => id === sessionId(n)
+      )!.delivery.type
+    await expect(delivery(9)).toBe("dismissed")
+    await expect(delivery(2)).toBe("undelivered")
+    await expect(delivery(1)).toBe("delivered")
+    await waitFor(() =>
+      expect(canvasElement.ownerDocument.activeElement).not.toBe(canvasElement.ownerDocument.body)
+    )
   }
 )

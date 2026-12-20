@@ -46,15 +46,20 @@ leave it open:
   in it. The address is recognised with the protocol's `forgeItemRefOf` before
   it is sent, and a target the session follows already, or has a follow under
   way for, is refused in the form. A decision chosen and since made unavailable
-  by the feed is cleared and the form says why; the form starts afresh in
-  another workstream. Each follow is kept under its target, sending, sent and
-  not shown, or failed with Retry of what was sent under its key, so one follow
-  never replaces another's state. A removal stays unavailable from its sending
-  until the feed shows it. Follow… is offered only for a session that is open,
-  not a checker, and in a workstream the feed confirms. The same bar lists the
-  session's undelivered events with their reason and Dismiss. When a removed or
-  dismissed row takes the keyboard with it, it moves to the next row's action,
-  else to Show or Follow…. A checker's page shows no bar.
+  by the feed is cleared at once and the form says why, so it never comes back
+  if offered again; the form starts afresh in another workstream. Each follow is
+  kept under its target, sending, sent and not shown, or failed with Retry of
+  what was sent under its key, so one follow never replaces another's state;
+  each is named by the item's kind, host and name
+  (`the issue github.com/owner/repo#31`), and its workstream when that is not
+  the session's now, so two follows never read alike. A removal stays
+  unavailable from its sending until the feed shows it. Follow… is offered only
+  for a session that is open, not a checker, and in a workstream the feed
+  confirms. The same bar lists the session's undelivered events with their
+  reason and Dismiss. When a removed or dismissed row takes the keyboard with
+  it, it moves to the nearest row's action, else to Show or Follow…, else to the
+  bar, which stays, even with nothing left in it, while it holds the keyboard. A
+  checker's page shows no bar.
 - **Integrations** is a section of Settings. The token is read from an
   uncontrolled password field when it is sent and the field is emptied at once:
   it is never in the page's state. The provider follows from the host as typed,
@@ -72,7 +77,10 @@ leave it open:
   as a status, not only in the buttons' tooltip, and while the read fails it
   says it is asking again.
 - **Who "Tell the agent" tells:** every session that follows the decisions,
-  whoever made the subscription, as 0013 has it; the form says how many.
+  whoever made the subscription, as 0013 has it; the form says how many. Each
+  delivery on a decision and in the inbox names its session, by its title or,
+  for one this machine does not list, the end of its id, and so does its
+  Dismiss; a dismissal moves the keyboard to the next delivery's action.
 
 ## Options rejected
 

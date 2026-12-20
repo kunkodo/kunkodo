@@ -11,6 +11,7 @@ import { Link } from "@tanstack/react-router"
 import { Bell, CircleDot, ScrollText } from "lucide-react"
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
+import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
 import { useForgeItems } from "../../hooks/useForge.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
@@ -21,7 +22,7 @@ import {
 } from "../../hooks/useWorkstreams.ts"
 import { decisionName } from "../../lib/decisionReview.ts"
 import { forgeEventTitle, isForgeEvent, itemAddressName } from "../../lib/forge.ts"
-import { entryName } from "../../lib/links.ts"
+import { entryName, linkKindLabel } from "../../lib/links.ts"
 import { type ActionFailure, actionFailure } from "../../lib/workstreams.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
@@ -239,6 +240,19 @@ function FollowForm({
   const chosen =
     decision !== null && choices.some((entry) => entry.id === decision) ? decision : null
   const stale = decision !== null && chosen === null
+  // Cleared as soon as it goes (during render, as React advises for state
+  // that follows other state), so that it never comes back if it is offered
+  // again.
+  if (stale) {
+    setDecision(null)
+    setProblems([
+      {
+        field: "decision",
+        message:
+          "The decision chosen can no longer be followed: it was superseded or is followed now. Choose another."
+      }
+    ])
+  }
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (blocked !== undefined) return
@@ -299,15 +313,7 @@ function FollowForm({
   const problem = (field: FollowProblem["field"]) =>
     problems.find((candidate) => candidate.field === field)
   const addressProblem = problem("address")
-  const decisionProblem =
-    problem("decision") ??
-    (stale
-      ? {
-          field: "decision" as const,
-          message:
-            "The decision chosen can no longer be followed: it was superseded or is followed now. Choose another."
-        }
-      : undefined)
+  const decisionProblem = problem("decision")
   return (
     <form
       onSubmit={submit}
@@ -323,7 +329,6 @@ function FollowForm({
             checked={kind === "forge_item"}
             onChange={() => {
               setKind("forge_item")
-              setProblems([])
             }}
             className="size-3.5 accent-primary"
           />
@@ -336,7 +341,6 @@ function FollowForm({
             checked={kind === "decision"}
             onChange={() => {
               setKind("decision")
-              setProblems([])
             }}
             className="size-3.5 accent-primary"
           />
@@ -445,13 +449,27 @@ type FollowState =
     }
   | { readonly status: "failed"; readonly input: SubscribeInput; readonly failure: ActionFailure }
 
-/** A pending follow, named from what was sent. */
-function pendingName(input: SubscribeInput, name: (id: EntryId) => string | undefined): string {
+/**
+ * A follow, named from what was sent: a decision by its choice, an item by
+ * its kind, host and name, so that the same path at two hosts reads apart;
+ * and its workstream when that is not the session's now.
+ */
+function pendingName(
+  input: SubscribeInput,
+  name: (id: EntryId) => string | undefined,
+  elsewhere: (workstreamId: WorkstreamId) => string | undefined
+): string {
   const { target } = input
-  if (target.type === "decision") return name(target.decisionId) ?? "a decision"
+  const where = elsewhere(target.workstreamId)
+  const suffix = where === undefined ? "" : ` in ${where}`
+  if (target.type === "decision") return `“${name(target.decisionId) ?? "a decision"}”${suffix}`
   const item = forgeItemRefOf(target.url)
-  return item === undefined ? target.url : itemAddressName(item)
+  if (item === undefined) return `${target.url}${suffix}`
+  return `the ${linkKindLabel(item.kind).toLowerCase()} ${new URL(item.url).host}/${itemAddressName(item)}${suffix}`
 }
+
+/** A name at the start of a sentence. */
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /**
  * One follow sent on the session's behalf and not settled, named by what was
@@ -481,7 +499,7 @@ function FollowAttempt({
     return (
       <li data-row className="text-muted-foreground">
         <span role="status">
-          {label}: sent. The Workstream Coordinator's feed has not shown it yet.
+          {sentence(label)}: sent. The Workstream Coordinator's feed has not shown it yet.
         </span>
       </li>
     )
@@ -491,7 +509,7 @@ function FollowAttempt({
       <Alert variant="destructive">
         <AlertDescription className="flex flex-col items-start gap-1.5">
           <span>
-            {label}: {state.failure.message}
+            {sentence(label)}: {state.failure.message}
           </span>
           <span className="flex gap-2">
             {lost ? (
@@ -649,30 +667,22 @@ export function SessionFollowing({
       return next
     })
   })
-  // Where the keyboard was in the bar, so that it lands on the next row when
-  // that row goes, rather than on the page's body.
-  const lastFocus = useRef<{ readonly list: string; readonly index: number } | undefined>(undefined)
-  useEffect(() => {
-    const element = root.current
-    const place = lastFocus.current
-    if (element === null || place === undefined) return
-    if (element.ownerDocument.activeElement !== element.ownerDocument.body) return
-    lastFocus.current = undefined
-    const rows = [
-      ...element.querySelectorAll<HTMLElement>(`[data-rows="${place.list}"] > [data-row]`)
-    ]
-    const row = rows[Math.min(place.index, rows.length - 1)]
-    const target =
-      // The row's action, its last button: not the link to the item it names.
-      (row === undefined ? undefined : [...row.querySelectorAll<HTMLElement>("button")].at(-1)) ??
-      element.querySelector<HTMLElement>("[data-focus-home]") ??
-      followButton.current ??
-      element
-    target.focus()
-  })
+  // When a removed or dismissed row takes the keyboard with it, it lands on
+  // the next row, else on Show or Follow…, else on the bar.
+  const focus = useFocusFallback(
+    root,
+    () => root.current?.querySelector<HTMLElement>("[data-focus-home]") ?? followButton.current
+  )
   const outstanding = Object.entries(follows)
   const addable = canFollow && workstreamId !== undefined
-  if (!addable && live.length === 0 && undelivered.length === 0 && outstanding.length === 0)
+  // A bar left empty while it has the keyboard stays, holding it.
+  if (
+    !addable &&
+    live.length === 0 &&
+    undelivered.length === 0 &&
+    outstanding.length === 0 &&
+    !focus.holding
+  )
     return null
   const count = live.length
   return (
@@ -682,19 +692,8 @@ export function SessionFollowing({
       aria-label="Following"
       tabIndex={-1}
       className="flex shrink-0 flex-col gap-1.5 border-b px-4 py-1.5 text-xs outline-none"
-      onFocus={(event) => {
-        const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row]")
-        const list = row?.parentElement
-        lastFocus.current =
-          row && list?.dataset["rows"] !== undefined
-            ? { list: list.dataset["rows"], index: [...list.children].indexOf(row) }
-            : undefined
-      }}
-      onBlur={(event) => {
-        // Moved elsewhere on purpose: nothing to restore.
-        if (event.relatedTarget !== null || (event.target as Element).isConnected)
-          lastFocus.current = undefined
-      }}
+      onFocus={focus.onFocus}
+      onBlur={focus.onBlur}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Bell aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -744,7 +743,9 @@ export function SessionFollowing({
               name={name}
               removing={removing.has(row.id)}
               elsewhere={
-                row.target.type !== "unknown" && row.target.workstreamId !== workstreamId
+                workstreamId !== undefined &&
+                row.target.type !== "unknown" &&
+                row.target.workstreamId !== workstreamId
                   ? (workstreamTitle(row.target.workstreamId) ?? "another workstream")
                   : undefined
               }
@@ -779,7 +780,12 @@ export function SessionFollowing({
             <FollowAttempt
               key={key}
               state={state}
-              label={pendingName(state.input, name)}
+              label={pendingName(state.input, name, (target) =>
+                // Named only against a workstream the feed confirms it is in now.
+                workstreamId === undefined || target === workstreamId
+                  ? undefined
+                  : (workstreamTitle(target) ?? "another workstream")
+              )}
               blocked={blocked}
               onRetry={() => void runFollow(state.input)}
               onDismiss={() => forget(key)}
@@ -795,7 +801,12 @@ export function SessionFollowing({
           <ul data-rows="undelivered" className="flex flex-col gap-1">
             {undelivered.map((row) => (
               <li key={row.id} data-row>
-                <EventStatus state={row} label={eventLabel(row, name)} unavailable={blocked} />
+                <EventStatus
+                  state={row}
+                  label={eventLabel(row, name)}
+                  unavailable={blocked}
+                  recipient={false}
+                />
               </li>
             ))}
           </ul>

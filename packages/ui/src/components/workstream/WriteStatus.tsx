@@ -1,8 +1,11 @@
 import type { DecisionWriteState, EventRow } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
-import type { ReactNode } from "react"
+import { Link } from "@tanstack/react-router"
+import { type ReactNode, useRef } from "react"
 import { useStore } from "../../AppContext.tsx"
 import { useDecisionEvents } from "../../hooks/useDecisions.ts"
+import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
+import { useSessionSummaries } from "../../hooks/useLists.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
@@ -41,14 +44,23 @@ const eventKind = (state: EventRow) =>
 export function EventStatus({
   state,
   label,
-  unavailable
+  unavailable,
+  recipient = true
 }: {
   readonly state: EventRow
   /** What the event concerns, where the decision is not beside it. */
   readonly label?: ReactNode
   readonly unavailable: string | undefined
+  /** Whether to name the session it was for: not on that session's own page. */
+  readonly recipient?: boolean
 }) {
   const coordinator = useCoordinator()
+  const { sessions } = useSessionSummaries()
+  // By its title, or by the end of its id for one this machine does not list.
+  const session = recipient
+    ? (sessions.find(({ id }) => id === state.sessionId)?.title ??
+      `Session ${state.sessionId.slice(-8)}`)
+    : undefined
   const action = useWorkstreamAction(`dismiss-event:${state.id}`, coordinator.dismissEvent)
   const { status } = useStore(coordinator.eventState)
   const blocked =
@@ -68,6 +80,18 @@ export function EventStatus({
       <span>
         {label === undefined ? eventKind(state) : label}: {eventLine(state.delivery)}
       </span>
+      {session === undefined ? null : (
+        <span className="text-muted-foreground">
+          <span className="sr-only">To the session </span>
+          <Link
+            to="/sessions/$sessionId"
+            params={{ sessionId: state.sessionId }}
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            {session}
+          </Link>
+        </span>
+      )}
       {undelivered ? (
         <Button
           type="button"
@@ -76,6 +100,11 @@ export function EventStatus({
           disabled={blocked !== undefined || action.sending || awaitingFeed}
           focusableWhenDisabled
           title={blocked}
+          aria-label={
+            session === undefined || action.sending
+              ? undefined
+              : `${action.retry ? "Retry dismissal of" : "Dismiss"} the event for ${session}`
+          }
           onClick={() =>
             void action.run(
               action.state?.input ?? {
@@ -111,11 +140,25 @@ export function DecisionEventStatus({
   readonly unavailable?: string | undefined
 }) {
   const shown = decisionEventsShown(useDecisionEvents(), decisionId)
+  const root = useRef<HTMLDivElement>(null)
+  // A dismissed delivery loses its button: the keyboard goes to the next one.
+  const focus = useFocusFallback(root)
   if (shown.length === 0) return null
   return (
-    <div className="flex flex-col gap-1">
+    <div
+      ref={root}
+      tabIndex={-1}
+      data-rows="deliveries"
+      aria-label="Deliveries to the agents"
+      role="group"
+      className="flex flex-col gap-1 outline-none"
+      onFocus={focus.onFocus}
+      onBlur={focus.onBlur}
+    >
       {shown.map((state) => (
-        <EventStatus key={state.id} state={state} unavailable={unavailable} />
+        <div key={state.id} data-row>
+          <EventStatus state={state} unavailable={unavailable} />
+        </div>
       ))}
     </div>
   )

@@ -418,7 +418,7 @@ AgentNotTold.test(
     await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(2))
     await expect(list.getByRole("link", { name: "Index the log by cursor" })).toBeVisible()
     await expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2)
-    await userEvent.click(list.getAllByRole("button", { name: "Dismiss" })[0]!)
+    await userEvent.click(list.getAllByRole("button", { name: /^Dismiss the event for/ })[0]!)
     await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(1))
   }
 )
@@ -430,7 +430,7 @@ AgentNotTold.test(
     await userEvent.click(canvas.getAllByRole("link", { name: "Index the log by cursor" })[0]!)
     const entry = await entryOnPage(10)
     await entry.findByText("Your dispute: The agent could not be told. Its session closed.")
-    await expect(entry.getByRole("button", { name: "Dismiss" })).toBeVisible()
+    await expect(entry.getByRole("button", { name: /^Dismiss the event for/ })).toBeVisible()
   }
 )
 
