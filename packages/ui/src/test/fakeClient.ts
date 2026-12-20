@@ -1,21 +1,24 @@
 // A client of an Agent Manager that is not there, for tests and stories only:
 // live lists over in-memory collections, and calls answered from fixtures.
-import type {
-  Connection,
-  FeedStatus,
-  Store,
-  TranscriptEntry,
-  TranscriptStatus
+import {
+  checkerSettingsClient,
+  type Connection,
+  type FeedStatus,
+  type Store,
+  type TranscriptEntry,
+  type TranscriptStatus
 } from "@kunkodo/client"
 import type {
   AgentDefaults,
   AgentOptions,
   AgentStatus,
+  CheckerSettings,
+  CheckerSettingsChange,
   Project,
   Session,
   SessionSummary
 } from "@kunkodo/protocol"
-import { SessionNotFound } from "@kunkodo/protocol"
+import { SessionNotFound, UserMessageId } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
@@ -127,6 +130,11 @@ export interface FakeClientOptions {
   readonly list?: FeedStatus
   readonly status?: Partial<Record<"claude" | "codex", AgentStatus>>
   readonly options?: Partial<Record<"claude" | "codex", AgentOptions>>
+  readonly checker?: {
+    readonly settings?: CheckerSettings
+    readonly read?: (signal?: AbortSignal) => Promise<CheckerSettings>
+    readonly save?: (change: CheckerSettingsChange) => Promise<CheckerSettings>
+  }
   readonly defaults?: Partial<Record<"claude" | "codex", AgentDefaults>>
   /** Each session's chat, by its id; the others get an empty one. */
   readonly chats?: Readonly<Record<string, FakeChat>>
@@ -136,7 +144,13 @@ export interface FakeClientOptions {
   readonly coordinator?: FakeCoordinatorOptions
 }
 
-type Lists = "connection" | "listState" | "sessions" | "projects" | "coordinator"
+type Lists =
+  | "connection"
+  | "listState"
+  | "sessions"
+  | "projects"
+  | "coordinator"
+  | "checkerSettings"
 
 const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string): T => {
   const value = table[agent as "claude" | "codex"]
@@ -157,14 +171,57 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const coordinator = fakeCoordinator(options.coordinator)
   const getSession = (id: string) => {
     const summary =
       sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
     if (!summary) throw new Error("No fixture for this session.")
     return summary
   }
+  let eventCursor = 0
+  const eventReceipts = new Map<string, Awaited<ReturnType<AppClient["sendEvent"]>>>()
+  const manager = {
+    getSession:
+      options.calls?.getSession ??
+      (async ({ sessionId }) => {
+        const found =
+          sessions.collection.get(sessionId) ??
+          options.sessions?.find((session) => session.id === sessionId)
+        if (found === undefined) throw new SessionNotFound({ sessionId })
+        return found
+      }),
+    sendEvent:
+      options.calls?.sendEvent ??
+      (async ({ sessionId, idempotencyKey }) => {
+        const key = JSON.stringify([sessionId, idempotencyKey])
+        const earlier = eventReceipts.get(key)
+        if (earlier !== undefined) return earlier
+        const cursor = ++eventCursor
+        const receipt = {
+          cursor,
+          messageId: UserMessageId.make(
+            `01a28004-0000-7000-8000-${cursor.toString(16).padStart(12, "0")}`
+          )
+        }
+        eventReceipts.set(key, receipt)
+        return receipt
+      })
+  } satisfies Pick<AppClient, "getSession" | "sendEvent">
+  const coordinator = fakeCoordinator(options.coordinator, manager)
+  let settings: CheckerSettings = options.checker?.settings ?? { enabled: false, rules: "" }
   const client: AppClient = {
+    ...manager,
+    ...checkerSettingsClient(
+      options.checker?.read ?? (async () => settings),
+      options.checker?.save ??
+        (async ({ agent, model, ...change }) => {
+          const next = { ...settings, ...change }
+          if (agent === null) delete next.agent
+          else if (agent !== undefined) next.agent = agent
+          if (model === null) delete next.model
+          else if (model !== undefined) next.model = model
+          return (settings = next)
+        })
+    ),
     session: (id) => {
       const given = options.chats?.[id]
       if (given) return given
@@ -196,11 +253,6 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
         sessions.put({ ...previous, checkout: { ...previous.checkout, removed: true } })
     },
     cancelSession: async () => {},
-    getSession: async ({ sessionId }) => {
-      const found = sessions.collection.get(sessionId)
-      if (found === undefined) throw new SessionNotFound({ sessionId })
-      return found
-    },
     connection: connection.store,
     // The fake has no transport: trying again finds the connection as it is.
     reconnect: async () => connection.store.getSnapshot(),

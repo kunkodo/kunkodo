@@ -6,6 +6,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
 import { type Rpc, type RpcGroup, RpcTest } from "effect/rpc"
+import type { DecisionEventManager } from "../DecisionEvents.ts"
 import { CoordinatorClient } from "../CoordinatorClient.ts"
 import { workstreamClientFromRuntime } from "../WorkstreamClient.ts"
 import type { Coordinator } from "../WorkstreamCollections.ts"
@@ -90,7 +91,8 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   wrap?: WrapCollection,
   // Client-side calls in place of the real ones, such as one whose reply is
   // lost after the server answered.
-  intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({})
+  intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({}),
+  manager?: DecisionEventManager
 ) {
   const clock = yield* Clock.Clock
   const runtime = ManagedRuntime.make(
@@ -123,7 +125,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
     )
   )
   yield* Effect.addFinalizer(() => runtime.disposeEffect)
-  const client = workstreamClientFromRuntime(runtime, wrap)
+  const client = workstreamClientFromRuntime(runtime, wrap, undefined, manager)
   yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
   return client
 })

@@ -1,0 +1,53 @@
+---
+id: 01a290fb-d468-72eb-a120-d56db10b5c8a
+kind: decision
+workstream: 01a29030-3ad0-7062-b8c2-f34ac165f9e2
+created: 2026-12-20T01:05:52Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 522b89fa-89d1-46f2-9eeb-52bca4bcdbf1,
+    thread: "mcp:launch:39ad2113a79414f759fbb8b55fb6a6c8985bb6c92463e3dbb08323c68833a8bf",
+    turn: 5
+  }
+authority: own-call
+needs_review: true
+supersedes: []
+links:
+  - packages/client/src/WorkstreamClient.ts
+  - packages/client/src/DecisionWrites.ts
+  - ../../workstream-coordinator-core/entries/0022-decision-desktop-workstream-actions.md
+---
+
+## Choice
+
+A batch approval or dispute is one Coordinator entry with one idempotency key
+and an optional comment. Each target can read the same pending action. A
+single-decision review calls the batch action with one target. It sends an event
+only when the caller supplies the choice, since existing callers have no
+checkbox. The client retains the submitted fields and the "Tell the agent"
+choice under that key. Retry reuses both. The write settles against its
+immutable entry and cursor. A lost answer can be resolved by retry. When a
+receipt is known, the same entry can settle the shared action if it arrives
+later.
+
+An engineer's decision uses the payload schema for person writes. The client
+supplies the required empty text and lists, sets its review flag to false, and
+includes source trust only when the decision is externally informed and the
+engineer supplied it. A supersede is the same write with the original decision
+in its reference list. Validation gives the form field paths, including list
+indices, before the request is sent.
+
+## Options rejected
+
+- One review entry per decision would allow partial success and split a single
+  comment across writes.
+- Deriving confirmation from a change to a decision's status could mistake a
+  review by another client for the engineer's own action.
+- Rebuilding a retry from the current form could send an edit the engineer made
+  after submitting.
+
+## Rationale
+
+The committed log determines an action's outcome. A shared pending state lets
+the workstream page and the inbox refer to the same submission.

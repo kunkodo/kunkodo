@@ -3,9 +3,9 @@ import {
   ClientCoordinatorRpcs,
   type CreatedSession,
   Entry,
-  type EntryId,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  PersonEntryInput,
   SessionNotAttached,
   StoreError,
   type SessionId,
@@ -14,6 +14,18 @@ import {
   WorkstreamNotFound
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
+import { decisionEvents, type DecisionEventManager } from "./DecisionEvents.ts"
+import {
+  decisionSubmission,
+  reviewSubmission,
+  type DecisionSubmission,
+  type DecisionWriteResult,
+  type DecisionWriteState,
+  type ReviewDecisionInput,
+  type ReviewDecisionsInput,
+  type WriteDecisionInput,
+  type WrittenDecisionEntry
+} from "./DecisionWrites.ts"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
 import { type Store, type FeedStatus, FeedUnavailable, store, type WrapCollection } from "./Feed.ts"
 import {
@@ -83,6 +95,7 @@ const isRejection = Schema.is(
 
 const sameWorkstream = Schema.toEquivalence(Workstream)
 const sameEntry = Schema.toEquivalence(Entry)
+const sameEntryInput = Schema.toEquivalence(PersonEntryInput)
 const sameAttachment = Schema.toEquivalence(Attachment)
 
 type ProjectionState = Store<{
@@ -115,11 +128,14 @@ const definiteAttachmentFailures = new Set([
 export function workstreamClientFromRuntime(
   runtime: CoordinatorRuntime,
   wrap?: WrapCollection,
-  reconnect?: Store<number>
+  reconnect?: Store<number>,
+  manager?: DecisionEventManager
 ) {
   const { workstreams, entries, attachments } = workstreamCollections(runtime, wrap, reconnect)
   const feeds = [workstreams, entries, attachments]
   let subscriptions: Array<{ unsubscribe(): void }> = []
+  let unwatchEntries: (() => void) | undefined
+  const events = decisionEvents(manager, (id) => entries.collection.get(id))
   const pending = new Map<string, Action>()
   const actions = store<readonly Action[]>([])
   const publish = () => actions.set([...pending.values()])
@@ -172,7 +188,7 @@ export function workstreamClientFromRuntime(
           Effect.gen(function* () {
             const rpc = yield* CoordinatorClient
             const { payloadSchema } = ClientCoordinatorRpcs.requests.get(method)!
-            yield* Schema.encodeUnknownEffect(payloadSchema)(action.input).pipe(
+            yield* Schema.encodeUnknownEffect(payloadSchema, { errors: "all" })(action.input).pipe(
               Effect.mapError(
                 (cause) =>
                   new WorkstreamActionFailed({
@@ -225,21 +241,130 @@ export function workstreamClientFromRuntime(
       (row) => sameWorkstream(row, workstream),
       true
     )
+  const showsEntry = ({ entry, cursor }: WrittenDecisionEntry, through: number) =>
+    showsWrite(
+      entries.collection.get(entry.id),
+      cursor,
+      through,
+      (row) => sameEntry(row, entry),
+      false
+    )
+
   const writeEntry = (input: Input<"WriteEntry">) =>
     run(
       { type: "entry", input },
       "WriteEntry",
       entries.state,
       (rpc) => rpc.WriteEntry(input),
-      ({ entry, cursor }, through) =>
-        showsWrite(
-          entries.collection.get(entry.id),
-          cursor,
-          through,
-          (row) => sameEntry(row, entry),
-          false
-        )
+      showsEntry
     )
+
+  interface DecisionAttempt {
+    readonly submission: DecisionSubmission
+    state: DecisionWriteState
+    result?: Promise<DecisionWriteResult>
+  }
+  const writes = new Map<string, DecisionAttempt>()
+  const decisionWrites = store<readonly DecisionWriteState[]>([])
+  const publishWrites = () =>
+    decisionWrites.set(Array.from(writes.values(), (write) => write.state))
+  const awaitingEntry = new Set<DecisionAttempt>()
+  const confirmWrite = (write: DecisionAttempt, answer: WrittenDecisionEntry) => {
+    awaitingEntry.delete(write)
+    write.state = { ...write.submission, status: "confirmed", answer }
+    publishWrites()
+    events.notify(write.submission, answer.entry)
+  }
+  const confirmLateEntries = () => {
+    const { status, position } = entries.state.getSnapshot()
+    if (status !== "live") return
+    for (const write of awaitingEntry) {
+      const state = write.state
+      if (
+        state.status === "sent-but-unconfirmed" &&
+        state.answer &&
+        showsEntry(state.answer, position?.last.cursor ?? 0)
+      ) {
+        confirmWrite(write, state.answer)
+      }
+    }
+  }
+
+  function dispatch(write: DecisionAttempt) {
+    awaitingEntry.delete(write)
+    const previous = write.state
+    const { submission } = write
+    write.state = { ...submission, status: "sending" }
+    // Install the attempt before notifying subscribers that can retry.
+    write.result = Promise.resolve()
+      .then(() => writeEntry(submission.input))
+      .then(
+        (answer) => {
+          if (answer.confirmation === "confirmed") confirmWrite(write, answer)
+          else {
+            write.state = { ...submission, status: "sent-but-unconfirmed", answer }
+            awaitingEntry.add(write)
+            publishWrites()
+            confirmLateEntries()
+          }
+          return answer
+        },
+        (cause: unknown) => {
+          if (previous.status === "sent-but-unconfirmed") {
+            write.state = { ...previous, cause }
+            if (previous.answer) awaitingEntry.add(write)
+          } else if (
+            cause instanceof WorkstreamActionFailed &&
+            cause.outcome === "reply-unconfirmed"
+          ) {
+            write.state = { ...submission, status: "sent-but-unconfirmed", cause }
+          } else {
+            write.state = { ...submission, status: "failed", cause }
+            publishWrites()
+            throw cause
+          }
+          publishWrites()
+          confirmLateEntries()
+          const receipt = previous.status === "sent-but-unconfirmed" ? previous.answer : undefined
+          return receipt
+            ? { ...receipt, confirmation: "sent-but-unconfirmed" as const }
+            : { confirmation: "sent-but-unconfirmed" as const, cause }
+        }
+      )
+    publishWrites()
+    return write.result
+  }
+
+  async function submitDecision(submission: DecisionSubmission) {
+    const key = submission.input.idempotencyKey
+    const previous = writes.get(key)
+    if (previous !== undefined) {
+      if (
+        previous.submission.tellAgent !== submission.tellAgent ||
+        previous.submission.input.workstreamId !== submission.input.workstreamId ||
+        !sameEntryInput(previous.submission.input.entry, submission.input.entry)
+      ) {
+        throw new WorkstreamActionFailed({
+          idempotencyKey: key,
+          outcome: "rejected",
+          cause: new IdempotencyKeyReused({ operation: "WriteEntry" })
+        })
+      }
+      return retryWrite(previous)
+    }
+    const write: DecisionAttempt = { submission, state: { ...submission, status: "sending" } }
+    writes.set(key, write)
+    return dispatch(write)
+  }
+
+  function retryWrite(write: DecisionAttempt) {
+    if (write.state.status === "sending") return write.result!
+    if (write.state.status === "confirmed")
+      return Promise.resolve({ ...write.state.answer, confirmation: "confirmed" as const })
+    return dispatch(write)
+  }
+
+  const reviewDecisions = (input: ReviewDecisionsInput) => submitDecision(reviewSubmission(input))
 
   const membershipAt = (sessionId: SessionId, through: number) => {
     const row = attachments.collection.get(sessionId)
@@ -254,6 +379,13 @@ export function workstreamClientFromRuntime(
     attachments: attachments.collection,
     attachmentState: attachments.state,
     pending: actions.view,
+    decisionWrites: decisionWrites.view,
+    decisionEvents: events.state,
+    retryDecisionWrite: (key: string) => {
+      const write = writes.get(key)
+      return write && retryWrite(write)
+    },
+    retryDecisionEvent: events.retry,
     history: (workstreamId: WorkstreamId) =>
       workstreamHistory(workstreamId, entries.collection.values()),
     /** Undefined means membership has yet to be established from the Coordinator. */
@@ -287,6 +419,8 @@ export function workstreamClientFromRuntime(
     },
     start() {
       if (subscriptions.length > 0) return
+      events.start()
+      unwatchEntries = entries.state.subscribe(confirmLateEntries)
       // Keep these app-wide projections live when the engineer changes pages.
       subscriptions = [
         workstreams.collection.subscribeChanges(() => {}),
@@ -295,6 +429,9 @@ export function workstreamClientFromRuntime(
       ]
     },
     async cleanup() {
+      events.stop()
+      unwatchEntries?.()
+      unwatchEntries = undefined
       for (const subscription of subscriptions) subscription.unsubscribe()
       subscriptions = []
       await Promise.all(feeds.map(({ collection }) => collection.cleanup()))
@@ -316,16 +453,14 @@ export function workstreamClientFromRuntime(
         showsWorkstream
       ),
     writeEntry,
-    reviewDecision: ({
-      decisionId,
-      verdict,
-      text,
-      ...input
-    }: Omit<Input<"WriteEntry">, "entry"> & {
-      readonly decisionId: EntryId
-      readonly verdict: "approve" | "dispute"
-      readonly text: string
-    }) => writeEntry({ ...input, entry: { type: "review", verdict, targets: [decisionId], text } }),
+    writeDecision: (input: WriteDecisionInput) => submitDecision(decisionSubmission(input)),
+    reviewDecisions,
+    // Existing callers have no "Tell the agent" control.
+    async reviewDecision({ decisionId, tellAgent = false, ...input }: ReviewDecisionInput) {
+      const result = await reviewDecisions({ ...input, tellAgent, targets: [decisionId] })
+      if (result.entry === undefined) throw result.cause
+      return result
+    },
     /** The same command attaches an unattached session and moves an attached one. */
     attachSession: (input: Input<"AttachSession">) =>
       run(

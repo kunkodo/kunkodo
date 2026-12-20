@@ -4,6 +4,7 @@
 // client RPC group as the Coordinator does.
 import {
   type Connection,
+  type DecisionEventManager,
   CoordinatorClient,
   type Store,
   workstreamClientFromRuntime
@@ -279,7 +280,10 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
  * each render. Nothing disposes it: a docs page renders several stories at
  * once, and each keeps its own until the page goes.
  */
-export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
+export const fakeCoordinator = (
+  options: FakeCoordinatorOptions = {},
+  manager?: DecisionEventManager
+) => {
   const server = coordinatorStore(options)
   const runtime = ManagedRuntime.make(
     Layer.effect(
@@ -291,7 +295,7 @@ export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
     ).pipe(Layer.provide(ClientCoordinatorRpcs.toLayer(server.handlers)))
   )
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const client = workstreamClientFromRuntime(runtime)
+  const client = workstreamClientFromRuntime(runtime, undefined, undefined, manager)
   client.start()
   return {
     coordinator: {

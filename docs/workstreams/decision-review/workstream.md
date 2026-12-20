@@ -67,6 +67,14 @@ Recorded as the epic goes, for the operator's review at the end:
   and never cut, its origin on the `user_message` (0014).
 - **The trust rule.** In the MCP server's instructions and Claude's appended
   system prompt; for Codex as a developer message before its first event (0015).
+- **Client decision writes.** One pending action per review, field validation
+  for decisions, and exact retries (0016).
+- **Inbox projection.** Report intervals and session requests from the existing
+  feeds, with a count for the sidebar and dock badge (0017).
+- **Client event delivery.** After commit confirmation, one keyed event per
+  affected decision, with an independent retry and transcript row (0018).
+- **Checker settings.** Client-keyed saves of changed fields, applied in order
+  while newer edits keep precedence (0019).
 
 ## Steps
 
@@ -109,6 +117,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Snapshots that git prunes** after two weeks leave a later report without a
   diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
   the engineer's repository.
+
+- **Delivery across a client restart.** An in-flight event or one waiting for
+  confirmation or retry lives in the app's memory (0018). Epic 5's subscriptions
+  can own delivery outside the window.
 
 ## Left to later epics
 

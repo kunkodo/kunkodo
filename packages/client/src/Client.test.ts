@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
+  EntryId,
+  WorkstreamId,
   SessionClosed,
   SessionNotFound,
   PermissionAlreadyAnswered,
@@ -190,16 +192,22 @@ describe("session feeds", () => {
         yield* Queue.offer(first, { type: "caught_up", cursor: original, snapshot: true })
         yield* until(() => state().status === "live")
         assert.strictEqual(list.size, 2)
+        const checker = {
+          reportId: EntryId.make("01960000-1111-7111-8111-111111111115"),
+          reportingSessionId: other,
+          workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111116")
+        }
         yield* Queue.offer(first, {
           type: "session",
           revision: 9,
-          session: { ...summary, title: "live" }
+          session: { ...summary, title: "live", checker }
         })
         yield* Queue.offer(first, { type: "session", revision: 8, session: summary })
         yield* Queue.offer(first, { type: "unknown", raw: { type: "future" } })
         yield* Queue.fail(first, offline)
         yield* until(() => state().status === "retrying")
         assert.strictEqual(list.get(sessionId)?.title, "live")
+        assert.deepStrictEqual(list.get(sessionId)?.checker, checker)
         yield* TestClock.adjust(250)
         yield* until(() => calls.length === 2 && state().status === "retrying")
         assert.strictEqual(list.get(sessionId)?.title, "live")
