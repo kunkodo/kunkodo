@@ -1,0 +1,108 @@
+---
+id: 01a29450-409e-7239-9411-d3d4d6beb42e
+title: Events and integrations
+stage: active
+epic: 5 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../decision-review/workstream.md
+  - ../workstream-coordinator-core/workstream.md
+  - ../client/workstream.md
+  - ../agent-manager-core/workstream.md
+sessions:
+  - id: 72e062a6-961b-488b-9789-168d5b0062c7
+    thread: "mcp:launch:f3e1cb91f49a3bae371788e4672a012ef20c63752fedc0d00c4556283700aeed"
+---
+
+Epic 5a: events reach agents through the Workstream Coordinator, and the first
+outside systems feed them (design doc, "Integrations" and "Workstream
+Coordinator and topology"), on epic 4's decisions and review. Today an event
+reaches an agent only when the desktop page sends it, and is lost if the page
+closes first; after this epic the Coordinator keeps subscriptions and records
+events, the Agent Manager delivers them itself from a cursor it keeps, and
+GitHub and Gitea changes to linked items arrive with their author's trust.
+
+Epic 5b, in its own workstream, follows on top of it, in a thread dispatched
+once 5a is finished: evidence on a decision, the stale status, pointer entries,
+Jira, and handoff entries if they stay.
+
+The epic runs as the last ones did: the agent works through it without stopping
+for sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end. The work is pushed as it
+goes, in a draft pull request, and the epic ends with the pull request ready for
+review, CI passing and the Chromatic build for the final commit finished with
+nothing broken. The records stay markdown in this folder, as epic 4's did.
+
+Settled at the start, and approved in 0006:
+
+- **Scope.** Subscriptions, events through the Coordinator, GitHub then Gitea,
+  trust for outside authors, and the client's screens for them; 5b after, in its
+  own thread; finding dropped, handoff left to 5b's kickoff: 0001.
+- **Subscriptions.** A session follows a decision or a forge item in its
+  workstream; agents register through three MCP tools, the engineer on a
+  session's behalf, the Agent Manager for each decision written; no notices for
+  people; ended when the session closes: 0002.
+- **Events through the Coordinator.** Recorded with the write that causes them,
+  pulled by the Agent Manager from its own cursor, delivered by the session's
+  state; `SendEvent` leaves the client protocol. Supersedes decision-review
+  0031, restating it: 0003.
+- **GitHub and Gitea.** Polling the followed and linked items with conditional
+  requests; a read-only token per host, kept by the Coordinator; nothing written
+  back: 0004.
+- **Trust for outside authors.** `engineer`, `vouched` or `unvouched` on every
+  outside event; an unvouched event flags the decisions of its turn: 0005.
+
+Recorded as the epic goes, for the operator's review at the end:
+
+## Steps
+
+1. **Records and housekeeping:** these records; the shared brief for the
+   subagents; the draft pull request.
+2. **Protocol and store:** subscriptions and events in the Coordinator, with a
+   migration; event kinds for forge changes, with the author and their trust; a
+   review's event recorded in the review's transaction; the manager group's
+   event stream from a cursor and its delivery reports; subscription calls on
+   both groups; `SendEvent` removed from the client protocol; the review reason
+   `unvouched_event`.
+3. **The Agent Manager,** for Claude and Codex: a lasting, reconnecting
+   connection to the Coordinator with its cursor kept in its database; delivery
+   by the session's state, resuming an idle session; subscriptions for each
+   decision written and ended on close; the `subscribe`, `unsubscribe` and
+   `list_subscriptions` tools; the author trust on `<kunkodo-event>` and in the
+   trust rule; flagging decisions of a turn that held an unvouched event.
+4. **Integrations in the Coordinator:** the token store and its calls; the
+   poller, its schedule and back-off; GitHub, then Gitea, behind one provider
+   interface with fakes for tests; link metadata kept and served; changes turned
+   into events; authors' trust.
+5. **Client layer:** subscriptions, events and link metadata from the feeds;
+   dispute and supersede through the Coordinator, replacing the page's own
+   delivery; the integrations calls.
+6. **The UI:** the event card's new kinds with the author's trust; a link's
+   title and state; a session's subscriptions and undelivered events; the
+   Integrations settings page; the review form's delivery state; a story for
+   every state.
+7. **Finish:** live runs of an event from a subscription for both agents, of the
+   new MCP tools, and of an event waking an idle session; an end-to-end test of
+   the review's event and of a followed item's change, against fake providers; a
+   review of the whole branch; the pull request ready, CI passing and the
+   Chromatic build finished with nothing broken. Then the thread for 5b is
+   dispatched.
+
+Each service's version is raised once for the epic: the Agent Manager from 0.7.0
+to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
+
+## Backlog
+
+## Left to later epics
+
+- **Epic 5b:** evidence on a decision (the commits, diff hunks and test runs of
+  the turn that wrote it, and a ref that keeps the checker's snapshots from
+  git's pruning); the stale status from that evidence; pointer entries for the
+  outside actions an agent took, from the tool log; Jira; handoff entries, if
+  the operator keeps them, once their purpose and place in the app are settled
+  (0001).
+- **Epic 6:** a workflow run as a subscriber; what a workflow does with an
+  event; writes to outside systems; gates satisfied by a vouched reply (0001,
+  0002).
+- **Epic 7:** webhooks, once a Coordinator can be reached from outside; routing
+  events to an Agent Manager on another machine (0003, 0004).
+- **GitLab's merge requests,** recognised and read (0001).
