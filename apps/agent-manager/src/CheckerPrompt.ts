@@ -31,6 +31,11 @@ export const bounded = (text: string, limit: number) => {
 
 /** The most tool calls a prompt keeps; the others are only counted. */
 export const maxToolCalls = 500
+/** The most of a tool call's name, title, kind or status. */
+const maxLabelLength = 200
+
+const label = (text: string | null) =>
+  text === null || text.length <= maxLabelLength ? text : `${text.slice(0, maxLabelLength)}…`
 
 /** Text cut at `limit`, with how much was left out, from what was kept. */
 const short = (text: string, limit: number, more = 0) => {
@@ -58,14 +63,14 @@ interface ToolCall {
  */
 export class ToolCalls {
   private readonly calls = new Map<string, ToolCall>()
-  /** The calls past `maxToolCalls`, counted and not kept. */
-  private ignored = new Set<string>()
+  /** The updates of calls past `maxToolCalls`: counted, their ids not kept. */
+  private ignored = 0
 
   private callOf(id: string): ToolCall | undefined {
     const known = this.calls.get(id)
     if (known !== undefined) return known
     if (this.calls.size >= maxToolCalls) {
-      this.ignored.add(id)
+      this.ignored++
       return undefined
     }
     const call: ToolCall = { output: "", outputCut: 0 }
@@ -87,10 +92,10 @@ export class ToolCalls {
       if (update.sessionUpdate === "tool_call_update") {
         const call = this.callOf(update.toolCallId)
         if (call === undefined) continue
-        if (update.name !== undefined) call.name = update.name
-        if (update.title !== undefined) call.title = update.title
-        if (update.kind !== undefined) call.kind = update.kind
-        if (update.status !== undefined) call.status = update.status
+        if (update.name !== undefined) call.name = label(update.name)
+        if (update.title !== undefined) call.title = label(update.title)
+        if (update.kind !== undefined) call.kind = label(update.kind)
+        if (update.status !== undefined) call.status = label(update.status)
         if (update.rawInput !== undefined) {
           const json = JSON.stringify(update.rawInput) ?? ""
           call.input = {
@@ -116,9 +121,9 @@ export class ToolCalls {
     }
   }
 
-  /** How many calls were counted and not kept. */
+  /** How many updates of calls past `maxToolCalls` were counted and not kept. */
   get leftOut(): number {
-    return this.ignored.size
+    return this.ignored
   }
 
   lines(): Array<string> {
@@ -166,7 +171,7 @@ export interface CheckerInput {
   readonly sincePrevious: boolean
   readonly rules: string
   readonly toolCalls: ReadonlyArray<string>
-  /** Tool calls counted and not kept (`ToolCalls.leftOut`). */
+  /** Updates of tool calls counted and not kept (`ToolCalls.leftOut`). */
   readonly toolCallsLeftOut: number
   readonly diff: CheckerDiff
 }
@@ -275,7 +280,7 @@ export const checkerPrompt = (input: CheckerInput): string => {
           ...(input.toolCallsLeftOut === 0
             ? []
             : [
-                `${input.toolCallsLeftOut} later tool calls are left out: a prompt holds at most ${maxToolCalls}.`
+                `The updates of later tool calls are left out, ${input.toolCallsLeftOut} of them: a prompt holds at most ${maxToolCalls} calls.`
               ])
         ].join("\n\n"),
     diffPart

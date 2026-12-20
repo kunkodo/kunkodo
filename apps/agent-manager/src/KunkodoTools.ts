@@ -688,6 +688,10 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 })
               )
               .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
+            // The Coordinator answers a repeat of the key with the first
+            // check, whatever this one said: another one is not written.
+            if (canonical(written.entry.body) !== canonical(entry))
+              return yield* fail(alreadyChecked)
             // The check is written: what fails here only keeps the session
             // from knowing, and it then says that it wrote none.
             yield* checkerStore

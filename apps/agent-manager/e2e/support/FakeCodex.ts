@@ -19,7 +19,8 @@
 //   refuses one before its process was given the rule for events.
 // - A checker's prompt (decision-review 0003): it calls `write_check` for the
 //   report it names, with each decision it names corroborated. It refuses a
-//   checker's thread that is not read-only, never asking, with no questions.
+//   checker's thread that is not read-only, never asking, with no questions,
+//   hooks or plugins.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -539,7 +540,9 @@ function open(id: string, resumed: boolean, params: Params) {
     approvedTools.has("write_check") &&
     (sandbox !== "readOnly" ||
       approvalPolicy !== "never" ||
-      params.config?.["features.default_mode_request_user_input"] !== false)
+      params.config?.["features.default_mode_request_user_input"] !== false ||
+      params.config?.["features.hooks"] !== false ||
+      params.config?.["features.plugins"] !== false)
   )
     throw forbid("a checker that can change something or ask")
   mcp = { url, headers: headers as Record<string, string> }

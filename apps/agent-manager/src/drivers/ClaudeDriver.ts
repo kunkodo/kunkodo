@@ -636,7 +636,17 @@ const open = (sdk: ClaudeSdk) =>
             // A checker reads, and has Kunkodo's MCP server alone: the
             // engineer's own servers have tools that can write.
             ...(options.checker ? { tools: [...claudeCheckerTools], strictMcpConfig: true } : {}),
-            settingSources: ["user", "project", "local"],
+            // A checker loads the engineer's user settings alone, which can
+            // choose the provider, with every hook off from the CLI's own
+            // arguments on, as the model list does (`ClaudeModels.ts`). Managed
+            // hooks stay on (decision-review 0012).
+            ...(options.checker
+              ? {
+                  settingSources: ["user" as const],
+                  settings: { disableAllHooks: true },
+                  settingsDelivery: "argv" as const
+                }
+              : { settingSources: ["user" as const, "project" as const, "local" as const] }),
             // The rule for events, whether Kunkodo's MCP server, whose
             // instructions have it too, connects or not (decision-review 0015).
             systemPrompt: { type: "preset", preset: "claude_code", append: eventTrustRule },

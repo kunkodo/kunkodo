@@ -2,7 +2,7 @@ import type { AgentError, SessionId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { constants } from "node:fs"
 import { access, readdir } from "node:fs/promises"
-import { dirname, join, resolve as absolute } from "node:path"
+import { join } from "node:path"
 import type { AgentDriver } from "../AgentDriver.ts"
 import { type CliSpec, endLeftoversOf, findCli } from "./AgentCli.ts"
 import { agentEnvironment } from "./AgentEnvironment.ts"
@@ -42,11 +42,10 @@ export interface CodexCli {
    */
   readonly threadsReadable: (codexHome: string) => Effect.Effect<boolean>
   /**
-   * The folders with execpolicy rules that Codex would load for a thread in
-   * `cwd`: its own home's `rules`, and `.codex/rules` in `cwd` and the folders
-   * above it. A folder that cannot be read counts as one with rules.
+   * Of the folders given, those with execpolicy rules (a `.rules` file). A
+   * folder that cannot be read counts as one with rules.
    */
-  readonly rulesFolders: (codexHome: string, cwd: string) => Effect.Effect<ReadonlyArray<string>>
+  readonly rulesFolders: (folders: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>
 }
 
 const hasRules = async (folder: string): Promise<boolean> => {
@@ -59,13 +58,8 @@ const hasRules = async (folder: string): Promise<boolean> => {
   }
 }
 
-export const rulesFolders: CodexCli["rulesFolders"] = (codexHome, cwd) =>
+export const rulesFolders: CodexCli["rulesFolders"] = (folders) =>
   Effect.promise(async () => {
-    const folders = [join(codexHome, "rules")]
-    for (let at = absolute(cwd); ; at = dirname(at)) {
-      folders.push(join(at, ".codex", "rules"))
-      if (dirname(at) === at) break
-    }
     const found: Array<string> = []
     for (const folder of folders) if (await hasRules(folder)) found.push(folder)
     return found

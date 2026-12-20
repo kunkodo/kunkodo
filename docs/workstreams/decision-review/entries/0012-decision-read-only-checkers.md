@@ -30,25 +30,39 @@ A checker session is read-only and asks nobody, for each agent in its own way
   the session; with Kunkodo's MCP server alone (`strictMcpConfig`), since the
   engineer's own servers can have tools that write; with the reads and
   `write_check` allowed; and with every `canUseTool` refused at once, so a
-  request never reaches the engineer.
+  request never reaches the engineer. It loads the engineer's user settings
+  alone (`settingSources: ["user"]`), and `disableAllHooks` comes with the CLI's
+  own arguments (`settingsDelivery: "argv"`), so no hook of theirs runs, from
+  the first: the same as the model list (`ClaudeModels.ts`). The user settings
+  stay because they can choose the provider (a cloud provider's variables, for
+  one), without which the checker could not log in or find its model; the login
+  itself does not depend on them.
 - **Codex** runs in a new mode, `read-only-never-ask`: the read-only sandbox
   with the approval policy `never`. `write_check` is approved in the thread's
   config, questions (`default_mode_request_user_input`) are off, and any request
-  Codex sends anyway is declined unasked. Every MCP server of the engineer's
-  that Codex reports for the folder (`config/read`) is turned off for the thread
+  Codex sends anyway is declined unasked. Hooks (`features.hooks = false`) and
+  plugins (`features.plugins = false`, which takes their MCP servers and hooks
+  with them) are off for the thread, on resume too, and every MCP server of the
+  engineer's that Codex reports for the folder (`config/read`) is turned off
   (`mcp_servers.<name>.enabled = false`). What Codex 0.177.4's app-server cannot
-  turn off for one thread, its execpolicy rules (an `allow` rule runs a command
-  outside the sandbox) and its plugins, keeps a Codex checker from starting:
-  with any `.rules` file in Codex's home or in `.codex/rules` of the folder or
-  above it, any plugin turned on, or an MCP server whose name a dotted key
-  cannot spell, the driver refuses to open it. The checker session shows why,
-  and is closed; the engineer can choose Claude for the checker. (`codex exec`
-  has `--ignore-rules` and `--ignore-user-config`; the app-server has neither.)
+  leave out of one thread, its execpolicy rules (an `allow` rule runs a command
+  outside the sandbox), keeps a Codex checker from starting: the driver looks
+  for a `.rules` file beside every config layer that Codex reports as in use
+  (the system's, the user's, a managed file's, its packaged defaults', each
+  project's `.codex`), and in its home's, `/etc/codex/rules` and `.codex/rules`
+  of the folder and above it whatever it reports; with one, or with an MCP
+  server whose name a dotted key cannot spell, it refuses to open the checker.
+  The checker session shows why, and is closed; the engineer can choose Claude
+  for the checker. (`codex exec` has `--ignore-rules`; the app-server has
+  nothing like it.)
 
 The mode is offered to the engineer too, as "Read only, never ask": it allows
 nothing that `read-only` does not. A checker's mode cannot be changed.
 
-Known limit: the engineer's own hooks run for both agents, as in every mode.
+Known limit: hooks of a managed policy (Claude Code's managed settings, or a
+Codex organisation's requirements that keep managed hooks on) cannot be turned
+off by a session, and still run in a checker. They are the organisation's, as in
+every session.
 
 ## Options rejected
 
@@ -63,6 +77,11 @@ Known limit: the engineer's own hooks run for both agents, as in every mode.
   engineer's own.
 - **Running a Codex checker with the engineer's rules,** as before: an `allow`
   rule could let it change the work it checks.
+- **Claude with no settings at all** (`settingSources: []`). Hooks are off
+  either way; it would leave a checker without the provider that the engineer's
+  user settings choose.
+- **Refusing a Codex checker where plugins are on.** Codex turns them off for
+  one thread.
 - **A mode for Codex that only the checker can have.** Every mode that the
   driver takes is listed for clients (agent-manager-core 0018); a hidden one
   would be a second kind of mode.

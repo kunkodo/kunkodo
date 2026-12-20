@@ -216,7 +216,9 @@ export const migrations = Migrator.fromRecord({
   // the snapshot could not be taken; `log_cursor` is the head of the session's
   // log at that point. `checker_runs` makes a session a checker, as it is
   // created: the report it checks, and the decisions it may judge, as JSON.
-  // `check_id` is the check it wrote, once it has. `pending_report` is the
+  // `attached` is set once the Coordinator has attached it as a checker:
+  // until then no prompt of its runs. `check_id` is the check it wrote, once
+  // it has. `pending_report` is the
   // report, as JSON, from when the checker is due until its session exists:
   // a start finds what a crash left (decision-review 0011). A prompt's key is
   // scoped to the session and to where it came from (`key_scope`): an event's
@@ -251,6 +253,7 @@ export const migrations = Migrator.fromRecord({
         reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
         workstream_id TEXT NOT NULL,
         decision_ids TEXT NOT NULL,
+        attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1)),
         check_id TEXT
       ) STRICT, WITHOUT ROWID
     `

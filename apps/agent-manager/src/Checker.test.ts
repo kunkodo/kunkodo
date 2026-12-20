@@ -9,7 +9,7 @@ import {
   ToolCallId,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Option } from "effect"
+import { Deferred, Effect, Option } from "effect"
 import { Checker } from "./Checker.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { SessionManager } from "./SessionManager.ts"
@@ -93,6 +93,7 @@ describe("The checker", () => {
 
   const log: Array<Entry> = []
   const roles: Array<string> = []
+  const attempts: Array<string> = []
 
   it.effect("starts a read-only checker in the reporting session's folder, with the evidence", () =>
     Effect.gen(function* () {
@@ -239,24 +240,25 @@ describe("The checker", () => {
     }).pipe(Effect.provide(testChecker()))
   )
 
-  it.effect("starts the checker that a crash kept from starting, at the next start", () =>
+  it.effect("starts the checker that a stop kept from starting, at the next start", () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir
-      const coordinator = coordinatorOf(log, [])
-      // The report was due a checker, and the Agent Manager stopped before its
-      // session existed.
+      // The first run's Coordinator never answers: the checker is still being
+      // prepared when the Agent Manager stops.
+      const reached = yield* Deferred.make<void>()
+      const stuck = fakeCoordinator(undefined, {
+        ListEntries: () => Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+      })
       const session = yield* Effect.gen(function* () {
-        const made = yield* newSession({ title: "Crashed" })
+        const checker = yield* Checker
+        yield* checker.setSettings({ enabled: true })
+        const made = yield* newSession({ title: "Stopped" })
         const report = entryOf(made.id, { type: "report", text: "Done." })
         log.push(report)
-        yield* (yield* CheckerStore).recordSnapshot(
-          made.id,
-          report.id,
-          { tree: null, logCursor: made.headCursor },
-          report
-        )
+        yield* checker.reported(made.id, report)
+        yield* Deferred.await(reached)
         return made
-      }).pipe(Effect.provide(checkerAt(dataDir, coordinator)))
+      }).pipe(Effect.provide(checkerAt(dataDir, stuck)))
       yield* Effect.gen(function* () {
         const driver = yield* FakeDriver
         const agent = yield* driver.nextSession
@@ -267,8 +269,40 @@ describe("The checker", () => {
         assert.strictEqual(checker?.checker?.reportingSessionId, session.id)
         // Due no longer: one more start starts no second one.
         assert.deepStrictEqual(yield* (yield* CheckerStore).pendingReports, [])
-      }).pipe(Effect.provide(checkerAt(dataDir, coordinator)))
+      }).pipe(Effect.provide(checkerAt(dataDir, coordinatorOf(log, []))))
     }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("runs no prompt of a checker until the Coordinator has attached it", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const driver = yield* FakeDriver
+      const session = yield* reporting
+      const report = entryOf(session.id, { type: "report", text: "Done." })
+      log.push(report)
+      yield* checker.reported(session.id, report)
+      const agent = yield* driver.nextSession
+      // The first attempt was cut off; the second attached it, before the agent opened.
+      assert.deepStrictEqual(attempts, ["unconfirmed", "attached"])
+      const run = yield* (yield* CheckerStore).run(agent.options.sessionId)
+      assert.isTrue(Option.getOrThrow(run).attached)
+    }).pipe(
+      Effect.provide(
+        testChecker(
+          fakeCoordinator(
+            () =>
+              Effect.sync(() => {
+                const next = attempts.length === 0 ? "unconfirmed" : "attached"
+                attempts.push(next)
+                return next === "attached"
+                  ? ({ type: "attached", workstreamId, cursor: 1 } as const)
+                  : ({ type: "failed", reason: "unconfirmed" } as const)
+              }),
+            { ListEntries: () => Effect.sync(() => ({ entries: [...log] })) }
+          )
+        )
+      )
+    )
   )
 
   it.effect("is found by its report, never by a client's creation key", () =>

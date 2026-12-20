@@ -44,6 +44,11 @@ links:
   the interval. It writes with one Coordinator key per run
   (`check:<report id>`), and refuses once a check is recorded: a second,
   different check, also one sent at the same moment, is refused, never written.
+- **Its attachment.** No prompt of a checker runs before the Coordinator has
+  attached it as a checker (`checker_runs.attached`): when its creation was cut
+  off before the attachment, as by a crash or a lost answer, the attachment,
+  which is idempotent, is made again before its agent opens. If it fails, the
+  checker does not start, and is closed with the reason.
 - **Its end.** It is closed once its first turn ends, or once its agent could
   not start (as a Codex checker that cannot be kept read-only, 0012). A turn
   that wrote no check leaves a notice in its transcript first; a checker that

@@ -1,3 +1,4 @@
+import { inspect } from "node:util"
 import { describe, expect, it } from "vitest"
 import {
   type Entry,
@@ -193,6 +194,28 @@ describe("The checker's prompt", () => {
     expect(lines[0]).toContain("(9000 more characters)")
     expect(
       checkerPrompt({ ...input, toolCalls: lines, toolCallsLeftOut: calls.leftOut })
-    ).toContain(`${1000 - maxToolCalls} later tool calls are left out`)
+    ).toContain(`The updates of later tool calls are left out, ${1000 - maxToolCalls} of them`)
+    // Neither the ids of what is left out nor a long title are kept.
+    const many = new ToolCalls()
+    many.add([
+      update(1, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: ToolCallId.make("long"),
+        title: "t".repeat(200_005),
+        name: "n".repeat(10_000)
+      })
+    ])
+    for (let index = 0; index < 25_000; index++)
+      many.add([
+        update(index + 2, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: ToolCallId.make(`other-${index}`)
+        })
+      ])
+    expect(many.lines()[0]?.length).toBeLessThan(500)
+    expect(many.leftOut).toBe(25_000 - (maxToolCalls - 1))
+    expect(inspect(many, { depth: 4, maxArrayLength: Number.POSITIVE_INFINITY })).not.toContain(
+      "other-24999"
+    )
   })
 })

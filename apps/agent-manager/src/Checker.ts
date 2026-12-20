@@ -10,7 +10,7 @@ import {
   type SessionUpdateEnvelope,
   type StoreError
 } from "@kunkodo/protocol"
-import { Context, Effect, FiberMap, FiberSet, Layer, Option, Stream } from "effect"
+import { Cause, Context, Effect, FiberMap, FiberSet, Layer, Option, Stream } from "effect"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { CheckerStore, type Snapshot } from "./CheckerStore.ts"
 import {
@@ -258,15 +258,18 @@ export class Checker extends Context.Service<
       const startOrTell = (session: Session, report: Entry, settings: CheckerSettings) =>
         start(session, report, settings).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning(`No checker for the report ${report.id}`, cause).pipe(
-              Effect.andThen(
-                notice(
-                  session.id,
-                  "The checker could not start",
-                  "The report was written, but no checker session checks it. The Agent Manager's log has why."
+            // Stopped, as the Agent Manager is: still due, for the next start.
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(`No checker for the report ${report.id}`, cause).pipe(
+                  Effect.andThen(
+                    notice(
+                      session.id,
+                      "The checker could not start",
+                      "The report was written, but no checker session checks it. The Agent Manager's log has why."
+                    )
+                  )
                 )
-              )
-            )
           ),
           Effect.andThen(
             store.clearPending(session.id, report.id).pipe(Effect.ignore({ log: true }))

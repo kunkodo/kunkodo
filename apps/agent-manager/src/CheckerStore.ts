@@ -39,6 +39,8 @@ export const CheckerRun = Schema.Struct({
   workstreamId: WorkstreamId,
   /** In log order: the decisions `write_check` may give a result for, each once. */
   decisionIds: Schema.Array(EntryId),
+  /** Whether the Coordinator has attached it to the workstream as a checker. */
+  attached: Schema.Boolean,
   /** The check it wrote, once it has. */
   checkId: Schema.NullOr(EntryId)
 })
@@ -64,6 +66,7 @@ const RunRow = Schema.Struct({
   reportingSessionId: SessionId,
   workstreamId: WorkstreamId,
   decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
+  attached: Schema.Literals([0, 1]),
   checkId: Schema.NullOr(EntryId)
 })
 
@@ -99,6 +102,8 @@ export class CheckerStore extends Context.Service<
     ): Effect.Effect<Option.Option<Snapshot>, StoreError>
     /** What the session checks, if it is a checker. */
     run(sessionId: SessionId): Effect.Effect<Option.Option<CheckerRun>, StoreError>
+    /** Records that the Coordinator has attached the checker session. */
+    markAttached(sessionId: SessionId): Effect.Effect<void, StoreError>
     /** Records the check that the checker session wrote. The first one stays. */
     markChecked(sessionId: SessionId, checkId: EntryId): Effect.Effect<void, StoreError>
     /** The checker sessions that are still open, oldest first. */
@@ -186,7 +191,7 @@ export class CheckerStore extends Context.Service<
           sql`
             SELECT report_id AS "reportId", reporting_session_id AS "reportingSessionId",
                    workstream_id AS "workstreamId", decision_ids AS "decisionIds",
-                   check_id AS "checkId"
+                   attached, check_id AS "checkId"
             FROM checker_runs WHERE session_id = ${sessionId}
           `
       })
@@ -198,6 +203,12 @@ export class CheckerStore extends Context.Service<
             UPDATE checker_runs SET check_id = COALESCE(check_id, ${checkId})
             WHERE session_id = ${sessionId}
           `
+      })
+
+      const updateAttached = SqlSchema.void({
+        Request: SessionId,
+        execute: (sessionId) =>
+          sql`UPDATE checker_runs SET attached = 1 WHERE session_id = ${sessionId}`
       })
 
       const findOpen = SqlSchema.findAll({
@@ -273,9 +284,19 @@ export class CheckerStore extends Context.Service<
 
       const run = Effect.fn("CheckerStore.run")(
         function* (sessionId: SessionId) {
-          return yield* findRun(sessionId)
+          return Option.map(yield* findRun(sessionId), ({ attached, ...found }): CheckerRun => ({
+            ...found,
+            attached: attached === 1
+          }))
         },
         Effect.catchTags(storeFailures("CheckerStore.run"))
+      )
+
+      const markAttached = Effect.fn("CheckerStore.markAttached")(
+        function* (sessionId: SessionId) {
+          yield* updateAttached(sessionId)
+        },
+        Effect.catchTags(storeFailures("CheckerStore.markAttached"))
       )
 
       const markChecked = Effect.fn("CheckerStore.markChecked")(
@@ -324,6 +345,7 @@ export class CheckerStore extends Context.Service<
         clearPending,
         snapshot,
         run,
+        markAttached,
         markChecked,
         openRuns
       })

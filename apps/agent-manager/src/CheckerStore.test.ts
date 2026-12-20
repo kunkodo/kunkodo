@@ -94,7 +94,7 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       assert.isUndefined((yield* sessions.get(reporting.id)).checker)
       assert.deepStrictEqual(
         yield* store.run(checker.id),
-        Option.some({ ...marked, decisionIds: [decisionId], checkId: null })
+        Option.some({ ...marked, decisionIds: [decisionId], attached: false, checkId: null })
       )
       assert.isTrue(Option.isNone(yield* store.run(reporting.id)))
       // The list of sessions says so too.
@@ -120,6 +120,8 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       const project = yield* seedProject()
       const checker = yield* seedChecker(seedSession(project.id))
       const first = EntryId.make("01a28d6d-51b4-7691-9683-0000000000d1")
+      yield* store.markAttached(checker.id)
+      assert.isTrue(Option.getOrThrow(yield* store.run(checker.id)).attached)
       yield* store.markChecked(checker.id, first)
       yield* store.markChecked(checker.id, EntryId.make("01a28d6d-51b4-7691-9683-0000000000d2"))
       assert.strictEqual(Option.getOrThrow(yield* store.run(checker.id)).checkId, first)

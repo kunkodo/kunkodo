@@ -48,29 +48,23 @@ it.effect("tells threads that are gone from ones that are out of reach", () =>
   })
 )
 
-it.effect("finds the execpolicy rules Codex would load, in its home and above the folder", () =>
+it.effect("finds which folders have execpolicy rules", () =>
   Effect.gen(function* () {
     const root = mkdtempSync(join(tmpdir(), "rules-"))
     try {
-      const home = join(root, "home")
-      const project = join(root, "project")
-      const cwd = join(project, "src")
-      mkdirSync(join(home, "rules"), { recursive: true })
-      mkdirSync(cwd, { recursive: true })
-      writeFileSync(join(home, "rules", "notes.txt"), "")
-      assert.deepStrictEqual(yield* rulesFolders(home, cwd), [])
-      writeFileSync(join(home, "rules", "default.rules"), "")
-      mkdirSync(join(project, ".codex", "rules"), { recursive: true })
-      writeFileSync(join(project, ".codex", "rules", "project.rules"), "")
-      assert.deepStrictEqual(yield* rulesFolders(home, cwd), [
-        join(home, "rules"),
-        join(project, ".codex", "rules")
+      const some = join(root, "some")
+      const none = join(root, "none")
+      const unreadable = join(root, "unreadable")
+      for (const folder of [some, none, unreadable]) mkdirSync(folder)
+      writeFileSync(join(none, "notes.txt"), "")
+      writeFileSync(join(some, "default.rules"), "")
+      chmodSync(unreadable, 0o000)
+      // One that is missing has none; one that cannot be read counts.
+      assert.deepStrictEqual(yield* rulesFolders([some, none, join(root, "missing"), unreadable]), [
+        some,
+        unreadable
       ])
-      // One that cannot be read counts.
-      chmodSync(join(project, ".codex", "rules"), 0o000)
-      rmSync(join(home, "rules", "default.rules"))
-      assert.deepStrictEqual(yield* rulesFolders(home, cwd), [join(project, ".codex", "rules")])
-      chmodSync(join(project, ".codex", "rules"), 0o755)
+      chmodSync(unreadable, 0o755)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

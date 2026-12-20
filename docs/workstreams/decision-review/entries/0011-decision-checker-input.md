@@ -44,8 +44,8 @@ The checker gets everything it checks in its first prompt:
 - **The tool calls** from the Agent Manager's own log between the cursors that
   the two snapshots noted: name, kind, status, input and output, each cut short.
   The log is read a page at a time, and only what a prompt holds is kept: at
-  most 500 calls, each input and output cut at its bound, with what was left out
-  counted.
+  most 500 calls, each name, title, input and output cut at its bound; the
+  updates of later calls are counted, their ids not kept.
 - **The engineer's rules,** up to 10,000 characters.
 
 What others wrote is in `<kunkodo-*>` elements, escaped as events are (0014).

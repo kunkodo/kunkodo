@@ -46,6 +46,7 @@ import {
   type RpcId
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { dirname, join, resolve } from "node:path"
 import { codexMcpConfig, eventTrustRule, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
@@ -215,12 +216,49 @@ const ConfigRead = Schema.Struct({
 })
 /** What could let a checker's thread change something, as Codex reports it. */
 const OwnExtensions = Schema.Struct({
-  config: Schema.Struct({
-    mcp_servers: maybe(Schema.Record(Schema.String, Schema.Json)),
-    plugins: maybe(Schema.Record(Schema.String, Schema.Json))
-  })
+  config: Schema.Struct({ mcp_servers: maybe(Schema.Record(Schema.String, Schema.Json)) }),
+  // Each config layer that Codex reads, which can have rules beside it.
+  layers: maybe(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.Struct({
+          type: Schema.String,
+          file: Schema.optionalKey(Schema.String),
+          dotCodexFolder: Schema.optionalKey(Schema.String)
+        }),
+        disabledReason: maybe(Schema.String)
+      })
+    )
+  )
 })
-const isDisabled = Schema.is(Schema.Struct({ enabled: Schema.Literal(false) }))
+
+/** Where Codex keeps the system's rules, whether or not it reports that layer. */
+const systemRules = "/etc/codex/rules"
+
+/**
+ * Every folder that Codex 0.177.4 can load execpolicy rules from for a thread
+ * in `cwd`: beside each config layer it reads (the system's, the user's in its
+ * home, a managed file's, its packaged defaults', each project's `.codex`),
+ * and, whether reported or not, its home's, the system's and `.codex/rules`
+ * in the folder and above it.
+ */
+const rulesCandidates = (
+  codexHome: string,
+  cwd: string,
+  layers: (typeof OwnExtensions.Type)["layers"]
+): ReadonlyArray<string> => {
+  const found = new Set([join(codexHome, "rules"), systemRules])
+  for (let at = resolve(cwd); ; at = dirname(at)) {
+    found.add(join(at, ".codex", "rules"))
+    if (dirname(at) === at) break
+  }
+  for (const { name, disabledReason } of layers ?? []) {
+    if (disabledReason) continue
+    if (name.dotCodexFolder !== undefined) found.add(join(name.dotCodexFolder, "rules"))
+    else if (name.file !== undefined) found.add(join(dirname(name.file), "rules"))
+  }
+  return [...found]
+}
 
 /**
  * Codex's own way for a checker's thread to change something, which Kunkodo
@@ -729,19 +767,20 @@ const open = (cli: CodexCli) =>
       // the engineer's that could let it change something (decision-review 0012).
       const isolation: Record<string, unknown> = {}
       if (options.checker) {
-        const rules = yield* cli.rulesFolders(connection.codexHome, options.cwd)
-        if (rules.length > 0)
-          return yield* notIsolated(`Codex has execpolicy rules in ${rules.join(", ")}`)
-        const { config: own } = yield* rpc.request(
+        const { config: own, layers } = yield* rpc.request(
           "config/read",
-          { cwd: options.cwd },
+          { cwd: options.cwd, includeLayers: true },
           OwnExtensions
         )
-        const plugins = Object.entries(own.plugins ?? {}).filter(([, value]) => !isDisabled(value))
-        if (plugins.length > 0)
-          return yield* notIsolated(
-            `Codex has plugins turned on (${plugins.map(([name]) => name).join(", ")})`
-          )
+        const rules = yield* cli.rulesFolders(
+          rulesCandidates(connection.codexHome, options.cwd, layers)
+        )
+        if (rules.length > 0)
+          return yield* notIsolated(`Codex has execpolicy rules in ${rules.join(", ")}`)
+        // Hooks, and plugins with the MCP servers and hooks they bring, are off
+        // for the thread; Codex honours both, on resume too.
+        isolation["features.hooks"] = false
+        isolation["features.plugins"] = false
         for (const name of Object.keys(own.mcp_servers ?? {})) {
           if (name === kunkodoServer) continue
           // A name that a dotted key cannot spell cannot be turned off.

@@ -3,7 +3,6 @@ import {
   type AgentKind,
   type Entry,
   EntryId,
-  IdempotencyKeyReused,
   type SessionWorkstreamStart,
   NotSessionWorkstream,
   SessionId,
@@ -110,6 +109,7 @@ const client = (
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
       run: () => Effect.succeed(Option.fromNullishOr(run)),
+      markAttached: () => Effect.die("not used"),
       markChecked: (_session, checkId) =>
         Effect.sync(() => {
           checked.push(checkId)
@@ -605,6 +605,7 @@ describe("Kunkodo's MCP tools", () => {
     reportingSessionId: SessionId.make("01a28d6d-51b4-7691-9683-0000000000cc"),
     workstreamId: own,
     decisionIds,
+    attached: true,
     checkId: null
   }
   const results = [
@@ -716,27 +717,24 @@ describe("Kunkodo's MCP tools", () => {
 
   it.effect("writes one check per checker, also when two different ones come at once", () =>
     Effect.gen(function* () {
-      // As the Coordinator keeps keys: a repeat answers as the first, and the
-      // same key for another check is refused.
-      const kept = new Map<string, string>()
+      // As the Coordinator keeps keys (`WorkstreamStore`): a repeat of a key
+      // for the same operation answers with the first write, whatever it says.
+      const kept = new Map<string, { readonly entry: Entry; readonly cursor: number }>()
       const written: Array<string> = []
       const mcp = yield* client(
         {
           WriteSessionCheck: (payload) =>
-            Effect.gen(function* () {
-              const said = JSON.stringify(payload.entry)
+            Effect.sync(() => {
               const before = kept.get(payload.idempotencyKey)
-              if (before !== undefined && before !== said)
-                return yield* new IdempotencyKeyReused({ operation: "WriteSessionCheck" })
-              if (before === undefined) {
-                kept.set(payload.idempotencyKey, said)
-                written.push(said)
-              }
+              if (before !== undefined) return before
               const { body: _, ...rest } = entryOf(payload.entry, agent)
-              return {
+              const answer = {
                 entry: { ...rest, body: payload.entry, session: payload.session },
                 cursor: 1
               }
+              kept.set(payload.idempotencyKey, answer)
+              written.push(JSON.stringify(payload.entry))
+              return answer
             })
         },
         { run }

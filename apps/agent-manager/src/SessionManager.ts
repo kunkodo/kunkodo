@@ -3,7 +3,7 @@ import {
   AgentCliMissing,
   AgentCliTooOld,
   type AgentDefaults,
-  type AgentError,
+  AgentError,
   type AgentKind,
   AgentNotLoggedIn,
   atLeast,
@@ -348,7 +348,30 @@ export class SessionManager extends Context.Service<
       const coordinator = yield* CoordinatorConnection
       const snapshots = yield* Snapshots
       const checkerStore = yield* CheckerStore
-      const actors = yield* makeSessionActors
+      /**
+       * A checker runs only once the Coordinator has attached it as one: its
+       * check would be refused otherwise. Attaching again is idempotent, so a
+       * checker that a crash or a lost answer left unattached is attached
+       * before its first prompt (decision-review 0013).
+       */
+      const prepare = Effect.fnUntraced(function* (session: Session) {
+        if (session.checker === undefined) return
+        const run = yield* checkerStore.run(session.id)
+        if (Option.isNone(run) || run.value.attached) return
+        const outcome = yield* coordinator.start(
+          session.id,
+          { type: "existing", workstreamId: session.checker.workstreamId },
+          session.title ?? "Checker",
+          "checker"
+        )
+        if (outcome.type !== "attached")
+          return yield* new AgentError({
+            agent: session.agent,
+            message: `The checker could not be put in its workstream (${outcome.type === "failed" ? outcome.reason : "unknown"}), so it did not start.`
+          })
+        yield* checkerStore.markAttached(session.id)
+      })
+      const actors = yield* makeSessionActors(prepare)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
       const creatingCheckers = yield* RcMap.make({
         lookup: (_report: EntryId) => Semaphore.make(1)
@@ -585,6 +608,8 @@ export class SessionManager extends Context.Service<
                 checker === undefined ? undefined : "checker"
               )
               .pipe(Effect.interruptible)
+            if (checker !== undefined && outcome.type === "attached")
+              yield* checkerStore.markAttached(id).pipe(Effect.ignore({ log: true }))
             const workstream = yield* sessions.setWorkstreamStart(id, outcome).pipe(
               Effect.as(outcome),
               Effect.catchTag("StoreError", () => Effect.succeed(unconfirmed))
