@@ -53,6 +53,14 @@ Settled at the start, and approved in 0006:
 
 Recorded as the epic goes, for the operator's review at the end:
 
+- **Subscriptions and events on the wire.** Rows that change, each new state in
+  the one change log; delivery pending, delivered, undelivered or dismissed; the
+  Agent Manager's stream of pending events from its cursor; `tellAgent` off
+  unless sent: 0007.
+- **Forge items and their events.** An item named by its address; its metadata
+  appended only when it changes; the four forge kinds, with the author optional
+  but on a comment; the `unvouchedEvent` stamp: 0008.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the shared brief for the
