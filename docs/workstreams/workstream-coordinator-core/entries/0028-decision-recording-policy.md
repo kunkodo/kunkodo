@@ -35,24 +35,35 @@ tools found that an agent could do a day's work and record nothing.
   server's instructions. An agent finds its session's workstream when
   substantive work starts, and reads its decisions before a related choice. It
   records each consequential choice as it is made, the engineer's instructed
-  ones included. It writes a report with the outcome of research or an
-  investigation, after the decisions that report concerns, and not for finishing
-  an ordinary task: the engineer said reports are "largely for research". A
-  first wording that also allowed a report for "a completed step" made Codex
-  report after every task in the eval (`evals/`), with its decisions otherwise
-  right. It writes a note for durable context. It skips routine edits, progress
-  updates and duplicates. It does all of this without being asked, within the
-  session's permissions; the engineer's own instructions come first. A refused
-  write is not repeated without new permission, and the agent tells the engineer
-  that it is not recorded.
+  ones included. It reports completed research or investigations that produce
+  findings worth preserving, after recording any decisions they settle, and not
+  for finishing an ordinary task: the engineer said reports are "largely for
+  research". A first wording that also allowed a report for "a completed step"
+  made Codex report after every task in the eval (`evals/`), with its decisions
+  otherwise right. Comparing options solely to recommend a choice is part of
+  that decision, not research: while the agent awaits the engineer's answer, the
+  recommendation stays in chat, and once the engineer agrees, the agent records
+  the decision and its rationale without a separate report. In the eval's
+  agreement scenario, Codex compared the options for the engineer and wrote a
+  report in the first turn, then recorded the decision correctly in the second.
+  The review (Astra) judged that the report should not be written: it would set
+  off epic 4's checker on a choice not yet made, and it would separate the
+  comparison from the decision whose rationale it is. The eval keeps scoring
+  that report as a failure. It writes a note for durable context. It skips
+  routine edits, progress updates and duplicates. It does all of this without
+  being asked, within the session's permissions; the engineer's own instructions
+  come first. A refused write is not repeated without new permission, and the
+  agent tells the engineer that it is not recorded.
 - **Each tool that writes repeats its trigger** in its description, so a client
   that drops the server's instructions still has it. Each entry kind has a
   purpose and a time: a note is durable context another session would need; a
-  report is the outcome of research or an investigation, written after its
-  decisions and never for an ordinary task or routine progress; a decision is a
-  settled choice that affects how the work is built, behaves or is maintained.
-  `supersedes` says that a listed decision is superseded at once, before the new
-  one is reviewed.
+  report is completed research or an investigation with findings worth
+  preserving, written after the decisions it settles and never for an ordinary
+  task, routine progress or a comparison made only to recommend a choice; a
+  decision is a settled choice that affects how the work is built, behaves or is
+  maintained. A decision stays declared until the engineer approves or disputes
+  it, or a later decision supersedes it. `supersedes` says that a listed
+  decision is superseded at once, before the new one is reviewed.
 - **Delivery to both agents.** A live canary
   (`e2e/live/ServerInstructions.test.ts`) put a random word only in the test MCP
   server's instructions and asked each agent for "Kunkodo's word", naming no
@@ -105,6 +116,10 @@ tools found that an agent could do a day's work and record nothing.
 
 ## Options rejected
 
+- **A report of the comparison while the engineer decides,** as Codex wrote in
+  the eval. It asks for review of a choice not yet made, and the decision
+  recorded once the engineer agrees repeats its reasoning, or points at a report
+  that is no longer the reason it was made.
 - **The policy in the server's instructions alone.** The canary showed that
   Codex's model never sees them.
 - **Codex's `developerInstructions` or `baseInstructions` on the thread**

@@ -37,10 +37,12 @@ through the manager group of the step-4 Coordinator connection:
   session in no workstream, which attaches it.
 
 No tool writes a review, changes a stage, or attaches, moves or detaches a
-session. A write names the workstream it means (0013): the agent reads its
-session's workstream with `get_session_workstream` and passes its id. The
-Coordinator refuses any other id. The agent can fetch the full record with
-`get_workstream` when it needs the entries.
+session, except that `create_workstream` attaches the session it creates the
+workstream for, which is in none until then. A write names the workstream it
+means (0013): the agent reads its session's workstream with
+`get_session_workstream` and passes its id. The Coordinator refuses any other
+id. The agent can fetch the full record with `get_workstream` when it needs the
+entries.
 
 - **The turn** an entry is stamped with is Kunkodo's own, the same for both
   agents: how many of the session's prompts the Agent Manager has handed to its

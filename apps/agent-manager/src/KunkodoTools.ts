@@ -221,20 +221,20 @@ const textEntry = <const Name extends string>(name: Name, description: string, t
 
 const WriteNote = textEntry(
   "write_note",
-  "Adds a note to this session's workstream: durable context that another session would need, such as a constraint, a caveat or how something works. Write one without waiting to be asked when you learn such a thing; skip routine progress and what is already recorded. A choice goes in write_decision, an outcome in write_report. Entries are never changed afterwards.",
+  "Adds a note to this session's workstream: durable context that another session would need, such as a constraint, a caveat or how something works. Write one without waiting to be asked when you learn such a thing; skip routine progress and what is already recorded. A choice goes in write_decision, the findings of research or an investigation in write_report. Entries are never changed afterwards.",
   "Write a note"
 )
 
 const WriteReport = textEntry(
   "write_report",
-  "Adds a report to this session's workstream: the outcome of research or an investigation: what was found, what was checked, and what is left open. Write one without waiting to be asked when such work ends, after recording the decisions it concerns; never for finishing an ordinary task or for routine progress. Entries are never changed afterwards.",
+  "Adds a report to this session's workstream: completed research or an investigation that produced findings worth preserving: what was found, what was checked, and what is left open. Write one without waiting to be asked when such work ends, after recording any decisions it settles; never for finishing an ordinary task or for routine progress. Comparing options solely to recommend a choice is part of that decision. While awaiting the engineer's answer, keep the recommendation in chat. Once agreed, record the decision and its rationale without a separate report. Entries are never changed afterwards.",
   "Write a report"
 )
 
 const WriteDecision = Tool.make("write_decision", {
   ...common(),
   description:
-    "Records a decision in this session's workstream: a settled choice that affects how the work is built, behaves or is maintained, with the options rejected and the rationale. Record each such choice without waiting to be asked, as it is made, including choices the engineer instructed; skip routine ones. Read the workstream's decisions with get_workstream first. It is declared until the engineer approves or disputes it. To replace an earlier decision, list it in `supersedes`. Entries are never changed afterwards.",
+    "Records a decision in this session's workstream: a settled choice that affects how the work is built, behaves or is maintained, with the options rejected and the rationale. Record each such choice without waiting to be asked, as it is made, including choices the engineer instructed; skip routine ones. Read the workstream's decisions with get_workstream first. It is declared until the engineer approves or disputes it, or a later decision supersedes it. To replace an earlier decision, list it in `supersedes`. Entries are never changed afterwards.",
   parameters: Schema.Struct({
     workstreamId,
     choice: NonEmptyMarkdown.annotate({ description: "What was decided. Markdown." }),
