@@ -20,6 +20,7 @@ import {
   EventDeliveryConflict,
   EventNotFound,
   type EventRecord,
+  type ForgeItemMetadata,
   forgeItemRefOf,
   type SessionSummary,
   SubscriptionId,
@@ -73,6 +74,10 @@ export interface FakeCoordinatorOptions {
   readonly attachments?: ReadonlyArray<Attachment>
   readonly subscriptions?: ReadonlyArray<Subscription>
   readonly eventDelivery?: EventRecord["delivery"]
+  /** Events recorded already, after the subscriptions, such as a forge change's. */
+  readonly events?: ReadonlyArray<EventRecord>
+  /** What the Coordinator last read of forge items, after the events. */
+  readonly forgeItems?: ReadonlyArray<ForgeItemMetadata>
   readonly integrations?: readonly Integration[]
   readonly hostsWithoutToken?: readonly HostWithoutToken[]
   readonly connection?: Connection
@@ -170,6 +175,9 @@ export const coordinatorStore = (
       )
     }
   }
+
+  for (const record of options.events ?? []) append({ type: "event", record })
+  for (const metadata of options.forgeItems ?? []) append({ type: "forge_item", metadata })
 
   const tellSubscribers = (entry: Entry, through: number) => {
     const { body, workstreamId: sourceWorkstream, author } = entry

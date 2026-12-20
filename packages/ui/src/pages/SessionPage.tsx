@@ -20,9 +20,11 @@ import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { Button } from "../components/ui/button.tsx"
+import { SessionFollowing } from "../components/workstream/SessionFollowing.tsx"
 import { type Membership, SessionWorkstream } from "../components/workstream/SessionWorkstream.tsx"
 import { agentOptionsQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
+import { useForgeItems } from "../hooks/useForge.ts"
 import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
 import { usePageTitle } from "../hooks/usePageTitle.ts"
 import {
@@ -179,6 +181,7 @@ function SessionChat({
     return ids
   }, [data, position.inFlight])
   const decisionName = useDecisionNames()
+  const forgeItem = useForgeItems()
   const transcriptUnavailable = status === "failed" || status === "missing" || status === "stopped"
   const closed = header.closedAt !== undefined
   const activity = activityOf(header)
@@ -281,6 +284,9 @@ function SessionChat({
           />
           {header.checker === undefined ? null : <CheckerBar checker={header.checker} />}
           <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
+          {header.checker === undefined ? (
+            <SessionFollowingBar sessionId={session.id} canFollow={!closed} />
+          ) : null}
         </>
       }
       status={
@@ -327,6 +333,7 @@ function SessionChat({
           options={options.data}
           agent={session.agent}
           decisionName={decisionName}
+          forgeItem={forgeItem}
           disabled={closed}
           blocked={status !== "live" || unavailable !== undefined}
           onPermission={(entry, outcome) => void permission(entry, outcome)}
@@ -478,6 +485,35 @@ function SessionWorkstreamBar({
             })
           : coordinator.detachSession({ sessionId, idempotencyKey: input.idempotencyKey })
       }
+    />
+  )
+}
+
+/**
+ * What the session follows and its events not delivered, under its
+ * workstream (events-integrations 0002, 0003). It follows more only in the
+ * workstream the Coordinator's feed has it in. A checker never follows
+ * anything, so its page shows none of it.
+ */
+function SessionFollowingBar({
+  sessionId,
+  canFollow
+}: {
+  readonly sessionId: SessionId
+  readonly canFollow: boolean
+}) {
+  const { client } = useApp()
+  const { coordinator } = client
+  // Read for the renders: the client's lookup reads the collection itself.
+  useLiveQuery(() => coordinator.attachments)
+  useStore(coordinator.attachmentState)
+  const blocked = useWorkstreamsBlocked()
+  return (
+    <SessionFollowing
+      sessionId={sessionId}
+      workstreamId={coordinator.membership(sessionId)?.workstreamId}
+      canFollow={canFollow}
+      blocked={blocked}
     />
   )
 }

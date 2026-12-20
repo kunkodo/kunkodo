@@ -1,4 +1,4 @@
-import type { DecisionWriteState } from "@kunkodo/client"
+import type { DecisionWriteState, EventRow } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import type { ReactNode } from "react"
 import { useStore } from "../../AppContext.tsx"
@@ -26,15 +26,24 @@ const sentText = (write: DecisionWriteState) =>
     ? "Decision sent. The Workstream Coordinator's feed has not shown it yet."
     : "Review sent. The Workstream Coordinator's feed has not shown it yet."
 
-const eventKind = (state: DecisionEventRow) =>
-  state.event.type === "decision_superseded" ? "Your supersede" : "Your dispute"
+const eventKind = (state: EventRow) =>
+  state.event.type === "decision_superseded"
+    ? "Your supersede"
+    : state.event.type === "decision_disputed"
+      ? "Your dispute"
+      : "The event"
 
-function EventStatus({
+/**
+ * One event's delivery as the Coordinator records it, and Dismiss for one
+ * not delivered: keyed by the event, sent only while the events feed is live
+ * to confirm it, and settled by that feed.
+ */
+export function EventStatus({
   state,
   label,
   unavailable
 }: {
-  readonly state: DecisionEventRow
+  readonly state: EventRow
   /** What the event concerns, where the decision is not beside it. */
   readonly label?: ReactNode
   readonly unavailable: string | undefined

@@ -13,6 +13,7 @@ import {
   isInvalid,
   tellAgentOffer
 } from "../lib/decisionReview.ts"
+import { onReconnect } from "./useRefetchOnReconnect.ts"
 import { useCoordinator } from "./useWorkstreams.ts"
 
 /** The engineer's reviews and decisions the client keeps, with how each went (0016). */
@@ -29,22 +30,60 @@ export const useDecisionEvents = (): ReadonlyArray<DecisionEventRow> => {
 export const subscriptionsCatchingUp =
   "Waiting for the Workstream Coordinator's subscriptions to catch up."
 
-export function useTellAgentOffer(decisions: readonly EntryRow[]) {
-  const { subscriptions, subscriptionState, readChangeHead } = useCoordinator()
+export const subscriptionsUnchecked =
+  "Could not check the Workstream Coordinator's log for the decision's subscription. Trying again."
+
+/** How long one read of the log's head may take before it is asked again. */
+const headDeadline = 10_000
+
+/**
+ * What "Tell the agent" offers for these decisions, once the subscription
+ * feed can say (0014), and why the form waits until then. A session's
+ * decision at the tip of the feed needs a read of the log's head: that read
+ * has a deadline, is asked again while it fails, and again when the
+ * Coordinator's connection comes back, so a failed read never leaves the
+ * form waiting until it is opened anew.
+ */
+export function useTellAgentOffer(decisions: readonly EntryRow[]): {
+  readonly offer: ReturnType<typeof tellAgentOffer>
+  readonly waiting: string | undefined
+} {
+  const { subscriptions, subscriptionState, readChangeHead, connection } = useCoordinator()
   const { status, position } = useStore(subscriptionState)
   const through = status === "live" ? (position?.last.cursor ?? 0) : undefined
   const atTip = decisions.find(({ cursor, session }) => session !== undefined && cursor === through)
   const head = useQuery({
     queryKey: ["decision-subscription-head", atTip?.id, atTip?.cursor],
     enabled: atTip !== undefined,
-    queryFn: ({ signal }) => readChangeHead(atTip?.cursor ?? 0, signal)
+    queryFn: ({ signal }) =>
+      readChangeHead(
+        atTip?.cursor ?? 0,
+        AbortSignal.any([signal, AbortSignal.timeout(headDeadline)])
+      ),
+    // Undecided until it answers: keep asking, backing off to 10 seconds.
+    retry: true,
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000)
   })
-  return tellAgentOffer(
+  const { refetch } = head
+  useEffect(() => {
+    if (atTip === undefined) return
+    return onReconnect(connection, () => void refetch())
+  }, [atTip, connection, refetch])
+  const offer = tellAgentOffer(
     decisions,
     [...subscriptions.base.values()].filter((row) => row.cursor <= (through ?? 0)),
     through,
     head.data
   )
+  return {
+    offer,
+    waiting:
+      offer !== undefined
+        ? undefined
+        : atTip !== undefined && (head.failureCount > 0 || head.isError)
+          ? subscriptionsUnchecked
+          : subscriptionsCatchingUp
+  }
 }
 
 export interface ReviewSubmission {

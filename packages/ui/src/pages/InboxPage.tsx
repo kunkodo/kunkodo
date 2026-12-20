@@ -18,7 +18,6 @@ import {
 import { ReviewForm } from "../components/workstream/ReviewForm.tsx"
 import { OutstandingEvents, WriteStatus } from "../components/workstream/WriteStatus.tsx"
 import {
-  subscriptionsCatchingUp,
   useDecisionEvents,
   useDecisionWrites,
   useReviewDraft,
@@ -175,11 +174,9 @@ function DecisionItem({
     return { ...decision, latest, pending: reviewPending(writes, decision.entry.id) }
   })
   const selected = rows.filter(({ entry, pending }) => !pending && !unselected.includes(entry.id))
-  const offer = useTellAgentOffer(selected.map(({ entry }) => entry))
+  const { offer, waiting } = useTellAgentOffer(selected.map(({ entry }) => entry))
   const blocked =
-    unavailable ??
-    (selected.length === 0 ? "Select at least one decision." : undefined) ??
-    (offer === undefined ? subscriptionsCatchingUp : undefined)
+    unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined) ?? waiting
   const heading = `${id}-heading`
   const title =
     item.type === "unchecked" ? "Decisions awaiting a check" : `Checked turn ${item.turn}`

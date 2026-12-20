@@ -6,6 +6,10 @@ import {
   type CheckerSettingsProps
 } from "../components/agents/CheckerSettings.tsx"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
+import {
+  IntegrationsSection,
+  type IntegrationsSectionProps
+} from "../components/integrations/IntegrationsSection.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Label } from "../components/ui/label.tsx"
@@ -20,6 +24,8 @@ import { useApp, useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
+import { useIntegrations } from "../hooks/useForge.ts"
+import { useCoordinatorProblem } from "../hooks/useWorkstreams.ts"
 import { agentName, agents, type KnownAgent } from "../lib/agents.ts"
 import { describeError } from "../lib/errors.ts"
 import { configValueName } from "../lib/options.ts"
@@ -47,6 +53,8 @@ export interface SettingsViewProps {
   readonly unavailable?: string | undefined
   /** The checker's settings, and saving them. */
   readonly checker?: Omit<CheckerSettingsProps, "agents" | "unavailable"> | undefined
+  /** The Workstream Coordinator's integrations, and their tokens. */
+  readonly integrations?: IntegrationsSectionProps | undefined
 }
 
 const statusText = (status: AgentStatus): string =>
@@ -221,12 +229,13 @@ export function SettingsView({
   onSetDefaultMode,
   onRetry,
   unavailable,
-  checker
+  checker,
+  integrations
 }: SettingsViewProps) {
   return (
     <Page
       title="Settings"
-      description="Each agent's CLI, the mode its new sessions start in, and the checker."
+      description="Each agent's CLI, the mode its new sessions start in, the checker, and the integrations with GitHub and Gitea."
     >
       {agents.map((agent) => (
         <AgentSection
@@ -241,6 +250,7 @@ export function SettingsView({
       {checker === undefined ? null : (
         <CheckerSettingsSection {...checker} agents={settings} unavailable={unavailable} />
       )}
+      {integrations === undefined ? null : <IntegrationsSection {...integrations} />}
     </Page>
   )
 }
@@ -273,6 +283,10 @@ export function SettingsPage() {
     })
   ) as Record<KnownAgent, AgentSettings>
   const checker = useStore(client.checkerSettings)
+  const { coordinator } = client
+  const integrations = useIntegrations()
+  const pendingIntegrations = useStore(coordinator.pendingIntegrations)
+  const coordinatorProblem = useCoordinatorProblem()
   // Read each time the page opens and each time the connection comes back:
   // another client may have changed them. The engineer's edits are the
   // form's, and stay over what is read.
@@ -291,6 +305,16 @@ export function SettingsPage() {
         onSave: client.setCheckerSettings,
         onRetry: (key) => void client.retryCheckerSettings(key),
         onReload: () => void client.getCheckerSettings()
+      }}
+      integrations={{
+        state: integrations,
+        pending: pendingIntegrations,
+        unavailable: coordinatorProblem,
+        onSetToken: coordinator.setForgeToken,
+        onRemoveToken: coordinator.removeForgeToken,
+        // A reader opened and closed at once asks again; the page's own
+        // reader keeps the list open.
+        onReload: () => coordinator.openIntegrations()()
       }}
       onRetry={(agent) =>
         void queryClient.refetchQueries(

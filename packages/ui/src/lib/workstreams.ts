@@ -121,6 +121,18 @@ const rejection = (cause: unknown): string => {
       return "The Workstream Coordinator refused it: its key was used for another change."
     case "StoreError":
       return "The Workstream Coordinator could not read or write its data."
+    case "SessionClosed":
+      return "The Workstream Coordinator refused it: the session is closed."
+    case "CheckerSubscriptionForbidden":
+      return "The Workstream Coordinator refused it: a checker session follows nothing."
+    case "NotSessionWorkstream":
+      return "The Workstream Coordinator refused it: the session is no longer in that workstream."
+    case "SubscriptionNotFound":
+      return "The Workstream Coordinator refused it: it has no such subscription."
+    case "EventNotFound":
+      return "The Workstream Coordinator refused it: it has no such event."
+    case "EventDeliveryConflict":
+      return "The Workstream Coordinator refused it: the event is no longer undelivered."
     default:
       return "The Workstream Coordinator refused it."
   }

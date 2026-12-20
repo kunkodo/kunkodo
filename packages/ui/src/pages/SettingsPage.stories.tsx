@@ -1,4 +1,8 @@
-import type { CheckerSettingsState } from "@kunkodo/client"
+import {
+  type CheckerSettingsState,
+  IntegrationActionFailed,
+  type IntegrationsState
+} from "@kunkodo/client"
 import {
   CheckerAgentChanged,
   type CheckerSettings,
@@ -6,11 +10,14 @@ import {
   InvalidConfigOption,
   StoreError
 } from "@kunkodo/protocol"
-import { expect, fn, waitFor, within } from "storybook/test"
+import { Redacted } from "effect"
+import { expect, fn, mocked, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
 import { appStory, type AppParameters } from "../test/appStory.tsx"
 import { noSnapshot } from "../test/storyTest.ts"
+import type { IntegrationsSectionProps } from "../components/integrations/IntegrationsSection.tsx"
+import { failingGitea, githubIntegration, rateLimitedGitea } from "../test/forgeFixtures.ts"
 import { SettingsView } from "./SettingsPage.tsx"
 import { findOption } from "../test/options.ts"
 
@@ -620,5 +627,285 @@ CheckerInApp.test(
       "The checker's agent was changed elsewhere. Choose a model again."
     )
     switchedTo = "claude"
+  }
+)
+
+// The Integrations section, alone below the agents: what the Coordinator
+// answered, and token changes the story settles.
+const listed: IntegrationsState = {
+  status: "ready",
+  snapshot: {
+    integrations: [githubIntegration, failingGitea, rateLimitedGitea],
+    hostsWithoutToken: [{ provider: "gitea", host: "git.other.test" }]
+  }
+}
+
+const integrationsArgs = (
+  fields: Partial<IntegrationsSectionProps> = {}
+): { integrations: IntegrationsSectionProps } => ({
+  integrations: {
+    state: listed,
+    pending: [],
+    onSetToken: fn(async ({ provider, host }) => ({
+      integration: { ...githubIntegration, provider, host, lastPolledAt: null }
+    })),
+    onRemoveToken: fn(async () => ({})),
+    onReload: fn(),
+    ...fields
+  }
+})
+
+const integrationsRegion = (canvas: Pick<ReturnType<typeof within>, "getByRole">) =>
+  within(canvas.getByRole("region", { name: "Integrations" }))
+
+/**
+ * Each host with a token: polling normally, failing and why, rate limited
+ * until a time, with when it last polled and its rate limit left; and a host
+ * whose items wait for a token.
+ */
+export const Integrations = meta.story({
+  args: integrationsArgs(),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByRole("list", { name: "Hosts with a token" })
+  }
+})
+
+Integrations.test(
+  "says each host's status, and Add a token fills the host of one that waits",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    const [github, failing, limited] = within(
+      region.getByRole("list", { name: "Hosts with a token" })
+    ).getAllByRole("listitem")
+    await expect(github).toHaveTextContent("Polling normally.")
+    await expect(github).toHaveTextContent("4,890 requests left in its rate limit.")
+    await expect(failing).toHaveTextContent("Failing: Gitea at git.example.com refused the token.")
+    await expect(limited).toHaveTextContent(/Rate limited until/)
+    await userEvent.click(region.getByRole("button", { name: "Add a token for git.other.test" }))
+    await expect(region.getByRole("textbox", { name: "Host" })).toHaveValue("git.other.test")
+    await expect(region.getByLabelText("Token")).toHaveFocus()
+    // A Gitea's token needs its own scopes.
+    await expect(region.getByLabelText("Token")).toHaveAccessibleDescription(/read:user/)
+  }
+)
+
+/** No host has a token, and nothing waits for one. */
+export const IntegrationsNone = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } }
+  }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText("No host has a token yet.")
+  }
+})
+
+/** The integrations before the Coordinator answered. */
+export const IntegrationsLoading = meta.story({
+  args: integrationsArgs({ state: { status: "loading" } }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText("Loading the integrations…")
+  }
+})
+
+/** The integrations could not be read: Retry asks again. */
+export const IntegrationsReadFailed = meta.story({
+  args: integrationsArgs({ state: { status: "failed" } }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText(/could not be read/)
+  }
+})
+
+IntegrationsReadFailed.test(
+  "Retry reads them again",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.click(integrationsRegion(canvas).getByRole("button", { name: "Retry" }))
+    await expect(args.integrations!.onReload).toHaveBeenCalled()
+  }
+)
+
+/** The Coordinator unreachable: nothing can be sent, and the section says why. */
+export const IntegrationsUnavailable = meta.story({
+  args: integrationsArgs({
+    unavailable: "The Workstream Coordinator is unavailable."
+  }),
+  async play({ canvas }) {
+    await expect(
+      integrationsRegion(canvas).getByRole("button", { name: "Save token" })
+    ).toHaveAttribute("aria-disabled", "true")
+  }
+})
+
+/** A token that cannot be sent as typed: each field says why, and nothing is sent. */
+export const TokenFieldProblems = meta.story({
+  args: integrationsArgs(),
+  async play({ canvas, userEvent }) {
+    const region = integrationsRegion(canvas)
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "not a host")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await region.findByText("Paste the token.")
+  }
+})
+
+TokenFieldProblems.test(
+  "marks both fields, and sends nothing",
+  noSnapshot,
+  async ({ canvas, args }) => {
+    const region = integrationsRegion(canvas)
+    await expect(region.getByRole("textbox", { name: "Host" })).toHaveAccessibleDescription(
+      /is not a host name/
+    )
+    await expect(region.getByLabelText("Token")).toHaveAttribute("aria-invalid", "true")
+    await expect(args.integrations!.onSetToken).not.toHaveBeenCalled()
+  }
+)
+
+const typeToken = async (
+  canvas: Pick<ReturnType<typeof within>, "getByRole">,
+  userEvent: {
+    clear: (element: Element) => Promise<void>
+    type: (element: Element, text: string) => Promise<void>
+    click: (element: Element) => Promise<void>
+  },
+  host = "github.com"
+) => {
+  const region = integrationsRegion(canvas)
+  const field = region.getByRole("textbox", { name: "Host" })
+  await userEvent.clear(field)
+  await userEvent.type(field, host)
+  await userEvent.type(region.getByLabelText("Token"), "github_pat_example")
+  await userEvent.click(region.getByRole("button", { name: "Save token" }))
+}
+
+/** A token being checked by the Coordinator with its forge. */
+export const TokenSaving = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } },
+    pending: [{ provider: "github", host: "github.com", type: "set-token" }]
+  }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByRole("button", { name: "Checking the token…" })
+  }
+})
+
+/** A token saved: the account it reads as, and the field emptied. */
+export const TokenSaved = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } }
+  }),
+  async play({ canvas, userEvent }) {
+    await typeToken(canvas, userEvent)
+    await integrationsRegion(canvas).findByText("Saved. Kunkodo reads github.com as engineer.")
+  }
+})
+
+TokenSaved.test(
+  "sends the token once, redacted, with the provider the host gives, and empties the field",
+  noSnapshot,
+  async ({ canvas, args }) => {
+    const sent = mocked(args.integrations!.onSetToken).mock.calls[0]![0]
+    await expect(sent.provider).toBe("github")
+    await expect(sent.host).toBe("github.com")
+    await expect(Redacted.value(sent.token)).toBe("github_pat_example")
+    await expect(String(sent.token)).not.toContain("github_pat_example")
+    await expect(integrationsRegion(canvas).getByLabelText("Token")).toHaveValue("")
+  }
+)
+
+/** A token the forge did not accept: nothing kept, and why. */
+export const TokenRefused = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } },
+    onSetToken: fn(async () => {
+      throw new IntegrationActionFailed({ outcome: "rejected", problem: "refused" })
+    })
+  }),
+  async play({ canvas, userEvent }) {
+    await typeToken(canvas, userEvent, "git.example.com")
+    await integrationsRegion(canvas).findByText(/git.example.com did not accept the token/)
+  }
+})
+
+/** No reply came: it is not known whether the token was kept, which is not a failure. */
+export const TokenReplyUnconfirmed = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } },
+    onSetToken: fn(async () => {
+      throw new IntegrationActionFailed({ outcome: "reply-unconfirmed" })
+    })
+  }),
+  async play({ canvas, userEvent }) {
+    await typeToken(canvas, userEvent)
+    await integrationsRegion(canvas).findByText(/it is not known whether the token was saved/)
+  }
+})
+
+TokenReplyUnconfirmed.test(
+  "is not shown as an error, and keeps no token to send again",
+  noSnapshot,
+  async ({ canvas }) => {
+    const region = integrationsRegion(canvas)
+    await expect(region.queryByRole("alert")).toBeNull()
+    await expect(region.queryByRole("button", { name: "Retry" })).toBeNull()
+    await expect(region.getByLabelText("Token")).toHaveValue("")
+  }
+)
+
+/** A host's token being removed. */
+export const TokenRemoving = meta.story({
+  args: integrationsArgs({
+    pending: [{ provider: "github", host: "github.com", type: "remove-token" }]
+  }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText("Removing…")
+  }
+})
+
+Integrations.test(
+  "Remove sends the host's key, and says so",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.click(region.getByRole("button", { name: "Remove the token for github.com" }))
+    await expect(args.integrations!.onRemoveToken).toHaveBeenCalledWith({
+      provider: "github",
+      host: "github.com"
+    })
+    await region.findByText("The token for github.com was removed.")
+  }
+)
+
+/** The whole app's Settings: a token saved through the Coordinator, and listed from its answer. */
+export const IntegrationsInApp = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: "/settings",
+      client: () => ({
+        coordinator: { hostsWithoutToken: [{ provider: "github", host: "github.com" }] }
+      })
+    } satisfies AppParameters
+  },
+  async play({ canvas }) {
+    const region = within(
+      await canvas.findByRole("region", { name: "Integrations" }, { timeout: 5000 })
+    )
+    await region.findByRole("list", { name: "Hosts waiting for a token" })
+  }
+})
+
+IntegrationsInApp.test(
+  "saves a token, and the list read again shows the host with it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await typeToken(canvas, userEvent)
+    const region = integrationsRegion(canvas)
+    const hosts = await region.findByRole("list", { name: "Hosts with a token" })
+    await expect(hosts).toHaveTextContent("github.com")
+    await expect(region.queryByRole("list", { name: "Hosts waiting for a token" })).toBeNull()
+    await region.findByText("Saved. Kunkodo reads github.com as engineer.")
   }
 )

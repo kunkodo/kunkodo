@@ -4,12 +4,7 @@ import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { MoreHorizontal } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
-import {
-  subscriptionsCatchingUp,
-  useDecisionWrites,
-  useReviewDraft,
-  useTellAgentOffer
-} from "../../hooks/useDecisions.ts"
+import { useDecisionWrites, useReviewDraft, useTellAgentOffer } from "../../hooks/useDecisions.ts"
 import { decisionName, latestReview, reviewPending } from "../../lib/decisionReview.ts"
 import { sessionTitle } from "../../lib/sessions.ts"
 import { authorityLabel, entryKindLabel } from "../../lib/workstreams.ts"
@@ -116,8 +111,8 @@ function ReviewControls({
     (reviewPending(writes, decision.id)
       ? "A review of this decision is waiting for its answer."
       : undefined)
-  const offer = useTellAgentOffer(open ? [decision] : [])
-  const reviewBlocked = blocked ?? (offer === undefined ? subscriptionsCatchingUp : undefined)
+  const { offer, waiting } = useTellAgentOffer(open ? [decision] : [])
+  const reviewBlocked = blocked ?? waiting
   const send = (verdict: "approve" | "dispute") => {
     if (reviewBlocked !== undefined || offer === undefined) return
     close()

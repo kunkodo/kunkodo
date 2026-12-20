@@ -10,11 +10,7 @@ import { X } from "lucide-react"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import type { SetDraft } from "../../AppMemory.tsx"
 import { useDraft } from "../../AppMemory.tsx"
-import {
-  subscriptionsCatchingUp,
-  useDecisionWrites,
-  useTellAgentOffer
-} from "../../hooks/useDecisions.ts"
+import { useDecisionWrites, useTellAgentOffer } from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
   authorities,
@@ -207,8 +203,8 @@ function DecisionForm({
     const entry = byId.get(target)
     return entry === undefined ? [] : [entry]
   })
-  const offer = useTellAgentOffer(superseded)
-  const saveBlocked = blocked ?? (offer === undefined ? subscriptionsCatchingUp : undefined)
+  const { offer, waiting } = useTellAgentOffer(superseded)
+  const saveBlocked = blocked ?? waiting
   const of = (field: string) => problems.filter((problem) => problem.field === field)
   const linkProblems = new Map(
     of("links").flatMap((problem) =>

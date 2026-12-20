@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { modeName, modelName } from "../../lib/options.ts"
 import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts"
 import { Button } from "../ui/button.tsx"
+import type { ForgeItemLookup } from "../../hooks/useForge.ts"
 import { EventCard } from "./EventCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
@@ -30,6 +31,8 @@ interface TranscriptViewProps {
   readonly agent?: AgentKind | undefined
   /** A decision's name, where the page knows it, for an event's card. */
   readonly decisionName?: ((id: EntryId) => string | undefined) | undefined
+  /** What the Coordinator last read of a forge item, for an event's card. */
+  readonly forgeItem?: ForgeItemLookup | undefined
   /** No request can be answered: the session is closed. */
   readonly disabled?: boolean | undefined
   /** No answer can be sent now; answers can still be begun. */
@@ -94,6 +97,7 @@ function TranscriptRow({
   options,
   agent,
   decisionName,
+  forgeItem,
   disabled,
   blocked,
   onPermission,
@@ -132,6 +136,7 @@ function TranscriptRow({
           event={entry.event}
           label={waiting.has(entry.messageId) ? "Waiting for its turn" : undefined}
           decisionName={decisionName}
+          forgeItem={forgeItem}
         />
       )
     case "agent_message":

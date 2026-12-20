@@ -1,5 +1,6 @@
 import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
 import {
+  type Entry,
   type Link,
   makeLink,
   sourceTrustRequired,
@@ -12,6 +13,7 @@ import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { AppContextProvider } from "../AppContext.tsx"
+import { subscriptionsUnchecked } from "../hooks/useDecisions.ts"
 import { useInbox } from "../hooks/useInbox.ts"
 import { appStory, loadedApp, type AppParameters, type LoadedApp } from "../test/appStory.tsx"
 import { settable } from "../test/fakeClient.ts"
@@ -23,6 +25,14 @@ import {
   workstreamId
 } from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
+import {
+  commit,
+  commitRead,
+  giteaIssue,
+  giteaIssueRead,
+  pullRequest,
+  pullRequestRead
+} from "../test/forgeFixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
@@ -2117,5 +2127,228 @@ DismissalReplyLost.test(
     const disputed = decision(canvasElement, 2)
     await userEvent.click(disputed.getByRole("button", { name: "Retry dismissal" }))
     await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+)
+
+/** A dispute confirmed and its agent told: the Agent Manager delivered it. */
+export const AgentTold = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await decision(canvasElement, 2).findByText("Your dispute: The agent was told.")
+  }
+})
+
+// A session's decision written last: the Coordinator wrote no subscription
+// with it, so nothing in the log after it says whether one is coming.
+const lastDecision: Entry = {
+  id: entryId(40),
+  workstreamId: coreWorkstream.id,
+  author: { type: "agent", name: "Codex" },
+  session: { id: sessionId(1), turn: 9 },
+  createdAt: now - 60_000,
+  body: {
+    type: "decision",
+    choice: "Batch the change feed's writes",
+    optionsRejected: "",
+    rationale: "Fewer round trips.",
+    authority: "own-call",
+    needsReview: true,
+    supersedes: [],
+    links: []
+  }
+}
+
+// No attachment either: the fake Coordinator appends those after the entries.
+const atTip = (coordinator: FakeCoordinatorOptions = {}) =>
+  at({
+    entries: [...coreEntries, lastDecision],
+    attachments: [],
+    subscriptions: [],
+    ...coordinator
+  })
+
+type ReadChanges = (input: {
+  readonly afterCursor?: number
+  readonly limit: number
+}) => Effect.Effect<unknown, unknown>
+
+/** Reads of the log's head after a cursor that `answer` decides; the feeds' own reads as usual. */
+const headReads =
+  (answer: (read: ReadChanges) => ReadChanges) =>
+  (rpc: Coordinator): Partial<Coordinator> => {
+    const read: ReadChanges = (input) => rpc.ReadChanges(input)
+    const head = answer(read)
+    return {
+      ReadChanges: ((input: Parameters<ReadChanges>[0]) =>
+        input.afterCursor === undefined || input.afterCursor === 0
+          ? read(input)
+          : head(input)) as Coordinator["ReadChanges"]
+    }
+  }
+
+/**
+ * Reviewing a session's decision at the tip of the log while the read of the
+ * log's head is under way: the form waits to know whether its agent can be
+ * told, and says why.
+ */
+export const ReviewWaitingForSubscriptions = meta.story({
+  ...appStory,
+  parameters: { app: atTip({ intercept: headReads(() => () => Effect.never) }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+      "title",
+      "Waiting for the Workstream Coordinator's subscriptions to catch up."
+    )
+  }
+})
+
+/**
+ * Reviewing a session's decision at the tip of the log, with no subscription:
+ * once the log's head says none is coming, the form can be sent, with no
+ * "Tell the agent".
+ */
+export const ReviewWithoutSubscription = meta.story({
+  ...appStory,
+  parameters: { app: atTip() },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await waitFor(() =>
+      expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+        "aria-disabled",
+        "false"
+      )
+    )
+  }
+})
+
+ReviewWithoutSubscription.test(
+  "a session's decision last in the log with no subscription unblocks with no checkbox",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const fresh = decision(canvasElement, 40)
+    await expect(fresh.queryByRole("checkbox", { name: "Tell the agent" })).toBeNull()
+    await userEvent.click(fresh.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(fresh.getByText("Disputed")).toBeInTheDocument())
+    await expect([...loadedApp(loaded).client.coordinator.events.values()]).toHaveLength(0)
+  }
+)
+
+/** A read of the log's head that fails `times` times, or always, then answers. */
+const failingHead = (times = Infinity) =>
+  headReads((read) => {
+    let failed = 0
+    return (input) =>
+      Effect.suspend(() =>
+        failed++ < times ? Effect.fail(new StoreError({ message: "offline" })) : read(input)
+      )
+  })
+
+/**
+ * Reviewing a session's decision at the tip of the log when the read of the
+ * log's head failed: the form still waits, says it is asking again, and does.
+ */
+export const ReviewHeadReadFailed = meta.story({
+  ...appStory,
+  parameters: { app: atTip({ intercept: failingHead() }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await waitFor(() =>
+      expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+        "title",
+        subscriptionsUnchecked
+      )
+    )
+  }
+})
+
+ReviewHeadReadFailed.test(
+  "asks the log's head again until it answers, and then the form can be sent",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: atTip({ intercept: failingHead(1) }) }
+  },
+  async ({ canvasElement }) => {
+    const fresh = decision(canvasElement, 40)
+    await waitFor(
+      () =>
+        expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+          "aria-disabled",
+          "false"
+        ),
+      { timeout: 5000 }
+    )
+    await expect(fresh.queryByRole("checkbox", { name: "Tell the agent" })).toBeNull()
+  }
+)
+
+// A decision linking the items the Coordinator read, and one at a Gitea that
+// waits for a token.
+const linkedDecision: Entry = {
+  ...lastDecision,
+  id: entryId(41),
+  session: { id: sessionId(1), turn: 10 },
+  body: {
+    ...(lastDecision.body as Extract<Entry["body"], { type: "decision" }>),
+    choice: "Ship the subscriptions",
+    links: [
+      makeLink({ target: pullRequest.url }),
+      makeLink({ target: giteaIssue.url, label: "The certificates issue" }),
+      makeLink({ target: commit.url }),
+      makeLink({ target: "https://github.com/kunkodo/kunkodo/issues/99" }),
+      makeLink({ target: "https://git.other.test/ops/runbooks/pulls/3" })
+    ]
+  }
+}
+
+/**
+ * Forge links with what the Coordinator read of them: a title, the state,
+ * the checks; one read of nothing yet, shown as before; and one at a host
+ * that waits for a token, which says where to add it.
+ */
+export const ForgeLinksRead = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      entries: [...coreEntries, linkedDecision],
+      forgeItems: [pullRequestRead, giteaIssueRead, commitRead],
+      hostsWithoutToken: [{ provider: "gitea", host: "git.other.test" }]
+    })
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    const links = await canvas.findByRole("list", { name: /^Links of the decision Ship/ })
+    await within(links).findByText("git.other.test", { exact: false })
+  }
+})
+
+ForgeLinksRead.test(
+  "shows each item's title, state and checks, and the host that needs a token",
+  noSnapshot,
+  async ({ canvas }) => {
+    const links = canvas.getByRole("list", { name: /^Links of the decision Ship/ })
+    await expect(
+      within(links)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual([
+      "Pull request: Keep subscriptions in the Coordinatorkunkodo/kunkodo#12MergedChecks passed",
+      "Issue: The certificates issueteam/infra#7Rotate the staging certificatesOpen",
+      "Commit: Wait for subscriptions before telling the agentkunkodo/kunkodo@4a1a352Checks failed",
+      "Issue: kunkodo/kunkodo#99",
+      "Pull request: ops/runbooks#3git.other.test needs a token in Settings."
+    ])
+    await expect(within(links).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/settings"
+    )
   }
 )
