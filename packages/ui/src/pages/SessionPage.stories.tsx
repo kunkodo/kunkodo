@@ -466,8 +466,9 @@ export const SmallWindowWithEditorOpen = meta.story({
     // A shadow below its bottom edge says there is more of it below. It is cast
     // onto the transcript, never over the header's content: from the header's
     // bottom border down, outside the header.
+    // Shown by a scroll-state query, which the browser updates on a later frame.
     const shadow = header.querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
-    await expect(getComputedStyle(shadow).visibility).toBe("visible")
+    await waitFor(() => expect(getComputedStyle(shadow).visibility).toBe("visible"))
     const cast = shadow.getBoundingClientRect()
     await expect(cast.top).toBeGreaterThanOrEqual(bottomEdge)
     await expect(cast.bottom).toBeGreaterThan(header.getBoundingClientRect().bottom)
