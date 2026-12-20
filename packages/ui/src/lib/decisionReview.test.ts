@@ -1,4 +1,4 @@
-import type { DecisionWriteState } from "@kunkodo/client"
+import type { DecisionWriteState, EntryRow } from "@kunkodo/client"
 import {
   type Entry,
   EventId,
@@ -30,7 +30,8 @@ const failed = (cause: unknown, outcome = "rejected") => ({
   cause
 })
 
-const decision = (n: number, choice: string): Entry => ({
+const decision = (n: number, choice: string): EntryRow => ({
+  cursor: n,
   id: entryId(n),
   workstreamId: workstreamId(1),
   author: { type: "agent", name: "Codex" },
@@ -99,8 +100,8 @@ describe("Tell the agent", () => {
       createdBy: first.author,
       createdAt: now
     }
-    expect(tellAgentOffer([first, other], [follows])).toEqual({ offered: true })
-    expect(tellAgentOffer([other], [follows])).toEqual({ offered: false })
+    expect(tellAgentOffer([first, other], [follows], 3)).toEqual({ offered: true })
+    expect(tellAgentOffer([other], [follows], 3)).toEqual({ offered: false })
     expect(
       tellAgentOffer(
         [first],
@@ -109,7 +110,8 @@ describe("Tell the agent", () => {
             ...follows,
             ended: { at: now, reason: "session_closed" }
           }
-        ]
+        ],
+        3
       )
     ).toEqual({
       offered: false,
@@ -123,9 +125,19 @@ describe("Tell the agent", () => {
             ...follows,
             ended: { at: now, reason: "removed" }
           }
-        ]
+        ],
+        3
       )
     ).toEqual({ offered: false })
+  })
+
+  it("keeps the offer undecided through the decision change until its subscription could be applied", () => {
+    const entry = { ...decision(1, "Cache reads"), cursor: 10 }
+    expect(tellAgentOffer([entry], [], 9)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10, 11)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10, 10)).toEqual({ offered: false })
+    expect(tellAgentOffer([entry], [], 11)).toEqual({ offered: false })
   })
 
   it("says what the Coordinator recorded about an event", () => {

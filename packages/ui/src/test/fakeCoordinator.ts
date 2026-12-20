@@ -6,6 +6,7 @@ import {
   type Connection,
   CoordinatorClient,
   type Store,
+  type WrapCollection,
   workstreamClientFromRuntime
 } from "@kunkodo/client"
 import {
@@ -484,7 +485,26 @@ export const fakeCoordinator = (
     ).pipe(Layer.provide(ClientCoordinatorRpcs.toLayer(server.handlers)))
   )
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const client = workstreamClientFromRuntime(runtime)
+  const holds = new Map<string, Promise<void>>()
+  const wrap: WrapCollection = (config) => ({
+    ...config,
+    sync: {
+      ...config.sync,
+      sync: (params) =>
+        config.sync.sync({
+          ...params,
+          commit(signal) {
+            const hold = config.id === undefined ? undefined : holds.get(config.id)
+            return hold === undefined
+              ? params.commit(signal)
+              : hold.then(async () => {
+                  await params.commit(signal)
+                })
+          }
+        })
+    }
+  })
+  const client = workstreamClientFromRuntime(runtime, wrap)
   client.start()
   return {
     coordinator: {
@@ -493,6 +513,15 @@ export const fakeCoordinator = (
       reconnect: async () => connection.store.getSnapshot()
     },
     append: server.append,
+    /** Holds a single projection's commit while the other projections apply the change. */
+    holdProjection(id: string) {
+      const hold = Promise.withResolvers<void>()
+      holds.set(id, hold.promise)
+      return () => {
+        if (holds.get(id) === hold.promise) holds.delete(id)
+        hold.resolve()
+      }
+    },
     setConnection: connection.set,
     /**
      * The Coordinator goes away, as the real client sees it: the connection

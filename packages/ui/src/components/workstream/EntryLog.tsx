@@ -4,7 +4,12 @@ import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { MoreHorizontal } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
-import { useDecisionWrites, useReviewDraft, useTellAgentOffer } from "../../hooks/useDecisions.ts"
+import {
+  subscriptionsCatchingUp,
+  useDecisionWrites,
+  useReviewDraft,
+  useTellAgentOffer
+} from "../../hooks/useDecisions.ts"
 import { decisionName, latestReview, reviewPending } from "../../lib/decisionReview.ts"
 import { sessionTitle } from "../../lib/sessions.ts"
 import { authorityLabel, entryKindLabel } from "../../lib/workstreams.ts"
@@ -91,7 +96,7 @@ function ReviewControls({
   unavailable,
   onSupersede
 }: {
-  readonly decision: Entry
+  readonly decision: EntryRow
   readonly workstreamId: WorkstreamId
   readonly unavailable: string | undefined
   readonly onSupersede: (decisionId: EntryId) => void
@@ -111,9 +116,10 @@ function ReviewControls({
     (reviewPending(writes, decision.id)
       ? "A review of this decision is waiting for its answer."
       : undefined)
-  const offer = useTellAgentOffer([decision])
+  const offer = useTellAgentOffer(open ? [decision] : [])
+  const reviewBlocked = blocked ?? (offer === undefined ? subscriptionsCatchingUp : undefined)
   const send = (verdict: "approve" | "dispute") => {
-    if (blocked !== undefined) return
+    if (reviewBlocked !== undefined || offer === undefined) return
     close()
     void draft
       .submit({
@@ -138,7 +144,7 @@ function ReviewControls({
           onTell={draft.setTell}
           onSubmit={send}
           onCancel={close}
-          blocked={blocked}
+          blocked={reviewBlocked}
           problems={draft.problems}
           autoFocus
         />

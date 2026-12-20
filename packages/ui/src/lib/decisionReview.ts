@@ -1,4 +1,9 @@
-import { decisionFieldIssues, type EventRow, type DecisionWriteState } from "@kunkodo/client"
+import {
+  decisionFieldIssues,
+  type EntryRow,
+  type EventRow,
+  type DecisionWriteState
+} from "@kunkodo/client"
 import type {
   DecisionEvent,
   DecisionReviewReason,
@@ -125,9 +130,24 @@ export const decisionEventsShown = (
 }
 
 export function tellAgentOffer(
-  decisions: readonly Entry[],
-  subscriptions: readonly Subscription[]
-): { readonly offered: boolean; readonly note?: string } {
+  decisions: readonly EntryRow[],
+  subscriptions: readonly Subscription[],
+  through: number | undefined,
+  sampledHead?: number
+): { readonly offered: boolean; readonly note?: string } | undefined {
+  // A session's decision and its automatic subscription are consecutive
+  // changes in one transaction. At the entry cursor itself, a head read made
+  // after observing the entry distinguishes a missing row from its next change.
+  if (
+    decisions.some(
+      ({ cursor, session }) =>
+        through === undefined ||
+        cursor > through ||
+        (session !== undefined && cursor === through && sampledHead !== through)
+    )
+  )
+    return undefined
+
   let offered = false
   let closed = 0
   let checker = 0

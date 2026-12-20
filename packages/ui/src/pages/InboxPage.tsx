@@ -18,6 +18,7 @@ import {
 import { ReviewForm } from "../components/workstream/ReviewForm.tsx"
 import { OutstandingEvents, WriteStatus } from "../components/workstream/WriteStatus.tsx"
 import {
+  subscriptionsCatchingUp,
   useDecisionEvents,
   useDecisionWrites,
   useReviewDraft,
@@ -176,7 +177,9 @@ function DecisionItem({
   const selected = rows.filter(({ entry, pending }) => !pending && !unselected.includes(entry.id))
   const offer = useTellAgentOffer(selected.map(({ entry }) => entry))
   const blocked =
-    unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined)
+    unavailable ??
+    (selected.length === 0 ? "Select at least one decision." : undefined) ??
+    (offer === undefined ? subscriptionsCatchingUp : undefined)
   const heading = `${id}-heading`
   const title =
     item.type === "unchecked" ? "Decisions awaiting a check" : `Checked turn ${item.turn}`
@@ -262,14 +265,15 @@ function DecisionItem({
         count={selected.length}
         blocked={blocked}
         problems={draft.problems}
-        onSubmit={(verdict) =>
+        onSubmit={(verdict) => {
+          if (blocked !== undefined || offer === undefined) return
           void draft.submit({
             workstreamId: item.workstreamId,
             verdict,
             targets: selected.map(({ entry }) => entry.id),
             tellAgent: offer.offered && draft.tell
           })
-        }
+        }}
       />
     </article>
   )
@@ -277,8 +281,8 @@ function DecisionItem({
 
 /**
  * The agents not told yet of the engineer's disputes and supersedes, each by
- * its decision, with "Tell the agent again" and Dismiss: their items may have
- * left the inbox once reviewed.
+ * its decision. Undelivered events can be dismissed after the review leaves
+ * the inbox.
  */
 function OutstandingEventsSection({
   find,

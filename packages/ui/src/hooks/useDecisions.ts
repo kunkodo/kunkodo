@@ -1,7 +1,8 @@
-import type { DecisionWriteState, EventRow } from "@kunkodo/client"
-import type { Entry, EntryId, WorkstreamId } from "@kunkodo/protocol"
+import type { DecisionWriteState, EntryRow, EventRow } from "@kunkodo/client"
+import type { EntryId, WorkstreamId } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "@tanstack/react-db"
+import { useQuery } from "@tanstack/react-query"
 import { useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import {
@@ -25,14 +26,24 @@ export const useDecisionEvents = (): ReadonlyArray<DecisionEventRow> => {
   return useMemo(() => ((data ?? []) as readonly EventRow[]).filter(isDecisionEvent), [data])
 }
 
-export function useTellAgentOffer(decisions: readonly Entry[]) {
-  const { subscriptions, subscriptionState } = useCoordinator()
+export const subscriptionsCatchingUp =
+  "Waiting for the Workstream Coordinator's subscriptions to catch up."
+
+export function useTellAgentOffer(decisions: readonly EntryRow[]) {
+  const { subscriptions, subscriptionState, readChangeHead } = useCoordinator()
   const { status, position } = useStore(subscriptionState)
-  if (status !== "live") return { offered: false }
-  const through = position?.last.cursor ?? 0
+  const through = status === "live" ? (position?.last.cursor ?? 0) : undefined
+  const atTip = decisions.find(({ cursor, session }) => session !== undefined && cursor === through)
+  const head = useQuery({
+    queryKey: ["decision-subscription-head", atTip?.id, atTip?.cursor],
+    enabled: atTip !== undefined,
+    queryFn: ({ signal }) => readChangeHead(atTip?.cursor ?? 0, signal)
+  })
   return tellAgentOffer(
     decisions,
-    [...subscriptions.base.values()].filter((row) => row.cursor <= through)
+    [...subscriptions.base.values()].filter((row) => row.cursor <= (through ?? 0)),
+    through,
+    head.data
   )
 }
 

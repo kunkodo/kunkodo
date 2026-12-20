@@ -457,6 +457,16 @@ export function workstreamClientFromRuntime(
     workstreamState: workstreams.state,
     entries: entries.collection,
     entryState: entries.state,
+    /** Sample the committed log after observing an entry change. */
+    readChangeHead: (afterCursor: number, signal?: AbortSignal) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const rpc = yield* CoordinatorClient
+          const { headCursor } = yield* rpc.ReadChanges({ afterCursor, limit: 1 })
+          return headCursor
+        }),
+        { signal }
+      ),
     attachments: attachments.collection,
     attachmentState: attachments.state,
     pending: actions.view,

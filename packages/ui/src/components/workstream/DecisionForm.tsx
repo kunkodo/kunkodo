@@ -10,7 +10,11 @@ import { X } from "lucide-react"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import type { SetDraft } from "../../AppMemory.tsx"
 import { useDraft } from "../../AppMemory.tsx"
-import { useDecisionWrites, useTellAgentOffer } from "../../hooks/useDecisions.ts"
+import {
+  subscriptionsCatchingUp,
+  useDecisionWrites,
+  useTellAgentOffer
+} from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
   authorities,
@@ -204,6 +208,7 @@ function DecisionForm({
     return entry === undefined ? [] : [entry]
   })
   const offer = useTellAgentOffer(superseded)
+  const saveBlocked = blocked ?? (offer === undefined ? subscriptionsCatchingUp : undefined)
   const of = (field: string) => problems.filter((problem) => problem.field === field)
   const linkProblems = new Map(
     of("links").flatMap((problem) =>
@@ -212,7 +217,7 @@ function DecisionForm({
   )
   const save = (event: FormEvent) => {
     event.preventDefault()
-    onSave(draft, offer.offered)
+    if (saveBlocked === undefined && offer !== undefined) onSave(draft, offer.offered)
   }
   const choiceProblems = of("choice")
   const optionsProblems = of("optionsRejected")
@@ -406,9 +411,9 @@ function DecisionForm({
         <Button
           type="submit"
           size="sm"
-          disabled={blocked !== undefined}
+          disabled={saveBlocked !== undefined}
           focusableWhenDisabled
-          title={blocked}
+          title={saveBlocked}
         >
           {sending ? "Writing…" : "Write decision"}
         </Button>

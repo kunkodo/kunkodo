@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest"
 import { type Integration, StoreError } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber, Redacted } from "effect"
+import { TestClock } from "effect/testing"
 import { store } from "./Feed.ts"
 import { IntegrationActionFailed } from "./IntegrationsClient.ts"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
@@ -162,5 +163,45 @@ it.effect("keeps a submitted token out of validation and RPC errors and never re
     assert.notInclude(JSON.stringify(invalid), secret)
     assert.strictEqual(sent, 1)
     assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
+  })
+)
+
+it.effect("times out each token mutation without keeping the host busy or retrying", () =>
+  Effect.gen(function* () {
+    let sends = 0
+    const hold = Effect.gen(function* () {
+      sends++
+      return yield* Effect.never
+    })
+    const client = yield* fakeCoordinator(coordinatorLog(), {
+      SetForgeToken: () => hold,
+      RemoveForgeToken: () => hold
+    })
+
+    const operations = [
+      () => client.setForgeToken({ ...github, token: Redacted.make("test-secret") }),
+      () => client.removeForgeToken(github)
+    ] as const
+    for (const [index, send] of operations.entries()) {
+      const finished = { error: undefined as unknown }
+      const request = yield* Effect.forkChild(
+        Effect.tryPromise({
+          try: async () => {
+            await send()
+          },
+          catch: (error) => {
+            finished.error = error
+          }
+        }).pipe(Effect.flip)
+      )
+      yield* until(() => sends === index + 1)
+      yield* TestClock.adjust("15 seconds")
+      yield* until(() => finished.error !== undefined)
+      assert(finished.error instanceof IntegrationActionFailed)
+      assert.strictEqual(finished.error.outcome, "reply-unconfirmed")
+      assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
+      yield* Fiber.join(request)
+    }
+    assert.strictEqual(sends, 2)
   })
 )

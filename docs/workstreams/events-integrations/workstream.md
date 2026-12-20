@@ -78,6 +78,10 @@ Recorded as the epic goes, for the operator's review at the end:
   “Tell the agent”. Refresh integration status while its view is open and
   serialize token changes per host by allowing one in flight: 0013.
 
+- **Review waits for subscriptions.** At a session's decision cursor, a read of
+  the Coordinator log's head distinguishes a missing subscription from the next
+  change of the same transaction. Token changes wait up to 15 seconds: 0014.
+
 Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the

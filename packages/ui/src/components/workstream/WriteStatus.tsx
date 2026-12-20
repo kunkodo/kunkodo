@@ -1,6 +1,7 @@
 import type { DecisionWriteState } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import type { ReactNode } from "react"
+import { useStore } from "../../AppContext.tsx"
 import { useDecisionEvents } from "../../hooks/useDecisions.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
@@ -40,6 +41,10 @@ function EventStatus({
 }) {
   const coordinator = useCoordinator()
   const action = useWorkstreamAction(`dismiss-event:${state.id}`, coordinator.dismissEvent)
+  const { status } = useStore(coordinator.eventState)
+  const blocked =
+    unavailable ??
+    (status === "live" ? undefined : "Waiting for the Workstream Coordinator's events to catch up.")
   const undelivered = state.delivery.type === "undelivered"
   const awaitingFeed = action.state?.status === "unconfirmed"
   return (
@@ -59,9 +64,9 @@ function EventStatus({
           type="button"
           variant="ghost"
           size="xs"
-          disabled={unavailable !== undefined || action.sending || awaitingFeed}
+          disabled={blocked !== undefined || action.sending || awaitingFeed}
           focusableWhenDisabled
-          title={unavailable}
+          title={blocked}
           onClick={() =>
             void action.run(
               action.state?.input ?? {

@@ -4,6 +4,7 @@ import {
   makeLink,
   sourceTrustRequired,
   StoreError,
+  SubscriptionId,
   WorkstreamNotFound
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -266,6 +267,65 @@ Disputing.test(
     await canvas.findByText("Status belongs in a column.")
     // Its session is told, once the dispute is confirmed.
     await declared.findByText("Your dispute: The agent was told.")
+  }
+)
+
+Disputing.test(
+  "waits for the deciding session's subscription before sending a dispute",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const app = loadedApp(loaded)
+    const { coordinator } = app.client
+    const original = coreEntries.find((entry) => entry.id === entryId(2))!
+    const entry = { ...original, id: entryId(90), createdAt: now }
+    const release = app.coordinator.holdProjection("subscriptions")
+    let releaseNext: (() => void) | undefined
+    try {
+      const cursor = app.coordinator.append({ type: "entry", entry })
+      app.coordinator.append({
+        type: "subscription",
+        subscription: {
+          id: SubscriptionId.make("01a28005-0000-7000-8000-000000000090"),
+          subscriber: { type: "session", sessionId: sessionId(1) },
+          target: { type: "decision", decisionId: entry.id, workstreamId: entry.workstreamId },
+          createdBy: entry.author,
+          createdAt: now
+        }
+      })
+      await waitFor(() => expect(coordinator.entries.has(entry.id)).toBe(true))
+      await expect(coordinator.subscriptionState.getSnapshot().status).toBe("live")
+      await expect(coordinator.subscriptionState.getSnapshot().position!.last.cursor).toBeLessThan(
+        cursor
+      )
+      const fresh = await waitFor(() => {
+        const row = decision(canvasElement, 90)
+        row.getByRole("button", { name: "Review…" })
+        return row
+      })
+      await userEvent.click(fresh.getByRole("button", { name: "Review…" }))
+      const dispute = fresh.getByRole("button", { name: "Dispute" })
+      await expect(dispute).toHaveAttribute("aria-disabled", "true")
+      await expect(dispute).toHaveAttribute(
+        "title",
+        "Waiting for the Workstream Coordinator's subscriptions to catch up."
+      )
+      await userEvent.click(dispute)
+      await expect(coordinator.decisionWrites.getSnapshot()).toHaveLength(0)
+
+      releaseNext = app.coordinator.holdProjection("subscriptions")
+      release()
+      await waitFor(() =>
+        expect(coordinator.subscriptionState.getSnapshot().position!.last.cursor).toBe(cursor)
+      )
+      await expect(dispute).toHaveAttribute("aria-disabled", "true")
+      releaseNext()
+      await expect(await fresh.findByRole("checkbox", { name: "Tell the agent" })).toBeChecked()
+      await userEvent.click(dispute)
+      await fresh.findByText("Your dispute: The agent was told.")
+    } finally {
+      release()
+      releaseNext?.()
+    }
   }
 )
 
@@ -1965,6 +2025,35 @@ AgentNotTold.test(
     ).toBeVisible()
     await userEvent.click(disputed.getByRole("button", { name: "Dismiss" }))
     await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+)
+
+AgentNotTold.test(
+  "dismissal waits while the event projection is catching up",
+  noSnapshot,
+  async ({ canvasElement, loaded }) => {
+    const app = loadedApp(loaded)
+    const { coordinator } = app.client
+    const release = app.coordinator.holdProjection("events")
+    const record = [...coordinator.events.base.values()][0]!
+    const { cursor: _cursor, ...replayed } = record
+    app.coordinator.append({ type: "event", record: replayed })
+    const reload = coordinator.events.reload()
+    try {
+      await waitFor(() => expect(coordinator.eventState.getSnapshot().status).toBe("connecting"))
+      const dismiss = decision(canvasElement, 2).getByRole("button", { name: "Dismiss" })
+      await expect(dismiss).toHaveAttribute("aria-disabled", "true")
+      await expect(dismiss).toHaveAttribute(
+        "title",
+        "Waiting for the Workstream Coordinator's events to catch up."
+      )
+      release()
+      await reload
+      await waitFor(() => expect(dismiss).toHaveAttribute("aria-disabled", "false"))
+    } finally {
+      release()
+      await reload
+    }
   }
 )
 

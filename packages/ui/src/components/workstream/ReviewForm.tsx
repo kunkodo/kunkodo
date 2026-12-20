@@ -19,14 +19,14 @@ export function TellAgent({
   onChange,
   help
 }: {
-  readonly offer: TellAgentOffer
+  readonly offer: TellAgentOffer | undefined
   readonly checked: boolean
   readonly onChange: (checked: boolean) => void
   /** When it is told, in a line. */
   readonly help: string
 }) {
   const id = useId()
-  if (!offer.offered && offer.note === undefined) return null
+  if (offer === undefined || (!offer.offered && offer.note === undefined)) return null
   return (
     <div className="flex flex-col gap-0.5 text-xs">
       {offer.offered ? (
@@ -94,7 +94,7 @@ export function ReviewForm({
   readonly label: string
   readonly comment: string
   readonly onComment: (comment: string) => void
-  readonly offer: TellAgentOffer
+  readonly offer: TellAgentOffer | undefined
   readonly tell: boolean
   readonly onTell: (tell: boolean) => void
   readonly onSubmit: (verdict: "approve" | "dispute") => void

@@ -88,7 +88,7 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         Effect.gen(function* () {
           const rpc = yield* CoordinatorClient
           return yield* send(rpc)
-        })
+        }).pipe(Effect.timeout("15 seconds"))
       )
     } catch (cause) {
       // Validation and transport errors can include the submitted payload.
