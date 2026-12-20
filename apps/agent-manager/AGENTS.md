@@ -616,9 +616,9 @@ its client (client decision 0002). Settings come from `Config`
   service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
   to session creation. 0.4.0 adds the workstream start outcome to the session
   list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
-  0.7.0 adds the checker (its settings, `Session.checker`) and events
-  (`SendEvent`, a prompt's origin), gives the checker a turn boundary and
-  requires source trust on externally informed decisions.
+  0.7.0 adds the checker (its settings, `Session.checker`, a check at the end of
+  each turn that wrote decisions) and events (`SendEvent`, a prompt's origin),
+  and requires source trust on externally informed decisions (decision-review).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

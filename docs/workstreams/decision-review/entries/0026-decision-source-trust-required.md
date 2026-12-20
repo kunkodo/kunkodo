@@ -27,10 +27,10 @@ with a message that says to give how far the source is trusted, and that
 the rule applies to writes only (0010's closed-when-written input). The MCP tool
 and the decision form say the same. The Coordinator's write service reports an
 authority and source-trust mismatch as `InvalidDecisionSourceTrust` (Coordinator
-protocol 0.6). The MCP tool treats an empty source-trust string as omitted. If a
-permission card shows an externally informed decision without source trust, it
-tells the engineer that the write will be refused. The form shows the
-source-trust guidance once when the field has a validation error.
+protocol 0.4, this epic's). The MCP tool treats an empty source-trust string as
+omitted. If a permission card shows an externally informed decision without
+source trust, it tells the engineer that the write will be refused. The form
+shows the source-trust guidance once when the field has a validation error.
 
 ## Options rejected
 
