@@ -25,7 +25,8 @@ agents' replies and the text of their tool calls stay in that file: the
 installed CLIs' hooks and settings can put private information into them.
 vitest-evals is given only the prompts, the names of the Kunkodo tools called
 and how each ended, and the score, so a failure prints those. Set
-`KUNKODO_EVAL_OUTPUT` to an absolute path to retain a baseline across builds.
+`KUNKODO_EVAL_OUTPUT` to an absolute path to retain a baseline across builds. A
+file already at that path is replaced by a new one, readable only by you.
 Compare the summaries using the recorded models, repetition counts and source
 digest (`sources.ts`). Failures make the command exit nonzero. Trials blocked by
 setup, login, or MCP connectivity are counted separately and excluded from pass

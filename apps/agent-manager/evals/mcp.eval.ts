@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { afterAll } from "vitest"
 import { createJudge, describeEval } from "vitest-evals"
 import { mcpHarness } from "./harness.ts"
+import { writePrivateFile } from "./privateFile.ts"
 import { type Observation, sessionCostUsd, type Trial } from "./observation.ts"
 import { type Scenario, scenarios } from "./scenarios.ts"
 import type { Score } from "./score.ts"
@@ -82,8 +83,7 @@ afterAll(() => {
   const sourceDigest = createHash("sha256")
   for (const source of mcpSources) sourceDigest.update(readFileSync(source))
 
-  mkdirSync(dirname(outputPath), { recursive: true })
-  writeFileSync(
+  writePrivateFile(
     outputPath,
     JSON.stringify(
       {
@@ -99,8 +99,7 @@ afterAll(() => {
       },
       null,
       2
-    ) + "\n",
-    { mode: 0o600 }
+    ) + "\n"
   )
 
   console.table(
