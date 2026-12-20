@@ -189,6 +189,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **More of the record in the app:** the engineer writing a decision (and
   superseding one), a review of several decisions at once, an approval with a
   comment, and attaching sessions from the workstream page (0023).
+- **An open editor that follows the record.** The workstream editor shows a
+  field the engineer has not touched as it was when it opened; a change made
+  elsewhere meanwhile is kept on Save, but not shown (0023).
 - **The engineer's name as a setting in the app,** stored by the Coordinator,
   with a rule for entries written under an old name (0014).
 - **Session titles written by a model,** as a setting, for Claude and Codex both
