@@ -92,6 +92,15 @@ Recorded as the epic goes, for the operator's review at the end:
   with the agent; a store error during a write's recovery stays unconfirmed
   (0024).
 
+Settled with the operator during the epic:
+
+- **Checks and the inbox follow turns.** The checker runs at the end of each
+  agent turn that wrote decisions, not at a report, and the inbox groups by
+  checked interval; reports are mostly research. Replaces the trigger in 0003
+  and the grouping in 0005; approved in 0027: 0025.
+- **Source trust required** on a new externally informed decision, with
+  "unverified" allowed; older records read as before: 0026.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the backlog lines below; the
