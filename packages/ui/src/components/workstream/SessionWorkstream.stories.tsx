@@ -128,14 +128,45 @@ export const Unavailable = meta.story({
   }
 })
 
-/** The Coordinator unavailable while the cache has it in a workstream: shown, but not changed. */
+/**
+ * The Coordinator unavailable while the cache last read it in a workstream:
+ * shown, marked as last read, and not changed. Not known, never in none.
+ */
 export const UnavailableInWorkstream = meta.story({
-  args: { unavailable: "The Workstream Coordinator is unavailable." },
+  args: {
+    membership: { state: "unknown", lastRead: coreWorkstream.id },
+    unavailable: "The Workstream Coordinator is unavailable."
+  },
   async play({ canvas }) {
-    await expect(canvas.getByRole("button", { name: "Detach" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    )
+    await expect(canvas.getByRole("link", { name: coreWorkstream.title })).toBeInTheDocument()
+    await expect(
+      canvas.getByText(/as last read; the Workstream Coordinator is unavailable/)
+    ).toBeInTheDocument()
+    for (const name of ["Move…", "Detach"])
+      await expect(canvas.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+  }
+})
+
+/**
+ * Connected again, its feeds still catching up: the workstream last read,
+ * marked not confirmed yet, and not changed until the feeds are live.
+ */
+export const CatchingUpInWorkstream = meta.story({
+  args: {
+    membership: { state: "unknown", lastRead: coreWorkstream.id },
+    blocked: "Waiting for the Workstream Coordinator's record to catch up."
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("link", { name: coreWorkstream.title })).toBeInTheDocument()
+    await expect(canvas.getByText(/as last read; not confirmed yet/)).toBeInTheDocument()
+    for (const name of ["Move…", "Detach"]) {
+      const button = canvas.getByRole("button", { name })
+      await expect(button).toHaveAttribute("aria-disabled", "true")
+      await expect(button).toHaveAttribute(
+        "title",
+        "Waiting for the Workstream Coordinator's record to catch up."
+      )
+    }
   }
 })
 
