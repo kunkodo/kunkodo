@@ -16,7 +16,8 @@
 //   runs unasked with full access. One that the thread config approves runs
 //   unasked.
 // - An event (decision-review 0014): it answers with the event's kind. It
-//   refuses one before its process was given the rule for events.
+//   refuses one in a thread whose history lacks the rule for events, which
+//   only a developer message gives it (decision-review 0015).
 // - A checker's prompt: it writes a result for each named decision. It refuses a
 //   checker's thread that is not read-only, never asking, with no questions,
 //   hooks or plugins.
@@ -140,8 +141,6 @@ const sandboxTypes: Record<string, string> = {
 }
 /** What Codex runs without asking, with the approval mode `writes` (0019). */
 const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
-/** Whether this process was given the rule for events, as a developer message. */
-let toldOfEvents = false
 /** The tools that the thread config approves, which run unasked. */
 let approvedTools = new Set<string>()
 
@@ -446,7 +445,10 @@ function checkOf(prompt: string) {
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   if (prompt.startsWith("<kunkodo-event ")) {
-    if (!toldOfEvents) throw forbid("an event before the rule for events")
+    const told = earlier.some(
+      ({ kind, text }) => kind === "notice" && text.includes("<kunkodo-event>")
+    )
+    if (!told) throw forbid("an event in a thread never given the rule for events")
     answer(current, `event ${/ kind="([^"]+)"/.exec(prompt)?.[1] ?? "of no kind"}`)
     return endTurn("completed")
   }
@@ -632,7 +634,6 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
         // From anyone else, it would read as the user's words.
         if (type !== "message" || role !== "developer") throw forbid(`a ${type} of the ${role}`)
         const text = textOf(content, "input_text")
-        if (text.includes("<kunkodo-event>")) toldOfEvents = true
         keep(ours(), { kind: "notice", text })
       }
       return { result: {} }

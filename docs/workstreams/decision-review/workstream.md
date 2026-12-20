@@ -65,8 +65,9 @@ Recorded as the epic goes, for the operator's review at the end:
   given, closed after its turn or a failed start (0013).
 - **The event element.** `SendEvent`, one `<kunkodo-event>` per prompt, escaped
   and never cut, its origin on the `user_message` (0014).
-- **The trust rule.** In the MCP server's instructions and Claude's appended
-  system prompt; for Codex as a developer message before its first event (0015).
+- **The trust rule.** Part of Kunkodo's one guidance text with epic 3's
+  recording policy: for Claude only in the MCP server's instructions, for Codex
+  only in the developer message given when its driver starts a thread (0015).
 - **Client decision writes.** One pending action per review, field validation,
   and exact receipt recovery when the entry feed returns (0016).
 - **Inbox projection.** Checked turn intervals and session requests from the
@@ -167,6 +168,9 @@ Settled with the operator during the epic:
 - **An agent superseding a disputed decision with the checker off.** An
   unflagged replacement never reaches the inbox. The automatic review rule in
   0004 covers approved decisions.
+- **Claude without its MCP server.** If Kunkodo's MCP server fails to connect,
+  Claude receives events without the trust rule, which is only in the server's
+  instructions (0015). The connection notice already tells the engineer.
 
 ## Left to later epics
 

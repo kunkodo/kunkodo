@@ -217,14 +217,18 @@ its client (client decision 0002). Settings come from `Config`
     `McpTokens.turnOf`; the Coordinator key is the agent's (`agent:`) or one
     made from the tool and the arguments (`writeKey`), so a repeat is written
     once in any turn (0028).
-  - The server's instructions are the recording policy (`kunkodoInstructions` in
-    `src/AgentMcp.ts`, 0028): when to keep the record, not only how. Each tool
-    that writes repeats its trigger. Claude Code passes the instructions to its
-    model; Codex 0.177.4 does not, so the Codex driver injects the same text as
-    a developer message before the first turn of a thread that its process
-    started, never on a resume. `e2e/live/ServerInstructions.test.ts` checks
-    which agent passes them on: run it when an agent's CLI has a new version,
-    and keep the delivery in step with what it finds.
+  - The server's instructions are Kunkodo's one guidance text
+    (`kunkodoInstructions` in `src/AgentMcp.ts`): the recording policy (0028),
+    when to keep the record and not only how, what a checker does instead, and
+    the trust rule for events (`eventTrustRule`, decision-review 0015). Each
+    tool that writes repeats its trigger. Claude Code passes the instructions to
+    its model, and that is the only way Claude gets them: nothing is appended to
+    its system prompt. Codex 0.177.4 does not, so the Codex driver injects the
+    same text as a developer message before the first turn of a thread that its
+    process started, never on a resume, whose history keeps it; that is the only
+    way Codex gets them. `e2e/live/ServerInstructions.test.ts` checks which
+    agent passes them on: run it when an agent's CLI has a new version, and keep
+    the delivery in step with what it finds.
   - `get_session_workstream` says why a session is in none (`noWorkstream`):
     from its start outcome (`McpTokens.startOf`, 0016) and the Coordinator's
     `detachedAt`, a detach winning over the start.
@@ -279,12 +283,9 @@ its client (client decision 0002). Settings come from `Config`
   `SendEvent` accepts the event as a prompt of its own, one `<kunkodo-event>`
   element, escaped and never cut, queued as prompts are. Its key counts among
   events only (`key_scope` in `prompts`). The `user_message` carries the event
-  as its origin, and the dispatched prompt tells the driver
-  (`DriverTurn.event`). The trust rule (`eventTrustRule`) is in the MCP server's
-  instructions and in Claude's appended system prompt, which it has whether the
-  server connects or not; the Codex driver gives it as a developer message
-  before the first event of each process, since Codex does not pass the
-  instructions on.
+  as its origin. The driver is not told: the trust rule (`eventTrustRule`) is
+  part of Kunkodo's guidance, which each agent already has from its start (see
+  the MCP server above), and nothing is added when an event comes.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -658,13 +659,13 @@ its client (client decision 0002). Settings come from `Config`
     with approval mode `writes`; under the approval policy `never` it is refused
     in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
     refuses a thread without that server, starts it as Codex does, and reports
-    whether it did. It answers an event with its kind, and refuses one before it
-    was given the rule for events. It plays a checker too: given a checker's
-    prompt, it writes a result for each named decision, and refuses a checker's
-    thread that could change something or ask. It lists two models. A request
-    that it does not know, or one that the driver must not make (`forbid`),
-    fails the test. When `CodexDriver` comes to use more of the protocol, add
-    that to the fake too.
+    whether it did. It answers an event with its kind, and refuses one in a
+    thread whose history lacks the rule for events. It plays a checker too:
+    given a checker's prompt, it writes a result for each named decision, and
+    refuses a checker's thread that could change something or ask. It lists two
+    models. A request that it does not know, or one that the driver must not
+    make (`forbid`), fails the test. When `CodexDriver` comes to use more of the
+    protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is

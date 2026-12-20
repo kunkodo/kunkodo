@@ -74,8 +74,6 @@ export type AppendedUserMessage = {
 export interface AcceptedPrompt {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
-  /** Set when it is an event (decision-review 0014), and not the engineer's words. */
-  readonly event?: true
 }
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
@@ -110,8 +108,7 @@ const RawPromptRow = Schema.Struct({
 
 const toPrompt = ({ message }: typeof PromptRow.Type): AcceptedPrompt => ({
   messageId: message.messageId,
-  prompt: message.content,
-  ...(message.origin?.type === "event" ? { event: true } : {})
+  prompt: message.content
 })
 
 // An update is decoded on its own, so that one bad row cannot fail a page.

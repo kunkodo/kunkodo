@@ -719,8 +719,7 @@ export const makeSessionActors = (
       const start = agent.session.startTurn({
         messageId: prompt.messageId,
         prompt: prompt.prompt,
-        ...(agent.context === undefined ? {} : { context: agent.context }),
-        ...(prompt.event ? { event: true } : {})
+        ...(agent.context === undefined ? {} : { context: agent.context })
       })
       const accepted = yield* call(
         agent,

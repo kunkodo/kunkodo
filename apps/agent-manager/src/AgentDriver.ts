@@ -48,12 +48,6 @@ export interface DriverTurn {
   readonly prompt: Prompt
   /** Manager-supplied context, separate from the user's words. */
   readonly context?: string
-  /**
-   * The prompt is an event (decision-review 0014): a `<kunkodo-event>`
-   * element, not the engineer's words. A driver whose agent does not take the
-   * MCP server's instructions gives it the trust rule (`eventTrustRule`).
-   */
-  readonly event?: boolean
 }
 
 export type DriverUpdate = Extract<

@@ -68,8 +68,7 @@ layer(TestManager, { buildPerTest: true })("SendEvent", (test) => {
       agent.emit(ended)
       assert.deepStrictEqual(yield* agent.nextTurn, {
         messageId: sent.messageId,
-        prompt: [{ type: "text", text: eventPrompt(disputed) }],
-        event: true
+        prompt: [{ type: "text", text: eventPrompt(disputed) }]
       })
       // Its key is apart from the engineer's own prompts' keys.
       const prompted = yield* manager.prompt(session.id, [{ type: "text", text: "x" }], "dispute-1")

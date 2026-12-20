@@ -455,22 +455,24 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
     assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on a moved resume")
   }))
 
-test("gives the rule for events before the first event of a process, once", (codex, driver) =>
+test("gives a resumed thread nothing when an event comes: it was told at its start", (codex, driver) =>
   Effect.gen(function* () {
+    // What a new thread is told is the one guidance text, the rule for events
+    // included (decision-review 0015).
+    assert.include(kunkodoInstructions, eventTrustRule)
     const session = yield* driver.open(resume)
-    const runs = Effect.fnUntraced(function* (next: DriverTurn) {
-      yield* session.startTurn(next)
-      codex.complete()
-      yield* untilEnd(session)
+    yield* session.startTurn({
+      ...turn,
+      prompt: [
+        {
+          type: "text",
+          text: '<kunkodo-event kind="decision_disputed">\n\nNo.\n\n</kunkodo-event>'
+        }
+      ]
     })
-    yield* runs(turn)
+    codex.complete()
+    yield* untilEnd(session)
     assert.deepStrictEqual(codex.sent("thread/inject_items"), [])
-    yield* runs({ ...turn, event: true })
-    yield* runs({ ...turn, event: true })
-    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
-      { items: [{ role: "developer", content: [{ type: "input_text", text: eventTrustRule }] }] }
-    ])
-    assert.strictEqual(codex.sent("thread/inject_items").length, 1)
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>
@@ -2500,6 +2502,11 @@ test("runs a checker read-only, never asking, with its check approved", (codex, 
     })
     // Should Codex ask anyway, nobody is asked: the request is declined.
     yield* session.startTurn(turn)
+    // Its new thread is told the same guidance as any other, which says what a
+    // checker does instead of keeping the record.
+    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+      { items: [{ role: "developer", content: [{ text: kunkodoInstructions }] }] }
+    ])
     codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: "ls" })
     partialDeepStrictEqual(yield* codex.answer(1), [{ result: { decision: "decline" } }])
     codex.complete()

@@ -52,7 +52,7 @@ import { asSpawned, fallbackModels, listModels } from "./ClaudeModels.ts"
 import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
-import { claudeCheckerTools, claudeMcpOptions, eventTrustRule, kunkodoServer } from "../AgentMcp.ts"
+import { claudeCheckerTools, claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
 
 type Connection = AsyncIterable<unknown> &
   Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close" | "mcpServerStatus"> & {
@@ -647,9 +647,10 @@ const open = (sdk: ClaudeSdk) =>
                   settingsDelivery: "argv" as const
                 }
               : { settingSources: ["user" as const, "project" as const, "local" as const] }),
-            // The rule for events, whether Kunkodo's MCP server, whose
-            // instructions have it too, connects or not (decision-review 0015).
-            systemPrompt: { type: "preset", preset: "claude_code", append: eventTrustRule },
+            // Claude Code's own, with nothing appended: Kunkodo's guidance,
+            // the rule for events included, is the MCP server's instructions
+            // alone (decision-review 0015).
+            systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
               agentProcess = startAgentProcess(command, options.sessionId, { keep: hookVariables })
               return asSpawned(agentProcess, sayModes(agentProcess.child.stdout))

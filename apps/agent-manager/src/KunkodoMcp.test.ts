@@ -68,9 +68,9 @@ describe("Kunkodo's MCP server", () => {
         const { answer } = yield* initializeLegacy(port, { [agentTokenHeader]: token })
         assert.strictEqual(answer.status, 200)
         assert.strictEqual(answer.message?.result?.serverInfo?.name, "kunkodo")
-        // The recording policy, which the Codex driver also gives Codex, and
-        // the rule for events.
-        assert.include(answer.message?.result?.instructions, kunkodoInstructions)
+        // Kunkodo's one guidance text, the recording policy with the rule for
+        // events, which is how Claude gets it (decision-review 0015).
+        assert.strictEqual(answer.message?.result?.instructions, kunkodoInstructions)
         assert.include(answer.message?.result?.instructions, eventTrustRule)
 
         // Without it, with another, or with an empty one, the answer is 403,

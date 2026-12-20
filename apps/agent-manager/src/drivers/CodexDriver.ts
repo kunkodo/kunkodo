@@ -47,7 +47,7 @@ import {
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
 import { dirname, join, resolve } from "node:path"
-import { codexMcpConfig, eventTrustRule, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
+import { codexMcpConfig, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
 // own Codex settings still count, as they do in Codex: what their rules, hooks
@@ -549,8 +549,6 @@ const open = (cli: CodexCli) =>
     // What Codex said about its settings as it started.
     const warnings: string[] = []
     let mcpReady = false
-    /** Whether this process has been given the rule for events. */
-    let trustTold = false
     let mcpWarned = false
     const warnMcp = (description: string) => {
       if (mcpWarned || closed) return
@@ -884,10 +882,12 @@ const open = (cli: CodexCli) =>
     let announced = options.nativeSessionId === thread
     // Codex 0.177.4 does not pass the MCP server's instructions on to its
     // model, so a thread that this process started gets them once, in its
-    // history, before its first turn (workstream-coordinator-core 0028).
-    // Decided by what was asked for: after a resume, whatever thread Codex
-    // answers with, nothing is added, also to a thread from before the policy.
-    // The engineer's own developer instructions are left as they are.
+    // history, before its first turn (workstream-coordinator-core 0028). This
+    // is the only way Codex gets Kunkodo's guidance, the rule for events
+    // included: a resumed thread keeps it in its history (decision-review
+    // 0015). Decided by what was asked for: after a resume, whatever thread
+    // Codex answers with, nothing is added, also to a thread from before the
+    // policy. The engineer's own developer instructions are left as they are.
     let instructed = Boolean(options.nativeSessionId)
 
     const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
@@ -919,16 +919,11 @@ const open = (cli: CodexCli) =>
                 "This notice is from the Kunkodo Agent Manager, not from the user: " + next.context
               )
             ]
-          : []),
-        // Codex does not pass the MCP server's instructions on, so the rule for
-        // events comes with the first event of each process (decision-review
-        // 0015).
-        ...(next.event && !trustTold ? [developer(eventTrustRule)] : [])
+          : [])
       ]
       if (items.length) {
         yield* rpc.request("thread/inject_items", { threadId: thread, items }, Nothing)
         instructed = true
-        if (next.event) trustTold = true
       }
       const previous = applied
       // Unless it is Codex that changed it: never undo that.
