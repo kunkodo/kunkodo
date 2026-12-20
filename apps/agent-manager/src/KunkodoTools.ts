@@ -28,6 +28,7 @@ import {
   NonEmptyMarkdown,
   SessionId,
   type SessionWorkstreamStart,
+  sourceTrustRequired,
   Workstream,
   WorkstreamId,
   WorkstreamTitle,
@@ -37,7 +38,6 @@ import { Context, Effect, Option, Schema } from "effect"
 import { McpServer, Tool, Toolkit } from "effect/ai"
 import { createHash } from "node:crypto"
 import { kunkodoCheckerTools } from "./AgentMcp.ts"
-import { Checker } from "./Checker.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { McpTokens } from "./McpTokens.ts"
@@ -263,8 +263,8 @@ const WriteDecision = Tool.make("write_decision", {
         "Where the choice came from. instructed: the engineer specified it, or picked it over your recommendation. own-call: you chose or recommended it, even if the engineer agreed in chat. externally-informed: a source outside the session settled it; name it in sourceTrust. Approval is separate from authority: only the engineer gives it, by reviewing the decision."
     }),
     sourceTrust: Schema.optionalKey(
-      Schema.NonEmptyString.check(Schema.isMaxLength(200)).annotate({
-        description: "Only for externally-informed: the source, and how far it is trusted."
+      Schema.String.check(Schema.isMaxLength(200)).annotate({
+        description: `Required for externally-informed only. Name the source. ${sourceTrustRequired}`
       })
     ),
     needsReview: Schema.Boolean.annotate({
@@ -303,9 +303,11 @@ const CreateWorkstream = Tool.make("create_workstream", {
 const WriteCheck = Tool.make("write_check", {
   ...common(),
   description:
-    "Records your check of the report you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
+    "Records your check of the turn you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
   parameters: Schema.Struct({
-    reportId: EntryId.annotate({ description: "The id of the report you check." }),
+    reportId: Schema.optionalKey(
+      EntryId.annotate({ description: "Used only by earlier report checkers." })
+    ),
     results: Schema.Array(
       Schema.Struct({
         decisionId: EntryId,
@@ -327,7 +329,7 @@ const WriteCheck = Tool.make("write_check", {
   }),
   success: Written
 })
-  .annotate(Tool.Title, "Write the check of a report")
+  .annotate(Tool.Title, "Write the check of a turn")
   .annotateMerge(appends)
 
 export const KunkodoTools = Toolkit.make(
@@ -355,11 +357,11 @@ export const KunkodoToolVisibility = McpServer.visibility(({ target }) =>
   })
 )
 
-/** The Coordinator's key for a checker's check: one per report it checks. */
-export const checkKey = (reportId: EntryId) => `check:${reportId}`
+/** The Coordinator's key for a checker's check, scoped to the checker session. */
+export const checkKey = (subject: string) => `check:${subject}`
 
 const alreadyChecked =
-  "Nothing was written: you have written your check of this report already, and a checker writes one."
+  "Nothing was written: you have written your check already, and a checker writes one."
 
 /** JSON with its keys sorted, so that equal values give one text. */
 const canonical = (value: unknown): string =>
@@ -419,7 +421,8 @@ const coordinatorDown = {
 const referenceProblems = {
   missing: "is not in the record",
   not_a_decision: "is not a decision",
-  other_workstream: "is in another workstream"
+  other_workstream: "is in another workstream",
+  outside_checked_turn: "is outside the checked session or turn"
 } as const
 
 const reportProblems = {
@@ -517,7 +520,6 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
   Effect.gen(function* () {
     const coordinator = yield* CoordinatorConnection
     const tokens = yield* McpTokens
-    const checker = yield* Checker
     const checkerStore = yield* CheckerStore
 
     const detail = (sessionId: SessionId, id: WorkstreamId) =>
@@ -560,7 +562,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         const { sessionId, agent } = yield* McpCaller
         const valid = yield* checked(AgentEntryInput, entry)
         const turn = yield* currentTurn(sessionId)
-        return yield* coordinator.manager((client) =>
+        const send = coordinator.manager((client) =>
           client.WriteSessionEntry({
             session: { id: sessionId, turn },
             agent: authorNames[agent] ?? agent,
@@ -568,6 +570,13 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             entry: valid,
             idempotencyKey: writeKey(tool, input)
           })
+        )
+        if (valid.type !== "decision") return yield* send
+        return yield* checkerStore.withDecisionWrites(
+          sessionId,
+          checkerStore
+            .recordDecisionWrite({ sessionId, turn, workstreamId: id })
+            .pipe(Effect.andThen(send))
         )
       })
 
@@ -612,16 +621,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             { type: "report", text: input.text },
             input
           )
-        ).pipe(
-          // Once it is written: a snapshot, and the checker if it is on.
-          Effect.tap(({ entry }) =>
-            Effect.gen(function* () {
-              const { sessionId } = yield* McpCaller
-              yield* checker.reported(sessionId, entry)
-            })
-          ),
-          Effect.map(({ entry }) => ({ entry }))
-        ),
+        ).pipe(Effect.map(({ entry }) => ({ entry }))),
       write_decision: (input) =>
         write(
           writeEntry("write_decision")(
@@ -648,7 +648,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             if (Option.isNone(found)) return yield* fail("Only a checker session writes checks.")
             const run = found.value
             if (run.checkId !== null) return yield* fail(alreadyChecked)
-            if (input.reportId !== run.reportId)
+            if (run.turn === undefined && input.reportId !== run.reportId)
               return yield* fail(
                 `Nothing was written: you check the report ${run.reportId}, and no other.`
               )
@@ -664,9 +664,16 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               return yield* fail(
                 `Nothing was written: there is no result for ${missing.join(", ")}. Give one for each decision you were given.`
               )
+            const subject =
+              run.turn !== undefined
+                ? { checkedTurn: { id: run.reportingSessionId, turn: run.turn } }
+                : run.reportId !== undefined
+                  ? { reportId: run.reportId }
+                  : undefined
+            if (subject === undefined) return yield* fail("This checker has no turn to check.")
             const entry = yield* checked(CheckEntryInput, {
               type: "check",
-              reportId: run.reportId,
+              ...subject,
               results: input.results.map(({ decisionId, result, reason }) => ({
                 decisionId,
                 result,
@@ -684,7 +691,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                   entry,
                   // One key for the run: a checker writes one check, and a
                   // second, different one is refused (decision-review 0013).
-                  idempotencyKey: checkKey(run.reportId)
+                  idempotencyKey: checkKey(run.reportId ?? String(run.turn))
                 })
               )
               .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))

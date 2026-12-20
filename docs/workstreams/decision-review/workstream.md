@@ -18,8 +18,8 @@ review" and "Inbox and requests"), on the Workstream Coordinator core (epic 3).
 Epic 3 made Kunkodo keep the record; after epic 4 the engineer reviews it there
 too, instead of giving verdicts in chat: a queue of what needs their attention,
 review of several decisions at once with a comment, their own decisions and
-supersedes, an independent checker on each report, and the agent told when its
-decision is disputed or superseded.
+supersedes, an independent checker for turns that wrote decisions, and the agent
+told when its decision is disputed or superseded.
 
 The epic runs as the last three did: the agent works through it without stopping
 for sign-off, records each decision as it makes it, and the operator reviews the
@@ -30,32 +30,32 @@ final commit finished with nothing broken.
 
 Settled at the start, and approved in 0007:
 
-- **Scope.** The inbox, the review queue as one item per report, review of
+- **Scope.** The inbox, the review queue grouped by session work, review of
   several decisions with a comment, the engineer's own decisions and supersedes,
   the checker, and events to the agent; stale and flagging after the fact
   wait: 0001.
 - **The records.** Markdown in this folder, as before; the one-off import of
   epic 3 (workstream-coordinator-core 0002) covers it later: 0002.
-- **The checker.** A read-only session per report, for Claude and Codex, off by
-  default; a `check` entry that flags what it cannot corroborate: 0003.
+- **The checker.** A read-only session per checked turn, for Claude and Codex,
+  off by default; a `check` entry that flags what it cannot corroborate: 0003.
 - **An agent superseding an approved decision** always needs review: 0004.
-- **The inbox.** One item per report, from the session and the log order, and
-  the sessions' pending permission requests and questions: 0005.
+- **The inbox.** One item per checked interval, from the session and its turns,
+  and the sessions' pending permission requests and questions: 0005.
 - **Events to the agent.** A typed event the Agent Manager delivers as an XML
   element, shown as its own card; dispute and supersede first, subscriptions in
   epic 5: 0006.
 
 Recorded as the epic goes, for the operator's review at the end:
 
-- **Check entries.** Report and decision references, bounded results and
+- **Check entries.** Checked turn and decision references, bounded results and
   undeclared findings (0008).
 - **Checker sessions.** The Agent Manager declares the role on attachment and
   the Coordinator enforces it on writes (0009).
 - **Review reasons.** The decision fold keeps all open reasons until the
   engineer acts (0010).
-- **The checker's input.** Report, decisions, rules, tool calls and a diff
-  between tree snapshots, all in its first prompt, the diff and tool calls
-  bounded (0011).
+- **The checker's input.** Reports, decisions, rules, tool calls and a diff
+  between tree snapshots, all in its first prompt, with bounded reports, diff
+  and tool calls (0011).
 - **Read-only checkers.** Claude in `dontAsk` with only reading tools, Kunkodo's
   MCP server and no settings or hooks of the engineer's; Codex in a new
   `read-only-never-ask` mode with hooks, plugins and other MCP servers off, and
@@ -69,13 +69,13 @@ Recorded as the epic goes, for the operator's review at the end:
   system prompt; for Codex as a developer message before its first event (0015).
 - **Client decision writes.** One pending action per review, field validation,
   and exact receipt recovery when the entry feed returns (0016).
-- **Inbox projection.** Report intervals and session requests from the existing
-  feeds, with a count for the sidebar and dock badge (0017).
+- **Inbox projection.** Checked turn intervals and session requests from the
+  existing feeds, with a count for the sidebar and dock badge (0017).
 - **Client event delivery.** After commit confirmation, one keyed event per
   affected decision, with an independent retry and transcript row (0018).
 - **Checker settings.** Client-keyed saves of changed fields, sent in order with
   a reply timeout and the last confirmed settings kept visible (0019).
-- **The inbox page.** One item per report with its checks, decisions selected by
+- **The inbox page.** One item per checked interval, decisions selected by
   default, the count in the sidebar marked while it is as last read, and the
   dock badge and notices counting decision items from the live log (0020).
 - **Review in the app.** One review form for a decision or a selection, with a
@@ -91,6 +91,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **The checker's settings form.** Only edited fields saved, the model reset
   with the agent; a store error during a write's recovery stays unconfirmed
   (0024).
+- **Turn boundary capture and recovery.** Cancelled and interrupted turns can be
+  checked. The manager captures evidence before dispatching again and checks
+  consecutive turns in order within each session and workstream (0028).
 
 Settled with the operator during the epic:
 
@@ -111,11 +114,11 @@ Settled with the operator during the epic:
    raising `needsReview` from a check and from an agent superseding an approved
    decision; the Coordinator accepting checks only from checker sessions.
 3. **The Agent Manager,** for Claude and Codex: the checker (its settings,
-   started by `write_report`, the diff since the previous report and the
-   session's tool calls, a read-only session in the same workstream, a
-   `write_check` tool only checker sessions get); `SendEvent`, the event's XML
-   element, the trust rule in the MCP server's instructions, and the event
-   origin on prompts.
+   started when a turn that wrote decisions ends, the diff since the last
+   checked turn and the session's tool calls, a read-only session in the same
+   workstream, a `write_check` tool only checker sessions get); `SendEvent`, the
+   event's XML element, the trust rule in the MCP server's instructions, and the
+   event origin on prompts.
 4. **Client layer:** reviewing several decisions in one action while each
    decision still knows a review of it is pending; writing and superseding a
    decision; the inbox; sending the event once a dispute or supersede is
@@ -139,7 +142,7 @@ Settled with the operator during the epic:
   (0012), so a provider chosen only in their user settings is not there, and the
   checker fails to start. Passing the provider choice to it explicitly would let
   it run.
-- **Snapshots that git prunes** after two weeks leave a later report without a
+- **Snapshots that git prunes** after two weeks leave a later check without a
   diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
   the engineer's repository.
 
@@ -150,7 +153,7 @@ Settled with the operator during the epic:
   window forward; opening the inbox needs a page target in the host's notice
   contract beside the session one (0020).
 - **Undeclared findings in the inbox.** Give them an inbox item of their own
-  even when the report has no decisions to review, with a way to dismiss it
+  even when the interval has no decisions to review, with a way to dismiss it
   (0017).
 
 ## Left to later epics

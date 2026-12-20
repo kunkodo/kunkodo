@@ -2071,6 +2071,22 @@ const tool = {
   status: "inProgress",
   arguments: { path: "a" }
 }
+running("asks for the source's trust in a Kunkodo decision approval", (codex, session) =>
+  Effect.gen(function* () {
+    const input = { choice: "Follow the vendor", authority: "externally-informed" }
+    codex.item("started", { ...tool, server: "kunkodo", tool: "write_decision", arguments: input })
+    codex.ask(51, "mcpServer/elicitation/request", {
+      ...approval,
+      serverName: "kunkodo",
+      _meta: { ...approval._meta, tool_name: "write_decision", tool_params: input }
+    })
+    codex.complete()
+    const [event] = asked(yield* untilEnd(session))
+    assert.strictEqual(event?.title, "Record a decision in this session's workstream?")
+    assert.match(event?.description ?? "", /Say how far the source is trusted.*Unverified/)
+  })
+)
+
 test("an MCP tool is approved like any other call", (codex, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)

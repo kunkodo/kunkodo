@@ -751,12 +751,16 @@ export const CheckerSession = meta.story({
   }
 })
 
-CheckerSession.test("links to the report it checks", noSnapshot, async ({ canvas }) => {
-  await expect(canvas.getByRole("link", { name: "a report" })).toHaveAttribute(
-    "href",
-    `/workstreams/${coreWorkstream.id}#entry-${entryId(12)}`
-  )
-})
+CheckerSession.test(
+  "names the checked turn and links to its session",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: "turn 7 of the agent session" })).toHaveAttribute(
+      "href",
+      `/sessions/${sessionId(1)}`
+    )
+  }
+)
 
 /** An event in the chat: the engineer's dispute, as a card that names the decision. */
 export const EventInChat = meta.story({

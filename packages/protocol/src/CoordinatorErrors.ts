@@ -19,7 +19,12 @@ export class InvalidDecisionReference extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("InvalidDecisionReference", {
   entryId: EntryId,
-  problem: Schema.Literals(["missing", "not_a_decision", "other_workstream"])
+  problem: Schema.Literals([
+    "missing",
+    "not_a_decision",
+    "other_workstream",
+    "outside_checked_turn"
+  ])
 }) {}
 
 export class InvalidReportReference extends Schema.TaggedError<

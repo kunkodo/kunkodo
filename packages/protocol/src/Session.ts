@@ -149,13 +149,13 @@ export const Checkout = Schema.Union([
 ])
 export type Checkout = typeof Checkout.Type
 
-/**
- * What a checker session checks (decision-review 0003): the report, the
- * session that wrote it, and the workstream both are in. Set when the Agent
- * Manager starts the checker, and never changed.
- */
+/** A session's turns are numbered from one, in dispatch order. */
+export const Turn = Schema.Int.check(Schema.isGreaterThan(0))
+
+/** The turn and workstream a checker reads, or the report for a historical checker. */
 export const SessionChecker = Schema.Struct({
-  reportId: EntryId,
+  reportId: Schema.optionalKey(EntryId),
+  turn: Schema.optionalKey(Turn),
   reportingSessionId: SessionId,
   workstreamId: WorkstreamId
 })

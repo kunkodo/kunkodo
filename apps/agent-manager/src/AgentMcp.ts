@@ -1,3 +1,4 @@
+import { sourceTrustRequired } from "@kunkodo/protocol"
 import { agentTokenHeader } from "@kunkodo/local-server"
 import { Redacted } from "effect"
 
@@ -107,10 +108,16 @@ export const kunkodoApproval = (
   const fields =
     typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {}
   const said = excerpt(fields.text ?? fields.choice ?? fields.title)
+  const trust = excerpt(fields.sourceTrust)
   return {
     title,
     description: [
       said === undefined ? undefined : `The agent wrote: ${said}`,
+      tool === "write_decision" && fields.authority === "externally-informed"
+        ? trust === undefined
+          ? sourceTrustRequired
+          : `The agent gave this source trust: ${trust}`
+        : undefined,
       tool === "create_workstream"
         ? "The session goes into the new workstream, which becomes active."
         : "Entries are never changed afterwards; a later entry can correct it."

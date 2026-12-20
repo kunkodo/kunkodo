@@ -497,93 +497,102 @@ e2e(
     })
 )
 
-e2e("checks a report with a read-only checker session, which writes its check", (place) =>
-  Effect.gen(function* () {
-    const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
-    const client = yield* connect(yield* place.start)
-    assert.deepStrictEqual(yield* client.GetCheckerSettings({}), { enabled: false, rules: "" })
-    yield* client.SetCheckerSettings({ enabled: true, rules: "Show me new dependencies." })
-    const project = yield* client.RegisterProject({ name: "project", path: place.repository.path })
-    const session = yield* client.CreateSession({
-      projectId: project.id,
-      agent: "codex",
-      // Its writes are not asked about, so that the test needs no answers.
-      mode: "full-access",
-      firstPrompt: {
-        prompt: text("say ready"),
-        idempotencyKey: "checked",
-        workstream: { type: "new", title: "Checked" }
-      }
-    })
-    assert(session.workstream?.type === "attached")
-    assert(session.checkout.type === "worktree")
-    const own = session.workstream.workstreamId
-    let cursor = (yield* follow(client, session.id, 0, isEnd)).at(-1)?.cursor ?? 0
-    const mcp = Effect.fnUntraced(function* (tool: string, input: object) {
-      const { cursor: sent } = yield* prompt(
-        client,
-        session.id,
-        `mcp ${tool} ${JSON.stringify(input)}`
-      )
-      const log = yield* follow(client, session.id, Math.max(cursor, sent), isEnd)
-      cursor = log.at(-1)?.cursor ?? cursor
-      return textOf(log)
-    })
-    const decided = yield* mcp("write_decision", {
-      workstreamId: own,
-      choice: "Keep it",
-      optionsRejected: "",
-      rationale: "It works",
-      authority: "own-call",
-      needsReview: false
-    })
-    assert.notMatch(decided, /^error:/)
-    assert.notMatch(yield* mcp("write_report", { workstreamId: own, text: "Done." }), /^error:/)
-
-    // A checker session starts, checks, and is closed.
-    const checker = yield* Effect.gen(function* () {
-      while (true) {
-        const { sessions } = yield* listed(client)
-        const found = sessions.find((one) => one.checker !== undefined)
-        if (found?.closedAt !== undefined) return found
-        yield* Effect.sleep("50 millis")
-      }
-    })
-    const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
-    const [decision, report, check] = entries
-    assert.deepStrictEqual(checker.checker, {
-      reportId: report?.id,
-      reportingSessionId: session.id,
-      workstreamId: own
-    })
-    // In the reporting session's folder, read-only, never asking.
-    assert.strictEqual(checker.checkout.path, session.checkout.path)
-    assert.strictEqual(checker.config.mode, "read-only-never-ask")
-    assert.deepStrictEqual(
-      check && { author: check.author, session: check.session?.id, body: check.body },
-      {
-        author: { type: "agent", name: "Codex" },
-        session: checker.id,
-        body: {
-          type: "check",
-          reportId: report?.id ?? "",
-          results: [
-            {
-              decisionId: decision?.id ?? "",
-              result: "corroborated",
-              reason: "The fake Codex corroborates it."
-            }
-          ],
-          undeclared: ""
+e2e(
+  "checks a turn that writes a decision with a read-only checker session, which writes its check",
+  (place) =>
+    Effect.gen(function* () {
+      const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
+      const client = yield* connect(yield* place.start)
+      assert.deepStrictEqual(yield* client.GetCheckerSettings({}), { enabled: false, rules: "" })
+      yield* client.SetCheckerSettings({ enabled: true, rules: "Show me new dependencies." })
+      const project = yield* client.RegisterProject({
+        name: "project",
+        path: place.repository.path
+      })
+      const session = yield* client.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        // Its writes are not asked about, so that the test needs no answers.
+        mode: "full-access",
+        firstPrompt: {
+          prompt: text("say ready"),
+          idempotencyKey: "checked",
+          workstream: { type: "new", title: "Checked" }
         }
-      } as never
-    )
-    // Its transcript says nothing went wrong, and the reporting session's too.
-    const checked = yield* client.ReadSessionUpdates({ sessionId: checker.id, limit: 1000 })
-    assert.deepStrictEqual(notices(checked.updates), [])
-    const reported = yield* client.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
-    assert.deepStrictEqual(notices(reported.updates), [])
-  })
+      })
+      assert(session.workstream?.type === "attached")
+      assert(session.checkout.type === "worktree")
+      const own = session.workstream.workstreamId
+      let cursor = (yield* follow(client, session.id, 0, isEnd)).at(-1)?.cursor ?? 0
+      const mcp = Effect.fnUntraced(function* (tool: string, input: object) {
+        const { cursor: sent } = yield* prompt(
+          client,
+          session.id,
+          `mcp ${tool} ${JSON.stringify(input)}`
+        )
+        const log = yield* follow(client, session.id, Math.max(cursor, sent), isEnd)
+        cursor = log.at(-1)?.cursor ?? cursor
+        return textOf(log)
+      })
+      assert.notMatch(
+        yield* mcp("write_report", { workstreamId: own, text: "Prior research." }),
+        /^error:/
+      )
+      assert.isFalse((yield* listed(client)).sessions.some((one) => one.checker !== undefined))
+      const decided = yield* mcp("write_decision", {
+        workstreamId: own,
+        choice: "Keep it",
+        optionsRejected: "",
+        rationale: "It works",
+        authority: "own-call",
+        needsReview: false
+      })
+      assert.notMatch(decided, /^error:/)
+
+      // A checker session starts, checks, and is closed.
+      const checker = yield* Effect.gen(function* () {
+        while (true) {
+          const { sessions } = yield* listed(client)
+          const found = sessions.find((one) => one.checker !== undefined)
+          if (found?.closedAt !== undefined) return found
+          yield* Effect.sleep("50 millis")
+        }
+      })
+      const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
+      const [, decision, check] = entries
+      assert.deepStrictEqual(checker.checker, {
+        turn: 3,
+        reportingSessionId: session.id,
+        workstreamId: own
+      })
+      // In the reporting session's folder, read-only, never asking.
+      assert.strictEqual(checker.checkout.path, session.checkout.path)
+      assert.strictEqual(checker.config.mode, "read-only-never-ask")
+      assert.deepStrictEqual(
+        check && { author: check.author, session: check.session?.id, body: check.body },
+        {
+          author: { type: "agent", name: "Codex" },
+          session: checker.id,
+          body: {
+            type: "check",
+            checkedTurn: { id: session.id, turn: 3 },
+            results: [
+              {
+                decisionId: decision?.id ?? "",
+                result: "corroborated",
+                reason: "The fake Codex corroborates it."
+              }
+            ],
+            undeclared: ""
+          }
+        } as never
+      )
+      // Its transcript says nothing went wrong, and the reporting session's too.
+      const checked = yield* client.ReadSessionUpdates({ sessionId: checker.id, limit: 1000 })
+      assert.deepStrictEqual(notices(checked.updates), [])
+      const reported = yield* client.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
+      assert.deepStrictEqual(notices(reported.updates), [])
+    })
 )
 
 e2e("sends an event to the fake Codex as a prompt of its own, once per key", (place) =>

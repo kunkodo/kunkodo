@@ -1,4 +1,4 @@
-import { expect, fn } from "storybook/test"
+import { expect, waitFor, fn } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { callId, patch, permission } from "../../test/chatFixtures.ts"
 import { claudeOptions } from "../../test/fixtures.ts"
@@ -209,13 +209,20 @@ export const CodexFileChangeApproval = meta.story({
       }
     }
   },
-  async play({ canvas }) {
+  async play({ canvas, canvasElement }) {
+    // The Suspense fallback already contains the patch's raw text. Wait for
+    // the lazy view's highlighted output before querying the accessibility tree.
+    await waitFor(
+      () =>
+        expect(
+          canvasElement.querySelector(
+            '[aria-label="Diff for /project/src/config.ts"] .session-diff-token'
+          )
+        ).not.toBeNull(),
+      { timeout: 5000 }
+    )
     await expect(
-      await canvas.findByRole(
-        "group",
-        { name: "Diff for /project/src/config.ts" },
-        { timeout: 5000 }
-      )
+      canvas.getByRole("group", { name: "Diff for /project/src/config.ts" })
     ).toHaveTextContent("export const color")
     await expect(canvas.getByText(/Codex wants to write/)).toHaveClass("whitespace-pre-wrap")
   }

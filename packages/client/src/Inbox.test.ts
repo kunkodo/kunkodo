@@ -1,6 +1,6 @@
 import { EntryId, SessionId, WorkstreamId } from "@kunkodo/protocol"
 import { expect, it } from "vitest"
-import { inbox } from "./Inbox.ts"
+import { inbox, inboxItemKey } from "./Inbox.ts"
 import { summary } from "./test/FakeManager.ts"
 import { sessionId } from "./test/Updates.ts"
 import type { EntryRow } from "./WorkstreamCollections.ts"
@@ -36,68 +36,63 @@ const decision = (needsReview: boolean) =>
     links: []
   }) as const
 
-it("groups open reasons by report interval and keeps subsequent decisions under the session", () => {
-  const entries = [
-    row(1, decision(true)),
-    row(2, decision(false)),
-    row(3, { type: "report", text: "First" }),
-    row(4, decision(true)),
-    row(5, decision(true), { session: { id: otherSession, turn: 1 } }),
-    row(6, { type: "report", text: "Second" }),
-    row(7, {
-      type: "check",
-      reportId: entryId(3),
-      undeclared: "",
-      results: [{ decisionId: entryId(2), result: "unsupported", reason: "No evidence" }]
-    }),
-    row(8, {
-      type: "check",
-      reportId: entryId(3),
-      undeclared: "",
-      results: [{ decisionId: entryId(1), result: "corroborated", reason: "Verified" }]
-    }),
-    row(9, decision(true)),
-    row(10, { type: "report", text: "A report after moving" }, { workstreamId: otherWorkstream })
-  ]
-  const pending = inbox(entries.toReversed(), [])
+it("groups checks by session and turn, even when a later turn wrote before the check arrived", () => {
+  const first = row(1, decision(true))
+  const second = row(2, decision(false), { session: { id: sessionId, turn: 2 } })
+  const report = row(3, { type: "report", text: "First" }, { session: { id: sessionId, turn: 2 } })
+  const next = row(4, decision(true), { session: { id: sessionId, turn: 3 } })
+  const elsewhere = row(5, decision(true), { session: { id: otherSession, turn: 1 } })
+  const moved = row(6, decision(true), { workstreamId: otherWorkstream })
+  const check = row(7, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 2 },
+    undeclared: "",
+    results: [{ decisionId: second.id, result: "unsupported", reason: "No evidence" }]
+  })
+  const entries = [first, second, report, next, elsewhere, moved]
+  const waiting = inbox(entries, []).decisions.find((item) => item.decisions.length === 2)!
+  expect(waiting).toMatchObject({ type: "unchecked", turn: 3 })
+  const projection = inbox([check, ...entries.toReversed()], [])
   expect(
-    pending.decisions.map((item) => [
+    projection.decisions.map((item) => [
       item.type,
       item.cursor,
       item.decisions.map(({ entry }) => entry.cursor)
     ])
   ).toEqual([
-    ["unreported", 9, [9]],
-    ["report", 6, [4]],
-    ["unreported", 5, [5]],
-    ["report", 3, [1, 2]]
+    ["unchecked", 6, [6]],
+    ["unchecked", 5, [5]],
+    ["unchecked", 4, [4]],
+    ["checked", 3, [1, 2]]
   ])
-  expect(pending.decisions.at(-1)).toMatchObject({
-    checks: [{ id: entryId(7) }, { id: entryId(8) }],
+  const checked = projection.decisions.at(-1)!
+  expect(inboxItemKey(checked)).toBe(inboxItemKey(waiting))
+  expect(inboxItemKey(projection.decisions[2]!)).not.toBe(inboxItemKey(waiting))
+  expect(checked).toMatchObject({
+    checks: [check],
+    reports: [report],
     decisions: [
       { state: { reviewReasons: [{ type: "agent_flag" }] } },
-      { state: { reviewReasons: [{ type: "check", checkId: entryId(7) }] } }
+      { state: { reviewReasons: [{ type: "check", checkId: check.id }] } }
     ]
   })
 
   const review = row(
-    11,
-    { type: "review", verdict: "approve", targets: [entryId(1)], text: "" },
+    8,
+    { type: "review", verdict: "approve", targets: [first.id], text: "" },
+    { author: { type: "person", name: "Engineer" } }
+  )
+  const remaining = inbox([...entries, check, review], []).decisions.at(-1)!
+  expect(remaining.decisions.map(({ entry }) => entry.id)).toEqual([second.id])
+  expect(inboxItemKey(remaining)).toBe(inboxItemKey(checked))
+  const supersede = row(
+    9,
+    { ...decision(false), supersedes: [second.id] },
     { author: { type: "person", name: "Engineer" } }
   )
   expect(
-    inbox([...entries, review], [])
-      .decisions.at(-1)
-      ?.decisions.map(({ entry }) => entry.id)
-  ).toEqual([entryId(2)])
-  const supersede = row(
-    12,
-    { ...decision(false), supersedes: [entryId(2)] },
-    { author: { type: "person", name: "Engineer" } }
-  )
-  expect(inbox([...entries, review, supersede], []).decisions.map(({ cursor }) => cursor)).toEqual([
-    9, 6, 5
-  ])
+    inbox([...entries, check, review, supersede], []).decisions.map(({ cursor }) => cursor)
+  ).toEqual([6, 5, 4])
 })
 
 it("counts one link per session needing input, including a state-only request", () => {
@@ -121,7 +116,7 @@ it("counts one link per session needing input, including a state-only request", 
   ])
 })
 
-it("includes undeclared findings only when their report has a decision to review", () => {
+it("keeps historical report checks with their decisions and omits items with no review", () => {
   const report = row(2, { type: "report", text: "Changes" })
   const check = row(3, {
     type: "check",
@@ -131,6 +126,26 @@ it("includes undeclared findings only when their report has a decision to review
   })
   expect(inbox([row(1, decision(false)), report, check], []).decisions).toEqual([])
   expect(inbox([row(1, decision(true)), report, check], []).decisions).toMatchObject([
-    { report, checks: [check] }
+    { reports: [report], checks: [check] }
   ])
+})
+
+it("keeps the open interval's draft key when the first turn check follows a legacy report check", () => {
+  const report = row(2, { type: "report", text: "Research" })
+  const legacy = row(3, { type: "check", reportId: report.id, results: [], undeclared: "" })
+  const decisionOfTurn = row(4, decision(true), { session: { id: sessionId, turn: 2 } })
+  const entries = [row(1, decision(true)), report, legacy, decisionOfTurn]
+  const check = row(5, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 2 },
+    results: [],
+    undeclared: ""
+  })
+  const before = inbox(entries, []).decisions
+  const after = inbox([...entries, check], []).decisions
+  expect(after.map((item) => item.decisions.map(({ entry }) => entry.id))).toEqual([
+    [decisionOfTurn.id],
+    [entryId(1)]
+  ])
+  expect(after.map(inboxItemKey)).toEqual(before.map(inboxItemKey))
 })

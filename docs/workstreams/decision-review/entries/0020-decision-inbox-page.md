@@ -25,11 +25,10 @@ links:
 
 The inbox is a page at `/inbox`, listed first in the sidebar's pages with its
 count beside it. The page lists the sessions waiting for an answer, as links to
-them with what they wait for, then one item per report, newest first: the
-report's text, each of its checks with every result and the undeclared findings,
-and the decisions to review with their status, why each needs review and a link
-to it in the log. Decisions not reported yet are an item of their own under
-their session.
+them with what they wait for, then one item per checked interval, newest first.
+The item shows any reports, the check with its results and undeclared findings,
+and the decisions to review with their status, open review reasons and a link to
+the log. Decisions beyond the last checked turn appear under their session.
 
 Each decision of an item is selected until the engineer unticks it; a decision
 that arrives later starts selected. A decision whose review is still under way
@@ -38,8 +37,9 @@ workstream page, so one decision never has two reviews in flight.
 
 What the engineer chose survives regrouping: what they unticked is kept by
 decision, and an item's comment and "Tell the agent" by the session's interval
-since its previous report, which the decisions waiting for a report and the
-report that then arrives share. The session's next decisions start afresh.
+after its previous checked turn. The open interval and the check that closes it
+share that key. Decisions after the newly checked turn belong to a new interval
+and retain their individual selection states.
 
 Agents not told yet of a dispute or supersede are listed on the page by their
 decision, with "Tell the agent again" and Dismiss, since a reviewed item has
@@ -54,10 +54,10 @@ says why to a screen reader and on hover. Nothing can be reviewed meanwhile.
 
 The dock badge counts the inbox: the sessions that need input and the decision
 items. A decision item that comes to the inbox is announced once, by the
-session's interval, so its report arriving announces nothing more, like a
-session that comes to need input, under client 0015's rules: the desktop shows
-the notice only while its window has no focus, and the first live inbox only
-sets the badge. Items read from the cache count for the badge and are never
+session's interval, so a check closing the interval does not announce it again,
+like a session that comes to need input, under client 0015's rules: the desktop
+shows the notice only while its window has no focus, and the first live inbox
+only sets the badge. Items read from the cache count for the badge and are never
 announced. The session list and the inbox each set their own baseline, so either
 being read late holds up neither the other's badge nor its notices. A notice of
 an item names its session and workstream, and clicking it brings the window
@@ -66,7 +66,7 @@ forward: the host's notice opens a session, not a page.
 ## Options rejected
 
 - **Counting each decision in the badge.** The inbox's unit is the item (0005);
-  a report with five decisions is one thing to look at.
+  a checked interval with five decisions is one thing to look at.
 - **Announcing from the cache.** At launch the cache can hold items the engineer
   has seen; announcing them is noise, and the first live set is the baseline.
 - **Opening the inbox from a notice.** It needs a second kind of notice target

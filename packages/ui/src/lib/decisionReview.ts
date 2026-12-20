@@ -2,9 +2,7 @@ import {
   decisionEventIneligibility,
   decisionFieldIssues,
   type DecisionEventState,
-  type DecisionInboxItem,
-  type DecisionWriteState,
-  type EntryRow
+  type DecisionWriteState
 } from "@kunkodo/client"
 import type {
   DecisionReviewReason,
@@ -13,6 +11,7 @@ import type {
   Session,
   SessionSummary
 } from "@kunkodo/protocol"
+import { sourceTrustRequired } from "@kunkodo/protocol"
 import { isTagged } from "./errors.ts"
 import { type ActionFailure, actionFailure } from "./workstreams.ts"
 
@@ -277,9 +276,11 @@ const fieldMessage = (
     case "sourceTrust":
       return {
         message:
-          (fields.sourceTrust?.length ?? 0) > 200
-            ? "Say how far the source is trusted in at most 200 characters."
-            : "The source trust has a character that cannot be stored."
+          fields.sourceTrust?.trim() === ""
+            ? sourceTrustRequired
+            : (fields.sourceTrust?.length ?? 0) > 200
+              ? "Say how far the source is trusted in at most 200 characters."
+              : "The source trust has a character that cannot be stored."
       }
     case "supersedes":
       return { message: "A decision can supersede at most 100 decisions, each once." }
@@ -326,28 +327,4 @@ export const fieldProblems = (
     if (!problems.has(key)) problems.set(key, problem)
   }
   return [...problems.values()]
-}
-
-/**
- * A key for an inbox item that outlives its grouping: the session's interval
- * since its previous report. Decisions waiting for a report and the report
- * that then arrives share it, so a comment and "Tell the agent" begun before
- * the report stay with them; the session's next decisions get a new one.
- */
-export const inboxItemKey = (
-  item: Pick<DecisionInboxItem, "sessionId" | "workstreamId" | "decisions">,
-  entries: Iterable<EntryRow>
-): string => {
-  const first = item.decisions[0]?.entry.cursor ?? Infinity
-  let previous: EntryRow | undefined
-  for (const entry of entries)
-    if (
-      entry.body.type === "report" &&
-      entry.workstreamId === item.workstreamId &&
-      entry.session?.id === item.sessionId &&
-      entry.cursor < first &&
-      (previous === undefined || entry.cursor > previous.cursor)
-    )
-      previous = entry
-  return `${item.workstreamId}:${item.sessionId}:after:${previous?.id ?? "start"}`
 }

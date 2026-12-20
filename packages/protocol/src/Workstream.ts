@@ -9,7 +9,7 @@ import {
   recogniseLink
 } from "./LinkRecognition.ts"
 import { EntryId, IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
-import { DisplayName, Timestamp } from "./Session.ts"
+import { DisplayName, Timestamp, Turn } from "./Session.ts"
 
 // Workstreams, their entries and the sessions in them, as the Workstream
 // Coordinator keeps them (workstream-coordinator-core 0001, 0010).
@@ -214,8 +214,6 @@ export const Author = Schema.Struct({
 })
 export type Author = typeof Author.Type
 
-export const Turn = Schema.Int.check(Schema.isGreaterThan(0))
-
 /** The session, and its turn, that an entry was written in. */
 export const EntrySession = Schema.Struct({ id: SessionId, turn: Turn })
 export type EntrySession = typeof EntrySession.Type
@@ -255,11 +253,22 @@ const Decision = Schema.Struct({
   authority: openEnum(KnownAuthority.literals),
   links: Links
 }).check(trustedSource)
+export const sourceTrustRequired = "Say how far the source is trusted. “Unverified” is acceptable."
+
+const requireSourceTrust = Schema.makeFilter(
+  ({ authority, sourceTrust }: { readonly authority: string; readonly sourceTrust?: string }) =>
+    authority === "externally-informed" && !sourceTrust?.trim()
+      ? { path: ["sourceTrust"], issue: sourceTrustRequired }
+      : undefined
+)
+
 const NewDecision = Schema.Struct({
   ...decisionFields,
   authority: KnownAuthority,
+  // Allow the conditional rule to give the same message for a missing or blank value.
+  sourceTrust: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(200))),
   links: LinkInputs
-}).check(trustedSource)
+}).check(trustedSource, requireSourceTrust)
 
 const KnownVerdict = Schema.Literals(["approve", "dispute"])
 
@@ -278,7 +287,6 @@ const checkResultFields = {
 }
 const checkFields = {
   type: Schema.Literal("check"),
-  reportId: EntryId,
   undeclared: Markdown
 }
 const distinctDecisions = Schema.makeFilter(
@@ -288,19 +296,31 @@ const distinctDecisions = Schema.makeFilter(
 )
 const Check = Schema.Struct({
   ...checkFields,
+  checkedTurn: Schema.optionalKey(EntrySession),
+  reportId: Schema.optionalKey(EntryId),
   results: Schema.Array(
     Schema.Struct({ ...checkResultFields, result: openEnum(KnownCheckResult.literals) })
   ).check(distinctDecisions, Schema.isMaxLength(maxListLength))
-})
+}).check(
+  Schema.makeFilter(
+    ({ checkedTurn, reportId }) =>
+      checkedTurn !== undefined || reportId !== undefined || "Expected a checked turn or report"
+  )
+)
 
 /** What a checker writes, through the Agent Manager's dedicated call. */
-export const CheckEntryInput = Schema.Struct({
+const CheckWrite = Schema.Struct({
   ...checkFields,
   results: Schema.Array(Schema.Struct({ ...checkResultFields, result: KnownCheckResult })).check(
     distinctDecisions,
     Schema.isMaxLength(maxListLength)
   )
 })
+// Old managers still write report checks. New managers name the turn instead.
+export const CheckEntryInput = Schema.Union([
+  CheckWrite.mapFields((fields) => ({ ...fields, checkedTurn: EntrySession })),
+  CheckWrite.mapFields((fields) => ({ ...fields, reportId: EntryId }))
+])
 export type CheckEntryInput = typeof CheckEntryInput.Type
 
 const KnownEntryBody = Schema.Union([Note, Report, Decision, Review, Check])

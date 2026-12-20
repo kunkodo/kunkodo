@@ -295,7 +295,9 @@ export const CheckerOff = meta.story({
   args: checkerArgs(checkerSaved({ enabled: false, rules: "" })),
   async play({ canvas }) {
     const checker = within(canvas.getByRole("region", { name: "Checker" }))
-    await expect(checker.getByRole("checkbox", { name: "Check each report" })).not.toBeChecked()
+    await expect(
+      checker.getByRole("checkbox", { name: "Check turns that write decisions" })
+    ).not.toBeChecked()
   }
 })
 
@@ -309,7 +311,9 @@ CheckerOff.test(
       "true"
     )
     await expect(checker.getByRole("combobox", { name: "Model" })).toBeDisabled()
-    await userEvent.click(checker.getByRole("checkbox", { name: "Check each report" }))
+    await userEvent.click(
+      checker.getByRole("checkbox", { name: "Check turns that write decisions" })
+    )
     await userEvent.click(checker.getByRole("combobox", { name: "Agent" }))
     await userEvent.click(await findOption(canvasElement, "Codex"))
     await userEvent.click(checker.getByRole("combobox", { name: "Model" }))
@@ -472,7 +476,9 @@ export const CheckerInApp = meta.story({
       await canvas.findByRole("region", { name: "Checker" }, { timeout: 5000 })
     )
     await waitFor(() =>
-      expect(checker.getByRole("checkbox", { name: "Check each report" })).toBeEnabled()
+      expect(
+        checker.getByRole("checkbox", { name: "Check turns that write decisions" })
+      ).toBeEnabled()
     )
   }
 })
@@ -482,11 +488,15 @@ CheckerInApp.test(
   noSnapshot,
   async ({ canvas, userEvent }) => {
     const checker = within(canvas.getByRole("region", { name: "Checker" }))
-    await userEvent.click(checker.getByRole("checkbox", { name: "Check each report" }))
+    await userEvent.click(
+      checker.getByRole("checkbox", { name: "Check turns that write decisions" })
+    )
     await userEvent.type(checker.getByRole("textbox", { name: "Rules (optional)" }), "Cite tests.")
     await userEvent.click(checker.getByRole("button", { name: "Save" }))
     await checker.findByText("Saved.")
-    await expect(checker.getByRole("checkbox", { name: "Check each report" })).toBeChecked()
+    await expect(
+      checker.getByRole("checkbox", { name: "Check turns that write decisions" })
+    ).toBeChecked()
     await expect(checker.getByRole("textbox", { name: "Rules (optional)" })).toHaveValue(
       "Cite tests."
     )
@@ -550,7 +560,7 @@ CheckerInApp.test(
     await checker().findByText(/the model you chose for Claude was dropped/)
     await expect(checker().getByRole("combobox", { name: "Agent" })).toHaveTextContent("Codex")
     await expect(checker().getByRole("combobox", { name: "Model" })).toHaveTextContent(
-      "The reporting session's model"
+      "The checked session's model"
     )
     await expect(checker().getByRole("button", { name: "Save" })).toHaveAttribute(
       "aria-disabled",
@@ -565,7 +575,7 @@ CheckerInApp.test(
       expect(checker().getByRole("combobox", { name: "Agent" })).toHaveTextContent("Claude")
     )
     await expect(checker().getByRole("combobox", { name: "Model" })).toHaveTextContent(
-      "The reporting session's model"
+      "The checked session's model"
     )
     await expect(checker().getByRole("button", { name: "Save" })).toHaveAttribute(
       "aria-disabled",

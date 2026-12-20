@@ -17,8 +17,7 @@
 //   unasked.
 // - An event (decision-review 0014): it answers with the event's kind. It
 //   refuses one before its process was given the rule for events.
-// - A checker's prompt (decision-review 0003): it calls `write_check` for the
-//   report it names, with each decision it names corroborated. It refuses a
+// - A checker's prompt: it writes a result for each named decision. It refuses a
 //   checker's thread that is not read-only, never asking, with no questions,
 //   hooks or plugins.
 //
@@ -378,7 +377,7 @@ async function approved(current: Turn, tool: string, input: unknown) {
     })
 }
 
-async function callTool(current: Turn, tool: string, args: string) {
+async function toolResult(current: Turn, tool: string, args: unknown): Promise<string> {
   let text: string
   try {
     if (!mcp) throw new Error("There is no Kunkodo MCP server")
@@ -392,7 +391,7 @@ async function callTool(current: Turn, tool: string, args: string) {
     ) {
       if (approvalPolicy === "never")
         throw new Error("MCP tool call requires approval, but approval policy is never")
-      complete = await approved(current, tool, JSON.parse(args))
+      complete = await approved(current, tool, args)
       if (!complete) throw new Error("user rejected MCP tool call")
     }
     const session = await startMcp(mcp)
@@ -402,7 +401,7 @@ async function callTool(current: Turn, tool: string, args: string) {
         jsonrpc: "2.0",
         id: randomUUID(),
         method: "tools/call",
-        params: { name: tool, arguments: JSON.parse(args) }
+        params: { name: tool, arguments: args }
       },
       session
     )
@@ -419,23 +418,30 @@ async function callTool(current: Turn, tool: string, args: string) {
   } catch (error) {
     text = `error: ${error instanceof Error ? error.message : String(error)}`
   }
-  if (turn !== current) return
-  answer(current, text)
+  return text
+}
+
+/** Runs a sequence of MCP calls in a single turn. */
+async function callTools(current: Turn, calls: ReadonlyArray<{ tool: string; args: unknown }>) {
+  const replies = []
+  for (const { tool, args } of calls) {
+    replies.push(await toolResult(current, tool, args))
+    if (turn !== current) return
+  }
+  answer(current, replies.join("\n"))
   endTurn("completed")
 }
 
-/** What a checker's prompt names: the report, and the decisions to judge. */
+/** The decisions a checker's prompt names. */
 function checkOf(prompt: string) {
-  const reportId = /with the reportId ([0-9a-f-]{36})/.exec(prompt)?.[1]
-  if (!reportId) throw forbid("a checker's prompt that names no report")
-  const results = [...prompt.matchAll(/<kunkodo-decision id="([0-9a-f-]{36})"/g)].map(
-    ([, decisionId]) => ({
-      decisionId,
-      result: "corroborated",
-      reason: "The fake Codex corroborates it."
-    })
+  const results = [
+    ...prompt.matchAll(/<kunkodo-decision id="([0-9a-f-]{36})"[^>]*>\s*Choice: ([^\n]+)/g)
+  ].map(([, decisionId, choice]) =>
+    choice === "Replace the index"
+      ? { decisionId, result: "unsupported", reason: "No query uses the replacement index." }
+      : { decisionId, result: "corroborated", reason: "The fake Codex corroborates it." }
   )
-  return { reportId, results, undeclared: "" }
+  return { results, undeclared: "" }
 }
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
@@ -445,7 +451,7 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
     return endTurn("completed")
   }
   if (prompt.startsWith("You are Kunkodo's checker"))
-    return void callTool(current, "write_check", JSON.stringify(checkOf(prompt)))
+    return void callTools(current, [{ tool: "write_check", args: checkOf(prompt) }])
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
   if (verb === "ask" && !rest) {
     if (!questionsEnabled) throw forbid("questions are not enabled")
@@ -497,7 +503,9 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
   const [, tool, args] = /^(\w+) (.+)$/s.exec(rest) ?? []
-  if (verb === "mcp" && tool && args) return void callTool(current, tool, args)
+  if (verb === "mcp" && tool && args)
+    return void callTools(current, [{ tool, args: JSON.parse(args) }])
+  if (verb === "mcp_batch" && rest) return void callTools(current, JSON.parse(rest))
   if (verb === "say" && rest) answer(current, rest)
   else if (verb === "recall" && !rest)
     answer(current, earlier.map(({ kind, text }) => `${kind}: ${text}`).join("\n"))

@@ -1,4 +1,4 @@
-import type { DecisionEventState, DecisionWriteState, EntryRow } from "@kunkodo/client"
+import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
 import {
   type Entry,
   InvalidDecisionReference,
@@ -13,7 +13,6 @@ import {
   decisionEventsShown,
   eventLine,
   fieldProblems,
-  inboxItemKey,
   reviewPending,
   reasonText,
   tellAgentOffer,
@@ -202,31 +201,5 @@ describe("events shown on a decision", () => {
       told
     ])
     expect(decisionEventsShown([told, notTold], entryId(1))).toEqual([notTold])
-  })
-})
-
-/** A report of session 1 at `cursor`. */
-const reportAt = (n: number, cursor: number) =>
-  ({
-    id: entryId(n),
-    cursor,
-    workstreamId: workstreamId(1),
-    session: { id: sessionId(1), turn: 1 },
-    body: { type: "report", text: "Done." }
-  }) as unknown as EntryRow
-
-/** An inbox item of session 1 whose first decision is at `cursor`. */
-const itemAt = (cursor: number) =>
-  ({
-    sessionId: sessionId(1),
-    workstreamId: workstreamId(1),
-    decisions: [{ entry: { cursor } }]
-  }) as unknown as Parameters<typeof inboxItemKey>[0]
-
-describe("inbox item keys", () => {
-  it("are the same before and after the session's report, and new after it", () => {
-    const before = inboxItemKey(itemAt(5), [reportAt(1, 2)])
-    expect(inboxItemKey(itemAt(5), [reportAt(1, 2), reportAt(9, 7)])).toBe(before)
-    expect(inboxItemKey(itemAt(8), [reportAt(1, 2), reportAt(9, 7)])).not.toBe(before)
   })
 })

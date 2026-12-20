@@ -497,6 +497,83 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect("refuses new externally informed decisions without a source trust", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sessionId = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
+          title: "W"
+        })
+        const body = { ...decision(), authority: "externally-informed" } as const
+        const writePerson = (input: PersonEntryInput) =>
+          store.writeEntry(fresh(), { workstreamId: workstream.id, body: input, author: engineer })
+        const writeAgent = (input: AgentEntryInput) =>
+          store.writeSessionEntry("decision", {
+            workstreamId: workstream.id,
+            body: input,
+            session: { id: sessionId, turn: 1 },
+            agent: "Claude"
+          })
+        const head = (yield* allChanges).headCursor
+        assert.strictEqual((yield* Effect.flip(writePerson(body)))._tag, "StoreError")
+        assert.strictEqual((yield* Effect.flip(writeAgent(body)))._tag, "StoreError")
+        assert.strictEqual((yield* allChanges).headCursor, head)
+        const unverified = { ...body, sourceTrust: "Unverified" }
+        assert.deepStrictEqual((yield* writePerson(unverified)).entry.body, unverified)
+        assert.deepStrictEqual((yield* writeAgent(unverified)).entry.body, unverified)
+      })
+    )
+
+    it.effect("checks a turn without a report and refuses references outside it", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const reporter = newSessionId()
+        const checker = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          title: "W"
+        })
+        const { id: workstreamId } = workstream
+        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+        const write = (turn: number) =>
+          store.writeSessionEntry(String(turn), {
+            session: { id: reporter, turn },
+            agent: "Codex",
+            workstreamId,
+            body: decision()
+          })
+        const { entry: own } = yield* write(2)
+        const { entry: later } = yield* write(3)
+        const { entry: person } = yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: decision()
+        })
+        const check = (decisionId: EntryId) =>
+          store.writeSessionCheck("check", {
+            session: { id: checker, turn: 1 },
+            workstreamId,
+            agent: "Claude",
+            body: {
+              type: "check",
+              checkedTurn: { id: reporter, turn: 2 },
+              results: [{ decisionId, result: "unsupported", reason: "No evidence." }],
+              undeclared: ""
+            }
+          })
+        for (const { id: entryId } of [later, person]) {
+          assert.deepInclude(yield* Effect.flip(check(entryId)), {
+            _tag: "InvalidDecisionReference",
+            entryId,
+            problem: "outside_checked_turn"
+          })
+        }
+        assert.deepInclude((yield* check(own.id)).entry.body, {
+          type: "check",
+          checkedTurn: { id: reporter, turn: 2 }
+        })
+      })
+    )
+
     it.effect("lets an agent write only to its session's workstream", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore

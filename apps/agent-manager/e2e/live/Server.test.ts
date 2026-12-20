@@ -327,12 +327,12 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
     )
 })
 
-// The checker (decision-review 0003), with each agent: once the agent's report
-// is written, a checker session of the same agent reads the evidence in the
+// The checker with each agent: once the turn that writes a decision
+// ends, a checker session of the same agent reads the evidence in the
 // session's folder and writes a check, asking nobody, and is closed.
 describe.concurrent("the built server's checker, with the installed agents", () => {
   for (const { agent, model, records } of journeys)
-    it.live(`checks a report of ${agent}'s with a read-only ${agent} checker`, () =>
+    it.live(`checks a turn of ${agent}'s with a read-only ${agent} checker`, () =>
       Effect.gen(function* () {
         const folder = yield* temporaryFolder(outsideTemp)
         const { cover, forget } = yield* records
@@ -439,10 +439,12 @@ describe.concurrent("the built server's checker, with the installed agents", () 
         const [check] = checks
         assert.isTrue(
           check?.body.type === "check" &&
-            check.body.reportId === reported?.id &&
+            check.body.checkedTurn?.id === sessionId &&
+            check.body.checkedTurn.turn === 1 &&
+            reported !== undefined &&
             check.body.results.length === 1 &&
             check.body.results[0]?.decisionId === decided?.id,
-          "the check is not of the report and its decision"
+          "the check does not name the turn and its decision"
         )
         assert.isTrue(check?.session?.id === checker.id, "the check is not the checker's")
         // The checker changed nothing in the folder.

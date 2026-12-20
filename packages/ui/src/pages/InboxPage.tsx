@@ -96,11 +96,6 @@ function SessionName({
   )
 }
 
-const firstLine = (text: string, limit: number) => {
-  const line = text.split("\n", 1)[0]!.trim()
-  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
-}
-
 const sessionName = (sessionId: string, { sessions }: SessionList) => {
   const known = sessions.find((session) => session.id === sessionId)
   return known === undefined ? "a session" : sessionTitle(known)
@@ -148,9 +143,7 @@ function SessionRequests({ items }: { readonly items: ReadonlyArray<SessionInbox
 }
 
 /**
- * One item of the inbox: a report and the decisions its session wrote since
- * its previous report that wait for review, with the report's checks; or the
- * decisions waiting for a report. Each decision is selected unless the
+ * One checked or open interval of a session's decisions awaiting review. Each decision is selected unless the
  * engineer unticks it; one review covers the selection. A decision whose
  * review is under way is left out of the next until it is answered.
  */
@@ -163,7 +156,7 @@ function DecisionItem({
   unavailable
 }: {
   readonly item: DecisionInboxItem
-  /** Its key across regrouping, as a report arrives (`inboxItemKey`). */
+  /** Its key across regrouping, as a check arrives (`inboxItemKey`). */
   readonly itemKey: string
   readonly list: SessionList
   readonly find: (id: EntryId) => EntryRow | undefined
@@ -173,7 +166,7 @@ function DecisionItem({
   const id = useId()
   const { sessions } = list
   const writes = useDecisionWrites()
-  // Kept by the session's interval, so that a report arriving keeps them.
+  // Kept by the session's interval, so that a check arriving keeps them.
   const draft = useReviewDraft(`inbox:${itemKey}`)
   // The decisions the engineer unticked, by decision, whatever item they are
   // in: any that arrive later start selected.
@@ -193,11 +186,17 @@ function DecisionItem({
   const blocked =
     unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined)
   const heading = `${id}-heading`
+  const title =
+    item.type === "unchecked"
+      ? "Decisions awaiting a check"
+      : item.checks[0]?.body.checkedTurn === undefined
+        ? "Report check"
+        : `Checked turn ${item.turn}`
   return (
     <article aria-labelledby={heading} className="flex flex-col gap-3 rounded-lg border p-3">
       <header className="flex flex-col gap-0.5">
         <h3 id={heading} className="text-sm font-medium">
-          {item.type === "report" ? "Report" : "Decisions not reported yet"}
+          {title}
         </h3>
         <p className="flex flex-wrap gap-x-1 text-xs text-muted-foreground">
           <span>From</span>
@@ -212,14 +211,12 @@ function DecisionItem({
           </Link>
         </p>
       </header>
-      {item.type === "report" ? <Markdown text={item.report.body.text} /> : null}
-      {item.type === "report"
+      {item.type === "checked"
+        ? item.reports.map((report) => <Markdown key={report.id} text={report.body.text} />)
+        : null}
+      {item.type === "checked"
         ? item.checks.map((check) => (
-            <section
-              key={check.id}
-              aria-label="Check"
-              className="flex flex-col gap-1 rounded-md bg-muted/50 px-3 py-2"
-            >
+            <div key={check.id} className="flex flex-col gap-1 rounded-md bg-muted/50 px-3 py-2">
               <h4 className="text-xs font-medium">
                 Check{" "}
                 {check.session === undefined ? null : (
@@ -228,8 +225,8 @@ function DecisionItem({
                   </span>
                 )}
               </h4>
-              <CheckResults body={check.body} find={find} entryRef={entryRef} ofReport={false} />
-            </section>
+              <CheckResults body={check.body} find={find} entryRef={entryRef} showSubject={false} />
+            </div>
           ))
         : null}
       <fieldset className="flex flex-col gap-2">
@@ -268,11 +265,7 @@ function DecisionItem({
         ))}
       </fieldset>
       <ReviewForm
-        label={
-          item.type === "report"
-            ? `Review the decisions of the report ${firstLine(item.report.body.text, 60)}`
-            : `Review the decisions ${sessionName(item.sessionId, list)} has not reported`
-        }
+        label={`Review the decisions from ${sessionName(item.sessionId, list)} through turn ${item.turn}`}
         comment={draft.comment}
         onComment={draft.setComment}
         offer={offer}
@@ -341,9 +334,8 @@ function Section({
 
 /**
  * The inbox (0005, 0017): what waits for the engineer. The sessions waiting
- * for an answer, as links to them; and one item per report with its
- * decisions still to review and its checks, newest first, with decisions
- * not reported yet under their session. Reviewed here, the decisions leave
+ * for an answer, as links to them, alongside checked and open intervals
+ * with decisions still to review, newest first. Reviewed here, the decisions leave
  * as their review is confirmed. While the Coordinator's log is not live, the
  * decisions are as last read, which the page says.
  */

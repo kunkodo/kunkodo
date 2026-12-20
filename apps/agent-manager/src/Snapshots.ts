@@ -2,7 +2,7 @@ import { Context, Effect, FileSystem, Layer, Path, type PlatformError, Schema } 
 import { Git, type GitError } from "./Git.ts"
 
 // Snapshots of a session's folder, for the checker's diff (decision-review
-// 0003, 0011). A snapshot is a tree object in the repository's own object
+// 0011, 0025). A snapshot is a tree object in the repository's own object
 // database, written through an index of its own in a temporary folder: the
 // engineer's index, branches, stash and working files are never touched. No
 // hook of the repository's runs, and no filter: a file under a clean filter,

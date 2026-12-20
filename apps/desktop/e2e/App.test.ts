@@ -547,6 +547,105 @@ const decision = (choice: string) => ({
 })
 
 e2e(
+  "checks a Codex turn and delivers an inbox dispute back to its session",
+  (place) =>
+    Effect.gen(function* () {
+      const fake = installFakeCodex(place.folder)
+      const opened = yield* openApp(place, fake.environment)
+      yield* live(opened)
+      yield* coordinatorLive(place)
+      const { page } = opened
+      const manager = yield* connect(place)
+      const coordinator = yield* connectCoordinator(place)
+      yield* manager.SetCheckerSettings({ enabled: true })
+      const repository = join(place.folder, "review-repository")
+      mkdirSync(repository)
+      execFileSync("git", ["init", "--quiet", repository], {
+        env: { PATH: process.env["PATH"], HOME: place.home }
+      })
+      const project = yield* manager.RegisterProject({ name: "Review", path: repository })
+      const { workstream } = yield* coordinator.CreateWorkstream({
+        title: "Review the index",
+        idempotencyKey: "review-flow"
+      })
+      const session = yield* manager.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        mode: "full-access",
+        checkout: "shared",
+        firstPrompt: {
+          prompt: [{ type: "text", text: "say Ready to record decisions" }],
+          idempotencyKey: "review-flow",
+          workstream: { type: "existing", workstreamId: workstream.id }
+        }
+      })
+      const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+      const main = page.getByRole("main")
+      const sessionLink = sidebar.locator(`a[href$="/sessions/${session.id}"]`)
+      const reason = "Keep the existing index until reporting & search need it."
+      yield* attempt("write two decisions in one Codex turn", async () => {
+        await sessionLink.click({ timeout: 30_000 })
+        await main.getByText("Ready to record decisions", { exact: true }).waitFor()
+        const calls = [
+          decision("Keep cursor ordering"),
+          { ...decision("Replace the index"), needsReview: false }
+        ].map((entry) => ({
+          tool: "write_decision",
+          args: { ...entry, workstreamId: workstream.id }
+        }))
+        const prompt = page.getByRole("textbox", { name: "Prompt" })
+        await prompt.fill(`mcp_batch ${JSON.stringify(calls)}`)
+        await prompt.press("Enter")
+        await sidebar.getByRole("link", { name: /Inbox/ }).click()
+      })
+
+      yield* attempt("review the checked turn and dispute its unsupported decision", async () => {
+        const item = main.getByRole("article", { name: "Checked turn 2" })
+        await item
+          .getByText("No query uses the replacement index.", { exact: true })
+          .first()
+          .waitFor({ timeout: 30_000 })
+        await item.getByText("Unsupported", { exact: true }).waitFor()
+        const flagged = item.getByRole("checkbox", { name: "Keep cursor ordering" })
+        const unsupported = item.getByRole("checkbox", { name: "Replace the index" })
+        assert.isTrue(await flagged.isChecked())
+        assert.isTrue(await unsupported.isChecked())
+        await flagged.uncheck()
+        assert.isTrue(await item.getByRole("checkbox", { name: "Tell the agent" }).isChecked())
+        await item.getByRole("textbox", { name: "Comment (optional)" }).fill(reason)
+        await item.getByRole("button", { name: "Dispute 1", exact: true }).click()
+        await unsupported.waitFor({ state: "detached" })
+      })
+
+      yield* attempt("show the event card and the fake Codex's reply", async () => {
+        await sessionLink.click()
+        const event = main.getByRole("article", { name: "Decision disputed" })
+        await event.getByRole("link", { name: "Replace the index" }).waitFor()
+        await event.getByText(reason, { exact: true }).waitFor()
+        await main.getByText("event decision_disputed", { exact: true }).waitFor()
+      })
+      const { entries } = yield* coordinator.ListEntries({ workstreamId: workstream.id })
+      const checked = entries.find(({ body }) => body.type === "check")?.body
+      assert.deepInclude(checked, { checkedTurn: { id: session.id, turn: 2 } })
+      const { updates } = yield* manager.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
+      const delivered = updates.find(
+        ({ update }) =>
+          update.sessionUpdate === "user_message" &&
+          update.origin?.type === "event" &&
+          update.origin.event.type === "decision_disputed"
+      )?.update
+      // The fake's reply also establishes the XML prompt went to Codex, not just its card.
+      assert(delivered?.sessionUpdate === "user_message")
+      const content = delivered.content?.[0]
+      assert(content?.type === "text")
+      assert.match(content.text, /^<kunkodo-event kind="decision_disputed"/)
+      assert.include(content.text, "reporting &amp; search")
+      assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+    }),
+  120_000
+)
+
+e2e(
   "records a workstream: the engineer's screens and the agent's MCP writes",
   (place) =>
     Effect.gen(function* () {

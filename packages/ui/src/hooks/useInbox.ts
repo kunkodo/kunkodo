@@ -1,8 +1,13 @@
-import { decisionInbox, pendingDecisionReviews, sessionInbox, type EntryRow } from "@kunkodo/client"
+import {
+  decisionInbox,
+  inboxItemKey,
+  pendingDecisionReviews,
+  sessionInbox,
+  type EntryRow
+} from "@kunkodo/client"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useStore } from "../AppContext.tsx"
-import { inboxItemKey } from "../lib/decisionReview.ts"
 import { useSessionSummaries } from "./useLists.ts"
 import { useCoordinator, useEntryFeedStatus } from "./useWorkstreams.ts"
 
@@ -19,7 +24,7 @@ export function useInbox() {
   // keeps the engineer's choices by and the alerts announce once by.
   const decisions = useMemo(() => {
     const rows = (data as readonly EntryRow[] | undefined) ?? none
-    return decisionInbox(rows).map((item) => ({ ...item, key: inboxItemKey(item, rows) }))
+    return decisionInbox(rows).map((item) => ({ ...item, key: inboxItemKey(item) }))
   }, [data])
 
   const requests = useMemo(() => sessionInbox(sessions), [sessions])

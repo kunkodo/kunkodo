@@ -11,9 +11,8 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Option } from "effect"
-import { TestClock } from "effect/testing"
 import { Checker } from "./Checker.ts"
-import { CheckerStore } from "./CheckerStore.ts"
+import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
@@ -22,6 +21,8 @@ import {
   ended,
   logged,
   newSession,
+  quiet,
+  text,
   testChecker,
   transcript
 } from "./test/TestManager.ts"
@@ -32,25 +33,29 @@ const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const claude = { type: "agent", name: "Claude" } as const
 
 let entries = 0
-const entryOf = (sessionId: SessionId, body: Entry["body"]): Entry => ({
+const entryOf = (sessionId: SessionId, body: Entry["body"], turn = 1): Entry => ({
   id: EntryId.make(`01a28d6d-51b4-7691-9683-${String(++entries).padStart(12, "0")}`),
   workstreamId,
   author: claude,
-  session: { id: sessionId, turn: 1 },
+  session: { id: sessionId, turn },
   createdAt: entries,
   body
 })
-const decision = (sessionId: SessionId, choice: string) =>
-  entryOf(sessionId, {
-    type: "decision",
-    choice,
-    optionsRejected: "",
-    rationale: "Because",
-    authority: "own-call",
-    needsReview: false,
-    supersedes: [],
-    links: []
-  })
+const decision = (sessionId: SessionId, choice: string, turn = 1) =>
+  entryOf(
+    sessionId,
+    {
+      type: "decision",
+      choice,
+      optionsRejected: "",
+      rationale: "Because",
+      authority: "own-call",
+      needsReview: false,
+      supersedes: [],
+      links: []
+    },
+    turn
+  )
 
 /**
  * A Coordinator whose log is `log`, as it is when it is read, and that
@@ -73,24 +78,55 @@ const reporting = Effect.gen(function* () {
   return yield* newSession({ title: "Build the thing" })
 })
 
+/** Put an attempt in the store as the MCP tool would do before sending it. */
+const decisionAttempt = (sessionId: SessionId, turn = 1) =>
+  Effect.gen(function* () {
+    const store = yield* CheckerStore
+    yield* store.recordDecisionWrite({ sessionId, turn, workstreamId })
+  })
+
+const startTurn = Effect.fn("startTurn")(function* (sessionId: SessionId) {
+  const manager = yield* SessionManager
+  const driver = yield* FakeDriver
+  yield* manager.prompt(sessionId, text("Do the work."))
+  const agent = yield* driver.nextSession
+  yield* agent.nextTurn
+  return agent
+})
+
+/** Persist work at a turn boundary without a live driver, for worker tests. */
+const dueTurn = (sessionId: SessionId, turn = 1) =>
+  Effect.gen(function* () {
+    yield* decisionAttempt(sessionId, turn)
+    const store = yield* CheckerStore
+    yield* store.recordTurn(sessionId, turn, { tree: "turn-tree", logCursor: 0 })
+  })
+
 describe("The checker", () => {
-  it.effect("keeps a snapshot at each report, once, and starts nothing while it is off", () =>
-    Effect.gen(function* () {
-      const checker = yield* Checker
-      const store = yield* CheckerStore
-      const manager = yield* SessionManager
-      const session = yield* newSession()
-      const start = yield* store.snapshot(session.id, "start")
-      assert.isTrue(Option.isSome(start) && start.value.tree !== null)
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      yield* checker.reported(session.id, report)
-      const at = Option.getOrThrow(yield* store.snapshot(session.id, report.id))
-      assert.strictEqual(at.logCursor, session.headCursor)
-      assert.notStrictEqual(at.tree, start.pipe(Option.getOrThrow).tree)
-      yield* checker.reported(session.id, report)
-      assert.deepStrictEqual(Option.getOrThrow(yield* store.snapshot(session.id, report.id)), at)
-      assert.strictEqual((yield* manager.list()).length, 1)
-    }).pipe(Effect.provide(testChecker()))
+  it.effect(
+    "keeps a start snapshot but skips turn snapshots when disabled or no decision was attempted",
+    () =>
+      Effect.gen(function* () {
+        const checker = yield* Checker
+        const store = yield* CheckerStore
+        const manager = yield* SessionManager
+        const session = yield* newSession()
+        const start = yield* store.snapshot(session.id, "start")
+        assert.isTrue(Option.isSome(start) && start.value.tree !== null)
+        const agent = yield* startTurn(session.id)
+        yield* decisionAttempt(session.id)
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
+
+        yield* checker.setSettings({ enabled: true })
+        yield* manager.prompt(session.id, text("Write a report."))
+        yield* agent.nextTurn
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn", 2)
+        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(2))))
+        assert.strictEqual((yield* manager.list()).length, 1)
+      }).pipe(Effect.provide(testChecker()))
   )
 
   const log: Array<Entry> = []
@@ -100,11 +136,12 @@ describe("The checker", () => {
 
   it.effect("starts a read-only checker in the reporting session's folder, with the evidence", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const manager = yield* SessionManager
       const driver = yield* FakeDriver
       const updates = yield* UpdateLog
+      const store = yield* CheckerStore
       const session = yield* reporting
+      yield* startTurn(session.id)
       yield* updates.append(session.id, {
         sessionUpdate: "tool_call_update",
         toolCallId: ToolCallId.make("call"),
@@ -112,36 +149,39 @@ describe("The checker", () => {
         title: "npm install left-pad",
         status: "completed"
       })
-      const earlier = entryOf(session.id, { type: "report", text: "Earlier." })
-      const old = decision(session.id, "An old choice")
       const ours = decision(session.id, "Use SQLite")
+      const later = decision(session.id, "Not in this turn", 2)
       const theirs = decision(SessionId.make("01a28d6d-51b4-7691-9683-0000000000ff"), "x")
       const report = entryOf(session.id, { type: "report", text: "Done <now>." })
-      log.push(old, earlier, ours, theirs, report)
-      yield* checker.reported(session.id, report)
+      log.push(ours, later, theirs, report)
+      yield* decisionAttempt(session.id)
+      assert.strictEqual((yield* manager.list()).length, 1)
+      assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
 
+      // Cancelling a turn does not undo a decision already written in it.
+      yield* manager.cancel(session.id)
+      yield* logged(session.id, "idle: cancelled")
       const agent = yield* driver.nextSession
       assert.isTrue(agent.options.checker)
       assert.strictEqual(agent.options.cwd, session.checkout.path)
       assert.strictEqual(agent.options.config.mode, driver.checkerMode)
       assert.deepStrictEqual(roles, ["checker"])
       const { prompt } = yield* agent.nextTurn
-      const text = prompt[0]?.type === "text" ? prompt[0].text : ""
-      assert.include(text, `with the reportId ${report.id}`)
-      assert.include(text, `<kunkodo-decision id="${ours.id}"`)
-      assert.notInclude(text, old.id)
-      assert.notInclude(text, theirs.id)
-      assert.include(text, "Done &lt;now&gt;.")
-      assert.include(text, "Show me new dependencies.")
-      assert.include(text, "npm install left-pad")
-      assert.include(text, "since its previous report")
-      // No snapshot of the earlier report: it was written before this one.
-      assert.include(text, "no snapshot of the folder at the previous report")
+      const evidence = prompt[0]?.type === "text" ? prompt[0].text : ""
+      assert.include(evidence, `for turn 1 of coding session ${session.id}`)
+      assert.include(evidence, `<kunkodo-decision id="${ours.id}"`)
+      assert.notInclude(evidence, later.id)
+      assert.notInclude(evidence, theirs.id)
+      assert.include(evidence, "Done &lt;now&gt;.")
+      assert.include(evidence, "Show me new dependencies.")
+      assert.include(evidence, "npm install left-pad")
+      assert.include(evidence, "since it started")
+      assert.isTrue(Option.isSome(yield* store.snapshot(session.id, turnPoint(1))))
 
       const sessions = yield* manager.list()
       const made = sessions.find(({ id }) => id === agent.options.sessionId)
       assert.deepStrictEqual(made?.checker, {
-        reportId: report.id,
+        turn: 1,
         reportingSessionId: session.id,
         workstreamId
       })
@@ -150,10 +190,6 @@ describe("The checker", () => {
         Option.getOrThrow(yield* (yield* CheckerStore).run(agent.options.sessionId)).decisionIds,
         [ours.id]
       )
-      // A checker reports nothing, and starts no other.
-      yield* checker.reported(agent.options.sessionId, report)
-      assert.strictEqual((yield* manager.list()).length, 2)
-
       // Nobody takes it out of the mode that keeps it from changing anything.
       const loosened = yield* manager
         .setConfig(agent.options.sessionId, "mode", "default")
@@ -165,26 +201,85 @@ describe("The checker", () => {
       yield* logged(agent.options.sessionId, "closed")
       const said = yield* transcript(agent.options.sessionId)
       assert.include(said, "error: The checker wrote no check")
-      // The same report again starts no second checker.
-      yield* checker.reported(session.id, report)
       assert.strictEqual((yield* manager.list()).length, 2)
     }).pipe(Effect.provide(testChecker(coordinatorOf(log, roles))))
   )
 
+  it.effect(
+    "takes each interval from the last completed check, even with newer turns already due",
+    () =>
+      Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const store = yield* CheckerStore
+        const session = yield* reporting
+        const first = decision(session.id, "Use SQLite", 1)
+        const second = decision(session.id, "Keep backups", 2)
+        const third = decision(session.id, "Rotate backups", 3)
+        log.push(first, second, third)
+        yield* dueTurn(session.id, 1)
+        const firstChecker = yield* driver.nextSession
+        yield* firstChecker.nextTurn
+
+        yield* dueTurn(session.id, 2)
+        yield* dueTurn(session.id, 3)
+        assert.isTrue(Option.isNone(yield* store.nextPending))
+        firstChecker.emit(ended) // No check, so the next interval still includes turn 1.
+
+        const secondChecker = yield* driver.nextSession
+        yield* secondChecker.nextTurn
+        const run = Option.getOrThrow(yield* store.run(secondChecker.options.sessionId))
+        assert.deepStrictEqual(run.decisionIds, [first.id, second.id])
+        const checked = entryOf(secondChecker.options.sessionId, {
+          type: "check",
+          checkedTurn: { id: session.id, turn: 2 },
+          results: [],
+          undeclared: ""
+        })
+        log.push(checked)
+        yield* store.markChecked(secondChecker.options.sessionId, checked.id)
+        secondChecker.emit(ended)
+
+        const thirdChecker = yield* driver.nextSession
+        const { prompt } = yield* thirdChecker.nextTurn
+        const said = prompt[0]?.type === "text" ? prompt[0].text : ""
+        assert.include(said, "since its previous check")
+        assert.include(said, '<kunkodo-diff from="turn-tree" to="turn-tree">')
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.run(thirdChecker.options.sessionId)).decisionIds,
+          [third.id]
+        )
+      }).pipe(Effect.provide(testChecker(coordinatorOf(log, []))))
+  )
+
+  it.effect("does not run a checker for a failed decision write", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const session = yield* reporting
+      const agent = yield* startTurn(session.id)
+      yield* decisionAttempt(session.id)
+      agent.emit({
+        type: "turn_ended",
+        stopReason: "error",
+        error: { code: 1, message: "Write failed" }
+      })
+      yield* logged(session.id, "idle: error")
+      yield* quiet
+      assert.strictEqual((yield* manager.list()).length, 1)
+    }).pipe(Effect.provide(testChecker(coordinatorOf([], []))))
+  )
+
   it.effect("closes a checker once it has written its check, without a word", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const driver = yield* FakeDriver
       const session = yield* reporting
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
-      yield* checker.reported(session.id, report)
+      log.push(decision(session.id, "Done."))
+      yield* dueTurn(session.id)
       const agent = yield* driver.nextSession
       yield* agent.nextTurn
       const { prompt } = agent.turns[0] ?? { prompt: [] }
       assert.include(
         prompt[0]?.type === "text" ? prompt[0].text : "",
-        "The session wrote no decisions since it started."
+        "The decisions the session wrote since it started"
       )
       yield* (yield* CheckerStore).markChecked(
         agent.options.sessionId,
@@ -205,9 +300,8 @@ describe("The checker", () => {
       const driver = yield* FakeDriver
       const session = yield* reporting
       yield* checker.setSettings({ agent: "claude", model: "checker-model" })
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
-      yield* checker.reported(session.id, report)
+      log.push(decision(session.id, "Done."))
+      yield* dueTurn(session.id)
       const agent = yield* driver.nextSession
       assert.strictEqual(agent.options.config.model, "checker-model")
     }).pipe(Effect.provide(testChecker(coordinatorOf(log, []))))
@@ -215,10 +309,9 @@ describe("The checker", () => {
 
   it.effect("says in the reporting session when the checker could not start", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const manager = yield* SessionManager
       const session = yield* reporting
-      yield* checker.reported(session.id, entryOf(session.id, { type: "report", text: "Done." }))
+      yield* dueTurn(session.id)
       yield* logged(session.id, "error: The checker could not start")
       assert.strictEqual((yield* manager.list()).length, 1)
     }).pipe(Effect.provide(testChecker()))
@@ -280,9 +373,8 @@ describe("The checker", () => {
         const checker = yield* Checker
         yield* checker.setSettings({ enabled: true })
         const made = yield* newSession({ title: "Stopped" })
-        const report = entryOf(made.id, { type: "report", text: "Done." })
-        log.push(report)
-        yield* checker.reported(made.id, report)
+        log.push(decision(made.id, "Done."))
+        yield* dueTurn(made.id)
         yield* Deferred.await(reached)
         return made
       }).pipe(Effect.provide(checkerAt(dataDir, stuck)))
@@ -294,20 +386,17 @@ describe("The checker", () => {
           ({ id }) => id === agent.options.sessionId
         )
         assert.strictEqual(checker?.checker?.reportingSessionId, session.id)
-        // Due no longer: one more start starts no second one.
-        assert.deepStrictEqual(yield* (yield* CheckerStore).pendingReports, [])
+        assert.strictEqual(checker?.checker?.turn, 1)
       }).pipe(Effect.provide(checkerAt(dataDir, coordinatorOf(log, []))))
     }).pipe(Effect.provide(NodeServices.layer))
   )
 
   it.effect("runs no prompt of a checker until the Coordinator has attached it", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const driver = yield* FakeDriver
       const session = yield* reporting
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
-      yield* checker.reported(session.id, report)
+      log.push(decision(session.id, "Done."))
+      yield* dueTurn(session.id)
       const agent = yield* driver.nextSession
       // The first attempt was cut off; the second attached it, before the agent opened.
       assert.deepStrictEqual(attempts, ["unconfirmed", "attached"])
@@ -332,20 +421,18 @@ describe("The checker", () => {
     )
   )
 
-  it.effect("keeps a report due when what prepares its checker is interrupted", () =>
+  it.effect("keeps a turn due when what prepares its checker is interrupted", () =>
     Effect.gen(function* () {
       const checker = yield* Checker
       const store = yield* CheckerStore
       yield* checker.setSettings({ enabled: true })
       const session = yield* newSession({ title: "Interrupted" })
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      yield* checker.reported(session.id, report)
-      // Time enough for a notice and a cleared report, were it taken for a failure.
-      yield* TestClock.withLive(Effect.sleep("500 millis"))
+      yield* dueTurn(session.id)
+      yield* quiet
       assert.notInclude(yield* transcript(session.id), "error: The checker could not start")
       assert.deepStrictEqual(
-        (yield* store.pendingReports).map(({ report: due }) => due.id),
-        [report.id]
+        yield* store.nextPending,
+        Option.some({ sessionId: session.id, turn: 1, workstreamId })
       )
     }).pipe(
       Effect.provide(
@@ -356,13 +443,11 @@ describe("The checker", () => {
 
   it.effect("does not start a checker that the Coordinator would not attach", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const manager = yield* SessionManager
       const driver = yield* FakeDriver
       const session = yield* reporting
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
-      yield* checker.reported(session.id, report)
+      log.push(decision(session.id, "Done."))
+      yield* dueTurn(session.id)
       const created = yield* Effect.gen(function* () {
         while (true) {
           const found = (yield* manager.list()).find((one) => one.checker !== undefined)
@@ -390,24 +475,22 @@ describe("The checker", () => {
     )
   )
 
-  it.effect("is found by its report, never by a client's creation key", () =>
+  it.effect("is found by its interval, never by a client's creation key", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const manager = yield* SessionManager
       const driver = yield* FakeDriver
       const session = yield* reporting
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
+      log.push(decision(session.id, "Done."))
       // A client that happens to use the checker's key for a session of its own.
       const theirs = yield* manager.create({
         projectId: session.projectId,
         agent: "claude",
         firstPrompt: {
           prompt: [{ type: "text", text: "mine" }],
-          idempotencyKey: `checker:${report.id}`
+          idempotencyKey: `checker:${session.id}:${workstreamId}:1`
         }
       })
-      yield* checker.reported(session.id, report)
+      yield* dueTurn(session.id)
       const opened = [yield* driver.nextSession, yield* driver.nextSession]
       const agent = opened.find(({ options }) => options.checker === true)
       assert.isDefined(agent)
@@ -420,14 +503,12 @@ describe("The checker", () => {
 
   it.effect("is closed when its agent cannot start, with the reason in its transcript", () =>
     Effect.gen(function* () {
-      const checker = yield* Checker
       const manager = yield* SessionManager
       const driver = yield* FakeDriver
       const session = yield* reporting
-      const report = entryOf(session.id, { type: "report", text: "Done." })
-      log.push(report)
+      log.push(decision(session.id, "Done."))
       driver.failOpen = new AgentError({ agent: "claude", message: "It cannot be kept read-only." })
-      yield* checker.reported(session.id, report)
+      yield* dueTurn(session.id)
       const opening = yield* driver.nextOpen
       yield* logged(opening.sessionId, "closed")
       const said = yield* transcript(opening.sessionId)

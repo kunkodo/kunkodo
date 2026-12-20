@@ -3,27 +3,35 @@ import {
   CheckerAgentChanged,
   CheckerSettings,
   type CheckerSettingsChange,
-  Entry,
   EntryId,
+  SessionChecker,
   SessionId,
   type StoreError,
   Timestamp,
+  Turn,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, RcMap, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ownTransaction } from "./SessionLog.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 // What the checker keeps in the Agent Manager's database (decision-review
 // 0003, 0011): its settings, the snapshots of each session's folder at its
-// start and at each report, and what each checker session was given.
+// start and at the ends of turns due for a check, and what each checker was given.
 
 /** The checker's settings when the engineer has chosen none: off. */
 export const defaultCheckerSettings: CheckerSettings = { enabled: false, rules: "" }
 
-/** Where in a session a snapshot was taken: its start, or a report it wrote. */
-export type SnapshotPoint = "start" | EntryId
+/** The latest turn to check in a session's workstream. */
+export const CheckedInterval = Schema.Struct({
+  sessionId: SessionId,
+  turn: Turn,
+  workstreamId: WorkstreamId
+})
+export type CheckedInterval = typeof CheckedInterval.Type
+
+export const turnPoint = (turn: number) => `turn:${turn}`
 
 /** A session's folder at a point, and how far its log was then. */
 export const Snapshot = Schema.Struct({
@@ -35,9 +43,7 @@ export type Snapshot = typeof Snapshot.Type
 
 /** What a checker session checks, and what it was allowed to judge. */
 export const CheckerRun = Schema.Struct({
-  reportId: EntryId,
-  reportingSessionId: SessionId,
-  workstreamId: WorkstreamId,
+  ...SessionChecker.fields,
   /** In log order: the decisions `write_check` may give a result for, each once. */
   decisionIds: Schema.Array(EntryId),
   /** Whether the Coordinator has attached it to the workstream as a checker. */
@@ -63,7 +69,8 @@ const toSettings = ({ enabled, agent, model, rules }: typeof SettingsRow.Type) =
   })
 
 const RunRow = Schema.Struct({
-  reportId: EntryId,
+  reportId: Schema.NullOr(EntryId),
+  turn: Schema.NullOr(Turn),
   reportingSessionId: SessionId,
   workstreamId: WorkstreamId,
   decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
@@ -84,29 +91,36 @@ export class CheckerStore extends Context.Service<
     setSettings(
       change: CheckerSettingsChange
     ): Effect.Effect<CheckerSettings, CheckerAgentChanged | StoreError>
-    /**
-     * Keeps a snapshot, once per session and point. Returns false when there
-     * was one already, as for a report that a retried call wrote again. With
-     * `pending`, the report is due a checker, until `clearPending`: a crash
-     * in between leaves it for the next start (`pendingReports`).
-     */
+    /** Keeps a snapshot at the given point, once. */
     recordSnapshot(
       sessionId: SessionId,
-      point: SnapshotPoint,
-      snapshot: Snapshot,
-      pending?: Entry
+      point: string,
+      snapshot: Snapshot
     ): Effect.Effect<boolean, StoreError>
-    /** The reports due a checker whose session was not made, oldest first. */
-    readonly pendingReports: Effect.Effect<
-      ReadonlyArray<{ readonly sessionId: SessionId; readonly report: Entry }>,
-      StoreError
-    >
-    /** The report has its checker, or the engineer was told why not. */
-    clearPending(sessionId: SessionId, reportId: EntryId): Effect.Effect<void, StoreError>
     snapshot(
       sessionId: SessionId,
-      point: SnapshotPoint
+      point: string
     ): Effect.Effect<Option.Option<Snapshot>, StoreError>
+    /** Serialize a session's decision writes with the capture of turn-end evidence. */
+    withDecisionWrites<A, E, R>(
+      sessionId: SessionId,
+      effect: Effect.Effect<A, E, R>
+    ): Effect.Effect<A, E, R>
+    /** Durable before calling the Coordinator, including when its reply is lost. */
+    recordDecisionWrite(interval: CheckedInterval): Effect.Effect<void, StoreError>
+    hasDecisionWrites(sessionId: SessionId, turn: number): Effect.Effect<boolean, StoreError>
+    /** Atomically keeps the snapshot and marks its workstreams due for a check. */
+    recordTurn(
+      sessionId: SessionId,
+      turn: number,
+      snapshot: Snapshot
+    ): Effect.Effect<void, StoreError>
+    /** The next turn whose previous checker has finished, if there is one. */
+    readonly nextPending: Effect.Effect<Option.Option<CheckedInterval>, StoreError>
+    clearPending(interval: CheckedInterval): Effect.Effect<void, StoreError>
+    clearTurn(sessionId: SessionId, turn: number): Effect.Effect<void, StoreError>
+    /** Wake the worker when a turn is due or a checker closes. */
+    readonly pendingChanged: Latch.Latch
     /** What the session checks, if it is a checker. */
     run(sessionId: SessionId): Effect.Effect<Option.Option<CheckerRun>, StoreError>
     /** Records that the Coordinator has attached the checker session. */
@@ -122,6 +136,13 @@ export class CheckerStore extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const committed = ownTransaction(sql)
+      const pendingChanged = yield* Latch.make()
+      const writes = yield* RcMap.make({ lookup: (_id: SessionId) => Semaphore.make(1) })
+      const withDecisionWrites = <A, E, R>(sessionId: SessionId, effect: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          const lock = yield* RcMap.get(writes, sessionId)
+          return yield* lock.withPermit(effect)
+        }).pipe(Effect.scoped)
 
       const findSettings = SqlSchema.findOneOption({
         Request: Schema.Void,
@@ -147,15 +168,14 @@ export class CheckerStore extends Context.Service<
           point: Schema.String,
           tree: Schema.NullOr(Schema.String),
           logCursor: Schema.Natural,
-          pending: Schema.NullOr(Schema.fromJsonString(Entry)),
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, logCursor, pending, at }) =>
+        execute: ({ sessionId, point, tree, logCursor, at }) =>
           sql`
-            INSERT INTO report_snapshots
-              (session_id, point, tree, log_cursor, pending_report, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${pending}, ${at})
+            INSERT INTO checker_snapshots
+              (session_id, point, tree, log_cursor, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -166,29 +186,61 @@ export class CheckerStore extends Context.Service<
         Result: Snapshot,
         execute: ({ sessionId, point }) =>
           sql`
-            SELECT tree, log_cursor AS "logCursor" FROM report_snapshots
+            SELECT tree, log_cursor AS "logCursor" FROM checker_snapshots
             WHERE session_id = ${sessionId} AND point = ${point}
           `
       })
 
-      // Decoded one by one, so that one that cannot be read does not hide the rest.
-      const findPending = SqlSchema.findAll({
+      const insertDecisionWrite = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) =>
+          sql`
+            INSERT INTO decision_turns (session_id, turn, workstream_id)
+            VALUES (${sessionId}, ${turn}, ${workstreamId})
+            ON CONFLICT DO NOTHING
+          `
+      })
+
+      const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
+      const findDecisionWrite = SqlSchema.findOneOption({
+        Request: SessionTurn,
+        Result: Schema.Struct({ found: Schema.Literal(1) }),
+        execute: ({ sessionId, turn }) =>
+          sql`SELECT 1 AS found FROM decision_turns WHERE session_id = ${sessionId} AND turn = ${turn} LIMIT 1`
+      })
+
+      const markPending = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) =>
+          sql`UPDATE decision_turns SET pending = 1 WHERE session_id = ${sessionId} AND turn = ${turn}`
+      })
+
+      const findPending = SqlSchema.findOneOption({
         Request: Schema.Void,
-        Result: Schema.Struct({ sessionId: SessionId, report: Schema.String }),
+        Result: CheckedInterval,
         execute: () =>
           sql`
-            SELECT session_id AS "sessionId", pending_report AS report FROM report_snapshots
-            WHERE pending_report IS NOT NULL ORDER BY created_at
+            SELECT d.session_id AS "sessionId", d.turn, d.workstream_id AS "workstreamId"
+            FROM decision_turns d
+            WHERE d.pending = 1 AND NOT EXISTS (
+              SELECT 1 FROM checker_runs c JOIN sessions s ON s.id = c.session_id
+              WHERE c.reporting_session_id = d.session_id AND c.workstream_id = d.workstream_id
+                AND c.checked_turn < d.turn AND s.closed_at IS NULL
+            )
+            ORDER BY d.turn, d.session_id, d.workstream_id LIMIT 1
           `
       })
 
-      const updateCleared = SqlSchema.void({
-        Request: Schema.Struct({ sessionId: SessionId, point: Schema.String }),
-        execute: ({ sessionId, point }) =>
-          sql`
-            UPDATE report_snapshots SET pending_report = NULL
-            WHERE session_id = ${sessionId} AND point = ${point}
-          `
+      const deletePending = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) =>
+          sql`DELETE FROM decision_turns WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}`
+      })
+
+      const deleteTurn = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) =>
+          sql`DELETE FROM decision_turns WHERE session_id = ${sessionId} AND turn = ${turn} AND pending = 0`
       })
 
       const findRun = SqlSchema.findOneOption({
@@ -196,7 +248,7 @@ export class CheckerStore extends Context.Service<
         Result: RunRow,
         execute: (sessionId) =>
           sql`
-            SELECT report_id AS "reportId", reporting_session_id AS "reportingSessionId",
+            SELECT report_id AS "reportId", checked_turn AS turn, reporting_session_id AS "reportingSessionId",
                    workstream_id AS "workstreamId", decision_ids AS "decisionIds",
                    attached, check_id AS "checkId"
             FROM checker_runs WHERE session_id = ${sessionId}
@@ -271,18 +323,12 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (
-          sessionId: SessionId,
-          point: SnapshotPoint,
-          { tree, logCursor }: Snapshot,
-          pending?: Entry
-        ) {
+        function* (sessionId: SessionId, point: string, { tree, logCursor }: Snapshot) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
             logCursor,
-            pending: pending ?? null,
             at: yield* Clock.currentTimeMillis
           })
           return inserted.length > 0
@@ -291,7 +337,7 @@ export class CheckerStore extends Context.Service<
       )
 
       const snapshot = Effect.fn("CheckerStore.snapshot")(
-        function* (sessionId: SessionId, point: SnapshotPoint) {
+        function* (sessionId: SessionId, point: string) {
           return yield* findSnapshot({ sessionId, point })
         },
         Effect.catchTags(storeFailures("CheckerStore.snapshot"))
@@ -299,10 +345,15 @@ export class CheckerStore extends Context.Service<
 
       const run = Effect.fn("CheckerStore.run")(
         function* (sessionId: SessionId) {
-          return Option.map(yield* findRun(sessionId), ({ attached, ...found }): CheckerRun => ({
-            ...found,
-            attached: attached === 1
-          }))
+          return Option.map(
+            yield* findRun(sessionId),
+            ({ attached, reportId, turn, ...found }): CheckerRun => ({
+              ...found,
+              ...(reportId === null ? {} : { reportId }),
+              ...(turn === null ? {} : { turn }),
+              attached: attached === 1
+            })
+          )
         },
         Effect.catchTags(storeFailures("CheckerStore.run"))
       )
@@ -321,30 +372,38 @@ export class CheckerStore extends Context.Service<
         Effect.catchTags(storeFailures("CheckerStore.markChecked"))
       )
 
-      const pendingReports = findPending(undefined).pipe(
-        Effect.flatMap((rows) =>
-          Effect.forEach(rows, ({ sessionId, report }) =>
-            Schema.decodeEffect(Schema.fromJsonString(Entry))(report).pipe(
-              Effect.map((decoded) => [{ sessionId, report: decoded }]),
-              Effect.catchTag("SchemaError", () =>
-                Effect.logError(
-                  `A report due a checker in session ${sessionId} could not be read`
-                ).pipe(Effect.as([]))
-              )
-            )
-          )
-        ),
-        Effect.map((found) => found.flat()),
-        Effect.catchTags(storeFailures("CheckerStore.pendingReports")),
-        Effect.withSpan("CheckerStore.pendingReports")
+      const recordDecisionWrite = (interval: CheckedInterval) =>
+        insertDecisionWrite(interval).pipe(
+          Effect.catchTags(storeFailures("CheckerStore.recordDecisionWrite"))
+        )
+
+      const hasDecisionWrites = (sessionId: SessionId, turn: number) =>
+        findDecisionWrite({ sessionId, turn }).pipe(
+          Effect.map(Option.isSome),
+          Effect.catchTags(storeFailures("CheckerStore.hasDecisionWrites"))
+        )
+
+      const recordTurn = Effect.fn("CheckerStore.recordTurn")(
+        function* (sessionId: SessionId, turn: number, atEnd: Snapshot) {
+          yield* recordSnapshot(sessionId, turnPoint(turn), atEnd)
+          yield* markPending({ sessionId, turn })
+        },
+        committed,
+        Effect.andThen(pendingChanged.open),
+        Effect.catchTags(storeFailures("CheckerStore.recordTurn"))
       )
 
-      const clearPending = Effect.fn("CheckerStore.clearPending")(
-        function* (sessionId: SessionId, reportId: EntryId) {
-          yield* updateCleared({ sessionId, point: reportId })
-        },
-        Effect.catchTags(storeFailures("CheckerStore.clearPending"))
+      const nextPending = findPending(undefined).pipe(
+        Effect.catchTags(storeFailures("CheckerStore.nextPending"))
       )
+
+      const clearPending = (interval: CheckedInterval) =>
+        deletePending(interval).pipe(Effect.catchTags(storeFailures("CheckerStore.clearPending")))
+
+      const clearTurn = (sessionId: SessionId, turn: number) =>
+        deleteTurn({ sessionId, turn }).pipe(
+          Effect.catchTags(storeFailures("CheckerStore.clearTurn"))
+        )
 
       const openRuns = findOpen(undefined).pipe(
         Effect.map((rows) => rows.map(({ id }) => id)),
@@ -356,7 +415,13 @@ export class CheckerStore extends Context.Service<
         settings,
         setSettings,
         recordSnapshot,
-        pendingReports,
+        withDecisionWrites,
+        recordDecisionWrite,
+        hasDecisionWrites,
+        recordTurn,
+        nextPending,
+        pendingChanged,
+        clearTurn,
         clearPending,
         snapshot,
         run,

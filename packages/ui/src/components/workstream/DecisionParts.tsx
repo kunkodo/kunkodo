@@ -1,4 +1,5 @@
 import type { CheckBody, DecisionState, Entry, EntryId } from "@kunkodo/protocol"
+import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import type { ReactNode } from "react"
 import { checkResultLabel, decisionName, reasonText } from "../../lib/decisionReview.ts"
@@ -81,7 +82,7 @@ const resultStyle = (result: string) =>
       : "border-border text-muted-foreground"
 
 /**
- * A checker's check of a report (0008): its result for each decision it was
+ * A checker's review of an agent's turn (0008): its result for each decision it was
  * given, with its reason and a way to the decision, and what it found that no
  * decision declares.
  */
@@ -89,17 +90,29 @@ export function CheckResults({
   body,
   find,
   entryRef,
-  ofReport = true
+  showSubject = true
 }: {
-  /** Whether to name the report it checks, where the report is not beside it. */
-  readonly ofReport?: boolean
+  /** Whether to show the checked turn or the historical report. */
+  readonly showSubject?: boolean
   readonly body: CheckBody
   readonly find: (id: EntryId) => Entry | undefined
   readonly entryRef: EntryRefRender
 }) {
   return (
     <div className="flex flex-col gap-2">
-      {ofReport ? (
+      {showSubject && body.checkedTurn !== undefined ? (
+        <p className="text-xs text-muted-foreground">
+          Checked turn {body.checkedTurn.turn} of{" "}
+          <Link
+            to="/sessions/$sessionId"
+            params={{ sessionId: body.checkedTurn.id }}
+            className="underline underline-offset-2"
+          >
+            the agent session
+          </Link>
+          .
+        </p>
+      ) : showSubject && body.reportId !== undefined ? (
         <p className="text-xs text-muted-foreground">
           Of the report {entryRef(body.reportId, reportName(find(body.reportId)))}
         </p>

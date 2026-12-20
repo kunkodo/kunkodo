@@ -61,8 +61,8 @@ const afterSaved = (edits: Edits, sent: Edits): Edits =>
 
 /**
  * The checker (decision-review 0003, 0019): whether a read-only checker
- * session starts at each report, off until the engineer turns it on; the
- * agent and model it runs on, the reporting session's unless chosen; and the
+ * session starts after each turn that writes a decision, off until the engineer turns it on; the
+ * agent and model it runs on, the checked session's unless chosen; and the
  * engineer's rules for it. Save sends only the fields changed; the last saved
  * settings stay shown while a save is under way, unconfirmed or refused, with
  * Retry, which sends that save again.
@@ -135,15 +135,15 @@ export function CheckerSettingsSection({
   const agent = values.agent as KnownAgent | undefined
   const chosen = agent === undefined ? undefined : settings[agent]
   // The agent's own default is a choice like any other here: without one,
-  // the checker takes the reporting session's model.
+  // the checker takes the checked session's model.
   const models = chosen?.options?.models ?? []
   const disabled = !loaded || saving
   const agentItems = [
-    { value: sessionAgent, label: "The reporting session's agent" },
+    { value: sessionAgent, label: "The checked session's agent" },
     ...agents.map((value) => ({ value, label: agentName(value) }))
   ]
   const modelItems = [
-    { value: sessionModel, label: "The reporting session's model" },
+    { value: sessionModel, label: "The checked session's model" },
     ...models.map((model) => ({ value: model.id, label: model.name })),
     // A model the agent no longer lists stays, by its id.
     ...(values.model !== undefined && !models.some((model) => model.id === values.model)
@@ -162,8 +162,8 @@ export function CheckerSettingsSection({
           Checker
         </h2>
         <p className="text-xs text-muted-foreground">
-          At each report an agent writes, a read-only session checks its decisions against what the
-          session did, and flags what it cannot corroborate.
+          After a turn that writes decisions, a read-only session checks them against what the agent
+          did and flags what it cannot corroborate.
         </p>
       </div>
       {readError === undefined ? null : (
@@ -191,7 +191,7 @@ export function CheckerSettingsSection({
             aria-describedby={`${id}-cost`}
             onChange={(event) => edit({ enabled: event.target.checked })}
           />
-          Check each report
+          Check turns that write decisions
         </label>
         <p id={`${id}-cost`} className="text-xs text-muted-foreground">
           Off by default. Each check is a session of its own, which uses the agent's quota as any
@@ -262,10 +262,10 @@ export function CheckerSettingsSection({
       </div>
       <p id={`${id}-model-help`} className="text-xs text-muted-foreground">
         {agent === undefined
-          ? "The checker runs on the agent and model of the session that reported."
+          ? "The checker runs on the agent and model of the session it checks."
           : chosen?.options === undefined && chosen?.error === undefined
             ? `Asking ${agentName(agent)} for its models…`
-            : `Without a model chosen: the reporting session's, when it is a ${agentName(agent)} session, and ${agentName(agent)}'s default otherwise.`}
+            : `Without a model chosen: the checked session's, when it is a ${agentName(agent)} session, and ${agentName(agent)}'s default otherwise.`}
       </p>
       {dropped === undefined ? null : (
         <p role="status" className="text-xs text-amber-800 dark:text-amber-400">

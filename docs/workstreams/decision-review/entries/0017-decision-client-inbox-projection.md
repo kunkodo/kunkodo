@@ -22,13 +22,13 @@ links:
 ## Choice
 
 The inbox reads the client entry and session collections. Within each
-workstream, a report takes the decisions its session wrote after that session's
-preceding report, in Coordinator cursor order. This matches the interval the
-checker receives if a session moves workstreams. The inbox shows only the
-decisions in that interval with open review reasons and includes every check
-naming the report. Decisions still waiting for a report appear together under
-their session in that workstream. The latest report or unreported decision in
-the log gives the item its place.
+workstream, a check groups the decisions and reports its session wrote after the
+previous checked turn through the turn the check names. The inbox shows the
+decisions with open review reasons, the check and the interval's reports.
+Decisions beyond the last checked turn appear under their session in that
+workstream, through the latest turn with a decision or report. A legacy report
+check uses its report's cursor boundary when the session has no turn checks in
+that workstream. The latest decision or report in each group sets its order.
 
 The current session list provides one link per open session that the badge
 counts as needing input. Pending permission requests, pending questions and the
@@ -37,14 +37,14 @@ separate count of decision groups can be added to the existing dock badge
 alongside its session count. The inbox exposes the entry feed status so a page
 can identify counts based on cached rows while the feed catches up.
 
-Undeclared findings are visible in a report's inbox item when it has decisions
-to review and on the workstream page in step 5. Giving undeclared findings their
+Undeclared findings are visible in a checked inbox item when it has decisions to
+review and on the workstream page in step 5. Giving undeclared findings their
 own dismissible inbox items is in the backlog.
 
 ## Options rejected
 
-- Grouping by turn or wall clock can mix decisions across reports in the same
-  turn or use the wrong order.
+- A wall-clock cutoff could place a later turn's decisions in an earlier
+  interval when its checker finishes after those decisions land.
 - A separate item for every request needs request identities that the session
   list does not carry.
 

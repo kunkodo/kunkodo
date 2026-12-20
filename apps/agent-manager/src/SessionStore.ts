@@ -23,6 +23,8 @@ import {
   SessionWorkstreamStart,
   type StoreError,
   Timestamp,
+  Turn,
+  WorkstreamId,
   type UserMessageId
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -228,8 +230,12 @@ export class SessionStore extends Context.Service<
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
     findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
-    /** The checker session of a report, if one was created. */
-    findChecker(reportId: EntryId): Effect.Effect<Option.Option<Session>, StoreError>
+    /** The checker session of an interval, if one was created. */
+    findChecker(
+      reportingSessionId: SessionId,
+      workstreamId: WorkstreamId,
+      turn: number
+    ): Effect.Effect<Option.Option<Session>, StoreError>
     setWorkstreamStart(
       sessionId: SessionId,
       workstream: SessionWorkstreamStart
@@ -387,8 +393,10 @@ export class SessionStore extends Context.Service<
       const columns = sql`
         id, project_id AS "projectId", agent, title, checkout, state, closed_at AS "closedAt", config,
         COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = sessions.id), 0) AS "headCursor",
-        (SELECT json_object('reportId', c.report_id, 'reportingSessionId', c.reporting_session_id,
-                            'workstreamId', c.workstream_id)
+        (SELECT json_patch(
+           json_object('reportingSessionId', c.reporting_session_id, 'workstreamId', c.workstream_id),
+           json_object('reportId', c.report_id, 'turn', c.checked_turn)
+         )
          FROM checker_runs c WHERE c.session_id = sessions.id) AS checker,
         created_at AS "createdAt", updated_at AS "updatedAt"
       `
@@ -438,14 +446,17 @@ export class SessionStore extends Context.Service<
       const insertCheckerRun = SqlSchema.void({
         Request: Schema.Struct({
           sessionId: SessionId,
-          ...SessionChecker.fields,
+          reportId: Schema.NullOr(EntryId),
+          turn: Schema.NullOr(Turn),
+          reportingSessionId: SessionId,
+          workstreamId: WorkstreamId,
           decisionIds: Schema.fromJsonString(Schema.Array(EntryId))
         }),
-        execute: ({ sessionId, reportId, reportingSessionId, workstreamId, decisionIds }) =>
+        execute: ({ sessionId, reportId, turn, reportingSessionId, workstreamId, decisionIds }) =>
           sql`
             INSERT INTO checker_runs
-              (session_id, report_id, reporting_session_id, workstream_id, decision_ids)
-            VALUES (${sessionId}, ${reportId}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
+              (session_id, report_id, checked_turn, reporting_session_id, workstream_id, decision_ids)
+            VALUES (${sessionId}, ${reportId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
           `
       })
 
@@ -687,31 +698,32 @@ export class SessionStore extends Context.Service<
             updatedAt: now
             // An insert that succeeds returns its row.
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
-          const created: SessionRow =
-            checker === undefined
-              ? inserted
-              : {
-                  ...inserted,
-                  checker: {
-                    reportId: checker.reportId,
-                    reportingSessionId: checker.reportingSessionId,
-                    workstreamId: checker.workstreamId
-                  }
-                }
+          let created = inserted
           if (checker !== undefined) {
+            const { decisionIds, reportId, turn, reportingSessionId, workstreamId } = checker
+            created = {
+              ...inserted,
+              checker: {
+                reportingSessionId,
+                workstreamId,
+                ...(reportId === undefined ? {} : { reportId }),
+                ...(turn === undefined ? {} : { turn })
+              }
+            }
             yield* insertCheckerRun({
               sessionId: input.id,
-              reportId: checker.reportId,
-              reportingSessionId: checker.reportingSessionId,
-              workstreamId: checker.workstreamId,
-              decisionIds: checker.decisionIds
+              reportId: reportId ?? null,
+              turn: turn ?? null,
+              reportingSessionId,
+              workstreamId,
+              decisionIds
             })
           }
           if (first === undefined) return toSession(created)
           const envelope = yield* log
             .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
-          // A checker is found by its report, never by a key that a client
+          // A checker is found by its checked interval, never by a key that a client
           // could also send (`findChecker`).
           if (checker === undefined)
             yield* insertCreation({
@@ -739,15 +751,23 @@ export class SessionStore extends Context.Service<
       )
 
       const findCheckerRow = SqlSchema.findOneOption({
-        Request: EntryId,
+        Request: Schema.Struct({
+          reportingSessionId: SessionId,
+          workstreamId: WorkstreamId,
+          turn: Turn
+        }),
         Result: IdRow,
-        execute: (reportId) =>
-          sql`SELECT session_id AS id FROM checker_runs WHERE report_id = ${reportId}`
+        execute: ({ reportingSessionId, workstreamId, turn }) =>
+          sql`
+            SELECT session_id AS id FROM checker_runs
+            WHERE reporting_session_id = ${reportingSessionId}
+              AND workstream_id = ${workstreamId} AND checked_turn = ${turn}
+          `
       })
 
       const findChecker = Effect.fn("SessionStore.findChecker")(
-        function* (reportId: EntryId) {
-          const row = yield* findCheckerRow(reportId)
+        function* (reportingSessionId: SessionId, workstreamId: WorkstreamId, turn: number) {
+          const row = yield* findCheckerRow({ reportingSessionId, workstreamId, turn })
           if (Option.isNone(row)) return Option.none<Session>()
           return Option.some(
             yield* load(row.value.id).pipe(Effect.catchTag("SessionNotFound", Effect.die))

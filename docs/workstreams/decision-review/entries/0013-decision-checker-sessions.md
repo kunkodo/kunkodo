@@ -30,20 +30,19 @@ links:
   change carries only what the engineer changed; `null` takes the agent or the
   model back to the reporting session's. An agent without a driver, or a model
   that the chosen agent refuses, is refused.
-- **The session.** A checker is a Kunkodo session, marked `checker` (the report,
-  the reporting session and the workstream) in the store, in `Session` and in
-  the session list. It is created in the reporting session's folder, as a
-  `shared` checkout of that path, so closing it removes nothing; attached to the
-  report's workstream with the role `checker`; once per report, found by its
-  report (`checker_runs`), never by a creation key, which a client could send
-  too.
+- **The session.** A checker is a Kunkodo session, marked `checker` (the turn,
+  its session and its workstream) in the store, in `Session` and in the session
+  list. It is created in the reporting session's folder, as a `shared` checkout
+  of that path, so closing it removes nothing; attached to the same workstream
+  with the role `checker`. Its session, workstream and turn uniquely identify
+  the run in `checker_runs`.
 - **`write_check`.** Only a checker sees it (`McpServer.visibility`), and a
-  checker sees only it and the reads. It takes the report it was started for and
-  a result for each decision it was given, each once, and no other: the
-  Coordinator accepts any decision in the workstream, so the Agent Manager holds
-  the interval. It writes with one Coordinator key per run
-  (`check:<report id>`), and refuses once a check is recorded: a second,
-  different check, also one sent at the same moment, is refused, never written.
+  checker sees only it and the reads. It takes one result for each decision it
+  was given. The Agent Manager holds the exact interval and stamps the check
+  with the turn. The Coordinator verifies that references identify decisions in
+  that workstream and session through that turn. It writes with one Coordinator
+  key per run, and refuses once a check is recorded: a second, different check,
+  also one sent at the same moment, is refused, never written.
 - **Its attachment.** No prompt of a checker runs before the Coordinator has
   attached it as a checker (`checker_runs.attached`): when its creation was cut
   off before the attachment, as by a crash or a lost answer, the attachment,
@@ -53,7 +52,7 @@ links:
   not start (as a Codex checker that cannot be kept read-only, 0012). A turn
   that wrote no check leaves a notice in its transcript first; a checker that
   cannot start leaves one in the reporting session. A restart watches the open
-  checkers again. A checker cannot write a report, and is never checked.
+  checkers again. Checker sessions do not trigger other checkers.
 
 ## Options rejected
 

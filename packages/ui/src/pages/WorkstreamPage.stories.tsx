@@ -1704,12 +1704,9 @@ NewDecision.test(
   noSnapshot,
   async ({ canvas, loaded, userEvent }) => {
     const form = within(canvas.getByRole("form", { name: "Write a decision" }))
-    await expect(form.queryByRole("textbox", { name: "Source trust (optional)" })).toBeNull()
+    await expect(form.queryByRole("textbox", { name: "Source trust" })).toBeNull()
     await userEvent.click(form.getByRole("radio", { name: /Externally informed/ }))
-    await userEvent.type(
-      form.getByRole("textbox", { name: "Source trust (optional)" }),
-      "Vendor docs"
-    )
+    await userEvent.type(form.getByRole("textbox", { name: "Source trust" }), "Vendor docs")
     await userEvent.type(
       form.getByRole("textbox", { name: "Choice" }),
       "Use the vendor's retry policy"
@@ -1730,6 +1727,25 @@ NewDecision.test(
       sourceTrust: "Vendor docs",
       links: [{ kind: "url", target: "https://example.com/retries" }]
     })
+  }
+)
+
+NewDecision.test(
+  "explains required source trust and accepts an explicit unverified source",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Follow the vendor")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "They recommend this.")
+    await userEvent.click(form.getByRole("radio", { name: /Externally informed/ }))
+    const trust = form.getByRole("textbox", { name: "Source trust" })
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(trust).toHaveAttribute("aria-invalid", "true"))
+    await expect(trust).toHaveAccessibleDescription(/Say how far the source is trusted.*Unverified/)
+    await expect(loadedApp(loaded).client.coordinator.decisionWrites.getSnapshot()).toHaveLength(0)
+    await userEvent.type(trust, "Unverified")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Write a decision" })).toBeNull())
   }
 )
 

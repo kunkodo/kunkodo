@@ -24,10 +24,10 @@ links:
 
 ## Choice
 
-A check is shown in the workstream's log as an entry of its own: the report it
-checks, each result with its decision and reason, and what no decision declares.
-In the inbox it is shown under its report, without naming the report again.
-Results this version does not know are shown by their name.
+A check is shown in the workstream log with its checked turn and a link to its
+session, each result with its decision and reason, and what no decision
+declares. The inbox shows the check within its interval. Legacy report checks
+link to their report in the log. Unknown results are shown by name.
 
 A decision that needs review lists each open reason: the agent asked for review;
 the checker could not corroborate it, with the check's words and a way to the
@@ -41,13 +41,13 @@ kind this version does not know says so. A card waiting for its turn says that,
 as a prompt does.
 
 A checker session is marked as one in the sidebar, in a workstream's session
-list and on its page, which also says what it is and links to the report it
-checks.
+list and on its page, which names the turn and links to its session. A legacy
+checker session links to the report it checked.
 
 ## Options rejected
 
-- **Folding checks into their report.** The log shows entries as they were
-  written, and a report can have several checks.
+- **Folding checks into other log entries.** The log shows entries as they were
+  written, and a turn can contain several reports alongside decisions.
 - **Showing an event as a quoted message.** The engineer did not write it, and
   its fields would be lost.
 

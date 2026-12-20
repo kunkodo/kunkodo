@@ -3,7 +3,6 @@ import {
   CheckerAgentChanged,
   type CheckerSettings,
   type CheckerSettingsChange,
-  type Entry,
   type InvalidConfigOption,
   maxListLength,
   type Session,
@@ -11,9 +10,9 @@ import {
   type SessionUpdateEnvelope,
   type StoreError
 } from "@kunkodo/protocol"
-import { Cause, Context, Effect, FiberMap, FiberSet, Layer, Option, Stream } from "effect"
+import { Cause, Context, Effect, FiberMap, Layer, Option, Stream } from "effect"
 import { AgentDrivers } from "./AgentDrivers.ts"
-import { CheckerStore, type Snapshot } from "./CheckerStore.ts"
+import { type CheckedInterval, CheckerStore, type Snapshot, turnPoint } from "./CheckerStore.ts"
 import {
   type CheckerDiff,
   checkerPrompt,
@@ -22,14 +21,13 @@ import {
   ToolCalls
 } from "./CheckerPrompt.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
-import { SessionManager, snapshotTime } from "./SessionManager.ts"
+import { SessionManager } from "./SessionManager.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
-// The checker (decision-review 0003, 0011): at each report of an agent, a
-// session of its own that reads the evidence and writes a check.
+// The checker reads evidence from an agent session through a turn that wrote decisions (0025).
 
 /** How many updates of a log are read at a time, for the tool calls. */
 const pageSize = 1000
@@ -45,7 +43,8 @@ const isDone = ({ update }: SessionUpdateEnvelope) =>
     update.stopReason !== undefined) ||
   (update.sessionUpdate === "notice" &&
     update.severity === "error" &&
-    update.title.endsWith(" could not start"))
+    update.title.endsWith(" could not start")) ||
+  (update.sessionUpdate === "session_info_update" && update.closedAt !== undefined)
 
 const unavailable = (reason: string): CheckerDiff => ({ type: "unavailable", reason })
 
@@ -69,13 +68,6 @@ export class Checker extends Context.Service<
       CheckerSettings,
       AgentError | CheckerAgentChanged | InvalidConfigOption | StoreError
     >
-    /**
-     * Called once a session's agent has written a report. Keeps a snapshot of
-     * the session's folder and how far its log is, once per report, and, when
-     * the checker is on, starts one in the background. Never fails, and does
-     * nothing for a checker session's own report.
-     */
-    reported(sessionId: SessionId, report: Entry): Effect.Effect<void>
   }
 >()("kunkodo/agent-manager/Checker") {
   static readonly layer = Layer.effect(
@@ -89,7 +81,6 @@ export class Checker extends Context.Service<
       const coordinator = yield* CoordinatorConnection
       const manager = yield* SessionManager
       const drivers = yield* AgentDrivers
-      const starting = yield* FiberSet.make<void, never>()
       const watching = yield* FiberMap.make<SessionId, void, never>()
 
       const setSettings = Effect.fn("Checker.setSettings")(function* (
@@ -153,7 +144,7 @@ export class Checker extends Context.Service<
         if (Option.isNone(from) || from.value.tree === null)
           return unavailable(
             sincePrevious
-              ? "the Agent Manager has no snapshot of the folder at the previous report."
+              ? "the Agent Manager has no snapshot of the folder at the previous check's boundary."
               : "the Agent Manager has no snapshot of the folder at the session's start."
           )
         if (Option.isNone(to) || to.value.tree === null)
@@ -189,9 +180,10 @@ export class Checker extends Context.Service<
             yield* notice(
               checkerId,
               "The checker wrote no check",
-              "Its turn ended without a check of the report. The transcript above shows what it did."
+              "Its turn ended without a check of the turn. The transcript above shows what it did."
             )
           yield* manager.close(checkerId)
+          yield* store.pendingChanged.open
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(`Checker session ${checkerId} could not be closed`, cause)
@@ -201,129 +193,120 @@ export class Checker extends Context.Service<
       const startWatching = (checkerId: SessionId) =>
         FiberMap.run(watching, checkerId, watch(checkerId), { onlyIfMissing: true })
 
-      const start = Effect.fn("Checker.start")(function* (
-        session: Session,
-        report: Entry,
-        settings: CheckerSettings
-      ) {
+      const start = Effect.fn("Checker.start")(function* ({
+        sessionId,
+        workstreamId,
+        turn
+      }: CheckedInterval) {
+        const existing = yield* sessions.findChecker(sessionId, workstreamId, turn)
+        if (Option.isSome(existing)) {
+          if (existing.value.closedAt === undefined) yield* startWatching(existing.value.id)
+          return
+        }
+        const reporting = yield* sessions.get(sessionId)
         const { entries } = yield* coordinator.manager((client) =>
-          client.ListEntries({ sessionId: session.id, workstreamId: report.workstreamId })
+          client.ListEntries({ sessionId, workstreamId })
         )
-        const at = entries.findIndex(({ id }) => id === report.id)
-        const before = at === -1 ? [] : entries.slice(0, at)
-        const ofSession = (entry: Entry) => entry.session?.id === session.id
-        const previous = before.findLast(
-          (entry) => ofSession(entry) && entry.body.type === "report"
+        const previousTurn = entries.reduce((previous, { body }) => {
+          const checked = body.type === "check" ? body.checkedTurn : undefined
+          return checked?.id === sessionId && checked.turn < turn
+            ? Math.max(previous, checked.turn)
+            : previous
+        }, 0)
+        // The first turn check can continue from the last historical report check.
+        const checkedReports = new Set(
+          entries.flatMap(({ body }) =>
+            body.type === "check" && body.checkedTurn === undefined && body.reportId !== undefined
+              ? [body.reportId]
+              : []
+          )
         )
-        const since = previous === undefined ? before : before.slice(before.indexOf(previous) + 1)
-        const all = since.filter((entry) => ofSession(entry) && entry.body.type === "decision")
+        const previousReport =
+          previousTurn === 0
+            ? entries.findLastIndex(
+                ({ id, session }) =>
+                  checkedReports.has(id) && session?.id === sessionId && session.turn < turn
+              )
+            : -1
+        const interval = entries
+          .slice(previousReport + 1)
+          .filter(
+            ({ session }) =>
+              session?.id === sessionId && session.turn > previousTurn && session.turn <= turn
+          )
+        const all = interval.filter(({ body }) => body.type === "decision")
+        // An attempted write with a rejected or repeated key is not a decision of this turn.
+        if (!all.some(({ session }) => session?.turn === turn)) return
         const decisions = all.slice(0, maxListLength)
+        const reports = interval.filter(({ body }) => body.type === "report")
+        const previous = previousTurn > 0 ? turnPoint(previousTurn) : entries[previousReport]?.id
         const sincePrevious = previous !== undefined
-        const from = yield* store.snapshot(session.id, previous?.id ?? "start")
-        const to = yield* store.snapshot(session.id, report.id)
+        const from = yield* store.snapshot(sessionId, previous ?? "start")
+        const to = yield* store.snapshot(sessionId, turnPoint(turn))
         const calls = yield* toolCallsBetween(
-          session.id,
+          sessionId,
           Option.match(from, { onNone: () => 0, onSome: ({ logCursor }) => logCursor }),
-          Option.match(to, {
-            onNone: () => session.headCursor,
-            onSome: ({ logCursor }) => logCursor
-          })
+          Option.match(to, { onNone: () => 0, onSome: ({ logCursor }) => logCursor })
         )
+        const settings = yield* store.settings
         const prompt = checkerPrompt({
-          workstreamId: report.workstreamId,
-          reportingSessionId: session.id,
-          report,
+          workstreamId,
+          reportingSessionId: sessionId,
+          turn,
+          reports,
           decisions,
           decisionsLeftOut: all.length - decisions.length,
           sincePrevious,
           rules: settings.rules,
           toolCalls: calls.lines(),
           toolCallsLeftOut: calls.leftOut,
-          diff: yield* diffBetween(session.checkout.path, from, to, sincePrevious)
+          diff: yield* diffBetween(reporting.checkout.path, from, to, sincePrevious)
         })
-        const agent = settings.agent ?? session.agent
-        const model = settings.model ?? (agent === session.agent ? session.config.model : undefined)
+        const agent = settings.agent ?? reporting.agent
+        const model =
+          settings.model ?? (agent === reporting.agent ? reporting.config.model : undefined)
         const created = yield* manager.create({
-          projectId: session.projectId,
+          projectId: reporting.projectId,
           agent,
-          title: titleOf(session),
+          title: titleOf(reporting),
           ...(model === undefined ? {} : { model }),
           firstPrompt: {
             prompt: [{ type: "text", text: prompt }],
-            // One checker per report, also when this runs again.
-            idempotencyKey: `checker:${report.id}`,
-            workstream: { type: "existing", workstreamId: report.workstreamId }
+            idempotencyKey: `checker:${sessionId}:${workstreamId}:${turn}`,
+            workstream: { type: "existing", workstreamId }
           },
           checker: {
-            reportId: report.id,
-            reportingSessionId: session.id,
-            workstreamId: report.workstreamId,
+            turn,
+            reportingSessionId: sessionId,
+            workstreamId,
             decisionIds: decisionIdsOf({ decisions }),
-            folder: session.checkout.path
+            folder: reporting.checkout.path
           }
         })
         yield* startWatching(created.id)
       })
 
-      /**
-       * Starts a checker, or says in the reporting session why it could not.
-       * Either way the report is no longer due one.
-       */
-      const startOrTell = (session: Session, report: Entry, settings: CheckerSettings) =>
-        start(session, report, settings).pipe(
+      const startOrTell = (interval: CheckedInterval) =>
+        start(interval).pipe(
           Effect.catchCause((cause) =>
-            // Stopped, as the Agent Manager is: still due, for the next start.
+            // A manager shutdown leaves this interval due for the next start.
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt
-              : Effect.logWarning(`No checker for the report ${report.id}`, cause).pipe(
+              : Effect.logWarning(
+                  `No checker for session ${interval.sessionId}, turn ${interval.turn}`,
+                  cause
+                ).pipe(
                   Effect.andThen(
                     notice(
-                      session.id,
+                      interval.sessionId,
                       "The checker could not start",
-                      "The report was written, but no checker session checks it. The Agent Manager's log has why."
+                      `No checker session could check turn ${interval.turn}. The Agent Manager's log has why.`
                     )
                   )
                 )
           ),
-          Effect.andThen(
-            store.clearPending(session.id, report.id).pipe(Effect.ignore({ log: true }))
-          )
+          Effect.andThen(store.clearPending(interval))
         )
-
-      const reported = Effect.fn("Checker.reported")(
-        function* (sessionId: SessionId, report: Entry) {
-          const session = yield* sessions.get(sessionId)
-          // A checker writes no reports, and never starts another.
-          if (session.checker !== undefined) return
-          const tree =
-            session.checkout.type === "unknown"
-              ? null
-              : yield* snapshots.take(session.checkout.path).pipe(
-                  Effect.timeoutOption(snapshotTime),
-                  Effect.map(Option.getOrNull),
-                  Effect.catch((error) =>
-                    Effect.logWarning(`Session ${sessionId}: no snapshot at a report`, error).pipe(
-                      Effect.as(null)
-                    )
-                  )
-                )
-          const settings = yield* store.settings
-          // Due a checker from here on: a crash before its session exists
-          // leaves it for the next start.
-          const first = yield* store.recordSnapshot(
-            sessionId,
-            report.id,
-            { tree, logCursor: session.headCursor },
-            settings.enabled ? report : undefined
-          )
-          // A report written again, as after a lost answer, is checked once.
-          if (!first || !settings.enabled) return
-          yield* FiberSet.run(starting, startOrTell(session, report, settings))
-        },
-        Effect.catchCause((cause) =>
-          Effect.logError("A report could not be prepared for the checker", cause)
-        )
-      )
 
       // A checker that the last run left open is closed once its turn ends.
       const open = yield* store.openRuns.pipe(
@@ -335,22 +318,25 @@ export class Checker extends Context.Service<
       )
       for (const checkerId of open) yield* startWatching(checkerId)
 
-      // And a report that was due a checker when the last run ended gets one,
-      // with the settings as they are now.
-      const due = yield* store.pendingReports.pipe(
-        Effect.catch((error) =>
-          Effect.logError("The reports due a checker could not be listed", error).pipe(
-            Effect.as([])
-          )
-        )
+      // Work already recorded before a shutdown or crash stays due. An open
+      // checker blocks later turns in its own workstream until it finishes.
+      yield* Effect.gen(function* () {
+        while (true) {
+          yield* store.pendingChanged.close
+          const due = yield* store.nextPending
+          if (Option.isSome(due)) yield* startOrTell(due.value)
+          else yield* store.pendingChanged.await
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logError("The checker worker stopped", cause)
+        ),
+        Effect.forkScoped
       )
-      for (const { sessionId, report } of due)
-        yield* Effect.gen(function* () {
-          const session = yield* sessions.get(sessionId)
-          yield* FiberSet.run(starting, startOrTell(session, report, yield* store.settings))
-        }).pipe(Effect.ignore({ log: true }))
 
-      return Checker.of({ settings: store.settings, setSettings, reported })
+      return Checker.of({ settings: store.settings, setSettings })
     })
   )
 }

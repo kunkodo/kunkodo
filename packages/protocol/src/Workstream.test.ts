@@ -163,6 +163,26 @@ describe("Workstream schemas", () => {
     })
   )
 
+  it.effect(
+    "requires source trust on new externally informed decisions and reads historical omissions",
+    () =>
+      Effect.gen(function* () {
+        const external = { ...decision, authority: "externally-informed" } as const
+        yield* assertRoundTrip(Entry, { ...entry, body: external })
+        for (const input of [PersonEntryInput, AgentEntryInput]) {
+          for (const value of [
+            external,
+            { ...external, sourceTrust: "" },
+            { ...external, sourceTrust: "   " }
+          ]) {
+            const error = yield* Schema.decodeEffect(input)(value).pipe(Effect.flip)
+            assert.match(error.message, /Say how far the source is trusted.*Unverified/)
+          }
+          yield* assertRoundTrip(input, { ...external, sourceTrust: "Unverified" })
+        }
+      })
+  )
+
   it.effect("lets nobody write a value it does not know, and no agent write a review", () =>
     Effect.gen(function* () {
       const review = {
@@ -319,6 +339,12 @@ describe("Workstream schemas", () => {
     Effect.gen(function* () {
       yield* assertRoundTrip(Entry, { ...entry, body: check })
       yield* assertRoundTrip(CheckEntryInput, check)
+      const { reportId: _, ...rest } = check
+      const ofTurn = { ...rest, checkedTurn: { id: sessionId, turn: 3 } }
+      yield* assertRoundTrip(CheckEntryInput, ofTurn)
+      yield* assertRoundTrip(Entry, { ...entry, body: ofTurn })
+      yield* assertRejected(CheckEntryInput, rest)
+      yield* assertRejected(CheckEntryInput, { ...ofTurn, checkedTurn: { id: sessionId, turn: 0 } })
       yield* assertRoundTrip(CheckEntryInput, { ...check, results: [], undeclared: "" })
       yield* assertRejected(PersonEntryInput, check)
       yield* assertRejected(AgentEntryInput, check)

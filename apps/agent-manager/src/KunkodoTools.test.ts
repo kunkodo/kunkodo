@@ -10,11 +10,10 @@ import {
   type Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
 import { kunkodoCheckerTools, kunkodoToolNames } from "./AgentMcp.ts"
-import { Checker } from "./Checker.ts"
-import { type CheckerRun, CheckerStore } from "./CheckerStore.ts"
+import { type CheckedInterval, type CheckerRun, CheckerStore } from "./CheckerStore.ts"
 import {
   KunkodoTools,
   KunkodoToolsLive,
@@ -66,7 +65,7 @@ const client = (
     kind = "codex",
     start = Option.none(),
     run,
-    reported = [],
+    decisionWrites = [],
     checked = []
   }: {
     readonly turn?: number
@@ -75,8 +74,7 @@ const client = (
     readonly start?: Option.Option<SessionWorkstreamStart | null>
     /** Makes the session a checker of this. */
     readonly run?: CheckerRun
-    /** The reports that the checker was told of. */
-    readonly reported?: Array<Entry>
+    readonly decisionWrites?: Array<CheckedInterval>
     /** The checks that were recorded as written. */
     readonly checked?: Array<string>
   } = {}
@@ -88,24 +86,22 @@ const client = (
       McpCaller.of({ sessionId, agent: kind, checker: run !== undefined })
     )
   )
-  const checker = Layer.succeed(
-    Checker,
-    Checker.of({
-      settings: Effect.die("not used"),
-      setSettings: () => Effect.die("not used"),
-      reported: (_session, report) =>
-        Effect.sync(() => {
-          reported.push(report)
-        })
-    })
-  )
   const checkerStore = Layer.succeed(
     CheckerStore,
     CheckerStore.of({
       settings: Effect.die("not used"),
       setSettings: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
-      pendingReports: Effect.die("not used"),
+      withDecisionWrites: (_id, effect) => effect,
+      recordDecisionWrite: (interval) =>
+        Effect.sync(() => {
+          decisionWrites.push(interval)
+        }),
+      hasDecisionWrites: () => Effect.die("not used"),
+      recordTurn: () => Effect.die("not used"),
+      nextPending: Effect.die("not used"),
+      clearTurn: () => Effect.die("not used"),
+      pendingChanged: Latch.makeUnsafe(),
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
       run: () => Effect.succeed(Option.fromNullishOr(run)),
@@ -131,7 +127,7 @@ const client = (
       Layer.provide(KunkodoToolVisibility.layer),
       Layer.provide(Caller.layer),
       Layer.provide(KunkodoToolsLive),
-      Layer.provide([fakeCoordinator(undefined, handlers), tokens, checker, checkerStore])
+      Layer.provide([fakeCoordinator(undefined, handlers), tokens, checkerStore])
     ),
     { protocols: [McpProtocol.v2025_06_18] }
   )
@@ -469,6 +465,10 @@ describe("Kunkodo's MCP tools", () => {
           { ...decision, sourceTrust: "A blog" },
           /Only an externally informed decision has a source trust/
         ],
+        [
+          { ...decision, authority: "externally-informed" },
+          /Say how far the source is trusted.*Unverified/
+        ],
         [{ ...decision, supersedes: [someId, someId] }, /Expected distinct ids/]
       ] as const) {
         const result = yield* mcp.callTool({ name: "write_decision", arguments: arguments_ })
@@ -568,31 +568,32 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  it.effect("tells the checker of a report once it is written, and of nothing else", () =>
+  it.effect("records only decision writes as candidates for a check", () =>
     Effect.gen(function* () {
-      const reported: Array<Entry> = []
+      const decisionWrites: Array<CheckedInterval> = []
       const { handlers } = recording()
-      const mcp = yield* client(handlers, { reported })
+      const mcp = yield* client(handlers, { decisionWrites })
       yield* mcp.callTool({ name: "write_note", arguments: { workstreamId: own, text: "A note" } })
-      const result = yield* mcp.callTool({
+      const report = yield* mcp.callTool({
         name: "write_report",
         arguments: { workstreamId: own, text: "Done." }
       })
-      assert.isFalse(result.isError)
-      assert.deepStrictEqual(
-        reported.map(({ body }) => body),
-        [{ type: "report", text: "Done." }]
-      )
-
-      const refused = yield* client(
-        { WriteSessionEntry: () => Effect.fail(new SessionNotAttached({ sessionId })) },
-        { reported }
-      )
-      yield* refused.callTool({
-        name: "write_report",
-        arguments: { workstreamId: own, text: "Lost." }
+      assert.isFalse(report.isError)
+      assert.deepStrictEqual(decisionWrites, [])
+      const decision = yield* mcp.callTool({
+        name: "write_decision",
+        arguments: {
+          workstreamId: own,
+          choice: "Choose",
+          optionsRejected: "",
+          rationale: "Because",
+          authority: "externally-informed",
+          sourceTrust: "Unverified",
+          needsReview: true
+        }
       })
-      assert.strictEqual(reported.length, 1)
+      assert.isFalse(decision.isError)
+      assert.deepStrictEqual(decisionWrites, [{ sessionId, turn: 3, workstreamId: own }])
     })
   )
 
@@ -601,7 +602,7 @@ describe("Kunkodo's MCP tools", () => {
   const second = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b2")
   const decisionIds = [first, second]
   const run: CheckerRun = {
-    reportId,
+    turn: 6,
     reportingSessionId: SessionId.make("01a28d6d-51b4-7691-9683-0000000000cc"),
     workstreamId: own,
     decisionIds,
@@ -637,7 +638,7 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  it.effect("writes a checker's check of its report, as the session, in its turn", () =>
+  it.effect("writes a check of the saved turn, as the checker session", () =>
     Effect.gen(function* () {
       const writes: Array<Parameters<NonNullable<ManagerHandlers["WriteSessionCheck"]>>[0]> = []
       const checked: Array<string> = []
@@ -655,7 +656,7 @@ describe("Kunkodo's MCP tools", () => {
         },
         { run, checked, turn: 1, kind: "claude" }
       )
-      const asked = { reportId, results, undeclared: "A new dependency." }
+      const asked = { results, undeclared: "A new dependency." }
       const result = yield* mcp.callTool({ name: "write_check", arguments: asked })
       assert.isFalse(result.isError)
       assert.deepStrictEqual(writes, [
@@ -663,15 +664,20 @@ describe("Kunkodo's MCP tools", () => {
           session: { id: sessionId, turn: 1 },
           agent: "Claude",
           workstreamId: own,
-          entry: { type: "check", reportId, results, undeclared: "A new dependency." },
-          idempotencyKey: checkKey(reportId)
+          entry: {
+            type: "check",
+            checkedTurn: { id: run.reportingSessionId, turn: 6 },
+            results,
+            undeclared: "A new dependency."
+          },
+          idempotencyKey: checkKey("6")
         }
       ])
       assert.strictEqual(checked.length, 1)
     })
   )
 
-  it.effect("refuses a check of another report, or of decisions it was not given", () =>
+  it.effect("refuses a check of decisions outside its interval", () =>
     Effect.gen(function* () {
       const writes: Array<unknown> = []
       const mcp = yield* client(
@@ -691,10 +697,6 @@ describe("Kunkodo's MCP tools", () => {
           assert.include(textOf(result), said)
         })
       const elsewhere = EntryId.make("01a28d6d-51b4-7691-9683-0000000000ab")
-      yield* refused(
-        { reportId: elsewhere, results, undeclared: "" },
-        `you check the report ${reportId}, and no other`
-      )
       yield* refused(
         {
           reportId,
@@ -751,14 +753,14 @@ describe("Kunkodo's MCP tools", () => {
       )
       assert.strictEqual(written.length, 1)
       assert.deepStrictEqual([one.isError, two.isError].toSorted(), [false, true])
-      assert.include(textOf(one.isError ? one : two), "written your check of this report already")
+      assert.include(textOf(one.isError ? one : two), "written your check already")
       // And once it is recorded, another is refused before it is sent.
       const after = yield* client(undefined, { run: { ...run, checkId: reportId } })
       const refused = yield* after.callTool({
         name: "write_check",
         arguments: { reportId, results, undeclared: "" }
       })
-      assert.include(textOf(refused), "written your check of this report already")
+      assert.include(textOf(refused), "written your check already")
     })
   )
 })

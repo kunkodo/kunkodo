@@ -64,7 +64,7 @@ export const decisionInput = (
       optionsRejected: draft.optionsRejected,
       authority: draft.authority,
       // The client sends it only with an externally informed authority.
-      ...(sourceTrust === "" ? {} : { sourceTrust }),
+      ...(draft.authority === "externally-informed" && sourceTrust !== "" ? { sourceTrust } : {}),
       supersedes: [...draft.supersedes],
       links: [...linksFromDrafts(draft.links)],
       tellAgent: draft.supersedes.length > 0 && draft.tellAgent

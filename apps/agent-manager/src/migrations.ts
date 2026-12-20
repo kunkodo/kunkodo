@@ -267,5 +267,45 @@ export const migrations = Migrator.fromRecord({
         ON prompts (session_id, key_scope, idempotency_key)
         WHERE idempotency_key IS NOT NULL
     `
+  }),
+
+  // Turn checks keep earlier checker sessions readable. A decision tool call
+  // records its workstream before writing. At turn end those candidates become
+  // pending with their snapshot; the checker confirms the decisions in the log.
+  "0012_turn_checks": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE checker_runs RENAME TO report_checker_runs`
+    yield* sql`
+      CREATE TABLE checker_runs (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        report_id TEXT UNIQUE,
+        checked_turn INTEGER,
+        reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
+        workstream_id TEXT NOT NULL,
+        decision_ids TEXT NOT NULL,
+        attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1)),
+        check_id TEXT,
+        CHECK ((report_id IS NULL) != (checked_turn IS NULL)),
+        UNIQUE (reporting_session_id, workstream_id, checked_turn)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      INSERT INTO checker_runs
+        (session_id, report_id, reporting_session_id, workstream_id, decision_ids, attached, check_id)
+      SELECT session_id, report_id, reporting_session_id, workstream_id, decision_ids, attached, check_id
+      FROM report_checker_runs
+    `
+    yield* sql`DROP TABLE report_checker_runs`
+    yield* sql`ALTER TABLE report_snapshots DROP COLUMN pending_report`
+    yield* sql`ALTER TABLE report_snapshots RENAME TO checker_snapshots`
+    yield* sql`
+      CREATE TABLE decision_turns (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

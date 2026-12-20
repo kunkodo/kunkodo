@@ -1,5 +1,5 @@
 import {
-  type AgentEntryInput,
+  AgentEntryInput,
   Attachment,
   type Author,
   type Change,
@@ -9,7 +9,7 @@ import {
   type DisplayName,
   Entry,
   EntryId,
-  type EntrySession,
+  EntrySession,
   type IdempotencyKey,
   IdempotencyKeyReused,
   InvalidDecisionReference,
@@ -337,10 +337,16 @@ export class WorkstreamStore extends Context.Service<
 
       const findReferences = SqlSchema.findAll({
         Request: Schema.NonEmptyArray(EntryId),
-        Result: Schema.Struct({ id: EntryId, kind: Schema.String, workstreamId: WorkstreamId }),
+        Result: Schema.Struct({
+          id: EntryId,
+          kind: Schema.String,
+          workstreamId: WorkstreamId,
+          entry: Schema.fromJsonString(Schema.Struct({ session: Schema.optionalKey(EntrySession) }))
+        }),
         execute: (entryIds) =>
           sql`
-            SELECT id, kind, workstream_id AS "workstreamId" FROM entries
+            SELECT id, kind, workstream_id AS "workstreamId",
+              entry_json AS entry FROM entries
             WHERE id IN ${sql.in(entryIds)}
           `
       })
@@ -540,7 +546,8 @@ export class WorkstreamStore extends Context.Service<
       // A decision of this workstream, already in the log, for each id.
       const checkReferences = Effect.fnUntraced(function* (
         workstreamId: WorkstreamId,
-        entryIds: ReadonlyArray<EntryId>
+        entryIds: ReadonlyArray<EntryId>,
+        checkedTurn?: EntrySession
       ) {
         const [first, ...rest] = entryIds
         if (first === undefined) return
@@ -554,7 +561,11 @@ export class WorkstreamStore extends Context.Service<
                 ? "not_a_decision"
                 : row.workstreamId !== workstreamId
                   ? "other_workstream"
-                  : undefined
+                  : checkedTurn !== undefined &&
+                      (row.entry.session?.id !== checkedTurn.id ||
+                        row.entry.session.turn > checkedTurn.turn)
+                    ? "outside_checked_turn"
+                    : undefined
           if (problem !== undefined) {
             return yield* new InvalidDecisionReference({ entryId, problem })
           }
@@ -586,12 +597,18 @@ export class WorkstreamStore extends Context.Service<
         readonly body: PersonEntryInput | AgentEntryInput | CheckEntryInput
       }) {
         const { body } = entry
-        if (body.type === "decision") yield* checkReferences(entry.workstreamId, body.supersedes)
+        if (body.type === "decision") {
+          // The write schema is shared by person and session decisions. Entry
+          // deliberately accepts older decisions without source trust.
+          yield* Schema.decodeEffect(AgentEntryInput)(body)
+          yield* checkReferences(entry.workstreamId, body.supersedes)
+        }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
         if (body.type === "check") {
           yield* checkReferences(
             entry.workstreamId,
-            body.results.map(({ decisionId }) => decisionId)
+            body.results.map(({ decisionId }) => decisionId),
+            "checkedTurn" in body ? body.checkedTurn : undefined
           )
         }
         const now = yield* Clock.currentTimeMillis
@@ -791,7 +808,7 @@ export class WorkstreamStore extends Context.Service<
               return yield* new SessionNotChecker({ sessionId: session.id })
             }
             yield* requireSessionWorkstream(session.id, workstreamId)
-            yield* checkReport(workstreamId, body.reportId)
+            if ("reportId" in body) yield* checkReport(workstreamId, body.reportId)
             return yield* appendSessionEntry(entry)
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))

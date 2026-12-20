@@ -46,7 +46,8 @@ const decision = entry("b1", {
 const input: CheckerInput = {
   workstreamId,
   reportingSessionId: sessionId,
-  report,
+  turn: 3,
+  reports: [report],
   decisions: [decision],
   decisionsLeftOut: 0,
   sincePrevious: false,
@@ -63,9 +64,9 @@ const update = (cursor: number, value: SessionUpdateEnvelope["update"]) => ({
 })
 
 describe("The checker's prompt", () => {
-  it("names the report and each decision, and escapes what others wrote", () => {
+  it("names the checked turn and each decision, and escapes what others wrote", () => {
     const prompt = checkerPrompt(input)
-    expect(prompt).toContain(`with the reportId ${report.id}`)
+    expect(prompt).toContain(`for turn 3 of coding session ${sessionId}`)
     expect(prompt).toContain(
       `<kunkodo-decision id="${decision.id}" authority="own-call" needs-review="false">`
     )
@@ -87,11 +88,11 @@ describe("The checker's prompt", () => {
       sincePrevious: true,
       diff: { type: "unavailable", reason: "the Agent Manager has no snapshot." }
     })
-    expect(prompt).toContain("The session wrote no decisions since its previous report.")
+    expect(prompt).toContain("The session wrote no decisions since its previous check.")
     expect(prompt).toContain("The engineer gave no rules of their own for the check.")
-    expect(prompt).toContain("logged no tool calls of the session since its previous report")
+    expect(prompt).toContain("logged no tool calls of the session since its previous check")
     expect(prompt).toContain(
-      "There is no diff since its previous report: the Agent Manager has no snapshot."
+      "There is no diff since its previous check: the Agent Manager has no snapshot."
     )
   })
 

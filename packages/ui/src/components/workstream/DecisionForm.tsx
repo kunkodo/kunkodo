@@ -4,6 +4,7 @@ import {
   type EntryId,
   maxTextLength,
   type SessionSummary,
+  sourceTrustRequired,
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { X } from "lucide-react"
@@ -302,17 +303,18 @@ function DecisionForm({
       </div>
       {draft.authority === "externally-informed" ? (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${id}-trust`}>Source trust (optional)</Label>
+          <Label htmlFor={`${id}-trust`}>Source trust</Label>
           <Input
             id={`${id}-trust`}
             value={draft.sourceTrust}
             maxLength={200}
             autoComplete="off"
+            aria-required="true"
             onChange={(event) => set("sourceTrust", event.target.value)}
             {...describe(`${id}-trust`, trustProblems, `${id}-trust-help`)}
           />
           <p id={`${id}-trust-help`} className="text-xs text-muted-foreground">
-            How far the source is trusted, such as “the vendor's documentation”.
+            {sourceTrustRequired}
           </p>
           <FieldProblems id={`${id}-trust-problems`} problems={trustProblems} />
         </div>

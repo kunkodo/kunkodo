@@ -403,20 +403,30 @@ const useDecisionNames = () => {
 
 /**
  * What a checker session is (decision-review 0013): read-only, started by
- * Kunkodo to check one report, which it links to.
+ * Kunkodo to check a turn or an earlier report.
  */
 function CheckerBar({ checker }: { readonly checker: NonNullable<SessionSummary["checker"]> }) {
   return (
     <p className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground">
       A checker: Kunkodo started it, read-only, to check{" "}
-      <Link
-        to="/workstreams/$workstreamId"
-        params={{ workstreamId: checker.workstreamId }}
-        hash={`entry-${checker.reportId}`}
-        className="underline underline-offset-2 hover:text-foreground"
-      >
-        a report
-      </Link>{" "}
+      {checker.turn !== undefined ? (
+        <Link
+          to="/sessions/$sessionId"
+          params={{ sessionId: checker.reportingSessionId }}
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          turn {checker.turn} of the agent session
+        </Link>
+      ) : (
+        <Link
+          to="/workstreams/$workstreamId"
+          params={{ workstreamId: checker.workstreamId }}
+          hash={`entry-${checker.reportId}`}
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          a report
+        </Link>
+      )}{" "}
       against what its session did. It ends once it has written its check.
     </p>
   )

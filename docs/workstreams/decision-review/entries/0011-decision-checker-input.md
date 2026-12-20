@@ -24,9 +24,12 @@ links:
 
 The checker gets everything it checks in its first prompt:
 
-- **The report and the decisions,** whole: the decisions that the reporting
-  session wrote since its previous report, by log order, at most 100 (the most
-  one check holds; the prompt says how many are left out).
+- **The decisions,** whole, in workstream log order through the checked turn,
+  after the last successful turn check in that workstream. The prompt names at
+  most 100 decisions and says how many are left out.
+- **Reports in the interval,** as the agent's untrusted account. The prompt
+  holds up to 100 reports and 100,000 code units of report text and indicates
+  omissions.
 - **The diff** between two snapshots of the session's folder. A snapshot is a
   tree object in the repository's object database, written through an index of
   its own in a temporary folder (`read-tree HEAD`, `add --all`, `write-tree`):
@@ -38,9 +41,9 @@ The checker gets everything it checks in its first prompt:
   as it is in the folder, and no command of the repository's runs. The cost:
   such a file is stored whole in the object database until git prunes it. One is
   taken as a session is created (only HEAD's tree for a worktree just made,
-  which holds nothing else), and one at each report, once per report. The diff
-  is `git diff-tree` between the previous report's tree, or the start's, and
-  this report's.
+  which holds nothing else), and one at the end of each turn due for a check.
+  The diff is `git diff-tree` between the previous checked turn's tree, or the
+  start's, and the tree taken at the end of this turn.
 - **The tool calls** from the Agent Manager's own log between the cursors that
   the two snapshots noted: name, kind, status, input and output, each cut short.
   The log is read a page at a time, and only what a prompt holds is kept: at
@@ -53,12 +56,12 @@ The diff is cut at 200,000 characters and the tool calls at 100,000, at a line,
 and the prompt says how much is left out. Git's output past the diff's bound is
 read and counted, never kept.
 
-A report due a checker is stored as such with its snapshot, in the same row, and
-stays due until its checker session exists or the engineer was told why not. A
-start of the Agent Manager starts the checkers that a crash left due. Without a
-snapshot (a session from before this version, a snapshot that failed or took
-more than 30 seconds, a tree that git has since pruned), the prompt says there
-is no diff, and the checker reads the files.
+A turn is marked due in the same transaction that records its snapshot. It stays
+due until its checker session exists or the engineer is told why. A start of the
+Agent Manager starts the checkers that a crash left due. Without a snapshot (a
+session from before this version, a snapshot that failed or took more than 30
+seconds, a tree that git has since pruned), the prompt says there is no diff,
+and the checker reads the files.
 
 ## Options rejected
 

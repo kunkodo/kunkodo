@@ -45,6 +45,7 @@ export {
 export {
   inbox,
   decisionInbox,
+  inboxItemKey,
   sessionInbox,
   sessionNeedsInput,
   type InboxDecision,

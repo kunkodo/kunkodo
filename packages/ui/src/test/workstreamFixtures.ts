@@ -110,7 +110,7 @@ export const coreEntries: ReadonlyArray<Entry> = [
 
 const check = (
   n: number,
-  report: number,
+  turn: number,
   results: ReadonlyArray<{
     readonly decision: number
     readonly result: string
@@ -125,7 +125,7 @@ const check = (
   createdAt: now - 3_600_000 + n * 60_000,
   body: {
     type: "check",
-    reportId: entryId(report),
+    checkedTurn: { id: sessionId(1), turn },
     results: results.map(({ decision: id, result, reason }) => ({
       decisionId: entryId(id),
       result,
@@ -135,14 +135,14 @@ const check = (
   }
 })
 
-/** The checker session that checked report 12: read-only, and closed once it wrote its check. */
+/** The checker session that checked turn 7: read-only, and closed once it wrote its check. */
 export const checkerSession = {
   id: sessionId(20),
   title: "Check of Step 4",
   agent: "codex",
   closedAt: now - 1_000_000,
   checker: {
-    reportId: entryId(12),
+    turn: 7,
     reportingSessionId: sessionId(1),
     workstreamId: workstreamId(1)
   }
@@ -156,6 +156,15 @@ export const checkerSession = {
  */
 export const checkedEntries: ReadonlyArray<Entry> = [
   ...coreEntries,
+  check(
+    19,
+    5,
+    [
+      { decision: 2, result: "corroborated", reason: "The tests derive status from the log." },
+      { decision: 5, result: "corroborated", reason: "The earlier work was reviewed." }
+    ],
+    ""
+  ),
   decision(10, {
     choice: "Index the log by cursor",
     session: { id: sessionId(1), turn: 6 }
@@ -168,7 +177,7 @@ export const checkedEntries: ReadonlyArray<Entry> = [
   text(12, "report", "Step 4 is done: the read path.", codex, { id: sessionId(1), turn: 7 }),
   check(
     13,
-    12,
+    7,
     [
       { decision: 10, result: "unsupported", reason: "No test or query uses the index." },
       { decision: 11, result: "corroborated", reason: "The diff changes the timestamp unit." }

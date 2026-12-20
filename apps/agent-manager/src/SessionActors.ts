@@ -66,6 +66,8 @@ interface Turn {
   /** Set, and `stop` completed, once someone cancelled it. It then ends `cancelled`. */
   stopping: boolean
   readonly stop: Deferred.Deferred<void>
+  /** The agent ended its turn, before the manager captures the evidence. */
+  readonly agentEnded: Deferred.Deferred<void>
   readonly ended: Deferred.Deferred<void>
 }
 
@@ -231,7 +233,8 @@ export const makeSessionActors = (
    * Runs before each agent process of a session is opened, and fails it as
    * the agent's start would: a checker is attached to its workstream first.
    */
-  prepare: (session: Session) => Effect.Effect<void, AgentError | StoreError> = () => Effect.void
+  prepare: (session: Session) => Effect.Effect<void, AgentError | StoreError> = () => Effect.void,
+  checkTurn: (id: SessionId) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore
@@ -320,7 +323,10 @@ export const makeSessionActors = (
     })
 
     const endTurn = Effect.fnUntraced(function* (actor: Actor, turn: Turn, end: TurnEnded) {
+      yield* Deferred.succeed(turn.agentEnded, undefined)
       yield* cancelRequests(actor)
+      // The agent has stopped. Capture this turn before dispatch can give it another.
+      yield* checkTurn(actor.id)
       yield* log.append(actor.id, {
         sessionUpdate: "state_update",
         state: "idle",
@@ -341,7 +347,8 @@ export const makeSessionActors = (
      * after a restart, or when the end of a turn could not be written.
      */
     const recoverIfCutOff = Effect.fnUntraced(function* (actor: Actor) {
-      if (actor.turn === undefined) yield* sessions.recover(actor.id)
+      if (actor.turn === undefined && (yield* sessions.recover(actor.id)).length > 0)
+        yield* checkTurn(actor.id)
     })
 
     /**
@@ -357,6 +364,7 @@ export const makeSessionActors = (
       const turn: Turn = {
         stopping: false,
         stop: yield* Deferred.make<void>(),
+        agentEnded: yield* Deferred.make<void>(),
         ended: yield* Deferred.make<void>()
       }
       actor.turn = turn
@@ -730,7 +738,7 @@ export const makeSessionActors = (
         Effect.andThen(
           Fiber.join(accepted).pipe(
             Effect.andThen(agent.session.interrupt),
-            Effect.andThen(Deferred.await(turn.ended)),
+            Effect.andThen(Deferred.await(turn.agentEnded)),
             (stop) => call(agent, stop, settings.responseTimeout, "The agent did not stop in time.")
           )
         ),
@@ -929,8 +937,8 @@ export const makeSessionActors = (
     })
 
     /**
-     * Returns once the turn has ended. That takes at most `responseTimeout`, and
-     * then `endTimeout` for the process of an agent that did not stop.
+     * Returns once the turn and its evidence capture are recorded. The
+     * agent has `responseTimeout` to stop, then `endTimeout` to close its process.
      */
     const cancel = Effect.fn("SessionActors.cancel")(function* (sessionId: SessionId) {
       const actor = yield* find(sessionId)

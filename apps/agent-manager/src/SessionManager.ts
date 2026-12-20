@@ -12,7 +12,6 @@ import {
   type KnownCheckout,
   type ConfigId,
   type CreatedSession,
-  type EntryId,
   type FirstPrompt,
   type IdempotencyKey,
   type InvalidConfigOption,
@@ -65,7 +64,7 @@ import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { eventPrompt } from "./AgentEvents.ts"
-import { CheckerStore } from "./CheckerStore.ts"
+import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
@@ -75,6 +74,7 @@ import { makeSessionActors } from "./SessionActors.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { type NewCheckerRun, SessionStore } from "./SessionStore.ts"
+import { McpTokens } from "./McpTokens.ts"
 import { Snapshots } from "./Snapshots.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
@@ -99,6 +99,7 @@ export interface CreateSession {
 
 /** What a checker session checks, and the folder it reads. */
 export interface NewChecker extends NewCheckerRun {
+  readonly turn: number
   readonly folder: string
 }
 
@@ -106,7 +107,7 @@ const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
 
 /**
  * How long the snapshot at a session's start may take. It reads every file
- * of a shared checkout; one that takes longer leaves the first report without
+ * of a shared checkout; one that takes longer leaves the first check without
  * a diff, and the session is not held up.
  */
 export const snapshotTime = Duration.seconds(30)
@@ -371,10 +372,45 @@ export class SessionManager extends Context.Service<
           })
         yield* checkerStore.markAttached(session.id)
       })
-      const actors = yield* makeSessionActors(prepare)
+      const tokens = yield* McpTokens
+      const checkTurn = (sessionId: SessionId) =>
+        checkerStore
+          .withDecisionWrites(
+            sessionId,
+            Effect.gen(function* () {
+              const turn = yield* tokens.turnOf(sessionId)
+              if (turn === 0 || !(yield* checkerStore.hasDecisionWrites(sessionId, turn))) return
+              const { enabled } = yield* checkerStore.settings
+              if (!enabled) return yield* checkerStore.clearTurn(sessionId, turn)
+              const session = yield* sessions.get(sessionId)
+              if (session.checker !== undefined) return
+              if (Option.isSome(yield* checkerStore.snapshot(sessionId, turnPoint(turn)))) return
+              const tree =
+                session.checkout.type === "unknown"
+                  ? null
+                  : yield* snapshots.take(session.checkout.path).pipe(
+                      Effect.interruptible,
+                      Effect.timeoutOption(snapshotTime),
+                      Effect.map(Option.getOrNull),
+                      Effect.catch((error) =>
+                        Effect.logWarning(
+                          `Session ${sessionId}: no snapshot at turn ${turn}`,
+                          error
+                        ).pipe(Effect.as(null))
+                      )
+                    )
+              yield* checkerStore.recordTurn(sessionId, turn, {
+                tree,
+                logCursor: session.headCursor
+              })
+            })
+          )
+          .pipe(Effect.ignore({ log: true }))
+
+      const actors = yield* makeSessionActors(prepare, checkTurn)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
       const creatingCheckers = yield* RcMap.make({
-        lookup: (_report: EntryId) => Semaphore.make(1)
+        lookup: (_interval: string) => Semaphore.make(1)
       })
 
       const knownModels = new Map<AgentKind, KnownModels>()
@@ -491,7 +527,7 @@ export class SessionManager extends Context.Service<
       })
 
       /**
-       * The folder as the session starts, for the diff at its first report
+       * The folder as the session starts, for the diff at its first checked turn
        * (decision-review 0011). A worktree just made has only what HEAD has.
        * Never fails: without one, that diff is unavailable.
        */
@@ -623,14 +659,17 @@ export class SessionManager extends Context.Service<
 
       const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
         const { checker } = options
-        // One checker per report, found by the report: a client's creation
-        // key can be any text, a checker's included.
+        // One checker per session, workstream and turn, independent of client keys.
         if (checker !== undefined)
           return yield* Effect.gen(function* () {
-            const lock = yield* RcMap.get(creatingCheckers, checker.reportId)
+            const { reportingSessionId, workstreamId, turn } = checker
+            const lock = yield* RcMap.get(
+              creatingCheckers,
+              `${reportingSessionId}:${workstreamId}:${turn}`
+            )
             return yield* lock.withPermit(
               Effect.gen(function* () {
-                const prior = yield* sessions.findChecker(checker.reportId)
+                const prior = yield* sessions.findChecker(reportingSessionId, workstreamId, turn)
                 return Option.isSome(prior) ? prior.value : yield* createNew(options)
               })
             )

@@ -146,7 +146,7 @@ Home.test(
 )
 
 Home.test(
-  "announces decisions once, not again when their report arrives",
+  "announces decisions once when a check closes their interval",
   {
     ...noSnapshot,
     parameters: {
@@ -165,13 +165,22 @@ Home.test(
         id: entryId(51),
         workstreamId: coreWorkstream.id,
         author: { type: "agent", name: "Claude" },
-        session: { id: sessionId(1), turn: 3 },
         createdAt: now,
-        body: { type: "report", text: "The project list is cached." }
+        body: {
+          type: "check",
+          checkedTurn: { id: sessionId(1), turn: 3 },
+          results: [
+            {
+              decisionId: flagged.id,
+              result: "corroborated",
+              reason: "The project list is cached."
+            }
+          ],
+          undeclared: ""
+        }
       }
     })
-    // The item is now the report's, with the same decision: once the inbox
-    // shows it, the shell has seen it too, and announced nothing more.
+    // Once the inbox shows the check, the shell has seen the regrouped item.
     await userEvent.click(inboxLink(canvas))
     await canvas.findByText("The project list is cached.", {}, { timeout: 5000 })
     await expect(host.notices).toHaveLength(1)
