@@ -82,6 +82,12 @@ Recorded as the epic goes, for the operator's review at the end:
   the Coordinator log's head distinguishes a missing subscription from the next
   change of the same transaction. Token changes wait up to 15 seconds: 0014.
 
+- **Screens for events and integrations.** The forge event card with its
+  author's trust, unknown trust marked; a link's title, state and checks, and
+  "needs a token" only for a host the Coordinator names; a session's follows and
+  undelivered events in one bar; a token never in the page's state; the head
+  read retried with a deadline: 0015.
+
 Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the
