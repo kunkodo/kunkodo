@@ -438,6 +438,12 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
     const resumed = yield* driver.open(resume)
     yield* resumed.startTurn(turn)
     assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on resume")
+
+    // Not even when Codex answers a resume with another thread: what was asked
+    // for decides, not what came back.
+    const moved = yield* driver.open({ ...resume, nativeSessionId: "another-thread" })
+    yield* moved.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on a moved resume")
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>

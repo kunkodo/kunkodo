@@ -61,9 +61,13 @@ tools found that an agent could do a day's work and record nothing.
   (decision-review 0015) that Codex does not pass a server's instructions on. So
   Claude gets the policy from the server alone, and the Codex driver gives the
   same text as a developer message (`thread/inject_items`) before the first turn
-  of each thread that its process started, and never on a resume: the thread's
-  history keeps it. The canary asserts what it found, so a new CLI version that
-  changes either answer fails it.
+  of each thread that its process started with `thread/start`, and never on a
+  resume: the thread's history keeps it. What the driver asked for decides, not
+  the thread id Codex answers with, so a resume that comes back with another
+  thread gets nothing either. A thread started before this change, and resumed
+  after it, gets no policy: its agent keeps the record only when the tools'
+  descriptions or the engineer prompt it. The canary asserts what it found, so a
+  new CLI version that changes either answer fails it.
 - **`authority`:** `instructed` when the engineer specified the choice or picked
   it over the agent's recommendation; `own-call` when the agent chose or
   recommended it, even if the engineer agreed in chat; `externally-informed`

@@ -774,10 +774,11 @@ const open = (cli: CodexCli) =>
     let announced = options.nativeSessionId === thread
     // Codex 0.177.4 does not pass the MCP server's instructions on to its
     // model, so a thread that this process started gets them once, in its
-    // history, before its first turn (workstream-coordinator-core 0028). A
-    // resumed thread has them already, and the engineer's own developer
-    // instructions are left as they are.
-    let instructed = options.nativeSessionId === thread
+    // history, before its first turn (workstream-coordinator-core 0028).
+    // Decided by what was asked for: after a resume, whatever thread Codex
+    // answers with, nothing is added, also to a thread from before the policy.
+    // The engineer's own developer instructions are left as they are.
+    let instructed = Boolean(options.nativeSessionId)
 
     const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
       switch (type) {
