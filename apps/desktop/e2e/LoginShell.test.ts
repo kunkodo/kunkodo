@@ -21,7 +21,8 @@ import {
   pathIn,
   printPathCommand,
   runShellWith,
-  ShellProcesses
+  ShellProcesses,
+  type Spawn
 } from "../src/main/LoginShellPath.ts"
 
 const folder = Effect.acquireRelease(
@@ -54,7 +55,30 @@ const ends = (pid: number, seconds: number) =>
     return !alive(pid)
   })
 
-const pidIn = (file: string) => Number(readFileSync(file, "utf8").trim())
+/**
+ * `spawn`, and the PID of each process it started. A stand-in shell is the
+ * process spawned, so its PID is known even if it is killed before it runs a
+ * line, as a slow start on a busy machine can make it.
+ */
+const recordingSpawn = () => {
+  const pids: number[] = []
+  const recording: Spawn = (command, args, options) => {
+    const child = spawn(command, args, options)
+    if (child.pid !== undefined) pids.push(child.pid)
+    return child
+  }
+  return { spawn: recording, pids }
+}
+
+/** What is in `file`, or nothing while it is not there. */
+const contentOf = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim() : "")
+
+/** The PID a process wrote to `file`, once it has written it. */
+const pidWrittenTo = (file: string) =>
+  Effect.gen(function* () {
+    while (contentOf(file) === "") yield* Effect.sleep("100 millis")
+    return Number(contentOf(file))
+  })
 
 describe("asking a login shell for its PATH", () => {
   const shells: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
@@ -115,42 +139,40 @@ describe("asking a login shell for its PATH", () => {
   it.live("kills a shell that ignores SIGTERM and never answers", () =>
     Effect.gen(function* () {
       const where = yield* folder
-      const pidFile = join(where, "pid")
-      const shell = script(
-        where,
-        "stubborn",
-        `echo $$ > "${pidFile}"\ntrap '' TERM\nwhile :; do sleep 1; done`
-      )
+      const shell = script(where, "stubborn", `trap '' TERM\nwhile :; do sleep 1; done`)
+      const spawned = recordingSpawn()
       const none = yield* loginShellPath(
-        runShellWith(spawn, new ShellProcesses()),
+        runShellWith(spawned.spawn, new ShellProcesses()),
         shell,
         { PATH: "/usr/bin:/bin" },
         "500 millis"
       )
       assert.isTrue(Option.isNone(none))
-      assert.isTrue(yield* ends(pidIn(pidFile), 5))
+      assert.strictEqual(spawned.pids.length, 1)
+      assert.isTrue(yield* ends(spawned.pids[0]!, 5))
     })
   )
 
   it.live("answers at once, and kills a shell that goes on after its answer", () =>
     Effect.gen(function* () {
       const where = yield* folder
-      const pidFile = join(where, "pid")
       const shell = script(
         where,
         "lingering",
-        `echo $$ > "${pidFile}"\n/bin/sh -c "$4"\ntrap '' TERM\nwhile :; do sleep 1; done`
+        `/bin/sh -c "$4"\ntrap '' TERM\nwhile :; do sleep 1; done`
       )
+      const spawned = recordingSpawn()
       const started = Date.now()
       const path = yield* loginShellPath(
-        runShellWith(spawn, new ShellProcesses(), 500),
+        runShellWith(spawned.spawn, new ShellProcesses(), 500),
         shell,
         { PATH: "/usr/bin:/bin" },
         "10 seconds"
       )
       assert.deepStrictEqual(path, Option.some("/usr/bin:/bin"))
       assert.isBelow(Date.now() - started, 5000)
-      assert.isTrue(yield* ends(pidIn(pidFile), 5))
+      assert.strictEqual(spawned.pids.length, 1)
+      assert.isTrue(yield* ends(spawned.pids[0]!, 5))
     })
   )
 
@@ -174,7 +196,9 @@ describe("asking a login shell for its PATH", () => {
       )
       assert.deepStrictEqual(path, Option.some("/usr/bin:/bin"))
       assert.isBelow(Date.now() - started, 5000)
-      assert.isTrue(yield* ends(pidIn(pidFile), 5))
+      // A helper in the background: it writes its PID when it runs, which
+      // may be after the shell answered.
+      assert.isTrue(yield* ends(yield* pidWrittenTo(pidFile), 5))
     })
   )
 })
