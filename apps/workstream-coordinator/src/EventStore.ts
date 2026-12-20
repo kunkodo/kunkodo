@@ -3,6 +3,8 @@ import {
   ChangeCursor,
   CheckerSubscriptionForbidden,
   type DeliveryOutcome,
+  deriveDecisionStates,
+  Entry,
   EventDeliveryConflict,
   type EventEnvelope,
   type EventId,
@@ -52,6 +54,8 @@ export const EndedSubscriptions = Schema.Struct({
   cursor: Schema.NullOr(ChangeCursor)
 })
 export type EndedSubscriptions = typeof EndedSubscriptions.Type
+
+const DecisionRow = Schema.Struct({ id: Schema.String, entry: Schema.fromJsonString(Entry) })
 
 /** A reading kept: the item's metadata, its new version, and the last change, if any. */
 const KeptReading = Schema.Struct({
@@ -154,6 +158,23 @@ export class EventStore extends Context.Service<
      * read; one no longer pending is passed over. It does not end by itself.
      */
     pendingEvents(afterCursor?: number): Stream.Stream<EventEnvelope, StoreError>
+    /**
+     * What is kept of a forge item, by its address as `forgeItemRefOf` writes
+     * it, and the version of the reading kept: what a poller bases its next
+     * reading on. None before its first reading.
+     */
+    readForgeItem(
+      url: string
+    ): Effect.Effect<
+      { readonly metadata: ForgeItemMetadata; readonly version: number } | null,
+      StoreError
+    >
+    /**
+     * The addresses of the forge items worth polling (0004): those a live
+     * subscription follows, and those linked from a decision that is not
+     * superseded (`deriveDecisionStates`), each once, in no set order.
+     */
+    readonly followedForgeItems: Effect.Effect<ReadonlyArray<string>, StoreError>
   }
 >()("kunkodo/workstream-coordinator/EventStore") {
   static readonly layer = Layer.effect(
@@ -491,6 +512,37 @@ export class EventStore extends Context.Service<
           Stream.map((found) => found.value)
         )
 
+      const readForgeItem = Effect.fn("EventStore.readForgeItem")(
+        function* (url: string) {
+          const found = yield* rows.findItem(url)
+          return Option.isNone(found)
+            ? null
+            : { metadata: found.value.metadata, version: found.value.version }
+        },
+        Effect.catchTags(storeFailures("EventStore.readForgeItem"))
+      )
+
+      const followedForgeItems = Effect.gen(function* () {
+        const followed = new Set(yield* rows.findFollowedItemUrls)
+        const decisions = yield* readableRows("Entry", DecisionRow)(yield* rows.findDecisionRows)
+        const entries = decisions.map(({ entry }) => entry)
+        const states = deriveDecisionStates(entries)
+        for (const entry of entries) {
+          if (entry.body.type !== "decision") continue
+          if (states.get(entry.id)?.status === "superseded") continue
+          for (const link of entry.body.links) {
+            // Only a link the Coordinator recognised as a forge item.
+            if (link.forge === undefined) continue
+            const item = forgeItemRefOf(link.target)
+            if (item !== undefined) followed.add(item.url)
+          }
+        }
+        return [...followed]
+      }).pipe(
+        Effect.catchTags(storeFailures("EventStore.followedForgeItems")),
+        Effect.withSpan("EventStore.followedForgeItems")
+      )
+
       return EventStore.of({
         subscribe,
         unsubscribe,
@@ -499,7 +551,9 @@ export class EventStore extends Context.Service<
         reportDelivery,
         dismissEvent,
         refreshForgeItem,
-        pendingEvents
+        pendingEvents,
+        readForgeItem,
+        followedForgeItems
       })
     })
   )

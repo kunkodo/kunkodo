@@ -6,6 +6,7 @@ import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { EventStore } from "./EventStore.ts"
+import { Integrations } from "./Integrations.ts"
 import type { Idempotency } from "./WorkstreamStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -30,6 +31,7 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const events = yield* EventStore
     const log = yield* ChangeLog
     const feed = yield* ChangeFeed
+    const integrations = yield* Integrations
     const { engineerName } = yield* CoordinatorConfig
     const engineer = { type: "person", name: engineerName } as const
     return ClientServerRpcs.of({
@@ -66,6 +68,10 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
           .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
       DismissEvent: ({ eventId, idempotencyKey }) =>
         events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
+      SetForgeToken: ({ token, ...key }) =>
+        Effect.map(integrations.setToken(key, token), (integration) => ({ integration })),
+      RemoveForgeToken: (key) => Effect.as(integrations.removeToken(key), {}),
+      ListIntegrations: () => integrations.list,
       ReadChanges: ({ limit, ...range }) =>
         log.readPage({ ...range, limit: Math.min(limit, maxChangesPerRead) }),
       Changes: ({ afterCursor }) => feed.subscribe(afterCursor)

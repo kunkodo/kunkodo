@@ -65,6 +65,11 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Delivery and subscription cleanup in the Agent Manager.** One scoped event
   stream, durable prompt keys and delivery acknowledgements, closure
   reconciliation, and a fresh subscribe key to follow an item again: 0009.
+- **Polling GitHub and Gitea.** Followed items and those linked from a decision
+  not superseded; 60 seconds by default, longer when the forge asks or after
+  failures; ETags per host; checks combined worst first; trust implied by what
+  an act needs where the forge gives no association; tokens in a private file,
+  sent only over HTTPS: 0010.
 
 ## Steps
 

@@ -1,7 +1,7 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
 import { AgentName } from "@kunkodo/protocol"
-import { Config, Context, Effect, Layer } from "effect"
+import { Config, Context, Duration, Effect, Layer } from "effect"
 import { userInfo } from "node:os"
 
 // The name that the engineer's entries are written under when none is set.
@@ -11,6 +11,10 @@ const osUserName = Effect.try(() => userInfo().username).pipe(
   // the engineer's own entries, so a placeholder will do.
   Effect.orElseSucceed(() => "engineer")
 )
+
+/** How long the poller waits between rounds at a host, unless told otherwise. */
+export const defaultForgePollInterval = Duration.seconds(60)
+const minForgePollInterval = Duration.seconds(10)
 
 /**
  * The Coordinator's settings, read from the environment:
@@ -24,6 +28,9 @@ const osUserName = Effect.try(() => userInfo().username).pipe(
  * - `KUNKODO_ENGINEER_NAME`: the name of the person who uses the desktop app,
  *   written as the author of what they write and review
  *   (workstream-coordinator-core 0014). Defaults to the OS user name.
+ * - `KUNKODO_FORGE_POLL_INTERVAL`: how long the Coordinator waits between
+ *   rounds of polling a forge's followed items, such as `60 seconds`
+ *   (events-integrations 0010). At least 10 seconds; 60 by default.
  */
 export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,
@@ -34,6 +41,7 @@ export class CoordinatorConfig extends Context.Service<
     // Held to an agent's name's limits, so that no author name makes a change
     // larger than the log takes.
     readonly engineerName: typeof AgentName.Type
+    readonly forgePollInterval: Duration.Duration
   }
 >()("kunkodo/workstream-coordinator/CoordinatorConfig") {
   static readonly layer = Layer.effect(
@@ -48,7 +56,17 @@ export class CoordinatorConfig extends Context.Service<
       const engineerName = yield* Config.schema(AgentName, "KUNKODO_ENGINEER_NAME").pipe(
         Config.withDefault(yield* osUserName)
       )
-      return CoordinatorConfig.of({ port, allowedOrigins, dataDir, engineerName })
+      const forgePollInterval = yield* Config.Duration("KUNKODO_FORGE_POLL_INTERVAL").pipe(
+        Config.withDefault(defaultForgePollInterval),
+        Config.map((interval) => Duration.max(interval, minForgePollInterval))
+      )
+      return CoordinatorConfig.of({
+        port,
+        allowedOrigins,
+        dataDir,
+        engineerName,
+        forgePollInterval
+      })
     })
   )
 }

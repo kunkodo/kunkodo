@@ -53,6 +53,21 @@ both groups. An authenticated client can ask the process to stop with
   the events still pending, as they are when read, but never a checker's. Both
   groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
   has its own handlers, and so do the tests.
+- **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
+  `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
+  `src/ForgeTokens.ts`). A token per provider and host, checked with the
+  provider's `GET /user` and kept with its login in `forge-tokens.json` in the
+  data directory (mode 0600, `@kunkodo/data-directory`'s `PrivateFile`). Never
+  log a token, never answer with one, never send one but over HTTPS to the
+  provider's API, and never quote a forge's answer in a message or log. One
+  fiber per host with a token (a `FiberMap`, started with the server and with
+  each token set) polls the items `followedForgeItems` names at that host, every
+  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer, with
+  conditional requests, and hands each changed reading to `refreshForgeItem`; a
+  stale one is read again on the version kept. Status, last poll and rate limit
+  left are in memory, for `ListIntegrations`. Tests use the fake forge of
+  `src/test/FakeForge.ts` over `HttpClient`, never the network, and `TestClock`
+  for the rounds.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
@@ -62,8 +77,8 @@ both groups. An authenticated client can ask the process to stop with
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
   externally informed decisions, and adds a review's `seenThrough`
   (decision-review). 0.6.0 adds subscriptions, events and their delivery, forge
-  items' metadata, `tellAgent` and a session's `unvouchedEvent` stamp
-  (events-integrations).
+  items' metadata, `tellAgent`, a session's `unvouchedEvent` stamp and the
+  integrations calls (events-integrations).
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

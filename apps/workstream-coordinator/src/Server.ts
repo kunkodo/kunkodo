@@ -11,10 +11,13 @@ import {
   Shutdown
 } from "@kunkodo/local-server"
 import { Effect, Layer } from "effect"
-import { HttpRouter } from "effect/http"
+import { FetchHttpClient, HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { DatabaseLive } from "./Database.ts"
+import { ForgeProvider } from "./ForgeProvider.ts"
+import { ForgeTokens } from "./ForgeTokens.ts"
+import { Integrations } from "./Integrations.ts"
 import { StoresLive } from "./Stores.ts"
 import {
   ClientRpcHandlersLive,
@@ -50,11 +53,20 @@ const PlaceholderPage = placeholderPage(
   placeholderHtml(serviceName, "Open the Kunkodo desktop app to work with your workstreams.")
 )
 
+// Polling the forges starts once the stores are there, and stops with the server.
+const IntegrationsLive = Integrations.layer.pipe(
+  Layer.provide([ForgeTokens.layer, ForgeProvider.layer.pipe(Layer.provide(FetchHttpClient.layer))])
+)
+
 // The database is locked and migrated before the token is taken.
 const AccessLive = ClientAccess.layer(
   "workstream-coordinator",
   Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
-).pipe(Layer.provideMerge(StoresLive.pipe(Layer.provideMerge(DatabaseLive))))
+).pipe(
+  Layer.provideMerge(
+    IntegrationsLive.pipe(Layer.provideMerge(StoresLive), Layer.provideMerge(DatabaseLive))
+  )
+)
 
 /** Takes the port, locks and migrates the database, and then takes the token. */
 export const CoordinatorLive = HttpRouter.serve(

@@ -259,6 +259,21 @@ export const makeEventRows = (
       `
   })
 
+  const findFollowedItemUrls = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ url: Schema.String }),
+    execute: () =>
+      sql`SELECT DISTINCT item_url AS url FROM subscriptions WHERE item_url IS NOT NULL AND ended_at IS NULL`
+  })
+
+  /** Unread: a list skips a row it cannot read (`readableRows`). */
+  const findDecisionRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Unknown,
+    execute: () =>
+      sql`SELECT id, entry_json AS entry FROM entries WHERE kind = 'decision' ORDER BY cursor`
+  })
+
   // A reading that changed nothing but when it was read: a new version only.
   const touchItem = SqlSchema.void({
     Request: Schema.Struct({ url: Schema.String, version: Schema.Int, fetchedAt: Schema.Int }),
@@ -472,6 +487,10 @@ export const makeEventRows = (
     findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(subscriberKey(sessionId)),
     findLiveOfItem,
     findItem,
+    findFollowedItemUrls: Effect.map(findFollowedItemUrls(undefined), (rows) =>
+      rows.map(({ url }) => url)
+    ),
+    findDecisionRows: findDecisionRows(undefined),
     isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
     recordClosure: (sessionId: SessionId, closedAt: number) =>
       insertClosure({ sessionId, closedAt }),

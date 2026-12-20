@@ -5,6 +5,7 @@ import {
   type EntryId,
   EventId,
   forgeItemRefOf,
+  makeLink,
   type SessionId,
   SubscriptionId,
   type WorkstreamId
@@ -40,6 +41,7 @@ const decisionBody = (supersedes: ReadonlyArray<EntryId> = []) =>
   }) as const satisfies AgentEntryInput
 
 const pullRequest = "https://github.com/kunkodo/kunkodo/pull/8"
+const issueAt = (number: number) => `https://github.com/kunkodo/kunkodo/issues/${number}`
 const item = forgeItemRefOf(pullRequest)!
 
 /** A workstream with a session in it, and a decision of that session's. */
@@ -978,6 +980,54 @@ for (const [name, client] of dialects) {
         assert.isTrue(Exit.isFailure(exit))
         assert.strictEqual((yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor, head)
         assert.strictEqual((yield* store.listEntries(workstreamId)).length, 1)
+      })
+    )
+
+    it.effect("names the items worth polling: followed, or linked from a live decision", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, `${issueAt(1)}?tab=all`),
+          createdBy: engineer
+        })
+        // Followed from two workstreams: one item.
+        const other = (yield* store.createWorkstream(fresh(), { title: "B" })).workstream.id
+        yield* store.attachSession(fresh(), sessionId, other)
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(other, issueAt(1)),
+          createdBy: engineer
+        })
+        const ended = yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(other, issueAt(5)),
+          createdBy: engineer
+        })
+        yield* events.unsubscribe(fresh(), ended.subscription.id)
+        const decide = (links: ReadonlyArray<string>, supersedes: ReadonlyArray<EntryId> = []) =>
+          store.writeSessionEntry(key(), {
+            session: { id: sessionId, turn: 2 },
+            agent: "Claude",
+            workstreamId: other,
+            body: {
+              ...decisionBody(supersedes),
+              links: links.map((target) => makeLink({ target }))
+            }
+          })
+        const old = yield* decide([issueAt(2), "https://example.com/not/an/item"])
+        yield* decide([issueAt(3), issueAt(3)], [old.entry.id])
+        assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
+          issueAt(1),
+          issueAt(3)
+        ])
+        assert.strictEqual(yield* events.readForgeItem(issueAt(1)), null)
+        const kept = yield* events.refreshForgeItem({ ...reading(), address: issueAt(1) })
+        assert.deepStrictEqual(yield* events.readForgeItem(issueAt(1)), {
+          metadata: kept.metadata,
+          version: 1
+        })
       })
     )
   })

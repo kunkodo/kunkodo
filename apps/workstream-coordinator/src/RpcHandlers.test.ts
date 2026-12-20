@@ -1,28 +1,54 @@
+import { NodeServices } from "@effect/platform-node"
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
-import { Effect, Layer, Stream } from "effect"
+import { Duration, Effect, FileSystem, Layer, Redacted, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
+import { ForgeProvider } from "./ForgeProvider.ts"
+import { ForgeTokens } from "./ForgeTokens.ts"
+import { Integrations } from "./Integrations.ts"
 import {
   ClientRpcHandlersLive,
   ClientServerRpcs,
   ManagerRpcHandlersLive,
   ManagerServerRpcs
 } from "./RpcHandlers.ts"
+import { fakeForge } from "./test/FakeForge.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
 
 const expected = { status: "ok", version: packageJson.version }
 const defects = HideDefects.layer("Workstream Coordinator")
-const config = Layer.succeed(
-  CoordinatorConfig,
-  CoordinatorConfig.of({ port: 0, allowedOrigins: [], dataDir: "/unused", engineerName: "Ada" })
+const forge = fakeForge()
+forge.tokens.set("the-engineers-token", "ada")
+// A data directory of the test's own, for the forge tokens.
+const config = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const dataDir = yield* fs.makeTempDirectoryScoped()
+    return Layer.succeed(
+      CoordinatorConfig,
+      CoordinatorConfig.of({
+        port: 0,
+        allowedOrigins: [],
+        dataDir,
+        engineerName: "Ada",
+        forgePollInterval: Duration.seconds(60)
+      })
+    )
+  })
 )
 const handlers = Shutdown.layer("Workstream Coordinator").pipe(
+  Layer.provideMerge(
+    Integrations.layer.pipe(
+      Layer.provide([ForgeTokens.layer, ForgeProvider.layer.pipe(Layer.provide(forge.layer))])
+    )
+  ),
   Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" }))),
-  Layer.provideMerge(Layer.mergeAll(defects, config))
+  Layer.provideMerge(Layer.mergeAll(defects, config)),
+  Layer.provideMerge(NodeServices.layer)
 )
 
 // Each group with its own handlers, as the server has them: both groups have
@@ -281,6 +307,33 @@ describe("Coordinator RPC handlers", () => {
         [own!.id]
       )
       assert.deepStrictEqual(yield* manager.ListSubscriptions({ sessionId }), { subscriptions: [] })
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("keeps a forge token, and never answers with it", () =>
+    Effect.gen(function* () {
+      const { client } = yield* clients
+      const key = { provider: "github", host: "github.com" } as const
+      const refused = yield* client
+        .SetForgeToken({ ...key, token: Redacted.make("wrong") })
+        .pipe(Effect.flip)
+      assert.deepInclude(refused, { _tag: "ForgeTokenRejected", problem: "refused" })
+      const { integration } = yield* client.SetForgeToken({
+        ...key,
+        token: Redacted.make("the-engineers-token")
+      })
+      assert.deepInclude(integration, { ...key, login: "ada", status: { type: "ok" } })
+      const listed = yield* client.ListIntegrations({})
+      assert.deepStrictEqual(
+        listed.integrations.map(({ login }) => login),
+        ["ada"]
+      )
+      assert.notInclude(JSON.stringify(listed), "the-engineers-token")
+      assert.deepStrictEqual(yield* client.RemoveForgeToken(key), {})
+      assert.deepStrictEqual(yield* client.ListIntegrations({}), {
+        integrations: [],
+        hostsWithoutToken: []
+      })
     }).pipe(Effect.provide(handlers))
   )
 })

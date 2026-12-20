@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Duration, Effect, Layer } from "effect"
 import { userInfo } from "node:os"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 
@@ -20,20 +20,23 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
       port: 7430,
       allowedOrigins: [],
       dataDir: "/data/workstream-coordinator",
-      engineerName: userInfo().username
+      engineerName: userInfo().username,
+      forgePollInterval: Duration.seconds(60)
     })
     assert.deepStrictEqual(
       yield* read({
         KUNKODO_DATA_DIR: "/elsewhere",
         KUNKODO_COORDINATOR_PORT: "7431",
         KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "https://client.example,kunkodo://app",
-        KUNKODO_ENGINEER_NAME: "Ada Lovelace"
+        KUNKODO_ENGINEER_NAME: "Ada Lovelace",
+        KUNKODO_FORGE_POLL_INTERVAL: "5 minutes"
       }),
       {
         port: 7431,
         allowedOrigins: ["https://client.example", "kunkodo://app"],
         dataDir: "/elsewhere/workstream-coordinator",
-        engineerName: "Ada Lovelace"
+        engineerName: "Ada Lovelace",
+        forgePollInterval: Duration.minutes(5)
       }
     )
   })
@@ -52,5 +55,15 @@ it.effect("takes an empty engineer name as none", () =>
   Effect.gen(function* () {
     const config = yield* read({ KUNKODO_DATA_DIR: "/data", KUNKODO_ENGINEER_NAME: "" })
     assert.strictEqual(config.engineerName, userInfo().username)
+  })
+)
+
+it.effect("polls forges no more often than every 10 seconds", () =>
+  Effect.gen(function* () {
+    const config = yield* read({
+      KUNKODO_DATA_DIR: "/data",
+      KUNKODO_FORGE_POLL_INTERVAL: "1 second"
+    })
+    assert.strictEqual(Duration.toMillis(config.forgePollInterval), 10_000)
   })
 )
