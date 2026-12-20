@@ -10,7 +10,8 @@ import {
   EventRecord,
   ForgeItemMetadata,
   type ForgeEvent,
-  ForgeChange,
+  type ForgeAuthor,
+  type ForgeItemRef,
   forgeItemRefOf,
   type IdempotencyKey,
   type IdempotencyKeyReused,
@@ -31,6 +32,12 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
 import { type KnownTarget, makeEventRows, subscribedSession, SubscriptionRow } from "./EventRows.ts"
+import {
+  type ForgeActor,
+  type ForgeComment,
+  ForgeReading,
+  StaleForgeReading
+} from "./ForgeReading.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
@@ -51,14 +58,14 @@ export const EndedSubscriptions = Schema.Struct({
 })
 export type EndedSubscriptions = typeof EndedSubscriptions.Type
 
-// A refresh that disagrees with itself is the poller's bug: a defect.
-const inconsistent = (problem: string) =>
-  Effect.die(new Error(`A forge refresh's change ${problem}`))
-
-const KeptMetadata = Schema.Struct({
+/** A reading kept: the item's metadata, its new version, and the last change, if any. */
+const KeptReading = Schema.Struct({
   metadata: ForgeItemMetadata,
+  version: Schema.Int,
   cursor: Schema.NullOr(ChangeCursor)
 })
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 /**
  * What sessions follow and the events recorded for them
@@ -102,7 +109,10 @@ export class EventStore extends Context.Service<
       idempotency: Idempotency,
       subscriptionId: SubscriptionId,
       sessionId?: SessionId
-    ): Effect.Effect<WrittenSubscription, SubscriptionNotFound | IdempotencyKeyReused | StoreError>
+    ): Effect.Effect<
+      WrittenSubscription,
+      CheckerSubscriptionForbidden | SubscriptionNotFound | IdempotencyKeyReused | StoreError
+    >
     /** The session's live subscriptions, oldest first. */
     listSubscriptions(
       sessionId: SessionId
@@ -134,14 +144,15 @@ export class EventStore extends Context.Service<
       EventNotFound | EventDeliveryConflict | IdempotencyKeyReused | StoreError
     >
     /**
-     * Keeps a new reading of a forge item, and records each change found in
-     * it as an event for the item's live subscribers, in one transaction. The
-     * cursor is the last change's, or null when nothing changed.
+     * Keeps a reading of a forge item as its next version, and records each
+     * change from the reading kept before it as an event for the item's live
+     * subscribers, in one transaction (0008). A reading based on another
+     * version is refused, and writes nothing. The cursor is the last
+     * change's, or null when nothing changed.
      */
     refreshForgeItem(
-      metadata: ForgeItemMetadata,
-      changes: ReadonlyArray<ForgeChange>
-    ): Effect.Effect<typeof KeptMetadata.Type, StoreError>
+      reading: ForgeReading
+    ): Effect.Effect<typeof KeptReading.Type, StaleForgeReading | StoreError>
     /**
      * The events still pending, at the cursor that recorded each, after
      * `afterCursor`: those in the log, then each new one. Each as it is when
@@ -227,6 +238,9 @@ export class EventStore extends Context.Service<
           WrittenSubscription,
           idempotency,
           Effect.gen(function* () {
+            if (sessionId !== undefined && (yield* rows.isChecker(sessionId))) {
+              return yield* new CheckerSubscriptionForbidden({ sessionId })
+            }
             const found = yield* rows.findSubscription(subscriptionId)
             if (
               Option.isNone(found) ||
@@ -331,57 +345,103 @@ export class EventStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.DismissEvent")))
 
-      // Whether a change of the item is news: a comment not recorded before,
-      // or a state, head or checks that differ from the last reading. So a
-      // refresh repeated after a lost result records nothing again.
-      const isNews = Effect.fnUntraced(function* (
-        change: ForgeChange,
-        reading: ForgeItemMetadata,
+      /**
+       * The events a reading records against the one kept before it: one
+       * per state, head or checks that changed, each by its actor or, where
+       * the forge names none, an unvouched nobody (0005); and one per comment
+       * not seen before. A first reading is the baseline, and records none:
+       * what an item was before anyone followed it is not news.
+       */
+      const changesOf = Effect.fnUntraced(function* (
+        reading: ForgeReading,
+        item: ForgeItemRef,
         before: ForgeItemMetadata | undefined
       ) {
-        switch (change.type) {
-          case "forge_comment_added":
-            return yield* rows.firstSeenComment(reading.item.url, change.commentId)
-          case "forge_state_changed":
-            if (change.state !== reading.state)
-              return yield* inconsistent("is not its reading's state")
-            return before?.state !== change.state
-          case "forge_commits_pushed":
-            if (change.headSha !== reading.headSha) {
-              return yield* inconsistent("is not its reading's head")
-            }
-            return before?.headSha !== change.headSha
-          case "forge_checks_changed":
-            if (
-              change.checks !== reading.checks ||
-              (change.headSha ?? reading.headSha) !== reading.headSha
-            ) {
-              return yield* inconsistent("is not its reading's checks")
-            }
-            return before?.checks !== change.checks || before.headSha !== reading.headSha
+        const provider = item.forge.provider
+        const author = (actor: ForgeActor | undefined): ForgeAuthor =>
+          actor === undefined
+            ? { provider, login: null, trust: "unvouched" }
+            : { provider, ...actor }
+        const changes: Array<DistributiveOmit<ForgeEvent, "workstreamId">> = []
+        const comments: Array<ForgeComment> = []
+        for (const comment of reading.comments) {
+          if (yield* rows.firstSeenComment(item.url, comment.id)) comments.push(comment)
         }
+        if (before === undefined) return changes
+        const { state, head, checks } = reading
+        if (state !== undefined && state.value !== before.state) {
+          changes.push({
+            type: "forge_state_changed",
+            item,
+            author: author(state.by),
+            state: state.value
+          })
+        }
+        if (head !== undefined && head.sha !== before.headSha) {
+          changes.push({
+            type: "forge_commits_pushed",
+            item,
+            author: author(head.by),
+            headSha: head.sha
+          })
+        }
+        if (
+          checks !== undefined &&
+          (checks.state !== before.checks || head?.sha !== before.headSha)
+        ) {
+          changes.push({
+            type: "forge_checks_changed",
+            item,
+            author: author(checks.by),
+            ...(head === undefined ? {} : { headSha: head.sha }),
+            checks: checks.state
+          })
+        }
+        for (const comment of comments) {
+          changes.push({
+            type: "forge_comment_added",
+            item,
+            author: author(comment.author),
+            commentId: comment.id,
+            ...(comment.url === undefined ? {} : { commentUrl: comment.url }),
+            body: comment.body
+          })
+        }
+        return changes
       })
 
-      const refreshForgeItem = (reading: ForgeItemMetadata, changes: ReadonlyArray<ForgeChange>) =>
+      const refreshForgeItem = (input: ForgeReading) =>
         unkeyed(
           "refreshForgeItem",
           Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis
-            const url = reading.item.url
-            // What the poller hands over is written closed (0005), and only of
-            // this item: anything else is its bug.
-            for (const change of changes) {
-              yield* Schema.decodeUnknownEffect(ForgeChange)(change).pipe(Effect.orDie)
-              if (change.item.url !== url) return yield* inconsistent("names another item")
+            // Closed, as the poller must hand it over.
+            const reading = yield* Schema.decodeUnknownEffect(ForgeReading)(input)
+            const item = forgeItemRefOf(reading.address)
+            // The schema refuses an address that is not an item's.
+            if (item === undefined)
+              return yield* Effect.die(new Error("Not a forge item's address"))
+            const found = Option.getOrUndefined(yield* rows.findItem(item.url))
+            const current = found?.version ?? null
+            if (reading.basedOn !== current) {
+              return yield* new StaleForgeReading({ address: item.url, current })
             }
-            const before = Option.getOrUndefined(
-              Option.map(yield* rows.findMetadata(url), ({ metadata }) => metadata)
+            const now = yield* Clock.currentTimeMillis
+            const changes = yield* changesOf(reading, item, found?.metadata)
+            const kept = yield* rows.keepItem(
+              {
+                item,
+                ...(reading.title === undefined ? {} : { title: reading.title }),
+                ...(reading.state === undefined ? {} : { state: reading.state.value }),
+                ...(reading.head === undefined ? {} : { headSha: reading.head.sha }),
+                ...(reading.checks === undefined ? {} : { checks: reading.checks.state }),
+                fetchedAt: reading.fetchedAt
+              },
+              found,
+              now
             )
-            const kept = yield* rows.keepMetadata(reading, now)
             let cursor = kept.cursor ?? null
-            const followers = yield* rows.findLiveOfItem(url)
+            const followers = yield* rows.findLiveOfItem(item.url)
             for (const change of changes) {
-              if (!(yield* isNews(change, reading, before))) continue
               for (const { subscription } of followers) {
                 const sessionId = subscribedSession(subscription)
                 if (sessionId === undefined || subscription.target.type !== "forge_item") continue
@@ -396,7 +456,7 @@ export class EventStore extends Context.Service<
                 cursor = recorded.cursor
               }
             }
-            return { metadata: kept.metadata, cursor }
+            return { metadata: kept.metadata, version: kept.version, cursor }
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.refreshForgeItem")))
 

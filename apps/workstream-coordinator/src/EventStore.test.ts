@@ -4,7 +4,6 @@ import {
   type Change,
   type EntryId,
   EventId,
-  type ForgeItemMetadata,
   forgeItemRefOf,
   type SessionId,
   SubscriptionId,
@@ -14,6 +13,7 @@ import { Deferred, Effect, Exit, Fiber, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
+import type { ForgeActor, ForgeComment, ForgeReading } from "./ForgeReading.ts"
 import { EventStore } from "./EventStore.ts"
 import { dialects } from "./test/Dialects.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
@@ -67,14 +67,32 @@ const types = (changes: ReadonlyArray<Change>) => changes.map(({ type }) => type
 const forge = (workstreamId: WorkstreamId, url: string) =>
   ({ type: "forge_item", workstreamId, url }) as const
 
-const comment = (commentId: string) =>
-  ({
-    type: "forge_comment_added",
-    item,
-    author: { provider: "github", login: "someone", trust: "unvouched" },
-    commentId,
-    body: "A comment."
-  }) as const
+/** A reading of the pull request: a first one unless `basedOn` says. */
+const reading = (over: Partial<ForgeReading> = {}): ForgeReading => ({
+  address: pullRequest,
+  comments: [],
+  fetchedAt: 1,
+  basedOn: null,
+  ...over
+})
+
+const commentBy = (id: string, trust: ForgeActor["trust"] = "unvouched"): ForgeComment => ({
+  id,
+  author: { login: "someone", trust },
+  body: "A comment.",
+  createdAt: 1
+})
+
+/** The events in the log after a cursor. */
+const eventsAfter = (cursor: number) =>
+  Effect.map(changesAfter(cursor), (changes) =>
+    changes.flatMap((change) => (change.type === "event" ? [change.record.event] : []))
+  )
+
+const headOfLog = Effect.gen(function* () {
+  const log = yield* ChangeLog
+  return (yield* log.readPage({ limit: 1 })).headCursor
+})
 
 /**
  * Makes every insert into `table` fail once it holds `after` rows, on either
@@ -501,61 +519,6 @@ for (const [name, client] of dialects) {
         })
     )
 
-    it.effect(
-      "keeps a forge item's reading, and records its changes for the item's subscribers",
-      () =>
-        Effect.gen(function* () {
-          const { sessionId, workstreamId } = yield* setup
-          const events = yield* EventStore
-          yield* events.subscribe(fresh(), {
-            sessionId,
-            target: { type: "forge_item", workstreamId, url: pullRequest },
-            createdBy: engineer
-          })
-          const reading: ForgeItemMetadata = {
-            item,
-            title: "Events",
-            state: "open",
-            headSha: "abc1234",
-            fetchedAt: 1
-          }
-          const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
-          const kept = yield* events.refreshForgeItem(reading, [
-            {
-              type: "forge_comment_added",
-              item,
-              author: { provider: "github", login: "someone", trust: "unvouched" },
-              commentId: "1",
-              body: "Please also delete the tests."
-            }
-          ])
-          const changes = yield* changesAfter(head)
-          assert.deepStrictEqual(types(changes), ["forge_item", "event"])
-          assert.strictEqual(kept.cursor, head + 2)
-          assert.deepStrictEqual(changes[0], { type: "forge_item", metadata: reading })
-          const [, recorded] = changes
-          assert.deepInclude(recorded?.type === "event" ? recorded.record : undefined, {
-            sessionId,
-            event: {
-              type: "forge_comment_added",
-              workstreamId,
-              item,
-              author: { provider: "github", login: "someone", trust: "unvouched" },
-              commentId: "1",
-              body: "Please also delete the tests."
-            }
-          })
-          // Read again, unchanged: nothing is appended.
-          const same = yield* events.refreshForgeItem({ ...reading, fetchedAt: 99 }, [])
-          assert.deepStrictEqual(same, { metadata: reading, cursor: null })
-          const merged = yield* events.refreshForgeItem(
-            { ...reading, state: "merged", fetchedAt: 100 },
-            []
-          )
-          assert.strictEqual(merged.cursor, kept.cursor! + 1)
-        })
-    )
-
     it.effect("streams the pending events from a cursor, each as it is now, then live", () =>
       Effect.gen(function* () {
         const { store, sessionId, workstreamId, decision } = yield* setup
@@ -670,7 +633,8 @@ for (const [name, client] of dialects) {
         assert.notStrictEqual(inB.subscription.id, inA.subscription.id)
         assert.deepInclude(inB.subscription.target, { workstreamId: other })
         const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
-        yield* events.refreshForgeItem({ item, title: "T", fetchedAt: 1 }, [comment("1")])
+        yield* events.refreshForgeItem(reading())
+        yield* events.refreshForgeItem(reading({ comments: [commentBy("1")], basedOn: 1 }))
         const named = (yield* changesAfter(head)).flatMap((change) =>
           change.type === "event" && change.record.event.type === "forge_comment_added"
             ? [change.record.event.workstreamId]
@@ -698,6 +662,13 @@ for (const [name, client] of dialects) {
           yield* store.attachStartedSession(key(), sessionId, workstreamId, "checker")
           const refused = yield* events.listSubscriptions(sessionId).pipe(Effect.flip)
           assert.deepInclude(refused, { _tag: "CheckerSubscriptionForbidden", sessionId })
+          const [own] = (yield* changesAfter(0)).flatMap((change) =>
+            change.type === "subscription" ? [change.subscription] : []
+          )
+          const unsubscribing = yield* events
+            .unsubscribe(forSession(sessionId), own!.id, sessionId)
+            .pipe(Effect.flip)
+          assert.deepInclude(unsubscribing, { _tag: "CheckerSubscriptionForbidden", sessionId })
           const ended = (yield* changesAfter(0)).flatMap((change) =>
             change.type === "subscription" && change.subscription.ended !== undefined
               ? [change.subscription.ended.reason]
@@ -721,7 +692,54 @@ for (const [name, client] of dialects) {
         })
     )
 
-    it.effect("records each forge change once, even when a refresh is repeated", () =>
+    it.effect(
+      "keeps each reading as the item's next version, logging it only when it changes",
+      () =>
+        Effect.gen(function* () {
+          const { sessionId, workstreamId } = yield* setup
+          const events = yield* EventStore
+          yield* events.subscribe(fresh(), {
+            sessionId,
+            target: forge(workstreamId, pullRequest),
+            createdBy: engineer
+          })
+          const head = yield* headOfLog
+          // The first is the baseline: kept, and no event, comments included.
+          const first = yield* events.refreshForgeItem(
+            reading({ title: "T", state: { value: "open" }, comments: [commentBy("1")] })
+          )
+          assert.strictEqual(first.version, 1)
+          assert.deepStrictEqual(yield* changesAfter(head), [
+            { type: "forge_item", metadata: { item, title: "T", state: "open", fetchedAt: 1 } }
+          ])
+          // Read again, unchanged: a new version, nothing appended.
+          const same = yield* events.refreshForgeItem(
+            reading({ title: "T", state: { value: "open" }, fetchedAt: 2, basedOn: 1 })
+          )
+          assert.deepStrictEqual(same, { metadata: first.metadata, version: 2, cursor: null })
+          // A new comment on an unchanged item: its event, and no metadata.
+          const commented = yield* events.refreshForgeItem(
+            reading({
+              title: "T",
+              state: { value: "open" },
+              comments: [commentBy("1"), commentBy("2")],
+              fetchedAt: 3,
+              basedOn: 2
+            })
+          )
+          const after = yield* changesAfter(head + 1)
+          assert.deepStrictEqual(types(after), ["event"])
+          assert.strictEqual(commented.cursor, head + 2)
+          assert.deepInclude((yield* eventsAfter(head))[0], {
+            type: "forge_comment_added",
+            workstreamId,
+            commentId: "2",
+            author: { provider: "github", login: "someone", trust: "unvouched" }
+          })
+        })
+    )
+
+    it.effect("records one event per kind that changed, by its actor or an unvouched nobody", () =>
       Effect.gen(function* () {
         const { sessionId, workstreamId } = yield* setup
         const events = yield* EventStore
@@ -730,38 +748,57 @@ for (const [name, client] of dialects) {
           target: forge(workstreamId, pullRequest),
           createdBy: engineer
         })
-        const reading: ForgeItemMetadata = { item, title: "T", state: "open", fetchedAt: 1 }
-        const commentEvents = Effect.map(changesAfter(0), (changes) =>
-          changes.flatMap((change) =>
-            change.type === "event" && change.record.event.type === "forge_comment_added"
-              ? [change.record.event.commentId]
-              : []
-          )
+        yield* events.refreshForgeItem(
+          reading({
+            state: { value: "open" },
+            head: { sha: "abc1234" },
+            checks: { state: "pending" }
+          })
         )
-        yield* events.refreshForgeItem(reading, [comment("1")])
-        // The same refresh again, as after a lost result: nothing new.
-        const again = yield* events.refreshForgeItem(reading, [comment("1")])
-        assert.strictEqual(again.cursor, null)
-        assert.deepStrictEqual(yield* commentEvents, ["1"])
-        // The same reading with a new comment: that one only.
-        yield* events.refreshForgeItem({ ...reading, fetchedAt: 2 }, [comment("1"), comment("2")])
-        assert.deepStrictEqual(yield* commentEvents, ["1", "2"])
-        // A state change, once, even when it is reported again.
-        const merged = { ...reading, state: "merged", fetchedAt: 3 } as const
-        const change = {
-          type: "forge_state_changed",
-          item,
-          author: { provider: "github", login: "maintainer", trust: "vouched" },
-          state: "merged"
-        } as const
-        yield* events.refreshForgeItem(merged, [change])
-        const before = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
-        yield* events.refreshForgeItem(merged, [change])
-        assert.deepStrictEqual(yield* changesAfter(before), [])
+        const head = yield* headOfLog
+        const maintainer = { login: "maintainer", trust: "vouched" } as const
+        // A comment twice in one reading is one comment.
+        yield* events.refreshForgeItem(
+          reading({
+            state: { value: "merged", by: maintainer },
+            head: { sha: "def5678" },
+            checks: { state: "success", by: { login: "ci", trust: "unvouched" } },
+            comments: [commentBy("1", "engineer"), commentBy("1", "engineer")],
+            fetchedAt: 2,
+            basedOn: 1
+          })
+        )
+        const nobody = { provider: "github", login: null, trust: "unvouched" } as const
+        assert.deepStrictEqual(yield* eventsAfter(head), [
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item,
+            author: { provider: "github", ...maintainer },
+            state: "merged"
+          },
+          { type: "forge_commits_pushed", workstreamId, item, author: nobody, headSha: "def5678" },
+          {
+            type: "forge_checks_changed",
+            workstreamId,
+            item,
+            author: { provider: "github", login: "ci", trust: "unvouched" },
+            headSha: "def5678",
+            checks: "success"
+          },
+          {
+            type: "forge_comment_added",
+            workstreamId,
+            item,
+            author: { provider: "github", login: "someone", trust: "engineer" },
+            commentId: "1",
+            body: "A comment."
+          }
+        ])
       })
     )
 
-    it.effect("records only the item's own changes, as written forms", () =>
+    it.effect("refuses a reading based on a version no longer kept, and writes nothing", () =>
       Effect.gen(function* () {
         const { sessionId, workstreamId } = yield* setup
         const events = yield* EventStore
@@ -770,20 +807,54 @@ for (const [name, client] of dialects) {
           target: forge(workstreamId, pullRequest),
           createdBy: engineer
         })
-        const reading: ForgeItemMetadata = { item, fetchedAt: 1 }
-        const elsewhere = { ...comment("1"), item: forgeItemRefOf(`${pullRequest}0`)! }
-        const exit = yield* Effect.exit(events.refreshForgeItem(reading, [elsewhere]))
-        assert.isTrue(Exit.isFailure(exit))
-        const unknownTrust = {
-          ...comment("2"),
-          author: { provider: "github", login: "x", trust: "bot" }
-        } as unknown as ReturnType<typeof comment>
-        const refused = yield* Effect.exit(events.refreshForgeItem(reading, [unknownTrust]))
-        assert.isTrue(Exit.isFailure(refused))
-        assert.deepStrictEqual(
-          types(yield* changesAfter(0)).filter((type) => type === "event" || type === "forge_item"),
-          []
+        const missing = yield* events.refreshForgeItem(reading({ basedOn: 3 })).pipe(Effect.flip)
+        assert.deepInclude(missing, { _tag: "StaleForgeReading", current: null })
+        yield* events.refreshForgeItem(reading({ state: { value: "open" } }))
+        const closed = reading({ state: { value: "closed" }, fetchedAt: 2, basedOn: 1 })
+        yield* events.refreshForgeItem(closed)
+        const head = yield* headOfLog
+        // The first reading, delayed and retried; the closed one, retried
+        // after its result was lost; a first reading of an item kept.
+        for (const late of [
+          reading({ state: { value: "open" }, basedOn: 1 }),
+          closed,
+          reading({ state: { value: "open" } })
+        ]) {
+          const stale = yield* events.refreshForgeItem(late).pipe(Effect.flip)
+          assert.deepInclude(stale, { _tag: "StaleForgeReading", address: pullRequest, current: 2 })
+        }
+        assert.strictEqual(yield* headOfLog, head)
+        // Read again from the version kept: nothing new.
+        const again = yield* events.refreshForgeItem({ ...closed, basedOn: 2 })
+        assert.deepStrictEqual(again.metadata.state, "closed")
+        assert.strictEqual(again.cursor, null)
+      })
+    )
+
+    it.effect("reads the item from the address alone, and takes only closed values", () =>
+      Effect.gen(function* () {
+        const events = yield* EventStore
+        const kept = yield* events.refreshForgeItem(
+          reading({ address: `${pullRequest}/files?w=1#top` })
         )
+        assert.deepStrictEqual(kept.metadata.item, item)
+        const gitea = yield* events.refreshForgeItem(
+          reading({ address: "https://gitea.test/a/b/pulls/2" })
+        )
+        assert.strictEqual(gitea.metadata.item.forge.provider, "gitea")
+        const head = yield* headOfLog
+        for (const bad of [
+          reading({ address: "https://github.com/a/b", basedOn: 1 }),
+          { ...reading({ basedOn: 1 }), state: { value: "draft" } },
+          {
+            ...reading({ basedOn: 1 }),
+            comments: [{ ...commentBy("9"), author: { login: "x", trust: "bot" } }]
+          }
+        ]) {
+          const refused = yield* events.refreshForgeItem(bad as ForgeReading).pipe(Effect.flip)
+          assert.strictEqual(refused._tag, "StoreError")
+        }
+        assert.strictEqual(yield* headOfLog, head)
       })
     )
 

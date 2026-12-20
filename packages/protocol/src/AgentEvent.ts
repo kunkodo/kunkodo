@@ -83,16 +83,15 @@ export type ForgeAuthor = typeof ForgeAuthor.Type
 const forgeEvents = <
   Author extends Schema.Top,
   State extends Schema.Top,
-  Checks extends Schema.Top,
-  Extra extends Schema.Struct.Fields
+  Checks extends Schema.Top
 >(
   author: Author,
   state: State,
-  checks: Checks,
-  extra: Extra
+  checks: Checks
 ) => {
-  // The item, by its address, and who did it.
-  const fields = { ...extra, item: ForgeItemRef, author }
+  // The workstream of the subscription that routed it, the item, by its
+  // address, and who did it.
+  const fields = { workstreamId: WorkstreamId, item: ForgeItemRef, author }
   return [
     /** A pull request or issue was opened, closed or merged. */
     Schema.Struct({ type: Schema.Literal("forge_state_changed"), ...fields, state }),
@@ -121,24 +120,12 @@ const forgeEvents = <
   ] as const
 }
 
-// The workstream of the subscription that routed it.
-const routed = { workstreamId: WorkstreamId }
-
-const writtenForge = forgeEvents(ForgeAuthor, KnownForgeItemState, KnownForgeCheckState, routed)
-const readForge = forgeEvents(forgeAuthor(ForgeTrust), ForgeItemState, ForgeCheckState, routed)
+const writtenForge = forgeEvents(ForgeAuthor, KnownForgeItemState, KnownForgeCheckState)
+const readForge = forgeEvents(forgeAuthor(ForgeTrust), ForgeItemState, ForgeCheckState)
 
 /** A change at a forge, as the Coordinator records it. */
 export const ForgeEvent = Schema.Union(writtenForge)
 export type ForgeEvent = typeof ForgeEvent.Type
-
-/**
- * A change at a forge as the poller finds it, before it is routed: the
- * workstream is each subscription's.
- */
-export const ForgeChange = Schema.Union(
-  forgeEvents(ForgeAuthor, KnownForgeItemState, KnownForgeCheckState, {})
-)
-export type ForgeChange = typeof ForgeChange.Type
 
 /** Every event the Coordinator records: closed. */
 export const KnownAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...writtenForge])

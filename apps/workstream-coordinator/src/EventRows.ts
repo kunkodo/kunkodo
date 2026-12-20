@@ -54,7 +54,9 @@ export type SubscriptionRow = typeof SubscriptionRow.Type
 export const EventRow = Schema.Struct({ record: StoredRecord, cursor: ChangeCursor })
 export type EventRow = typeof EventRow.Type
 
-const MetadataRow = Schema.Struct({ metadata: StoredMetadata, cursor: ChangeCursor })
+/** What is kept of a forge item: its metadata as last logged, and its version. */
+const ItemRow = Schema.Struct({ metadata: StoredMetadata, version: Schema.Int })
+export type ItemRow = typeof ItemRow.Type
 
 const subscriptionColumns = (sql: SqlClient.SqlClient) =>
   sql`subscription_json AS subscription, cursor`
@@ -232,21 +234,36 @@ export const makeEventRows = (
     execute: (id) => sql`SELECT kind, workstream_id AS "workstreamId" FROM entries WHERE id = ${id}`
   })
 
-  const findMetadata = SqlSchema.findOneOption({
+  const findItem = SqlSchema.findOneOption({
     Request: Schema.String,
-    Result: MetadataRow,
+    Result: ItemRow,
     execute: (url) =>
-      sql`SELECT metadata_json AS metadata, cursor FROM forge_items WHERE url = ${url}`
+      sql`SELECT metadata_json AS metadata, version FROM forge_items WHERE url = ${url}`
   })
 
-  const upsertMetadata = SqlSchema.void({
-    Request: Schema.Struct({ url: Schema.String, metadata: StoredMetadata, cursor: ChangeCursor }),
-    execute: ({ url, metadata, cursor }) =>
+  const upsertItem = SqlSchema.void({
+    Request: Schema.Struct({
+      url: Schema.String,
+      metadata: StoredMetadata,
+      version: Schema.Int,
+      fetchedAt: Schema.Int,
+      cursor: ChangeCursor
+    }),
+    execute: ({ url, metadata, version, fetchedAt, cursor }) =>
       sql`
-        INSERT INTO forge_items (url, metadata_json, cursor) VALUES (${url}, ${metadata}, ${cursor})
+        INSERT INTO forge_items (url, metadata_json, version, fetched_at, cursor)
+        VALUES (${url}, ${metadata}, ${version}, ${fetchedAt}, ${cursor})
         ON CONFLICT (url) DO UPDATE
-        SET metadata_json = excluded.metadata_json, cursor = excluded.cursor
+        SET metadata_json = excluded.metadata_json, version = excluded.version,
+            fetched_at = excluded.fetched_at, cursor = excluded.cursor
       `
+  })
+
+  // A reading that changed nothing but when it was read: a new version only.
+  const touchItem = SqlSchema.void({
+    Request: Schema.Struct({ url: Schema.String, version: Schema.Int, fetchedAt: Schema.Int }),
+    execute: ({ url, version, fetchedAt }) =>
+      sql`UPDATE forge_items SET version = ${version}, fetched_at = ${fetchedAt} WHERE url = ${url}`
   })
 
   // Each appends its change, and returns what it holds as the log stored it:
@@ -415,23 +432,30 @@ export const makeEventRows = (
   })
 
   /**
-   * Keeps what was read of a forge item. A reading that differs from the last
-   * only in when it was read changes nothing and appends nothing: the log is
-   * not a record of polls.
+   * Keeps a reading of a forge item as its next version. Its metadata is
+   * logged only when it differs from the last but for when it was read: the
+   * log is not a record of polls.
    */
-  const keepMetadata = Effect.fnUntraced(function* (metadata: ForgeItemMetadata, now: number) {
-    const current = yield* findMetadata(metadata.item.url)
-    if (Option.isSome(current)) {
-      const { fetchedAt: _before, ...was } = current.value.metadata
-      const { fetchedAt: _now, ...is } = metadata
+  const keepItem = Effect.fnUntraced(function* (
+    metadata: ForgeItemMetadata,
+    before: ItemRow | undefined,
+    now: number
+  ) {
+    const version = (before?.version ?? 0) + 1
+    const url = metadata.item.url
+    if (before !== undefined) {
       const encode = Schema.encodeEffect(StoredMetadata)
       const same =
-        (yield* encode({ ...was, fetchedAt: 0 })) === (yield* encode({ ...is, fetchedAt: 0 }))
-      if (same) return { metadata: current.value.metadata, cursor: undefined }
+        (yield* encode({ ...before.metadata, fetchedAt: 0 })) ===
+        (yield* encode({ ...metadata, fetchedAt: 0 }))
+      if (same) {
+        yield* touchItem({ url, version, fetchedAt: metadata.fetchedAt })
+        return { metadata: before.metadata, version, cursor: undefined }
+      }
     }
     const kept = yield* logMetadata(metadata, now)
-    yield* upsertMetadata({ url: kept.metadata.item.url, ...kept })
-    return kept
+    yield* upsertItem({ url, ...kept, version, fetchedAt: metadata.fetchedAt })
+    return { ...kept, version }
   })
 
   return {
@@ -442,12 +466,12 @@ export const makeEventRows = (
     recordEvent,
     notify,
     setDelivery,
-    keepMetadata,
+    keepItem,
     findSubscription: (id: SubscriptionId) => findSubscription(id),
     findEvent: (id: EventId) => findEvent(id),
     findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(subscriberKey(sessionId)),
     findLiveOfItem,
-    findMetadata,
+    findItem,
     isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
     recordClosure: (sessionId: SessionId, closedAt: number) =>
       insertClosure({ sessionId, closedAt }),

@@ -248,15 +248,18 @@ export const migrationSteps = {
     `
     yield* sql`CREATE INDEX events_session ON events (session_id, created_cursor)`
     // Keyed by the item's address, as `recogniseForgeItem` writes it.
+    // `metadata_json` is as last logged; `version` counts the readings kept,
+    // and a reading based on another is refused; `fetched_at` is the last.
     yield* sql`
       CREATE TABLE forge_items (
         url TEXT PRIMARY KEY NOT NULL,
         metadata_json TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        fetched_at BIGINT NOT NULL,
         cursor INTEGER NOT NULL REFERENCES changes (cursor)
       )
     `
-    // The comments of an item already recorded as events, so that a refresh
-    // repeated after a lost result records none twice.
+    // The comments of an item already seen, so that each is recorded once.
     yield* sql`
       CREATE TABLE forge_comments (
         url TEXT NOT NULL,

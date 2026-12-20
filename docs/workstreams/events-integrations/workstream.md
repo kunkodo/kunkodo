@@ -60,8 +60,8 @@ Recorded as the epic goes, for the operator's review at the end:
   `tellAgent` off unless sent: 0007.
 - **Forge items and their events.** An item named by its address and followed
   from a workstream; its metadata appended only when it changes; the four forge
-  kinds, each with its author and trust; each change recorded once; the
-  `unvouchedEvent` stamp: 0008.
+  kinds, each with its author and trust; each change worked out by the store
+  from the poller's versioned reading; the `unvouchedEvent` stamp: 0008.
 
 ## Steps
 

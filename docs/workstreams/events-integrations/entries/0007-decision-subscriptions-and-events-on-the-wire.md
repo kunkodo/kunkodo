@@ -44,10 +44,11 @@ How subscriptions and events (0002, 0003) are kept and travel:
   decision its agent writes is followed by nobody. The session need not be one
   the Coordinator has seen: the Agent Manager reports the sessions that closed
   while it was away.
-- **A checker is never a subscriber.** `Subscribe` and `ListSubscriptions`
-  refuse one (`CheckerSubscriptionForbidden`). A session declared a checker
-  later, after a detach, has its subscriptions ended as `checker` in the
-  declaring transaction, and the event stream passes over its events.
+- **A checker is never a subscriber.** `Subscribe`, and the manager group's
+  `Unsubscribe` and `ListSubscriptions`, refuse one
+  (`CheckerSubscriptionForbidden`). A session declared a checker later, after a
+  detach, has its subscriptions ended as `checker` in the declaring transaction,
+  and the event stream passes over its events.
 - **Decisions from before subscriptions.** Migration `0004_events` has each
   agent session follow the decisions it had written, a row and a change with its
   full state each, as if it had written them now.

@@ -36,28 +36,43 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   to the item from that workstream: a session moved to another one and following
   the same item there has a second subscription, whose events name the new
   workstream.
+- **The poller hands the store a reading, not changes.** One reading of one
+  item: its address; its title; its state, head sha and combined checks, each
+  with who last changed it where the forge says (who merged or closed it, the
+  pusher, the check's app); the comments it saw, each with its author; when it
+  was read; and `basedOn`, the version of the stored reading the poller last
+  saw, or null for a first one. Every author's trust is worked out by the poller
+  from the provider's data (0005); the reading is closed, and the store decodes
+  it before anything is written.
+- **The store works out the rest, in one transaction.** It reads the item from
+  the address (`forgeItemRefOf`), and every author's provider is the item's, so
+  nothing the poller sends can name another item. It refuses a reading whose
+  `basedOn` is not the stored reading's version (`StaleForgeReading`, which the
+  poller answers by reading again) and writes nothing; each reading it keeps is
+  the next version. It compares the reading with the one kept: one event for the
+  state if it changed, one for the head, one for the checks (or the head they
+  are for), and one per comment whose id it has not seen (`forge_comments`). A
+  first reading is the baseline and records no event: what an item was before it
+  was read is not news.
 - **What is known of an item** is
   `{ item, title?, state?, headSha?, checks?, fetchedAt }`, kept in
-  `forge_items` and carried by a `forge_item` change. A reading that differs
-  from the last only in `fetchedAt` changes nothing and appends nothing; how
-  long ago each host was polled is the Integrations page's to show.
+  `forge_items` and carried by a `forge_item` change, appended only when it
+  differs from the last but for `fetchedAt`; how long ago each host was polled
+  is the Integrations page's to show.
 - **The forge events:** `forge_state_changed` (`state`: open, closed, merged),
   `forge_comment_added` (`commentId`, `commentUrl?`, `body`),
   `forge_commits_pushed` (`headSha`) and `forge_checks_changed` (`headSha?`,
   `checks`: pending, success, failure, error). Each has the item, the workstream
   of the subscription that routed it, and its author,
-  `{ provider, login, trust }`, as 0005 asks of every outside event: whoever
-  merged or closed the item, pushed, or the check's app. `login` is null only
-  when the forge names no one, and then `trust` is `unvouched`. The poller's
-  changes are checked against the closed form before anything is written, and a
-  refresh of one item records only changes that name it. Read open in kind,
-  trust, state and checks, so an older Agent Manager's stream does not fail on a
-  later value.
-- **Each change once.** A comment is recorded once per item (`forge_comments`,
-  written with its events); a state, a head or checks are recorded when they
-  differ from the last reading kept. So a refresh repeated after a lost result
-  records nothing again, and a new comment on an unchanged item still records
-  its event.
+  `{ provider, login, trust }`, as 0005 asks of every outside event: the actor
+  the reading names, or, where the forge names none, `login: null` and
+  `unvouched`. Read open in kind, trust, state and checks, so an older Agent
+  Manager's stream does not fail on a later value.
+- **Each change once, never backwards.** A reading repeated after a lost result
+  is based on a version that is no longer kept, and is refused; read again, it
+  differs from the one kept in nothing. A delayed reading cannot put an older
+  state back over a newer one. A comment twice in one reading, or in two, is one
+  event.
 - **The stamp that flags a decision** is `unvouchedEvent: true` on the entry's
   `session` (`EntrySessionStamp`), beside the turn the Agent Manager already
   stamps. `deriveDecisionStates` raises `unvouched_event` for a decision by
@@ -76,8 +91,15 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   does not name is said so, as unvouched.
 - **Following an item once per session, whatever the workstream.** A session
   moved to another workstream would be told of the item under the old one.
-- **Recording every change the poller hands over.** A refresh repeated after a
-  lost result would tell the agent twice.
+- **The poller handing over a list of changes,** with the reading they came
+  from. Each change named its item again, in structured fields and an address
+  that could disagree; the same change could be listed twice in one refresh,
+  each compared with the same reading before it; and a delayed retry put an
+  older reading back over a newer one and told the agent again. Every check
+  added for these is a rule the store would have to keep in step with the
+  poller; a reading the store compares itself has none of them to break.
+- **Events for a first reading.** Every comment of an old pull request would
+  reach the agent the first time anyone followed it.
 - **The stamp as a list of the turn's events.** The fold needs one fact, and the
   event ids are on the turn's prompts already.
 - **Appending every reading.** One poll a minute of a handful of items would

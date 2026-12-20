@@ -203,7 +203,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     ])
   }),
   // Ends one of the session's own subscriptions. One ended already answers as
-  // it is.
+  // it is. A checker has none, and is refused.
   Rpc.make("Unsubscribe", {
     payload: {
       sessionId: SessionId,
@@ -211,7 +211,12 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
-    error: Schema.Union([SubscriptionNotFound, IdempotencyKeyReused, StoreError])
+    error: Schema.Union([
+      CheckerSubscriptionForbidden,
+      SubscriptionNotFound,
+      IdempotencyKeyReused,
+      StoreError
+    ])
   }),
   // The session's live subscriptions, oldest first. A checker has none, and
   // is refused.

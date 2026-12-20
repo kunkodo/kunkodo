@@ -59,8 +59,11 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         Effect.map(store.findSessionWorkstream(sessionId), (workstream) => ({ workstream })),
       Subscribe: ({ sessionId, target, idempotencyKey }) =>
         events.subscribe(engineerKey(idempotencyKey), { sessionId, target, createdBy: engineer }),
+      // Only a session named is refused as a checker: the engineer names none.
       Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
-        events.unsubscribe(engineerKey(idempotencyKey), subscriptionId),
+        events
+          .unsubscribe(engineerKey(idempotencyKey), subscriptionId)
+          .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
       DismissEvent: ({ eventId, idempotencyKey }) =>
         events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
       ReadChanges: ({ limit, ...range }) =>
