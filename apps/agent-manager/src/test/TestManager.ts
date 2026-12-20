@@ -1,6 +1,7 @@
 // Test support for the session manager: the real stores on a temporary data
 // directory, with fake agents and checkouts. Only the tests import this.
 import {
+  type AgentKind,
   MessageId,
   type PermissionOutcome,
   type Prompt,
@@ -39,13 +40,16 @@ const Settings = Layer.succeed(
 export const testMcpUrl = "http://127.0.0.1:9/mcp"
 
 // Claude alone, so that Codex is a kind without a driver.
-const Fakes = Layer.mergeAll(
-  Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
-  Layer.effect(SessionCheckouts, FakeCheckouts),
-  Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
-  FakeSnapshots,
-  Settings
-).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layer, FakeCheckouts.layer)))
+const fakesFor = (kind: AgentKind) =>
+  Layer.mergeAll(
+    Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
+    Layer.effect(SessionCheckouts, FakeCheckouts),
+    Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
+    FakeSnapshots,
+    Settings
+  ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layerTest(kind), FakeCheckouts.layer)))
+
+const Fakes = fakesFor("claude")
 
 const Manager = SessionManager.layerNoDeps.pipe(Layer.provideMerge(UpdateFeed.layer))
 
@@ -93,12 +97,13 @@ export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
 export const managerAt = <E = never>(
   dataDir: string,
   prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
-  coordinator = fakeCoordinator()
+  coordinator = fakeCoordinator(),
+  kind: AgentKind = "claude"
 ) =>
   Manager.pipe(
     Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
-    Layer.provideMerge(Fakes),
+    Layer.provideMerge(fakesFor(kind)),
     Layer.provideMerge(storesAt(dataDir))
   )
 

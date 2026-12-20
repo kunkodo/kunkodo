@@ -60,7 +60,8 @@ const everyMigration = [
   { migration_id: 9, name: "session_creation" },
   { migration_id: 10, name: "mcp_tokens" },
   { migration_id: 11, name: "checker" },
-  { migration_id: 12, name: "coordinator_events" }
+  { migration_id: 12, name: "coordinator_events" },
+  { migration_id: 13, name: "coordinator_closures" }
 ]
 
 describe("Agent Manager database", () => {

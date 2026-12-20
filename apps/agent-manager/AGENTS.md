@@ -159,7 +159,7 @@ its client (client decision 0002). Settings come from `Config`
     many of its prompts were dispatched). For a decision write it reads the turn
     and the trust of the dispatched prompt together.
   - `CoordinatorEventStore`: the cursor of the last event handled from the
-    Coordinator, and the closed session ids for reconciling subscriptions.
+    Coordinator, and closure acknowledgements for reconciling subscriptions.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
     off), snapshots of each session's folder at its start and at checked turn
     boundaries, and what each checker session was given (`checker_runs`, written
@@ -291,14 +291,15 @@ its client (client decision 0002). Settings come from `Config`
     preceding checker to close. A restart watches open checkers again.
 - **Events** (`src/CoordinatorEvents.ts`, events-integrations 0003, 0009): a
   scoped reader connects to the Coordinator's `Events` stream and reconnects
-  from its SQLite cursor with capped exponential back-off. It advances after the
-  Coordinator confirms a delivery report, or past an event it leaves pending
-  because it cannot handle it here. The prompt is accepted once per event id. A
-  busy session queues it, an idle one resumes, and a closed one is reported
-  undelivered. A newer event kind or an unknown session stays pending in the
-  Coordinator. Checkers receive no events. Closing a session schedules
-  subscription cleanup, and reconnecting schedules it for every closed session.
-  Cleanup retries in the background.
+  from its SQLite cursor with capped exponential back-off that resets on
+  connect. It advances after the Coordinator confirms a delivery report, or past
+  an event it leaves pending because it cannot handle it here. The prompt is
+  accepted once per event id. A busy session queues it, an idle one resumes, and
+  a closed one is reported undelivered. A newer event kind or an unknown session
+  stays pending in the Coordinator. Checkers receive no events. Closing a
+  session schedules subscription cleanup, and reconnecting retries unconfirmed
+  closures using the stream connection. Cleanup retries in the background.
+  Cancel preserves queued events, and close drops them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
     full body and showing the forge item's URL, author and trust. The prompt's
     origin carries the event for the transcript. A decision written in a turn
@@ -591,7 +592,8 @@ its client (client decision 0002). Settings come from `Config`
     runner lets a running turn end, ends the process as when it is idle, and
     opens the next one when a prompt waits. No prompt is dispatched while the
     agent takes a config (`starting`), since that may retire it.
-  - Prompts that a cancel or a close could not drop are held until it can, or
+  - Cancel drops the engineer's queued prompts and keeps queued events. Close
+    drops both. Prompts that could not be dropped are held until they can be, or
     until the user sends another.
   - `requires_action` lasts from the first pending permission or question to the
     last answer or withdrawal. Cancel, close and turn end cancel both. Never

@@ -1,7 +1,10 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
+  type AgentEvent,
   type DeliveryOutcome,
+  EntryId,
+  EventDeliveryConflict,
   type EventEnvelope,
   EventId,
   forgeItemRefOf,
@@ -9,12 +12,14 @@ import {
   StoreError,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Queue, Stream } from "effect"
+import { Effect, Fiber, Queue, Stream } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { eventTrustRule } from "./AgentMcp.ts"
 import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { SessionManager } from "./SessionManager.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { ended, logged, managerAt, newSession, quiet, startTurn, text } from "./test/TestManager.ts"
 import { tempDataDir } from "./test/TestStores.ts"
@@ -32,12 +37,16 @@ const comment = {
   body: "Consider the change."
 } as const
 
-const event = (cursor: number, sessionId: SessionId): EventEnvelope => ({
+const event = (
+  cursor: number,
+  sessionId: SessionId,
+  payload: AgentEvent = comment
+): EventEnvelope => ({
   cursor,
   record: {
     id: EventId.make(`01a28d6d-51b4-7691-9683-${String(cursor).padStart(12, "0")}`),
     sessionId,
-    event: comment,
+    event: payload,
     delivery: { type: "pending" },
     createdAt: 100
   }
@@ -186,4 +195,211 @@ it.effect(
         assert.strictEqual(yield* (yield* CoordinatorEventStore).cursor, 1)
       }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer))
+)
+
+const decision = {
+  type: "decision_disputed",
+  workstreamId,
+  decisionId: EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa"),
+  author: { type: "person", name: "Engineer" },
+  reason: "Consider the review."
+} as const
+
+it.effect("flags a future trust level and trusts engineer and vouched events", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const tokens = yield* McpTokens
+      const { id } = yield* newSession()
+      for (const trust of ["future_level", "engineer", "vouched"]) {
+        const sent = yield* manager.sendEvent(
+          id,
+          { ...comment, author: { ...comment.author, trust } },
+          trust
+        )
+        const agent = driver.sessions[0] ?? (yield* driver.nextSession)
+        assert.strictEqual((yield* agent.nextTurn).messageId, sent.messageId)
+        assert.strictEqual(
+          (yield* tokens.decisionTurn(id)).unvouchedEvent,
+          trust === "future_level",
+          trust
+        )
+        agent.emit(ended)
+      }
+    }).pipe(Effect.provide(managerAt(dataDir)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("starts each reconnect delay at one second after a healthy connection", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    const disconnect = yield* Queue.unbounded<void>()
+    let connections = 0
+    const coordinator = fakeCoordinator(undefined, {
+      Events: () =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            connections++
+            yield* Queue.take(disconnect)
+            return Stream.empty
+          })
+        )
+    })
+    yield* Effect.gen(function* () {
+      yield* quiet
+      assert.strictEqual(connections, 1)
+      for (const expected of [2, 3]) {
+        yield* Queue.offer(disconnect, undefined)
+        yield* TestClock.adjust("999 millis")
+        assert.strictEqual(connections, expected - 1)
+        yield* TestClock.adjust("1 millis")
+        assert.strictEqual(connections, expected)
+      }
+    }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect(
+  "passes over a corrupt session and an unknown kind, then checkpoints a delivery conflict",
+  () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const incoming = yield* Queue.unbounded<EventEnvelope>()
+      const reported = yield* Queue.unbounded<string>()
+      const coordinator = fakeCoordinator(undefined, {
+        Events: () => Stream.fromQueue(incoming),
+        ReportEventDelivery: ({ eventId }) =>
+          Effect.gen(function* () {
+            yield* Queue.offer(reported, eventId)
+            return yield* new EventDeliveryConflict({ eventId, delivery: "dismissed" })
+          })
+      })
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const store = yield* CoordinatorEventStore
+        const driver = yield* FakeDriver
+        const corrupt = yield* newSession()
+        const good = yield* newSession()
+        yield* sql`UPDATE sessions SET config = '{}' WHERE id = ${corrupt.id}`
+        const final = event(3, good.id, decision)
+        yield* Queue.offerAll(incoming, [
+          event(1, corrupt.id),
+          event(2, good.id, { type: "unknown", raw: { type: "future_event" } }),
+          final
+        ])
+        yield* quiet
+        assert.strictEqual(yield* store.cursor, 3)
+        assert.strictEqual(yield* Queue.take(reported), final.record.id)
+        assert.strictEqual(yield* Queue.size(reported), 0)
+        const run = yield* driver.nextSession
+        assert.isUndefined((yield* run.nextTurn).context)
+        assert.strictEqual(run.turns.length, 1)
+      }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+)
+
+for (const kind of ["claude", "codex"] as const) {
+  it.effect(`keeps a queued event through cancel on the ${kind} session path`, () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const { id } = yield* newSession({ agent: kind })
+        const runner = yield* startTurn(id)
+        const sent = yield* manager.sendEvent(id, decision, "queued-event")
+        yield* manager.prompt(id, text("waiting engineer prompt"))
+        yield* manager.cancel(id)
+        yield* quiet
+        assert.deepStrictEqual(
+          runner.turns.slice(1).map(({ messageId }) => messageId),
+          [sent.messageId]
+        )
+      }).pipe(Effect.provide(managerAt(dataDir, undefined, undefined, kind)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+}
+
+it.effect("waits for a close to commit before reporting its event undelivered", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    const incoming = yield* Queue.unbounded<EventEnvelope>()
+    const reports = yield* Queue.unbounded<DeliveryOutcome>()
+    let pending: EventEnvelope | undefined
+    const coordinator = fakeCoordinator(undefined, {
+      Events: () => (pending === undefined ? Stream.fromQueue(incoming) : Stream.make(pending)),
+      ReportEventDelivery: ({ sessionId, outcome }) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(reports, outcome)
+          return {
+            record: { ...event(1, sessionId).record, delivery: { ...outcome, at: 100 } },
+            cursor: 2
+          }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const store = yield* CoordinatorEventStore
+      const { id } = yield* newSession()
+      const agent = yield* startTurn(id)
+      driver.ignoreInterrupt = true
+      const closing = yield* manager.close(id).pipe(Effect.forkChild)
+      yield* quiet
+      assert.strictEqual(agent.interrupts, 1)
+      assert.isUndefined((yield* manager.get(id)).closedAt)
+      pending = event(1, id)
+      yield* Queue.offer(incoming, pending)
+      yield* quiet
+      assert.strictEqual(yield* Queue.size(reports), 0)
+      assert.strictEqual(yield* store.cursor, 0)
+      agent.emit({ type: "turn_ended", stopReason: "cancelled" })
+      assert.isDefined((yield* Fiber.join(closing)).closedAt)
+      yield* TestClock.adjust("1 second")
+      assert.deepStrictEqual(yield* Queue.take(reports), {
+        type: "undelivered",
+        reason: "session_closed"
+      })
+    }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("remembers which closures were confirmed across reconnects and restarts", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    const disconnect = yield* Queue.unbounded<void>()
+    let connections = 0
+    const reports: Array<SessionId> = []
+    const coordinator = fakeCoordinator(undefined, {
+      Events: () =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            connections++
+            yield* Queue.take(disconnect)
+            return Stream.empty
+          })
+        ),
+      EndSessionSubscriptions: ({ sessionId }) =>
+        Effect.sync(() => {
+          reports.push(sessionId)
+          return { subscriptions: [], cursor: null }
+        })
+    })
+    const closed = yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const { id } = yield* newSession()
+      yield* manager.close(id)
+      yield* quiet
+      assert.deepStrictEqual(reports, [id])
+      yield* Queue.offer(disconnect, undefined)
+      yield* TestClock.adjust("1 second")
+      yield* quiet
+      assert.strictEqual(connections, 2)
+      assert.deepStrictEqual(reports, [id])
+      return id
+    }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+    yield* quiet.pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+    assert.deepStrictEqual(reports, [closed])
+  }).pipe(Effect.provide(NodeServices.layer))
 )

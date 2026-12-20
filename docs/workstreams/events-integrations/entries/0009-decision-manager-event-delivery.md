@@ -4,6 +4,12 @@ kind: decision
 workstream: 01a29450-409e-7239-9411-d3d4d6beb42e
 created: 2026-12-20T18:11:31Z
 author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 72e062a6-961b-488b-9789-168d5b0062c7,
+    thread: "mcp:launch:f3e1cb91f49a3bae371788e4672a012ef20c63752fedc0d00c4556283700aeed",
+    turn: 5
+  }
 authority: own-call
 needs_review: true
 supersedes: []
@@ -15,20 +21,32 @@ links:
 
 ## Choice
 
-- Keep one scoped stream with capped exponential back-off. Reuse the prompt
-  log's event keys with the Coordinator event id. Advance the local cursor after
-  the Coordinator confirms a report, including when it already holds a terminal
-  outcome. For an unknown session, a checker or an unfamiliar event kind,
-  advance the local cursor and leave the record pending there.
-- Reconcile all locally closed session ids on connection, including ids from
-  before the upgrade. A new close schedules the same idempotent RPC, with
-  independent retries and bounded simultaneous calls.
+- Keep one scoped stream with capped exponential back-off that resets on
+  connection. Reuse the prompt log's event keys with the Coordinator event id.
+  Advance the local cursor after the Coordinator confirms a report, including
+  when it already holds a terminal outcome. For an unknown session, a checker,
+  an unfamiliar event kind, or a local store error accepting the prompt, advance
+  the cursor and leave the record pending there. Warn with the event id and
+  cursor when a local store error prevents acceptance or a report repeatedly
+  fails. Retry delivery of an event for a session still closing until its final
+  state is known.
+- Cancelling a turn keeps queued event prompts so they can run next. Closing the
+  session still drops them. A prior delivery report means the prompt reached the
+  durable queue, so it stays delivered even if close drops it before the agent
+  reads it.
+- Reconcile unconfirmed local closures on connection, including ids from before
+  the upgrade. Use the stream connection for the first attempt in each batch. A
+  new close schedules the same idempotent RPC, with independent retries and
+  bounded simultaneous calls. Mark the closure locally after the Coordinator
+  confirms it.
 - The subscribe tool takes a key for each intentional subscribe. To follow an
   item again after removing it, give a fresh key. Unsubscribe can derive a key
   from the subscription id, which is never reused.
-- Use the dispatched prompt's origin for the decision stamp. Also send the
-  current trust rule in the Manager's own turn context for forge events, so an
-  older Codex thread has it when it resumes.
+- Use the dispatched prompt's origin for the decision stamp. Only engineer and
+  vouched forge authors are trusted, including when a newer Coordinator supplies
+  an unfamiliar level. Also send the current trust rule in the Manager's own
+  turn context for forge events, so an older Codex thread has it when it
+  resumes.
 
 ## Options rejected
 

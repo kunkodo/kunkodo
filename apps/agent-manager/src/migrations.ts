@@ -282,5 +282,18 @@ export const migrations = Migrator.fromRecord({
       ) STRICT
     `
     yield* sql`INSERT INTO coordinator_events (id, cursor) VALUES (1, 0)`
+  }),
+
+  // Closed sessions are pending until the Coordinator confirms their closure.
+  "0013_coordinator_closures": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      ALTER TABLE sessions ADD COLUMN closure_reported INTEGER NOT NULL DEFAULT 0
+        CHECK (closure_reported IN (0, 1))
+    `
+    yield* sql`
+      CREATE INDEX sessions_pending_closure ON sessions (id)
+        WHERE closed_at IS NOT NULL AND closure_reported = 0
+    `
   })
 })

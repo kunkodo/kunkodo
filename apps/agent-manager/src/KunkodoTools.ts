@@ -493,7 +493,9 @@ const explain =
         return told(`There is no workstream with the id ${error.workstreamId}.`)
       case "SessionNotAttached":
         return told(
-          "This session is in no workstream, so nothing was written. That may be the engineer's choice: use create_workstream only if they ask for a workstream or have already said to. The engineer can also put the session in one."
+          subscription
+            ? "This session is in no workstream and cannot follow an item. The engineer can put the session in a workstream."
+            : "This session is in no workstream, so nothing was written. That may be the engineer's choice: use create_workstream only if they ask for a workstream or have already said to. The engineer can also put the session in one."
         )
       case "NotSessionWorkstream":
         return told(
@@ -517,7 +519,7 @@ const explain =
         return told("Only a checker session writes checks.")
       case "InvalidDecisionReference":
         return told(
-          `The entry ${error.entryId} ${referenceProblems[error.problem]}. ${subscription ? "Follow a decision in this session’s workstream." : "A decision supersedes only earlier decisions of the same workstream."}`
+          `The entry ${error.entryId} ${referenceProblems[error.problem]}. ${subscription ? "Follow a decision in this session's workstream." : "A decision supersedes only earlier decisions of the same workstream."}`
         )
       case "InvalidDecisionSourceTrust":
         return told(error.message)

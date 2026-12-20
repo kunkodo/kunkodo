@@ -53,7 +53,7 @@ export const fakeCoordinator = (
         events: (afterCursor, connected) =>
           handlers.Events === undefined
             ? Stream.never
-            : Stream.unwrap(Effect.as(connected, client.Events({ afterCursor })))
+            : Stream.unwrap(Effect.as(connected(client), client.Events({ afterCursor })))
       })
     })
   )

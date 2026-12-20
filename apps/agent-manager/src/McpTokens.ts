@@ -173,7 +173,8 @@ export class McpTokens extends Context.Service<
               event !== undefined &&
               "author" in event &&
               "trust" in event.author &&
-              event.author.trust === "unvouched"
+              event.author.trust !== "engineer" &&
+              event.author.trust !== "vouched"
           }
         },
         Effect.catchTag("NoSuchElementError", Effect.die),

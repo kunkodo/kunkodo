@@ -69,7 +69,7 @@ export class CoordinatorConnection extends Context.Service<
     /** Holds one connection for the stream. Its reader owns reconnection. */
     events(
       afterCursor: number,
-      connected: Effect.Effect<void, StoreError>
+      connected: (client: ManagerClient) => Effect.Effect<void, StoreError>
     ): Stream.Stream<
       EventEnvelope,
       CoordinatorConnectionError | RpcClientError.RpcClientError | StoreError
@@ -222,7 +222,7 @@ export class CoordinatorConnection extends Context.Service<
                   orElse: () => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
                 })
               )
-              yield* connected
+              yield* connected(client)
               return client.Events({ afterCursor })
             }).pipe(Effect.provide(context))
           )

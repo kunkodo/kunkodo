@@ -229,12 +229,15 @@ export class UpdateLog extends Context.Service<
      */
     dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
     /**
-     * Drops every undispatched prompt of the session and logs a notice saying
+     * Drops undispatched prompts of the session and logs a notice saying
      * how many. A cancel or a close calls it before it interrupts the turn,
      * or the turn's end would start the next prompt. `SessionStore.close` does
      * the same itself, but by then that is too late.
      */
-    dropUndispatched(sessionId: SessionId): Effect.Effect<DroppedPrompts, StoreError>
+    dropUndispatched(
+      sessionId: SessionId,
+      includeEvents?: boolean
+    ): Effect.Effect<DroppedPrompts, StoreError>
     /**
      * Up to `limit` updates with a cursor greater than `afterCursor` (default 0),
      * in cursor order. A session with no updates, or no such session, gives
@@ -488,8 +491,8 @@ export class UpdateLog extends Context.Service<
       )
 
       const dropUndispatched = Effect.fn("UpdateLog.dropUndispatched")(
-        function* (sessionId: SessionId) {
-          return yield* log.dropPrompts(sessionId, yield* Clock.currentTimeMillis)
+        function* (sessionId: SessionId, includeEvents?: boolean) {
+          return yield* log.dropPrompts(sessionId, yield* Clock.currentTimeMillis, includeEvents)
         },
         committed,
         Effect.catchTags(storeFailures("UpdateLog.dropUndispatched"))

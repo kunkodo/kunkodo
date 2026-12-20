@@ -105,6 +105,13 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 
 ## Backlog
 
+- Tie the Agent Manager's event cursor and closure acknowledgements to the
+  Coordinator's log. A Coordinator reset can restart the log below the saved
+  cursor and lose its closure records.
+- A close drops queued events even after the Coordinator records them as
+  delivered. The notification records acceptance into the queue, and there is no
+  record of whether the agent received it before close.
+
 ## Left to later epics
 
 - **Epic 5b:** evidence on a decision (the commits, diff hunks and test runs of

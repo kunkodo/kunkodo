@@ -9,6 +9,7 @@ import {
   SubscriptionNotFound,
   type SessionWorkstreamStart,
   NotSessionWorkstream,
+  SessionClosed,
   SessionId,
   SessionNotAttached,
   type Workstream,
@@ -263,6 +264,48 @@ describe("Kunkodo's MCP tools", () => {
         assert.isTrue(absent.isError)
         assert.include(textOf(absent), "This session has no subscription with that id")
       })
+  )
+
+  it.effect("explains a refused subscribe and rejects a malformed forge URL before the RPC", () =>
+    Effect.gen(function* () {
+      const valid = {
+        target: {
+          type: "forge_item",
+          workstreamId: other,
+          url: "https://github.com/team/app/issues/1"
+        },
+        idempotencyKey: "follow"
+      }
+      for (const [error, expected] of [
+        [
+          new NotSessionWorkstream({ sessionId, workstreamId: other, current: own }),
+          `in the workstream ${own}, not ${other}`
+        ],
+        [
+          new SessionNotAttached({ sessionId }),
+          "This session is in no workstream and cannot follow an item"
+        ],
+        [new SessionClosed({ sessionId }), "This session is closed and cannot follow an item"]
+      ] as const) {
+        const mcp = yield* client({ Subscribe: () => Effect.fail(error) })
+        const refused = yield* mcp.callTool({ name: "subscribe", arguments: valid })
+        assert.isTrue(refused.isError)
+        assert.include(textOf(refused), expected)
+      }
+      const mcp = yield* client({
+        Subscribe: () => Effect.die("Malformed URL reached the Coordinator")
+      })
+      const malformed = yield* mcp
+        .callTool({
+          name: "subscribe",
+          arguments: { ...valid, target: { ...valid.target, url: "https://github.com/team/app" } }
+        })
+        .pipe(Effect.flip)
+      assert.include(
+        malformed.message,
+        "Expected the address of a pull request, issue or commit at GitHub or a Gitea"
+      )
+    })
   )
 
   it.effect("stamps only decision writes after an unvouched event", () =>
@@ -761,6 +804,11 @@ describe("Kunkodo's MCP tools", () => {
         .callTool({ name: "write_note", arguments: { workstreamId: own, text: "No" } })
         .pipe(Effect.flip)
       assert.match(write.message, /not found/i)
+
+      for (const name of ["subscribe", "unsubscribe", "list_subscriptions"]) {
+        const hidden = yield* checker.callTool({ name, arguments: {} }).pipe(Effect.flip)
+        assert.match(hidden.message, /not found/i)
+      }
 
       const ordinary = yield* client(undefined)
       const check = yield* ordinary
