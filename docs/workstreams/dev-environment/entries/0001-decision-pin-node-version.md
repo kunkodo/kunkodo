@@ -32,9 +32,9 @@ The pin moves forward by hand, like every other version in the repository.
   it. In an agent's container, mise picked 24.22.3, which is below `engines`'
   `>=24.23`, so the repository's own version file chose a Node the repository
   refuses.
-- **Pinning `24.23.0`, the oldest release `engines` allows.** It would match
-  the floor exactly, but nothing needs the oldest release, and a newer 24.x
-  carries its fixes.
+- **Pinning `24.23.0`, the oldest release `engines` allows.** It would match the
+  floor exactly, but nothing needs the oldest release, and a newer 24.x carries
+  its fixes.
 - **A range such as `>=24.23`.** It would fix the bad pick, but each machine
   could still use a different release, whatever it had installed. An exact
   version is the same everywhere.

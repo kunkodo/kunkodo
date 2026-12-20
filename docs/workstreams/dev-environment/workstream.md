@@ -13,14 +13,13 @@ What a fresh machine, or an agent's fresh worktree, needs before it can develop
 Kunkodo in full: install, typecheck, lint, the unit, Storybook and end-to-end
 tests, the build and the desktop package.
 
-It started from a check that an agent in a Linux container could do all of
-that. It could, with a newer Node and with Electron's sandbox turned off.
+It started from a check that an agent in a Linux container could do all of that.
+It could, with a newer Node and with Electron's sandbox turned off.
 
 Settled so far:
 
-- **Node.** `.node-version` pins an exact 24.x release that satisfies
-  `engines`. This replaces only the `.node-version` line of 0025 in
-  repo-scaffolding: 0001.
+- **Node.** `.node-version` pins an exact 24.x release that satisfies `engines`.
+  This replaces only the `.node-version` line of 0025 in repo-scaffolding: 0001.
 
 Still open:
 
