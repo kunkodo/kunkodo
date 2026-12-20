@@ -279,6 +279,9 @@ export class Integrations extends Context.Service<
       const pollHost = Effect.fnUntraced(function* (stored: StoredForgeToken) {
         const meter = meterOf(stored.key)
         const connection = yield* provider.connect(stored, meter)
+        // In place of another poller: not before its next round was due.
+        const due = meter.nextPollAt() - (yield* Clock.currentTimeMillis)
+        if (due > 0) yield* Effect.sleep(Duration.millis(due))
         while (true) {
           const wait = yield* pollRound(stored.key, connection, meter).pipe(
             Effect.catchCause((cause) => {
@@ -299,6 +302,7 @@ export class Integrations extends Context.Service<
               })
             })
           )
+          meter.pollAgainAt((yield* Clock.currentTimeMillis) + wait)
           yield* Effect.sleep(Duration.millis(wait))
         }
       })

@@ -192,6 +192,14 @@ const author = (login: string | null, trust: string) => ({ provider: "github", l
 
 const repoName = "kunkodo/kunkodo"
 
+/** A Gitea comment, as its API answers one. */
+const said = (id: number) => ({
+  id,
+  user: { login: "someone", id: 500 + id },
+  body: `${id}.`,
+  created_at: new Date(1000).toISOString()
+})
+
 const comment = (id: number) => ({ id, login: "someone", body: `${id}.`, createdAt: 1000 })
 const repoApi = `${githubApi}/repos/${repoName}`
 
@@ -1091,7 +1099,7 @@ describe("Integrations", () => {
         const timedOut = yield* nextRound(h, github, Duration.seconds(30))
         assert.deepStrictEqual(timedOut.status, {
           type: "failing",
-          reason: "GitHub did not answer in time"
+          reason: "GitHub did not finish its answer for pull request kunkodo/kunkodo#8"
         })
         setGitHubPull(h.forge, pull())
         assert.deepStrictEqual((yield* nextRound(h)).status, { type: "ok" })
@@ -1265,6 +1273,155 @@ describe("Integrations", () => {
         for (const line of h.logs) assert.notInclude(line, "secondary rate limit")
         const after = yield* nextRound(h, github, Duration.minutes(2))
         assert.deepStrictEqual(after.status, { type: "ok" })
+      })
+    )
+  })
+
+  describe("final fixes", () => {
+    it.effect("sends one request at a time to a host, the token's check included", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.forge.tokens.set("second-token", { login: "ada", id: 1 })
+        yield* setToken(h)
+        yield* roundEnded(h)
+        yield* TestClock.adjust(Duration.seconds(50))
+        h.forge.state.mostInFlight = 0
+        // The check of a new token answers late, across the round due at 60 s.
+        h.forge.state.before = (requested) =>
+          requested.endsWith("/user") ? Effect.sleep(Duration.seconds(20)) : Effect.void
+        const setting = yield* Effect.forkChild(setToken(h, github, "second-token"), {
+          startImmediately: true
+        })
+        yield* TestClock.adjust(Duration.seconds(10))
+        yield* TestClock.adjust(Duration.seconds(10))
+        yield* Fiber.join(setting)
+        // Headers are applied in the order the requests were sent.
+        assert.strictEqual(h.forge.state.mostInFlight, 1)
+      })
+    )
+
+    it.effect("reads every page of a Gitea item's comments, never from the cache", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        h.forge.tokens.set("gitea-token", { login: "ada", id: 1 })
+        const url = `https://${giteaHost}/team/app/issues/5`
+        const first = `${giteaApi(giteaHost)}/repos/team/app/issues/5/comments`
+        yield* following(h, url)
+        setGiteaItem(h.forge, { host: giteaHost, repo: "team/app", number: 5 })
+        h.forge.answers.set(first, { body: [said(1)], headers: { "x-total-count": "1" } })
+        yield* setToken(h, gitea, "gitea-token")
+        yield* roundEnded(h, gitea)
+        const head = yield* headOf(h)
+        // The first page is as it was; the list has a second now.
+        h.forge.answers.set(first, {
+          body: [said(1)],
+          headers: { "x-total-count": "2", link: `<${first}?page=2>; rel="next"` }
+        })
+        h.forge.answers.set(`${first}?page=2`, {
+          body: [said(2)],
+          headers: { "x-total-count": "2" }
+        })
+        yield* nextRound(h, gitea)
+        const told = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_comment_added" ? [event.commentId] : []
+        )
+        assert.deepStrictEqual(told, ["2"])
+      })
+    )
+
+    it.effect("reads the next item when one item's answer never finishes", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        // Followed first, so it is read first; the other is linked.
+        const { sessionId, workstreamId } = yield* following(h, pullUrl(repoName, 8))
+        yield* h.store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 1 },
+          agent: "Claude",
+          workstreamId,
+          body: {
+            type: "decision",
+            choice: "Use it.",
+            optionsRejected: "",
+            rationale: "It fits.",
+            authority: "own-call",
+            needsReview: false,
+            supersedes: [],
+            links: [makeLink({ target: pullUrl(repoName, 9) })]
+          } satisfies AgentEntryInput
+        })
+        setGitHubPull(h.forge, pull())
+        setGitHubPull(h.forge, pull({ number: 9 }))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        h.forge.answers.set(`${repoApi}/issues/8`, { hangs: true, body: {} })
+        setGitHubPull(
+          h.forge,
+          pull({ number: 9, state: "closed", closedBy: { login: "opener", id: 50 } })
+        )
+        yield* TestClock.adjust(interval)
+        const polled = yield* nextRound(h, github, Duration.seconds(30))
+        assert.deepStrictEqual(polled.status, {
+          type: "failing",
+          reason: "GitHub did not finish its answer for kunkodo/kunkodo#8"
+        })
+        // Linked, not followed: its reading is kept, with no one to tell.
+        assert.strictEqual(
+          (yield* h.events.readForgeItem(pullUrl(repoName, 9)))?.metadata.state,
+          "closed"
+        )
+      })
+    )
+
+    it.effect("takes the author's role for their own merge", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        const self = { login: "member", id: 60 }
+        setGitHubPull(h.forge, pull({ author: self, association: "MEMBER" }))
+        // The collaborator check cannot tell.
+        h.forge.answers.set(`${repoApi}/collaborators/member`, { status: 403, body: {} })
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubPull(
+          h.forge,
+          pull({
+            author: self,
+            association: "MEMBER",
+            state: "closed",
+            merged: true,
+            mergedBy: self,
+            closedBy: self
+          })
+        )
+        h.forge.answers.set(`${repoApi}/collaborators/member`, { status: 403, body: {} })
+        yield* nextRound(h)
+        const merged = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_state_changed"
+            ? [[event.state, event.author.login, event.author.trust]]
+            : []
+        )
+        assert.deepStrictEqual(merged, [["merged", "member", "vouched"]])
+      })
+    )
+
+    it.effect("keeps the forge's poll interval when a token is saved again", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.forge.state.pollInterval = 300
+        yield* setToken(h)
+        yield* roundEnded(h)
+        yield* TestClock.adjust(Duration.seconds(1))
+        yield* setToken(h)
+        const from = h.forge.asked.length
+        yield* TestClock.adjust(Duration.seconds(298))
+        assert.strictEqual(h.forge.asked.length, from)
+        yield* nextRound(h, github, Duration.seconds(1))
+        assert.isAbove(h.forge.asked.length, from)
       })
     )
   })

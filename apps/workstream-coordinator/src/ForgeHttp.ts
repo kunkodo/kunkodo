@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Redacted, Schema } from "effect"
+import { Clock, Duration, Effect, Redacted, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 
 // How the Coordinator asks a forge for something (events-integrations 0004,
@@ -58,10 +58,14 @@ export interface ForgeMeter {
 
 /**
  * One host's meter of its limits, shared by every request to it, the token's
- * check included: each answer's headers update it as they arrive, and no
- * request is sent while it says to wait.
+ * check included: its requests go one at a time, so each answer's headers
+ * update it in the order the requests were sent, as they arrive; and no
+ * request is sent while it says to wait. It keeps when the host's next round
+ * is due, which a poller started in place of another waits for.
  */
 export const makeForgeMeter = () => {
+  const permit = Semaphore.makeUnsafe(1)
+  let nextPollAt = 0
   let meter: ForgeMeter = {
     remaining: null,
     resetAt: null,
@@ -95,6 +99,13 @@ export const makeForgeMeter = () => {
       meter = { ...meter, retryAt: Math.max(until, meter.retryAt ?? 0) }
     },
     blockedUntil,
+    /** Runs one request: none other to the host meanwhile. */
+    oneAtATime: <A, E, R>(request: Effect.Effect<A, E, R>) => permit.withPermits(1)(request),
+    /** When the host's next round is due. */
+    nextPollAt: () => nextPollAt,
+    pollAgainAt: (at: number) => {
+      nextPollAt = at
+    },
     /** The least wait the forge asks for now: its poll interval, a reset, a retry. */
     leastWait: (now: number) =>
       Math.max(meter.pollIntervalMillis ?? 0, (blockedUntil(now) ?? now) - now)
@@ -183,12 +194,24 @@ export const makeForgeRequests = (
    * timeout. Not sent while the meter says to wait; the meter is updated as
    * soon as the answer's headers arrive, before its body is read.
    */
-  const send = Effect.fnUntraced(function* (path: string, etag: string | undefined) {
-    const blocked = meter.blockedUntil(yield* Clock.currentTimeMillis)
-    if (blocked !== undefined) {
-      return yield* new ForgeRateLimited({ until: blocked, secondary: false })
-    }
-    return yield* HttpClientRequest.get(`${api.base}${path}`).pipe(
+  const send = (path: string, etag: string | undefined, what: string) =>
+    meter.oneAtATime(
+      Effect.gen(function* () {
+        const blocked = meter.blockedUntil(yield* Clock.currentTimeMillis)
+        if (blocked !== undefined) {
+          return yield* new ForgeRateLimited({ until: blocked, secondary: false })
+        }
+        return yield* request(path, etag, what)
+      })
+    )
+
+  /**
+   * The request and its answer. Waiting for the answer to start is the
+   * host's trouble (`unreachable`); a body that does not finish in time is
+   * the item's (`server_error`), and its headers have counted already.
+   */
+  const request = (path: string, etag: string | undefined, what: string) =>
+    HttpClientRequest.get(`${api.base}${path}`).pipe(
       HttpClientRequest.setHeaders({
         ...api.headers,
         authorization: `${api.scheme} ${Redacted.value(api.token)}`,
@@ -197,6 +220,10 @@ export const makeForgeRequests = (
       }),
       http.execute,
       Effect.mapError(() => failed("unreachable", `${api.name} could not be reached`)),
+      Effect.timeoutOrElse({
+        duration: requestTimeout,
+        orElse: () => Effect.fail(failed("unreachable", `${api.name} did not answer in time`))
+      }),
       Effect.tap((response) =>
         Effect.map(Clock.currentTimeMillis, (now) => meter.note(response.headers, now))
       ),
@@ -206,16 +233,19 @@ export const makeForgeRequests = (
         return Effect.map(
           readsBody && status !== 204 ? readBody(response) : Effect.succeed(undefined),
           (body): Exchange => ({ status, headers: response.headers, body })
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: requestTimeout,
+            orElse: () =>
+              Effect.fail(
+                failed("server_error", `${api.name} did not finish its answer for ${what}`)
+              )
+          })
         )
-      }),
-      Effect.timeoutOrElse({
-        duration: requestTimeout,
-        orElse: () => Effect.fail(failed("unreachable", `${api.name} did not answer in time`))
       }),
       // Kunkodo's trace context is not the forge's business.
       Effect.provideService(HttpClient.TracerPropagationEnabled, false)
     )
-  })
 
   /**
    * Whether the answer is a refusal for limits, and until when (GitHub's
@@ -298,7 +328,7 @@ export const makeForgeRequests = (
     what: string
   ) {
     const cached = cache.get(path)
-    const exchange = yield* send(path, cached?.etag)
+    const exchange = yield* send(path, cached?.etag, what)
     if (exchange.status === 304 && cached !== undefined) {
       return yield* decode(schema, cached.body, what)
     }
@@ -332,7 +362,7 @@ export const makeForgeRequests = (
       if (pages === maxPages) {
         return yield* failed("incomplete", `${what} has more pages than Kunkodo reads`)
       }
-      const exchange: Exchange = yield* send(next, undefined)
+      const exchange: Exchange = yield* send(next, undefined, what)
       if (exchange.status < 200 || exchange.status >= 300) {
         return yield* refusal(exchange, what)
       }
@@ -353,7 +383,7 @@ export const makeForgeRequests = (
    * that is not a limit (the token cannot tell), and a failure otherwise.
    */
   const exists = Effect.fnUntraced(function* (path: string, what: string) {
-    const exchange = yield* send(path, undefined)
+    const exchange = yield* send(path, undefined, what)
     if (exchange.status === 204 || exchange.status === 200) return true
     if (exchange.status === 404) return false
     if (exchange.status === 403 && (yield* limitOf(exchange)) === undefined) return false

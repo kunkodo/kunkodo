@@ -110,12 +110,13 @@ export const connectGitea = (
       )
   })
 
-  /** The comments: Gitea answers them all at once. */
+  /** The comments, every page, as any list. */
   const comments = Effect.fnUntraced(function* (item: ForgeItemRef, number: number) {
     const { repo } = item.forge
-    const answer = yield* requests.getJson(
+    const answer = yield* requests.getAll(
       `/repos/${repoPath(repo)}/issues/${number}/comments`,
       Schema.Array(Comment),
+      (page) => page,
       `the comments on ${item.url}`
     )
     const found: Array<ForgeComment> = []

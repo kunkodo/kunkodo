@@ -188,12 +188,15 @@ export const connectGitHub = (
   })
 
   /**
-   * Who closed an issue or pull request, and their trust by the same rule as
-   * anyone's: when they opened it, GitHub's association of the item's author
-   * is theirs.
+   * Who closed or merged an issue or pull request, and their trust by the
+   * same rule as anyone's: when they opened it, GitHub's association of the
+   * item's author is theirs.
    */
-  const closer = Effect.fnUntraced(function* (repo: string, issue: typeof Issue.Type) {
-    const who = named(issue.closed_by)
+  const actorOf = Effect.fnUntraced(function* (
+    repo: string,
+    issue: typeof Issue.Type,
+    who: ReturnType<typeof named>
+  ) {
     if (who === undefined) return undefined
     const author = named(issue.user)
     const ownItem =
@@ -241,8 +244,9 @@ export const connectGitHub = (
       `${repoAt}/issues/${number}/comments`,
       (id) => `${item.url}#issuecomment-${id}`
     )
-    const closedBy = issue.state === "closed" ? yield* closer(repo, issue) : undefined
     if (item.kind !== "pull-request") {
+      const closedBy =
+        issue.state === "closed" ? yield* actorOf(repo, issue, named(issue.closed_by)) : undefined
       return {
         address: item.url,
         title: fitText(issue.title, 1000),
@@ -255,15 +259,15 @@ export const connectGitHub = (
       Pull,
       `pull request ${repo}#${number}`
     )
-    const mergedBy = named(pull.merged_by)
-    const state = pull.merged
-      ? {
-          value: "merged" as const,
-          ...(mergedBy === undefined ? {} : { by: yield* trust.actor(repo, mergedBy) })
-        }
-      : pull.state === "closed"
-        ? { value: "closed" as const, ...(closedBy === undefined ? {} : { by: closedBy }) }
-        : { value: "open" as const }
+    // Only the actor of the state it is in now.
+    const value: "open" | "closed" | "merged" = pull.merged ? "merged" : pull.state
+    const by =
+      value === "merged"
+        ? yield* actorOf(repo, issue, named(pull.merged_by))
+        : value === "closed"
+          ? yield* actorOf(repo, issue, named(issue.closed_by))
+          : undefined
+    const state = { value, ...(by === undefined ? {} : { by }) }
     const headChecks = yield* checks(item, pull.head.sha)
     return {
       address: item.url,

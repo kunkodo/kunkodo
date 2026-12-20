@@ -45,14 +45,14 @@ How the Coordinator keeps the tokens and polls GitHub and Gitea, where 0011,
   its cached answer goes into the reading as a fresh one would. The cache only
   saves requests, and goes with the token, so a new token starts afresh.
 - **Lists are read whole, never from the cache.** Every paged list (comments,
-  GitHub's statuses and check runs, Gitea's statuses and timeline) is asked in
-  full each round and followed by its `Link` headers. A next page's address is
-  parsed and normalised first, and followed only at the API's origin and under
-  its root. The first page's total (`total_count`, `X-Total-Count`) must be
-  every page's, and the items must come to it. A list past 100 pages, one whose
-  total changed or does not match, or a next page elsewhere fails the reading as
-  incomplete, to be read again next round: a reading is never made from part of
-  a list.
+  GitHub's statuses and check runs, Gitea's comments, statuses and timeline) is
+  asked in full each round and followed by its `Link` headers. A next page's
+  address is parsed and normalised first, and followed only at the API's origin
+  and under its root. The first page's total (`total_count`, `X-Total-Count`)
+  must be every page's, and the items must come to it. A list past 100 pages,
+  one whose total changed or does not match, or a next page elsewhere fails the
+  reading as incomplete, to be read again next round: a reading is never made
+  from part of a list.
 - **What is read.** A pull request's title, state, head commit and checks, and
   its conversation comments; an issue's title, state and comments; a commit's
   message (its first line is its title), checks and, on GitHub, its comments.
@@ -75,28 +75,33 @@ How the Coordinator keeps the tokens and polls GitHub and Gitea, where 0011,
   token's own account by its id, which a forge never gives another account, not
   by its login, which can be renamed and claimed by someone else. `vouched` is
   GitHub's `author_association` OWNER, MEMBER or COLLABORATOR (on a comment, or
-  on the item for its author who closed it), the repository owner's name, or the
-  forge's collaborator check answering yes (asked once a round). Anyone else is
-  `unvouched`: an app's account (`[bot]`), a 404 or 403 from the check, an
-  author the forge does not name. A state change keeps who merged or closed it
-  (`merged_by`, `closed_by`, Gitea's last `close` event) as its actor, with
-  trust by the same rule as anyone's: a merger with no role found is
-  `unvouched`.
+  on the item for its author who closed or merged it, matched by id), the
+  repository owner's name, or the forge's collaborator check answering yes
+  (asked once a round). Anyone else is `unvouched`: an app's account (`[bot]`),
+  a 404 or 403 from the check, an author the forge does not name. A state change
+  keeps who merged or closed it (`merged_by`, `closed_by`, Gitea's last `close`
+  event) as its actor, with trust by the same rule as anyone's: a merger with no
+  role found is `unvouched`. Only the actor of the state the item is in now is
+  worked out.
 - **Rate limits.** Each host has one meter of its limits, shared by the token's
-  check and the poller, and updated from every answer's headers as soon as they
-  arrive, before its body is read (so an answer that then times out still
-  counts). Every request, the token's check included, looks at it first, and
-  none is sent while a spent limit (`X-RateLimit-Remaining: 0`) has not reset or
-  a `Retry-After` has not passed. GitHub's secondary limits (a 403 or 429 with
-  `Retry-After`, or whose message says so, read to tell it from a lack of access
-  and never passed on) wait a minute, twice as long for each in a row, at most
-  an hour. After every outcome, a recovery from an unexpected end included, a
-  host waits at least what the meter asks: `X-Poll-Interval`, the reset, the
-  retry.
+  check and the poller. Its requests go one at a time, so headers count in the
+  order the requests were sent, and update the meter as soon as they arrive,
+  before its body is read (so an answer that then times out still counts). Every
+  request, the token's check included, looks at it first, and none is sent while
+  a spent limit (`X-RateLimit-Remaining: 0`) has not reset or a `Retry-After`
+  has not passed. GitHub's secondary limits (a 403 or 429 with `Retry-After`, or
+  whose message says so, read to tell it from a lack of access and never passed
+  on) wait a minute, twice as long for each in a row, at most an hour. After
+  every outcome, a recovery from an unexpected end included, a host waits at
+  least what the meter asks: `X-Poll-Interval`, the reset, the retry. The meter
+  keeps when the host's next round is due, and a poller started in place of
+  another, as when a token is saved again, waits for it.
 - **A poller that ends unexpectedly** is reported on its host's status ("Polling
   … stopped unexpectedly, and starts again"), without what went wrong, and goes
-  on after a wait as after a failure; removing the token still stops it. Each
-  request, its answer's body included, has 30 seconds.
+  on after a wait as after a failure; removing the token still stops it. A
+  request has 30 seconds for its answer to start, and the answer 30 more to
+  finish: an answer that does not start is the host's trouble (unreachable), a
+  body that does not finish is the item's.
 - **Failures and the status.** A bad answer (a status Kunkodo does not expect, a
   body that does not decode, a list not read whole, or a reading the store would
   refuse) fails in the provider and writes nothing for that item. An error from

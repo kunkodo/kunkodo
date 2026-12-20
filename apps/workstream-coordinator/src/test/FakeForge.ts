@@ -58,7 +58,10 @@ export const fakeForge = () => {
     pollInterval?: number
     route?: (url: string) => Answer | undefined
     before?: (url: string) => Effect.Effect<void>
-  } = { remaining: 5000, resetAt: 3_600_000, secondary: 0 }
+    /** Requests being answered now, and the most at once. */
+    inFlight: number
+    mostInFlight: number
+  } = { remaining: 5000, resetAt: 3_600_000, secondary: 0, inFlight: 0, mostInFlight: 0 }
 
   const answer = (url: URL, headers: Readonly<Record<string, string>>, now: number): Answer => {
     const authorization = headers["authorization"]
@@ -113,6 +116,8 @@ export const fakeForge = () => {
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
       Effect.gen(function* () {
+        state.inFlight += 1
+        state.mostInFlight = Math.max(state.mostInFlight, state.inFlight)
         if (state.before !== undefined) yield* state.before(url.href)
         const now = yield* Clock.currentTimeMillis
         const said = answer(url, request.headers, now)
@@ -149,7 +154,13 @@ export const fakeForge = () => {
             ? new Response(null, { status: 304, headers })
             : new Response(status === 204 ? null : body, { status, headers })
         )
-      })
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            state.inFlight -= 1
+          })
+        )
+      )
     )
   )
 
