@@ -32,12 +32,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
 import { type KnownTarget, makeEventRows, subscribedSession, SubscriptionRow } from "./EventRows.ts"
-import {
-  type ForgeActor,
-  type ForgeComment,
-  ForgeReading,
-  StaleForgeReading
-} from "./ForgeReading.ts"
+import { type ForgeActor, ForgeReading, StaleForgeReading } from "./ForgeReading.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
@@ -346,11 +341,13 @@ export class EventStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("EventStore.DismissEvent")))
 
       /**
-       * The events a reading records against the one kept before it: one
-       * per state, head or checks that changed, each by its actor or, where
-       * the forge names none, an unvouched nobody (0005); and one per comment
-       * not seen before. A first reading is the baseline, and records none:
-       * what an item was before anyone followed it is not news.
+       * The changes a reading shows against the one kept before it: one per
+       * state, head or checks that changed, each by its actor or, where the
+       * forge names none, an unvouched nobody (0005); and one per comment not
+       * seen before, with when it was made. A first reading is the baseline
+       * for state, head and checks, which have no time of their own: what an
+       * item was before it was read is not news. Comments have one, and are
+       * routed by it, on a first reading too.
        */
       const changesOf = Effect.fnUntraced(function* (
         reading: ForgeReading,
@@ -362,27 +359,44 @@ export class EventStore extends Context.Service<
           actor === undefined
             ? { provider, login: null, trust: "unvouched" }
             : { provider, ...actor }
-        const changes: Array<DistributiveOmit<ForgeEvent, "workstreamId">> = []
-        const comments: Array<ForgeComment> = []
+        const changes: Array<{
+          readonly change: DistributiveOmit<ForgeEvent, "workstreamId">
+          readonly madeAt?: number
+        }> = []
         for (const comment of reading.comments) {
-          if (yield* rows.firstSeenComment(item.url, comment.id)) comments.push(comment)
+          if (!(yield* rows.firstSeenComment(item.url, comment.id))) continue
+          changes.push({
+            madeAt: comment.createdAt,
+            change: {
+              type: "forge_comment_added",
+              item,
+              author: author(comment.author),
+              commentId: comment.id,
+              ...(comment.url === undefined ? {} : { commentUrl: comment.url }),
+              body: comment.body
+            }
+          })
         }
         if (before === undefined) return changes
         const { state, head, checks } = reading
         if (state !== undefined && state.value !== before.state) {
           changes.push({
-            type: "forge_state_changed",
-            item,
-            author: author(state.by),
-            state: state.value
+            change: {
+              type: "forge_state_changed",
+              item,
+              author: author(state.by),
+              state: state.value
+            }
           })
         }
         if (head !== undefined && head.sha !== before.headSha) {
           changes.push({
-            type: "forge_commits_pushed",
-            item,
-            author: author(head.by),
-            headSha: head.sha
+            change: {
+              type: "forge_commits_pushed",
+              item,
+              author: author(head.by),
+              headSha: head.sha
+            }
           })
         }
         if (
@@ -390,21 +404,13 @@ export class EventStore extends Context.Service<
           (checks.state !== before.checks || head?.sha !== before.headSha)
         ) {
           changes.push({
-            type: "forge_checks_changed",
-            item,
-            author: author(checks.by),
-            ...(head === undefined ? {} : { headSha: head.sha }),
-            checks: checks.state
-          })
-        }
-        for (const comment of comments) {
-          changes.push({
-            type: "forge_comment_added",
-            item,
-            author: author(comment.author),
-            commentId: comment.id,
-            ...(comment.url === undefined ? {} : { commentUrl: comment.url }),
-            body: comment.body
+            change: {
+              type: "forge_checks_changed",
+              item,
+              author: author(checks.by),
+              ...(head === undefined ? {} : { headSha: head.sha }),
+              checks: checks.state
+            }
           })
         }
         return changes
@@ -441,10 +447,12 @@ export class EventStore extends Context.Service<
             )
             let cursor = kept.cursor ?? null
             const followers = yield* rows.findLiveOfItem(item.url)
-            for (const change of changes) {
+            for (const { change, madeAt } of changes) {
               for (const { subscription } of followers) {
                 const sessionId = subscribedSession(subscription)
                 if (sessionId === undefined || subscription.target.type !== "forge_item") continue
+                // A comment made before the subscription began is not its news.
+                if (madeAt !== undefined && madeAt < subscription.createdAt) continue
                 const event: ForgeEvent = {
                   ...change,
                   workstreamId: subscription.target.workstreamId

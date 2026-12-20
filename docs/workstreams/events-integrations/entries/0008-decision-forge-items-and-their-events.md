@@ -46,14 +46,22 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   it before anything is written.
 - **The store works out the rest, in one transaction.** It reads the item from
   the address (`forgeItemRefOf`), and every author's provider is the item's, so
-  nothing the poller sends can name another item. It refuses a reading whose
-  `basedOn` is not the stored reading's version (`StaleForgeReading`, which the
-  poller answers by reading again) and writes nothing; each reading it keeps is
-  the next version. It compares the reading with the one kept: one event for the
-  state if it changed, one for the head, one for the checks (or the head they
-  are for), and one per comment whose id it has not seen (`forge_comments`). A
-  first reading is the baseline and records no event: what an item was before it
-  was read is not news.
+  nothing structured the poller sends can name another item; a comment's
+  optional `commentUrl` is the provider adapter's to derive (step 4). It refuses
+  a reading whose `basedOn` is not the stored reading's version
+  (`StaleForgeReading`, which the poller answers by reading again) and writes
+  nothing; each reading it keeps is the next version. It compares the reading
+  with the one kept: one event for the state if it changed, one for the head,
+  one for the checks (or the head they are for), and one per comment whose id it
+  has not seen (`forge_comments`).
+- **A first reading is the baseline for state, head and checks,** which have no
+  time of their own: what an item was before it was read is not news. So a state
+  change between a subscription and the item's first poll is not delivered.
+- **Comments are routed by when they were made.** A comment not seen before
+  reaches each live subscription that began at or before the comment's
+  `createdAt`, on a first reading too, and is marked seen once. A session that
+  follows an item already polled is not told of its older comments, and one that
+  follows it before its first poll is told of the replies made since.
 - **What is known of an item** is
   `{ item, title?, state?, headSha?, checks?, fetchedAt }`, kept in
   `forge_items` and carried by a `forge_item` change, appended only when it
@@ -100,6 +108,10 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   poller; a reading the store compares itself has none of them to break.
 - **Events for a first reading.** Every comment of an old pull request would
   reach the agent the first time anyone followed it.
+- **Comments under the same baseline as state.** A reply made after a session
+  subscribed and before the first poll would be marked seen and never delivered;
+  a session following an item already polled would be told of comments older
+  than its subscription.
 - **The stamp as a list of the turn's events.** The fold needs one fact, and the
   event ids are on the turn's prompts already.
 - **Appending every reading.** One poll a minute of a handful of items would

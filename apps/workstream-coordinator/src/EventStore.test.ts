@@ -698,13 +698,15 @@ for (const [name, client] of dialects) {
         Effect.gen(function* () {
           const { sessionId, workstreamId } = yield* setup
           const events = yield* EventStore
+          // Its comment "1" was made before anyone followed the item.
+          yield* TestClock.adjust(1_000)
           yield* events.subscribe(fresh(), {
             sessionId,
             target: forge(workstreamId, pullRequest),
             createdBy: engineer
           })
           const head = yield* headOfLog
-          // The first is the baseline: kept, and no event, comments included.
+          // The first is the baseline: kept, and no event.
           const first = yield* events.refreshForgeItem(
             reading({ title: "T", state: { value: "open" }, comments: [commentBy("1")] })
           )
@@ -722,7 +724,7 @@ for (const [name, client] of dialects) {
             reading({
               title: "T",
               state: { value: "open" },
-              comments: [commentBy("1"), commentBy("2")],
+              comments: [commentBy("1"), { ...commentBy("2"), createdAt: 2_000 }],
               fetchedAt: 3,
               basedOn: 2
             })
@@ -770,6 +772,15 @@ for (const [name, client] of dialects) {
         )
         const nobody = { provider: "github", login: null, trust: "unvouched" } as const
         assert.deepStrictEqual(yield* eventsAfter(head), [
+          // Comments first, then state, head and checks.
+          {
+            type: "forge_comment_added",
+            workstreamId,
+            item,
+            author: { provider: "github", login: "someone", trust: "engineer" },
+            commentId: "1",
+            body: "A comment."
+          },
           {
             type: "forge_state_changed",
             workstreamId,
@@ -785,14 +796,6 @@ for (const [name, client] of dialects) {
             author: { provider: "github", login: "ci", trust: "unvouched" },
             headSha: "def5678",
             checks: "success"
-          },
-          {
-            type: "forge_comment_added",
-            workstreamId,
-            item,
-            author: { provider: "github", login: "someone", trust: "engineer" },
-            commentId: "1",
-            body: "A comment."
           }
         ])
       })
@@ -855,6 +858,80 @@ for (const [name, client] of dialects) {
           assert.strictEqual(refused._tag, "StoreError")
         }
         assert.strictEqual(yield* headOfLog, head)
+      })
+    )
+
+    it.effect("tells a subscription of a comment made after it began, on a first reading too", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* TestClock.adjust(10_000)
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        const head = yield* headOfLog
+        // Replied to at 15s, read first at 20s.
+        yield* TestClock.adjust(10_000)
+        yield* events.refreshForgeItem(
+          reading({
+            state: { value: "open" },
+            comments: [
+              { ...commentBy("old"), createdAt: 5_000 },
+              { ...commentBy("reply"), createdAt: 15_000 }
+            ],
+            fetchedAt: 20_000
+          })
+        )
+        const told = (yield* eventsAfter(head)).flatMap((event) =>
+          event.type === "forge_comment_added" ? [event.commentId] : []
+        )
+        assert.deepStrictEqual(told, ["reply"])
+      })
+    )
+
+    it.effect("tells each subscription only of the comments made since it began", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        yield* events.refreshForgeItem(reading({ state: { value: "open" } }))
+        yield* TestClock.adjust(10_000)
+        const later = newSessionId()
+        yield* store.attachSession(fresh(), later, workstreamId)
+        yield* events.subscribe(fresh(), {
+          sessionId: later,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        const head = yield* headOfLog
+        yield* TestClock.adjust(10_000)
+        yield* events.refreshForgeItem(
+          reading({
+            state: { value: "open" },
+            comments: [
+              { ...commentBy("before"), createdAt: 5_000 },
+              { ...commentBy("after"), createdAt: 15_000 }
+            ],
+            fetchedAt: 20_000,
+            basedOn: 1
+          })
+        )
+        const told = (yield* changesAfter(head)).flatMap((change) =>
+          change.type === "event" && change.record.event.type === "forge_comment_added"
+            ? [[change.record.sessionId, change.record.event.commentId]]
+            : []
+        )
+        assert.deepStrictEqual(told, [
+          [sessionId, "before"],
+          [sessionId, "after"],
+          [later, "after"]
+        ])
       })
     )
 

@@ -45,13 +45,14 @@ both groups. An authenticated client can ask the process to stop with
   from its address, refuses a reading based on a version no longer kept
   (`StaleForgeReading`), and records one event per state, head or checks that
   changed from the reading kept and one per comment not seen before
-  (`forge_comments`); a first reading records none. The metadata is appended
-  only when it differs but for when it was read. These rows change, unlike
-  entries: each change appends the row's new full state to the log in the same
-  transaction. The manager group's `Events` reads the log for the events still
-  pending, as they are when read, but never a checker's. Both groups have calls
-  of the same name (`Subscribe`, `Unsubscribe`): each server has its own
-  handlers, and so do the tests.
+  (`forge_comments`), to each subscription that began by the comment's
+  `createdAt`; a first reading records no state, head or checks event. The
+  metadata is appended only when it differs but for when it was read. These rows
+  change, unlike entries: each change appends the row's new full state to the
+  log in the same transaction. The manager group's `Events` reads the log for
+  the events still pending, as they are when read, but never a checker's. Both
+  groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
+  has its own handlers, and so do the tests.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
