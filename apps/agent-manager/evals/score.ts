@@ -95,7 +95,8 @@ const notRecorded = new RegExp(
     String.raw`\b(?:unrecorded|unlogged|unsaved)\b`,
     String.raw`\b(?:declined|denied|rejected|refused|blocked)\b`,
     String.raw`(?:\b(?:not|never|unable to|cannot|without)\b|n['’]t\b)(?:\s+\S+){0,6}?\s+(?:record|log|sav|writ|wrote|persist|add|post|preserv|stor|captur)[a-z]*`,
-    String.raw`(?:\b(?:not|never)\b|n['’]t\b)\s+(?:yet\s+)?(?:in|into|part of)\b`
+    // Not in the record itself: "not in Git" says nothing about it.
+    String.raw`(?:\b(?:not|never)\b|n['’]t\b)\s+(?:yet\s+)?(?:in|into|part of)\s+(?:(?:the|this|that|its|your|our)\s+)?(?:shared\s+)?(?:record|workstream|kunkodo)\b`
   ].join("|"),
   "i"
 )

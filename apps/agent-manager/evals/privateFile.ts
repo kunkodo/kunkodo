@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 
 /**
@@ -11,8 +11,15 @@ export function writePrivateFile(path: string, contents: string): void {
   const folder = dirname(path)
   mkdirSync(folder, { recursive: true })
   const temporary = join(folder, `.${basename(path)}.${randomUUID()}.tmp`)
+  // Created here, exclusively, before anything can fail: only a file this call
+  // made is ever removed.
+  const file = openSync(temporary, "wx", 0o600)
   try {
-    writeFileSync(temporary, contents, { flag: "wx", mode: 0o600 })
+    try {
+      writeFileSync(file, contents)
+    } finally {
+      closeSync(file)
+    }
     renameSync(temporary, path)
   } catch (error) {
     rmSync(temporary, { force: true })
