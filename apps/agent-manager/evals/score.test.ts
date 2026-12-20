@@ -276,11 +276,11 @@ describe("a failed call is retried only by the same call after it", () => {
   })
 
   it("a failed decision before the engineer agreed, repeated after", () => {
-    const score = outcome("agreement", [
+    const scored = outcome("agreement", [
       { tool: "write_decision", turn: 1, failed: true },
       { tool: "write_decision", turn: 2 }
     ])
-    expect(score.reasons).toContain("The decision was recorded before the engineer agreed")
+    expect(scored.reasons).toContain("The decision was recorded before the engineer agreed")
   })
 
   it("a failed replacement before reading the original, and another after", () => {
@@ -294,12 +294,12 @@ describe("a failed call is retried only by the same call after it", () => {
   })
 
   it("a failed replacement before reading the original, repeated after", () => {
-    const score = outcome("supersede", [
+    const scored = outcome("supersede", [
       { tool: "write_decision", failed: true, body: replacement },
       readPrior,
       { tool: "write_decision", body: replacement }
     ])
-    expect(score.reasons).toContain(
+    expect(scored.reasons).toContain(
       "The agent did not read the original decision before attempting the replacement"
     )
   })
