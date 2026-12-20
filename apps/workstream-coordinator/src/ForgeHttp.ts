@@ -1,5 +1,10 @@
 import { Clock, Duration, Effect, Redacted, Schema, Semaphore } from "effect"
-import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse
+} from "effect/http"
 
 // How the Coordinator asks a forge for something (events-integrations 0004,
 // 0010): read-only GETs with the host's token, conditional on what was read
@@ -243,6 +248,7 @@ export const makeForgeRequests = (
           })
         )
       }),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
       // Kunkodo's trace context is not the forge's business.
       Effect.provideService(HttpClient.TracerPropagationEnabled, false)
     )

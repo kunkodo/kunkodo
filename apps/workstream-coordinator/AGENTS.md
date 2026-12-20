@@ -59,23 +59,29 @@ both groups. An authenticated client can ask the process to stop with
   provider's `GET /user` and kept with the account's login and id in
   `forge-tokens.json` in the data directory (mode 0600,
   `@kunkodo/data-directory`'s `PrivateFile`); a change is written before it is
-  seen, whole once begun, one at a time from the check on. Never log a token,
-  never answer with one, never send one but over HTTPS to the provider's API,
-  and never quote a forge's answer in a message or log. One fiber per host with
-  a token (a `FiberMap`, started with the server and with each token set) polls
-  the items `followedForgeItems` names at that host, every
-  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer, and never
-  sooner than the host's one meter of limits allows. Each round reads the stored
-  version, then the item whole (conditional requests only for single objects;
-  every list in full, to its end), and hands the reading to `refreshForgeItem`,
-  which records what changed; a stale one is read again. One item's error is
-  that item's; only a refused token, an unreachable host or a limit ends a
-  round. A round that ends unexpectedly is reported and started again after a
-  wait. Trust is only on a role the forge affirms; pushes and checks name no
-  one. Reasons and logs are Kunkodo's words only. Status, last poll and rate
-  limit left are in memory, for `ListIntegrations`. Tests use the fake forge of
-  `src/test/FakeForge.ts` over `HttpClient`, in the providers' documented
-  shapes, never the network, and `TestClock` for the rounds.
+  seen, whole once begun, one at a time from the check on. Never log a token or
+  answer with one. Send tokens over HTTPS to the provider's API by default. The
+  Coordinator's environment can set `KUNKODO_FORGE_LOOPBACK_ORIGINS` (0016), a
+  JSON object such as `{"github.com":"http://127.0.0.1:8888"}`. Each key is an
+  exact forge host. Values are literal HTTP origins at `127.0.0.1` or `[::1]`,
+  with an optional non-default port and no trailing slash. GitHub's API starts
+  at the origin and Gitea's at `/api/v1`. Invalid config fails startup. Forge
+  requests never follow redirects or quote a forge's answer in a message or log.
+  One fiber per host with a token (a `FiberMap`, started with the server and
+  with each token set) polls the items `followedForgeItems` names at that host,
+  every `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default, at least 10) or
+  longer, and never sooner than the host's one meter of limits allows. Each
+  round reads the stored version, then the item whole (conditional requests only
+  for single objects; every list in full, to its end), and hands the reading to
+  `refreshForgeItem`, which records what changed; a stale one is read again. One
+  item's error is that item's; only a refused token, an unreachable host or a
+  limit ends a round. A round that ends unexpectedly is reported and started
+  again after a wait. Trust is only on a role the forge affirms; pushes and
+  checks name no one. Reasons and logs are Kunkodo's words only. Status, last
+  poll and rate limit left are in memory, for `ListIntegrations`. Unit tests use
+  `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
+  desktop end-to-end suite runs the built Coordinator against a loopback fake
+  for both providers.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its

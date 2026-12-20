@@ -65,7 +65,8 @@ const configAt = (dataDir: string) =>
       allowedOrigins: [],
       dataDir,
       engineerName: "Ada",
-      forgePollInterval: interval
+      forgePollInterval: interval,
+      forgeLoopbackOrigins: {}
     })
   )
 

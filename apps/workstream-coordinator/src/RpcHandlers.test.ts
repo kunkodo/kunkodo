@@ -35,7 +35,8 @@ const config = Layer.unwrap(
         allowedOrigins: [],
         dataDir,
         engineerName: "Ada",
-        forgePollInterval: Duration.seconds(60)
+        forgePollInterval: Duration.seconds(60),
+        forgeLoopbackOrigins: {}
       })
     )
   })

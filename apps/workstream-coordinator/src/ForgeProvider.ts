@@ -2,6 +2,7 @@ import type { ForgeItemRef, IntegrationKey, KnownForgeTrust } from "@kunkodo/pro
 import type { ForgeActor } from "./ForgeReading.ts"
 import { Context, Effect, Layer, type Redacted, Schema } from "effect"
 import { HttpClient } from "effect/http"
+import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { type ForgeFailure, type ForgeMeterHolder, ForgeRequestFailed } from "./ForgeHttp.ts"
 import { ForgeReading } from "./ForgeReading.ts"
 import { connectGitea, giteaWhoAmI } from "./Gitea.ts"
@@ -113,8 +114,9 @@ export const repoPath = (repo: string) =>
 /**
  * The forges the Coordinator reads (events-integrations 0004): GitHub at
  * github.com, through api.github.com, and a Gitea at any other host, through
- * its `/api/v1`. Read only, and always over HTTPS, whatever the item's
- * address says: a token is never sent in the clear.
+ * its `/api/v1`. The Coordinator's environment can explicitly route a host
+ * to a literal loopback HTTP origin (0016). Item addresses never pick the API
+ * scheme.
  */
 export class ForgeProvider extends Context.Service<
   ForgeProvider,
@@ -133,6 +135,9 @@ export class ForgeProvider extends Context.Service<
     ForgeProvider,
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient
+      const { forgeLoopbackOrigins } = yield* CoordinatorConfig
+      const originOf = (key: IntegrationKey) =>
+        Object.hasOwn(forgeLoopbackOrigins, key.host) ? forgeLoopbackOrigins[key.host] : undefined
 
       const whoAmI = Effect.fn("ForgeProvider.whoAmI")(function* (
         key: IntegrationKey,
@@ -140,16 +145,16 @@ export class ForgeProvider extends Context.Service<
         meter: ForgeMeterHolder
       ) {
         return key.provider === "github"
-          ? yield* githubWhoAmI(http, token, meter)
-          : yield* giteaWhoAmI(http, key.host, token, meter)
+          ? yield* githubWhoAmI(http, token, meter, originOf(key))
+          : yield* giteaWhoAmI(http, key.host, token, meter, originOf(key))
       })
 
       const connect = (access: ForgeAccess, meter: ForgeMeterHolder) =>
         Effect.sync((): ForgeConnection => {
           const connection =
             access.key.provider === "github"
-              ? connectGitHub(http, access, meter)
-              : connectGitea(http, access, meter)
+              ? connectGitHub(http, access, meter, originOf(access.key))
+              : connectGitea(http, access, meter, originOf(access.key))
           const unreadable = (item: ForgeItemRef) =>
             new ForgeRequestFailed({
               problem: "unexpected",

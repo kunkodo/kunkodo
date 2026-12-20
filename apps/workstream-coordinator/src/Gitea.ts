@@ -25,8 +25,12 @@ import {
 // (events-integrations 0004, 0005, 0010). Forgejo has the same API. The token
 // needs `read:user` (for "who am I"), `read:repository` and `read:issue`.
 
-const api = (host: string, token: Redacted.Redacted<string>): ForgeApi => ({
-  base: `https://${host}/api/v1`,
+const api = (
+  host: string,
+  token: Redacted.Redacted<string>,
+  origin = `https://${host}`
+): ForgeApi => ({
+  base: `${origin}/api/v1`,
   name: host,
   token,
   scheme: "token",
@@ -87,9 +91,10 @@ export const giteaWhoAmI = (
   http: HttpClient.HttpClient,
   host: string,
   token: Redacted.Redacted<string>,
-  meter: ForgeMeterHolder
+  meter: ForgeMeterHolder,
+  origin?: string
 ) =>
-  makeForgeRequests(http, api(host, token), meter).getJson(
+  makeForgeRequests(http, api(host, token, origin), meter).getJson(
     "/user",
     ForgeAccount,
     "the token's user"
@@ -98,9 +103,10 @@ export const giteaWhoAmI = (
 export const connectGitea = (
   http: HttpClient.HttpClient,
   access: ForgeAccess,
-  meter: ForgeMeterHolder
+  meter: ForgeMeterHolder,
+  origin?: string
 ): ForgeConnection => {
-  const requests = makeForgeRequests(http, api(access.key.host, access.token), meter)
+  const requests = makeForgeRequests(http, api(access.key.host, access.token, origin), meter)
   const trust = makeTrust({
     engineerId: access.userId,
     collaborates: (repo, login) =>

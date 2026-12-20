@@ -88,6 +88,10 @@ Recorded as the epic goes, for the operator's review at the end:
   undelivered events in one bar; a token never in the page's state; the head
   read retried with a deadline: 0015.
 
+- **Loopback origins for forge APIs.** A Coordinator launch setting can route an
+  exact forge host to a literal loopback HTTP origin. Providers keep their API
+  paths and requests refuse redirects: 0016.
+
 Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the

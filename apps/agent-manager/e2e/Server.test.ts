@@ -531,6 +531,107 @@ e2e(
     })
 )
 
+e2e("reports a replayed dispute as undelivered after its session closed offline", (place) =>
+  Effect.gen(function* () {
+    const runningCoordinator = yield* place.startCoordinator
+    const coordinator = yield* connectCoordinator(runningCoordinator)
+    const runningManager = yield* place.start
+    const client = yield* connect(runningManager)
+    const project = yield* client.RegisterProject({
+      name: "project",
+      path: place.repository.path
+    })
+    const session = yield* client.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: text("say ready"),
+        idempotencyKey: "closed-subscriber",
+        workstream: { type: "new", title: "Offline closure" }
+      }
+    })
+    assert(session.workstream?.type === "attached")
+    assert.strictEqual(textOf(yield* follow(client, session.id, 0, isEnd)), "ready")
+    const { workstreamId } = session.workstream
+    const { entry } = yield* coordinator.WriteEntry({
+      workstreamId,
+      entry: {
+        type: "decision",
+        choice: "Keep the index",
+        optionsRejected: "",
+        rationale: "It serves search.",
+        authority: "own-call",
+        needsReview: true,
+        supersedes: [],
+        links: []
+      },
+      idempotencyKey: "offline-decision"
+    })
+    const { subscription, cursor } = yield* coordinator.Subscribe({
+      sessionId: session.id,
+      target: { type: "decision", workstreamId, decisionId: entry.id },
+      idempotencyKey: "offline-follow"
+    })
+
+    // Close locally while the Coordinator is unavailable, then leave the
+    // Agent Manager down while the Coordinator records the dispute.
+    runningCoordinator.signal("SIGTERM")
+    yield* runningCoordinator.exited
+    const closed = yield* client.CloseSession({ sessionId: session.id })
+    assert.isDefined(closed.closedAt)
+    runningManager.signal("SIGTERM")
+    yield* runningManager.exited
+    const back = yield* connectCoordinator(yield* place.startCoordinator)
+    yield* back.WriteEntry({
+      workstreamId,
+      entry: {
+        type: "review",
+        verdict: "dispute",
+        targets: [entry.id],
+        text: "Search now uses another index."
+      },
+      tellAgent: true,
+      idempotencyKey: "offline-dispute"
+    })
+    const { changes } = yield* back.ReadChanges({ afterCursor: cursor, limit: 100 })
+    const pending = changes.find(({ change }) => change.type === "event")?.change
+    assert(pending?.type === "event")
+    assert.strictEqual(pending.record.sessionId, session.id)
+    assert.strictEqual(pending.record.subscriptionId, subscription.id)
+    assert.strictEqual(pending.record.event.type, "decision_disputed")
+    assert.strictEqual(pending.record.delivery.type, "pending")
+
+    const again = yield* connect(yield* place.startOn(runningManager.port))
+    const [receipt] = yield* back.Changes({ afterCursor: cursor }).pipe(
+      Stream.filter(
+        ({ change }) =>
+          change.type === "event" &&
+          change.record.id === pending.record.id &&
+          change.record.delivery.type !== "pending"
+      ),
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert(receipt?.change.type === "event")
+    assert.deepInclude(receipt.change.record.delivery, {
+      type: "undelivered",
+      reason: "session_closed"
+    })
+    const { updates } = yield* again.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
+    assert.isFalse(
+      updates.some(
+        ({ update }) => update.sessionUpdate === "user_message" && update.origin?.type === "event"
+      )
+    )
+    const dismissed = yield* back.DismissEvent({
+      eventId: pending.record.id,
+      idempotencyKey: "dismiss-offline-dispute"
+    })
+    assert.strictEqual(dismissed.record.delivery.type, "dismissed")
+  })
+)
+
 e2e(
   "checks a turn that writes a decision with a read-only checker session, which writes its check",
   (place) =>

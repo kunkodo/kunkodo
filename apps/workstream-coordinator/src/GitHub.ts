@@ -25,8 +25,8 @@ import {
 // (events-integrations 0004, 0005, 0010). Each shape asks only for what is
 // read, and takes a missing attribution as no actor.
 
-const api = (token: Redacted.Redacted<string>): ForgeApi => ({
-  base: "https://api.github.com",
+const api = (token: Redacted.Redacted<string>, origin = "https://api.github.com"): ForgeApi => ({
+  base: origin,
   name: "GitHub",
   token,
   scheme: "Bearer",
@@ -110,15 +110,22 @@ const perPage = 100
 export const githubWhoAmI = (
   http: HttpClient.HttpClient,
   token: Redacted.Redacted<string>,
-  meter: ForgeMeterHolder
-) => makeForgeRequests(http, api(token), meter).getJson("/user", ForgeAccount, "the token's user")
+  meter: ForgeMeterHolder,
+  origin?: string
+) =>
+  makeForgeRequests(http, api(token, origin), meter).getJson(
+    "/user",
+    ForgeAccount,
+    "the token's user"
+  )
 
 export const connectGitHub = (
   http: HttpClient.HttpClient,
   access: ForgeAccess,
-  meter: ForgeMeterHolder
+  meter: ForgeMeterHolder,
+  origin?: string
 ): ForgeConnection => {
-  const requests = makeForgeRequests(http, api(access.token), meter)
+  const requests = makeForgeRequests(http, api(access.token, origin), meter)
   const trust = makeTrust({
     engineerId: access.userId,
     collaborates: (repo, login) =>

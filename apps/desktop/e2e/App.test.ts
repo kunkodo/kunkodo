@@ -3,8 +3,8 @@
 // reads the session list, and the Agent Manager outlives the app.
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Attachment, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
-import { Effect, Schema, type Scope } from "effect"
+import { Attachment, makeLink, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
+import { Effect, Redacted, Schema, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
@@ -24,6 +24,14 @@ import {
   temporaryPlace,
   until
 } from "./support/BuiltApp.ts"
+import {
+  commentAuthors,
+  commentBody,
+  forgeToken,
+  giteaPull,
+  githubIssue,
+  openFakeForge
+} from "./support/FakeForge.ts"
 
 /**
  * A test with a place of its own. Its apps close with its own scope; then the
@@ -542,12 +550,12 @@ const decision = (choice: string) => ({
   choice,
   optionsRejected: "",
   rationale: `Because ${choice}.`,
-  authority: "own-call",
+  authority: "own-call" as const,
   needsReview: true
 })
 
 e2e(
-  "checks a Codex turn and delivers an inbox dispute back to its session",
+  "checks a Codex turn and delivers an inbox dispute and supersede back to its session",
   (place) =>
     Effect.gen(function* () {
       const fake = installFakeCodex(place.folder)
@@ -640,9 +648,184 @@ e2e(
       assert(content?.type === "text")
       assert.match(content.text, /^<kunkodo-event kind="decision_disputed"/)
       assert.include(content.text, "reporting &amp; search")
+
+      const replacement = "Keep the index and instrument its queries"
+      yield* attempt("supersede the disputed decision and tell its session", async () => {
+        await main
+          .getByRole("group", { name: "Workstream" })
+          .getByRole("link", { name: "Review the index" })
+          .click()
+        const original = main
+          .getByRole("article", { name: "Decision", exact: true })
+          .filter({ hasText: "Replace the index" })
+        await original.getByText("Your dispute: The agent was told.", { exact: true }).waitFor()
+        await original
+          .getByRole("button", { name: "More for the decision Replace the index" })
+          .click()
+        await page.getByRole("menuitem", { name: "Supersede…" }).click()
+        await main.getByRole("textbox", { name: "Choice", exact: true }).fill(replacement)
+        await main
+          .getByRole("textbox", { name: "Rationale", exact: true })
+          .fill("Measure use before replacing it.")
+        await main.getByRole("checkbox", { name: "Tell the agent" }).check()
+        await main.getByRole("button", { name: "Write decision", exact: true }).click()
+        await original.getByText("Your supersede: The agent was told.", { exact: true }).waitFor()
+
+        await sessionLink.click()
+        const event = main.getByRole("article", { name: "Decision superseded" })
+        await event.getByRole("link", { name: "Replace the index" }).waitFor()
+        await event.getByText(replacement, { exact: true }).waitFor()
+        await main.getByText("event decision_superseded", { exact: true }).waitFor()
+      })
+      const { changes } = yield* coordinator.ReadChanges({ limit: 1000 })
+      const receipts = changes.flatMap(({ change }) =>
+        change.type === "event" && change.record.delivery.type === "delivered"
+          ? [[change.record.sessionId, change.record.event.type]]
+          : []
+      )
+      assert.deepStrictEqual(receipts, [
+        [session.id, "decision_disputed"],
+        [session.id, "decision_superseded"]
+      ])
       assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
     }),
   120_000
+)
+
+e2e("delivers changes to followed GitHub and Gitea items with their authors' trust", (place) =>
+  Effect.gen(function* () {
+    const forge = yield* openFakeForge
+    const items = [githubIssue, giteaPull] as const
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, {
+      ...fake.environment,
+      KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify(
+        Object.fromEntries(items.map(({ host }) => [host, forge.origin]))
+      ),
+      KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
+    })
+    yield* live(opened)
+    yield* coordinatorLive(place)
+    const { page } = opened
+    const manager = yield* connect(place)
+    const coordinator = yield* connectCoordinator(place)
+    const repository = join(place.folder, "forge-repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const project = yield* manager.RegisterProject({ name: "Forge", path: repository })
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Follow the sorting changes",
+      idempotencyKey: "forge-flow"
+    })
+    const main = page.getByRole("main")
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    const workstreamLink = main
+      .getByRole("group", { name: "Workstream" })
+      .getByRole("link", { name: workstream.title, exact: true })
+    // Each transcript holds one item's changes. The app virtualizes older turns.
+    const targets = yield* Effect.forEach(items, (item) =>
+      Effect.gen(function* () {
+        const ready = `Ready for events from ${item.host}`
+        const session = yield* manager.CreateSession({
+          projectId: project.id,
+          agent: "codex",
+          checkout: "shared",
+          firstPrompt: {
+            prompt: [{ type: "text", text: `say ${ready}` }],
+            idempotencyKey: `forge-flow-${item.provider}`,
+            workstream: { type: "existing", workstreamId: workstream.id }
+          }
+        })
+        const sessionLink = sidebar.locator(`a[href$="/sessions/${session.id}"]`)
+        yield* attempt(`follow the item from ${item.host}`, async () => {
+          await sessionLink.click()
+          await main.getByText(ready, { exact: true }).waitFor()
+          const following = main.getByRole("group", { name: "Following" })
+          await following.getByRole("button", { name: "Follow…" }).click()
+          const form = following.getByRole("form", { name: "Follow for the session" })
+          await form.getByRole("textbox", { name: "Address" }).fill(item.url)
+          await form.getByRole("button", { name: "Follow", exact: true }).click()
+          await following.getByRole("button", { name: "Show", exact: true }).waitFor()
+        })
+        return { item, sessionLink, sessionId: session.id }
+      })
+    )
+    const { entry } = yield* coordinator.WriteEntry({
+      workstreamId: workstream.id,
+      entry: {
+        type: "decision",
+        ...decision("Track sorting upstream"),
+        supersedes: [],
+        links: items.map(({ url }) => makeLink({ target: url }))
+      },
+      idempotencyKey: "forge-links"
+    })
+    for (const { provider, host } of items) {
+      const { integration } = yield* coordinator.SetForgeToken({
+        provider,
+        host,
+        token: Redacted.make(forgeToken)
+      })
+      assert.strictEqual(integration.login, "operator")
+    }
+    const links = main.locator(`#entry-${entry.id}`)
+    yield* attempt("see both open links from the first poll", async () => {
+      await workstreamLink.click()
+      for (const { title } of items)
+        await links.getByRole("button", { name: title, exact: true }).waitFor()
+      await links.getByText("Open", { exact: true }).nth(1).waitFor()
+    })
+    const { headCursor } = yield* coordinator.ReadChanges({ limit: 1 })
+    forge.change()
+    yield* attempt("see both link badges change on the workstream", async () => {
+      for (const { state } of items) {
+        await links.getByText(state, { exact: true }).waitFor()
+      }
+    })
+    yield* attempt(
+      "see the state changes, comments and authors' trust in Codex's transcript",
+      async () => {
+        for (const { item, sessionLink } of targets) {
+          await sessionLink.click()
+          const state = main.getByRole("article", { name: item.event, exact: true })
+          await state.getByRole("button", { name: item.title, exact: true }).waitFor()
+          await state.getByText(item.state, { exact: true }).waitFor()
+          await state.getByText("operator", { exact: true }).waitFor()
+          await state.getByText("You", { exact: true }).waitFor()
+          for (const { login, badge } of commentAuthors) {
+            const comment = main
+              .getByRole("article", { name: "New comment", exact: true })
+              .filter({ hasText: commentBody(item.title, login) })
+            await comment.getByRole("button", { name: item.title, exact: true }).waitFor()
+            await comment.getByText(login, { exact: true }).waitFor()
+            await comment.getByText(badge, { exact: true }).waitFor()
+          }
+          await main.getByText("event forge_state_changed", { exact: true }).waitFor()
+          await main.getByText("event forge_comment_added", { exact: true }).nth(1).waitFor()
+        }
+      }
+    )
+    const delivered = yield* coordinator.Changes({ afterCursor: headCursor }).pipe(
+      Stream.filter(
+        ({ change }) => change.type === "event" && change.record.delivery.type === "delivered"
+      ),
+      Stream.take(6),
+      Stream.runCollect
+    )
+    for (const { item, sessionId } of targets) {
+      const ids = delivered.flatMap(({ change }) => {
+        if (change.type !== "event" || change.record.sessionId !== sessionId) return []
+        const { event } = change.record
+        assert(event.type === "forge_state_changed" || event.type === "forge_comment_added")
+        assert.strictEqual(event.item.url, item.url)
+        return [change.record.id]
+      })
+      assert.strictEqual(new Set(ids).size, 3)
+    }
+    assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+  })
 )
 
 e2e(
