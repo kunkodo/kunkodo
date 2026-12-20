@@ -1,9 +1,11 @@
-import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
+import type { DecisionWriteState } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import type { ReactNode } from "react"
 import { useDecisionEvents } from "../../hooks/useDecisions.ts"
+import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
+  type DecisionEventRow,
   decisionEventsShown,
   eventLine,
   isOutstanding,
@@ -23,7 +25,7 @@ const sentText = (write: DecisionWriteState) =>
     ? "Decision sent. The Workstream Coordinator's feed has not shown it yet."
     : "Review sent. The Workstream Coordinator's feed has not shown it yet."
 
-const eventKind = (state: DecisionEventState) =>
+const eventKind = (state: DecisionEventRow) =>
   state.event.type === "decision_superseded" ? "Your supersede" : "Your dispute"
 
 function EventStatus({
@@ -31,48 +33,52 @@ function EventStatus({
   label,
   unavailable
 }: {
-  readonly state: DecisionEventState
+  readonly state: DecisionEventRow
   /** What the event concerns, where the decision is not beside it. */
   readonly label?: ReactNode
   readonly unavailable: string | undefined
 }) {
   const coordinator = useCoordinator()
-  const actionable = state.status === "failed" || state.status === "sent-but-unconfirmed"
-  const { writeKey, event } = state
+  const action = useWorkstreamAction(`dismiss-event:${state.id}`, coordinator.dismissEvent)
+  const undelivered = state.delivery.type === "undelivered"
+  const awaitingFeed = action.state?.status === "unconfirmed"
   return (
     <div
       role="status"
       className={
-        state.status === "failed"
+        undelivered
           ? "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive"
           : "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
       }
     >
       <span>
-        {label === undefined ? eventKind(state) : label}: {eventLine(state)}
+        {label === undefined ? eventKind(state) : label}: {eventLine(state.delivery)}
       </span>
-      {actionable ? (
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={unavailable !== undefined}
-            focusableWhenDisabled
-            title={unavailable}
-            onClick={() => void coordinator.retryDecisionEvent(writeKey, event.decisionId)}
-          >
-            Tell the agent again
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => coordinator.dismissDecisionEvent(writeKey, event.decisionId)}
-          >
-            Dismiss
-          </Button>
-        </>
+      {undelivered ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={unavailable !== undefined || action.sending || awaitingFeed}
+          focusableWhenDisabled
+          title={unavailable}
+          onClick={() =>
+            void action.run(
+              action.state?.input ?? {
+                eventId: state.id,
+                idempotencyKey: crypto.randomUUID()
+              }
+            )
+          }
+        >
+          {action.sending ? "Dismissing…" : action.retry ? "Retry dismissal" : "Dismiss"}
+        </Button>
+      ) : null}
+      {undelivered && action.state?.status === "failed" ? (
+        <span>{action.state.failure.message}</span>
+      ) : null}
+      {undelivered && awaitingFeed ? (
+        <span>Dismissal sent. Waiting for the Workstream Coordinator’s feed.</span>
       ) : null}
     </div>
   )
@@ -81,8 +87,7 @@ function EventStatus({
 /**
  * Whether the agent of a decision was told of the engineer's dispute or
  * supersede (0018), whatever became of the review or form that sent it:
- * every event still outstanding, with "Tell the agent again" and Dismiss,
- * then the latest delivered or skipped one.
+ * every event still outstanding and each session's latest delivery.
  */
 export function DecisionEventStatus({
   decisionId,
@@ -96,7 +101,7 @@ export function DecisionEventStatus({
   return (
     <div className="flex flex-col gap-1">
       {shown.map((state) => (
-        <EventStatus key={state.writeKey} state={state} unavailable={unavailable} />
+        <EventStatus key={state.id} state={state} unavailable={unavailable} />
       ))}
     </div>
   )
@@ -107,7 +112,7 @@ export function OutstandingEvents({
   name,
   unavailable
 }: {
-  readonly name: (state: DecisionEventState) => ReactNode
+  readonly name: (state: DecisionEventRow) => ReactNode
   readonly unavailable?: string | undefined
 }) {
   const outstanding = useDecisionEvents().filter(isOutstanding)
@@ -115,7 +120,7 @@ export function OutstandingEvents({
   return (
     <ul aria-label="Agents not told yet" className="flex flex-col gap-1.5">
       {outstanding.map((state) => (
-        <li key={`${state.writeKey}:${state.event.decisionId}`}>
+        <li key={state.id}>
           <EventStatus state={state} label={name(state)} unavailable={unavailable} />
         </li>
       ))}

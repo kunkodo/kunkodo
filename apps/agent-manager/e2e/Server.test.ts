@@ -5,7 +5,6 @@ import { assert, it } from "@effect/vitest"
 import { AgentManagerClient } from "@kunkodo/client"
 import { clientTokenPath } from "@kunkodo/data-directory"
 import {
-  EntryId,
   type FirstPrompt,
   type PermissionRequest,
   type SessionId,
@@ -628,34 +627,6 @@ e2e(
       const reported = yield* client.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
       assert.deepStrictEqual(notices(reported.updates), [])
     })
-)
-
-e2e("sends an event to the fake Codex as a prompt of its own, once per key", (place) =>
-  Effect.gen(function* () {
-    const client = yield* connect(yield* place.start)
-    const { sessionId } = yield* newSession(client, place)
-    const event = {
-      type: "decision_disputed",
-      workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
-      decisionId: EntryId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3806"),
-      author: { type: "person", name: "Engineer" },
-      reason: "Not <this>."
-    } as const
-    const sent = yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" })
-    assert.deepStrictEqual(
-      yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" }),
-      sent
-    )
-    const log = yield* follow(client, sessionId, 0, isEnd)
-    assert.strictEqual(textOf(log), "event decision_disputed")
-    const message = log.find(({ cursor }) => cursor === sent.cursor)?.update
-    assert(message?.sessionUpdate === "user_message")
-    assert.deepStrictEqual(message.origin, { type: "event", event })
-    assert.include(
-      message.content?.[0]?.type === "text" ? message.content[0].text : "",
-      "Not &lt;this&gt;."
-    )
-  })
 )
 
 const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)

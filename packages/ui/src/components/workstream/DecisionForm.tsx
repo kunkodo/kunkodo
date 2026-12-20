@@ -3,7 +3,6 @@ import {
   type DecisionState,
   type EntryId,
   maxTextLength,
-  type SessionSummary,
   sourceTrustRequired,
   type WorkstreamId
 } from "@kunkodo/protocol"
@@ -11,7 +10,7 @@ import { X } from "lucide-react"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import type { SetDraft } from "../../AppMemory.tsx"
 import { useDraft } from "../../AppMemory.tsx"
-import { useDecisionWrites } from "../../hooks/useDecisions.ts"
+import { useDecisionWrites, useTellAgentOffer } from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
   authorities,
@@ -25,9 +24,7 @@ import {
   type FieldProblem,
   fieldProblems,
   isInvalid,
-  isPending,
-  tellAgentBlocks,
-  tellAgentOffer
+  isPending
 } from "../../lib/decisionReview.ts"
 import { authorityLabel } from "../../lib/workstreams.ts"
 import { Button } from "../ui/button.tsx"
@@ -65,7 +62,6 @@ export const decisionDraftKey = (workstreamId: WorkstreamId) => `decision-form:$
 interface FormContext {
   readonly entries: ReadonlyArray<EntryRow>
   readonly decisions: ReadonlyMap<EntryId, DecisionState>
-  readonly sessions: ReadonlyArray<SessionSummary>
   readonly unavailable: string | undefined
 }
 
@@ -110,7 +106,7 @@ export function DecisionSection({
   const blocked =
     context.unavailable ??
     (isPending(write) ? "The decision sent is waiting for its answer." : undefined)
-  const save = (now: DecisionDraft) => {
+  const save = (now: DecisionDraft, offered: boolean) => {
     if (blocked !== undefined) return
     const key = crypto.randomUUID()
     const { input, fields } = decisionInput(now)
@@ -118,7 +114,12 @@ export function DecisionSection({
     setSavedEarlier(false)
     setSubmitted({ key, draft: now })
     coordinator
-      .writeDecision({ ...input, workstreamId, idempotencyKey: key })
+      .writeDecision({
+        ...input,
+        tellAgent: offered && input.tellAgent === true,
+        workstreamId,
+        idempotencyKey: key
+      })
       .catch((cause: unknown) => {
         if (!isInvalid(cause)) return
         // Never sent: the client's record of it goes, and the form says why.
@@ -171,7 +172,6 @@ function DecisionForm({
   setDraft,
   entries,
   decisions,
-  sessions,
   unavailable,
   write,
   problems,
@@ -186,7 +186,7 @@ function DecisionForm({
   readonly problems: ReadonlyArray<FieldProblem>
   readonly savedEarlier: boolean
   readonly blocked: string | undefined
-  readonly onSave: (draft: DecisionDraft) => void
+  readonly onSave: (draft: DecisionDraft, offered: boolean) => void
   readonly onCancel: () => void
 }) {
   const id = useId()
@@ -203,7 +203,7 @@ function DecisionForm({
     const entry = byId.get(target)
     return entry === undefined ? [] : [entry]
   })
-  const offer = tellAgentOffer(tellAgentBlocks(superseded, sessions))
+  const offer = useTellAgentOffer(superseded)
   const of = (field: string) => problems.filter((problem) => problem.field === field)
   const linkProblems = new Map(
     of("links").flatMap((problem) =>
@@ -212,7 +212,7 @@ function DecisionForm({
   )
   const save = (event: FormEvent) => {
     event.preventDefault()
-    onSave(draft)
+    onSave(draft, offer.offered)
   }
   const choiceProblems = of("choice")
   const optionsProblems = of("optionsRejected")

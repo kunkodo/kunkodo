@@ -1,6 +1,5 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { AgentEventInput } from "./AgentEvent.ts"
 import { CheckerSettings, CheckerSettingsChange } from "./Checker.ts"
 import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
@@ -32,7 +31,6 @@ import {
   ProjectNotFound,
   SessionClosed,
   SessionHasNoWorktree,
-  SessionIsChecker,
   SessionNotClosed,
   SessionNotFound,
   StoreError,
@@ -205,21 +203,6 @@ const SessionRpcs = RpcGroup.make(
     // An agent that cannot start is not an error: the prompt waits, and a
     // notice in the log says why.
     error: Schema.Union([ReadSessionError, SessionClosed])
-  }),
-  // An event for the session's agent (decision-review 0006, 0014): a prompt of
-  // its own, queued behind any running turn, as one <kunkodo-event> element,
-  // its `user_message` carrying the event as its origin. Once per key, scoped
-  // to the session, as for `PromptSession`: a retry returns the first message,
-  // also once the session is closed. A closed session or a checker refuses a
-  // new one.
-  Rpc.make("SendEvent", {
-    payload: {
-      sessionId: SessionId,
-      event: AgentEventInput,
-      idempotencyKey: IdempotencyKey.check(Schema.isMaxLength(200))
-    },
-    success: Schema.Struct({ messageId: UserMessageId, ...Logged.fields }),
-    error: Schema.Union([ReadSessionError, SessionClosed, SessionIsChecker])
   }),
   // Stop the running turn and drop every held prompt. Log a notice with
   // the number of prompts dropped.

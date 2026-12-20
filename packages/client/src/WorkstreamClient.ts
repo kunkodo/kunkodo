@@ -2,7 +2,17 @@ import {
   Attachment,
   ClientCoordinatorRpcs,
   type CreatedSession,
+  CheckerSubscriptionForbidden,
   Entry,
+  type EntryId,
+  EventDeliveryConflict,
+  EventNotFound,
+  EventRecord,
+  forgeItemRefOf,
+  NotSessionWorkstream,
+  SessionClosed,
+  Subscription,
+  SubscriptionNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
@@ -16,7 +26,7 @@ import {
   WorkstreamNotFound
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
-import { decisionEvents, type DecisionEventManager } from "./DecisionEvents.ts"
+import { integrationsClient } from "./IntegrationsClient.ts"
 import {
   decisionSubmission,
   reviewSubmission,
@@ -45,6 +55,9 @@ export type WorkstreamAction =
   | { readonly type: "entry"; readonly input: Input<"WriteEntry"> }
   | { readonly type: "attach"; readonly input: Input<"AttachSession"> }
   | { readonly type: "detach"; readonly input: Input<"DetachSession"> }
+  | { readonly type: "subscribe"; readonly input: Input<"Subscribe"> }
+  | { readonly type: "unsubscribe"; readonly input: Input<"Unsubscribe"> }
+  | { readonly type: "dismiss-event"; readonly input: Input<"DismissEvent"> }
 
 type Action = WorkstreamAction
 
@@ -87,6 +100,12 @@ export class WorkstreamActionFailed extends Schema.TaggedError<
 
 const isRejection = Schema.is(
   Schema.Union([
+    CheckerSubscriptionForbidden,
+    EventDeliveryConflict,
+    EventNotFound,
+    NotSessionWorkstream,
+    SessionClosed,
+    SubscriptionNotFound,
     IdempotencyKeyReused,
     InvalidDecisionReference,
     InvalidDecisionSourceTrust,
@@ -102,6 +121,8 @@ const sameWorkstream = Schema.toEquivalence(Workstream)
 const sameEntry = Schema.toEquivalence(Entry)
 const sameEntryInput = Schema.toEquivalence(PersonEntryInput)
 const sameAttachment = Schema.toEquivalence(Attachment)
+const sameSubscription = Schema.toEquivalence(Subscription)
+const sameEvent = Schema.toEquivalence(EventRecord)
 
 type ProjectionState = Store<{
   readonly status: FeedStatus
@@ -133,14 +154,14 @@ const definiteAttachmentFailures = new Set([
 export function workstreamClientFromRuntime(
   runtime: CoordinatorRuntime,
   wrap?: WrapCollection,
-  reconnect?: Store<number>,
-  manager?: DecisionEventManager
+  reconnect?: Store<number>
 ) {
-  const { workstreams, entries, attachments } = workstreamCollections(runtime, wrap, reconnect)
-  const feeds = [workstreams, entries, attachments]
-  let subscriptions: Array<{ unsubscribe(): void }> = []
+  const { workstreams, entries, attachments, subscriptions, events, forgeItems } =
+    workstreamCollections(runtime, wrap, reconnect)
+  const feeds = [workstreams, entries, attachments, subscriptions, events, forgeItems]
+  const integrations = integrationsClient(runtime, reconnect)
+  let keepLive: Array<{ unsubscribe(): void }> = []
   let unwatchEntries: (() => void) | undefined
-  const events = decisionEvents(manager, (id) => entries.collection.get(id))
   const pending = new Map<string, Action>()
   const actions = store<readonly Action[]>([])
   const publish = () => actions.set([...pending.values()])
@@ -154,6 +175,18 @@ export function workstreamClientFromRuntime(
       case "attach":
       case "detach":
         return `session:${action.input.sessionId}`
+      case "subscribe": {
+        const { sessionId, target } = action.input
+        const item =
+          target.type === "decision"
+            ? target.decisionId
+            : (forgeItemRefOf(target.url)?.url ?? target.url)
+        return JSON.stringify(["subscribe", sessionId, target.workstreamId, target.type, item])
+      }
+      case "unsubscribe":
+        return `subscription:${action.input.subscriptionId}`
+      case "dismiss-event":
+        return `event:${action.input.eventId}`
       default:
         return `action:${action.input.idempotencyKey}`
     }
@@ -246,13 +279,21 @@ export function workstreamClientFromRuntime(
       (row) => sameWorkstream(row, workstream),
       true
     )
-  const showsEntry = ({ entry, cursor }: WrittenDecisionEntry, through: number) =>
+  const showsEntry = ({ entry, cursor }: WrittenDecisionEntry, through: number) => {
+    // A receipt can end at an event recorded in the same transaction.
+    const row = entries.collection.get(entry.id)
+    return cursor <= through && row !== undefined && row.cursor <= cursor && sameEntry(row, entry)
+  }
+  const showsSubscription = (
+    { subscription, cursor }: { subscription: Subscription; cursor: number },
+    through: number
+  ) =>
     showsWrite(
-      entries.collection.get(entry.id),
+      subscriptions.collection.get(subscription.id),
       cursor,
       through,
-      (row) => sameEntry(row, entry),
-      false
+      (row) => sameSubscription(row, subscription),
+      true
     )
 
   const writeEntry = (input: Input<"WriteEntry">) =>
@@ -281,7 +322,6 @@ export function workstreamClientFromRuntime(
     unconfirmedWrites.delete(write)
     write.state = { ...write.submission, status: "confirmed", answer }
     publishWrites()
-    events.notify(write.submission, answer.entry)
   }
   const reconcileWrites = () => {
     const { status, position } = entries.state.getSnapshot()
@@ -365,7 +405,7 @@ export function workstreamClientFromRuntime(
     const previous = writes.get(key)
     if (previous !== undefined) {
       if (
-        previous.submission.tellAgent !== submission.tellAgent ||
+        previous.submission.input.tellAgent !== submission.input.tellAgent ||
         previous.submission.input.workstreamId !== submission.input.workstreamId ||
         !sameEntryInput(previous.submission.input.entry, submission.input.entry)
       ) {
@@ -404,6 +444,9 @@ export function workstreamClientFromRuntime(
 
   const reviewDecisions = (input: ReviewDecisionsInput) => submitDecision(reviewSubmission(input))
 
+  const eventsForEntry = (entryId: EntryId) =>
+    Array.from(events.collection.base.values()).filter((row) => row.sourceEntryId === entryId)
+
   const membershipAt = (sessionId: SessionId, through: number) => {
     const row = attachments.collection.get(sessionId)
     return row === undefined ? null : row.cursor <= through ? row : undefined
@@ -418,7 +461,22 @@ export function workstreamClientFromRuntime(
     attachmentState: attachments.state,
     pending: actions.view,
     decisionWrites: decisionWrites.view,
-    decisionEvents: events.state,
+    subscriptions: subscriptions.collection,
+    subscriptionState: subscriptions.state,
+    events: events.collection,
+    eventState: events.state,
+    forgeItems: forgeItems.collection,
+    forgeItemState: forgeItems.state,
+    /** The committed events caused by this entry, even after reopening the app. */
+    eventsForEntry,
+    /** Undefined until the event projection has applied the whole receipt. */
+    eventsForWrite: ({ entry, cursor }: WrittenDecisionEntry) => {
+      const { status, position } = events.state.getSnapshot()
+      return status === "live" && (position?.last.cursor ?? 0) >= cursor
+        ? eventsForEntry(entry.id)
+        : undefined
+    },
+    ...integrations.client,
     retryDecisionWrite: (key: string) => {
       const write = writes.get(key)
       return write && retryWrite(write)
@@ -428,8 +486,6 @@ export function workstreamClientFromRuntime(
       writes.delete(key)
       publishWrites()
     },
-    retryDecisionEvent: events.retry,
-    dismissDecisionEvent: events.dismiss,
     history: (workstreamId: WorkstreamId) =>
       workstreamHistory(workstreamId, entries.collection.values()),
     /** Undefined means membership has yet to be established from the Coordinator. */
@@ -462,24 +518,26 @@ export function workstreamClientFromRuntime(
       return null
     },
     start() {
-      if (subscriptions.length > 0) return
-      events.start()
+      if (keepLive.length > 0) return
       unwatchEntries = entries.state.subscribe(onEntryStateChange)
       onEntryStateChange()
       // Keep these app-wide projections live when the engineer changes pages.
-      subscriptions = [
+      keepLive = [
         workstreams.collection.subscribeChanges(() => {}),
         entries.collection.subscribeChanges(() => {}),
-        attachments.collection.subscribeChanges(() => {})
+        attachments.collection.subscribeChanges(() => {}),
+        subscriptions.collection.subscribeChanges(() => {}),
+        events.collection.subscribeChanges(() => {}),
+        forgeItems.collection.subscribeChanges(() => {})
       ]
     },
     async cleanup() {
-      events.stop()
+      integrations.cleanup()
       unwatchEntries?.()
       unwatchEntries = undefined
       entryLive = false
-      for (const subscription of subscriptions) subscription.unsubscribe()
-      subscriptions = []
+      for (const subscription of keepLive) subscription.unsubscribe()
+      keepLive = []
       await Promise.all(feeds.map(({ collection }) => collection.cleanup()))
     },
     createWorkstream: (input: Input<"CreateWorkstream">) =>
@@ -498,6 +556,43 @@ export function workstreamClientFromRuntime(
         (rpc) => rpc.UpdateWorkstream(input),
         showsWorkstream
       ),
+    subscribe: (input: Input<"Subscribe">) => {
+      const submitted = { ...input, target: { ...input.target } }
+      return run(
+        { type: "subscribe", input: submitted },
+        "Subscribe",
+        subscriptions.state,
+        (rpc) => rpc.Subscribe(submitted),
+        showsSubscription
+      )
+    },
+    unsubscribe: (input: Input<"Unsubscribe">) => {
+      const submitted = { ...input }
+      return run(
+        { type: "unsubscribe", input: submitted },
+        "Unsubscribe",
+        subscriptions.state,
+        (rpc) => rpc.Unsubscribe(submitted),
+        showsSubscription
+      )
+    },
+    dismissEvent: (input: Input<"DismissEvent">) => {
+      const submitted = { ...input }
+      return run(
+        { type: "dismiss-event", input: submitted },
+        "DismissEvent",
+        events.state,
+        (rpc) => rpc.DismissEvent(submitted),
+        ({ record, cursor }, through) =>
+          showsWrite(
+            events.collection.get(record.id),
+            cursor,
+            through,
+            (row) => sameEvent(row, record),
+            false
+          )
+      )
+    },
     writeEntry,
     writeDecision: (input: WriteDecisionInput) => submitDecision(decisionSubmission(input)),
     reviewDecisions,

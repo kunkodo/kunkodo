@@ -3,6 +3,9 @@ import {
   type Change,
   ChangeEnvelope,
   type Entry,
+  type EventRecord,
+  type ForgeItemMetadata,
+  type Subscription,
   type Workstream,
   type WorkstreamId,
   deriveDecisionStates
@@ -16,6 +19,9 @@ export type CoordinatorRuntime = ManagedRuntime.ManagedRuntime<CoordinatorClient
 
 export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
+export type SubscriptionRow = Subscription & { readonly cursor: number }
+export type EventRow = EventRecord & { readonly cursor: number }
+export type ForgeItemRow = ForgeItemMetadata & { readonly cursor: number }
 /** A detach keeps the log position that removed the previous attachment. */
 export interface AttachmentRow {
   readonly sessionId: Attachment["sessionId"]
@@ -157,7 +163,24 @@ export function workstreamCollections(
     }
   )
 
-  return { workstreams, entries, attachments }
+  const subscriptions = projection<SubscriptionRow>(
+    "subscriptions",
+    (row) => row.id,
+    (change, cursor) =>
+      change.type === "subscription" ? { ...change.subscription, cursor } : undefined
+  )
+  const events = projection<EventRow>(
+    "events",
+    (row) => row.id,
+    (change, cursor) => (change.type === "event" ? { ...change.record, cursor } : undefined)
+  )
+  const forgeItems = projection<ForgeItemRow>(
+    "forge-items",
+    (row) => row.item.url,
+    (change, cursor) => (change.type === "forge_item" ? { ...change.metadata, cursor } : undefined)
+  )
+
+  return { workstreams, entries, attachments, subscriptions, events, forgeItems }
 }
 
 /** Read from an iterable of reactive query results or from the committed collection. */

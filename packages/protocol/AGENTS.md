@@ -120,16 +120,14 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   is another. Older clients omit it. A checker session has `Session.checker`:
   the checked turn, its session and its workstream. Clients predating checker
   sessions list them as ordinary sessions.
-- **Events** (`AgentEvent.ts`, decision-review 0006, 0014): `SendEvent` takes a
-  closed `AgentEventInput`, a decision's event only, until it leaves the
-  protocol (events-integrations 0003); the prompt's `user_message` carries it as
-  an open `origin`. A client shows an event as a card; an older one drops
-  `origin` and shows the element as a user message. A checker refuses an event
-  with `SessionIsChecker`. Forge events (`ForgeEvent`) carry the item by its
-  address (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005),
-  whose login is null only when the forge names no one, and then unvouched;
-  written closed (`KnownAgentEvent`), read open in kind, trust, state and
-  checks.
+- **Events** (`AgentEvent.ts`, decision-review 0006, 0014): the Coordinator
+  records events and the Agent Manager delivers them (events-integrations 0003).
+  The prompt's `user_message` carries an open `origin`. A client shows an event
+  as a card. An older one drops `origin` and shows the element as a user
+  message. Forge events (`ForgeEvent`) carry the item by its address
+  (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005), whose
+  login is null only when the forge names no one, and then unvouched; written
+  closed (`KnownAgentEvent`), read open in kind, trust, state and checks.
 - **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
   events-integrations 0002–0004): the Coordinator keeps them, and the change log
   carries each one's full state as it changes (`subscription`, `event`,

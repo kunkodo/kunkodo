@@ -89,18 +89,21 @@ backoff), so the package runs in browsers, Electron and Node alike.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep
   the checkpoint with the finished entries it describes.
-- **WorkstreamClient.ts** owns the workstream, entry and attachment collections
-  over the Coordinator's change feed. Pending writes stay separate from the
-  collections and confirm against their committed rows and cursors. Check
-  payloads with the Coordinator RPC schemas before dispatch. Retry a lost reply
-  only with the same input and idempotency key. A live attachment feed without a
-  row can leave the start unconfirmed while permitting an explicit attachment.
+- **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
+  event and forge item collections over the Coordinator's change feed. Pending
+  writes stay separate from the collections and confirm against their committed
+  rows and cursors. Check payloads with the Coordinator RPC schemas before
+  dispatch. Retry a lost reply only with the same input and idempotency key. A
+  live attachment feed without a row can leave the start unconfirmed while
+  permitting an explicit attachment.
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
-  keyed to the action. **DecisionEvents.ts** sends a keyed event after a dispute
-  or supersede is confirmed, with its own retry state. **Inbox.ts** derives
-  checked intervals and session requests from the existing feeds.
-  **CheckerSettingsClient.ts** saves changed fields in order and keeps the last
-  confirmed settings visible.
+  keyed to the action, including the submitted `tellAgent` choice. Read delivery
+  from events with the matching source entry id. **IntegrationsClient.ts** reads
+  status on open and reconnect and keeps only provider and host in pending
+  actions. Keep a forge token redacted in the in-flight call and send it once.
+  **Inbox.ts** derives checked intervals and session requests from the existing
+  feeds. **CheckerSettingsClient.ts** saves changed fields in order and keeps
+  the last confirmed settings visible.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the

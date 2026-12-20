@@ -1,15 +1,11 @@
-import {
-  decisionEventIneligibility,
-  decisionFieldIssues,
-  type DecisionEventState,
-  type DecisionWriteState
-} from "@kunkodo/client"
+import { decisionFieldIssues, type EventRow, type DecisionWriteState } from "@kunkodo/client"
 import type {
+  DecisionEvent,
   DecisionReviewReason,
   Entry,
   EntryId,
-  Session,
-  SessionSummary
+  Subscription,
+  EventDelivery
 } from "@kunkodo/protocol"
 import { sourceTrustRequired } from "@kunkodo/protocol"
 import { isTagged } from "./errors.ts"
@@ -105,107 +101,77 @@ export const reviewPending = (
       write.input.entry.targets.includes(decisionId)
   )
 
-/** An event still to be delivered, or whose delivery is not known: the engineer can act on it. */
-export const isOutstanding = (state: DecisionEventState): boolean =>
-  state.status === "sending" || state.status === "sent-but-unconfirmed" || state.status === "failed"
+export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
+
+export const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
+  row.event.type === "decision_disputed" || row.event.type === "decision_superseded"
+
+export const isOutstanding = ({ delivery }: DecisionEventRow): boolean =>
+  delivery.type === "pending" || delivery.type === "undelivered"
 
 /**
  * What the decision shows of telling its agent: every event still
- * outstanding, then the latest settled one, whichever write it came from.
+ * outstanding alongside each session's latest event.
  */
 export const decisionEventsShown = (
-  events: ReadonlyArray<DecisionEventState>,
+  events: ReadonlyArray<DecisionEventRow>,
   decisionId: EntryId
-): ReadonlyArray<DecisionEventState> => {
-  const mine = events.filter((state) => state.event.decisionId === decisionId)
-  const settled = mine.findLast((state) => !isOutstanding(state))
-  const outstanding = mine.filter(isOutstanding)
-  const latest = mine.at(-1)
-  // A settled event older than an outstanding one says nothing new.
-  return settled !== undefined && latest === settled ? [...outstanding, settled] : outstanding
+): ReadonlyArray<DecisionEventRow> => {
+  const mine = events
+    .filter((row) => row.event.decisionId === decisionId)
+    .toSorted((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+  const latest = new Map(mine.map((row) => [row.sessionId, row]))
+  return mine.filter((row) => isOutstanding(row) || latest.get(row.sessionId) === row)
 }
 
-/** The events the client keeps for one write, and one decision of it when given. */
-export const eventsOf = (
-  events: ReadonlyArray<DecisionEventState>,
-  writeKey: string,
-  decisionId?: EntryId
-): ReadonlyArray<DecisionEventState> =>
-  events.filter(
-    (event) =>
-      event.writeKey === writeKey &&
-      (decisionId === undefined || event.event.decisionId === decisionId)
-  )
-
-/** Why the agent cannot be told, as the form knows it, or `undefined` when it can. */
-export type TellAgentBlock = ReturnType<typeof decisionEventIneligibility>
-
-/** Why the agent of each decision cannot be told, from its entry and its session in the list. */
-export const tellAgentBlocks = (
-  decisions: ReadonlyArray<Entry>,
-  sessions: ReadonlyArray<Pick<SessionSummary, "id" | "checker" | "closedAt">>
-): ReadonlyArray<TellAgentBlock> =>
-  decisions.map((decision) =>
-    decisionEventIneligibility(
-      decision,
-      sessions.find((session) => session.id === decision.session?.id) as
-        | Pick<Session, "checker" | "closedAt">
-        | undefined
+export function tellAgentOffer(
+  decisions: readonly Entry[],
+  subscriptions: readonly Subscription[]
+): { readonly offered: boolean; readonly note?: string } {
+  let offered = false
+  let closed = 0
+  let checker = 0
+  for (const decision of decisions) {
+    const follows = subscriptions.filter(
+      ({ subscriber, target }) =>
+        subscriber.type === "session" &&
+        target.type === "decision" &&
+        target.decisionId === decision.id &&
+        target.workstreamId === decision.workstreamId
     )
-  )
-
-/**
- * What the "Tell the agent" control offers for a set of decisions: the box,
- * where at least one agent can be told, and a line on those that cannot.
- * Never offered where no decision has a session: a person wrote them.
- */
-export const tellAgentOffer = (
-  blocks: ReadonlyArray<TellAgentBlock>
-): { readonly offered: boolean; readonly note?: string } => {
-  const told = blocks.filter((block) => block === undefined).length
-  const closed = blocks.filter((block) => block === "session-closed").length
-  const checker = blocks.filter((block) => block === "checker-session").length
+    if (follows.some(({ ended }) => ended === undefined)) offered = true
+    else if (follows.some(({ ended }) => ended?.reason === "session_closed")) closed++
+    else if (follows.some(({ ended }) => ended?.reason === "checker")) checker++
+  }
   const notes = [
     closed === 0
       ? undefined
-      : closed === 1 && blocks.length === 1
+      : closed === 1 && decisions.length === 1
         ? "Its session is closed, so its agent cannot be told."
-        : `${closed} of these sessions are closed: their agents cannot be told.`,
+        : `Closed sessions have left ${closed} of these decisions without an agent to tell.`,
     checker === 0
       ? undefined
-      : checker === 1 && blocks.length === 1
+      : checker === 1 && decisions.length === 1
         ? "A checker wrote it, so no agent is told."
         : `A checker wrote ${checker} of these: no agent is told of those.`
   ].filter((note) => note !== undefined)
-  return { offered: told > 0, ...(notes.length === 0 ? {} : { note: notes.join(" ") }) }
+  return { offered, ...(notes.length === 0 ? {} : { note: notes.join(" ") }) }
 }
 
-/** What became of telling the agent, in a line, or `undefined` while there is nothing to say. */
-export const eventLine = (state: DecisionEventState): string => {
-  switch (state.status) {
-    case "sending":
+export const eventLine = (delivery: EventDelivery): string => {
+  switch (delivery.type) {
+    case "pending":
       return "Telling the agent…"
-    case "confirmed":
+    case "delivered":
       return "The agent was told."
-    case "sent-but-unconfirmed":
-      return "Sent to the agent. The Agent Manager has not confirmed it."
-    case "failed":
-      return "The agent could not be told."
-    case "skipped":
-      switch (state.reason) {
-        case "session-closed":
-          return "The agent was not told: its session is closed."
-        case "checker-session":
-          return "No agent was told: a checker wrote it."
-        case "no-session":
-          return "No agent was told: it was written outside a session."
-        case "session-not-found":
-          return "The agent was not told: its session is not on this machine."
-        case "decision-unavailable":
-          return "The agent was not told: the decision is not in this log."
-        case "manager-unavailable":
-          return "The agent was not told: the Agent Manager was unavailable."
-      }
+    case "undelivered":
+      return delivery.reason === "session_closed"
+        ? "The agent could not be told. Its session closed."
+        : "The agent could not be told."
+    case "dismissed":
+      return "Delivery dismissed."
+    case "unknown":
+      return "Delivery status unavailable."
   }
 }
 

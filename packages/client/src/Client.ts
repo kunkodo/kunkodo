@@ -543,7 +543,6 @@ export function clientFromRuntime(
       (signal) => call((rpc) => rpc.GetCheckerSettings({}), signal),
       (change) => call((rpc) => rpc.SetCheckerSettings(change).pipe(Effect.timeout(actionTimeout)))
     ),
-    sendEvent: (input: Input<"SendEvent">) => call((rpc) => rpc.SendEvent(input)),
     projects: projects.collection,
     projectState: projects.state,
     refreshProjects,
@@ -673,7 +672,7 @@ export function createClient<E, CoError = never>(
   const link = watchConnection(coordinatorOptions)
   const runtime = ManagedRuntime.make(Layer.merge(managerLayer, coordinatorLayer(link.options)))
   const client = makeManager(runtime)
-  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch, client)
+  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch)
   return {
     ...client,
     coordinator: {

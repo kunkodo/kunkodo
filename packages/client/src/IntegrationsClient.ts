@@ -1,0 +1,169 @@
+import {
+  ClientCoordinatorRpcs,
+  ForgeTokenRejected,
+  type IntegrationKey,
+  StoreError
+} from "@kunkodo/protocol"
+import { Effect, Schema } from "effect"
+import { CoordinatorClient } from "./CoordinatorClient.ts"
+import { store, type Store } from "./Feed.ts"
+import type { Coordinator, CoordinatorRuntime } from "./WorkstreamCollections.ts"
+
+type SetToken = Parameters<Coordinator["SetForgeToken"]>[0]
+type IntegrationList = Effect.Success<ReturnType<Coordinator["ListIntegrations"]>>
+
+export type IntegrationAction = IntegrationKey & { readonly type: "set-token" | "remove-token" }
+
+export interface IntegrationsState {
+  readonly snapshot?: IntegrationList
+  readonly status: "idle" | "loading" | "ready" | "failed"
+}
+
+export class IntegrationActionFailed extends Schema.TaggedError<
+  IntegrationActionFailed,
+  { readonly brand: unique symbol }
+>()("IntegrationActionFailed", {
+  outcome: Schema.Literals(["busy", "invalid", "rejected", "reply-unconfirmed"]),
+  problem: Schema.optionalKey(
+    Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
+  )
+}) {}
+
+const isRefusal = Schema.is(ForgeTokenRejected)
+const isStoreError = Schema.is(StoreError)
+const knownProblem = Schema.is(
+  Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
+)
+
+export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Store<number>) {
+  const state = store<IntegrationsState>({ status: "idle" })
+  const pending = store<readonly IntegrationAction[]>([])
+  const writes = new Map<string, IntegrationAction>()
+  const readers = new Set<object>()
+  let unwatch: (() => void) | undefined
+  let currentRead: AbortController | undefined
+
+  const listIntegrations = (signal?: AbortSignal) =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const rpc = yield* CoordinatorClient
+        return yield* rpc.ListIntegrations({})
+      }),
+      { signal }
+    )
+
+  function cancelRead() {
+    currentRead?.abort()
+    currentRead = undefined
+  }
+
+  function refresh() {
+    cancelRead()
+    if (readers.size === 0) return
+    const read = new AbortController()
+    currentRead = read
+    state.set({ ...state.view.getSnapshot(), status: "loading" })
+    void listIntegrations(read.signal).then(
+      (snapshot) => {
+        if (currentRead === read) state.set({ snapshot, status: "ready" })
+      },
+      () => {
+        if (currentRead === read) state.set({ ...state.view.getSnapshot(), status: "failed" })
+      }
+    )
+  }
+
+  async function changeToken<A, E>(
+    { provider, host }: IntegrationKey,
+    type: IntegrationAction["type"],
+    send: (rpc: Coordinator) => Effect.Effect<A, E>
+  ) {
+    const key = JSON.stringify([provider, host])
+    if (writes.has(key)) throw new IntegrationActionFailed({ outcome: "busy" })
+    writes.set(key, { provider, host, type })
+    cancelRead()
+    pending.set([...writes.values()])
+    try {
+      return await runtime.runPromise(
+        Effect.gen(function* () {
+          const rpc = yield* CoordinatorClient
+          return yield* send(rpc)
+        })
+      )
+    } catch (cause) {
+      // Validation and transport errors can include the submitted payload.
+      // Expose only the outcome and the protocol's known refusal reasons.
+      if (cause instanceof IntegrationActionFailed) throw cause
+      if (isRefusal(cause)) {
+        const { problem } = cause
+        throw new IntegrationActionFailed({
+          outcome: "rejected",
+          ...(knownProblem(problem) ? { problem } : {})
+        })
+      }
+      throw new IntegrationActionFailed({
+        outcome: isStoreError(cause) ? "rejected" : "reply-unconfirmed"
+      })
+    } finally {
+      writes.delete(key)
+      pending.set([...writes.values()])
+      refresh()
+    }
+  }
+
+  return {
+    client: {
+      integrations: state.view,
+      pendingIntegrations: pending.view,
+      listIntegrations,
+      /** Read on open and after reconnect for as long as the view is open. */
+      openIntegrations() {
+        if (readers.size === 0) unwatch = reconnect?.subscribe(refresh)
+        const reader = {}
+        readers.add(reader)
+        refresh()
+        return () => {
+          if (readers.delete(reader) && readers.size === 0) {
+            unwatch?.()
+            unwatch = undefined
+            cancelRead()
+          }
+        }
+      },
+      setForgeToken({ provider, host, token }: SetToken) {
+        const input = { provider, host, token }
+        return changeToken(input, "set-token", (rpc) =>
+          Effect.gen(function* () {
+            // Validate before sending and discard the encoded value and any
+            // issue that includes the secret.
+            yield* Schema.encodeUnknownEffect(
+              ClientCoordinatorRpcs.requests.get("SetForgeToken")!.payloadSchema
+            )(input).pipe(
+              Effect.mapError(() => new IntegrationActionFailed({ outcome: "invalid" }))
+            )
+            return yield* rpc.SetForgeToken(input)
+          })
+        )
+      },
+      removeForgeToken({ provider, host }: IntegrationKey) {
+        const input = { provider, host }
+        return changeToken(input, "remove-token", (rpc) =>
+          Effect.gen(function* () {
+            yield* Schema.encodeUnknownEffect(
+              ClientCoordinatorRpcs.requests.get("RemoveForgeToken")!.payloadSchema
+            )(input).pipe(
+              Effect.mapError(() => new IntegrationActionFailed({ outcome: "invalid" }))
+            )
+            return yield* rpc.RemoveForgeToken(input)
+          })
+        )
+      }
+    },
+    cleanup() {
+      readers.clear()
+      unwatch?.()
+      unwatch = undefined
+      cancelRead()
+    }
+  }
+}

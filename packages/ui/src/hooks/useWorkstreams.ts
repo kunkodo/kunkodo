@@ -58,7 +58,8 @@ export const useWorkstreamsBlocked = (): string | undefined => {
   const feeds = [
     useStore(coordinator.workstreamState).status,
     useStore(coordinator.entryState).status,
-    useStore(coordinator.attachmentState).status
+    useStore(coordinator.attachmentState).status,
+    useStore(coordinator.subscriptionState).status
   ]
   return problem ?? (feeds.every((status) => status === "live") ? undefined : coordinatorCatchingUp)
 }

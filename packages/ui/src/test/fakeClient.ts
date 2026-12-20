@@ -18,7 +18,7 @@ import type {
   Session,
   SessionSummary
 } from "@kunkodo/protocol"
-import { CheckerAgentChanged, SessionNotFound, UserMessageId } from "@kunkodo/protocol"
+import { CheckerAgentChanged, SessionNotFound } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
@@ -183,8 +183,6 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     if (!summary) throw new Error("No fixture for this session.")
     return summary
   }
-  let eventCursor = 0
-  const eventReceipts = new Map<string, Awaited<ReturnType<AppClient["sendEvent"]>>>()
   const manager = {
     getSession:
       options.calls?.getSession ??
@@ -194,25 +192,9 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
           options.sessions?.find((session) => session.id === sessionId)
         if (found === undefined) throw new SessionNotFound({ sessionId })
         return found
-      }),
-    sendEvent:
-      options.calls?.sendEvent ??
-      (async ({ sessionId, idempotencyKey }) => {
-        const key = JSON.stringify([sessionId, idempotencyKey])
-        const earlier = eventReceipts.get(key)
-        if (earlier !== undefined) return earlier
-        const cursor = ++eventCursor
-        const receipt = {
-          cursor,
-          messageId: UserMessageId.make(
-            `01a28004-0000-7000-8000-${cursor.toString(16).padStart(12, "0")}`
-          )
-        }
-        eventReceipts.set(key, receipt)
-        return receipt
       })
-  } satisfies Pick<AppClient, "getSession" | "sendEvent">
-  const coordinator = fakeCoordinator(options.coordinator, manager)
+  } satisfies Pick<AppClient, "getSession">
+  const coordinator = fakeCoordinator(options.coordinator, options.sessions)
   let settings: CheckerSettings = options.checker?.settings ?? { enabled: false, rules: "" }
   const client: AppClient = {
     ...manager,

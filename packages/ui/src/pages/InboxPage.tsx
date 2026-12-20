@@ -17,19 +17,17 @@ import {
 } from "../components/workstream/DecisionParts.tsx"
 import { ReviewForm } from "../components/workstream/ReviewForm.tsx"
 import { OutstandingEvents, WriteStatus } from "../components/workstream/WriteStatus.tsx"
-import { useDecisionEvents, useDecisionWrites, useReviewDraft } from "../hooks/useDecisions.ts"
+import {
+  useDecisionEvents,
+  useDecisionWrites,
+  useReviewDraft,
+  useTellAgentOffer
+} from "../hooks/useDecisions.ts"
 import { useInbox } from "../hooks/useInbox.ts"
 import { useSessionSummaries } from "../hooks/useLists.ts"
 import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { agentName } from "../lib/agents.ts"
-import {
-  decisionName,
-  isOutstanding,
-  latestReview,
-  reviewPending,
-  tellAgentBlocks,
-  tellAgentOffer
-} from "../lib/decisionReview.ts"
+import { decisionName, isOutstanding, latestReview, reviewPending } from "../lib/decisionReview.ts"
 import { isTagged } from "../lib/errors.ts"
 import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
@@ -164,7 +162,6 @@ function DecisionItem({
   readonly unavailable: string | undefined
 }) {
   const id = useId()
-  const { sessions } = list
   const writes = useDecisionWrites()
   // Kept by the session's interval, so that a check arriving keeps them.
   const draft = useReviewDraft(`inbox:${itemKey}`)
@@ -177,12 +174,7 @@ function DecisionItem({
     return { ...decision, latest, pending: reviewPending(writes, decision.entry.id) }
   })
   const selected = rows.filter(({ entry, pending }) => !pending && !unselected.includes(entry.id))
-  const offer = tellAgentOffer(
-    tellAgentBlocks(
-      selected.map(({ entry }) => entry),
-      sessions
-    )
-  )
+  const offer = useTellAgentOffer(selected.map(({ entry }) => entry))
   const blocked =
     unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined)
   const heading = `${id}-heading`

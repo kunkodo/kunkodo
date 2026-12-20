@@ -4,7 +4,6 @@
 // client RPC group as the Coordinator does.
 import {
   type Connection,
-  type DecisionEventManager,
   CoordinatorClient,
   type Store,
   workstreamClientFromRuntime
@@ -16,7 +15,19 @@ import {
   ClientCoordinatorRpcs,
   type Entry,
   EntryId,
+  EventId,
+  EventDeliveryConflict,
+  EventNotFound,
+  type EventRecord,
+  forgeItemRefOf,
+  type SessionSummary,
+  SubscriptionId,
+  SubscriptionNotFound,
+  type Subscription,
+  type SubscriptionTarget,
   IdempotencyKeyReused,
+  type Integration,
+  type HostWithoutToken,
   ReviewConflict,
   SessionNotAttached,
   StoreError,
@@ -59,6 +70,10 @@ export interface FakeCoordinatorOptions {
   /** In log order. */
   readonly entries?: ReadonlyArray<Entry>
   readonly attachments?: ReadonlyArray<Attachment>
+  readonly subscriptions?: ReadonlyArray<Subscription>
+  readonly eventDelivery?: EventRecord["delivery"]
+  readonly integrations?: readonly Integration[]
+  readonly hostsWithoutToken?: readonly HostWithoutToken[]
   readonly connection?: Connection
   /** Calls that answer otherwise than the in-memory Coordinator, such as one held or refused. */
   readonly handlers?: CoordinatorHandlers
@@ -74,13 +89,20 @@ export interface FakeCoordinatorOptions {
 
 const engineer = { type: "person", name: "Engineer" } as const
 const offline = () => new StoreError({ message: "offline" })
+const hostKey = ({ provider, host }: HostWithoutToken) => JSON.stringify([provider, host])
 
 /** An in-memory Coordinator's change log, and the client RPC group's answers from it. */
-export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
+export const coordinatorStore = (
+  options: FakeCoordinatorOptions = {},
+  sessions: readonly SessionSummary[] = []
+) => {
   const log: ChangeEnvelope[] = []
   const listeners = new Set<Queue.Enqueue<ChangeEnvelope, StoreError>>()
   const workstreams = new Map<string, Workstream>()
   const attachments = new Map<string, Attachment>()
+  const subscriptions = new Map<string, { subscription: Subscription; cursor: number }>()
+  const events = new Map<string, { record: EventRecord; cursor: number }>()
+  const integrations = new Map((options.integrations ?? []).map((row) => [hostKey(row), row]))
   const answers = new Map<string, { readonly call: string; readonly answer: unknown }>()
   let ids = 1000
   // Unreachable: the feeds stay as they were, never live, until it is back.
@@ -103,6 +125,9 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
     if (change.type === "session_attached")
       attachments.set(change.attachment.sessionId, change.attachment)
     if (change.type === "session_detached") attachments.delete(change.sessionId)
+    if (change.type === "subscription")
+      subscriptions.set(change.subscription.id, { subscription: change.subscription, cursor })
+    if (change.type === "event") events.set(change.record.id, { record: change.record, cursor })
     for (const listener of listeners) Queue.offerUnsafe(listener, envelope)
     return cursor
   }
@@ -110,6 +135,80 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   for (const entry of options.entries ?? []) append({ type: "entry", entry })
   for (const attachment of options.attachments ?? [])
     append({ type: "session_attached", attachment })
+
+  const addSubscription = (
+    sessionId: SessionSummary["id"],
+    target: SubscriptionTarget,
+    createdBy: Subscription["createdBy"],
+    ended?: Subscription["ended"]
+  ) => {
+    const subscription: Subscription = {
+      id: SubscriptionId.make(uuid("01a28005", ++ids)),
+      subscriber: { type: "session", sessionId },
+      target,
+      createdBy,
+      createdAt: at(),
+      ...(ended === undefined ? {} : { ended })
+    }
+    return { subscription, cursor: append({ type: "subscription", subscription }) }
+  }
+  if (options.subscriptions !== undefined) {
+    for (const subscription of options.subscriptions) append({ type: "subscription", subscription })
+  } else {
+    for (const entry of options.entries ?? []) {
+      if (entry.body.type !== "decision" || !entry.session) continue
+      const session = sessions.find(({ id }) => id === entry.session!.id)
+      if (session?.checker !== undefined) continue
+      addSubscription(
+        entry.session.id,
+        { type: "decision", decisionId: entry.id, workstreamId: entry.workstreamId },
+        entry.author,
+        session?.closedAt === undefined
+          ? undefined
+          : { at: session.closedAt, reason: "session_closed" }
+      )
+    }
+  }
+
+  const tellSubscribers = (entry: Entry, through: number) => {
+    const { body, workstreamId: sourceWorkstream, author } = entry
+    let cursor = through
+    for (const { subscription } of subscriptions.values()) {
+      const { id, subscriber, target, ended } = subscription
+      if (
+        ended ||
+        subscriber.type !== "session" ||
+        target.type !== "decision" ||
+        target.workstreamId !== sourceWorkstream
+      )
+        continue
+      const { decisionId } = target
+      const about = { decisionId, workstreamId: sourceWorkstream, author }
+      const event =
+        body.type === "review" && body.verdict === "dispute" && body.targets.includes(decisionId)
+          ? ({ type: "decision_disputed", ...about, reason: body.text } as const)
+          : body.type === "decision" && body.supersedes.includes(decisionId)
+            ? ({
+                type: "decision_superseded",
+                ...about,
+                newDecisionId: entry.id,
+                choice: body.choice
+              } as const)
+            : undefined
+      if (!event) continue
+      const record: EventRecord = {
+        id: EventId.make(uuid("01a28006", ++ids)),
+        subscriptionId: id,
+        sessionId: subscriber.sessionId,
+        sourceEntryId: entry.id,
+        createdAt: at(),
+        event,
+        delivery: options.eventDelivery ?? { type: "delivered", at: at() }
+      }
+      cursor = append({ type: "event", record })
+    }
+    return cursor
+  }
 
   /** Answers a repeated key as the first call did (`IdempotencyKeyReused` for another call). */
   const once = <A, E>(call: string, key: string, write: () => Effect.Effect<A, E>) =>
@@ -132,12 +231,76 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   const handlers: Handlers = {
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
-    Subscribe: () => Effect.die("Not faked"),
-    Unsubscribe: () => Effect.die("Not faked"),
-    DismissEvent: () => Effect.die("Not faked"),
-    SetForgeToken: () => Effect.die("Not faked"),
-    RemoveForgeToken: () => Effect.die("Not faked"),
-    ListIntegrations: () => Effect.die("Not faked"),
+    Subscribe: ({ sessionId, target, idempotencyKey }) =>
+      once("Subscribe", idempotencyKey, () =>
+        Effect.sync(() =>
+          addSubscription(
+            sessionId,
+            target.type === "decision"
+              ? target
+              : {
+                  type: "forge_item",
+                  workstreamId: target.workstreamId,
+                  item: forgeItemRefOf(target.url)!
+                },
+            engineer
+          )
+        )
+      ),
+    Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
+      once("Unsubscribe", idempotencyKey, () =>
+        Effect.gen(function* () {
+          const result = subscriptions.get(subscriptionId)
+          if (result === undefined) return yield* new SubscriptionNotFound({ subscriptionId })
+          if (result.subscription.ended) return result
+          const subscription = {
+            ...result.subscription,
+            ended: { at: at(), reason: "removed" }
+          } as const
+          return { subscription, cursor: append({ type: "subscription", subscription }) }
+        })
+      ),
+    DismissEvent: ({ eventId, idempotencyKey }) =>
+      once("DismissEvent", idempotencyKey, () =>
+        Effect.gen(function* () {
+          const result = events.get(eventId)
+          if (result === undefined) return yield* new EventNotFound({ eventId })
+          const { type } = result.record.delivery
+          if (type === "dismissed") return result
+          if (type !== "undelivered")
+            return yield* new EventDeliveryConflict({ eventId, delivery: type })
+          const record = {
+            ...result.record,
+            delivery: { type: "dismissed", at: at(), by: engineer }
+          } as const
+          return { record, cursor: append({ type: "event", record }) }
+        })
+      ),
+    SetForgeToken: ({ provider, host }) =>
+      Effect.sync(() => {
+        const integration: Integration = {
+          provider,
+          host,
+          login: "engineer",
+          status: { type: "ok" },
+          lastPolledAt: null,
+          rateLimitRemaining: null
+        }
+        integrations.set(hostKey(integration), integration)
+        return { integration }
+      }),
+    RemoveForgeToken: (key) =>
+      Effect.sync(() => {
+        integrations.delete(hostKey(key))
+        return {}
+      }),
+    ListIntegrations: () =>
+      Effect.sync(() => ({
+        integrations: [...integrations.values()],
+        hostsWithoutToken: (options.hostsWithoutToken ?? []).filter(
+          (host) => !integrations.has(hostKey(host))
+        )
+      })),
     ListWorkstreams: () => Effect.sync(() => ({ workstreams: [...workstreams.values()] })),
     GetWorkstream: ({ workstreamId: id }) =>
       Effect.map(found(id), (row) => ({
@@ -179,7 +342,7 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
           return { workstream: row, cursor: append({ type: "workstream", workstream: row }) }
         })
       ),
-    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body, seenThrough }) =>
+    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body, seenThrough, tellAgent }) =>
       once("WriteEntry", idempotencyKey, () =>
         Effect.flatMap(found(id), () => {
           // As the store: a review that a person's later review overtook.
@@ -204,7 +367,11 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
             createdAt: at(),
             body
           }
-          return Effect.succeed({ entry, cursor: append({ type: "entry", entry }) })
+          const cursor = append({ type: "entry", entry })
+          return Effect.succeed({
+            entry,
+            cursor: tellAgent ? tellSubscribers(entry, cursor) : cursor
+          })
         })
       ),
     AttachSession: ({ idempotencyKey, sessionId, workstreamId: id }) =>
@@ -304,9 +471,9 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
  */
 export const fakeCoordinator = (
   options: FakeCoordinatorOptions = {},
-  manager?: DecisionEventManager
+  sessions?: readonly SessionSummary[]
 ) => {
-  const server = coordinatorStore(options)
+  const server = coordinatorStore(options, sessions)
   const runtime = ManagedRuntime.make(
     Layer.effect(
       CoordinatorClient,
@@ -317,7 +484,7 @@ export const fakeCoordinator = (
     ).pipe(Layer.provide(ClientCoordinatorRpcs.toLayer(server.handlers)))
   )
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const client = workstreamClientFromRuntime(runtime, undefined, undefined, manager)
+  const client = workstreamClientFromRuntime(runtime)
   client.start()
   return {
     coordinator: {

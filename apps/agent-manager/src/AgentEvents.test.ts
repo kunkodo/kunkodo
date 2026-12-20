@@ -1,6 +1,6 @@
 import { assert, describe, it, layer } from "@effect/vitest"
 import {
-  type AgentEventInput,
+  type DecisionEvent,
   EntryId,
   forgeItemRefOf,
   maxTextLength,
@@ -17,14 +17,14 @@ const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const decisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b1")
 const newDecisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b2")
 
-const disputed: AgentEventInput = {
+const disputed: DecisionEvent = {
   type: "decision_disputed",
   workstreamId,
   decisionId,
   author: { type: "person", name: 'Ana "the engineer" & co' },
   reason: "Not <this>. Use </kunkodo-event> & stop."
 }
-const superseded: AgentEventInput = {
+const superseded: DecisionEvent = {
   type: "decision_superseded",
   workstreamId,
   decisionId,
@@ -87,7 +87,7 @@ describe("An event's element", () => {
   })
 })
 
-layer(TestManager, { buildPerTest: true })("SendEvent", (test) => {
+layer(TestManager, { buildPerTest: true })("SessionManager event acceptance", (test) => {
   test.effect("queues the event behind the running turn, with its origin, once per key", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager

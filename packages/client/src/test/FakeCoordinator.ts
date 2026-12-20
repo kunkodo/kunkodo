@@ -6,11 +6,10 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
 import { type Rpc, type RpcGroup, RpcTest } from "effect/rpc"
-import type { DecisionEventManager } from "../DecisionEvents.ts"
 import { CoordinatorClient } from "../CoordinatorClient.ts"
 import { workstreamClientFromRuntime } from "../WorkstreamClient.ts"
 import type { Coordinator } from "../WorkstreamCollections.ts"
-import type { WrapCollection } from "../Feed.ts"
+import type { Store, WrapCollection } from "../Feed.ts"
 
 type Handlers = {
   [R in RpcGroup.Rpcs<typeof ClientCoordinatorRpcs> as R["_tag"]]: Rpc.ToHandlerFn<R, never>
@@ -98,7 +97,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   // Client-side calls in place of the real ones, such as one whose reply is
   // lost after the server answered.
   intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({}),
-  manager?: DecisionEventManager
+  reconnect?: Store<number>
 ) {
   const clock = yield* Clock.Clock
   const runtime = ManagedRuntime.make(
@@ -137,7 +136,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
     )
   )
   yield* Effect.addFinalizer(() => runtime.disposeEffect)
-  const client = workstreamClientFromRuntime(runtime, wrap, undefined, manager)
+  const client = workstreamClientFromRuntime(runtime, wrap, reconnect)
   yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
   return client
 })

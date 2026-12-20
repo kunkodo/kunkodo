@@ -304,8 +304,6 @@ its client (client decision 0002). Settings come from `Config`
     full body and showing the forge item's URL, author and trust. The prompt's
     origin carries the event for the transcript. A decision written in a turn
     prompted by an unvouched event gets the `unvouchedEvent` session stamp.
-    `SendEvent` still accepts decision events until the client moves to
-    `tellAgent`.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -639,11 +637,11 @@ its client (client decision 0002). Settings come from `Config`
   to session creation. 0.4.0 adds the workstream start outcome to the session
   list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
   0.7.0 adds the checker (its settings, `Session.checker`, a check at the end of
-  each turn that wrote decisions) and events (`SendEvent`, a prompt's origin),
-  and requires source trust on externally informed decisions (decision-review).
-  0.8.0 is raised once for epic 5a (events-integrations). It adds the
-  reconnecting Coordinator event stream, the session subscription tools and
-  closure cleanup, and flags decisions prompted by unvouched forge events.
+  each turn that wrote decisions) and events (a prompt's origin from the
+  Coordinator), and requires source trust on externally informed decisions
+  (decision-review). 0.8.0 is raised once for epic 5a (events-integrations). It
+  adds the reconnecting Coordinator event stream, the session subscription tools
+  and closure cleanup, and flags decisions prompted by unvouched forge events.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

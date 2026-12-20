@@ -151,12 +151,12 @@ WithItems.test(
     const app = loadedApp(loaded)
     await waitFor(() =>
       expect(
-        app.client.coordinator.decisionEvents
-          .getSnapshot()
-          .filter((event) => event.status === "confirmed")
+        [...app.client.coordinator.events.values()].filter(
+          (event) => event.delivery.type === "delivered"
+        )
       ).toHaveLength(2)
     )
-    await expect(app.client.coordinator.decisionEvents.getSnapshot()[0]?.event).toMatchObject({
+    await expect([...app.client.coordinator.events.values()][0]?.event).toMatchObject({
       type: "decision_disputed",
       reason: "Show a test."
     })
@@ -267,9 +267,9 @@ ReviewReplyLost.test(
     await expect(reviews).toHaveLength(1)
     await waitFor(() =>
       expect(
-        app.client.coordinator.decisionEvents
-          .getSnapshot()
-          .filter((event) => event.status === "confirmed")
+        [...app.client.coordinator.events.values()].filter(
+          (event) => event.delivery.type === "delivered"
+        )
       ).toHaveLength(2)
     )
   }
@@ -391,21 +391,11 @@ ReviewFailed.test(
   }
 )
 
-/** A dispute confirmed, and telling its agents failed: each with Tell the agent again. */
+/** A dispute confirmed, and telling its agents failed: each with Dismiss. */
 export const AgentNotTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: {
-          sendEvent: async () => {
-            throw new StoreError({ message: "The Agent Manager's store is locked." })
-          }
-        }
-      })
-    }
+    app: at({ eventDelivery: { type: "undelivered", reason: "session_closed", at: 0 } })
   },
   async play({ canvas, userEvent }) {
     await heading(canvas)
@@ -434,13 +424,13 @@ AgentNotTold.test(
 )
 
 AgentNotTold.test(
-  "the decision in the log says so too, with a retry of its own",
+  "the decision in the log says so too, with a dismissal of its own",
   noSnapshot,
   async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getAllByRole("link", { name: "Index the log by cursor" })[0]!)
     const entry = await entryOnPage(10)
-    await entry.findByText("Your dispute: The agent could not be told.")
-    await expect(entry.getByRole("button", { name: "Tell the agent again" })).toBeVisible()
+    await entry.findByText("Your dispute: The agent could not be told. Its session closed.")
+    await expect(entry.getByRole("button", { name: "Dismiss" })).toBeVisible()
   }
 )
 
@@ -679,17 +669,10 @@ const onlyTheInterval = checkedEntries.filter(
 export const OnlyAgentsNotTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at({ entries: onlyTheInterval }),
-      client: () => ({
-        ...at({ entries: onlyTheInterval }).client(),
-        calls: {
-          sendEvent: async () => {
-            throw new StoreError({ message: "The Agent Manager's store is locked." })
-          }
-        }
-      })
-    }
+    app: at({
+      entries: onlyTheInterval,
+      eventDelivery: { type: "undelivered", reason: "session_closed", at: 0 }
+    })
   },
   async play({ canvas, userEvent }) {
     await heading(canvas)

@@ -1,18 +1,40 @@
-import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
-import type { EntryId, WorkstreamId } from "@kunkodo/protocol"
-import { useEffect, useState } from "react"
+import type { DecisionWriteState, EventRow } from "@kunkodo/client"
+import type { Entry, EntryId, WorkstreamId } from "@kunkodo/protocol"
+import { useEffect, useMemo, useState } from "react"
+import { useLiveQuery } from "@tanstack/react-db"
 import { useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
-import { type FieldProblem, fieldProblems, isInvalid } from "../lib/decisionReview.ts"
+import {
+  type DecisionEventRow,
+  type FieldProblem,
+  fieldProblems,
+  isDecisionEvent,
+  isInvalid,
+  tellAgentOffer
+} from "../lib/decisionReview.ts"
 import { useCoordinator } from "./useWorkstreams.ts"
 
 /** The engineer's reviews and decisions the client keeps, with how each went (0016). */
 export const useDecisionWrites = (): ReadonlyArray<DecisionWriteState> =>
   useStore(useCoordinator().decisionWrites)
 
-/** Each agent told of a dispute or supersede, with how it went (0018). */
-export const useDecisionEvents = (): ReadonlyArray<DecisionEventState> =>
-  useStore(useCoordinator().decisionEvents)
+/** Each dispute or supersede event with its committed delivery. */
+export const useDecisionEvents = (): ReadonlyArray<DecisionEventRow> => {
+  const { events } = useCoordinator()
+  const { data } = useLiveQuery(() => events)
+  return useMemo(() => ((data ?? []) as readonly EventRow[]).filter(isDecisionEvent), [data])
+}
+
+export function useTellAgentOffer(decisions: readonly Entry[]) {
+  const { subscriptions, subscriptionState } = useCoordinator()
+  const { status, position } = useStore(subscriptionState)
+  if (status !== "live") return { offered: false }
+  const through = position?.last.cursor ?? 0
+  return tellAgentOffer(
+    decisions,
+    [...subscriptions.base.values()].filter((row) => row.cursor <= through)
+  )
+}
 
 export interface ReviewSubmission {
   readonly workstreamId: WorkstreamId
@@ -65,7 +87,7 @@ export const useReviewDraft = (draftKey: string) => {
         verdict,
         targets: targets as [EntryId, ...EntryId[]],
         text: text.trim(),
-        tellAgent
+        tellAgent: verdict === "dispute" && tellAgent
       })
     } catch (cause) {
       if (!isInvalid(cause)) return true

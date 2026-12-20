@@ -73,6 +73,11 @@ Recorded as the epic goes, for the operator's review at the end:
   reasons in Kunkodo's words; tokens in a private file, changed whole, sent only
   over HTTPS: 0010.
 
+- **Client event receipts and integration reads.** Confirm writes through their
+  receipts, link events by source entry and use committed subscriptions for
+  “Tell the agent”. Refresh integration status while its view is open and
+  serialize token changes per host by allowing one in flight: 0013.
+
 Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the

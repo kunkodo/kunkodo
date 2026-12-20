@@ -101,7 +101,6 @@ function WorkstreamContent({
           workstreamId={workstreamId}
           entries={entries}
           decisions={decisions}
-          sessions={sessions}
           unavailable={blocked}
         />
         <NoteComposer

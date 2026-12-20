@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   AgentEvent,
-  AgentEventInput,
+  DecisionEvent,
   ForgeEvent,
   KnownAgentEvent,
   PromptOrigin
@@ -17,14 +17,14 @@ const decisionId = EntryId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
 const newDecisionId = EntryId.make("01a27717-87aa-71ce-9bc3-15f47b72d672")
 const author = { type: "person", name: "Engineer" } as const
 
-const disputed: AgentEventInput = {
+const disputed: DecisionEvent = {
   type: "decision_disputed",
   workstreamId,
   decisionId,
   author,
   reason: "Not what we agreed."
 }
-const superseded: AgentEventInput = {
+const superseded: DecisionEvent = {
   type: "decision_superseded",
   workstreamId,
   decisionId,
@@ -36,12 +36,12 @@ const superseded: AgentEventInput = {
 describe("Events for an agent", () => {
   it.effect("round-trip both kinds, and refuse what a client cannot send", () =>
     Effect.gen(function* () {
-      yield* assertRoundTrip(AgentEventInput, disputed)
-      yield* assertRoundTrip(AgentEventInput, { ...disputed, reason: "" })
-      yield* assertRoundTrip(AgentEventInput, superseded)
-      yield* assertRejected(AgentEventInput, { ...superseded, choice: "" })
-      yield* assertRejected(AgentEventInput, { ...disputed, reason: "x".repeat(100_001) })
-      yield* assertRejected(AgentEventInput, { ...disputed, type: "decision_flagged" })
+      yield* assertRoundTrip(DecisionEvent, disputed)
+      yield* assertRoundTrip(DecisionEvent, { ...disputed, reason: "" })
+      yield* assertRoundTrip(DecisionEvent, superseded)
+      yield* assertRejected(DecisionEvent, { ...superseded, choice: "" })
+      yield* assertRejected(DecisionEvent, { ...disputed, reason: "x".repeat(100_001) })
+      yield* assertRejected(DecisionEvent, { ...disputed, type: "decision_flagged" })
     })
   )
 
@@ -137,8 +137,8 @@ describe("Events for an agent", () => {
       assert.deepStrictEqual(yield* read(bot), bot)
       const neutral = { ...events[4]!, checks: "neutral" }
       assert.deepStrictEqual(yield* read(neutral), neutral)
-      // `SendEvent` takes only a decision's.
-      yield* assertRejected(AgentEventInput, comment)
+      // The decision event schema accepts only decision events.
+      yield* assertRejected(DecisionEvent, comment)
     })
   )
 })

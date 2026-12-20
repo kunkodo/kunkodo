@@ -99,21 +99,22 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   change (`agentManagerStatusChanged`, `coordinatorStatusChanged`). The SQLite
   store's requests (`fromAppOnly`) are checked as far as concerns us: one of the
   client's collection ids (`projects`, `sessions`, `transcript:<uuid>`, and the
-  Coordinator's `workstreams`, `workstream-entries` and `session-attachments`,
-  `src/shared/collections.ts`), the `sync-present` mode and the cache's version;
-  the rest of them is TanStack's protocol, which its package checks. The window
-  stays `contextIsolation: true`, `sandbox: true`; it navigates nowhere else,
-  opens no windows, and is granted no permission, by request or by check. The
-  page's Start Agent Manager (`startAgentManager`, no argument) runs the menu's
-  own `Supervisor.start`, the one way to start it again. The folder picker
-  (`pickFolder`) opens the system's dialog and returns only an absolute path, or
-  nothing. Two functions reach beyond the window, each after the page asked the
-  engineer to confirm: `openExternal` opens an `http:` or `https:` address (no
-  credentials, at most 2,081 characters, re-serialised by `URL`) in the system's
-  browser, loopback included, so that an agent's `http://localhost:…` works;
-  `copyText` writes at most 65,536 characters to the clipboard. Neither grants
-  the page a browser permission. Anything the context bridge hands the page is a
-  copy: a store that crosses it needs `bridgedStore` before React reads it.
+  Coordinator's `workstreams`, `workstream-entries`, `session-attachments`,
+  `subscriptions`, `events` and `forge-items`, `src/shared/collections.ts`), the
+  `sync-present` mode and the cache's version; the rest of them is TanStack's
+  protocol, which its package checks. The window stays `contextIsolation: true`,
+  `sandbox: true`; it navigates nowhere else, opens no windows, and is granted
+  no permission, by request or by check. The page's Start Agent Manager
+  (`startAgentManager`, no argument) runs the menu's own `Supervisor.start`, the
+  one way to start it again. The folder picker (`pickFolder`) opens the system's
+  dialog and returns only an absolute path, or nothing. Two functions reach
+  beyond the window, each after the page asked the engineer to confirm:
+  `openExternal` opens an `http:` or `https:` address (no credentials, at most
+  2,081 characters, re-serialised by `URL`) in the system's browser, loopback
+  included, so that an agent's `http://localhost:…` works; `copyText` writes at
+  most 65,536 characters to the clipboard. Neither grants the page a browser
+  permission. Anything the context bridge hands the page is a copy: a store that
+  crosses it needs `bridgedStore` before React reads it.
 - **The SQLite store** (`src/main/CollectionStore.ts`). TanStack DB's
   persistence core over `node:sqlite` (`NodeSqliteDriver.ts`), no native module,
   in `desktop/collections.sqlite`. A file there that is no database is moved

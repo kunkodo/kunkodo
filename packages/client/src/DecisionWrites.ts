@@ -3,7 +3,7 @@ import { Schema, SchemaIssue } from "effect"
 import type { Coordinator } from "./WorkstreamCollections.ts"
 
 type WriteEntry = Parameters<Coordinator["WriteEntry"]>[0]
-type WriteIdentity = Omit<WriteEntry, "entry">
+type WriteIdentity = Omit<WriteEntry, "entry" | "seenThrough" | "tellAgent">
 type PersonDecision = Extract<PersonEntryInput, { type: "decision" }>
 
 export type ReviewDecisionsInput = WriteIdentity &
@@ -23,10 +23,10 @@ export type WriteDecisionInput = WriteIdentity &
   }
 
 export interface DecisionSubmission {
-  readonly input: WriteIdentity & {
-    readonly entry: Extract<PersonEntryInput, { type: "decision" | "review" }>
-  }
-  readonly tellAgent: boolean
+  readonly input: WriteIdentity &
+    Pick<WriteEntry, "seenThrough" | "tellAgent"> & {
+      readonly entry: Extract<PersonEntryInput, { type: "decision" | "review" }>
+    }
 }
 
 export function reviewSubmission({
@@ -41,9 +41,9 @@ export function reviewSubmission({
     input: {
       idempotencyKey,
       workstreamId,
+      tellAgent,
       entry: { type: "review", verdict, targets: [...targets], text }
-    },
-    tellAgent
+    }
   }
 }
 
@@ -63,6 +63,7 @@ export function decisionSubmission({
     input: {
       idempotencyKey,
       workstreamId,
+      tellAgent,
       entry: {
         type: "decision",
         choice,
@@ -76,8 +77,7 @@ export function decisionSubmission({
         links: links.map((link) => ({ ...link })),
         needsReview: false
       }
-    },
-    tellAgent
+    }
   }
 }
 

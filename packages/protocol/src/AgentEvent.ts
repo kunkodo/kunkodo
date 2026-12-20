@@ -55,13 +55,6 @@ export const DecisionEvent = Schema.Union([DecisionDisputed, DecisionSuperseded]
 export type DecisionEvent = typeof DecisionEvent.Type
 
 /**
- * What a client sends with `SendEvent`: closed, as everything written is.
- * Only decision events: `SendEvent` leaves the protocol (0003).
- */
-export const AgentEventInput = DecisionEvent
-export type AgentEventInput = DecisionEvent
-
-/**
  * Who did it at the forge (0005): their login on the provider and how far the
  * forge vouches for them on that repository. Every outside event has one. A
  * login is null only when the forge names no one, and then the author is

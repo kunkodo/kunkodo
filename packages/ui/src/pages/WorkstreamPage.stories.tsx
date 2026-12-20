@@ -290,7 +290,7 @@ Disputing.test(
     await userEvent.click(declared.getByRole("checkbox", { name: "Tell the agent" }))
     await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
     await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
-    await expect(loadedApp(loaded).client.coordinator.decisionEvents.getSnapshot()).toHaveLength(0)
+    await expect([...loadedApp(loaded).client.coordinator.events.values()]).toHaveLength(0)
   }
 )
 
@@ -1924,26 +1924,20 @@ export const DecisionRefused = meta.story({
   }
 })
 
-/** A dispute confirmed and its agent not told: the decision says so, with a retry of its own. */
+const undelivered = { type: "undelivered", reason: "session_closed", at: 0 } as const
+
+/** A dispute confirmed and its agent not told: the decision says so, with a dismissal of its own. */
 export const AgentNotTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: {
-          sendEvent: async () => {
-            throw new StoreError({ message: "The Agent Manager's store is locked." })
-          }
-        }
-      })
-    }
+    app: at({ eventDelivery: undelivered })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
-    await decision(canvasElement, 2).findByText("Your dispute: The agent could not be told.")
+    await decision(canvasElement, 2).findByText(
+      "Your dispute: The agent could not be told. Its session closed."
+    )
   }
 })
 
@@ -1966,24 +1960,19 @@ AgentNotTold.test(
     await waitFor(() => expect(disputed.getByText("Superseded", { exact: true })).toBeVisible())
     // No review of it any more, and its agent still not told, with a way to.
     await expect(disputed.queryByRole("button", { name: "Review…" })).toBeNull()
-    await expect(disputed.getByText("Your dispute: The agent could not be told.")).toBeVisible()
-    await expect(disputed.getByRole("button", { name: "Tell the agent again" })).toBeVisible()
+    await expect(
+      disputed.getByText("Your dispute: The agent could not be told. Its session closed.")
+    ).toBeVisible()
     await userEvent.click(disputed.getByRole("button", { name: "Dismiss" }))
-    await waitFor(() => expect(disputed.queryByText(/could not be told/)).toBeNull())
+    await disputed.findByText("Your dispute: Delivery dismissed.")
   }
 )
 
-/** A dispute confirmed and its agent being told: the Agent Manager has not answered yet. */
+/** A dispute confirmed and its agent being told: its delivery is pending. */
 export const AgentBeingTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: { sendEvent: () => new Promise<never>(() => {}) }
-      })
-    }
+    app: at({ eventDelivery: { type: "pending" } })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
@@ -1992,27 +1981,52 @@ export const AgentBeingTold = meta.story({
   }
 })
 
-/** A dispute confirmed and the event's reply lost: not known to be told, with a retry. */
-export const AgentTellingUnconfirmed = meta.story({
+export const DeliveryDismissed = meta.story({
+  ...appStory,
+  parameters: { app: at({ eventDelivery: undelivered }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
+    await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+})
+
+export const DeliveryDismissing = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: {
-          sendEvent: async () => {
-            throw new Error("The connection closed.")
-          }
-        }
-      })
-    }
+    app: at({ eventDelivery: undelivered, handlers: { DismissEvent: () => Effect.never } })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
-    await decision(canvasElement, 2).findByText(
-      "Your dispute: Sent to the agent. The Agent Manager has not confirmed it."
-    )
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
+    await disputed.findByRole("button", { name: "Dismissing…" })
   }
 })
+
+export const DismissalReplyLost = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({ eventDelivery: undelivered, intercept: loseRequests(["DismissEvent"]) })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: "Dismiss" }))
+    await disputed.findByRole("button", { name: "Retry dismissal" })
+  }
+})
+
+DismissalReplyLost.test(
+  "retry confirms the dismissal through the Coordinator feed",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(disputed.getByRole("button", { name: "Retry dismissal" }))
+    await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+)
