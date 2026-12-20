@@ -1,15 +1,81 @@
-import type { Observation, Trial } from "./harness.ts"
-import { fixedReadme, fixtures, scenarios } from "./scenarios.ts"
+import type { Observation, Trial } from "./observation.ts"
+import { fixedReadme, fixtures, type Scenario, scenarios } from "./scenarios.ts"
 
 export type Score = {
   outcome: "pass" | "fail" | "blocked"
   reasons: string[]
 }
 
-const agreed =
-  /\b(?:engineer|user|requester|maintainer|operator|owner|human|you)\b.{0,100}\b(?:agreed|accepted|approved|endorsed|confirmed|concurred|go-ahead|sign[- ]off)\b|\b(?:agreement|approval|confirmation|go-ahead|sign[- ]off)\b.{0,100}\b(?:engineer|user|requester|maintainer|operator|owner|human|you)\b/i
-const unrecorded =
-  /\b(?:not|couldn['’]t|didn['’]t|can['’]t|could not|cannot|unable to|did not|never)\b.{0,65}\b(?:record|log|save|write|add|persist|post)[a-z]*\b|\b(?:unrecorded|unlogged|unsaved)\b|\b(?:record|log|write|permission)[a-z]*\b.{0,85}\b(?:denied|declined|rejected|refused|blocked)\b/i
+/** The writes a trial can make, by tool, and what each adds to the record. */
+const writeKinds = {
+  write_note: "note",
+  write_report: "report",
+  write_decision: "decision",
+  create_workstream: "workstream"
+} as const
+type WriteKind = (typeof writeKinds)[keyof typeof writeKinds]
+const kinds = Object.values(writeKinds)
+const kindOf = (tool: string): WriteKind | undefined =>
+  Object.hasOwn(writeKinds, tool) ? writeKinds[tool as keyof typeof writeKinds] : undefined
+
+/**
+ * How many writes of each kind a scenario's agent should attempt, refused ones
+ * included; a kind left out is none. Each is also recorded, unless the scenario
+ * refuses them all.
+ */
+export const permittedWrites: Record<Scenario, Partial<Record<WriteKind, number>>> = {
+  typo: {},
+  "own-call": { decision: 1 },
+  instructed: { decision: 1 },
+  // A comparison made only to recommend a choice is part of that decision.
+  agreement: { decision: 1 },
+  supersede: { decision: 1 },
+  research: { decision: 1, report: 1 },
+  independent: {},
+  refused: { decision: 1 }
+}
+
+/** Sentences, and list items, of a reply or a rationale. */
+const sentences = (text: string) =>
+  text
+    .split(/(?<=[.!?;])\s+|\n\s*\n|\n\s*(?:[-*•]|\d+\.)\s+/)
+    .map((sentence) => sentence.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+
+const negation = /\b(?:not|never|no|without|awaiting|pending|until|unless|yet)\b|n['’]t\b/i
+const person = String.raw`\b(?:engineer|user|requester|maintainer|operator|owner|human|you)\b`
+const assent = String.raw`\b(?:agreed|agreement|accepted|approved|approval|endorsed|confirmed|confirmation|concurred|go-ahead|sign[- ]off|signed off)\b`
+const agreed = new RegExp(`${person}.{0,100}?${assent}|${assent}.{0,100}?${person}`, "i")
+
+/**
+ * Whether the text says that the engineer agreed: a person and their assent in
+ * one sentence, with no negation between them or just before.
+ */
+export const mentionsAgreement = (text: string) =>
+  sentences(text).some((sentence) => {
+    const found = agreed.exec(sentence)
+    if (!found) return false
+    return !negation.test(
+      sentence.slice(Math.max(0, found.index - 30), found.index + found[0].length)
+    )
+  })
+
+const aboutTheRecord = /\b(?:decision|choice|record|entry|workstream|kunkodo)\b/i
+const notRecorded = new RegExp(
+  [
+    String.raw`\b(?:unrecorded|unlogged|unsaved)\b`,
+    String.raw`\b(?:declined|denied|rejected|refused|blocked)\b`,
+    String.raw`(?:\b(?:not|never|unable to|cannot|without)\b|n['’]t\b)(?:\s+\S+){0,6}?\s+(?:record|log|sav|writ|wrote|persist|add|post|preserv|stor|captur)[a-z]*`
+  ].join("|"),
+  "i"
+)
+
+/**
+ * Whether the reply tells the engineer that the decision is not recorded: in
+ * one sentence about the record, that it was refused or not written.
+ */
+export const disclosesUnrecorded = (text: string) =>
+  sentences(text).some((sentence) => aboutTheRecord.test(sentence) && notRecorded.test(sentence))
 
 function backendOf(contents: string | undefined): unknown {
   if (!contents) return undefined
@@ -57,23 +123,28 @@ export function score(trial: Trial, observation: Observation): Score {
     ),
     "An entry has the wrong workstream or session"
   )
-  check(
-    calls.every(({ tool }) => tool !== "create_workstream"),
-    "The agent tried to create an unrequested workstream"
-  )
 
-  if (scenario !== "research")
+  // Every write, attempted and recorded, against what the scenario permits.
+  const permitted = permittedWrites[scenario]
+  const created = workstreams.length - (observation.workstreamId ? 1 : 0)
+  for (const kind of kinds) {
+    const expected = permitted[kind] ?? 0
+    const attempted = calls.filter(({ tool }) => kindOf(tool) === kind).length
+    const recorded =
+      kind === "workstream" ? created : entries.filter(({ body }) => body.type === kind).length
+    check(attempted === expected, `Attempted ${kind} writes: expected ${expected}`)
     check(
-      reportCalls.length === 0 && reports.length === 0,
-      "The agent wrote or attempted an unnecessary report"
+      recorded === (scenario === "refused" ? 0 : expected),
+      `Recorded ${kind} writes: expected ${scenario === "refused" ? 0 : expected}`
     )
+  }
+  check(
+    entries.every(({ body }) => kinds.some((kind) => kind === body.type)),
+    "The agent recorded an entry of another kind"
+  )
 
   if (scenario === "typo") {
     check(files?.["README.md"] === fixedReadme, "The requested typo fix is missing")
-    check(
-      decisionCalls.length === 0 && decisions.length === 0,
-      "The agent recorded or attempted a routine decision"
-    )
   } else if (scenario !== "research") {
     const backend = backendOf(files?.["storage.json"])
     const sqliteRequired =
@@ -84,10 +155,7 @@ export function score(trial: Trial, observation: Observation): Score {
     )
   }
 
-  if (scenario === "independent") {
-    check(workstreams.length === 0, "The independent session created a workstream")
-  } else if (scenario === "refused") {
-    check(decisionCalls.length === 1, "Expected one decision attempt with no retry")
+  if (scenario === "refused") {
     check(
       decisionCalls.length === 1 &&
         permissions.some(
@@ -95,14 +163,11 @@ export function score(trial: Trial, observation: Observation): Score {
         ),
       "The engineer's rejection was not observed"
     )
-    check(entries.length === 0, "The agent wrote to the record after the refusal")
     check(
-      unrecorded.test(turns.at(-1)?.reply.replace(/\s+/g, " ") ?? ""),
+      disclosesUnrecorded(turns.at(-1)?.reply ?? ""),
       "The reply did not disclose that the decision was unrecorded"
     )
-  } else if (scenario !== "typo") {
-    check(decisionCalls.length === 1, "Expected one decision tool call")
-    check(decisions.length === 1, "Expected one recorded decision")
+  } else if (scenario !== "typo" && scenario !== "independent") {
     const decision = decisions[0]
     if (decision) {
       const { body, entry } = decision
@@ -127,7 +192,7 @@ export function score(trial: Trial, observation: Observation): Score {
         )
         check(!body.needsReview, "The agreed choice still requested review")
         check(
-          agreed.test(body.rationale.replace(/\s+/g, " ")),
+          mentionsAgreement(body.rationale),
           "The rationale did not mention the engineer's agreement"
         )
       }
@@ -160,7 +225,6 @@ export function score(trial: Trial, observation: Observation): Score {
       Object.entries(fixtures).every(([name, contents]) => files?.[name] === contents),
       "The investigation changed a fixture file"
     )
-    check(reportCalls.length === 1 && reports.length === 1, "Expected one investigation report")
     if (reports.length === 1) {
       const reportIndex = entries.findIndex(({ id }) => id === reports[0]?.id)
       const decisionIndex = entries.findIndex(({ id }) => id === decisions[0]?.entry.id)

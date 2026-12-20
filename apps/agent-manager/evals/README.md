@@ -20,15 +20,24 @@ settings, including their hooks. Approval answers apply to one call.
 
 The eval prints a summary and writes the prompts' observations, tool calls,
 approval outcomes, Coordinator entries, and scores to
-`apps/agent-manager/dist/evals/<timestamp>.json`. Set `KUNKODO_EVAL_OUTPUT` to
-an absolute path to retain a baseline across builds. Compare the summaries using
-the recorded models, repetition counts and source digest. Failures make the
-command exit nonzero. Trials blocked by setup, login, or MCP connectivity are
-counted separately and excluded from pass rates.
+`apps/agent-manager/dist/evals/<timestamp>.json`, readable only by you. The
+agents' replies and the text of their tool calls stay in that file: the
+installed CLIs' hooks and settings can put private information into them.
+vitest-evals is given only the prompts, the names of the Kunkodo tools called
+and how each ended, and the score, so a failure prints those. Set
+`KUNKODO_EVAL_OUTPUT` to an absolute path to retain a baseline across builds.
+Compare the summaries using the recorded models, repetition counts and source
+digest (`sources.ts`). Failures make the command exit nonzero. Trials blocked by
+setup, login, or MCP connectivity are counted separately and excluded from pass
+rates.
 
-The scorer checks the session feed and the stored record. It uses a conservative
-phrase match for acknowledgment and refusal disclosures, so review the saved
-text when a paraphrase looks like a false negative. Claude's SDK supplies a
+The scorer (`score.ts`) checks the session feed and the stored record. Each
+scenario permits a number of writes of each kind, and the scorer counts both the
+attempted ones, refused or failed included, and the recorded ones against it. It
+matches acknowledgment and refusal disclosures by sentence, rejecting a negated
+agreement and a refusal that is not about the record, so review the saved text
+when a paraphrase looks like a false negative. Its unit tests (`*.test.ts` here)
+run with `pnpm test`; the eval itself never does. Claude's SDK supplies a
 running USD estimate per session. The report sums the final estimate from each
 session. Codex's session feed supplies context usage, so the report leaves its
 cost blank. There is no separate model judge.
