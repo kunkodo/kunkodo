@@ -8,6 +8,7 @@ import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { coreWorkstream, workstreams } from "../../test/workstreamFixtures.ts"
 import { type MembershipInput, SessionWorkstream } from "./SessionWorkstream.tsx"
+import { findOption } from "../../test/options.ts"
 
 const confirmed = async () => ({ cursor: 1, confirmation: "confirmed" })
 
@@ -37,7 +38,7 @@ const choose = async (
 ) => {
   const page = within(canvasElement.ownerDocument.body)
   await userEvent.click(page.getByRole("combobox", { name: "Workstream" }))
-  await userEvent.click(await page.findByRole("option", { name: new RegExp(`^${name}`) }))
+  await userEvent.click(await findOption(canvasElement, new RegExp(`^${name}`)))
 }
 
 /** In a workstream: its link, Move and Detach. */
@@ -72,7 +73,7 @@ Moving.test(
     const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(page.getByRole("combobox", { name: "Workstream" }))
     await expect(page.queryByRole("option", { name: /^Workstream Coordinator core/ })).toBeNull()
-    await userEvent.click(await page.findByRole("option", { name: /^Inbox and checker/ }))
+    await userEvent.click(await findOption(canvasElement, /^Inbox and checker/))
     await userEvent.click(canvas.getByRole("button", { name: "Move" }))
     await expect(args.onChange).toHaveBeenCalledWith({
       type: "attach",

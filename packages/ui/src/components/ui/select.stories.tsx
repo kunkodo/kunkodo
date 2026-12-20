@@ -1,7 +1,8 @@
-import { expect, within } from "storybook/test"
+import { expect } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select.tsx"
+import { findOption } from "../../test/options.ts"
 
 const modes = [
   { value: "default", label: "Default" },
@@ -40,8 +41,7 @@ Default.test(
   async ({ canvas, canvasElement, userEvent }) => {
     const trigger = canvas.getByRole("combobox", { name: "Mode" })
     await userEvent.click(trigger)
-    const page = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await page.findByRole("option", { name: "Plan" }))
+    await userEvent.click(await findOption(canvasElement, "Plan"))
     await expect(trigger).toHaveTextContent("Plan")
   }
 )

@@ -2,6 +2,7 @@ import { expect, waitFor } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { patch, tool } from "../../test/chatFixtures.ts"
 import { ToolCard } from "./ToolCard.tsx"
+import { loadPatch } from "../../test/preload.ts"
 
 const meta = preview.meta({ component: ToolCard, args: { call: tool() } })
 
@@ -14,6 +15,7 @@ export const Command = meta.story({
 })
 
 export const Diff = meta.story({
+  loaders: [loadPatch],
   args: {
     call: tool({
       kind: "edit",

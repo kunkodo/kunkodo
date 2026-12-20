@@ -4,6 +4,7 @@ import { callId, patch, permission } from "../../test/chatFixtures.ts"
 import { claudeOptions } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { PermissionCard } from "./RequestCard.tsx"
+import { loadPatch } from "../../test/preload.ts"
 
 const meta = preview.meta({
   component: PermissionCard,
@@ -179,6 +180,7 @@ Confirmed.test(
 
 /** Codex asks to edit a file, with its patch. */
 export const CodexFileChangeApproval = meta.story({
+  loaders: [loadPatch],
   args: {
     entry: {
       ...permission,

@@ -14,6 +14,7 @@ import { held } from "../test/held.ts"
 import { coreWorkstream, workstreams } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
+import { findOption } from "../test/options.ts"
 
 // The stories of the whole app open a session's page, the first session's
 // unless they say otherwise, over the client and chats they give.
@@ -583,11 +584,10 @@ InWorkstream.test(
   "moves the session to another workstream, detaches it, and adds it again",
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const bar = within(canvas.getByRole("group", { name: "Workstream" }))
     const pick = async (name: string) => {
       await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
-      await userEvent.click(await page.findByRole("option", { name: new RegExp(`^${name}`) }))
+      await userEvent.click(await findOption(canvasElement, new RegExp(`^${name}`)))
     }
     await userEvent.click(bar.getByRole("button", { name: "Move…" }))
     await pick("Desktop packaging")
@@ -681,11 +681,7 @@ StartingInWorkstream.test(
     await userEvent.click(await bar.findByRole("button", { name: "Add to a workstream…" }))
     await expect(bar.getByText("Not known yet")).toBeInTheDocument()
     await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
-    await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("option", {
-        name: /^Desktop packaging/
-      })
-    )
+    await userEvent.click(await findOption(canvasElement, /^Desktop packaging/))
     loadedApp(loaded).coordinator.append({
       type: "session_attached",
       attachment: { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }

@@ -23,6 +23,7 @@ import {
 } from "../test/workstreamFixtures.ts"
 import { workstreamId } from "../test/fakeCoordinator.ts"
 import { WorkstreamPage } from "./WorkstreamPage.tsx"
+import { findOption } from "../test/options.ts"
 
 const projects = [project(1, { name: "kunkodo" })]
 const sessions = [session(1, { title: "Build the store", agent: "codex", state: "running" })]
@@ -62,9 +63,7 @@ const chooseStage = async (
   const stage = stageControl(canvas)
   await waitFor(() => expect(stage).toBeEnabled())
   await userEvent.click(stage)
-  await userEvent.click(
-    await within(stage.ownerDocument.body).findByRole("option", { name: label })
-  )
+  await userEvent.click(await findOption(stage, label))
 }
 
 /** An entry of the log, by the fixture's number. */
@@ -332,9 +331,7 @@ Editing.test(
     )
     const chosen = canvas.getByRole("combobox", { name: "Link 4: kind" })
     await userEvent.click(chosen)
-    await userEvent.click(
-      await within(chosen.ownerDocument.body).findByRole("option", { name: "Web page" })
-    )
+    await userEvent.click(await findOption(chosen, "Web page"))
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     const links = await canvas.findByRole("list", { name: "Links" })
     await expect(await within(links).findByText("team/app#9")).toHaveClass("font-mono")
@@ -391,9 +388,7 @@ export const EditLinkRefused = meta.story({
       "the feed decision"
     )
     await userEvent.click(canvas.getByRole("combobox", { name: "Link 3: kind" }))
-    await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "Entry" })
-    )
+    await userEvent.click(await findOption(canvasElement, "Entry"))
     await userEvent.click(canvas.getByRole("button", { name: "Save" }))
     await canvas.findByRole("alert")
   }
@@ -1251,9 +1246,7 @@ Loaded.test(
   async ({ canvas, canvasElement, userEvent }) => {
     const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
     await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
-    await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "kunkodo" })
-    )
+    await userEvent.click(await findOption(canvasElement, "kunkodo"))
     await expect(sidebar.getByRole("link", { name: coreWorkstream.title })).toBeVisible()
     await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
   }
@@ -1265,9 +1258,7 @@ Loaded.test(
   async ({ canvas, canvasElement, loaded, userEvent }) => {
     const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
     await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
-    await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "kunkodo" })
-    )
+    await userEvent.click(await findOption(canvasElement, "kunkodo"))
     await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
     // The project is removed, and the one session that kept it on offer leaves.
     const app = loadedApp(loaded)
@@ -1280,9 +1271,7 @@ Loaded.test(
     // Named as it was chosen, and still offered, so that All projects stays in reach.
     await sidebar.findByText("No workstreams in kunkodo")
     await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
-    await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("option", { name: "All projects" })
-    )
+    await userEvent.click(await findOption(canvasElement, "All projects"))
     await expect(sidebar.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
   }
 )

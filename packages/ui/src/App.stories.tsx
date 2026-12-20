@@ -25,6 +25,7 @@ import { held } from "./test/held.ts"
 import { type FakeCoordinatorOptions, loseReplies } from "./test/fakeCoordinator.ts"
 import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
+import { findOption } from "./test/options.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
 const sessions = [
@@ -636,12 +637,11 @@ Settings.test(
     }
   },
   async ({ canvas, canvasElement, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     const select = () => codex().getByRole("combobox", { name: "Default mode" })
     await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await userEvent.click(codex().getByRole("button", { name: "Save" }))
     await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
     await canvas.findByRole("heading", { name: "Projects", level: 1 })
@@ -655,7 +655,7 @@ Settings.test(
     await expect(select()).toHaveTextContent("Read only")
     // A choice after the answer stays.
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Workspace, never ask/ }))
+    await userEvent.click(await findOption(canvasElement, /^Workspace, never ask/))
     await expect(select()).toHaveTextContent("Workspace, never ask")
     await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
   }
@@ -690,7 +690,6 @@ Settings.test(
     }
   },
   async ({ canvas, canvasElement, loaded, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     const select = () => codex().getByRole("combobox", { name: "Default mode" })
     await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
@@ -704,7 +703,7 @@ Settings.test(
     setConnection({ status: "retrying" })
     setConnection({ status: "live" })
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await userEvent.click(codex().getByRole("button", { name: "Save" }))
     await expect(await codex().findByText("Saved.")).toBeInTheDocument()
     // The read that began before the save answers after it.
@@ -728,13 +727,12 @@ Settings.test(
   "keeps an unsaved choice across pages",
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     await waitFor(() =>
       expect(codex().getByRole("combobox", { name: "Default mode" })).toHaveTextContent("Workspace")
     )
     await userEvent.click(codex().getByRole("combobox", { name: "Default mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
     await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
     await canvas.findByRole("heading", { name: "Projects", level: 1 })

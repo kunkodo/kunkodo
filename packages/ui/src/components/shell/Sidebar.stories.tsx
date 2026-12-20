@@ -11,6 +11,7 @@ import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { workstreams } from "../../test/workstreamFixtures.ts"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
+import { findOption } from "../../test/options.ts"
 
 const projects = [
   project(1, { name: "kunkodo" }),
@@ -388,7 +389,7 @@ const chooseProject = async (
 ) => {
   const page = within(canvasElement.ownerDocument.body)
   await userEvent.click(page.getByRole("combobox", { name: "Workstreams in project" }))
-  await userEvent.click(await page.findByRole("option", { name }))
+  await userEvent.click(await findOption(canvasElement, name))
 }
 
 /** The workstreams narrowed to one project: those with a session in it. */

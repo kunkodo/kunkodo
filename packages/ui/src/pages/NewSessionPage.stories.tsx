@@ -6,6 +6,7 @@ import { workstream } from "../test/fakeCoordinator.ts"
 import { claudeOptions, codexOptions, defaults, project, readyStatus } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { type AgentChoices, NewSessionView } from "./NewSessionPage.tsx"
+import { findOption } from "../test/options.ts"
 
 /** The workstreams to choose from while the Coordinator is connected. */
 const connected = {
@@ -128,11 +129,10 @@ Claude.test(
 /** Claude with a loosening mode, another model, the shared checkout and a first prompt. */
 export const LooseningModeChosen = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
-    const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Plan/ }))
+    await userEvent.click(await findOption(canvasElement, /^Plan/))
     await userEvent.click(canvas.getByRole("combobox", { name: "Model" }))
-    await userEvent.click(await page.findByRole("option", { name: "Opus" }))
+    await userEvent.click(await findOption(canvasElement, "Opus"))
     await userEvent.click(canvas.getByRole("radio", { name: /The project's checkout/ }))
     await typePrompt(canvas, userEvent, "Spike the parser")
   }
@@ -208,7 +208,7 @@ Codex.test(
     await expect(await page.findByRole("option", { name: "Default (GPT-5.5 Codex)" })).toBeVisible()
     // Offered once: as the default, not again under its own name.
     await expect(page.queryByRole("option", { name: "GPT-5.5 Codex" })).toBeNull()
-    await userEvent.click(await page.findByRole("option", { name: "GPT-5.5 mini" }))
+    await userEvent.click(await findOption(canvasElement, "GPT-5.5 mini"))
     // Not the default's description once another model is chosen.
     await expect(canvas.queryByText("For most coding work.")).toBeNull()
   }
@@ -221,10 +221,9 @@ Codex.test(
     render: (args) => <Logins {...args} initially={{ claude: true, codex: true }} />
   },
   async ({ canvas, canvasElement, args, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = canvas.getByRole("radio", { name: /Codex/ })
     await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     // Codex logs out: it stays chosen, shown unable, and Start says why.
     await userEvent.click(canvas.getByRole("button", { name: "Toggle codex" }))
     await expect(codex).toBeChecked()
@@ -805,10 +804,9 @@ ExistingWorkstreamUnpicked.test(
 /** An existing workstream picked, by its title and stage. */
 export const ExistingWorkstreamChosen = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
-    const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
     await userEvent.click(canvas.getByRole("combobox", { name: "Workstream to start in" }))
-    await userEvent.click(await page.findByRole("option", { name: "Desktop packaging (Backlog)" }))
+    await userEvent.click(await findOption(canvasElement, "Desktop packaging (Backlog)"))
     await typePrompt(canvas, userEvent, "Package for Linux")
   }
 })
@@ -919,11 +917,7 @@ export const ExistingChosenWhenCoordinatorWent = meta.story({
     await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
     const picker = canvas.getByRole("combobox", { name: "Workstream to start in" })
     await userEvent.click(picker)
-    await userEvent.click(
-      await within(picker.ownerDocument.body).findByRole("option", {
-        name: "Workstream Coordinator core (Active)"
-      })
-    )
+    await userEvent.click(await findOption(picker, "Workstream Coordinator core (Active)"))
     await typePrompt(canvas, userEvent, "Keep going")
     await userEvent.click(canvas.getByRole("button", { name: "Drop the Coordinator" }))
   }

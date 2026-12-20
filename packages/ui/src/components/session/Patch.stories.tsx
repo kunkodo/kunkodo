@@ -4,8 +4,9 @@ import { patch } from "../../test/chatFixtures.ts"
 import { textContrast } from "../../test/contrast.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { Patch } from "./Patch.tsx"
+import { loadPatch } from "../../test/preload.ts"
 
-const meta = preview.meta({ component: Patch, args: { patch } })
+const meta = preview.meta({ component: Patch, loaders: [loadPatch], args: { patch } })
 
 export const AbsolutePaths = meta.story({
   async play({ canvas }) {
