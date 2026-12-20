@@ -1,10 +1,32 @@
 import { Schema } from "effect"
 import { unknownType } from "./Extensible.ts"
+import {
+  CommitSha,
+  ForgeCheckState,
+  ForgeItemRef,
+  ForgeItemState,
+  ForgeLogin,
+  ForgeTrust,
+  KnownForgeCheckState,
+  KnownForgeItemState,
+  KnownForgeTrust
+} from "./Forge.ts"
 import { EntryId, WorkstreamId } from "./Ids.ts"
-import { Author, Markdown, NonEmptyMarkdown } from "./Workstream.ts"
+import {
+  Author,
+  ForgeProvider,
+  Markdown,
+  maxLinkTargetLength,
+  NonEmptyMarkdown,
+  wellFormed
+} from "./Workstream.ts"
 
-// Events that the Agent Manager hands an agent (decision-review 0006, 0014):
-// what happened to a decision of its session's, as a prompt of their own.
+// Events that the Agent Manager hands an agent (decision-review 0006, 0014;
+// events-integrations 0003): what happened to a decision or a forge item that
+// its session follows, as a prompt of their own. Each kind is closed as the
+// Coordinator records it and open as it is read: a kind a later version adds
+// decodes to `unknown`, and so do a trust level, a state or a checks state
+// within a known kind, kept as their text.
 
 const decisionFields = {
   workstreamId: WorkstreamId,
@@ -28,14 +50,90 @@ const DecisionSuperseded = Schema.Struct({
   choice: NonEmptyMarkdown
 })
 
-/** What a client sends with `SendEvent`: closed, as everything written is. */
-export const AgentEventInput = Schema.Union([DecisionDisputed, DecisionSuperseded])
-export type AgentEventInput = typeof AgentEventInput.Type
+/** What happened to a decision: a person disputed or superseded it. */
+export const DecisionEvent = Schema.Union([DecisionDisputed, DecisionSuperseded])
+export type DecisionEvent = typeof DecisionEvent.Type
+
+/**
+ * What a client sends with `SendEvent`: closed, as everything written is.
+ * Only decision events: `SendEvent` leaves the protocol (0003).
+ */
+export const AgentEventInput = DecisionEvent
+export type AgentEventInput = DecisionEvent
+
+const forgeEvents = <Trust extends Schema.Top, State extends Schema.Top, Checks extends Schema.Top>(
+  trust: Trust,
+  state: State,
+  checks: Checks
+) => {
+  /**
+   * Who did it at the forge (0005): their login on the provider and how far
+   * the forge vouches for them on that repository.
+   */
+  const author = Schema.Struct({ provider: ForgeProvider, login: ForgeLogin, trust })
+  // The item, by its address, and the workstream of the subscription that
+  // followed it. The author, where the forge names one.
+  const fields = { workstreamId: WorkstreamId, item: ForgeItemRef }
+  const byWhom = { author: Schema.optionalKey(author) }
+  return {
+    author,
+    events: [
+      /** A pull request or issue was opened, closed or merged. */
+      Schema.Struct({ type: Schema.Literal("forge_state_changed"), ...fields, ...byWhom, state }),
+      /** A comment was added, by `author`; `body` is theirs. */
+      Schema.Struct({
+        type: Schema.Literal("forge_comment_added"),
+        ...fields,
+        author,
+        commentId: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200)),
+        commentUrl: Schema.optionalKey(
+          Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength))
+        ),
+        body: Markdown
+      }),
+      /** New commits were pushed to a pull request: its head is now `headSha`. */
+      Schema.Struct({
+        type: Schema.Literal("forge_commits_pushed"),
+        ...fields,
+        ...byWhom,
+        headSha: CommitSha
+      }),
+      /** The combined state of the checks on a pull request's head or a commit changed. */
+      Schema.Struct({
+        type: Schema.Literal("forge_checks_changed"),
+        ...fields,
+        headSha: Schema.optionalKey(CommitSha),
+        checks
+      })
+    ]
+  } as const
+}
+
+const writtenForge = forgeEvents(KnownForgeTrust, KnownForgeItemState, KnownForgeCheckState)
+const readForge = forgeEvents(ForgeTrust, ForgeItemState, ForgeCheckState)
+
+/** The author of an outside event, as the Coordinator records it. */
+export const ForgeAuthor = writtenForge.author
+export type ForgeAuthor = typeof ForgeAuthor.Type
+
+/** A change at a forge, as the Coordinator records it. */
+export const ForgeEvent = Schema.Union(writtenForge.events)
+export type ForgeEvent = typeof ForgeEvent.Type
+
+/** Every event the Coordinator records: closed. */
+export const KnownAgentEvent = Schema.Union([
+  DecisionDisputed,
+  DecisionSuperseded,
+  ...writtenForge.events
+])
+export type KnownAgentEvent = typeof KnownAgentEvent.Type
+
+const ReadAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...readForge.events])
 
 /** An event as it is read. Open: one that a later version adds decodes to `unknown`. */
 export const AgentEvent = Schema.Union([
-  AgentEventInput,
-  unknownType(AgentEventInput.members.map((event) => event.fields.type.literal))
+  ReadAgentEvent,
+  unknownType(ReadAgentEvent.members.map((event) => event.fields.type.literal))
 ])
 export type AgentEvent = typeof AgentEvent.Type
 

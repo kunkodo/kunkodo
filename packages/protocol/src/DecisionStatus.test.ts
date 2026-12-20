@@ -62,6 +62,29 @@ const state = (overrides: Partial<DecisionState>): DecisionState => ({
 const agentFlag = { type: "agent_flag" } as const
 
 describe("deriveDecisionStates", () => {
+  it("flags an agent's decision written in a turn that held an unvouched event", () => {
+    const stamped = (author: Entry["author"]): Entry => ({
+      ...decision(author),
+      session: { id: sessionId, turn: 2, unvouchedEvent: true }
+    })
+    const byAgent = stamped(agent)
+    const unstamped = decision(agent)
+    const byPerson = stamped(person)
+    const approve = review(person, "approve", byAgent)
+    const states = deriveDecisionStates([byAgent, unstamped, byPerson])
+    assert.deepStrictEqual(
+      states.get(byAgent.id),
+      state({ needsReview: true, reviewReasons: [{ type: "unvouched_event" }] })
+    )
+    assert.deepStrictEqual(states.get(unstamped.id), state({}))
+    assert.deepStrictEqual(states.get(byPerson.id), state({ status: "approved" }))
+    // A person's review clears it, as any reason.
+    assert.deepStrictEqual(
+      deriveDecisionStates([byAgent, approve]).get(byAgent.id),
+      state({ status: "approved", reviewedBy: [approve.id] })
+    )
+  })
+
   it("declares an agent's decision and approves a person's", () => {
     const byAgent = decision(agent, { needsReview: true })
     const byPerson = decision(person, { needsReview: true })

@@ -3,7 +3,8 @@ import { Prompt } from "./Content.ts"
 import { openEnum, unknownType } from "./Extensible.ts"
 import { IdempotencyKey, WorkstreamId } from "./Ids.ts"
 import { Session } from "./Session.ts"
-import { ChangeCursor, LinkInputs, Markdown, WorkstreamTitle } from "./Workstream.ts"
+import { ChangeCursor } from "./Change.ts"
+import { LinkInputs, Markdown, WorkstreamTitle } from "./Workstream.ts"
 
 export const FirstPrompt = Schema.Struct({
   prompt: Prompt,

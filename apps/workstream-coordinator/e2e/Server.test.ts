@@ -303,22 +303,29 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
     const server = yield* start(root)
     yield* Effect.gen(function* () {
       const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+      // The session follows its decision since the first run, so it is told.
       const review = yield* client.WriteEntry({
         workstreamId: written.workstreamId,
-        entry: { type: "review", verdict: "approve", targets: [written.decision.id], text: "" },
-        idempotencyKey: "approve"
+        entry: { type: "review", verdict: "dispute", targets: [written.decision.id], text: "" },
+        idempotencyKey: "dispute",
+        tellAgent: true
       })
-      assert.strictEqual(review.cursor, 5)
+      assert.strictEqual(review.cursor, 7)
       const { entries } = yield* client.ListEntries({ workstreamId: written.workstreamId })
       assert.deepStrictEqual(entries, [written.decision, review.entry])
       const statuses = deriveDecisionStates(entries)
-      assert.strictEqual(statuses.get(written.decision.id)?.status, "approved")
+      assert.strictEqual(statuses.get(written.decision.id)?.status, "disputed")
       const page = yield* client.ReadChanges({ afterCursor: 3, limit: 10 })
       assert.deepStrictEqual(
-        page.changes.map(({ cursor }) => cursor),
-        [4, 5]
+        page.changes.map(({ cursor, change }) => [cursor, change.type]),
+        [
+          [4, "entry"],
+          [5, "subscription"],
+          [6, "entry"],
+          [7, "event"]
+        ]
       )
-      assert.strictEqual(page.headCursor, 5)
+      assert.strictEqual(page.headCursor, 7)
     }).pipe(Effect.provide(rpcOn(server, "/rpc/client")), Effect.scoped)
   })
 )

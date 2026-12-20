@@ -1,7 +1,11 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { ChangeCursor } from "./Change.ts"
 import {
+  CheckerSubscriptionForbidden,
   CheckerWriteForbidden,
+  EventDeliveryConflict,
+  EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
@@ -9,20 +13,26 @@ import {
   SessionAlreadyAttached,
   SessionNotAttached,
   SessionNotChecker,
+  SubscriptionNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { SessionId, WorkstreamId } from "./Ids.ts"
+import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
 import { StoreError } from "./ManagerErrors.ts"
 import { Timestamp } from "./Session.ts"
+import {
+  DeliveryOutcome,
+  EventRecord,
+  Subscription,
+  SubscriptionTargetInput
+} from "./Subscription.ts"
 import {
   AgentEntryInput,
   AgentName,
   Attachment,
-  ChangeCursor,
   CheckEntryInput,
   Entry,
-  EntrySession,
+  EntrySessionStamp,
   LinkInputs,
   CoordinatorIdempotencyKey,
   Markdown,
@@ -42,7 +52,10 @@ import {
 // - it creates a workstream only for a session that has none, which attaches
 //   the session;
 // - it never edits a workstream, changes a stage, or moves or detaches a
-//   session.
+//   session;
+// - it subscribes its session only, to a decision or a forge item in its
+//   session's workstream, and a checker session never
+//   (events-integrations 0002).
 //
 // Idempotency keys are scoped to the session. A retry answers as the first
 // call did; a key used before for another call fails with
@@ -54,11 +67,15 @@ const ReadError = Schema.Union([WorkstreamNotFound, StoreError])
 const Started = Schema.Struct({ workstream: Workstream, attachment: Attachment, ...Logged })
 const Written = Schema.Struct({ entry: Entry, ...Logged })
 const sessionWriteFields = {
-  session: EntrySession,
+  session: EntrySessionStamp,
   agent: AgentName,
   workstreamId: WorkstreamId,
   idempotencyKey: CoordinatorIdempotencyKey
 }
+
+/** An event, at the cursor of the change that recorded it. */
+export const EventEnvelope = Schema.Struct({ cursor: ChangeCursor, record: EventRecord })
+export type EventEnvelope = typeof EventEnvelope.Type
 
 /**
  * Agent Manager ↔ Workstream Coordinator (decision 0021). The Agent Manager
@@ -96,7 +113,10 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // Written by the session's agent, named `agent`, in the turn given. It
   // names the workstream it means to write to, which must be the one the
   // session is in now: a session moved meanwhile does not take the entry with
-  // it.
+  // it. A decision subscribes the session to it in the same transaction
+  // (events-integrations 0002): the answer's cursor is that subscription's.
+  // `session.unvouchedEvent` is the Agent Manager's stamp, never the agent's
+  // (0005).
   Rpc.make("WriteSessionEntry", {
     payload: { ...sessionWriteFields, entry: AgentEntryInput },
     success: Written,
@@ -159,5 +179,80 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       IdempotencyKeyReused,
       StoreError
     ])
+  }),
+  // Has the session follow a decision or a forge item in the workstream it is
+  // in now, for its agent, named `agent`. A target it follows already answers
+  // with that subscription and the cursor that made it.
+  Rpc.make("Subscribe", {
+    payload: {
+      sessionId: SessionId,
+      agent: AgentName,
+      target: SubscriptionTargetInput,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([
+      CheckerSubscriptionForbidden,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // Ends one of the session's own subscriptions. One ended already answers as
+  // it is.
+  Rpc.make("Unsubscribe", {
+    payload: {
+      sessionId: SessionId,
+      subscriptionId: SubscriptionId,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([SubscriptionNotFound, IdempotencyKeyReused, StoreError])
+  }),
+  // The session's live subscriptions, oldest first.
+  Rpc.make("ListSubscriptions", {
+    payload: { sessionId: SessionId },
+    success: Schema.Struct({ subscriptions: Schema.Array(Subscription) }),
+    error: StoreError
+  }),
+  // The session closed: ends every live subscription it has, as
+  // `session_closed`, and answers with them and the cursor of the last
+  // change, or null when it had none.
+  Rpc.make("EndSessionSubscriptions", {
+    payload: { sessionId: SessionId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({
+      subscriptions: Schema.Array(Subscription),
+      cursor: Schema.NullOr(ChangeCursor)
+    }),
+    error: Schema.Union([IdempotencyKeyReused, StoreError])
+  }),
+  // What became of an event for the session (0003): handed to it, or not and
+  // why. A report the event has already had answers as it is; another
+  // outcome, or one for an event dismissed, is refused with
+  // `EventDeliveryConflict`.
+  Rpc.make("ReportEventDelivery", {
+    payload: {
+      sessionId: SessionId,
+      eventId: EventId,
+      outcome: DeliveryOutcome,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ record: EventRecord, ...Logged }),
+    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+  }),
+  // The events still pending, for every session, each at the cursor of the
+  // change that recorded it, after `afterCursor` (default 0): those in the
+  // log, then each new one, live. Each comes as it is when it is read, and
+  // one delivered, undelivered or dismissed by then is passed over, so a
+  // reader that resumes from its own cursor gets each event once it still
+  // needs handling. The Agent Manager keeps the cursor, and delivers those of
+  // the sessions it has (0003). It does not end by itself.
+  Rpc.make("Events", {
+    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
+    stream: true,
+    success: EventEnvelope,
+    error: StoreError
   })
 )

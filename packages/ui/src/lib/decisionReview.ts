@@ -66,6 +66,10 @@ export const reasonText = (
         text: "An agent superseded a decision you had approved:",
         source: { id: reason.decisionId, name: decisionName(find(reason.decisionId)) }
       }
+    case "unvouched_event":
+      return {
+        text: "It was written in a turn that held an event from someone the forge does not vouch for."
+      }
   }
 }
 

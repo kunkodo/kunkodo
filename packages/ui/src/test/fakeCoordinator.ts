@@ -132,6 +132,9 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   const handlers: Handlers = {
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
+    Subscribe: () => Effect.die("Not faked"),
+    Unsubscribe: () => Effect.die("Not faked"),
+    DismissEvent: () => Effect.die("Not faked"),
     ListWorkstreams: () => Effect.sync(() => ({ workstreams: [...workstreams.values()] })),
     GetWorkstream: ({ workstreamId: id }) =>
       Effect.map(found(id), (row) => ({

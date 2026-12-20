@@ -79,6 +79,9 @@ export const idleCoordinatorLayer = () =>
         AttachSession: unused,
         DetachSession: unused,
         FindSessionWorkstream: unused,
+        Subscribe: unused,
+        Unsubscribe: unused,
+        DismissEvent: unused,
         ReadChanges: () => Effect.never,
         Changes: () => Stream.never
       })
@@ -116,6 +119,9 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           AttachSession: unused,
           DetachSession: unused,
           FindSessionWorkstream: unused,
+          Subscribe: unused,
+          Unsubscribe: unused,
+          DismissEvent: unused,
           ReadChanges: log.read,
           Changes: log.changes,
           ...handlers

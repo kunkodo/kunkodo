@@ -187,6 +187,58 @@ export const migrationSteps = {
     const sql = yield* SqlClient.SqlClient
     // A session keeps its role even when an engineer detaches it.
     yield* sql`CREATE TABLE checker_sessions (session_id TEXT PRIMARY KEY NOT NULL)`
+  }),
+
+  // What sessions follow, the events recorded for them and what the
+  // Coordinator last read of each forge item (events-integrations 0002–0004).
+  // Unlike entries, these rows change: a subscription ends, an event is
+  // delivered, an item is read anew. Each change appends the row's new full
+  // state to the log, in the same transaction, and `cursor` is that change's.
+  "0004_events": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // `subscriber_key` is `session:<id>`; `target_key` is `decision:<id>` or
+    // `forge_item:<the item's address>`. A subscriber follows a target at
+    // most once at a time: the ended ones are kept. A live one's `cursor` is
+    // the change that made it, so live ones are listed in log order.
+    yield* sql`
+      CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY NOT NULL,
+        subscriber_key TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        ended_at BIGINT,
+        subscription_json TEXT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`
+      CREATE UNIQUE INDEX subscriptions_live ON subscriptions (subscriber_key, target_key)
+      WHERE ended_at IS NULL
+    `
+    yield* sql`
+      CREATE INDEX subscriptions_target ON subscriptions (target_key, cursor) WHERE ended_at IS NULL
+    `
+    // `delivery` is the delivery's type, so that pending events are found
+    // without decoding them. `created_cursor` is the change that recorded it.
+    yield* sql`
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        subscription_id TEXT REFERENCES subscriptions (id),
+        delivery TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        created_cursor INTEGER NOT NULL UNIQUE REFERENCES changes (cursor),
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`CREATE INDEX events_session ON events (session_id, created_cursor)`
+    // Keyed by the item's address, as `recogniseForgeItem` writes it.
+    yield* sql`
+      CREATE TABLE forge_items (
+        url TEXT PRIMARY KEY NOT NULL,
+        metadata_json TEXT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
   })
 }
 

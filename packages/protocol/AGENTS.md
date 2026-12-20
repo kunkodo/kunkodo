@@ -121,8 +121,24 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   the checked turn, its session and its workstream. Clients predating checker
   sessions list them as ordinary sessions.
 - **Events** (`AgentEvent.ts`, decision-review 0006, 0014): `SendEvent` takes a
-  closed `AgentEventInput`; the prompt's `user_message` carries it as an open
-  `origin`. A client shows an event as a card; an older one drops `origin` and
-  shows the element as a user message. A checker refuses an event with
-  `SessionIsChecker`.
+  closed `AgentEventInput`, a decision's event only, until it leaves the
+  protocol (events-integrations 0003); the prompt's `user_message` carries it as
+  an open `origin`. A client shows an event as a card; an older one drops
+  `origin` and shows the element as a user message. A checker refuses an event
+  with `SessionIsChecker`. Forge events (`ForgeEvent`) carry the item by its
+  address (`ForgeItemRef`, `Forge.ts`) and, where the forge names one, the
+  author with their trust (0005); written closed (`KnownAgentEvent`), read open
+  in kind, trust, state and checks.
+- **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
+  events-integrations 0002–0004): the Coordinator keeps them, and the change log
+  carries each one's full state as it changes (`subscription`, `event`,
+  `forge_item`). Subscriber, target and delivery are open when read. A forge
+  item is named by its address as `recogniseForgeItem` writes it. The client
+  group subscribes a session, removes a subscription and dismisses an
+  undelivered event; `WriteEntry`'s `tellAgent` records a dispute's or a
+  supersede's events. The manager group subscribes and lists for its session,
+  ends a closed session's subscriptions, reports each event's delivery and
+  streams the pending events from a cursor (`Events`). An entry's `session` may
+  carry the Agent Manager's `unvouchedEvent` stamp, which raises the
+  `unvouched_event` review reason (0005).
 - **Tests:** each schema round-trips through JSON.

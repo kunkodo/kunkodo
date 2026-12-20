@@ -24,7 +24,10 @@ describe("ClientCoordinatorRpcs", () => {
       "UpdateWorkstream",
       "WriteEntry",
       "AttachSession",
-      "DetachSession"
+      "DetachSession",
+      "Subscribe",
+      "Unsubscribe",
+      "DismissEvent"
     ]) {
       const rpc = ClientCoordinatorRpcs.requests.get(tag)
       assert.isDefined(rpc, tag)
@@ -47,6 +50,8 @@ describe("ClientCoordinatorRpcs", () => {
       // An older client omits it.
       yield* assertRoundTrip(rpc.payloadSchema, write)
       yield* assertRoundTrip(rpc.payloadSchema, { ...write, seenThrough: 12 })
+      // Whether to tell the agent of a dispute or supersede (events-integrations 0003).
+      yield* assertRoundTrip(rpc.payloadSchema, { ...write, tellAgent: true })
       yield* assertRejected(rpc.payloadSchema, { ...write, seenThrough: -1 })
       yield* assertRoundTrip(rpc.errorSchema, new ReviewConflict({ decisionIds: [decisionId] }))
     })

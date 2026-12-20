@@ -20,7 +20,8 @@ for (const [name, client] of dialects) {
         yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
         assert.deepStrictEqual(yield* runMigrations, [
           [2, "session_detachments"],
-          [3, "checker_sessions"]
+          [3, "checker_sessions"],
+          [4, "events"]
         ])
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
@@ -31,7 +32,8 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual(yield* applied(undefined), [
           { migration_id: 1, name: "workstreams" },
           { migration_id: 2, name: "session_detachments" },
-          { migration_id: 3, name: "checker_sessions" }
+          { migration_id: 3, name: "checker_sessions" },
+          { migration_id: 4, name: "events" }
         ])
         const cursors = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -65,7 +67,8 @@ for (const [name, client] of dialects) {
         yield* change(5, { type: "session_detached", sessionId: "not an id" })
         assert.deepStrictEqual(yield* runMigrations, [
           [2, "session_detachments"],
-          [3, "checker_sessions"]
+          [3, "checker_sessions"],
+          [4, "events"]
         ])
         const rows = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -77,6 +80,28 @@ for (const [name, client] of dialects) {
           { id: a, at: 30, cursor: 3 },
           { id: b, at: 40, cursor: 4 }
         ])
+      })
+    )
+
+    it.effect("lets a subscriber follow a target once at a time, and keeps the ended ones", () =>
+      Effect.gen(function* () {
+        yield* runMigrations
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
+        const subscription = (id: string, endedAt: number | null) =>
+          sql`
+            INSERT INTO subscriptions
+              (id, subscriber_key, target_key, ended_at, subscription_json, cursor)
+            VALUES (${id}, 'session:s', 'decision:d', ${endedAt}, '{}', 1)
+          `
+        yield* subscription("ended", 5)
+        yield* subscription("live", null)
+        yield* subscription("ended again", 6)
+        const error = yield* Effect.flip(subscription("second live", null))
+        assert.strictEqual(error._tag, "SqlError")
+        // Ended, it can be followed again.
+        yield* sql`UPDATE subscriptions SET ended_at = 7 WHERE id = 'live'`
+        yield* subscription("followed again", null)
       })
     )
 

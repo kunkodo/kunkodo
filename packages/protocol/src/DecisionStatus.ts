@@ -10,7 +10,10 @@ export type DecisionStatus = typeof DecisionStatus.Type
 export const DecisionReviewReason = Schema.Union([
   Schema.Struct({ type: Schema.Literal("agent_flag") }),
   Schema.Struct({ type: Schema.Literal("check"), checkId: EntryId }),
-  Schema.Struct({ type: Schema.Literal("agent_supersede"), decisionId: EntryId })
+  Schema.Struct({ type: Schema.Literal("agent_supersede"), decisionId: EntryId }),
+  // Written in a turn whose prompt held an event from an unvouched author
+  // (events-integrations 0005).
+  Schema.Struct({ type: Schema.Literal("unvouched_event") })
 ])
 export type DecisionReviewReason = typeof DecisionReviewReason.Type
 
@@ -48,8 +51,10 @@ interface Draft extends DecisionState {
  *   reasons.
  * - A decision listed in a later decision's `supersedes` is `superseded`, for
  *   good: no review changes that.
- * - A decision by anyone but a person needs review if it flags itself or
- *   supersedes a decision that is approved at that point in the log. A
+ * - A decision by anyone but a person needs review if it flags itself,
+ *   supersedes a decision that is approved at that point in the log, or was
+ *   written in a turn that held an unvouched author's event (its session's
+ *   `unvouchedEvent`, which the Agent Manager stamps). A
  *   check's result short of `corroborated`, `unsupported` or one this build
  *   does not know, adds a reason to the decision it names, even after an
  *   earlier review; `corroborated` leaves open reasons in place.
@@ -65,12 +70,15 @@ export const deriveDecisionStates = (
   entries: Iterable<Entry>
 ): ReadonlyMap<EntryId, DecisionState> => {
   const states = new Map<EntryId, Draft>()
-  for (const { id, author, body } of entries) {
+  for (const { id, author, session, body } of entries) {
     const byPerson = author.type === "person"
     switch (body.type) {
       case "decision": {
         const reviewReasons: Array<DecisionReviewReason> = []
         if (body.needsReview && !byPerson) reviewReasons.push({ type: "agent_flag" })
+        if (session?.unvouchedEvent === true && !byPerson) {
+          reviewReasons.push({ type: "unvouched_event" })
+        }
         for (const target of body.supersedes) {
           const state = states.get(target)
           if (state === undefined) continue

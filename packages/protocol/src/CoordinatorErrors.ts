@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { EntryId, SessionId, WorkstreamId } from "./Ids.ts"
+import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -86,3 +86,31 @@ export class IdempotencyKeyReused extends Schema.TaggedError<
   IdempotencyKeyReused,
   { readonly brand: unique symbol }
 >()("IdempotencyKeyReused", { operation: Schema.String }) {}
+
+/** A checker session is never a subscriber (events-integrations 0002, 0003). */
+export class CheckerSubscriptionForbidden extends Schema.TaggedError<
+  CheckerSubscriptionForbidden,
+  { readonly brand: unique symbol }
+>()("CheckerSubscriptionForbidden", { sessionId: SessionId }) {}
+
+/** No such subscription: or, on the manager group, not the session's own. */
+export class SubscriptionNotFound extends Schema.TaggedError<
+  SubscriptionNotFound,
+  { readonly brand: unique symbol }
+>()("SubscriptionNotFound", { subscriptionId: SubscriptionId }) {}
+
+/** No such event: or, on the manager group, not one for the session named. */
+export class EventNotFound extends Schema.TaggedError<
+  EventNotFound,
+  { readonly brand: unique symbol }
+>()("EventNotFound", { eventId: EventId }) {}
+
+/**
+ * The event's delivery is not where the call needs it: a report for an event
+ * already reported otherwise or dismissed, or a dismissal of one that is not
+ * undelivered. `delivery` is its delivery's type now. Nothing was written.
+ */
+export class EventDeliveryConflict extends Schema.TaggedError<
+  EventDeliveryConflict,
+  { readonly brand: unique symbol }
+>()("EventDeliveryConflict", { eventId: EventId, delivery: Schema.String }) {}

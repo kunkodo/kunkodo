@@ -20,17 +20,28 @@ const config = Layer.succeed(
   CoordinatorConfig,
   CoordinatorConfig.of({ port: 0, allowedOrigins: [], dataDir: "/unused", engineerName: "Ada" })
 )
-const handlers = Layer.mergeAll(ClientRpcHandlersLive, ManagerRpcHandlersLive).pipe(
-  Layer.provideMerge(Shutdown.layer("Workstream Coordinator")),
+const handlers = Shutdown.layer("Workstream Coordinator").pipe(
   Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" }))),
   Layer.provideMerge(Layer.mergeAll(defects, config))
 )
 
+// Each group with its own handlers, as the server has them: both groups have
+// calls of the same name, which one context would hold only once.
+const clients = Effect.gen(function* () {
+  const clientHandlers = yield* Layer.build(ClientRpcHandlersLive)
+  const managerHandlers = yield* Layer.build(ManagerRpcHandlersLive)
+  return {
+    client: yield* RpcTest.makeClient(ClientServerRpcs).pipe(Effect.provideContext(clientHandlers)),
+    manager: yield* RpcTest.makeClient(ManagerServerRpcs).pipe(
+      Effect.provideContext(managerHandlers)
+    )
+  }
+})
+
 describe("Coordinator RPC handlers", () => {
   it.effect("Health on both groups, and Shutdown requests a stop", () =>
     Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ClientServerRpcs)
-      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const { client, manager } = yield* clients
       assert.deepStrictEqual(yield* client.Health(), expected)
       assert.deepStrictEqual(yield* manager.Health(), expected)
       const shutdown = yield* Shutdown
@@ -41,8 +52,7 @@ describe("Coordinator RPC handlers", () => {
 
   it.effect("tells the Agent Manager when a session in none was detached", () =>
     Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ClientServerRpcs)
-      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const { client, manager } = yield* clients
       const sessionId = newSessionId()
       yield* manager.CreateSessionWorkstream({ sessionId, title: "T", idempotencyKey: "k" })
       yield* TestClock.adjust(5)
@@ -56,8 +66,7 @@ describe("Coordinator RPC handlers", () => {
 
   it.effect("writes as the engineer on the client group, and as the agent for a session", () =>
     Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ClientServerRpcs)
-      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const { client, manager } = yield* clients
       const sessionId = newSessionId()
       const started = yield* manager.CreateSessionWorkstream({
         sessionId,
@@ -107,7 +116,8 @@ describe("Coordinator RPC handlers", () => {
       assert.strictEqual(page.headCursor, approval.cursor)
       assert.deepStrictEqual(
         page.changes.map(({ change }) => change.type),
-        ["session_attached", "entry", "entry"]
+        // The agent's decision subscribes its session to it (events-integrations 0002).
+        ["session_attached", "entry", "subscription", "entry"]
       )
       const live = yield* client.Changes({ afterCursor: 2 }).pipe(Stream.take(2), Stream.runCollect)
       assert.deepStrictEqual(
@@ -119,8 +129,7 @@ describe("Coordinator RPC handlers", () => {
 
   it.effect("takes checker declarations and writes on the manager group", () =>
     Effect.gen(function* () {
-      const client = yield* RpcTest.makeClient(ClientServerRpcs)
-      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const { client, manager } = yield* clients
       const reporter = newSessionId()
       const { workstream } = yield* manager.CreateSessionWorkstream({
         sessionId: reporter,
@@ -182,6 +191,96 @@ describe("Coordinator RPC handlers", () => {
         page.changes.map(({ change }) => change),
         [{ type: "entry", entry: check.entry }]
       )
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("follows, tells, reports and dismisses on both groups", () =>
+    Effect.gen(function* () {
+      const { client, manager } = yield* clients
+      const sessionId = newSessionId()
+      const { workstream } = yield* manager.CreateSessionWorkstream({
+        sessionId,
+        title: "Events",
+        idempotencyKey: "start"
+      })
+      const workstreamId = workstream.id
+      const decision = yield* manager.WriteSessionEntry({
+        session: { id: sessionId, turn: 1, unvouchedEvent: true },
+        agent: "Codex",
+        workstreamId,
+        entry: {
+          type: "decision",
+          choice: "c",
+          optionsRejected: "",
+          rationale: "r",
+          authority: "own-call",
+          needsReview: false,
+          supersedes: [],
+          links: []
+        },
+        idempotencyKey: "decide"
+      })
+      assert.deepStrictEqual(decision.entry.session, {
+        id: sessionId,
+        turn: 1,
+        unvouchedEvent: true
+      })
+      const [own] = (yield* manager.ListSubscriptions({ sessionId })).subscriptions
+      assert.deepInclude(own, { createdBy: { type: "agent", name: "Codex" } })
+
+      const followed = yield* manager.Subscribe({
+        sessionId,
+        agent: "Codex",
+        target: { type: "forge_item", workstreamId, url: "https://gitea.example/a/b/pulls/2" },
+        idempotencyKey: "follow"
+      })
+      assert.deepInclude(followed.subscription, { createdBy: { type: "agent", name: "Codex" } })
+      const byEngineer = yield* client.Subscribe({
+        sessionId,
+        target: { type: "forge_item", workstreamId, url: "https://github.com/a/b/issues/3" },
+        idempotencyKey: "follow"
+      })
+      assert.deepInclude(byEngineer.subscription, { createdBy: { type: "person", name: "Ada" } })
+      yield* client.Unsubscribe({ subscriptionId: byEngineer.subscription.id, idempotencyKey: "u" })
+      const left = yield* manager.Unsubscribe({
+        sessionId,
+        subscriptionId: followed.subscription.id,
+        idempotencyKey: "u"
+      })
+      assert.deepInclude(left.subscription.ended, { reason: "removed" })
+
+      const dispute = yield* client.WriteEntry({
+        workstreamId,
+        entry: { type: "review", verdict: "dispute", targets: [decision.entry.id], text: "No" },
+        idempotencyKey: "dispute",
+        tellAgent: true
+      })
+      const [pending] = yield* manager.Events({}).pipe(Stream.take(1), Stream.runCollect)
+      assert.strictEqual(pending?.cursor, dispute.cursor)
+      assert.deepInclude(pending?.record, {
+        sessionId,
+        sourceEntryId: dispute.entry.id,
+        delivery: { type: "pending" }
+      })
+      const eventId = pending!.record.id
+      const reported = yield* manager.ReportEventDelivery({
+        sessionId,
+        eventId,
+        outcome: { type: "undelivered", reason: "session_closed" },
+        idempotencyKey: "report"
+      })
+      assert.deepInclude(reported.record.delivery, { type: "undelivered" })
+      const dismissed = yield* client.DismissEvent({ eventId, idempotencyKey: "dismiss" })
+      assert.deepInclude(dismissed.record.delivery, {
+        type: "dismissed",
+        by: { type: "person", name: "Ada" }
+      })
+      const ended = yield* manager.EndSessionSubscriptions({ sessionId, idempotencyKey: "close" })
+      assert.deepStrictEqual(
+        ended.subscriptions.map(({ id }) => id),
+        [own!.id]
+      )
+      assert.deepStrictEqual(yield* manager.ListSubscriptions({ sessionId }), { subscriptions: [] })
     }).pipe(Effect.provide(handlers))
   )
 })

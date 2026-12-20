@@ -1,0 +1,375 @@
+import {
+  type Author,
+  ChangeCursor,
+  type EntryId,
+  type EventDelivery,
+  EventRecord,
+  ForgeItemMetadata,
+  InvalidDecisionReference,
+  type KnownAgentEvent,
+  type SessionId,
+  Subscription,
+  type SubscriptionId,
+  type SubscriptionTarget,
+  type EventId,
+  type WorkstreamId
+} from "@kunkodo/protocol"
+import { Effect, Option, Schema } from "effect"
+import { type SqlClient, SqlSchema } from "effect/sql"
+import type { makeAppendChange } from "./ChangeLog.ts"
+import type { IdGenerator } from "./IdGenerator.ts"
+
+/** A target this version knows: the only ones it ever writes. */
+export type KnownTarget = Extract<SubscriptionTarget, { readonly type: "decision" | "forge_item" }>
+
+export const subscriberKey = (sessionId: SessionId) => `session:${sessionId}`
+
+export const decisionTargetKey = (decisionId: EntryId) => `decision:${decisionId}`
+export const forgeTargetKey = (url: string) => `forge_item:${url}`
+
+export const targetKey = (target: KnownTarget) =>
+  target.type === "decision"
+    ? decisionTargetKey(target.decisionId)
+    : forgeTargetKey(target.item.url)
+
+/** The session a subscription tells, when its subscriber is one. */
+export const subscribedSession = (subscription: Subscription): SessionId | undefined =>
+  subscription.subscriber.type === "session" ? subscription.subscriber.sessionId : undefined
+
+const StoredSubscription = Schema.fromJsonString(Subscription)
+const StoredRecord = Schema.fromJsonString(EventRecord)
+const StoredMetadata = Schema.fromJsonString(ForgeItemMetadata)
+
+/** A subscription, and the cursor of its last change. */
+export const SubscriptionRow = Schema.Struct({
+  subscription: StoredSubscription,
+  cursor: ChangeCursor
+})
+export type SubscriptionRow = typeof SubscriptionRow.Type
+
+/** An event, and the cursor of its last change. */
+export const EventRow = Schema.Struct({ record: StoredRecord, cursor: ChangeCursor })
+export type EventRow = typeof EventRow.Type
+
+const MetadataRow = Schema.Struct({ metadata: StoredMetadata, cursor: ChangeCursor })
+
+const subscriptionColumns = (sql: SqlClient.SqlClient) =>
+  sql`subscription_json AS subscription, cursor`
+
+const changed = () => Effect.die(new Error("The log changed the change's type"))
+
+/**
+ * The rows of subscriptions, events and forge items, and their changes, for
+ * the stores' writes (events-integrations 0002–0004). Each runs in the
+ * calling write's transaction: a row and the change that carries its new full
+ * state are written together, and what is kept is what the log has.
+ */
+export const makeEventRows = (
+  sql: SqlClient.SqlClient,
+  appendChange: ReturnType<typeof makeAppendChange>,
+  ids: typeof IdGenerator.Service
+) => {
+  const findLive = SqlSchema.findOneOption({
+    Request: Schema.Struct({ subscriber: Schema.String, target: Schema.String }),
+    Result: SubscriptionRow,
+    execute: ({ subscriber, target }) =>
+      sql`
+        SELECT ${subscriptionColumns(sql)} FROM subscriptions
+        WHERE subscriber_key = ${subscriber} AND target_key = ${target} AND ended_at IS NULL
+      `
+  })
+
+  const findLiveOfTarget = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SubscriptionRow,
+    execute: (target) =>
+      sql`
+        SELECT ${subscriptionColumns(sql)} FROM subscriptions
+        WHERE target_key = ${target} AND ended_at IS NULL
+        ORDER BY cursor
+      `
+  })
+
+  /** Unread: a list skips a row it cannot read (`readableRows`). */
+  const findLiveOfSubscriber = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Unknown,
+    execute: (subscriber) =>
+      sql`
+        SELECT id, ${subscriptionColumns(sql)} FROM subscriptions
+        WHERE subscriber_key = ${subscriber} AND ended_at IS NULL
+        ORDER BY cursor
+      `
+  })
+
+  const findSubscription = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: SubscriptionRow,
+    execute: (id) => sql`SELECT ${subscriptionColumns(sql)} FROM subscriptions WHERE id = ${id}`
+  })
+
+  const insertSubscription = SqlSchema.void({
+    Request: Schema.Struct({
+      id: Schema.String,
+      subscriber: Schema.String,
+      target: Schema.String,
+      subscription: StoredSubscription,
+      cursor: ChangeCursor
+    }),
+    execute: ({ id, subscriber, target, subscription, cursor }) =>
+      sql`
+        INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
+        VALUES (${id}, ${subscriber}, ${target}, ${subscription}, ${cursor})
+      `
+  })
+
+  const updateSubscription = SqlSchema.void({
+    Request: Schema.Struct({
+      id: Schema.String,
+      endedAt: Schema.Int,
+      subscription: StoredSubscription,
+      cursor: ChangeCursor
+    }),
+    execute: ({ id, endedAt, subscription, cursor }) =>
+      sql`
+        UPDATE subscriptions
+        SET ended_at = ${endedAt}, subscription_json = ${subscription}, cursor = ${cursor}
+        WHERE id = ${id}
+      `
+  })
+
+  const findEvent = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: EventRow,
+    execute: (id) => sql`SELECT record_json AS record, cursor FROM events WHERE id = ${id}`
+  })
+
+  const insertEvent = SqlSchema.void({
+    Request: Schema.Struct({
+      id: Schema.String,
+      sessionId: Schema.String,
+      subscriptionId: Schema.NullOr(Schema.String),
+      record: StoredRecord,
+      cursor: ChangeCursor
+    }),
+    execute: ({ id, sessionId, subscriptionId, record, cursor }) =>
+      sql`
+        INSERT INTO events
+          (id, session_id, subscription_id, delivery, record_json, created_cursor, cursor)
+        VALUES (${id}, ${sessionId}, ${subscriptionId}, 'pending', ${record}, ${cursor}, ${cursor})
+      `
+  })
+
+  const updateEvent = SqlSchema.void({
+    Request: Schema.Struct({
+      id: Schema.String,
+      delivery: Schema.String,
+      record: StoredRecord,
+      cursor: ChangeCursor
+    }),
+    execute: ({ id, delivery, record, cursor }) =>
+      sql`
+        UPDATE events SET delivery = ${delivery}, record_json = ${record}, cursor = ${cursor}
+        WHERE id = ${id}
+      `
+  })
+
+  const findDecision = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ kind: Schema.String, workstreamId: Schema.String }),
+    execute: (id) => sql`SELECT kind, workstream_id AS "workstreamId" FROM entries WHERE id = ${id}`
+  })
+
+  const findMetadata = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: MetadataRow,
+    execute: (url) =>
+      sql`SELECT metadata_json AS metadata, cursor FROM forge_items WHERE url = ${url}`
+  })
+
+  const upsertMetadata = SqlSchema.void({
+    Request: Schema.Struct({ url: Schema.String, metadata: StoredMetadata, cursor: ChangeCursor }),
+    execute: ({ url, metadata, cursor }) =>
+      sql`
+        INSERT INTO forge_items (url, metadata_json, cursor) VALUES (${url}, ${metadata}, ${cursor})
+        ON CONFLICT (url) DO UPDATE
+        SET metadata_json = excluded.metadata_json, cursor = excluded.cursor
+      `
+  })
+
+  // Each appends its change, and returns what it holds as the log stored it:
+  // exactly what a reader of the log gets, and what the row keeps.
+  const logSubscription = Effect.fnUntraced(function* (subscription: Subscription, now: number) {
+    const { change, cursor } = yield* appendChange({ type: "subscription", subscription }, now)
+    if (change.type !== "subscription") return yield* changed()
+    return { subscription: change.subscription, cursor }
+  })
+
+  const logEvent = Effect.fnUntraced(function* (record: EventRecord, now: number) {
+    const { change, cursor } = yield* appendChange({ type: "event", record }, now)
+    if (change.type !== "event") return yield* changed()
+    return { record: change.record, cursor }
+  })
+
+  const logMetadata = Effect.fnUntraced(function* (metadata: ForgeItemMetadata, now: number) {
+    const { change, cursor } = yield* appendChange({ type: "forge_item", metadata }, now)
+    if (change.type !== "forge_item") return yield* changed()
+    return { metadata: change.metadata, cursor }
+  })
+
+  /** A decision of the workstream, already in the log. */
+  const requireDecision = Effect.fnUntraced(function* (
+    workstreamId: WorkstreamId,
+    decisionId: EntryId
+  ) {
+    const found = yield* findDecision(decisionId)
+    const problem = Option.isNone(found)
+      ? "missing"
+      : found.value.kind !== "decision"
+        ? "not_a_decision"
+        : found.value.workstreamId !== workstreamId
+          ? "other_workstream"
+          : undefined
+    if (problem !== undefined) {
+      return yield* new InvalidDecisionReference({ entryId: decisionId, problem })
+    }
+  })
+
+  /**
+   * Has the session follow the target. One it follows already is answered
+   * as it is, with the cursor that made it.
+   */
+  const subscribe = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    target: KnownTarget,
+    createdBy: Author,
+    now: number
+  ) {
+    const keys = { subscriber: subscriberKey(sessionId), target: targetKey(target) }
+    const live = yield* findLive(keys)
+    if (Option.isSome(live)) return live.value
+    const { subscription, cursor } = yield* logSubscription(
+      {
+        id: yield* ids.subscriptionId,
+        subscriber: { type: "session", sessionId },
+        target,
+        createdBy,
+        createdAt: now
+      },
+      now
+    )
+    yield* insertSubscription({ id: subscription.id, ...keys, subscription, cursor })
+    return { subscription, cursor }
+  })
+
+  /** Ends a live subscription; one ended already is answered as it is. */
+  const end = Effect.fnUntraced(function* (
+    row: SubscriptionRow,
+    reason: "removed" | "session_closed",
+    now: number
+  ) {
+    if (row.subscription.ended !== undefined) return row
+    const { subscription, cursor } = yield* logSubscription(
+      { ...row.subscription, ended: { at: now, reason } },
+      now
+    )
+    yield* updateSubscription({ id: subscription.id, endedAt: now, subscription, cursor })
+    return { subscription, cursor }
+  })
+
+  const recordEvent = Effect.fnUntraced(function* (
+    input: {
+      readonly sessionId: SessionId
+      readonly subscriptionId?: SubscriptionId
+      readonly sourceEntryId?: EntryId
+      readonly event: KnownAgentEvent
+    },
+    now: number
+  ) {
+    const { record, cursor } = yield* logEvent(
+      { id: yield* ids.eventId, ...input, createdAt: now, delivery: { type: "pending" } },
+      now
+    )
+    yield* insertEvent({
+      id: record.id,
+      sessionId: input.sessionId,
+      subscriptionId: input.subscriptionId ?? null,
+      record,
+      cursor
+    })
+    return { record, cursor }
+  })
+
+  /**
+   * Records an event for each live subscriber of the target, made from its
+   * subscription. Answers with the cursor of the last, or none.
+   */
+  const notify = Effect.fnUntraced(function* (
+    target: string,
+    eventFor: (subscription: Subscription) => KnownAgentEvent | undefined,
+    now: number,
+    sourceEntryId?: EntryId
+  ) {
+    let last: number | undefined
+    for (const { subscription } of yield* findLiveOfTarget(target)) {
+      const sessionId = subscribedSession(subscription)
+      const event = eventFor(subscription)
+      if (sessionId === undefined || event === undefined) continue
+      const { cursor } = yield* recordEvent(
+        {
+          sessionId,
+          subscriptionId: subscription.id,
+          ...(sourceEntryId === undefined ? {} : { sourceEntryId }),
+          event
+        },
+        now
+      )
+      last = cursor
+    }
+    return last
+  })
+
+  const setDelivery = Effect.fnUntraced(function* (
+    row: EventRow,
+    delivery: Extract<EventDelivery, { readonly type: "delivered" | "undelivered" | "dismissed" }>,
+    now: number
+  ) {
+    const { record, cursor } = yield* logEvent({ ...row.record, delivery }, now)
+    yield* updateEvent({ id: record.id, delivery: delivery.type, record, cursor })
+    return { record, cursor }
+  })
+
+  /**
+   * Keeps what was read of a forge item. A reading that differs from the last
+   * only in when it was read changes nothing and appends nothing: the log is
+   * not a record of polls.
+   */
+  const keepMetadata = Effect.fnUntraced(function* (metadata: ForgeItemMetadata, now: number) {
+    const current = yield* findMetadata(metadata.item.url)
+    if (Option.isSome(current)) {
+      const { fetchedAt: _before, ...was } = current.value.metadata
+      const { fetchedAt: _now, ...is } = metadata
+      const encode = Schema.encodeEffect(StoredMetadata)
+      const same =
+        (yield* encode({ ...was, fetchedAt: 0 })) === (yield* encode({ ...is, fetchedAt: 0 }))
+      if (same) return { metadata: current.value.metadata, cursor: undefined }
+    }
+    const kept = yield* logMetadata(metadata, now)
+    yield* upsertMetadata({ url: kept.metadata.item.url, ...kept })
+    return kept
+  })
+
+  return {
+    requireDecision,
+    subscribe,
+    end,
+    recordEvent,
+    notify,
+    setDelivery,
+    keepMetadata,
+    findSubscription: (id: SubscriptionId) => findSubscription(id),
+    findEvent: (id: EventId) => findEvent(id),
+    findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(subscriberKey(sessionId)),
+    findLiveOfTarget
+  }
+}

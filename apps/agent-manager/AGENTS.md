@@ -624,6 +624,8 @@ its client (client decision 0002). Settings come from `Config`
   0.7.0 adds the checker (its settings, `Session.checker`, a check at the end of
   each turn that wrote decisions) and events (`SendEvent`, a prompt's origin),
   and requires source trust on externally informed decisions (decision-review).
+  0.8.0 is raised once for epic 5a (events-integrations): the Agent Manager
+  takes events from the Coordinator, with subscriptions and the author's trust.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

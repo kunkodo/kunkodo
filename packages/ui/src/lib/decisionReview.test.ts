@@ -78,6 +78,9 @@ describe("review reasons", () => {
       text: "An agent superseded a decision you had approved:",
       source: { id: entryId(2), name: "Poll" }
     })
+    expect(reasonText({ type: "unvouched_event" }, entryId(1), find)).toEqual({
+      text: "It was written in a turn that held an event from someone the forge does not vouch for."
+    })
   })
 })
 

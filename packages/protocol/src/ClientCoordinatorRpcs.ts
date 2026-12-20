@@ -1,22 +1,25 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { ChangeCursor, ChangeEnvelope, ChangePage, ChangeRange } from "./Change.ts"
 import {
+  CheckerSubscriptionForbidden,
+  EventDeliveryConflict,
+  EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
+  NotSessionWorkstream,
   ReviewConflict,
   SessionNotAttached,
+  SubscriptionNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { SessionId, WorkstreamId } from "./Ids.ts"
+import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
 import { StoreError } from "./ManagerErrors.ts"
+import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
 import {
   Attachment,
-  ChangeCursor,
-  ChangeEnvelope,
-  ChangePage,
-  ChangeRange,
   Entry,
   KnownWorkstreamStage,
   LinkInputs,
@@ -104,12 +107,19 @@ const WorkstreamRpcs = RpcGroup.make(
   // far the engineer had read the log (`seenThrough`): once a person's review
   // of one of its targets is committed after that, it is refused with
   // `ReviewConflict` (decision-review 0016). An older client omits it.
+  //
+  // With `tellAgent`, a review that disputes, or a decision that supersedes,
+  // records a `decision_disputed` or `decision_superseded` event in the same
+  // transaction, for each live subscriber of each decision it disputes or
+  // supersedes (events-integrations 0003). Without it, or for any other
+  // entry, no event is recorded.
   Rpc.make("WriteEntry", {
     payload: {
       workstreamId: WorkstreamId,
       entry: PersonEntryInput,
       idempotencyKey: CoordinatorIdempotencyKey,
-      seenThrough: Schema.optionalKey(Schema.Natural)
+      seenThrough: Schema.optionalKey(Schema.Natural),
+      tellAgent: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Struct({ entry: Entry, ...Logged }),
     error: Schema.Union([
@@ -149,6 +159,43 @@ const SessionRpcs = RpcGroup.make(
   })
 )
 
+// What the engineer does with what sessions follow (events-integrations 0002,
+// 0003): every change is in the log, as `subscription` and `event` changes.
+const SubscriptionRpcs = RpcGroup.make(
+  // Has the session follow a decision or a forge item in the workstream it is
+  // in now. A target it follows already answers with that subscription and
+  // the cursor that made it. A checker session is never a subscriber.
+  Rpc.make("Subscribe", {
+    payload: {
+      sessionId: SessionId,
+      target: SubscriptionTargetInput,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([
+      CheckerSubscriptionForbidden,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // Ends any session's subscription. One ended already answers as it is.
+  Rpc.make("Unsubscribe", {
+    payload: { subscriptionId: SubscriptionId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([SubscriptionNotFound, IdempotencyKeyReused, StoreError])
+  }),
+  // Puts away an event that was not delivered. One dismissed already answers
+  // as it is; any other delivery is refused with `EventDeliveryConflict`.
+  Rpc.make("DismissEvent", {
+    payload: { eventId: EventId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ record: EventRecord, ...Logged }),
+    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -164,6 +211,12 @@ const ChangeRpcs = RpcGroup.make(
 
 /**
  * Client ↔ Workstream Coordinator (decision 0021): workstreams, their
- * entries, the sessions in them, and the log of changes.
+ * entries, the sessions in them, what they follow and the events recorded for
+ * them, and the log of changes.
  */
-export const ClientCoordinatorRpcs = HealthRpcs.merge(WorkstreamRpcs, SessionRpcs, ChangeRpcs)
+export const ClientCoordinatorRpcs = HealthRpcs.merge(
+  WorkstreamRpcs,
+  SessionRpcs,
+  SubscriptionRpcs,
+  ChangeRpcs
+)
