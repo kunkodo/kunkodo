@@ -436,6 +436,28 @@ EditReplyLost.test("Retry confirms the same edit", noSnapshot, async ({ canvas, 
   await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
 })
 
+EditReplyLost.test(
+  "after leaving and coming back, Retry still says newer changes are not in it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("link", { name: "Inbox and checker" }))
+    await canvas.findByRole("heading", { name: "Inbox and checker", level: 1 })
+    await userEvent.click(
+      await canvas.findByRole("link", { name: `${coreWorkstream.title} (revised)` })
+    )
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await canvas.findByText(/Retry sends the version you saved/)
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveValue(
+      `${coreWorkstream.brief} More.`
+    )
+  }
+)
+
 const editHeld = holdReplies(["UpdateWorkstream"])
 const titleBox = (canvas: Pick<ReturnType<typeof within>, "getByRole">) =>
   canvas.getByRole("textbox", { name: "Title" })

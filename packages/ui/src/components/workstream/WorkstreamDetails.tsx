@@ -11,6 +11,7 @@ import {
 } from "@kunkodo/protocol"
 import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
+import { useDraft } from "../../AppMemory.tsx"
 import { type ActionOutcome, useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   detectedKind,
@@ -357,11 +358,12 @@ export function WorkstreamDetails({
     requestAnimationFrame(() => editButton.current?.focus())
   }
   // What the editor held when the latest save was submitted, as typed, so
-  // that Retry, which sends that save again, compares with it too.
-  const [submitted, setSubmitted] = useState<{
-    readonly idempotencyKey: string
-    readonly draft: Draft
-  }>()
+  // that Retry, which sends that save again, compares with it too. Kept in
+  // the page's memory beside the action, which outlives the page: Retry
+  // offered after leaving and coming back still knows what it sends.
+  const [submitted, setSubmitted] = useDraft<
+    { readonly idempotencyKey: string; readonly draft: Draft } | undefined
+  >(`edit-submitted:${workstream.id}`, undefined)
   // The editor, and everything typed in it, stays until the Coordinator
   // answers its save: a refusal or a lost reply leaves it to correct or retry.
   // Answered, it closes only if it still holds what was submitted: changes

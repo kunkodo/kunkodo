@@ -71,16 +71,17 @@ How the desktop app's screens show and change workstreams.
   until the Coordinator answers the save: after a refusal or a lost reply the
   engineer corrects the field or retries, and loses nothing. Its fields stay
   editable while the save is sent. When the save is pressed, the editor keeps
-  what it holds as typed, link rows with no address yet included. Answered (at
-  once or after Retry), it closes only if it still holds exactly that; else it
-  stays open with the newer changes and says the earlier version was saved, and
-  each field that still holds what was submitted is no longer counted as edited,
-  so the next Save sends only the fields changed since. Retry always sends
-  exactly what was first submitted, under its key, and says so when the editor
-  has changed since, compared as typed; the newer changes wait for Save, which
-  sends them under a new key. The editor does not take changes made elsewhere
-  into fields the engineer has not edited: it shows them as they were when it
-  opened, and Save leaves them.
+  what it holds as typed, link rows with no address yet included, in the page's
+  memory beside the save, so Retry after leaving and coming back compares with
+  it too. Answered (at once or after Retry), it closes only if it still holds
+  exactly that; else it stays open with the newer changes and says the earlier
+  version was saved, and each field that still holds what was submitted is no
+  longer counted as edited, so the next Save sends only the fields changed
+  since. Retry always sends exactly what was first submitted, under its key, and
+  says so when the editor has changed since, compared as typed; the newer
+  changes wait for Save, which sends them under a new key. The editor does not
+  take changes made elsewhere into fields the engineer has not edited: it shows
+  them as they were when it opened, and Save leaves them.
 - **Every pending action** keeps its state in the page's memory under its own
   key (a details edit and a stage change per workstream, a review per decision,
   a note per workstream, a membership per session), so leaving and coming back
