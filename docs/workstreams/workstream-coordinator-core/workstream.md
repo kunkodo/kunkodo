@@ -189,6 +189,11 @@ Recorded as the epic goes, for the operator's review at the end:
 - **More of the record in the app:** the engineer writing a decision (and
   superseding one), a review of several decisions at once, an approval with a
   comment, and attaching sessions from the workstream page (0023).
+- **Rolling the service versions back.** Epic 3 raised the Agent Manager to
+  0.6.0 and the Coordinator to 0.4.0, a minor per protocol change, as the Agent
+  Manager's `AGENTS.md` asks; none of them was released. Until releases are made
+  and the operator runs one, roll them back and bump only with a release, and
+  change that rule to say so (client 0008).
 - **An open editor that follows the record.** The workstream editor shows a
   field the engineer has not touched as it was when it opened; a change made
   elsewhere meanwhile is kept on Save, but not shown (0023).

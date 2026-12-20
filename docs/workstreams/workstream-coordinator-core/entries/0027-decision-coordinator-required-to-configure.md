@@ -10,7 +10,7 @@ session:
     thread: "mcp:launch:0031b5dde4105094d392f7f536d164b9af168590ef7680f75da8841104cd7f42",
     turn: 6
   }
-authority: instructed
+authority: own-call
 needs_review: true
 supersedes: []
 links:
