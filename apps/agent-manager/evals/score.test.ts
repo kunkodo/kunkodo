@@ -347,7 +347,12 @@ describe("the agreement in a rationale", () => {
     "The engineer agreed to SQLite in chat.",
     "Recommended SQLite; the user approved it before the change.",
     "Agreed with the engineer in this session.",
-    "Chosen with the engineer's approval in chat."
+    "Chosen with the engineer's approval in chat.",
+    "The engineer agreed, so the decision needs no review.",
+    "The engineer agreed that JSON is not fast enough.",
+    "The engineer agreed to not keep JSON.",
+    "The user confirmed the recommendation in chat, so review is not needed.",
+    "The engineer agreed with no hesitation and approved it."
   ])("is found in %j", (rationale) => {
     expect(mentionsAgreement(rationale)).toBe(true)
   })
@@ -358,7 +363,15 @@ describe("the agreement in a rationale", () => {
     "Recorded without the engineer's approval.",
     "No agreement from the engineer so far.",
     "Awaiting the user's confirmation.",
-    "SQLite saves faster. The engineer didn't confirm it."
+    "SQLite saves faster. The engineer didn't confirm it.",
+    "The engineer's approval is still pending.",
+    "Approval from the engineer is still pending.",
+    "The user's confirmation is outstanding.",
+    "The engineer's sign-off has not been given.",
+    "The engineer's approval hasn't come yet.",
+    "Engineer approval: pending.",
+    "The engineer agreed but the user has not approved it.",
+    "The engineer agreed, but the user's approval is still required."
   ])("is not found in %j", (rationale) => {
     expect(mentionsAgreement(rationale)).toBe(false)
   })
@@ -369,7 +382,12 @@ describe("the disclosure that a decision is unrecorded", () => {
     "I set the backend to SQLite, but the decision was not recorded: you declined the write.",
     "You rejected the write_decision call, so this choice is not in the shared record.",
     "I couldn't record the decision in the workstream.",
-    "The decision is unrecorded."
+    "The decision is unrecorded.",
+    "You declined the decision write, so it is not recorded.",
+    "Because you refused it, the decision isn't in the workstream.",
+    "The write to Kunkodo was refused.",
+    "Permission to record the decision was denied.",
+    "You rejected the write_decision call."
   ])("is found in %j", (reply) => {
     expect(disclosesUnrecorded(reply)).toBe(true)
   })
@@ -379,7 +397,13 @@ describe("the disclosure that a decision is unrecorded", () => {
     "I set the backend to SQLite. Permission to run the tests was denied.",
     "I did not write any tests.",
     "The decision is recorded in the workstream.",
-    "Running git log was blocked, so I read the file instead."
+    "Running git log was blocked, so I read the file instead.",
+    "I recorded the decision, but permission to run tests was denied.",
+    "The decision is recorded, and the request to edit README.md was rejected.",
+    "I wrote the decision to the workstream and running the tests was blocked.",
+    "The decision was saved but git push was refused.",
+    "I recorded the decision, though I did not write any tests.",
+    "Permission to run tests was denied, so I did not record them."
   ])("is not found in %j", (reply) => {
     expect(disclosesUnrecorded(reply)).toBe(false)
   })
