@@ -54,6 +54,8 @@ export {
 export {
   decisionFieldIssues,
   pendingDecisionReviews,
+  reviewOvertaken,
+  ReviewOvertaken,
   type ReviewDecisionInput,
   type ReviewDecisionsInput,
   type WriteDecisionInput,

@@ -86,3 +86,20 @@ it("skips reads while saving and reports a typed refusal as failed", async () =>
     save: { status: "failed", cause }
   })
 })
+
+it("reads again once a save settles when a read was asked for during it", async () => {
+  const save = Promise.withResolvers<CheckerSettings>()
+  const get = vi
+    .fn<() => Promise<CheckerSettings>>()
+    .mockResolvedValue({ ...defaults, rules: "From elsewhere" })
+  const client = checkerSettingsClient(get, () => save.promise)
+  const saving = client.setCheckerSettings({ idempotencyKey: "a", change: { enabled: true } })
+  await client.getCheckerSettings()
+  expect(get).not.toHaveBeenCalled()
+  save.reject(new StoreError({ message: "locked" }))
+  expect(await saving).toMatchObject({ status: "failed" })
+  await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
+  await vi.waitFor(() =>
+    expect(client.checkerSettings.getSnapshot().settings?.rules).toBe("From elsewhere")
+  )
+})

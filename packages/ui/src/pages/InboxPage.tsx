@@ -1,8 +1,10 @@
 import type { DecisionInboxItem, EntryRow, SessionInboxItem } from "@kunkodo/client"
-import type { EntryId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
+import type { EntryId, SessionId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
+import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useId, useMemo } from "react"
+import { useApp } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import { Markdown } from "../components/session/Markdown.tsx"
 import {
@@ -22,13 +24,13 @@ import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/
 import { agentName } from "../lib/agents.ts"
 import {
   decisionName,
-  inboxItemKey,
   isOutstanding,
   latestReview,
   reviewPending,
   tellAgentBlocks,
   tellAgentOffer
 } from "../lib/decisionReview.ts"
+import { isTagged } from "../lib/errors.ts"
 import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
 
@@ -60,6 +62,12 @@ interface SessionList {
   readonly ready: boolean
 }
 
+/**
+ * A session by its title once the list has it. One the list lacks, as when a
+ * decision arrives before its session's row, is asked of the Agent Manager,
+ * and is "not on this machine" only once it says it has no such session
+ * (client 0019); until then it is "a session".
+ */
 function SessionName({
   sessionId,
   list
@@ -67,13 +75,22 @@ function SessionName({
   readonly sessionId: string
   readonly list: SessionList
 }) {
-  const known = list.sessions.find((session) => session.id === sessionId)
+  const { client } = useApp()
+  const listed = list.sessions.find((session) => session.id === sessionId)
+  const asked = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
+    enabled: listed === undefined,
+    retry: false
+  })
+  const known = listed ?? asked.data
+  const missing = isTagged(asked.error) && asked.error._tag === "SessionNotFound"
   return known ? (
     <Link to="/sessions/$sessionId" params={{ sessionId }} className={linkClass}>
       {sessionTitle(known)}
     </Link>
   ) : (
-    <span title={sessionId}>{list.ready ? "a session not on this machine" : "a session"}</span>
+    <span title={sessionId}>{missing ? "a session not on this machine" : "a session"}</span>
   )
 }
 
@@ -82,13 +99,9 @@ const firstLine = (text: string, limit: number) => {
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
 }
 
-const sessionName = (sessionId: string, { sessions, ready }: SessionList) => {
+const sessionName = (sessionId: string, { sessions }: SessionList) => {
   const known = sessions.find((session) => session.id === sessionId)
-  return known !== undefined
-    ? sessionTitle(known)
-    : ready
-      ? "a session not on this machine"
-      : "a session"
+  return known === undefined ? "a session" : sessionTitle(known)
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
@@ -351,7 +364,8 @@ export function InboxPage() {
   )
   const find = (id: EntryId) => byId.get(id)
   const titles = new Map(workstreams.map((workstream) => [workstream.id, workstream.title]))
-  const empty = decisions.length === 0 && requests.length === 0
+  const outstanding = useDecisionEvents().some(isOutstanding)
+  const empty = decisions.length === 0 && requests.length === 0 && !outstanding
   return (
     <Page
       title="Inbox"
@@ -367,7 +381,7 @@ export function InboxPage() {
       {decisions.length === 0 ? null : (
         <Section id="inbox-decisions" title="Decisions to review">
           {decisions.map((item) => {
-            const itemKey = inboxItemKey(item, byId.values())
+            const itemKey = item.key
             return (
               <DecisionItem
                 key={itemKey}

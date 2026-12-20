@@ -22,6 +22,7 @@ import type { SendDecisionEvent } from "./DecisionEvents.ts"
 import { decisionFieldIssues, pendingDecisionReviews } from "./DecisionWrites.ts"
 import { sessionId, userId } from "./test/Updates.ts"
 import { FeedUnavailable } from "./Feed.ts"
+import { ReviewOvertaken } from "./DecisionWrites.ts"
 import {
   type WorkstreamAction,
   WorkstreamActionFailed,
@@ -941,6 +942,137 @@ describe("decision writes", () => {
         cause: new IdempotencyKeyReused({ operation: "WriteEntry" })
       })
       assert.deepStrictEqual(received, ["same-key"])
+    })
+  )
+
+  it.effect("never retries or recovers a review that a newer review in the log overtook", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      const requests: string[] = []
+      let reachable = false
+      const client = yield* fakeCoordinator(
+        log,
+        {
+          WriteEntry: ({ idempotencyKey, entry: body }) =>
+            Effect.sync(() => {
+              requests.push(idempotencyKey)
+              const entry = { ...decision, id: receiptId, author: person, body }
+              return { entry, cursor: log.append({ type: "entry", entry }) }
+            })
+        },
+        undefined,
+        (rpc) => ({
+          // The first request is lost before it reaches the Coordinator.
+          WriteEntry: (input, options) =>
+            reachable
+              ? rpc.WriteEntry(input, options)
+              : Effect.fail(
+                  new RpcClientError.RpcClientError({
+                    reason: new Socket.SocketCloseError({ code: 1006 })
+                  })
+                )
+        })
+      )
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const input = {
+        workstreamId: workstream.id,
+        idempotencyKey: "approve",
+        verdict: "approve",
+        targets: [decision.id]
+      } as const
+      assert.strictEqual(
+        (yield* Effect.tryPromise(() => client.reviewDecisions(input))).confirmation,
+        "sent-but-unconfirmed"
+      )
+      reachable = true
+      // Another client disputes the decision meanwhile.
+      const dispute = {
+        ...decision,
+        id: EntryId.make("01960000-1111-7111-8111-111111111130"),
+        author: person,
+        body: { type: "review", verdict: "dispute", targets: [decision.id], text: "No." }
+      } as const
+      log.append({ type: "entry", entry: dispute })
+      yield* until(() => client.entries.has(dispute.id))
+      // The feed drops and returns: recovery leaves the approval alone.
+      yield* log.disconnect()
+      yield* until(() => client.entryState.getSnapshot().status === "retrying")
+      yield* TestClock.adjust(250)
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      yield* Effect.yieldNow
+      assert.deepStrictEqual(requests, [])
+      assert.strictEqual(client.decisionWrites.getSnapshot()[0]?.status, "sent-but-unconfirmed")
+      const refused = yield* Effect.flip(
+        Effect.tryPromise({
+          try: () => client.retryDecisionWrite("approve")!,
+          catch: (cause) => (cause instanceof ReviewOvertaken ? cause : undefined)
+        })
+      )
+      assert.instanceOf(refused, ReviewOvertaken)
+      assert.deepStrictEqual(requests, [])
+      assert.strictEqual(
+        client.history(workstream.id).decisions.get(decision.id)?.status,
+        "disputed"
+      )
+      // Overtaken, it can be dismissed though its fate is unknown.
+      client.dismissDecisionWrite("approve")
+      assert.deepStrictEqual(client.decisionWrites.getSnapshot(), [])
+    })
+  )
+
+  it.effect("still recovers a review when the newer one in the log is its own", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      const requests: string[] = []
+      const answers = new Map<string, { entry: Entry; cursor: number }>()
+      let lost = true
+      const client = yield* fakeCoordinator(
+        log,
+        {
+          WriteEntry: ({ idempotencyKey, entry: body }) =>
+            Effect.sync(() => {
+              requests.push(idempotencyKey)
+              const earlier = answers.get(idempotencyKey)
+              if (earlier) return earlier
+              const entry = { ...decision, id: receiptId, author: person, body }
+              const answer = { entry, cursor: log.append({ type: "entry", entry }) }
+              answers.set(idempotencyKey, answer)
+              return answer
+            })
+        },
+        undefined,
+        (rpc) => ({
+          // Written, and the reply lost.
+          WriteEntry: (input, options) =>
+            Effect.flatMap(rpc.WriteEntry(input, options), (answer) =>
+              lost
+                ? Effect.fail(
+                    new RpcClientError.RpcClientError({
+                      reason: new Socket.SocketCloseError({ code: 1006 })
+                    })
+                  )
+                : Effect.succeed(answer)
+            )
+        })
+      )
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      yield* Effect.tryPromise(() =>
+        client.reviewDecisions({
+          workstreamId: workstream.id,
+          idempotencyKey: "own",
+          verdict: "approve",
+          targets: [decision.id]
+        })
+      )
+      lost = false
+      yield* until(() => client.entries.has(receiptId))
+      const retried = yield* Effect.tryPromise(() => client.retryDecisionWrite("own")!)
+      assert.strictEqual(retried.confirmation, "confirmed")
+      assert.deepStrictEqual(requests, ["own", "own"])
     })
   )
 

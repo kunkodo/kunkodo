@@ -1,5 +1,7 @@
 import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
+import { type EntryRow, reviewOvertaken } from "@kunkodo/client"
+import { useLiveQuery } from "@tanstack/react-db"
 import type { ReactNode } from "react"
 import { useDecisionEvents, useDecisionWrites } from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
@@ -12,6 +14,10 @@ import {
 } from "../../lib/decisionReview.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
+
+/** Why Retry is not offered once a newer review of its decisions is in the log (0016). */
+const overtakenReason =
+  "A newer review of these decisions is in the log, so Retry would undo it. Dismiss this one and review anew."
 
 const sendingText = (write: DecisionWriteState) => {
   const { entry } = write.input
@@ -141,9 +147,21 @@ export function WriteStatus({
 }) {
   const coordinator = useCoordinator()
   const writes = useDecisionWrites()
+  const { data } = useLiveQuery(() => coordinator.entries)
   if (write === undefined) return null
   const key = write.input.idempotencyKey
-  const blocked = retryBlock(writes, write)
+  const overtaken = reviewOvertaken(write, (data as ReadonlyArray<EntryRow> | undefined) ?? [])
+  const blocked = overtaken ? overtakenReason : retryBlock(writes, write)
+  const dismiss = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      onClick={() => coordinator.dismissDecisionWrite(key)}
+    >
+      Dismiss
+    </Button>
+  )
   const retry = () => void coordinator.retryDecisionWrite(key)?.catch(() => {})
   const retryButton = (
     <>
@@ -181,7 +199,10 @@ export function WriteStatus({
             Retry sends the same {write.input.entry.type === "decision" ? "decision" : "review"},
             which is never written twice.
           </p>
-          {retryButton}
+          <span className="flex flex-wrap items-center gap-2">
+            {retryButton}
+            {overtaken ? dismiss : null}
+          </span>
         </div>
       ) : (
         <p role="status" className="text-xs text-muted-foreground">
@@ -196,14 +217,7 @@ export function WriteStatus({
             <span>{failure.message}</span>
             <span className="flex gap-2">
               {failure.retry ? retryButton : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => coordinator.dismissDecisionWrite(key)}
-              >
-                Dismiss
-              </Button>
+              {dismiss}
             </span>
           </AlertDescription>
         </Alert>

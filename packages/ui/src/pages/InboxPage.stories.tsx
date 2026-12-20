@@ -281,6 +281,34 @@ ReviewReplyLost.test(
   }
 )
 
+ReviewReplyLost.test(
+  "once another client reviews a decision of it, Retry is not offered and it can be dismissed",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    loadedApp(loaded).coordinator.append({
+      type: "entry",
+      entry: {
+        id: entryId(60),
+        workstreamId: workstreams[0]!.id,
+        author: { type: "person", name: "Reviewer" },
+        createdAt: now,
+        body: { type: "review", verdict: "dispute", targets: [entryId(10)], text: "Not yet." }
+      }
+    })
+    const item = await reportItem(canvas)
+    await userEvent.click(item.getAllByRole("link", { name: "In the log" })[0]!)
+    const entry = await entryOnPage(11)
+    await expect(entry.getByRole("button", { name: "Retry" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(entry.getByText(/A newer review of these decisions is in the log/)).toBeVisible()
+    await userEvent.click(entry.getByRole("button", { name: "Dismiss" }))
+    await waitFor(() => expect(entry.queryByRole("button", { name: "Retry" })).toBeNull())
+    await expect((await entryOnPage(10)).getByText("Disputed")).toBeVisible()
+  }
+)
+
 /** The review answered while the feed dropped: sent, and not shown yet. */
 export const ReviewUnconfirmed = meta.story({
   ...appStory,
@@ -362,7 +390,7 @@ ReviewFailed.test(
       "aria-disabled",
       "true"
     )
-    await expect(other.getByText(/You have reviewed some of these decisions since/)).toBeVisible()
+    await expect(other.getByText(/A newer review of these decisions is in the log/)).toBeVisible()
     await expect(entry.getByText("Disputed")).toBeVisible()
   }
 )
@@ -390,6 +418,9 @@ export const AgentNotTold = meta.story({
     // The item goes with the review; what became of the events stays on the
     // workstream page, under each decision.
     await waitFor(() => expect(canvas.getAllByRole("article")).toHaveLength(2))
+    // Both deliveries failed, not still under way.
+    const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
+    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
   }
 })
 
@@ -588,7 +619,12 @@ export const SessionsNotRead = meta.story({
   parameters: {
     app: {
       ...at(),
-      client: () => ({ ...at({}, { sessions: [] }).client(), sessionsUnread: true })
+      client: () => ({
+        ...at({}, { sessions: [] }).client(),
+        sessionsUnread: true,
+        // The Agent Manager has not answered for them either.
+        calls: { getSession: () => new Promise<never>(() => {}) }
+      })
     }
   },
   async play({ canvas }) {
@@ -605,5 +641,74 @@ SessionsNotRead.test(
     await waitFor(() => expect(host.badges.at(-1)).toBe(3))
     await expect(canvas.queryByText("a session not on this machine")).toBeNull()
     await expect(canvas.getAllByText("a session").length).toBeGreaterThan(0)
+  }
+)
+
+/**
+ * A decision arrived before its session's row: the list is read, but the
+ * session is not in it yet, and the Agent Manager has not answered.
+ */
+export const SessionNotListedYet = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at({}, { sessions: [closed, checker] }).client(),
+        calls: { getSession: () => new Promise<never>(() => {}) }
+      })
+    }
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await reportItem(canvas)
+  }
+})
+
+SessionNotListedYet.test(
+  "names it a session until the Agent Manager says it has none",
+  noSnapshot,
+  async ({ canvas }) => {
+    const item = await reportItem(canvas)
+    await expect(item.getByText("a session")).toBeVisible()
+    await expect(canvas.queryByText("a session not on this machine")).toBeNull()
+  }
+)
+
+/** Only the report's decisions, reviewed: nothing left to review, and their agents not told. */
+const onlyTheReport = checkedEntries.filter(
+  (entry) => entry.id !== entryId(2) && entry.id !== entryId(14)
+)
+
+export const OnlyAgentsNotTold = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at({ entries: onlyTheReport }),
+      client: () => ({
+        ...at({ entries: onlyTheReport }).client(),
+        calls: {
+          sendEvent: async () => {
+            throw new StoreError({ message: "The Agent Manager's store is locked." })
+          }
+        }
+      })
+    }
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    const item = await reportItem(canvas)
+    await userEvent.click(item.getByRole("button", { name: "Dispute 2" }))
+    const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
+    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
+  }
+})
+
+OnlyAgentsNotTold.test(
+  "does not say nothing waits while an agent is not told",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.queryByRole("article")).toBeNull()
+    await expect(canvas.queryByText("Nothing waits for you.")).toBeNull()
   }
 )

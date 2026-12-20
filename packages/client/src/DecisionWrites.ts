@@ -27,6 +27,11 @@ export interface DecisionSubmission {
     readonly entry: Extract<PersonEntryInput, { type: "decision" | "review" }>
   }
   readonly tellAgent: boolean
+  /**
+   * The entry feed's last cursor when the engineer submitted it: the reviews
+   * they had seen. Set by the client.
+   */
+  readonly seenThrough?: number
 }
 
 export function reviewSubmission({
@@ -134,3 +139,43 @@ export function decisionFieldIssues(cause: unknown) {
     return { path: fields[0] === "entry" ? fields.slice(1) : fields, message }
   })
 }
+
+/**
+ * Whether a review was overtaken: a person reviewed one of its decisions in
+ * the log after the engineer submitted it, from this client or another, with
+ * anything but this review's own verdict, targets and text, and no review
+ * identical to it since. Sending it again would put the older verdict over
+ * the newer one, so it is never retried, by the engineer or by recovery; they
+ * dismiss it and review anew. An identical review may be this one's own write,
+ * which a retry under its key only finds, so it does not count.
+ */
+export function reviewOvertaken(
+  write: Pick<DecisionWriteState, "input" | "seenThrough">,
+  rows: Iterable<{ readonly cursor: number } & Entry>
+): boolean {
+  const { entry } = write.input
+  if (entry.type !== "review" || write.seenThrough === undefined) return false
+  const seen = write.seenThrough
+  let newer = false
+  for (const row of rows) {
+    const body = row.body
+    if (row.cursor <= seen || row.author.type !== "person" || body.type !== "review") continue
+    if (!body.targets.some((id) => entry.targets.includes(id))) continue
+    const same =
+      body.verdict === entry.verdict &&
+      body.text === entry.text &&
+      body.targets.length === entry.targets.length &&
+      body.targets.every((id, at) => id === entry.targets[at])
+    // Possibly this review's own write: a retry under its key only finds it,
+    // whatever came after.
+    if (same) return false
+    newer = true
+  }
+  return newer
+}
+
+/** A retry refused because a newer review of its decisions is in the log (`reviewOvertaken`). */
+export class ReviewOvertaken extends Schema.TaggedError<
+  ReviewOvertaken,
+  { readonly brand: unique symbol }
+>()("ReviewOvertaken", { idempotencyKey: Schema.String }) {}

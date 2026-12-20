@@ -35,6 +35,8 @@ export interface CheckerSettingsProps {
 const sessionAgent = "session"
 const sessionModel = "session"
 
+const withoutModel = ({ model: _model, ...rest }: Edits): Edits => rest
+
 const has = <K extends keyof Edits>(edits: Edits, field: K) => Object.hasOwn(edits, field)
 
 /** What the form shows: an edit not saved yet over what the Agent Manager has. */
@@ -74,7 +76,18 @@ export function CheckerSettingsSection({
   unavailable
 }: CheckerSettingsProps) {
   const id = useId()
-  const [edits, setEdits] = useDraft<Edits>("settings:checker", {})
+  const [stored, setEdits] = useDraft<Edits>("settings:checker", {})
+  // The agent a model was chosen for, when the engineer chose one without
+  // choosing the agent: the model belongs to that agent alone.
+  const [modelFor, setModelFor] = useDraft<AgentKind | undefined>(
+    "settings:checker:model-for",
+    undefined
+  )
+  // The agent changed elsewhere under a model chosen for another: that model
+  // is dropped, and the engineer is told to choose again.
+  const modelDropped =
+    has(stored, "model") && !has(stored, "agent") && modelFor !== state.settings?.agent
+  const edits = modelDropped ? withoutModel(stored) : stored
   const [sent, setSent] = useDraft<CheckerSettingsSave | undefined>(
     "settings:checker:sent",
     undefined
@@ -203,7 +216,10 @@ export function CheckerSettingsSection({
             value={values.model ?? sessionModel}
             disabled={disabled || agent === undefined}
             items={modelItems}
-            onValueChange={(value) => edit({ model: value === sessionModel ? null : value })}
+            onValueChange={(value) => {
+              setModelFor(agent)
+              edit({ model: value === sessionModel ? null : value })
+            }}
           >
             <SelectTrigger
               id={`${id}-model`}
@@ -231,6 +247,13 @@ export function CheckerSettingsSection({
             ? `Asking ${agentName(agent)} for its models…`
             : `Without a model chosen: the reporting session's, when it is a ${agentName(agent)} session, and ${agentName(agent)}'s default otherwise.`}
       </p>
+      {modelDropped ? (
+        <p role="status" className="text-xs text-amber-800 dark:text-amber-400">
+          The checker's agent was changed elsewhere, so the model you chose
+          {modelFor === undefined ? "" : ` for ${agentName(modelFor)}`} was dropped. Choose a model
+          again.
+        </p>
+      ) : null}
       {agent === undefined || chosen?.status === undefined ? null : (
         <AgentStatusWarning agent={agent} status={chosen.status} unavailable={unavailable} />
       )}

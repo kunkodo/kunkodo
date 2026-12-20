@@ -54,6 +54,12 @@ Dismiss, then the latest delivered or skipped one. The client gained a dismissal
 for an event that failed or was not confirmed; a dismissed event is never
 delivered again for that write.
 
+A review that a newer review overtook is never sent again (0016): the client
+remembers how far the engineer had read the log when they submitted it, and if a
+person reviewed one of its decisions after that, from this client or another,
+with any other verdict, targets or text, Retry is not offered and says so, and
+the engineer dismisses it, unconfirmed or failed, and reviews anew.
+
 The comment is kept in the page's memory and empties when its review is
 confirmed, only if it still holds what was sent. A comment that cannot be saved
 stops the review before it is sent, says why in words, and the client's record

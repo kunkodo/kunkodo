@@ -146,6 +146,39 @@ Home.test(
 )
 
 Home.test(
+  "announces decisions once, not again when their report arrives",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { client: () => ({ projects, sessions, coordinator: { workstreams } }) }
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    const { host, coordinator } = loadedApp(loaded)
+    await waitFor(() => expect(inboxLink(canvas)).toHaveAccessibleName(/^Inbox\s*1 item$/))
+    coordinator.append({ type: "entry", entry: flagged })
+    await waitFor(() => expect(host.notices).toHaveLength(1))
+    coordinator.append({
+      type: "entry",
+      entry: {
+        id: entryId(51),
+        workstreamId: coreWorkstream.id,
+        author: { type: "agent", name: "Claude" },
+        session: { id: sessionId(1), turn: 3 },
+        createdAt: now,
+        body: { type: "report", text: "The project list is cached." }
+      }
+    })
+    // The item is now the report's, with the same decision: once the inbox
+    // shows it, the shell has seen it too, and announced nothing more.
+    await userEvent.click(inboxLink(canvas))
+    await canvas.findByText("The project list is cached.", {}, { timeout: 5000 })
+    await expect(host.notices).toHaveLength(1)
+  }
+)
+
+Home.test(
   "a clicked notification opens its session and focuses its heading",
   noSnapshot,
   async ({ canvas, loaded }) => {

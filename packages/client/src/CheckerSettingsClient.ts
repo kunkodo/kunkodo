@@ -51,11 +51,16 @@ export function checkerSettingsClient(
     }
   >()
   let readVersion = 0
+  // A read asked for while a save was under way: made once the saves settle.
+  let readAfterSave = false
   let queued = Promise.resolve()
 
   async function getCheckerSettings(signal?: AbortSignal) {
     const before = state.view.getSnapshot()
-    if (before.save?.status === "saving") return
+    if (before.save?.status === "saving") {
+      readAfterSave = true
+      return
+    }
     const version = ++readVersion
     const { readError: _, ...rest } = before
     state.set({ ...rest, read: "loading" })
@@ -103,7 +108,11 @@ export function checkerSettingsClient(
         }
         return save
       })
-    queued = result.then(() => {})
+    queued = result.then(() => {
+      if (!readAfterSave || state.view.getSnapshot().save?.status === "saving") return
+      readAfterSave = false
+      void getCheckerSettings()
+    })
     attempts.set(input.idempotencyKey, { input, result })
     const { readError: _, ...current } = state.view.getSnapshot()
     state.set({ ...current, read: "idle", save: { input, status: "saving" } })

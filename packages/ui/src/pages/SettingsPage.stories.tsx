@@ -497,3 +497,43 @@ CheckerInApp.test(
     )
   }
 )
+
+// The agent the Agent Manager has for the checker: another client changes it.
+let switchedTo: "claude" | "codex" = "claude"
+const switching = fn(async (): Promise<CheckerSettings> => ({
+  enabled: true,
+  agent: switchedTo,
+  rules: ""
+}))
+
+CheckerInApp.test(
+  "drops a model chosen for an agent that was changed elsewhere, and says so",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { path: "/settings", client: () => ({ checker: { read: switching } }) }
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    const checker = () => within(canvas.getByRole("region", { name: "Checker" }))
+    await waitFor(() => expect(checker().getByRole("combobox", { name: "Model" })).toBeEnabled())
+    await userEvent.click(checker().getByRole("combobox", { name: "Model" }))
+    await userEvent.click(await findOption(canvasElement, "Opus"))
+    // Another client moves the checker to Codex.
+    switchedTo = "codex"
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await checker().findByText(/the model you chose for Claude was dropped/)
+    await expect(checker().getByRole("combobox", { name: "Agent" })).toHaveTextContent("Codex")
+    await expect(checker().getByRole("combobox", { name: "Model" })).toHaveTextContent(
+      "The reporting session's model"
+    )
+    await expect(checker().getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    switchedTo = "claude"
+  }
+)

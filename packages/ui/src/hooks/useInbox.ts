@@ -2,6 +2,7 @@ import { decisionInbox, pendingDecisionReviews, sessionInbox, type EntryRow } fr
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useStore } from "../AppContext.tsx"
+import { inboxItemKey } from "../lib/decisionReview.ts"
 import { useSessionSummaries } from "./useLists.ts"
 import { useCoordinator, useEntryFeedStatus } from "./useWorkstreams.ts"
 
@@ -14,10 +15,13 @@ export function useInbox() {
   const entryStatus = useEntryFeedStatus()
   const { sessions, ready } = useSessionSummaries()
   const writes = useStore(coordinator.decisionWrites)
-  const decisions = useMemo(
-    () => decisionInbox((data as readonly EntryRow[] | undefined) ?? none),
-    [data]
-  )
+  // Each item with its key across regrouping (`inboxItemKey`), which the page
+  // keeps the engineer's choices by and the alerts announce once by.
+  const decisions = useMemo(() => {
+    const rows = (data as readonly EntryRow[] | undefined) ?? none
+    return decisionInbox(rows).map((item) => ({ ...item, key: inboxItemKey(item, rows) }))
+  }, [data])
+
   const requests = useMemo(() => sessionInbox(sessions), [sessions])
   const pendingReviews = useMemo(() => pendingDecisionReviews(writes), [writes])
   return {

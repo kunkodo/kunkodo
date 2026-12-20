@@ -33,6 +33,14 @@ automatic attempt per return to live. A known receipt can settle against its
 entry when the row arrives later. A definite refusal of a write without a
 receipt marks it failed, and the engineer can dismiss a failed write.
 
+Amended in step 5: a review remembers the entry feed's cursor when it was
+submitted. If a person's review of any of its decisions came after that with a
+different verdict, targets or text, from this client or another, neither Retry
+nor the automatic recovery sends it again: Retry is refused with
+`ReviewOvertaken`, a write without a receipt stays unconfirmed, and the engineer
+can dismiss it. A review identical to it does not count, since it may be its own
+write, which a retry under its key only finds.
+
 An engineer's decision uses the payload schema for person writes. The client
 supplies the required empty text and lists, sets its review flag to false, and
 includes source trust only when the decision is externally informed and the
