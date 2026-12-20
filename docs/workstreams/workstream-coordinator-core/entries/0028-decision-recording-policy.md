@@ -36,17 +36,20 @@ tools found that an agent could do a day's work and record nothing.
   substantive work starts, and reads its decisions before a related choice. It
   records each consequential choice as it is made, the engineer's instructed
   ones included. It writes a report with the outcome of research or an
-  investigation, or of a completed step, after the decisions that report
-  concerns. It writes a note for durable context. It skips routine edits,
-  progress updates and duplicates. It does all of this without being asked,
-  within the session's permissions; the engineer's own instructions come first.
-  A refused write is not repeated without new permission, and the agent tells
-  the engineer that it is not recorded.
+  investigation, after the decisions that report concerns, and not for finishing
+  an ordinary task: the engineer said reports are "largely for research". A
+  first wording that also allowed a report for "a completed step" made Codex
+  report after every task in the eval (`evals/`), with its decisions otherwise
+  right. It writes a note for durable context. It skips routine edits, progress
+  updates and duplicates. It does all of this without being asked, within the
+  session's permissions; the engineer's own instructions come first. A refused
+  write is not repeated without new permission, and the agent tells the engineer
+  that it is not recorded.
 - **Each tool that writes repeats its trigger** in its description, so a client
   that drops the server's instructions still has it. Each entry kind has a
   purpose and a time: a note is durable context another session would need; a
-  report is the outcome of research, an investigation or a completed step,
-  written after its decisions and never for routine progress; a decision is a
+  report is the outcome of research or an investigation, written after its
+  decisions and never for an ordinary task or routine progress; a decision is a
   settled choice that affects how the work is built, behaves or is maintained.
   `supersedes` says that a listed decision is superseded at once, before the new
   one is reviewed.

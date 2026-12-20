@@ -24,7 +24,7 @@ export const kunkodoInstructions = `Kunkodo keeps the shared record of how this 
 Keep the record as you work, without waiting to be asked, as far as the session's permissions allow. The engineer's own instructions come first.
 - When substantive work starts, find this session's workstream with get_session_workstream. Before a choice related to earlier ones, read the workstream's decisions with get_workstream.
 - Record each consequential choice with write_decision as it is made, including choices the engineer instructed.
-- Write a report with the outcome of research or an investigation, or of a completed step, after the decisions it concerns.
+- Write a report with the outcome of research or an investigation, after the decisions it concerns; not for finishing an ordinary task.
 - Write a note for durable context that another session would need.
 - Skip routine edits, progress updates and anything already recorded.
 - A session in no workstream may be so on purpose: create one only when the engineer asks for it or has already said to.

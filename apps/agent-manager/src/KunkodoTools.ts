@@ -227,7 +227,7 @@ const WriteNote = textEntry(
 
 const WriteReport = textEntry(
   "write_report",
-  "Adds a report to this session's workstream: the outcome of research or an investigation, or of a completed step: what was found or done, what was checked, and what is left open. Write one without waiting to be asked when such work ends, after recording the decisions it concerns; never for routine progress. Entries are never changed afterwards.",
+  "Adds a report to this session's workstream: the outcome of research or an investigation: what was found, what was checked, and what is left open. Write one without waiting to be asked when such work ends, after recording the decisions it concerns; never for finishing an ordinary task or for routine progress. Entries are never changed afterwards.",
   "Write a report"
 )
 
