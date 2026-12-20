@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { Effect, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
+import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import {
@@ -35,6 +36,21 @@ describe("Coordinator RPC handlers", () => {
       const shutdown = yield* Shutdown
       assert.deepStrictEqual(yield* client.Shutdown(), {})
       yield* shutdown.requested
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("tells the Agent Manager when a session in none was detached", () =>
+    Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(ClientServerRpcs)
+      const manager = yield* RpcTest.makeClient(ManagerServerRpcs)
+      const sessionId = newSessionId()
+      yield* manager.CreateSessionWorkstream({ sessionId, title: "T", idempotencyKey: "k" })
+      yield* TestClock.adjust(5)
+      yield* client.DetachSession({ sessionId, idempotencyKey: "out" })
+      assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId }), {
+        workstream: null,
+        detachedAt: 5
+      })
     }).pipe(Effect.provide(handlers))
   )
 
@@ -76,6 +92,15 @@ describe("Coordinator RPC handlers", () => {
       assert.deepStrictEqual(entries, [decision.entry, approval.entry])
       assert.deepStrictEqual(yield* client.FindSessionWorkstream({ sessionId }), {
         workstream: started.workstream
+      })
+      // In one, the Agent Manager is told no more; in none, whether it was
+      // ever detached (0028).
+      assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId }), {
+        workstream: started.workstream
+      })
+      assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId: newSessionId() }), {
+        workstream: null,
+        detachedAt: null
       })
 
       const page = yield* client.ReadChanges({ afterCursor: 1, limit: 5000 })

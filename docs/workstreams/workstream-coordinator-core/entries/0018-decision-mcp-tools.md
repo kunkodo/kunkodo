@@ -17,6 +17,7 @@ links:
   - 0003-decision-agents-and-the-coordinator.md
   - 0011-decision-derived-decision-status.md
   - 0013-decision-sessions-and-agent-limits.md
+  - 0028-decision-recording-policy.md
   - apps/agent-manager/src/KunkodoTools.ts
   - apps/agent-manager/src/CoordinatorConnection.ts
 ---
@@ -45,18 +46,21 @@ Coordinator refuses any other id. The agent can fetch the full record with
   agents: how many of the session's prompts the Agent Manager has handed to its
   agent, so the n-th prompt of the transcript is turn n. A call during a turn
   has that turn's number; the manager never starts a turn while another runs.
-  Before the first prompt a write is refused.
+  Before the first prompt a write is refused, also now that the key no longer
+  needs the turn (0028).
 - **The author** is `{ type: agent, name: "Claude" | "Codex" }`.
 - **Idempotency.** A write takes an optional `idempotencyKey` of the agent's,
   sent as `agent:<key>`. Without one the key is
-  `call:<turn>:<tool>:<SHA-256 of the arguments as canonical JSON>`, so a call
-  repeated in the same turn, as after an answer that was lost, is written once,
-  and the same words in a later turn are written again. The Coordinator scopes
-  keys to the session, and a repeat gets the first answer.
+  `call:<tool>:<SHA-256 of the arguments as canonical JSON>`, so a call repeated
+  in any turn, as after an answer that was lost, is written once; to write the
+  same words again the agent gives a key of its own. (Until 0028 the key began
+  with the turn, and the same words in a later turn were written again.) The
+  Coordinator scopes keys to the session, and a repeat gets the first answer.
 - **Errors** reach the model as a tool error with our own text: the Coordinator
   not set up, not running, or not answering; a write that may have been made
-  ("repeat the same call: it is not written twice"); another workstream; no
-  workstream; a reference to an entry that is not an earlier decision of the
+  ("repeat the same call, in this turn or a later one: it is not written
+  twice"); another workstream; no workstream, which no longer suggests creating
+  one (0028); a reference to an entry that is not an earlier decision of the
   workstream; a key used for another kind of write. What the Coordinator's
   schemas would refuse and the tools' parameters cannot say, such as a source
   trust on a decision that is not externally informed or the same decision twice
@@ -80,9 +84,11 @@ Coordinator refuses any other id. The agent can fetch the full record with
 - **The agent's own turn ids** (Claude's message ids, Codex's turn ids). They
   are strings the Coordinator's integer turn cannot hold, they differ between
   the agents, and Codex's change when a thread is resumed in a new process.
-- **A key derived from the arguments alone,** without the turn. The agent could
-  then never write the same note twice in a session, for instance a recurring
-  "tests pass" report.
+- **A key derived from the arguments and the turn,** which this entry first
+  chose so that the same words in a later turn, such as a recurring "tests pass"
+  report, were written again. A write whose answer was lost and that the agent
+  repeated in its next turn was then written twice; 0028 drops the turn, and an
+  agent that means to repeat itself gives a new key.
 - **Only the agent's own keys.** A model that does not pass one would write a
   repeated call twice; 0016's item 5 asks for idempotent writes regardless.
 - **`needsReview` defaulting to true.** Kept required: whether a decision needs
@@ -96,4 +102,4 @@ Coordinator refuses any other id. The agent can fetch the full record with
 The tools are the limits of 0003 and no more, and the Coordinator enforces the
 same limits again (0013). Stamping the turn from the Agent Manager's own count
 keeps it the same for both agents and unforgeable by either, and the derived key
-turns the model's natural retry into a no-op.
+turns the model's natural retry into a no-op, in whatever turn it comes (0028).

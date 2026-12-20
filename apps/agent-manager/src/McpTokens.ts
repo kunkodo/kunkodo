@@ -1,4 +1,10 @@
-import { AgentKind, SessionId, type StoreError, Timestamp } from "@kunkodo/protocol"
+import {
+  AgentKind,
+  SessionId,
+  SessionWorkstreamStart,
+  type StoreError,
+  Timestamp
+} from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -25,6 +31,8 @@ const hashOf = (token: string) => createHash("sha256").update(token, "utf8").dig
  * session opens one only after `endLeftovers`. Only the token's SHA-256 is
  * stored, so the database alone opens nothing. A token outlives a restart of
  * the Agent Manager, and stops working the moment its session is closed.
+ *
+ * With them, what the tools need to know of the session they are called for.
  */
 export class McpTokens extends Context.Service<
   McpTokens,
@@ -38,6 +46,14 @@ export class McpTokens extends Context.Service<
      * prompts have been handed to its agent. Zero before the first.
      */
     turnOf(sessionId: SessionId): Effect.Effect<number, StoreError>
+    /**
+     * How the session's start went with the Coordinator (0016): null when no
+     * workstream was chosen, none for a session created without a first
+     * prompt, which kept nothing of it.
+     */
+    startOf(
+      sessionId: SessionId
+    ): Effect.Effect<Option.Option<SessionWorkstreamStart | null>, StoreError>
   }
 >()("kunkodo/agent-manager/McpTokens") {
   /** Needs a `SecureRandom`, which `layer` provides. */
@@ -79,6 +95,15 @@ export class McpTokens extends Context.Service<
           `
       })
 
+      const starts = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({
+          start: Schema.NullOr(Schema.fromJsonString(SessionWorkstreamStart))
+        }),
+        execute: (sessionId) =>
+          sql`SELECT workstream_start AS start FROM session_creations WHERE session_id = ${sessionId}`
+      })
+
       const issue = Effect.fn("McpTokens.issue")(
         function* (sessionId: SessionId) {
           const token = Buffer.from(yield* random.randomBytes(tokenBytes)).toString("base64url")
@@ -104,7 +129,14 @@ export class McpTokens extends Context.Service<
         Effect.catchTags(storeFailures("McpTokens.turnOf"))
       )
 
-      return McpTokens.of({ issue, callerOf, turnOf })
+      const startOf = Effect.fn("McpTokens.startOf")(
+        function* (sessionId: SessionId) {
+          return Option.map(yield* starts(sessionId), ({ start }) => start)
+        },
+        Effect.catchTags(storeFailures("McpTokens.startOf"))
+      )
+
+      return McpTokens.of({ issue, callerOf, turnOf, startOf })
     })
   )
 

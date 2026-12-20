@@ -4,7 +4,7 @@ import { McpProtocol, McpServer } from "effect/ai"
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { NetAddress } from "effect/net"
 import packageJson from "../package.json" with { type: "json" }
-import { kunkodoServer, mcpPath } from "./AgentMcp.ts"
+import { kunkodoInstructions, kunkodoServer, mcpPath } from "./AgentMcp.ts"
 import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
 import { McpTokens } from "./McpTokens.ts"
 
@@ -75,13 +75,13 @@ const Caller = HttpRouter.middleware<{ provides: McpCaller }>()(
  *
  * It offers the protocol versions of both agents: Claude Code takes
  * 2026-07-28, which has no sessions, and Codex 2025-06-18 (agent-manager-core
- * 0016). 2025-11-25 is for the next Codex.
+ * 0016). 2025-11-25 is for the next Codex. Its instructions are the
+ * recording policy, which the Codex driver gives Codex itself (0028).
  */
 export const KunkodoMcpRoutes = McpServer.layerHttp({
   name: kunkodoServer,
   version: packageJson.version,
-  instructions:
-    "Kunkodo's record of this work: workstreams, and the notes, reports and decisions in them. Read any workstream. Write only to the one this session is in.",
+  instructions: kunkodoInstructions,
   path: mcpPath,
   protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25, McpProtocol.v2025_06_18],
   registrations: McpServer.toolkit(KunkodoTools).pipe(Layer.provide(KunkodoToolsLive))

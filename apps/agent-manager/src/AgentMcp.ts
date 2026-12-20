@@ -12,6 +12,24 @@ export const kunkodoServer = "kunkodo"
 /** The path of the MCP server on the Agent Manager's port. */
 export const mcpPath = "/mcp"
 
+/**
+ * What the agents are told about Kunkodo's record: when to keep it, not only
+ * how (workstream-coordinator-core 0028). The MCP server's instructions, which
+ * Claude Code passes on to its model; Codex 0.177.4 does not, so its driver
+ * also gives it this, as a developer message in each thread it starts. The
+ * essential trigger is in each tool that writes as well.
+ */
+export const kunkodoInstructions = `Kunkodo keeps the shared record of how this work is built: workstreams, and the notes, reports and decisions in them. Read any workstream; write only to this session's.
+
+Keep the record as you work, without waiting to be asked, as far as the session's permissions allow. The engineer's own instructions come first.
+- When substantive work starts, find this session's workstream with get_session_workstream. Before a choice related to earlier ones, read the workstream's decisions with get_workstream.
+- Record each consequential choice with write_decision as it is made, including choices the engineer instructed.
+- Write a report with the outcome of research or an investigation, or of a completed step, after the decisions it concerns.
+- Write a note for durable context that another session would need.
+- Skip routine edits, progress updates and anything already recorded.
+- A session in no workstream may be so on purpose: create one only when the engineer asks for it or has already said to.
+- If a write is refused, do not repeat it without new permission, and tell the engineer that it is not recorded.`
+
 /** Every tool of Kunkodo's MCP server (`KunkodoTools.ts`). */
 export const kunkodoToolNames = [
   "list_workstreams",

@@ -16,6 +16,7 @@ import { Effect, Fiber, Layer, Redacted, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { kunkodoInstructions } from "../src/AgentMcp.ts"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
 import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
 import { isolatedGit } from "../src/test/TestGit.ts"
@@ -895,7 +896,11 @@ e2e("after kill -9 it ends what the agents left, and goes on with what waits", (
     const next = yield* follow(client, sessionId, last(recovered).cursor, isEnd)
     assert.strictEqual(brief(last(next).update), "idle: end_turn")
     const recalled = textOf(next)
-    assert.match(recalled, /^prompt: run .+\nprompt: count\nnotice: /)
+    // The recording policy first, once: the resumed thread is not told again.
+    const policy = `notice: ${kunkodoInstructions}\n`
+    assert.isTrue(recalled.startsWith(policy), "the new thread was not told the recording policy")
+    assert.strictEqual(recalled.split(kunkodoInstructions).length, 2, "told more than once")
+    assert.match(recalled.slice(policy.length), /^prompt: run .+\nprompt: count\nnotice: /)
     assert.include(recalled, "The Agent Manager restarted while your last turn was running.")
 
     const openings = codex.journal().filter((entry) => entry.event === "opened")

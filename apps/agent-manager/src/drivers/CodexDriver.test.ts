@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
+import { kunkodoInstructions } from "../AgentMcp.ts"
 import { maxDescription } from "./AgentModels.ts"
 import type { CodexCli } from "./CodexCli.ts"
 import { CodexDriver } from "./CodexDriver.ts"
@@ -264,7 +265,10 @@ test("opens a thread with the user as reviewer, without naming the folder", (cod
             input: [{ text: "hello" }, { text: "a (file:///a)" }]
           }
         ])
-        assert.deepStrictEqual(codex.sent("thread/inject_items"), [])
+        // Only the recording policy, which this new thread is told once.
+        partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+          { threadId: thread, items: [{ content: [{ text: kunkodoInstructions }] }] }
+        ])
         codex.complete()
         assert.deepStrictEqual(yield* untilEnd(session), [
           { type: "config_changed", config: { mode: "workspace", model: "default-model" } },
@@ -389,7 +393,7 @@ test("a Codex that hangs or is given up while opening is ended", (codex, driver)
 
 test("the manager's notice goes in as a developer message, before the prompt", (codex, driver) =>
   Effect.gen(function* () {
-    const session = yield* driver.open(openOptions)
+    const session = yield* driver.open(resume)
     yield* session.startTurn({ ...turn, context: "restarted" })
     partialDeepStrictEqual(codex.sent("thread/inject_items"), [
       {
@@ -407,6 +411,33 @@ test("the manager's notice goes in as a developer message, before the prompt", (
     ])
     const methods = codex.received.map((m) => m.method)
     assert.ok(methods.indexOf("thread/inject_items") < methods.indexOf("turn/start"))
+  }))
+
+test("a thread it starts is told the recording policy once, and a resumed one never", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn({ ...turn, context: "restarted" })
+    // The server's instructions, which Codex does not pass on, first; then
+    // the notice. Both as the developer, never as the user.
+    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+      {
+        threadId: thread,
+        items: [
+          { type: "message", role: "developer", content: [{ text: kunkodoInstructions }] },
+          { type: "message", role: "developer", content: [{ type: "input_text" }] }
+        ]
+      }
+    ])
+    const [sent] = codex.sent("thread/inject_items")
+    assert.isTrue(Array.isArray(sent?.items) && sent.items.length === 2, "two items")
+    codex.complete()
+    yield* untilEnd(session)
+    yield* session.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told again")
+
+    const resumed = yield* driver.open(resume)
+    yield* resumed.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on resume")
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>

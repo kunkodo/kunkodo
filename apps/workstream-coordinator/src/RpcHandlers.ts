@@ -74,7 +74,11 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       ListEntries: ({ workstreamId }) =>
         Effect.map(store.listEntries(workstreamId), (entries) => ({ entries })),
       FindSessionWorkstream: ({ sessionId }) =>
-        Effect.map(store.findSessionWorkstream(sessionId), (workstream) => ({ workstream })),
+        Effect.gen(function* () {
+          const workstream = yield* store.findSessionWorkstream(sessionId)
+          if (workstream !== null) return { workstream }
+          return { workstream, detachedAt: yield* store.lastDetachedAt(sessionId) }
+        }),
       WriteSessionEntry: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
         store.writeSessionEntry(idempotencyKey, { session, agent, workstreamId, body: entry }),
       CreateSessionWorkstream: ({ sessionId, idempotencyKey, ...input }) =>

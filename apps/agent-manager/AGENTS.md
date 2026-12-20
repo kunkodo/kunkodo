@@ -208,7 +208,19 @@ its client (client decision 0002). Settings come from `Config`
     else: no review, stage or attachment, which the Coordinator refuses as well.
     Each is annotated. Writes name the workstream they mean; the turn is
     `McpTokens.turnOf`; the Coordinator key is the agent's (`agent:`) or one
-    made from the turn, the tool and the arguments (`writeKey`).
+    made from the tool and the arguments (`writeKey`), so a repeat is written
+    once in any turn (0028).
+  - The server's instructions are the recording policy (`kunkodoInstructions` in
+    `src/AgentMcp.ts`, 0028): when to keep the record, not only how. Each tool
+    that writes repeats its trigger. Claude Code passes the instructions to its
+    model; Codex 0.177.4 does not, so the Codex driver injects the same text as
+    a developer message before the first turn of a thread that its process
+    started, never on a resume. `e2e/live/ServerInstructions.test.ts` checks
+    which agent passes them on: run it when an agent's CLI has a new version,
+    and keep the delivery in step with what it finds.
+  - `get_session_workstream` says why a session is in none (`noWorkstream`):
+    from its start outcome (`McpTokens.startOf`, 0016) and the Coordinator's
+    `detachedAt`, a detach winning over the start.
   - Every call dials the Coordinator through `CoordinatorConnection.manager`,
     with 3 seconds to prove access and 10 for the calls, and retries nothing.
     Failures reach the model as tool errors with our own text (`explain`).
@@ -547,7 +559,7 @@ its client (client decision 0002). Settings come from `Config`
   with action cursors, questions, the proof of access and `Shutdown`. 0.2.0 adds
   service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
   to session creation. 0.4.0 adds the workstream start outcome to the session
-  list.
+  list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -604,13 +616,14 @@ its client (client decision 0002). Settings come from `Config`
     engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
   runs the drivers, one short journey per agent through the built server, and
-  one note per agent through the MCP server into a built Coordinator, against
-  the installed CLIs. The drivers' own tests give the agent an MCP server with
-  no tools (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or
-  `-t "name"` for a part. They spend model capacity and run the engineer's
-  hooks, so they take minutes: keep them out of CI and `pnpm test`. Run the part
-  that fits after changing a driver, the process code or how the server
-  recovers, and when an agent's CLI has a new version.
+  one note per agent through the MCP server into a built Coordinator, and a
+  canary in an MCP server's instructions per agent, against the installed CLIs.
+  The drivers' own tests give the agent an MCP server with no tools
+  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
+  for a part. They spend model capacity and run the engineer's hooks, so they
+  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
+  after changing a driver, the process code or how the server recovers, and when
+  an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a

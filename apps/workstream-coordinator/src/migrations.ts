@@ -1,5 +1,6 @@
-import { Effect } from "effect"
-import { Migrator, SqlClient } from "effect/sql"
+import { SessionId } from "@kunkodo/protocol"
+import { Effect, Option, Schema } from "effect"
+import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -11,7 +12,7 @@ import { Migrator, SqlClient } from "effect/sql"
  * `sql.onDialectOrElse`. They only go forward: add each one under the next
  * id, as `"0002_<name>": Effect.gen(…)`.
  */
-export const migrations = Migrator.fromRecord({
+export const migrationSteps = {
   // The change log, and what it records: workstreams, their entries, the
   // sessions attached to them, and the idempotency keys of the writes.
   //
@@ -144,8 +145,46 @@ export const migrations = Migrator.fromRecord({
           `
         })
     })
+  }),
+
+  // When each session was last taken out of a workstream, so that an agent can
+  // be told why its session is in none (workstream-coordinator-core 0028). A
+  // session's attachment row goes when it is detached, so this keeps the last
+  // detach of each, filled in from the change log for the detaches before it.
+  "0002_session_detachments": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE session_detachments (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        detached_at BIGINT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    const changes = yield* SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Schema.Struct({ cursor: Schema.Int, createdAt: Schema.Int, json: Schema.String }),
+      execute: () =>
+        sql`SELECT cursor, created_at AS "createdAt", change_json AS json FROM changes ORDER BY cursor`
+    })(undefined)
+    const detached = Schema.decodeUnknownOption(
+      Schema.fromJsonString(
+        Schema.Struct({ type: Schema.Literal("session_detached"), sessionId: SessionId })
+      )
+    )
+    for (const { cursor, createdAt, json } of changes) {
+      const change = detached(json)
+      if (Option.isNone(change)) continue
+      yield* sql`
+        INSERT INTO session_detachments (session_id, detached_at, cursor)
+        VALUES (${change.value.sessionId}, ${createdAt}, ${cursor})
+        ON CONFLICT (session_id) DO UPDATE
+        SET detached_at = excluded.detached_at, cursor = excluded.cursor
+      `
+    }
   })
-})
+}
+
+export const migrations = Migrator.fromRecord(migrationSteps)
 
 /**
  * Runs the migrations on whichever `SqlClient` is provided. Effect's

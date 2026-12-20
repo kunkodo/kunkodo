@@ -11,6 +11,7 @@ import {
 import { HealthStatus } from "./Health.ts"
 import { SessionId, WorkstreamId } from "./Ids.ts"
 import { StoreError } from "./ManagerErrors.ts"
+import { Timestamp } from "./Session.ts"
 import {
   AgentEntryInput,
   AgentName,
@@ -69,9 +70,15 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Schema.Struct({ entries: Schema.Array(Entry) }),
     error: ReadError
   }),
+  // `detachedAt`, only when `workstream` is null: when the session was last
+  // taken out of a workstream, or null if it never was. Coordinators before
+  // 0.4.0 leave it out, so its absence says nothing (0028).
   Rpc.make("FindSessionWorkstream", {
     payload: { sessionId: SessionId },
-    success: Schema.Struct({ workstream: Schema.NullOr(Workstream) }),
+    success: Schema.Struct({
+      workstream: Schema.NullOr(Workstream),
+      detachedAt: Schema.optionalKey(Schema.NullOr(Timestamp))
+    }),
     error: StoreError
   }),
   // Written by the session's agent, named `agent`, in the turn given. It

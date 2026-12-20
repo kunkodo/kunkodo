@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { agentTokenHeader } from "@kunkodo/local-server"
 import { desktopOrigin, type SessionId } from "@kunkodo/protocol"
 import { Effect, Redacted } from "effect"
-import { kunkodoToolNames } from "./AgentMcp.ts"
+import { kunkodoInstructions, kunkodoToolNames } from "./AgentMcp.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { initializeLegacy, postMcp, statelessRequest, statusOfMcp } from "./test/McpHttp.ts"
 import { seedRepository } from "./test/TestGit.ts"
@@ -65,6 +65,8 @@ describe("Kunkodo's MCP server", () => {
         const { answer } = yield* initializeLegacy(port, { [agentTokenHeader]: token })
         assert.strictEqual(answer.status, 200)
         assert.strictEqual(answer.message?.result?.serverInfo?.name, "kunkodo")
+        // The recording policy, which the Codex driver also gives Codex.
+        assert.strictEqual(answer.message?.result?.instructions, kunkodoInstructions)
 
         // Without it, with another, or with an empty one, the answer is 403,
         // never the 401 that would start an MCP client's OAuth login.

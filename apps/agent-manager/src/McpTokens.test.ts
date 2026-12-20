@@ -2,6 +2,8 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it as test, layer } from "@effect/vitest"
 import { Effect, Option, Redacted, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { IdempotencyKey, type SessionWorkstreamStart } from "@kunkodo/protocol"
+import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { UpdateLog } from "./UpdateLog.ts"
@@ -68,6 +70,45 @@ layer(TestStores, { buildPerTest: true })("McpTokens", (it) => {
       const token = Redacted.value(yield* tokens.issue(session.id))
       yield* (yield* SessionStore).close(session.id)
       assert.isTrue(Option.isNone(yield* tokens.callerOf(token)))
+    })
+  )
+
+  it.effect("knows how a session's start went with the Coordinator, if it was kept", () =>
+    Effect.gen(function* () {
+      const tokens = yield* McpTokens
+      const sessions = yield* SessionStore
+      const project = yield* seedProject()
+      const plain = yield* seedSession(project.id)
+      // Created without a first prompt: nothing was kept.
+      assert.isTrue(Option.isNone(yield* tokens.startOf(plain.id)))
+      const started = Effect.fnUntraced(function* (
+        key: string,
+        workstream: SessionWorkstreamStart | null
+      ) {
+        const ids = yield* IdGenerator
+        const id = yield* ids.sessionId
+        yield* sessions.create(
+          {
+            id,
+            projectId: project.id,
+            agent: "codex",
+            checkout: { type: "shared", path: "/repo" },
+            config: { mode: "workspace" }
+          },
+          {
+            idempotencyKey: IdempotencyKey.make(`start-${key}`),
+            messageId: yield* ids.userMessageId,
+            prompt: [{ type: "text", text: "go" }],
+            workstream
+          }
+        )
+        return id
+      })
+      const none = yield* started("a", null)
+      assert.deepStrictEqual(yield* tokens.startOf(none), Option.some(null))
+      const failed = { type: "failed", reason: "listener" } as const
+      const tried = yield* started("b", failed)
+      assert.deepStrictEqual(yield* tokens.startOf(tried), Option.some(failed))
     })
   )
 

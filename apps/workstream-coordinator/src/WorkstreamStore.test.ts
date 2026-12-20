@@ -410,6 +410,9 @@ for (const [name, client] of dialects) {
           change: { type: "session_detached", sessionId, workstreamId: b.id }
         })
         assert.isNull(yield* store.findSessionWorkstream(sessionId))
+        // Kept, so that its agent can be told why it is in none (0028).
+        assert.strictEqual(yield* store.lastDetachedAt(sessionId), 7)
+        assert.isNull(yield* store.lastDetachedAt(newSessionId()))
         const again = yield* store.detachSession(fresh(), sessionId).pipe(Effect.flip)
         assert.deepInclude(again, { _tag: "SessionNotAttached", sessionId })
 

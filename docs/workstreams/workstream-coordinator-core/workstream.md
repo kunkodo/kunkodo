@@ -107,6 +107,12 @@ Recorded as the epic goes, for the operator's review at the end:
   it; its connection has the Agent Manager's states and notice, with Retry and
   Start; workstreams read-only from the cache while it is away; sessions never
   wait on it: 0027.
+- **When agents keep the record.** A recording policy in the MCP server's
+  instructions, which Codex's model never sees, so its driver gives a new thread
+  the same text once; each write tool's purpose and trigger; authority by where
+  a choice came from, `needsReview` for attention only; a workstream created
+  only when the engineer asks; why a session is in none; one derived key per
+  write in any turn: 0028.
 
 ## Steps
 
@@ -174,7 +180,7 @@ Recorded as the epic goes, for the operator's review at the end:
   each status still derived from the whole log (0011).
 - **A better superseding flow.** A decision is superseded the moment a newer one
   lists it, even while the newer one is only declared and before the engineer
-  has looked at either; the agent's tool does not say so, and the app shows
+  has looked at either; the agent's tool says so now (0028), but the app shows
   nothing of the replacement pending (0011, 0018).
 - **Receipts and corrections for agent writes.** An idempotency key used again
   with a different payload returns the first entry silently (the Coordinator
@@ -188,7 +194,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Session titles written by a model,** as a setting, for Claude and Codex both
   (0005).
 - **Telling the agent's model why Kunkodo's tools are missing,** for both
-  agents, beside the engineer's notice (0019).
+  agents, beside the engineer's notice (0019). The recording policy's delivery
+  does not cover it: Codex gets the policy once, before a thread's first turn,
+  while a failed connection is known only later; each driver's per-turn notice
+  to the model is the place (0028).
 - **Claude Plan mode's handling of a Kunkodo write** still needs a live run
   (0019).
 - **An unexplained live Codex MCP failure** occurred in one of six runs. The

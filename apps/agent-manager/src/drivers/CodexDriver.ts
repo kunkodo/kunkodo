@@ -46,7 +46,7 @@ import {
   type RpcId
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
-import { codexMcpConfig, kunkodoServer } from "../AgentMcp.ts"
+import { codexMcpConfig, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
 // own Codex settings still count, as they do in Codex: what their rules, hooks
@@ -143,6 +143,13 @@ const offeredModes = (Object.keys(modes) as Mode[]).map((id): AgentMode => ({
   loosens: !within[standardMode].includes(id)
 }))
 const same = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
+
+/** Text for the model that is not the user's: a developer message in the thread. */
+const developer = (text: string) => ({
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text }]
+})
 
 const validateConfig = Effect.fn("CodexDriver.validateConfig")(function* (config: SessionConfig) {
   if (!isMode(config.mode))
@@ -765,6 +772,12 @@ const open = (cli: CodexCli) =>
       )
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
+    // Codex 0.177.4 does not pass the MCP server's instructions on to its
+    // model, so a thread that this process started gets them once, in its
+    // history, before its first turn (workstream-coordinator-core 0028). A
+    // resumed thread has them already, and the engineer's own developer
+    // instructions are left as they are.
+    let instructed = options.nativeSessionId === thread
 
     const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
       switch (type) {
@@ -787,28 +800,20 @@ const open = (cli: CodexCli) =>
       // As it is now: a change from here on is for the turn after this one.
       const chosen = config
       const had = applied
-      if (next.context)
-        yield* rpc.request(
-          "thread/inject_items",
-          {
-            threadId: thread,
-            items: [
-              {
-                type: "message",
-                role: "developer",
-                content: [
-                  {
-                    type: "input_text",
-                    text:
-                      "This notice is from the Kunkodo Agent Manager, not from the user: " +
-                      next.context
-                  }
-                ]
-              }
+      const items = [
+        ...(instructed ? [] : [developer(kunkodoInstructions)]),
+        ...(next.context
+          ? [
+              developer(
+                "This notice is from the Kunkodo Agent Manager, not from the user: " + next.context
+              )
             ]
-          },
-          Nothing
-        )
+          : [])
+      ]
+      if (items.length) {
+        yield* rpc.request("thread/inject_items", { threadId: thread, items }, Nothing)
+        instructed = true
+      }
       const previous = applied
       // Unless it is Codex that changed it: never undo that.
       const wanted = previous && previous !== had ? previous : chosen

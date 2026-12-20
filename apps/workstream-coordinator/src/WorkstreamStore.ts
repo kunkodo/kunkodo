@@ -132,6 +132,11 @@ export class WorkstreamStore extends Context.Service<
       workstreamId: WorkstreamId
     ): Effect.Effect<ReadonlyArray<Entry>, WorkstreamNotFound | StoreError>
     findSessionWorkstream(sessionId: SessionId): Effect.Effect<Workstream | null, StoreError>
+    /**
+     * When the session was last taken out of a workstream, in Unix
+     * milliseconds, or null if it never was. It may be in one again since.
+     */
+    lastDetachedAt(sessionId: SessionId): Effect.Effect<number | null, StoreError>
     /** In the backlog unless a stage is given. */
     createWorkstream(
       idempotency: Idempotency,
@@ -330,6 +335,27 @@ export class WorkstreamStore extends Context.Service<
       const deleteAttachment = SqlSchema.void({
         Request: SessionId,
         execute: (sessionId) => sql`DELETE FROM session_attachments WHERE session_id = ${sessionId}`
+      })
+
+      const findDetachment = SqlSchema.findOneOption({
+        Request: SessionId,
+        Result: Schema.Struct({ detachedAt: Schema.Int }),
+        execute: (sessionId) =>
+          sql`
+            SELECT detached_at AS "detachedAt" FROM session_detachments
+            WHERE session_id = ${sessionId}
+          `
+      })
+
+      const recordDetachment = SqlSchema.void({
+        Request: Schema.Struct({ sessionId: SessionId, at: Schema.Int, cursor: ChangeCursor }),
+        execute: ({ sessionId, at, cursor }) =>
+          sql`
+            INSERT INTO session_detachments (session_id, detached_at, cursor)
+            VALUES (${sessionId}, ${at}, ${cursor})
+            ON CONFLICT (session_id) DO UPDATE
+            SET detached_at = excluded.detached_at, cursor = excluded.cursor
+          `
       })
 
       const findSessionWorkstreamRow = SqlSchema.findOneOption({
@@ -539,6 +565,14 @@ export class WorkstreamStore extends Context.Service<
         Effect.catchTags(storeFailures("WorkstreamStore.findSessionWorkstream"))
       )
 
+      const lastDetachedAt = Effect.fn("WorkstreamStore.lastDetachedAt")(
+        function* (sessionId: SessionId) {
+          const found = yield* findDetachment(sessionId)
+          return Option.isSome(found) ? found.value.detachedAt : null
+        },
+        Effect.catchTags(storeFailures("WorkstreamStore.lastDetachedAt"))
+      )
+
       const createWorkstream = (idempotency: Idempotency, input: NewWorkstream) =>
         keyed(
           "CreateWorkstream",
@@ -660,8 +694,10 @@ export class WorkstreamStore extends Context.Service<
               sessionId,
               workstreamId: current.value.workstreamId
             }
-            const { cursor } = yield* appendChange(change, yield* Clock.currentTimeMillis)
+            const at = yield* Clock.currentTimeMillis
+            const { cursor } = yield* appendChange(change, at)
             yield* deleteAttachment(sessionId)
+            yield* recordDetachment({ sessionId, at, cursor })
             return { cursor }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.DetachSession")))
@@ -725,6 +761,7 @@ export class WorkstreamStore extends Context.Service<
         getWorkstream,
         listEntries,
         findSessionWorkstream,
+        lastDetachedAt,
         createWorkstream,
         updateWorkstream,
         writeEntry,

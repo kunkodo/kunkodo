@@ -3,16 +3,23 @@ import {
   type AgentKind,
   type Entry,
   EntryId,
+  type SessionWorkstreamStart,
   NotSessionWorkstream,
   SessionId,
   SessionNotAttached,
   type Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
 import { kunkodoToolNames } from "./AgentMcp.ts"
-import { KunkodoTools, KunkodoToolsLive, McpCaller, writeKey } from "./KunkodoTools.ts"
+import {
+  KunkodoTools,
+  KunkodoToolsLive,
+  McpCaller,
+  whyNoWorkstream,
+  writeKey
+} from "./KunkodoTools.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 
@@ -50,7 +57,16 @@ type Written = Parameters<NonNullable<ManagerHandlers["WriteSessionEntry"]>>[0]
  */
 const client = (
   handlers: ManagerHandlers | undefined,
-  { turn = 3, kind = "codex" }: { readonly turn?: number; readonly kind?: AgentKind } = {}
+  {
+    turn = 3,
+    kind = "codex",
+    start = Option.none()
+  }: {
+    readonly turn?: number
+    readonly kind?: AgentKind
+    /** How the session's start went, as `McpTokens.startOf` gives it. */
+    readonly start?: Option.Option<SessionWorkstreamStart | null>
+  } = {}
 ) => {
   const Caller = McpServer.middleware<{ provides: McpCaller }>()((effect) =>
     Effect.provideService(effect, McpCaller, McpCaller.of({ sessionId, agent: kind }))
@@ -60,7 +76,8 @@ const client = (
     McpTokens.of({
       issue: () => Effect.die("not used"),
       callerOf: () => Effect.die("not used"),
-      turnOf: () => Effect.succeed(turn)
+      turnOf: () => Effect.succeed(turn),
+      startOf: () => Effect.succeed(start)
     })
   )
   return McpTest.makeClient(
@@ -181,7 +198,11 @@ describe("Kunkodo's MCP tools", () => {
         FindSessionWorkstream: () => Effect.succeed({ workstream: null })
       })
       const empty = yield* none.callTool({ name: "get_session_workstream", arguments: {} })
-      assert.deepStrictEqual(empty.structuredContent, { workstream: null })
+      // From a Coordinator before 0.4.0, which cannot say whether it was detached.
+      assert.deepStrictEqual(empty.structuredContent, {
+        workstream: null,
+        noWorkstream: "unknown"
+      })
 
       const attached = yield* client({
         FindSessionWorkstream: () => Effect.succeed({ workstream })
@@ -194,14 +215,66 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  it.effect("writes as the session, in its turn, and an identical call in the turn once", () =>
+  it.effect("says why the session is in no workstream", () =>
+    Effect.gen(function* () {
+      const why = Effect.fnUntraced(function* (
+        start: Option.Option<SessionWorkstreamStart | null>,
+        detachedAt: number | null
+      ) {
+        const mcp = yield* client(
+          { FindSessionWorkstream: () => Effect.succeed({ workstream: null, detachedAt }) },
+          { start }
+        )
+        const { structuredContent } = yield* mcp.callTool({
+          name: "get_session_workstream",
+          arguments: {}
+        })
+        return structuredContent
+      })
+      assert.deepStrictEqual(yield* why(Option.some(null), null), {
+        workstream: null,
+        noWorkstream: "none-chosen"
+      })
+      // A detach since wins over what the start asked for.
+      assert.deepStrictEqual(
+        yield* why(Option.some({ type: "attached", workstreamId: own, cursor: 1 }), 5),
+        { workstream: null, noWorkstream: "detached" }
+      )
+      const attached = yield* client(
+        { FindSessionWorkstream: () => Effect.succeed({ workstream, detachedAt: 5 }) },
+        { start: Option.some(null) }
+      )
+      const found = yield* attached.callTool({ name: "get_session_workstream", arguments: {} })
+      assert.deepStrictEqual(found.structuredContent, { workstream })
+    })
+  )
+
+  it("tells a deliberate start from a failed one, a detach, and what is not known", () => {
+    const failed = Option.some({ type: "failed", reason: "listener" } as const)
+    const unconfirmed = Option.some({ type: "failed", reason: "unconfirmed" } as const)
+    const attached = Option.some({ type: "attached", workstreamId: own, cursor: 1 } as const)
+    assert.strictEqual(whyNoWorkstream(Option.some(null), null), "none-chosen")
+    assert.strictEqual(whyNoWorkstream(failed, null), "start-failed")
+    assert.strictEqual(whyNoWorkstream(unconfirmed, null), "start-failed")
+    assert.strictEqual(whyNoWorkstream(Option.some(null), 7), "detached")
+    assert.strictEqual(whyNoWorkstream(failed, 7), "detached")
+    // Attached at the start, in none now, with no detach: the record disagrees.
+    assert.strictEqual(whyNoWorkstream(attached, null), "unknown")
+    // Created without a first prompt: its start was not kept.
+    assert.strictEqual(whyNoWorkstream(Option.none(), null), "unknown")
+    // A Coordinator before 0.4.0 does not say whether it was detached.
+    assert.strictEqual(whyNoWorkstream(Option.some(null), undefined), "unknown")
+  })
+
+  it.effect("writes as the session, in its turn, and an identical call once, in any turn", () =>
     Effect.gen(function* () {
       const { writes, handlers } = recording()
       const mcp = yield* client(handlers, { turn: 4 })
       const note = { workstreamId: own, text: "Found it" }
       const first = yield* mcp.callTool({ name: "write_note", arguments: note })
       assert.isFalse(first.isError)
-      yield* mcp.callTool({ name: "write_note", arguments: note })
+      const later = yield* client(handlers, { turn: 5 })
+      yield* later.callTool({ name: "write_note", arguments: note })
       yield* mcp.callTool({ name: "write_report", arguments: note })
       yield* mcp.callTool({
         name: "write_note",
@@ -222,18 +295,20 @@ describe("Kunkodo's MCP tools", () => {
         }
       )
       const keys = writes.map(({ idempotencyKey }) => idempotencyKey)
-      // The same call twice has one key, which the Coordinator writes once.
+      // The same call in another turn has the same key, which the
+      // Coordinator writes once.
       assert.strictEqual(keys[0], keys[1])
-      assert.strictEqual(keys[0], writeKey(4, "write_note", note))
+      assert.strictEqual(keys[0], writeKey("write_note", note))
       assert.notStrictEqual(keys[2], keys[0])
       assert.strictEqual(keys[3], "agent:mine")
     })
   )
 
-  it("makes a new key for the same words in a later turn, and none from the order of fields", () => {
-    const one = writeKey(1, "write_note", { workstreamId: own, text: "same" })
-    assert.strictEqual(one, writeKey(1, "write_note", { text: "same", workstreamId: own }))
-    assert.notStrictEqual(one, writeKey(2, "write_note", { workstreamId: own, text: "same" }))
+  it("makes one key of the tool and its words, whatever the order of fields", () => {
+    const one = writeKey("write_note", { workstreamId: own, text: "same" })
+    assert.strictEqual(one, writeKey("write_note", { text: "same", workstreamId: own }))
+    assert.notStrictEqual(one, writeKey("write_report", { workstreamId: own, text: "same" }))
+    assert.notStrictEqual(one, writeKey("write_note", { workstreamId: own, text: "other" }))
   })
 
   it.effect("records a decision with what it leaves out filled in", () =>
@@ -374,7 +449,7 @@ describe("Kunkodo's MCP tools", () => {
         name: "write_note",
         arguments: { workstreamId: own, text: "Anywhere" }
       })
-      assert.include(textOf(none), "create_workstream makes one")
+      assert.include(textOf(none), "only if they ask for a workstream")
     })
   )
 
@@ -430,7 +505,7 @@ describe("Kunkodo's MCP tools", () => {
       assert.deepStrictEqual(result.structuredContent, {
         workstream: { ...workstream, title: "Found work" }
       })
-      assert.strictEqual(keys[0], `${sessionId} ${writeKey(3, "create_workstream", asked)}`)
+      assert.strictEqual(keys[0], `${sessionId} ${writeKey("create_workstream", asked)}`)
       assert.strictEqual(keys[0], keys[1])
     })
   )

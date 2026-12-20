@@ -19,7 +19,12 @@ both groups. An authenticated client can ask the process to stop with
 - **The engineer and the agents.** The client group writes as the engineer,
   named by `KUNKODO_ENGINEER_NAME` or the OS user name. The manager group acts
   for a session, and the agent's limits (0003, 0013) are checked in the store,
-  not only in the Agent Manager.
+  not only in the Agent Manager. A detach also keeps when the session was last
+  detached (`session_detachments`), which `FindSessionWorkstream` on the manager
+  group answers as `detachedAt` for a session in none, so that its agent can be
+  told why (0028).
+- **Version:** `version` in `package.json` is what `Health` reports. Raise the
+  minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public
