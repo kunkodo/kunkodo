@@ -1,6 +1,8 @@
 // An MCP server with no tools, for the live tests of the drivers, which run an
 // agent without an Agent Manager: the agent is given it in place of the
-// Agent Manager's, so that it connects as it does in a session.
+// Agent Manager's, so that it connects as it does in a session. A test can give
+// it instructions of its own, to see whether they reach the model; the Agent
+// Manager's own server never takes any from outside.
 import { NodeHttpServer } from "@effect/platform-node"
 import { Context, Effect, Layer, Redacted } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
@@ -11,12 +13,13 @@ import { createServer } from "node:http"
 import { type KunkodoEndpoint, mcpPath } from "../../src/AgentMcp.ts"
 
 /** Serves it until the scope closes, on a port of its own. */
-export const emptyKunkodo = Effect.gen(function* () {
+export const emptyKunkodo = Effect.fnUntraced(function* (instructions?: string) {
   const served = yield* Layer.build(
     HttpRouter.serve(
       McpServer.layerHttp({
         name: "kunkodo",
         version: "0.0.0",
+        ...(instructions === undefined ? {} : { instructions }),
         path: mcpPath,
         protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25, McpProtocol.v2025_06_18]
       })

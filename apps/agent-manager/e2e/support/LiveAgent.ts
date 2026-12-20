@@ -92,12 +92,19 @@ export function assertNoProcesses({ processes }: Pick<LiveProject, "processes">)
   assert.isTrue(!names.length, `processes are left: ${names.join(", ")}`)
 }
 
-/** Says in words what an engineer has to do before they can run these tests. */
-export const openDriver = (driver: AgentDriver, options: Omit<OpenOptions, "kunkodo">) => {
+/**
+ * Says in words what an engineer has to do before they can run these tests.
+ * `instructions` are the test MCP server's, if it is to have any.
+ */
+export const openDriver = (
+  driver: AgentDriver,
+  options: Omit<OpenOptions, "kunkodo">,
+  instructions?: string
+) => {
   const name = driver.kind === "claude" ? "Claude Code" : "Codex"
   const unusable = (why: string) =>
     Effect.die(new Error(`${name} ${why}. The live tests need it installed and logged in.`))
-  return emptyKunkodo.pipe(
+  return emptyKunkodo(instructions).pipe(
     Effect.flatMap((kunkodo) => driver.open({ ...options, kunkodo })),
     Effect.catchTags({
       AgentCliMissing: () => unusable("is not installed"),
@@ -112,18 +119,23 @@ export const openAgent = Effect.fn("openAgent")(function* (
   driver: AgentDriver,
   project: LiveProject,
   config: SessionConfig,
-  resumed?: string
+  resumed?: string,
+  instructions?: string
 ) {
   const { sessionId, cwd } = project
   yield* driver.endLeftovers(sessionId)
   assertNoProcesses(project)
   const scope = yield* Effect.acquireRelease(Scope.make(), (made) => Scope.close(made, Exit.void))
-  const session = yield* openDriver(driver, {
-    sessionId,
-    cwd,
-    config,
-    ...(resumed ? { nativeSessionId: resumed } : {})
-  }).pipe(Scope.provide(scope))
+  const session = yield* openDriver(
+    driver,
+    {
+      sessionId,
+      cwd,
+      config,
+      ...(resumed ? { nativeSessionId: resumed } : {})
+    },
+    instructions
+  ).pipe(Scope.provide(scope))
 
   const events = yield* Queue.unbounded<DriverEvent, AgentError | Cause.Done>()
   const offered = new Set<string>()
