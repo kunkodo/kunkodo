@@ -97,9 +97,10 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - **Epic 5b:** evidence on a decision (the commits, diff hunks and test runs of
   the turn that wrote it, and a ref that keeps the checker's snapshots from
   git's pruning); the stale status from that evidence; pointer entries for the
-  outside actions an agent took, from the tool log; Jira; handoff entries, if
-  the operator keeps them, once their purpose and place in the app are settled
-  (0001).
+  outside actions an agent took, from the tool log; Jira (0001). Its kickoff
+  records that handoff entries are dropped, as finding was: the design names
+  them without a purpose or a place in the app. The operator, on dropping them:
+  "Accepted."
 - **Epic 6:** a workflow run as a subscriber; what a workflow does with an
   event; writes to outside systems; gates satisfied by a vouched reply (0001,
   0002).
