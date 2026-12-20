@@ -9,6 +9,8 @@ import {
   PlanId,
   ProjectId,
   SessionId,
+  WorkstreamId,
+  EntryId,
   ToolCallId,
   UserMessageId
 } from "./Ids.ts"
@@ -21,7 +23,9 @@ describe("Protocol identifiers", () => {
         SessionId,
         PermissionRequestId,
         QuestionRequestId,
-        UserMessageId
+        UserMessageId,
+        WorkstreamId,
+        EntryId
       ]) {
         const value = yield* Schema.decodeEffect(id)("01a27717-87aa-71ce-9bc3-15f47b72d671")
         yield* assertRoundTrip(id, value)

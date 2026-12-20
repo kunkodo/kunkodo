@@ -6,9 +6,11 @@ import { fakeClient, fakeHost } from "../../test/fakeClient.ts"
 import { textContrast } from "../../test/contrast.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { Markdown } from "./Markdown.tsx"
+import { loadGrammars } from "../../test/preload.ts"
 
 const meta = preview.meta({
   component: Markdown,
+  loaders: [loadGrammars("ts")],
   args: { text: "[Notes](https://example.test/notes)" }
 })
 const fence = "```ts\n" + Array.from({ length: 1000 }, (_, i) => `const row${i} = ${i}`).join("\n")

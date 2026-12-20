@@ -1,6 +1,6 @@
 {
   "name": "@kunkodo/agent-manager",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -8,16 +8,19 @@
     "build": "vite build",
     "start": "node dist/server/main.js",
     "test": "vitest run",
-    "test:e2e": "vite build && vitest run --config vitest.e2e.config.ts",
-    "test:live": "vite build && vitest run --config vitest.live.config.ts",
-    "typecheck": "effect-tsgo tsc --noEmit"
+    "test:e2e": "vite build && pnpm --filter @kunkodo/workstream-coordinator build --outDir ../agent-manager/dist/coordinator && vitest run --config vitest.e2e.config.ts",
+    "test:live": "vite build && pnpm --filter @kunkodo/workstream-coordinator build --outDir ../agent-manager/dist/coordinator && vitest run --config vitest.live.config.ts",
+    "typecheck": "effect-tsgo tsc --noEmit",
+    "eval": "vite build && pnpm --filter @kunkodo/workstream-coordinator build --outDir ../agent-manager/dist/coordinator && vitest run --config vitest.eval.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.347",
     "@anthropic-ai/sdk": "0.93.0",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-sqlite-node": "4.2.1",
+    "@kunkodo/client": "workspace:*",
     "@kunkodo/data-directory": "workspace:*",
+    "@kunkodo/local-server": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "1.29.0",
     "effect": "4.2.1",
@@ -25,10 +28,10 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",
-    "@kunkodo/client": "workspace:*",
     "@types/node": "24.19.5",
     "typescript": "7.0.2",
     "vite": "8.4.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "vitest-evals": "0.19.0"
   }
 }

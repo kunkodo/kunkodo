@@ -13,7 +13,9 @@ import type { SqlClient } from "effect/sql"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { AgentDrivers } from "../AgentDrivers.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
+import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
+import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
 import { SessionSettings } from "../SessionSettings.ts"
@@ -30,17 +32,25 @@ const Settings = Layer.succeed(
   })
 )
 
+/** Where the agents would find the MCP server, which these tests do not run. */
+export const testMcpUrl = "http://127.0.0.1:9/mcp"
+
 // Claude alone, so that Codex is a kind without a driver.
 const Fakes = Layer.mergeAll(
   Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
   Layer.effect(SessionCheckouts, FakeCheckouts),
+  Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
   Settings
 ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layer, FakeCheckouts.layer)))
 
 const Manager = SessionManager.layerNoDeps.pipe(Layer.provideMerge(UpdateFeed.layer))
 
 /** A manager with its stores on a new data directory. */
-export const TestManager = Manager.pipe(Layer.provideMerge(Fakes), Layer.provideMerge(TestStores))
+export const TestManager = Manager.pipe(
+  Layer.provide(fakeCoordinator()),
+  Layer.provideMerge(Fakes),
+  Layer.provideMerge(TestStores)
+)
 
 /**
  * The same on a data directory the test names. Providing it twice in a row
@@ -49,9 +59,11 @@ export const TestManager = Manager.pipe(Layer.provideMerge(Fakes), Layer.provide
  */
 export const managerAt = <E = never>(
   dataDir: string,
-  prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void
+  prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
+  coordinator = fakeCoordinator()
 ) =>
   Manager.pipe(
+    Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
     Layer.provideMerge(Fakes),
     Layer.provideMerge(storesAt(dataDir))

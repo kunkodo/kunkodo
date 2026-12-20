@@ -1,13 +1,14 @@
 // Runs the built server (`dist/server/main.js`) as a process of its own, on a
 // temporary folder, and connects the clients' own package to it.
 import { NodeFileSystem } from "@effect/platform-node"
-import { AgentManagerClient } from "@kunkodo/client"
+import { AgentManagerClient, layerWebSocketProtocol, proveAccess } from "@kunkodo/client"
 import { readClientToken } from "@kunkodo/data-directory"
 import {
   AccessChallenge,
   accessKey,
   authorityOf,
   challengeUrl,
+  ClientCoordinatorRpcs,
   makeNonce,
   proveClient,
   type SessionId,
@@ -17,6 +18,9 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Layer, type Redacted, Schema, Stream } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
+import { FetchHttpClient } from "effect/http"
+import { RpcClient } from "effect/rpc"
+import { Socket } from "effect/socket"
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
@@ -25,7 +29,16 @@ import { fileURLToPath } from "node:url"
 import { fixtureGit } from "./Environment.ts"
 import { processesIn } from "./Processes.ts"
 
-const program = fileURLToPath(new URL("../../dist/server/main.js", import.meta.url))
+const programs = {
+  "agent-manager": {
+    file: fileURLToPath(new URL("../../dist/server/main.js", import.meta.url)),
+    portSetting: "KUNKODO_AGENT_MANAGER_PORT"
+  },
+  "workstream-coordinator": {
+    file: fileURLToPath(new URL("../../dist/coordinator/main.js", import.meta.url)),
+    portSetting: "KUNKODO_COORDINATOR_PORT"
+  }
+}
 
 /** Waits in real time, for as long as the test has. */
 export const until = Effect.fn("until")(function* (holds: () => boolean) {
@@ -116,7 +129,7 @@ export class ServerExited extends Schema.TaggedError<
 }
 
 // Below the ports that systems hand out by themselves.
-const somePort = () => 10_000 + Math.floor(Math.random() * 20_000)
+export const somePort = () => 10_000 + Math.floor(Math.random() * 20_000)
 
 const exitOf = (child: ChildProcess) =>
   new Promise<Exited>((resolve, reject) => {
@@ -125,8 +138,13 @@ const exitOf = (child: ChildProcess) =>
   })
 
 /** The servers of one test, on one data directory and with one log. */
-export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
-  const logFile = join(folder, "server.log")
+export function makeServers(
+  folder: string,
+  environment: NodeJS.ProcessEnv,
+  service: keyof typeof programs = "agent-manager"
+) {
+  const program = programs[service]
+  const logFile = join(folder, `${service}.log`)
   const log = () => {
     try {
       return readFileSync(logFile, "utf8")
@@ -142,12 +160,12 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
     const { child, exit } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const output = openSync(logFile, "a")
-        const started = spawn(process.execPath, [program], {
+        const started = spawn(process.execPath, [program.file], {
           cwd: folder,
           env: {
             ...environment,
             KUNKODO_DATA_DIR: dataRoot,
-            KUNKODO_AGENT_MANAGER_PORT: String(port)
+            [program.portSetting]: String(port)
           },
           stdio: ["ignore", output, output]
         })
@@ -162,7 +180,7 @@ export function makeServers(folder: string, environment: NodeJS.ProcessEnv) {
     )
     return {
       port,
-      dataDir: join(dataRoot, "agent-manager"),
+      dataDir: join(dataRoot, service),
       signal: (name) => void child.kill(name),
       exited: Effect.promise(() => exit),
       running: () => child.exitCode === null && child.signalCode === null,
@@ -217,6 +235,27 @@ export const connect = Effect.fn("connect")(function* (server: BuiltServer) {
 })
 export type Client = Effect.Success<ReturnType<typeof connect>>
 
+export const connectCoordinator = Effect.fn("connectCoordinator")(function* (server: BuiltServer) {
+  const url = `ws://127.0.0.1:${server.port}/rpc/client`
+  const proof = proveAccess("workstream-coordinator", url, tokenOf(server)).pipe(
+    Effect.mapError(
+      (cause) =>
+        new Socket.SocketError({
+          reason: new Socket.SocketOpenError({ kind: "Unknown", cause })
+        })
+    )
+  )
+  const protocol = yield* Layer.build(
+    layerWebSocketProtocol(url, proof).pipe(
+      Layer.provide([
+        FetchHttpClient.layer,
+        Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))
+      ])
+    )
+  )
+  return yield* RpcClient.make(ClientCoordinatorRpcs).pipe(Effect.provide(protocol))
+})
+
 /**
  * The first half of what a client does to connect, by hand: it asks a server
  * for a challenge, and works out the proof with a token. It returns the
@@ -229,17 +268,22 @@ export const proofFor = Effect.fn("proofFor")(
     const authority = authorityOf(url)
     const clientNonce = yield* makeNonce
     const text = yield* Effect.tryPromise(() =>
-      fetch(challengeUrl(url, clientNonce)).then((response) => response.text())
+      fetch(challengeUrl("agent-manager", url, clientNonce)).then((response) => response.text())
     )
     const { nonce: serverNonce, proof } = yield* Schema.decodeUnknownEffect(
       Schema.fromJsonString(AccessChallenge)
     )(text)
     const key = yield* accessKey(token)
     return {
-      serverProved: yield* verifyServer(key, { authority, clientNonce, serverNonce }, proof),
+      serverProved: yield* verifyServer(
+        "agent-manager",
+        key,
+        { authority, clientNonce, serverNonce },
+        proof
+      ),
       subprotocols: subprotocolsWith(
         serverNonce,
-        yield* proveClient(key, { authority, serverNonce })
+        yield* proveClient("agent-manager", key, { authority, serverNonce })
       )
     }
   },

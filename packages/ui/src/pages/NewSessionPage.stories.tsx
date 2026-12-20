@@ -2,9 +2,20 @@ import { AgentCliMissing } from "@kunkodo/protocol"
 import { useState } from "react"
 import { expect, fn, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
+import { workstream } from "../test/fakeCoordinator.ts"
 import { claudeOptions, codexOptions, defaults, project, readyStatus } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { type AgentChoices, NewSessionView } from "./NewSessionPage.tsx"
+import { findOption } from "../test/options.ts"
+
+/** The workstreams to choose from while the Coordinator is connected. */
+const connected = {
+  list: [
+    workstream(1, { title: "Workstream Coordinator core" }),
+    workstream(2, { title: "Desktop packaging", stage: "backlog" })
+  ],
+  ready: true
+}
 
 const meta = preview.meta({
   component: NewSessionView,
@@ -16,9 +27,27 @@ const meta = preview.meta({
       claude: { status: readyStatus.claude, options: claudeOptions, defaults: defaults.claude },
       codex: { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
     },
+    workstreams: connected,
     onCreate: fn(async () => {})
   }
 })
+
+/** What the form sends with its first prompt: in a new workstream unless a story chooses. */
+const sent = (text: string, choice: object = { type: "new" }) => ({
+  prompt: [{ type: "text", text }],
+  idempotencyKey: expect.any(String),
+  workstream: choice
+})
+
+/** What a Claude session in its defaults sends, before its first prompt. */
+const claudeDefaults = { agent: "claude", checkout: "worktree", mode: "default" }
+
+/** Types the first prompt, which every session starts with (decision 0005). */
+const typePrompt = async (
+  canvas: { getByRole: (role: string, options: { name: string }) => HTMLElement },
+  userEvent: { type: (element: HTMLElement, text: string) => Promise<void> },
+  text: string
+) => userEvent.type(canvas.getByRole("textbox", { name: "First prompt" }), text)
 
 const codexReady = { status: readyStatus.codex, options: codexOptions, defaults: defaults.codex }
 
@@ -79,12 +108,16 @@ Claude.test(
     await expect(canvas.getByRole("combobox", { name: "Model" })).toHaveTextContent(
       "Default (your settings)"
     )
+    // A new workstream unless the engineer chooses otherwise.
+    await expect(canvas.getByRole("radio", { name: /A new workstream/ })).toBeChecked()
+    await typePrompt(canvas, userEvent, "Add the workstream page")
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
     await expect(args.onCreate).toHaveBeenCalledWith(
       {
         agent: "claude",
         checkout: "worktree",
-        mode: "default"
+        mode: "default",
+        firstPrompt: sent("Add the workstream page")
       },
       expect.any(Function)
     )
@@ -93,16 +126,15 @@ Claude.test(
   }
 )
 
-/** Claude with a loosening mode, another model, the shared checkout and a title chosen. */
+/** Claude with a loosening mode, another model, the shared checkout and a first prompt. */
 export const LooseningModeChosen = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
-    const page = within(canvasElement.ownerDocument.body)
     await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Plan/ }))
+    await userEvent.click(await findOption(canvasElement, /^Plan/))
     await userEvent.click(canvas.getByRole("combobox", { name: "Model" }))
-    await userEvent.click(await page.findByRole("option", { name: "Opus" }))
+    await userEvent.click(await findOption(canvasElement, "Opus"))
     await userEvent.click(canvas.getByRole("radio", { name: /The project's checkout/ }))
-    await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Spike")
+    await typePrompt(canvas, userEvent, "Spike the parser")
   }
 })
 
@@ -118,7 +150,7 @@ LooseningModeChosen.test(
         checkout: "shared",
         model: "opus",
         mode: "plan",
-        title: "Spike"
+        firstPrompt: sent("Spike the parser")
       },
       expect.any(Function)
     )
@@ -149,12 +181,14 @@ Codex.test(
   noSnapshot,
   async ({ canvas, args, userEvent }) => {
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Workspace")
+    await typePrompt(canvas, userEvent, "Review the branch")
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
     await expect(args.onCreate).toHaveBeenCalledWith(
       {
         agent: "codex",
         checkout: "worktree",
-        mode: "workspace"
+        mode: "workspace",
+        firstPrompt: sent("Review the branch")
       },
       expect.any(Function)
     )
@@ -174,7 +208,7 @@ Codex.test(
     await expect(await page.findByRole("option", { name: "Default (GPT-5.5 Codex)" })).toBeVisible()
     // Offered once: as the default, not again under its own name.
     await expect(page.queryByRole("option", { name: "GPT-5.5 Codex" })).toBeNull()
-    await userEvent.click(await page.findByRole("option", { name: "GPT-5.5 mini" }))
+    await userEvent.click(await findOption(canvasElement, "GPT-5.5 mini"))
     // Not the default's description once another model is chosen.
     await expect(canvas.queryByText("For most coding work.")).toBeNull()
   }
@@ -187,10 +221,9 @@ Codex.test(
     render: (args) => <Logins {...args} initially={{ claude: true, codex: true }} />
   },
   async ({ canvas, canvasElement, args, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = canvas.getByRole("radio", { name: /Codex/ })
     await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     // Codex logs out: it stays chosen, shown unable, and Start says why.
     await userEvent.click(canvas.getByRole("button", { name: "Toggle codex" }))
     await expect(codex).toBeChecked()
@@ -204,10 +237,10 @@ Codex.test(
     await userEvent.click(canvas.getByRole("button", { name: "Toggle codex" }))
     await expect(codex).toBeChecked()
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Read only")
-    await userEvent.type(canvas.getByRole("textbox", { name: "Title (optional)" }), "Review")
+    await typePrompt(canvas, userEvent, "Review")
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
     await expect(args.onCreate).toHaveBeenCalledWith(
-      { agent: "codex", checkout: "worktree", mode: "read-only", title: "Review" },
+      { agent: "codex", checkout: "worktree", mode: "read-only", firstPrompt: sent("Review") },
       expect.any(Function)
     )
   }
@@ -362,7 +395,8 @@ export const AgentMissing = meta.story({
     },
     onCheckAgain: fn()
   },
-  async play({ canvas }) {
+  async play({ canvas, userEvent }) {
+    await typePrompt(canvas, userEvent, "Fix the build")
     const codex = canvas.getByRole("radio", { name: /Codex/ })
     await expect(codex).toHaveAccessibleName(/Not installed/)
     // It cannot start a session, so it cannot be chosen; the form says what to do.
@@ -402,12 +436,14 @@ OnlyCodexReady.test(
   async ({ canvas, args, userEvent }) => {
     // The form starts on the agent that can start.
     await expect(canvas.getByRole("radio", { name: /Codex/ })).toBeChecked()
+    await typePrompt(canvas, userEvent, "Fix the build")
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
     await expect(args.onCreate).toHaveBeenCalledWith(
       {
         agent: "codex",
         checkout: "worktree",
-        mode: "workspace"
+        mode: "workspace",
+        firstPrompt: sent("Fix the build")
       },
       expect.any(Function)
     )
@@ -492,6 +528,7 @@ export const StartRefused = meta.story({
     })
   },
   async play({ canvas, userEvent }) {
+    await typePrompt(canvas, userEvent, "Fix the build")
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
     await canvas.findByRole("alert")
   }
@@ -514,6 +551,7 @@ StartRefused.test(
 export const LockedWhileStarting = meta.story({
   args: { onCreate: fn(() => new Promise<never>(() => {})) },
   async play({ canvas, userEvent }) {
+    await typePrompt(canvas, userEvent, "Fix the build")
     await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
     await expect(canvas.getByRole("button", { name: "Starting…" })).toBeInTheDocument()
     // What was sent cannot be changed meanwhile: a change would not apply.
@@ -527,8 +565,10 @@ export const LockedWhileStarting = meta.story({
       "aria-disabled",
       "true"
     )
-    await expect(canvas.getByRole("textbox", { name: "Title (optional)" })).toHaveAttribute(
-      "readonly"
+    await expect(canvas.getByRole("textbox", { name: "First prompt" })).toHaveAttribute("readonly")
+    await expect(canvas.getByRole("radio", { name: /None/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
     )
   }
 })
@@ -704,5 +744,196 @@ Narrow.test(
       await expect(text.right).toBeLessThanOrEqual(option.getBoundingClientRect().right - 24)
     }
     await userEvent.keyboard("{Escape}")
+  }
+)
+
+Claude.test(
+  "names the new workstream when the engineer does",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Workstream title (optional)" }),
+      "  Parser spike  "
+    )
+    await typePrompt(canvas, userEvent, "Spike the parser")
+    await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        ...claudeDefaults,
+        firstPrompt: sent("Spike the parser", { type: "new", title: "Parser spike" })
+      },
+      expect.any(Function)
+    )
+  }
+)
+
+/** The picker under the existing-workstream radio, before a workstream is picked. */
+export const ExistingWorkstreamUnpicked = meta.story({
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
+    await typePrompt(canvas, userEvent, "Fix the build")
+  }
+})
+
+ExistingWorkstreamUnpicked.test(
+  "tabs from the radio to its picker and requires a selection to start",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAccessibleDescription(
+      "Choose the workstream to start in, or a new one, or none."
+    )
+    const existing = canvas.getByRole("radio", { name: /An existing workstream/ })
+    const none = canvas.getByRole("radio", { name: /None/ })
+    const picker = canvas.getByRole("combobox", { name: "Workstream to start in" })
+    await expect(existing.getBoundingClientRect().bottom).toBeLessThan(
+      picker.getBoundingClientRect().top
+    )
+    await expect(picker.getBoundingClientRect().bottom).toBeLessThan(
+      none.getBoundingClientRect().top
+    )
+    await userEvent.click(existing)
+    await userEvent.tab()
+    await expect(picker).toHaveFocus()
+    await userEvent.keyboard("{ArrowDown}")
+    await expect(picker).toHaveAttribute("aria-expanded", "true")
+    await expect(existing).toHaveAttribute("aria-checked", "true")
+  }
+)
+
+/** An existing workstream picked, by its title and stage. */
+export const ExistingWorkstreamChosen = meta.story({
+  async play({ canvas, canvasElement, userEvent }) {
+    await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
+    await userEvent.click(canvas.getByRole("combobox", { name: "Workstream to start in" }))
+    await userEvent.click(await findOption(canvasElement, "Desktop packaging (Backlog)"))
+    await typePrompt(canvas, userEvent, "Package for Linux")
+  }
+})
+
+ExistingWorkstreamChosen.test(
+  "starts the session in the workstream picked",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
+    await expect(args.onCreate).toHaveBeenCalledWith(
+      {
+        ...claudeDefaults,
+        firstPrompt: sent("Package for Linux", {
+          type: "existing",
+          workstreamId: workstream(2).id
+        })
+      },
+      expect.any(Function)
+    )
+  }
+)
+
+/** No workstream: the session starts in none, and can be added to one later. */
+export const NoWorkstream = meta.story({
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("radio", { name: /None/ }))
+  }
+})
+
+NoWorkstream.test("sends none", noSnapshot, async ({ canvas, args, userEvent }) => {
+  await typePrompt(canvas, userEvent, "Try something")
+  await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
+  await expect(args.onCreate).toHaveBeenCalledWith(
+    { ...claudeDefaults, firstPrompt: sent("Try something", { type: "none" }) },
+    expect.any(Function)
+  )
+})
+
+/**
+ * Not connected to the Coordinator, with the workstreams the cache last read:
+ * no existing workstream can be chosen, a new one stays the default and says
+ * the session may start without it, and None works (0016, 0027).
+ */
+export const WorkstreamsUnavailable = meta.story({
+  args: {
+    workstreams: {
+      ...connected,
+      ready: false,
+      unavailable: "The Workstream Coordinator is unavailable."
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("radio", { name: /An existing workstream/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(canvas.getByRole("radio", { name: /A new workstream/ })).toBeChecked()
+  }
+})
+
+WorkstreamsUnavailable.test(
+  "says why, and still starts in a new workstream or none",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await expect(
+      canvas.getByRole("radio", { name: /An existing workstream/ })
+    ).toHaveAccessibleName(/Not while Kunkodo is not connected to the Workstream Coordinator/)
+    await expect(canvas.getByRole("radio", { name: /A new workstream/ })).toHaveAccessibleName(
+      /the session starts without a workstream; you can add it to one from its page later/
+    )
+    await typePrompt(canvas, userEvent, "Try something")
+    await userEvent.click(canvas.getByRole("button", { name: "Start Claude session" }))
+    await expect(args.onCreate).toHaveBeenLastCalledWith(
+      { ...claudeDefaults, firstPrompt: sent("Try something") },
+      expect.any(Function)
+    )
+  }
+)
+
+/** The form as the engineer left it, with a button that drops the Coordinator, as the page would. */
+function Dropping(props: React.ComponentProps<typeof NewSessionView>) {
+  const [offline, setOffline] = useState(false)
+  return (
+    <>
+      <NewSessionView
+        {...props}
+        workstreams={
+          offline
+            ? { ...connected, unavailable: "The Workstream Coordinator is unavailable." }
+            : connected
+        }
+      />
+      <button type="button" onClick={() => setOffline(true)}>
+        Drop the Coordinator
+      </button>
+    </>
+  )
+}
+
+/**
+ * An existing workstream chosen, then the Coordinator went: the choice stays,
+ * and Start waits and says why, until the engineer chooses otherwise or it is
+ * back.
+ */
+export const ExistingChosenWhenCoordinatorWent = meta.story({
+  render: (args) => <Dropping {...args} />,
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("radio", { name: /An existing workstream/ }))
+    const picker = canvas.getByRole("combobox", { name: "Workstream to start in" })
+    await userEvent.click(picker)
+    await userEvent.click(await findOption(picker, "Workstream Coordinator core (Active)"))
+    await typePrompt(canvas, userEvent, "Keep going")
+    await userEvent.click(canvas.getByRole("button", { name: "Drop the Coordinator" }))
+  }
+})
+
+ExistingChosenWhenCoordinatorWent.test(
+  "keeps the choice, and waits to start until another is made",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("radio", { name: /An existing workstream/ })).toBeChecked()
+    const start = canvas.getByRole("button", { name: "Start Claude session" })
+    await expect(start).toHaveAttribute("aria-disabled", "true")
+    await expect(start).toHaveAccessibleDescription(
+      /cannot start in an existing workstream\. Choose a new one or none/
+    )
+    await userEvent.click(canvas.getByRole("radio", { name: /None/ }))
+    await expect(start).not.toHaveAttribute("aria-disabled", "true")
   }
 )

@@ -1,4 +1,4 @@
-// As much of the Agent Manager as the main process talks to: the challenge,
+// As much of either local service as the main process talks to: the challenge,
 // `Health` and `Shutdown`, over a real HTTP server on a free port. Only the
 // tests import this.
 import { NodeHttpServer } from "@effect/platform-node"
@@ -13,6 +13,7 @@ import {
 import { Effect, Layer, type Redacted, Schema } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
+import type { LocalService } from "../main/DesktopConfig.ts"
 import type * as NetAddress from "effect/net/NetAddress"
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc"
 
@@ -33,7 +34,7 @@ export interface FakeAgentManagerState {
   shutdowns: number
 }
 
-export const fakeAgentManager = (state: FakeAgentManagerState) => {
+export const fakeAgentManager = (state: FakeAgentManagerState, service: LocalService) => {
   const challenges = HttpRouter.add("GET", challengePath, (request) =>
     Effect.gen(function* () {
       if (state.ready === "other") return HttpServerResponse.text("not here", { status: 404 })
@@ -43,12 +44,19 @@ export const fakeAgentManager = (state: FakeAgentManagerState) => {
         new URL(request.url, "http://localhost").searchParams.get(challengeParameter) ?? ""
       const key = yield* accessKey(state.token)
       const nonce = yield* makeNonce
-      const proof = yield* proveServer(key, { authority, clientNonce, serverNonce: nonce })
+      const proof = yield* proveServer(service, key, {
+        authority,
+        clientNonce,
+        serverNonce: nonce
+      })
       return HttpServerResponse.jsonUnsafe({ nonce, proof })
     }).pipe(Effect.provide(CryptoLive), Effect.orDie)
   )
   const page = HttpRouter.add("GET", "/", HttpServerResponse.text("Kunkodo"))
-  const rpcs = RpcServer.layerHttp({ group: AgentManagerRpcs, path: "/rpc" }).pipe(
+  const rpcs = RpcServer.layerHttp({
+    group: AgentManagerRpcs,
+    path: service === "agent-manager" ? "/rpc" : "/rpc/client"
+  }).pipe(
     Layer.provide(
       AgentManagerRpcs.toLayer({
         Health: () => Effect.sync(() => ({ status: "ok" as const, version: state.version })),

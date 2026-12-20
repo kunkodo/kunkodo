@@ -2,8 +2,10 @@ import {
   AgentCliMissing,
   type AgentDefaults,
   type AgentStatus,
+  type CreatedSession as StartedSession,
   type Session as CreatedSession
 } from "@kunkodo/protocol"
+import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../.storybook/preview.ts"
 import { App } from "./App.tsx"
@@ -18,8 +20,12 @@ import {
   session,
   sessionId
 } from "./test/fixtures.ts"
+import { fixed } from "./test/fakeClient.ts"
 import { held } from "./test/held.ts"
+import { type FakeCoordinatorOptions, loseReplies } from "./test/fakeCoordinator.ts"
+import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
+import { findOption } from "./test/options.ts"
 
 const projects = [project(1, { name: "kunkodo" }), project(2, { name: "website" })]
 const sessions = [
@@ -137,8 +143,13 @@ NewSession.test(
           projects,
           sessions,
           calls: {
-            // Answered, but the list does not bring it.
-            createSession: async ({ title }) => created(5, title === undefined ? {} : { title }),
+            // Answered, titled from the first prompt, but the list does not bring it.
+            createSession: async ({ firstPrompt }) =>
+              created(5, {
+                title: firstPrompt.prompt
+                  .map((part) => (part.type === "text" ? part.text : ""))
+                  .join("")
+              }),
             getSession: () => new Promise<never>(() => {})
           }
         })
@@ -147,7 +158,7 @@ NewSession.test(
   },
   async ({ canvas, loaded, userEvent }) => {
     await userEvent.type(
-      await canvas.findByRole("textbox", { name: "Title (optional)" }),
+      await canvas.findByRole("textbox", { name: "First prompt" }),
       "Wire the chat"
     )
     const start = await canvas.findByRole("button", { name: "Start Claude session" })
@@ -171,6 +182,7 @@ NewSession.test(
   "stays where the engineer went when the session is made meanwhile",
   { ...noSnapshot, parameters: { ...noSnapshot.parameters, app: createdWhenSettled } },
   async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "First prompt" }), "Made meanwhile")
     const start = await canvas.findByRole("button", { name: "Start Claude session" })
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
     await userEvent.click(start)
@@ -188,6 +200,7 @@ NewSession.test(
   "the first form's answer does not leave a second form",
   { ...noSnapshot, parameters: { ...noSnapshot.parameters, app: createdWhenSettled } },
   async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "First prompt" }), "The first")
     const start = await canvas.findByRole("button", { name: "Start Claude session" })
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
     await userEvent.click(start)
@@ -195,15 +208,13 @@ NewSession.test(
     await canvas.findByRole("heading", { name: "Settings", level: 1 })
     // Back to a new form, at the same address, for another session.
     await userEvent.click(canvas.getByRole("link", { name: "New session in kunkodo" }))
-    const title = await canvas.findByRole("textbox", { name: "Title (optional)" })
-    await userEvent.type(title, "The second")
+    const prompt = await canvas.findByRole("textbox", { name: "First prompt" })
+    await userEvent.type(prompt, "The second")
     creating.resolve(created(5, { title: "The first" }))
     await new Promise((resolve) => setTimeout(resolve, 300))
     // The first form's answer does not take the engineer away from this one.
     await expect(canvas.getByRole("heading", { name: "New session", level: 1 })).toBeInTheDocument()
-    await expect(canvas.getByRole("textbox", { name: "Title (optional)" })).toHaveValue(
-      "The second"
-    )
+    await expect(canvas.getByRole("textbox", { name: "First prompt" })).toHaveValue("The second")
   }
 )
 
@@ -237,6 +248,7 @@ NewSession.test(
     }
   },
   async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "First prompt" }), "Fix the build")
     const start = await canvas.findByRole("button", { name: "Start Claude session" })
     await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
     await userEvent.click(start)
@@ -246,6 +258,346 @@ NewSession.test(
     await userEvent.click(start)
     await new Promise((resolve) => setTimeout(resolve, 100))
     await expect(claudeChecks()).toBe(2)
+  }
+)
+
+/** Starts a session from the form, as the engineer does. */
+const startFromForm = async (
+  canvas: Pick<ReturnType<typeof within>, "findByRole" | "getByRole">,
+  userEvent: {
+    type: (element: Element, text: string) => Promise<void>
+    click: (element: Element) => Promise<void>
+  }
+) => {
+  await userEvent.type(await canvas.findByRole("textbox", { name: "First prompt" }), "Wire it")
+  const start = await canvas.findByRole("button", { name: "Start Claude session" })
+  await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled", "true"))
+  await userEvent.click(start)
+  await canvas.findByRole("heading", { name: "Wire it", level: 1 }, { timeout: 5000 })
+}
+
+/** A creation the Agent Manager answers with `start`, as how the session got into a workstream. */
+const startedWith = (start: StartedSession["workstream"]) =>
+  ({
+    client: () => ({
+      projects,
+      sessions,
+      calls: {
+        createSession: async () => ({
+          ...created(5, { title: "Wire it" }),
+          ...(start === undefined ? {} : { workstream: start })
+        })
+      }
+    })
+  }) satisfies Partial<AppParameters>
+
+NewSession.test(
+  "a session started in a new workstream shows it once the Coordinator's feed has it",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      // The Agent Manager's write reached the Coordinator at cursor 2; the
+      // page's feed has not seen it yet.
+      app: startedWith({ type: "attached", workstreamId: coreWorkstream.id, cursor: 2 })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await startFromForm(canvas, userEvent)
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    // Not "none" because the feed is behind.
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    const { coordinator } = loadedApp(loaded)
+    coordinator.append({ type: "workstream", workstream: coreWorkstream })
+    coordinator.append({
+      type: "session_attached",
+      attachment: { sessionId: sessionId(5), workstreamId: coreWorkstream.id, attachedAt: now }
+    })
+    await bar.findByRole("link", { name: coreWorkstream.title })
+  }
+)
+
+NewSession.test(
+  "a start whose reply was lost is not known, never in none",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: startedWith({ type: "failed", reason: "unconfirmed" })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await startFromForm(canvas, userEvent)
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    await expect(bar.queryByText("None")).toBeNull()
+  }
+)
+
+NewSession.test(
+  "a start that wrote nothing is in none, and says why",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: startedWith({ type: "failed", reason: "listener" })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await startFromForm(canvas, userEvent)
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(await bar.findByText("None")).toBeInTheDocument()
+    await expect(
+      bar.getByText(/The Agent Manager could not reach the Workstream Coordinator/)
+    ).toBeInTheDocument()
+  }
+)
+
+/** Creating a workstream, from the sidebar's New workstream. */
+export const NewWorkstream = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: "/workstreams/new",
+      client: () => ({ projects, sessions, coordinator: { workstreams } })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "New workstream", level: 1 })
+    await canvas.findByRole("link", { name: coreWorkstream.title })
+  }
+})
+
+NewWorkstream.test(
+  "creating one opens its page, and the sidebar lists it in the backlog",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Import the records")
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Brief (optional)" }),
+      "Move the markdown records into the Coordinator."
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    await canvas.findByRole("heading", { name: "Import the records", level: 1 }, { timeout: 5000 })
+    await canvas.findByText("Move the markdown records into the Coordinator.")
+    await expect(canvas.getByText("Backlog", { selector: "main span" })).toBeInTheDocument()
+    await expect(canvas.getByRole("link", { name: "Import the records" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+  }
+)
+
+NewWorkstream.test(
+  "Retry after a lost reply creates it once, and keeps a title changed meanwhile",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: { workstreams, intercept: loseReplies(["CreateWorkstream"]) }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.type(title, "Import")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const retry = await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(title, " the records")
+    await userEvent.click(retry)
+    // Retry sends what was submitted, under its key: made once.
+    await canvas.findByRole("heading", { name: "Import", level: 1 }, { timeout: 5000 })
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await expect(sidebar.getAllByRole("link", { name: "Import" })).toHaveLength(1)
+    // The newer title waits in the form.
+    await userEvent.click(sidebar.getByRole("link", { name: "New workstream" }))
+    await expect(await canvas.findByRole("textbox", { name: "Title" })).toHaveValue(
+      "Import the records"
+    )
+  }
+)
+
+NewWorkstream.test(
+  "Retry clears the form only if the whole draft is still what was created",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: { workstreams, intercept: loseReplies(["CreateWorkstream"]) }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Import")
+    const brief = canvas.getByRole("textbox", { name: "Brief (optional)" })
+    await userEvent.type(brief, "Move them.")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const retry = await canvas.findByRole("button", { name: "Retry" })
+    // Only the brief changes: title and brief are one draft, kept whole.
+    await userEvent.type(brief, " All of them.")
+    await userEvent.click(retry)
+    await canvas.findByRole("heading", { name: "Import", level: 1 }, { timeout: 5000 })
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("link", { name: "New workstream" }))
+    await expect(await canvas.findByRole("textbox", { name: "Title" })).toHaveValue("Import")
+    await expect(canvas.getByRole("textbox", { name: "Brief (optional)" })).toHaveValue(
+      "Move them. All of them."
+    )
+  }
+)
+
+// The creation commits and the feed shows it; its answer waits for the test.
+let answerCreation: PromiseWithResolvers<void> | undefined
+const heldAnswer = (rpc: Parameters<NonNullable<FakeCoordinatorOptions["intercept"]>>[0]) => ({
+  CreateWorkstream: ((input, options) =>
+    Effect.tap(rpc.CreateWorkstream(input, options), () =>
+      Effect.promise(() => answerCreation!.promise)
+    )) satisfies typeof rpc.CreateWorkstream
+})
+
+NewWorkstream.test(
+  "a creation answered after the engineer set off elsewhere leaves them there",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => {
+          answerCreation = Promise.withResolvers()
+          return { projects, sessions, coordinator: { workstreams, intercept: heldAnswer } }
+        }
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Left behind")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await sidebar.findByRole("link", { name: "Left behind" })
+    // The engineer sets off, and the answer comes before the page has changed.
+    sidebar.getByRole("link", { name: "Desktop packaging" }).click()
+    answerCreation!.resolve()
+    await canvas.findByRole("heading", { name: "Desktop packaging", level: 1 }, { timeout: 5000 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Desktop packaging")
+  }
+)
+
+// Answered as made, while the feed drops; the feed shows it only when the test says.
+const late = workstream(77, { title: "Shown late", stage: "backlog" })
+
+NewWorkstream.test(
+  "a creation the feed has not shown waits on the form, then opens once it shows",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects,
+          sessions,
+          coordinator: {
+            workstreams,
+            dropFeedsOn: ["CreateWorkstream"],
+            handlers: {
+              CreateWorkstream: () => Effect.succeed({ workstream: late, cursor: 99 })
+            }
+          }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), "Shown late")
+    await userEvent.click(canvas.getByRole("button", { name: "Create workstream" }))
+    await canvas.findByText("Created. The Workstream Coordinator's feed has not shown it yet.")
+    await expect(canvas.getByRole("heading", { name: "New workstream", level: 1 })).toBeVisible()
+    loadedApp(loaded).coordinator.append({ type: "workstream", workstream: late })
+    await canvas.findByRole("heading", { name: "Shown late", level: 1 }, { timeout: 5000 })
+  }
+)
+
+/**
+ * The Workstream Coordinator gone after the page read it: the notice says so
+ * and offers Retry, the sidebar's workstreams are what the cache last read,
+ * muted, and the sessions are there as ever (0027).
+ */
+export const CoordinatorUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({ projects, sessions, coordinator: { workstreams } })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas, loaded }) {
+    const sidebar = await canvas.findByRole("complementary", { name: "Projects and sessions" })
+    await within(sidebar).findByRole("link", { name: coreWorkstream.title }, { timeout: 5000 })
+    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
+    await waitFor(() =>
+      expect(canvas.getByRole("status", { name: "Workstream Coordinator" })).toHaveTextContent(
+        "The Workstream Coordinator does not answer."
+      )
+    )
+  }
+})
+
+CoordinatorUnavailable.test(
+  "keeps sessions and the cached workstreams, and offers Retry",
+  noSnapshot,
+  async ({ canvas }) => {
+    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    await expect(within(sidebar).getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(sidebar).toHaveTextContent("Add the projects page")
+    await expect(canvas.getByRole("button", { name: "Retry now" })).toBeEnabled()
+    await expect(canvas.getByRole("status", { name: "Workstream Coordinator" })).toHaveTextContent(
+      "The Workstream Coordinator does not answer."
+    )
+  }
+)
+
+/**
+ * The desktop could not start the Coordinator: why, and Start, beside the
+ * sessions, which work without it.
+ */
+export const CoordinatorFailed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({ projects, sessions, coordinator: { connection: { status: "retrying" } } }),
+      host: [
+        { state: "running", version: "0.1.0" },
+        {
+          coordinator: fixed({
+            state: "failed",
+            problem:
+              "The Workstream Coordinator stopped as it started, 3 times. See its log at /Users/engineer/Library/Logs/Kunkodo/workstream-coordinator.log."
+          }),
+          startCoordinator: fn(async () => {})
+        }
+      ]
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("button", { name: "Start Coordinator" }, { timeout: 5000 })
+  }
+})
+
+CoordinatorFailed.test(
+  "starts it from the notice",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Start Coordinator" }))
+    await expect(loadedApp(loaded).host.config.desktop?.startCoordinator).toHaveBeenCalledOnce()
   }
 )
 
@@ -285,12 +637,11 @@ Settings.test(
     }
   },
   async ({ canvas, canvasElement, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     const select = () => codex().getByRole("combobox", { name: "Default mode" })
     await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await userEvent.click(codex().getByRole("button", { name: "Save" }))
     await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
     await canvas.findByRole("heading", { name: "Projects", level: 1 })
@@ -304,7 +655,7 @@ Settings.test(
     await expect(select()).toHaveTextContent("Read only")
     // A choice after the answer stays.
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Workspace, never ask/ }))
+    await userEvent.click(await findOption(canvasElement, /^Workspace, never ask/))
     await expect(select()).toHaveTextContent("Workspace, never ask")
     await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
   }
@@ -339,7 +690,6 @@ Settings.test(
     }
   },
   async ({ canvas, canvasElement, loaded, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     const select = () => codex().getByRole("combobox", { name: "Default mode" })
     await waitFor(() => expect(select()).toHaveTextContent("Workspace"))
@@ -353,7 +703,7 @@ Settings.test(
     setConnection({ status: "retrying" })
     setConnection({ status: "live" })
     await userEvent.click(select())
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await userEvent.click(codex().getByRole("button", { name: "Save" }))
     await expect(await codex().findByText("Saved.")).toBeInTheDocument()
     // The read that began before the save answers after it.
@@ -365,6 +715,7 @@ Settings.test(
     await userEvent.click(canvas.getByRole("link", { name: "New session in kunkodo" }))
     await userEvent.click(await canvas.findByRole("radio", { name: /Codex/ }))
     await expect(canvas.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Read only")
+    await userEvent.type(canvas.getByRole("textbox", { name: "First prompt" }), "Review")
     await userEvent.click(canvas.getByRole("button", { name: "Start Codex session" }))
     await waitFor(() =>
       expect(startSession.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "read-only" })
@@ -376,13 +727,12 @@ Settings.test(
   "keeps an unsaved choice across pages",
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
-    const page = within(canvasElement.ownerDocument.body)
     const codex = () => within(canvas.getByRole("region", { name: "Codex" }))
     await waitFor(() =>
       expect(codex().getByRole("combobox", { name: "Default mode" })).toHaveTextContent("Workspace")
     )
     await userEvent.click(codex().getByRole("combobox", { name: "Default mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Read only/ }))
+    await userEvent.click(await findOption(canvasElement, /^Read only/))
     await expect(codex().getByText("Not saved yet.")).toBeInTheDocument()
     await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
     await canvas.findByRole("heading", { name: "Projects", level: 1 })

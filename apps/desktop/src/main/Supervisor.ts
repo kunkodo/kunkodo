@@ -3,7 +3,7 @@ import type { AgentManagerStatus } from "@kunkodo/ui"
 import { Clock, Context, Effect, Layer, type Redacted, Schema, Semaphore } from "effect"
 import { AgentManagerProbe } from "./AgentManagerProbe.ts"
 import { AgentManagerProcess, type Started } from "./AgentManagerProcess.ts"
-import { DesktopConfig } from "./DesktopConfig.ts"
+import { DesktopConfig, portSetting, serviceName } from "./DesktopConfig.ts"
 import { TokenFile } from "./TokenFile.ts"
 import { isOlder } from "./Versions.ts"
 
@@ -27,23 +27,23 @@ export const startAttempts = 5
 export const restartDelay = 1_000
 
 /**
- * Finds, starts, restarts and stops the Agent Manager, for the main process
+ * Finds, starts, restarts and stops a local service, for the main process
  * (client decisions 0002 and 0008). One thing at a time: each step takes the
  * one permit, so the page's request for the token waits for a start or a
- * restart to end, and never connects to an Agent Manager that was not
+ * restart to end, and never connects to a service that was not
  * checked.
  *
- * - `token` makes sure that an Agent Manager of this app's version or newer
+ * - `token` makes sure that a service of this app's version or newer
  *   answers, and returns the token that it proved. Nothing answers: it starts
  *   the one that the app brings. An older one answers: it asks it to stop
  *   (`Shutdown`), waits until its port is silent, and starts its own. The
- *   page asks before each connection, so an Agent Manager that went away is
+ *   page asks before each connection, so a service that went away is
  *   started again, unless the engineer stopped it.
  * - A missing, malformed or exposed token file, with nothing answering, is
- *   what a start puts right: the Agent Manager makes a new token. With
+ *   what a start puts right: the service makes a new token. With
  *   something answering, the app cannot stop it (it has no token to prove),
  *   so it says what to do.
- * - `stop` and `start` are the menu's. A stopped Agent Manager stays stopped
+ * - `stop` and `start` are the menu's. This menu controls only the Agent Manager, which stays stopped
  *   until `start`.
  */
 export class Supervisor extends Context.Service<
@@ -92,6 +92,9 @@ export class Supervisor extends Context.Service<
         set({ state: "failed", problem }).pipe(
           Effect.andThen(Effect.fail(new AgentManagerUnavailable({ problem })))
         )
+      const name = serviceName(config.service)
+      const one =
+        config.service === "agent-manager" ? "an Agent Manager" : "a Workstream Coordinator"
       const where = `127.0.0.1:${config.port}`
       const logged = `Its log is at ${config.logFile}.`
 
@@ -125,7 +128,7 @@ export class Supervisor extends Context.Service<
        */
       const untilProven = (
         started: Started | undefined,
-        problem = `The Agent Manager did not answer at ${where} within ${waitLimit / 1000} seconds. ${logged}`
+        problem = `The ${name} did not answer at ${where} within ${waitLimit / 1000} seconds. ${logged}`
       ) =>
         poll(
           Effect.gen(function* () {
@@ -175,11 +178,11 @@ export class Supervisor extends Context.Service<
           if (found !== "exited") return found
           if (attempt === startAttempts) {
             return yield* fail(
-              `The Agent Manager stopped as it started, ${startAttempts} times. ${logged}`
+              `The ${name} stopped as it started, ${startAttempts} times. ${logged}`
             )
           }
           yield* Effect.logInfo(
-            "The Agent Manager stopped as it started: the one before it may still hold the data directory. It is started again."
+            `The ${name} stopped as it started: the one before it may still hold the data directory. It is started again.`
           )
           yield* Effect.sleep(restartDelay)
         }
@@ -198,7 +201,7 @@ export class Supervisor extends Context.Service<
         if (isOlder(found.version, config.bundledVersion)) {
           if (launched) {
             return yield* fail(
-              `An Agent Manager of version ${found.version} answers at ${where} in place of this app's, version ${config.bundledVersion}. Stop it, and open the app again.`
+              `${one[0]?.toUpperCase()}${one.slice(1)} of version ${found.version} answers at ${where} in place of this app's, version ${config.bundledVersion}. Stop it, and open the app again.`
             )
           }
           return yield* restart(found.token, found.version)
@@ -214,12 +217,12 @@ export class Supervisor extends Context.Service<
         from: string
       ): Effect.fn.Return<Redacted.Redacted<string>, AgentManagerUnavailable> {
         yield* Effect.logInfo(
-          `The Agent Manager at ${where} is version ${from}, older than ${config.bundledVersion}. It is replaced.`
+          `The ${name} at ${where} is version ${from}, older than ${config.bundledVersion}. It is replaced.`
         )
         yield* set({ state: "restarting", from })
         yield* probe.shutdown(token)
         yield* untilSilent(
-          `The Agent Manager at ${where} (version ${from}) did not stop when asked, so this app cannot start its own, version ${config.bundledVersion}. Stop it, and open the app again.`
+          `The ${name} at ${where} (version ${from}) did not stop when asked, so this app cannot start its own, version ${config.bundledVersion}. Stop it, and open the app again.`
         )
         return yield* launchAndAccept
       })
@@ -228,8 +231,7 @@ export class Supervisor extends Context.Service<
         // The status already says so.
         if (stopped) {
           return yield* new AgentManagerUnavailable({
-            problem:
-              "The Agent Manager is stopped. Choose Start Agent Manager in the menu to start it."
+            problem: `The ${name} is stopped. Choose Start ${name} in the menu to start it.`
           })
         }
         if (current.state !== "running") yield* set({ state: "checking" })
@@ -243,7 +245,7 @@ export class Supervisor extends Context.Service<
           // A start makes a new token, unless an Agent Manager already runs.
           if (yield* probe.answers) {
             return yield* fail(
-              `Something answers at ${where}, but the client token at ${error.path} is ${error.problem}, so this app cannot connect to it or stop it. If it is an Agent Manager, stop it: the next start makes a new token.`
+              `Something answers at ${where}, but the client token at ${error.path} is ${error.problem}, so this app cannot connect to it or stop it. If it is ${one}, stop it: the next start makes a new token.`
             )
           }
           return yield* launchAndAccept
@@ -258,7 +260,7 @@ export class Supervisor extends Context.Service<
             // beside one that is slow or stopped fails on the port.
             if (yield* probe.answers) {
               return yield* awaitOther(
-                `Something takes connections at ${where} but does not answer them in time: an Agent Manager that hangs, or another program. Stop it, or set KUNKODO_AGENT_MANAGER_PORT.`
+                `Something takes connections at ${where} but does not answer them in time: ${one} that hangs, or another program. Stop it, or set ${portSetting(config.service)}.`
               )
             }
             return yield* launchAndAccept
@@ -266,11 +268,11 @@ export class Supervisor extends Context.Service<
             // Still starting, as after a crash, or too busy to answer in time.
             if (answer.step === "starting" || answer.step === "health") {
               return yield* awaitOther(
-                `The Agent Manager at ${where} did not get ready within ${waitLimit / 1000} seconds.`
+                `The ${name} at ${where} did not get ready within ${waitLimit / 1000} seconds.`
               )
             }
             return yield* fail(
-              `Something at ${where} did not prove the client token of ${config.agentManagerDir}: another program, or an Agent Manager of another data directory. Stop it, or set KUNKODO_AGENT_MANAGER_PORT.`
+              `Something at ${where} did not prove the client token of ${config.serviceDir}: another program, or ${one} of another data directory. Stop it, or set ${portSetting(config.service)}.`
             )
         }
       })
@@ -283,7 +285,7 @@ export class Supervisor extends Context.Service<
           yield* probe.shutdown(token.value)
         }
         yield* untilSilent(
-          `Something still answers at ${where}. It may be an Agent Manager that this app cannot stop: stop it yourself.`
+          `Something still answers at ${where}. It may be ${one} that this app cannot stop: stop it yourself.`
         )
         yield* set({ state: "stopped" })
       }).pipe(
@@ -311,5 +313,22 @@ export class Supervisor extends Context.Service<
         status
       })
     })
+  )
+}
+
+/**
+ * The Coordinator has its own supervisor and permit, separate from the Agent
+ * Manager. It has no Stop: only the page's Start, which finds or starts it
+ * again after it failed (workstream-coordinator-core 0020, 0027).
+ */
+export class CoordinatorSupervisor extends Context.Service<
+  CoordinatorSupervisor,
+  Pick<typeof Supervisor.Service, "token" | "status" | "start">
+>()("kunkodo/desktop/CoordinatorSupervisor") {
+  static readonly layer = Layer.effect(
+    CoordinatorSupervisor,
+    Effect.map(Supervisor, ({ token, status, start }) =>
+      CoordinatorSupervisor.of({ token, status, start })
+    )
   )
 }

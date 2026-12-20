@@ -4,15 +4,18 @@ import { TestClock } from "effect/testing"
 import { createServer, type Socket } from "node:net"
 import { fakeAgentManager, type FakeAgentManagerState, fakePort } from "../test/FakeAgentManager.ts"
 import { AgentManagerProbe, isRefused } from "./AgentManagerProbe.ts"
-import { DesktopConfig } from "./DesktopConfig.ts"
+import { DesktopConfig, type LocalService } from "./DesktopConfig.ts"
 
 const token = Redacted.make("a-token_of-the-characters-that-one-is-made-of")
 const other = Redacted.make("another-token_that-this-data-directory-lacks")
 
-const configAt = (port: number) =>
+const configAt = (port: number, service?: LocalService) =>
   Layer.effect(
     DesktopConfig,
-    DesktopConfig.pipe(Effect.provide(DesktopConfig.layer(facts)), Effect.map(withPort(port)))
+    DesktopConfig.pipe(
+      Effect.provide(DesktopConfig.layer(facts, service)),
+      Effect.map(withPort(port))
+    )
   )
 const facts = { packaged: true, program: "main.js", bundledVersion: "1.0.0" }
 const withPort = (port: number) => (config: DesktopConfig["Service"]) => ({
@@ -22,10 +25,12 @@ const withPort = (port: number) => (config: DesktopConfig["Service"]) => ({
 })
 
 /** The probe, against a fake Agent Manager in this process. */
-const probing = (state: FakeAgentManagerState) =>
+const probing = (state: FakeAgentManagerState, service: LocalService = "agent-manager") =>
   Layer.unwrap(
-    Effect.map(fakePort, (port) => AgentManagerProbe.layer.pipe(Layer.provide(configAt(port))))
-  ).pipe(Layer.provideMerge(fakeAgentManager(state)))
+    Effect.map(fakePort, (port) =>
+      AgentManagerProbe.layer.pipe(Layer.provide(configAt(port, service)))
+    )
+  ).pipe(Layer.provideMerge(fakeAgentManager(state, service)))
 
 const stateOf = (overrides: Partial<FakeAgentManagerState> = {}): FakeAgentManagerState => ({
   token,
@@ -56,6 +61,20 @@ describe("AgentManagerProbe", () => {
       assert.isTrue(yield* probe.answers)
     }).pipe(Effect.provide(probing(state)))
   })
+
+  it.live(
+    "proves the Coordinator token and uses its client endpoint for Health and Shutdown",
+    () => {
+      const state = stateOf({ version: "0.4.2" })
+      return Effect.gen(function* () {
+        const probe = yield* AgentManagerProbe
+        assert.deepStrictEqual(yield* probe.check(other), { _tag: "Refused", step: "listener" })
+        assert.deepStrictEqual(yield* probe.check(token), { _tag: "Proven", version: "0.4.2" })
+        yield* probe.shutdown(token)
+        assert.strictEqual(state.shutdowns, 1)
+      }).pipe(Effect.provide(probing(state, "workstream-coordinator")))
+    }
+  )
 
   it.live("tells one that cannot prove the token from one that is still starting", () => {
     const state = stateOf({ token: other })

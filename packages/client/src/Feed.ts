@@ -2,11 +2,7 @@ import { createCollection, type CollectionConfig } from "@tanstack/db"
 import { Clock, Effect, type ManagedRuntime, Schema, Stream } from "effect"
 import { SessionNotFound, type StoreError } from "@kunkodo/protocol"
 import type { RpcClientError } from "effect/rpc"
-import { AgentManagerClient } from "./AgentManagerClient.ts"
 import { notifySafely } from "./notifySafely.ts"
-
-export type Runtime = ManagedRuntime.ManagedRuntime<AgentManagerClient, never>
-export type Manager = typeof AgentManagerClient.Service
 
 /** Also usable directly with React's useSyncExternalStore. */
 export interface Store<T> {
@@ -91,8 +87,9 @@ export class CommitFailed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("CommitFailed", {}) {}
 
-interface FeedOptions<Row, Position> {
-  runtime: Runtime
+interface FeedOptions<Row, Position, Rpc, R> {
+  runtime: ManagedRuntime.ManagedRuntime<R, never>
+  service: Effect.Effect<Rpc, never, R>
   wrap?: WrapCollection | undefined
   id: string
   getKey: (row: Row) => string
@@ -100,7 +97,7 @@ interface FeedOptions<Row, Position> {
   makeSource: (
     seed: unknown,
     rows: Iterable<Row>
-  ) => (rpc: Manager, after: Position) => Stream.Stream<Batch<Row, Position>, FeedError>
+  ) => (rpc: Rpc, after: Position) => Stream.Stream<Batch<Row, Position>, FeedError>
   reconnect?: Store<number> | undefined
   retired?: () => boolean
   reloadOnCommitFailure?: boolean
@@ -109,8 +106,9 @@ interface FeedOptions<Row, Position> {
 const initialDelay = 250
 
 /** One run owns its cursor and interrupt signal. A reconnect stays in the run. */
-export function feed<Row extends object, Position>({
+export function feed<Row extends object, Position, Rpc, R>({
   runtime,
+  service,
   wrap,
   id,
   getKey,
@@ -119,7 +117,7 @@ export function feed<Row extends object, Position>({
   reconnect,
   retired,
   reloadOnCommitFailure
-}: FeedOptions<Row, Position>) {
+}: FeedOptions<Row, Position, Rpc, R>) {
   const state = store<{ readonly status: FeedStatus; readonly position: Position }>({
     status: "connecting",
     position: initial
@@ -194,7 +192,7 @@ export function feed<Row extends object, Position>({
           publish(batch.ready ? "live" : "connecting")
         })
         const follow = Effect.gen(function* () {
-          const rpc = yield* AgentManagerClient
+          const rpc = yield* service
           // SQLite can start this adapter before its initial rows are visible.
           // Read the checkpoint only after the wrapper installs that baseline.
           // metadata.persistence is internal at the pinned TanStack version.

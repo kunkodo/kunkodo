@@ -1,13 +1,14 @@
 // Runs the built app (`out/`) with Playwright's Electron support, on a data
 // directory of the test's own, never the engineer's.
 import { NodeFileSystem } from "@effect/platform-node"
-import { AgentManagerClient, rpcUrl } from "@kunkodo/client"
+import { AgentManagerClient, CoordinatorClient, coordinatorRpcUrl, rpcUrl } from "@kunkodo/client"
 import { readClientToken } from "@kunkodo/data-directory"
 import { Context, Effect, Layer, Schema } from "effect"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { _electron, type ElectronApplication, type Page } from "playwright"
 import { processesIn } from "../../../agent-manager/e2e/support/Processes.ts"
@@ -27,12 +28,12 @@ export class AppFailed extends Schema.TaggedError<AppFailed, { readonly brand: u
 }
 
 /** The test's Agent Manager did not exit when asked to stop, and was killed. */
-export class AgentManagerStillRunning extends Schema.TaggedError<
-  AgentManagerStillRunning,
+export class ServiceStillRunning extends Schema.TaggedError<
+  ServiceStillRunning,
   { readonly brand: unique symbol }
->()("AgentManagerStillRunning", { dataRoot: Schema.String }) {
+>()("ServiceStillRunning", { dataRoot: Schema.String, service: Schema.String }) {
   override get message() {
-    return `The test's Agent Manager in ${this.dataRoot} did not exit when asked to stop, and was killed.`
+    return `The test's ${this.service} in ${this.dataRoot} did not exit when asked to stop, and was killed.`
   }
 }
 
@@ -55,7 +56,8 @@ export const temporaryPlace = Effect.acquireRelease(
       home: join(folder, "home"),
       dataRoot: join(folder, "data"),
       // Below the ports that systems hand out by themselves.
-      port: 20_000 + Math.floor(Math.random() * 20_000)
+      port: 20_000 + Math.floor(Math.random() * 10_000),
+      coordinatorPort: 30_000 + Math.floor(Math.random() * 10_000)
     }
   }),
   ({ folder }) => Effect.sync(() => rmSync(folder, { recursive: true, force: true }))
@@ -77,6 +79,7 @@ export const environmentOf = (place: Place): Record<string, string> => {
     HOME: place.home,
     KUNKODO_DATA_DIR: place.dataRoot,
     KUNKODO_AGENT_MANAGER_PORT: String(place.port),
+    KUNKODO_COORDINATOR_PORT: String(place.coordinatorPort),
     // The page asks about both agents. Point the Agent Manager at CLIs that are
     // not there, so that it runs none of the engineer's (Codex's would write
     // its state into the test's home, and fetch plugins) and every machine
@@ -160,18 +163,69 @@ export const connect = Effect.fn("connect")(function* (place: Place) {
   return Context.get(built, AgentManagerClient)
 })
 
+export const connectCoordinator = Effect.fn("connectCoordinator")(function* (place: Place) {
+  const token = yield* readClientToken(join(place.dataRoot, "workstream-coordinator")).pipe(
+    Effect.provide(NodeFileSystem.layer)
+  )
+  const built = yield* Layer.build(
+    CoordinatorClient.layer({
+      url: coordinatorRpcUrl(`http://127.0.0.1:${place.coordinatorPort}`),
+      token
+    })
+  )
+  return Context.get(built, CoordinatorClient)
+})
+
 /**
- * The Agent Managers of the test's data directory, also one that does not
- * listen yet: those that the app started for this test work in its folder.
+ * Once the Coordinator that the app started proves its token and answers
+ * `Health`. An app that quits before then leaves it starting, and an app opened
+ * next starts one of its own: the first can then come up after the test has
+ * stopped the second.
  */
-export const agentManagersAt = (place: Place) =>
+export const coordinatorLive = Effect.fn("coordinatorLive")(function* (place: Place) {
+  // It writes the token once it holds its database, before it serves.
+  yield* until(
+    Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+  )
+  // Calls wait for the first connection, while it comes up.
+  const coordinator = yield* connectCoordinator(place)
+  return yield* coordinator.Health()
+})
+
+/** A Coordinator row persisted by the renderer through its collection wrapper. */
+export const cachedRow = (place: Place, collection: string, key: string) =>
+  Effect.sync(() => {
+    const filename = join(place.dataRoot, "desktop", "collections.sqlite")
+    if (!existsSync(filename)) return undefined
+    const db = new DatabaseSync(filename, { readOnly: true })
+    try {
+      const table = db
+        .prepare("SELECT table_name FROM collection_registry WHERE collection_id = ?")
+        .get(collection)?.["table_name"]
+      if (typeof table !== "string" || !/^[a-z0-9_]+$/i.test(table)) return undefined
+      const value = db.prepare(`SELECT value FROM "${table}" WHERE key = ?`).get(`s:${key}`)?.[
+        "value"
+      ]
+      return typeof value === "string" ? (JSON.parse(value) as unknown) : undefined
+    } finally {
+      db.close()
+    }
+  })
+
+type Service = "agent-manager" | "workstream-coordinator"
+
+/** The test's services, whose working directory is under its own data root. */
+const processesOf = (place: Place, service: Service) =>
   Effect.try({
     try: () =>
-      processesIn(join(place.dataRoot, "agent-manager")).filter(({ command }) =>
-        command.endsWith("/agent-manager/main.js")
+      processesIn(join(place.dataRoot, service)).filter(({ command }) =>
+        command.endsWith(`/${service}/main.js`)
       ),
-    catch: (cause) => new AppFailed({ action: "list the test's Agent Manager processes", cause })
+    catch: (cause) => new AppFailed({ action: `list the test's ${service} processes`, cause })
   })
+
+export const agentManagersAt = (place: Place) => processesOf(place, "agent-manager")
+export const coordinatorsAt = (place: Place) => processesOf(place, "workstream-coordinator")
 
 /** Ends a process at once, unless it has ended already. */
 const kill = (pid: number) => {
@@ -188,16 +242,17 @@ const kill = (pid: number) => {
  * Then it is killed, so that no test leaves one behind. Run it once the app has
  * quit: an open app starts it again.
  */
-export const stopAgentManager = Effect.fn("stopAgentManager")(function* (place: Place) {
-  const gone = Effect.map(agentManagersAt(place), (found) => found.length === 0)
+const stopService = Effect.fn("stopService")(function* (place: Place, service: Service) {
+  const processes = processesOf(place, service)
+  const gone = Effect.map(processes, (found) => found.length === 0)
   if (yield* gone) return
-  const tokenFile = join(place.dataRoot, "agent-manager", "client-token")
+  const tokenFile = join(place.dataRoot, service, "client-token")
   const stopped = yield* Effect.gen(function* () {
     yield* Effect.gen(function* () {
       // It writes the token once it holds its database, before it listens.
       yield* until(Effect.sync(() => existsSync(tokenFile)))
       // Calls wait for the first connection, while it comes up.
-      const client = yield* connect(place)
+      const client = yield* service === "agent-manager" ? connect(place) : connectCoordinator(place)
       yield* client.Shutdown()
     }).pipe(
       // Its answer can be lost as it stops: whether it exits is what counts.
@@ -208,7 +263,12 @@ export const stopAgentManager = Effect.fn("stopAgentManager")(function* (place: 
   }).pipe(Effect.scoped, Effect.timeoutOption("25 seconds"))
   if (stopped._tag === "Some") return
   // Only processes in the test's own folder, listed just now.
-  for (const { pid } of yield* agentManagersAt(place)) kill(pid)
+  for (const { pid } of yield* processes) kill(pid)
   yield* until(gone).pipe(Effect.timeoutOption("5 seconds"))
-  return yield* new AgentManagerStillRunning({ dataRoot: place.dataRoot })
+  return yield* new ServiceStillRunning({ dataRoot: place.dataRoot, service })
 })
+
+export const stopServices = (place: Place) =>
+  Effect.all([stopService(place, "agent-manager"), stopService(place, "workstream-coordinator")], {
+    concurrency: "unbounded"
+  }).pipe(Effect.asVoid)

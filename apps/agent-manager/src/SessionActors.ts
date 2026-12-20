@@ -1,5 +1,6 @@
 import {
   AgentError,
+  type AgentMode,
   type AgentKind,
   type ConfigId,
   type IdempotencyKey,
@@ -47,6 +48,8 @@ import type {
 } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { McpEndpoint } from "./KunkodoMcp.ts"
+import { McpTokens } from "./McpTokens.ts"
 import { internalError } from "./SessionLog.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
@@ -68,6 +71,8 @@ interface Turn {
 /** A running agent process. */
 interface Agent {
   readonly kind: AgentKind
+  /** The driver's modes, for their names. */
+  readonly modes: ReadonlyArray<AgentMode>
   readonly session: DriverSession
   /** Owns the calls to the driver. See `call`. */
   readonly calls: Scope.Closeable
@@ -91,6 +96,10 @@ interface Agent {
   /** What the manager has to tell the agent with its next prompt. */
   context: string | undefined
 }
+
+/** What the engineer sees a mode called, as the drivers' own notices name it. */
+const modeName = (agent: Agent, mode: string) =>
+  agent.modes.find((offered) => offered.id === mode)?.name ?? mode
 
 interface Pending<Outcome> {
   readonly toolCallId: ToolCallId
@@ -203,7 +212,9 @@ const call = <A, E, R>(
  * clients and events from the agent change the session under its `lock`:
  *
  * - The lock is uninterruptible, so nothing comes between a write, the change
- *   in memory that goes with it, and waking the feed.
+ *   in memory that goes with it, and waking the feed. Creation makes a bounded,
+ *   interruptible Coordinator call while holding the lock to keep the first
+ *   prompt from starting early. The feed wakes as soon as the session commits.
  * - No driver call is made under it, and every one has a time limit, ending the
  *   process included. So a driver that hangs delays a cancel, a close or the
  *   Agent Manager's own stop, and never blocks them.
@@ -225,6 +236,8 @@ export const makeSessionActors = Effect.gen(function* () {
   const drivers = yield* AgentDrivers
   const checkouts = yield* SessionCheckouts
   const settings = yield* SessionSettings
+  const mcpTokens = yield* McpTokens
+  const mcpEndpoint = yield* McpEndpoint
 
   // Never removed from: it is one small record for each session used since
   // the Agent Manager started.
@@ -557,7 +570,7 @@ export const makeSessionActors = Effect.gen(function* () {
               sessionUpdate: "notice",
               severity: "warning",
               title: `${agentName(agent.kind)} did not accept the change`,
-              description: `Asked for mode "${asked.mode}" and model "${asked.model ?? "default"}", it is using mode "${taken.mode}" and model "${taken.model ?? "default"}".`
+              description: `Asked for mode "${modeName(agent, asked.mode)}" and model "${asked.model ?? "default"}", it is using mode "${modeName(agent, taken.mode)}" and model "${taken.model ?? "default"}".`
             })
           }
           return yield* sessions.get(actor.id)
@@ -602,7 +615,7 @@ export const makeSessionActors = Effect.gen(function* () {
         message: `This version of the Agent Manager cannot run a session in a "${session.checkout.raw.type}" checkout.`
       })
     }
-    const open = Effect.fnUntraced(function* (options: OpenOptions) {
+    const open = Effect.fnUntraced(function* (options: Omit<OpenOptions, "kunkodo">) {
       // Also what the last process of this run may have left, or one that could
       // not resume, so that no two agents ever work in the folder at once.
       yield* call(
@@ -612,9 +625,13 @@ export const makeSessionActors = Effect.gen(function* () {
         "What an earlier agent process left running did not end in time."
       )
       yield* locked(actor)(sessions.setRunningAgent(actor.id, kind))
+      // A new token for each process, now that the last one has ended.
+      const token = yield* mcpTokens.issue(actor.id)
       return yield* call(
         { kind, calls },
-        driver.open(options).pipe(Scope.provide(process)),
+        driver
+          .open({ ...options, kunkodo: { url: mcpEndpoint.url, token } })
+          .pipe(Scope.provide(process)),
         settings.startTimeout,
         "The agent did not start in time."
       )
@@ -635,6 +652,7 @@ export const makeSessionActors = Effect.gen(function* () {
     ]
     const agent: Agent = {
       kind,
+      modes: driver.modes,
       session: opened,
       calls,
       config: session.config,
@@ -835,6 +853,15 @@ export const makeSessionActors = Effect.gen(function* () {
     // What it is called after has been done. The next prompt kicks again.
     Effect.ignore({ log: true })
   )
+
+  /** Hold dispatch until creation has made its initial workstream attempt. */
+  const initialize = Effect.fnUntraced(function* <A, E>(
+    sessionId: SessionId,
+    create: Effect.Effect<A, E>
+  ) {
+    const actor = yield* actorOf(sessionId)
+    return yield* create.pipe(Effect.ensuring(kickIfWaiting(actor)), locked(actor))
+  })
 
   // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -1107,5 +1134,15 @@ export const makeSessionActors = Effect.gen(function* () {
   yield* eachOf(sessions.listUnfinished, (actor) => locked(actor)(recoverIfCutOff(actor)))
   yield* eachOf(sessions.listWithUndispatched, kick)
 
-  return { prompt, cancel, close, setConfig, answer, answerQuestion, rename, removeWorktree }
+  return {
+    initialize,
+    prompt,
+    cancel,
+    close,
+    setConfig,
+    answer,
+    answerQuestion,
+    rename,
+    removeWorktree
+  }
 })

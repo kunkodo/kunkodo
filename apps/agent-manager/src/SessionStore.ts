@@ -1,9 +1,12 @@
 import {
   AgentKind,
   Checkout,
+  type CreatedSession,
   DisplayName,
+  IdempotencyKey,
   ProjectId,
   ProjectNotFound,
+  type Prompt,
   type Session,
   SessionClosed,
   SessionConfig,
@@ -15,8 +18,10 @@ import {
   SessionSummary,
   type SessionUpdate,
   type SessionUpdateEnvelope,
+  SessionWorkstreamStart,
   type StoreError,
-  Timestamp
+  Timestamp,
+  type UserMessageId
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -39,6 +44,18 @@ export const NewSession = Schema.Struct({
   config: SessionConfig
 })
 export type NewSession = typeof NewSession.Type
+
+interface InitialMessage {
+  readonly idempotencyKey: IdempotencyKey
+  readonly messageId: UserMessageId
+  readonly prompt: Prompt
+  readonly workstream: SessionWorkstreamStart | null
+}
+
+const CreationRow = Schema.Struct({
+  sessionId: SessionId,
+  workstream: Schema.NullOr(Schema.fromJsonString(SessionWorkstreamStart))
+})
 
 /**
  * What a driver needs to pick a session up again. No field is part of the
@@ -121,18 +138,25 @@ const SummaryRow = Schema.Struct({
   ...SessionRow.fields,
   revision: Schema.Natural,
   pendingPermissions: Schema.Natural,
-  pendingQuestions: Schema.Natural
+  pendingQuestions: Schema.Natural,
+  workstreamStart: Schema.NullOr(Schema.fromJsonString(SessionWorkstreamStart))
 })
 
 const toListed = ({
   revision,
   pendingPermissions,
   pendingQuestions,
+  workstreamStart,
   ...row
 }: typeof SummaryRow.Type) => {
   const listed: ListedSession = {
     revision,
-    session: { ...toSession(row), pendingPermissions, pendingQuestions }
+    session: {
+      ...toSession(row),
+      pendingPermissions,
+      pendingQuestions,
+      ...(workstreamStart === null ? {} : { workstreamStart })
+    }
   }
   return listed
 }
@@ -187,7 +211,16 @@ export class SessionStore extends Context.Service<
      * transaction, as is removing a project, so neither can slip past the
      * other.
      */
-    create(session: NewSession): Effect.Effect<Session, ProjectNotFound | StoreError>
+    create(
+      session: NewSession,
+      first?: InitialMessage
+    ): Effect.Effect<Session, ProjectNotFound | StoreError>
+    /** The original session for a creation key and the outcome of its Coordinator write. */
+    findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
+    setWorkstreamStart(
+      sessionId: SessionId,
+      workstream: SessionWorkstreamStart
+    ): Effect.Effect<void, StoreError>
     get(sessionId: SessionId): Effect.Effect<Session, SessionNotFound | StoreError>
     /**
      * Every session, or one project's, oldest first. Closed ones included.
@@ -386,6 +419,38 @@ export class SessionStore extends Context.Service<
         execute: (id) => sql`SELECT ${columns} FROM sessions WHERE id = ${id}`
       })
 
+      const insertCreation = SqlSchema.void({
+        Request: Schema.Struct({ ...CreationRow.fields, key: IdempotencyKey }),
+        execute: ({ sessionId, workstream, key }) =>
+          sql`
+            INSERT INTO session_creations (idempotency_key, session_id, workstream_start)
+            VALUES (${key}, ${sessionId}, ${workstream})
+          `
+      })
+
+      const findCreationRow = SqlSchema.findOneOption({
+        Request: IdempotencyKey,
+        Result: CreationRow,
+        execute: (key) =>
+          sql`
+            SELECT session_id AS "sessionId", workstream_start AS workstream
+            FROM session_creations WHERE idempotency_key = ${key}
+          `
+      })
+
+      const updateWorkstreamStart = SqlSchema.void({
+        Request: CreationRow,
+        execute: ({ sessionId, workstream }) =>
+          sql`UPDATE session_creations SET workstream_start = ${workstream}
+              WHERE session_id = ${sessionId}`
+      })
+
+      // The session's summary changed: the list feed sends it again.
+      const touchRevision = SqlSchema.void({
+        Request: SessionId,
+        execute: (id) => sql`UPDATE sessions SET revision = ${nextRevision(sql)} WHERE id = ${id}`
+      })
+
       const findAll = SqlSchema.findAll({
         Request: Schema.Void,
         Result: Schema.Unknown,
@@ -531,7 +596,9 @@ export class SessionStore extends Context.Service<
               (SELECT COUNT(*) FROM permission_requests p
                WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions",
               (SELECT COUNT(*) FROM question_requests q
-               WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions"
+               WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions",
+              (SELECT c.workstream_start FROM session_creations c
+               WHERE c.session_id = sessions.id) AS "workstreamStart"
             FROM sessions
             WHERE revision > ${afterRevision}
             ORDER BY revision
@@ -569,7 +636,7 @@ export class SessionStore extends Context.Service<
       })
 
       const create = Effect.fn("SessionStore.create")(
-        function* (input: NewSession) {
+        function* (input: NewSession, first?: InitialMessage) {
           // Read once, so that the project checked is the one inserted.
           const { projectId } = input
           const project = yield* findLiveProject(projectId)
@@ -589,10 +656,41 @@ export class SessionStore extends Context.Service<
             updatedAt: now
             // An insert that succeeds returns its row.
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
-          return toSession(inserted)
+          if (first === undefined) return toSession(inserted)
+          const envelope = yield* log
+            .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
+            .pipe(Effect.catchTag("SessionNotFound", Effect.die))
+          yield* insertCreation({
+            key: first.idempotencyKey,
+            sessionId: input.id,
+            workstream: first.workstream
+          })
+          return toSession({ ...inserted, headCursor: envelope.cursor })
         },
         committed,
         Effect.catchTags(storeFailures("SessionStore.create"))
+      )
+
+      const findCreation = Effect.fn("SessionStore.findCreation")(
+        function* (key: IdempotencyKey) {
+          const row = yield* findCreationRow(key)
+          if (Option.isNone(row)) return Option.none<CreatedSession>()
+          const { sessionId, workstream } = row.value
+          const session = yield* load(sessionId).pipe(
+            Effect.catchTag("SessionNotFound", Effect.die)
+          )
+          return Option.some(workstream === null ? session : { ...session, workstream })
+        },
+        Effect.catchTags(storeFailures("SessionStore.findCreation"))
+      )
+
+      const setWorkstreamStart = Effect.fn("SessionStore.setWorkstreamStart")(
+        function* (sessionId: SessionId, workstream: SessionWorkstreamStart) {
+          yield* updateWorkstreamStart({ sessionId, workstream })
+          yield* touchRevision(sessionId)
+        },
+        committed,
+        Effect.catchTags(storeFailures("SessionStore.setWorkstreamStart"))
       )
 
       const get = Effect.fn("SessionStore.get")(
@@ -813,6 +911,8 @@ export class SessionStore extends Context.Service<
 
       return SessionStore.of({
         create,
+        findCreation,
+        setWorkstreamStart,
         get,
         list,
         setConfig,

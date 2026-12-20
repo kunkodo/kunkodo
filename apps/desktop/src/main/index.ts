@@ -1,5 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { ensurePrivateDirectorySync } from "@kunkodo/data-directory"
+import coordinatorPackage from "@kunkodo/workstream-coordinator/package.json" with { type: "json" }
 import agentManagerPackage from "@kunkodo/agent-manager/package.json" with { type: "json" }
 import { exposeElectronSQLitePersistence } from "@tanstack/electron-db-sqlite-persistence/main"
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect"
@@ -21,7 +22,7 @@ import { existsSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
 import { channels, isAppPage } from "../shared/channels.ts"
-import { agentManagerUrlArgument } from "../shared/PreloadApi.ts"
+import { agentManagerUrlArgument, coordinatorUrlArgument } from "../shared/PreloadApi.ts"
 import { AgentManagerProbe } from "./AgentManagerProbe.ts"
 import { AgentManagerProcess } from "./AgentManagerProcess.ts"
 import { menuTemplate } from "./AppMenu.ts"
@@ -39,13 +40,12 @@ import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
 import { agentManagerPath, runShellWith, ShellProcesses } from "./LoginShellPath.ts"
 import { noticesFor } from "./Notices.ts"
 import { debuggingSwitchesToDrop } from "./RemoteDebugging.ts"
-import { Supervisor } from "./Supervisor.ts"
+import { CoordinatorSupervisor, Supervisor } from "./Supervisor.ts"
 import { TokenFile } from "./TokenFile.ts"
 
 // The desktop app's main process: only what needs Node or the operating system
-// (client decision 0002). The page is the Agent Manager's only client; this
-// starts the Agent Manager, serves the page, hands it the token, keeps its
-// SQLite store, and shows notifications and the badge when it asks.
+// (client decision 0002). This starts the two local services, serves the page,
+// gives it their tokens, keeps the cache, and shows notifications and the badge.
 
 app.setName("Kunkodo")
 
@@ -53,15 +53,20 @@ app.setName("Kunkodo")
 for (const name of debuggingSwitchesToDrop(app.isPackaged, process.env))
   app.commandLine.removeSwitch(name)
 
-// The built Agent Manager, copied beside this file by the build. In a package
-// (`electron-builder.config.ts`) it is unpacked beside the archive, since
-// Node cannot run it from inside.
-const program = unpacked(join(import.meta.dirname, "../agent-manager/main.js"))
+// The built servers are copied beside this file, and unpacked beside app.asar.
 const facts = {
   packaged: app.isPackaged,
-  program,
+  program: unpacked(join(import.meta.dirname, "../agent-manager/main.js")),
   bundledVersion: agentManagerPackage.version
 }
+const coordinatorConfig = DesktopConfig.layer(
+  {
+    packaged: app.isPackaged,
+    program: unpacked(join(import.meta.dirname, "../workstream-coordinator/main.js")),
+    bundledVersion: coordinatorPackage.version
+  },
+  "workstream-coordinator"
+)
 
 /** The account's shell, from the system's user database; none if it cannot be read. */
 const accountShell = (): string | undefined => {
@@ -94,7 +99,7 @@ const agentManagerPathOf =
       })
     : undefined
 
-const runtime = ManagedRuntime.make(
+const supervisorLayer = (path?: typeof agentManagerPathOf) =>
   Supervisor.layer.pipe(
     Layer.provide([
       AgentManagerProbe.layer,
@@ -103,15 +108,26 @@ const runtime = ManagedRuntime.make(
         environment: process.env,
         platform: process.platform,
         bash: existsSync("/bin/bash") ? "/bin/bash" : undefined,
-        path: agentManagerPathOf
+        path
       }),
       TokenFile.layer
     ]),
-    Layer.provide(NodeFileSystem.layer),
-    Layer.provideMerge(DesktopConfig.layer(facts))
+    Layer.provide(NodeFileSystem.layer)
+  )
+
+const runtime = ManagedRuntime.make(
+  Layer.merge(
+    supervisorLayer(agentManagerPathOf).pipe(Layer.provideMerge(DesktopConfig.layer(facts))),
+    CoordinatorSupervisor.layer.pipe(
+      // These layers use the same implementation with another endpoint, token
+      // directory, and process. Keep their memoized instances independent.
+      Layer.provide(supervisorLayer().pipe(Layer.provide(coordinatorConfig), Layer.fresh))
+    )
   )
 )
 const config = runtime.runSync(DesktopConfig)
+const supervisor = runtime.runSync(Supervisor)
+const coordinator = runtime.runSync(CoordinatorSupervisor)
 
 // Electron's own data goes in the app's folder of the data root, next to the
 // Agent Manager's, and follows KUNKODO_DATA_DIR with it. It holds the cached
@@ -163,7 +179,10 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      additionalArguments: [`${agentManagerUrlArgument}${config.url}`]
+      additionalArguments: [
+        `${agentManagerUrlArgument}${config.url}`,
+        `${coordinatorUrlArgument}http://127.0.0.1:${config.coordinatorPort}`
+      ]
     }
   })
   window = created
@@ -183,8 +202,6 @@ function createWindow(): void {
   void created.loadURL(appUrl)
 }
 
-const supervisor = runtime.runSync(Supervisor)
-
 /** Every change of the Agent Manager's status, to the page. */
 supervisor.status.subscribe(() => {
   if (window !== undefined && !window.isDestroyed()) {
@@ -192,8 +209,17 @@ supervisor.status.subscribe(() => {
   }
 })
 
+coordinator.status.subscribe(() => {
+  if (window !== undefined && !window.isDestroyed()) {
+    window.webContents.send(channels.coordinatorStatusChanged, coordinator.status.getSnapshot())
+  }
+})
+
 /** The one way to start the Agent Manager again: the menu's, and the page's Start. */
 const startAgentManager = () => runtime.runPromise(supervisor.start)
+
+/** The page's Start for the Workstream Coordinator, after it failed. */
+const startCoordinator = () => runtime.runPromise(coordinator.start)
 
 const setMenu = () =>
   Menu.setApplicationMenu(
@@ -254,7 +280,10 @@ if (!app.requestSingleInstanceLock()) {
     const unregister = registerDesktopIpc(ipcMain, {
       clientToken: () => runtime.runPromise(Effect.map(supervisor.token, Redacted.value)),
       status: () => supervisor.status.getSnapshot(),
+      coordinatorToken: () => runtime.runPromise(Effect.map(coordinator.token, Redacted.value)),
+      coordinatorStatus: () => coordinator.status.getSnapshot(),
       startAgentManager,
+      startCoordinator,
       notify: noticesFor({
         windowFocused: () =>
           window !== undefined && !window.isDestroyed() && window.isVisible() && window.isFocused(),
@@ -291,15 +320,16 @@ if (!app.requestSingleInstanceLock()) {
 
     setMenu()
     createWindow()
-    // Look for the Agent Manager at once, before the page asks. What goes
-    // wrong is in the status, which the page shows.
+    // Start checking both services before the page asks. Sessions can come
+    // up independently while the Coordinator is slow or unavailable.
+    runtime.runPromise(coordinator.token).catch(() => undefined)
     runtime.runPromise(supervisor.token).catch(() => undefined)
 
     app.on("activate", show)
     app.on("before-quit", () => {
       quitting = true
     })
-    // The Agent Manager keeps running, with its agents (client decision 0002).
+    // Both services keep running, including any active agents.
     app.on("will-quit", () => {
       unregister()
       unexpose()

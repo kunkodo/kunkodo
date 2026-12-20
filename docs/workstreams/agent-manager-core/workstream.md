@@ -60,13 +60,16 @@ Reported: both agents work with Effect's MCP server (0016).
 
 Left to later epics:
 
-- The packaged desktop app needs a URL scheme of its own before it can connect
-  (0015).
-- The browser page still takes its Coordinator from a `?coordinator=` parameter.
-  That has to go before it connects there, or a link could choose it.
+- ~~The packaged desktop app needs a URL scheme of its own before it can connect
+  (0015).~~ Done in client 0014: `kunkodo://app`.
+- ~~The browser page still takes its Coordinator from a `?coordinator=`
+  parameter.~~ Done in client 0002: the parameter went with the page's bundle.
 - Joining the pieces of a streamed message in the stored transcript, which 0021
-  asked for (0013).
-- Remote access, and protection from other users of the same machine (0015).
+  asked for (0013): moved to the client's backlog ("Joining streamed pieces on
+  the server"). The client joins them for now (client 0001, 0013).
+- Remote access (0015). ~~Protection from other users of the same machine.~~
+  Done in client 0004 and 0012: a token in a file only its user can read, proven
+  without sending it.
 - **Starting a worktree from the remote.** An option when a session is created:
   a fresh fetch of the remote's branch instead of what is checked out locally,
   so that nobody has to keep their own checkout up to date (0014). To decide:
@@ -74,11 +77,10 @@ Left to later epics:
 - **Cleaning up worktrees.** Removing one safely is there, and never loses work.
   Missing are a policy for when it happens by itself, and a way to deal with
   those that a crash left (0014).
-- **Questions from the agent,** for both agents. They come first, as they work
-  much like permission requests (0017, 0018).
+- ~~**Questions from the agent,** for both agents.~~ Done in client 0011.
 - **Subagents,** for both agents at once, and not only within a turn (0019).
 - **Goals, background work and scheduled work,** for both agents (0017, 0018).
-- A default mode of the engineer's own choice (0019).
+- ~~A default mode of the engineer's own choice (0019).~~ Done in client 0009.
 - **`opusplan`,** Claude Code's setting that plans with Opus and works with
   Sonnet. It is refused for now. Claude Code reports Sonnet throughout, and the
   session would save that over the choice. It needs the choice kept apart from
@@ -89,6 +91,12 @@ Handed over from epic 0:
 - ~~Check whether the Agent SDK starts the CLI in bare mode.~~ Done in 0004.
 - ~~Check Claude Code and Codex against Effect's MCP server (0021).~~ Both
   work: 0016.
-- From the stack spike (0016): when killing a process tree, check each pid
-  against its start time before sending SIGKILL; emit a session's terminal event
-  and remove it from the session map in the same step.
+- From the stack spike (0016):
+  - ~~When killing a process tree, check each pid against its start time before
+    sending SIGKILL.~~ Done in 0017: a process is signalled only when proven
+    ours in a reading right before each signal, by pid and start time among
+    others (`endProcesses` in `apps/agent-manager/src/drivers/AgentProcess.ts`).
+  - ~~Emit a session's terminal event and remove it from the session map in the
+    same step.~~ Designed out in 0013: a session's actor is never removed from
+    the map, and closing and a turn's end run under the actor's lock
+    (`apps/agent-manager/src/SessionActors.ts`).

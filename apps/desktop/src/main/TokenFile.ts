@@ -8,7 +8,7 @@ import { Context, Effect, FileSystem, Layer, type Redacted } from "effect"
 import { DesktopConfig } from "./DesktopConfig.ts"
 
 /**
- * The client token in the Agent Manager's data directory, read as any client
+ * The client token in the service's data directory, read as any client
  * reads it (`readClientToken`): never through a link, never from a file that
  * others can read. It is read again each time, since it changes when the
  * Agent Manager starts with a missing or exposed one.
@@ -22,12 +22,10 @@ export class TokenFile extends Context.Service<
   static readonly layerNoDeps = Layer.effect(
     TokenFile,
     Effect.gen(function* () {
-      const { agentManagerDir } = yield* DesktopConfig
+      const { serviceDir } = yield* DesktopConfig
       const fs = yield* FileSystem.FileSystem
       return TokenFile.of({
-        read: readClientToken(agentManagerDir).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs)
-        )
+        read: readClientToken(serviceDir).pipe(Effect.provideService(FileSystem.FileSystem, fs))
       })
     })
   )

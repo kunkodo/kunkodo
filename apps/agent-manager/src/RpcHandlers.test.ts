@@ -17,7 +17,7 @@ import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { Git } from "./Git.ts"
 import { Repositories } from "./Repositories.ts"
-import { HideDefects, maxPageSize, RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
+import { maxPageSize, RpcHandlersLive, ServerRpcs } from "./RpcHandlers.ts"
 import { isolatedGit, seedRepository, tempFolder, writeFile } from "./test/TestGit.ts"
 import {
   asks,
@@ -31,13 +31,13 @@ import {
   text
 } from "./test/TestManager.ts"
 import { refuse, seedProject } from "./test/TestStores.ts"
-import { Shutdown } from "./Shutdown.ts"
+import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { UpdateLog } from "./UpdateLog.ts"
 
 // The real handlers, manager and stores, with a fake agent and fake worktrees.
 const TestHandlers = RpcHandlersLive.pipe(
-  Layer.provideMerge(HideDefects.layer),
-  Layer.provideMerge(Shutdown.layer),
+  Layer.provideMerge(HideDefects.layer("Agent Manager")),
+  Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
   Layer.provideMerge(TestManager)

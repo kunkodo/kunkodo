@@ -1,7 +1,7 @@
 import type { CanUseTool, SDKUserMessage, Query } from "@anthropic-ai/claude-agent-sdk"
 import { assert, it } from "@effect/vitest"
 import { AgentError, SessionId, UserMessageId, type AgentStatus } from "@kunkodo/protocol"
-import { Effect, Exit, Fiber, type Schema, type Scope, Stream } from "effect"
+import { Effect, Exit, Fiber, Redacted, type Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
@@ -20,7 +20,8 @@ const turn: DriverTurn = {
   context: "restarted"
 }
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
-const openOptions = { sessionId, cwd: "/repo", config: { mode: "default" } }
+const kunkodo = { url: "http://127.0.0.1:7420/mcp", token: Redacted.make("session-token") }
+const openOptions = { sessionId, cwd: "/repo", config: { mode: "default" }, kunkodo }
 const status = {
   found: true,
   version: "2.1.346",
@@ -120,11 +121,17 @@ class TestSdk implements ClaudeSdk {
         this.calls.push(model ?? "default")
         return this.setModel()
       },
+      mcpServerStatus: async () => {
+        this.calls.push("mcpServerStatus")
+        return (this.mcpStatuses.shift() ?? []) as never
+      },
       close: () => {
         this.calls.push("close")
       }
     }
   }
+  /** What the CLI answers when asked about its MCP servers, once each. */
+  mcpStatuses: Array<ReadonlyArray<{ name: string; status: string }>> = []
   /** Runs the driver's hook for a prompt, as the CLI does before a turn. */
   hook(input: { session_id?: string; permission_mode?: string } = {}) {
     const hook = this.options.hooks?.UserPromptSubmit?.[0]?.hooks[0]
@@ -241,7 +248,7 @@ test("lists the modes it takes, and says which of them loosen permissions", (_, 
       // allow a call in every mode that asks (decision 0017).
       assert.notMatch(description, /\b(each|every|always|nothing|anything)\b/i, id)
     }
-    for (const id of ["default", "acceptEdits", "dontAsk"]) {
+    for (const id of ["default", "acceptEdits", "plan", "dontAsk"]) {
       const mode = driver.modes.find((offered) => offered.id === id)
       assert.match(mode?.description ?? "", /[Yy]our own Claude Code rules (and|or) hooks/, id)
     }
@@ -788,6 +795,22 @@ const noticed = (events: ReadonlyArray<DriverEvent>) =>
   events.flatMap((e) =>
     e.type === "update" && e.update.sessionUpdate === "notice" ? [e.update.title] : []
   )
+/** Notices whole, as the engineer reads them. */
+const noticeTexts = (events: ReadonlyArray<DriverEvent>) =>
+  events.flatMap((e) =>
+    e.type === "update" && e.update.sessionUpdate === "notice"
+      ? [{ title: e.update.title, description: e.update.description }]
+      : []
+  )
+/** What the engineer sees each mode called: never the id. */
+const named: Record<string, string> = {
+  default: "Ask",
+  acceptEdits: "Accept edits",
+  plan: "Plan",
+  dontAsk: "Don't ask",
+  auto: "Auto",
+  bypassPermissions: "Full access"
+}
 
 test("takes the modes that ask nobody when the user chooses them", (sdk, driver) =>
   Effect.gen(function* () {
@@ -830,7 +853,7 @@ test("a mode that asks nobody is undone when the user did not choose it", (sdk, 
           assert.deepStrictEqual(sdk.calls, [from], which)
           assert.deepStrictEqual(configs(events), [], which)
           assert.deepStrictEqual(noticed(events), [
-            `Claude Code switched to the permission mode "${mode}", which you did not choose. It is back in "${from}".`
+            `Claude Code switched to the permission mode "${named[mode]}", which you did not choose. It is back in "${named[from]}".`
           ])
         }
   }))
@@ -1014,9 +1037,22 @@ test("a plan's mode is asked for once the CLI has left plan mode", (sdk, driver)
 
 test("stays in the mode that asks when a plan's other one is ruled out, and says so", (sdk, driver) =>
   Effect.gen(function* () {
-    for (const [mode, title] of [
-      ["auto", 'The mode "auto" is not available here'],
-      ["bypassPermissions", "Full access is not available here"]
+    for (const [mode, title, why] of [
+      [
+        "auto",
+        'The mode "Auto" is not available here',
+        'Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
+      ],
+      [
+        "bypassPermissions",
+        "Full access is not available here",
+        "Claude Code does not allow full access here. Its settings or your organization rule it out."
+      ],
+      [
+        "acceptEdits",
+        'The mode "Accept edits" is not available here',
+        'Claude Code did not take the mode "Accept edits".'
+      ]
     ] as const) {
       const session = yield* openIn(driver, "bypassPermissions")
       yield* session.setConfig({ mode: "plan" })
@@ -1028,8 +1064,13 @@ test("stays in the mode that asks when a plan's other one is ruled out, and says
       yield* settle
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
-      assert.deepStrictEqual([configs(events), noticed(events)], [["default"], [title]])
-      assert.match(JSON.stringify(events), /asks before each edit and command instead/)
+      assert.deepStrictEqual(
+        [configs(events), noticeTexts(events)],
+        [
+          ["default"],
+          [{ title, description: `Claude asks before each edit and command instead. ${why}` }]
+        ]
+      )
       assert.ok(!JSON.stringify(events).includes("Cannot set"))
       refusing(sdk, {})
     }
@@ -1080,7 +1121,10 @@ test("approving a plan into one mode allows no other", (sdk, driver) =>
       sdk.output.enqueue(ok)
       const events = yield* untilEnd(session)
       assert.strictEqual(configs(events).at(-1) ?? "plan", kept)
-      assert.match(noticed(events).join(), new RegExp(`"${then}", which you did not.*"${kept}"`))
+      assert.match(
+        noticed(events).join(),
+        new RegExp(`"${named[then]}", which you did not.*"${named[kept]}"`)
+      )
     }
   }))
 
@@ -1266,7 +1310,7 @@ test("a plan's mode that is dropped while the CLI is asked for it is undone", (s
       }
       assert.ok(!configs(events).includes("auto"), how)
       assert.ok(left.includes("default"), how)
-      assert.match(noticed(events).join(), /"auto", which you did not choose/)
+      assert.match(noticed(events).join(), /"Auto", which you did not choose/)
     }
   }))
 
@@ -1619,7 +1663,7 @@ test("a turn that ends with a change of the mode on its way retires the process"
           const events = yield* endBy(how, sdk, session, seen)
           assert.deepStrictEqual(types(events).slice(-2), ["retired", "turn_ended"], which)
           assert.strictEqual(configs(events).at(-1), "default", which)
-          const said = `Claude Code did not confirm the mode "${mode}"`
+          const said = `Claude Code did not confirm the mode "${named[mode]}"`
           assert.strictEqual(noticed(events).includes(said), by === "plan", which)
           const after: DriverEvent[] = []
           if (choosing && how !== "by a crash") {
@@ -1776,7 +1820,13 @@ test("a plan's mode that is refused before the CLI says it left the plan", (sdk,
     assert.deepStrictEqual(sdk.calls, ["auto", "default"])
     assert.deepStrictEqual(configs(seen), ["default"])
     // Claude has not switched to plan mode by itself.
-    assert.deepStrictEqual(noticed(seen), ['The mode "auto" is not available here'])
+    assert.deepStrictEqual(noticeTexts(seen), [
+      {
+        title: 'The mode "Auto" is not available here',
+        description:
+          'Claude asks before each edit and command instead. Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
+      }
+    ])
   }))
 
 test("a refusal of default changes nothing when the CLI has said that it is there", (sdk, driver) =>
@@ -1804,8 +1854,17 @@ test("a process that does not confirm the mode after an approval is given up", (
       yield* TestClock.adjust("15 seconds")
       const { events } = yield* untilFailure(plan.session)
       assert.deepStrictEqual(
-        [configs(events), noticed(events)],
-        [["default"], ['Claude Code did not confirm the mode "default"']],
+        [configs(events), noticeTexts(events)],
+        [
+          ["default"],
+          [
+            {
+              title: 'Claude Code did not confirm the mode "Ask"',
+              description:
+                'The session goes on in "Ask", where Claude asks before each edit and command. Its next turn runs in a new process.'
+            }
+          ]
+        ],
         how
       )
       partialDeepStrictEqual(events.at(-1), { type: "turn_ended", stopReason: "error" })
@@ -1902,7 +1961,7 @@ test("says so too when the CLI's answer cannot be relied on", (sdk, driver) =>
       const { events } = yield* untilFailure(session)
       assert.deepStrictEqual(
         [configs(events), noticed(events)],
-        [["default"], ['Claude Code did not confirm the mode "auto"']],
+        [["default"], ['Claude Code did not confirm the mode "Auto"']],
         how
       )
       sdk.said = said
@@ -1979,7 +2038,7 @@ test("when a plan's mode is not to be had, the session really is in default", (s
         assert.deepStrictEqual([cli.mode, configs(events).at(-1)], ["default", "default"])
         const said = noticed(events).join("\n")
         assert.match(said, /not available here/)
-        assert.match(said, /"dontAsk", which you did not choose\. It is back in "default"/)
+        assert.match(said, /"Don't ask", which you did not choose\. It is back in "Ask"/)
       }
     // It does not go back, so it is given up.
     const { session, approve, report, result } = yield* planning(sdk, driver)
@@ -2004,7 +2063,7 @@ test("says that a plan's mode was not confirmed before it gives the process up",
       const { events } = yield* untilFailure(session)
       assert.deepStrictEqual(
         [configs(events), noticed(events)],
-        [["default"], [`Claude Code did not confirm the mode "${mode}"`]]
+        [["default"], [`Claude Code did not confirm the mode "${named[mode]}"`]]
       )
       assert.deepStrictEqual(types(events).slice(-3), ["update", "retired", "turn_ended"])
     }
@@ -2051,6 +2110,156 @@ test("turns off goals, subagents, background and scheduled work", (sdk, driver) 
     ])
     assert.strictEqual(sdk.options.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1")
     assert.strictEqual(sdk.options.askWhenAutoModeCannotCheck, true)
+  }))
+
+test("gives Claude Kunkodo's MCP server and allows its reads, in this process alone", (sdk, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(openOptions)
+    assert.deepStrictEqual(sdk.options.mcpServers, {
+      kunkodo: {
+        type: "http",
+        url: kunkodo.url,
+        headers: { "x-kunkodo-agent-token": "session-token" },
+        alwaysLoad: true,
+        timeout: 60_000
+      }
+    })
+    assert.deepStrictEqual(sdk.options.allowedTools, [
+      "mcp__kunkodo__list_workstreams",
+      "mcp__kunkodo__get_workstream",
+      "mcp__kunkodo__get_session_workstream"
+    ])
+    // The engineer's own servers load as before: nothing is made strict, and
+    // no settings file is named.
+    assert.strictEqual(sdk.options.strictMcpConfig, undefined)
+    assert.strictEqual(sdk.options.settings, undefined)
+    assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
+  }))
+
+for (const [said, shown] of [
+  [{ name: "kunkodo", status: "failed", error: "secret detail" }, /could not connect.*it failed/],
+  [{ name: "kunkodo", status: "needs-auth" }, /asked for a login/],
+  [undefined, /did not load/]
+] as const)
+  test(`shows the engineer that Kunkodo's MCP server is ${said?.status ?? "missing"}, once`, (sdk, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      const init = {
+        type: "system",
+        subtype: "init",
+        permissionMode: "default",
+        mcp_servers: [{ name: "theirs", status: "connected" }, ...(said ? [said] : [])],
+        user_message_uuid: messageId
+      }
+      sdk.output.enqueue(init)
+      sdk.output.enqueue(init)
+      sdk.output.enqueue(ok)
+      const notices = (yield* untilEnd(session)).flatMap((event) =>
+        event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
+      )
+      assert.strictEqual(notices.length, 1)
+      assert.strictEqual(notices[0]?.title, "Kunkodo's tools are not available to Claude")
+      assert.match(notices[0]?.description ?? "", shown)
+      assert.notMatch(notices[0]?.description ?? "", /secret/)
+    }))
+
+test("asks the engineer about a Kunkodo write in Kunkodo's own words", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    const answer = yield* asked(
+      sdk,
+      { title: "Claude wants to use write_note" },
+      "mcp__kunkodo__write_note",
+      { workstreamId: "w", text: "Found the bug" }
+    )
+    const found = yield* Stream.runHead(
+      Stream.filter(session.events, (e) => e.type === "permission_requested")
+    )
+    if (found._tag !== "Some" || found.value.type !== "permission_requested")
+      return assert.fail("not asked")
+    assert.strictEqual(found.value.title, "Write a note in this session's workstream?")
+    assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
+    yield* found.value.answer({ outcome: "selected", optionId: "allow_once" })
+    partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "allow" })
+  }))
+
+for (const [later, shown] of [
+  ["failed", /could not connect.*it failed/],
+  ["pending", /did not connect .* in time/]
+] as const)
+  test(`asks again about a pending Kunkodo MCP server, and shows it ${later}`, (sdk, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      yield* session.startTurn(turn)
+      sdk.mcpStatuses = [
+        [{ name: "kunkodo", status: "pending" }],
+        ...Array.from({ length: 10 }, () => [{ name: "kunkodo", status: later }])
+      ]
+      sdk.output.enqueue({
+        type: "system",
+        subtype: "init",
+        permissionMode: "default",
+        mcp_servers: [{ name: "kunkodo", status: "pending" }],
+        user_message_uuid: messageId
+      })
+      for (let i = 0; i < 6; i++) {
+        yield* settle
+        yield* TestClock.adjust("2 seconds")
+      }
+      yield* settle
+      sdk.output.enqueue(ok)
+      const notices = (yield* untilEnd(session)).flatMap((event) =>
+        event.type === "update" && event.update.sessionUpdate === "notice" ? [event.update] : []
+      )
+      assert.strictEqual(notices.length, 1)
+      assert.match(notices[0]?.description ?? "", shown)
+      // Bounded: a few questions, and none after the answer or the window.
+      const asked = sdk.calls.filter((call) => call === "mcpServerStatus").length
+      assert.strictEqual(asked, later === "failed" ? 2 : 5)
+    }))
+
+test("asks no more once a pending Kunkodo MCP server has connected", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.mcpStatuses = [[{ name: "kunkodo", status: "connected" }]]
+    sdk.output.enqueue({
+      type: "system",
+      subtype: "init",
+      permissionMode: "default",
+      mcp_servers: [{ name: "kunkodo", status: "pending" }],
+      user_message_uuid: messageId
+    })
+    for (let i = 0; i < 6; i++) {
+      yield* settle
+      yield* TestClock.adjust("2 seconds")
+    }
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.ok(
+      !events.some((event) => event.type === "update" && event.update.sessionUpdate === "notice")
+    )
+    assert.strictEqual(sdk.calls.filter((call) => call === "mcpServerStatus").length, 1)
+  }))
+
+test("says nothing of Kunkodo's MCP server when it connected", (sdk, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn(turn)
+    sdk.output.enqueue({
+      type: "system",
+      subtype: "init",
+      permissionMode: "default",
+      mcp_servers: [{ name: "kunkodo", status: "connected" }],
+      user_message_uuid: messageId
+    })
+    sdk.output.enqueue(ok)
+    const events = yield* untilEnd(session)
+    assert.ok(
+      !events.some((event) => event.type === "update" && event.update.sessionUpdate === "notice")
+    )
   }))
 
 test("a call that the classifier refused does not read as running", (sdk, driver) =>
@@ -2205,7 +2414,13 @@ test("a mode that is not offered is set back, with a notice", (sdk, driver) =>
       { type: "turn_ended", stopReason: "end_turn" }
     ])
     assert.strictEqual(events.length, 2)
-    assert.match(JSON.stringify(events[0]), /back in .*acceptEdits/)
+    assert.deepStrictEqual(noticeTexts(events), [
+      {
+        title:
+          'Claude Code switched to the permission mode "Auto", which you did not choose. It is back in "Accept edits".',
+        description: undefined
+      }
+    ])
     assert.ok(sdk.calls.includes("acceptEdits"))
   }))
 

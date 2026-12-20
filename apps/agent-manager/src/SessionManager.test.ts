@@ -1,15 +1,18 @@
-import { assert, layer } from "@effect/vitest"
+import { NodeServices } from "@effect/platform-node"
+import { assert, it as test, layer } from "@effect/vitest"
 import {
   AgentError,
   InvalidConfigOption,
   WorktreeError,
-  WorktreeHasUncommittedChanges
+  WorktreeHasUncommittedChanges,
+  WorkstreamId
 } from "@kunkodo/protocol"
-import { Clock, Deferred, Duration, Effect, Fiber, References, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Fiber, Logger, References, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
+import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -17,6 +20,8 @@ import { fallbackKeptFor, modelsKeptFor, SessionManager, statusKeptFor } from ".
 import {
   asks,
   ended,
+  logged,
+  managerAt,
   newSession,
   quiet,
   startTurn,
@@ -24,9 +29,164 @@ import {
   text,
   transcript
 } from "./test/TestManager.ts"
-import { allow, interleaved, refuse, seedProject } from "./test/TestStores.ts"
+import { allow, interleaved, refuse, seedProject, tempDataDir } from "./test/TestStores.ts"
+
+test.effect(
+  "publishes a session before its workstream attempt finishes and dispatches its first prompt once",
+  () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const attached = {
+        type: "attached",
+        workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
+        cursor: 2
+      } as const
+      const checking = yield* Deferred.make<void>()
+      const proceed = yield* Deferred.make<void>()
+      let writes = 0
+      const coordinator = fakeCoordinator((_id, _choice, title) =>
+        Effect.gen(function* () {
+          writes++
+          assert.strictEqual(title, "a".repeat(199))
+          yield* Deferred.succeed(checking, undefined)
+          yield* Deferred.await(proceed)
+          return attached
+        })
+      )
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const project = yield* seedProject()
+        const prompt = text(`\r\n  \t\n  ${"a".repeat(199)}😀\r\nDetails`)
+        const input = {
+          agent: "claude",
+          projectId: project.id,
+          title: "Ignored legacy title",
+          firstPrompt: { prompt, idempotencyKey: "creation", workstream: { type: "new" } }
+        } as const
+        const caughtUp = yield* Deferred.make<void>()
+        const list = yield* manager.listUpdates().pipe(
+          Stream.tap((update) =>
+            update.type === "caught_up" ? Deferred.succeed(caughtUp, undefined) : Effect.void
+          ),
+          Stream.filter((update) => update.type === "session"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild
+        )
+        yield* Deferred.await(caughtUp)
+        const creator = yield* Effect.forkChild(manager.create(input))
+        yield* Deferred.await(checking)
+        const [listed] = yield* Fiber.join(list)
+        assert(listed?.type === "session")
+        const committed = listed.session
+        assert.strictEqual(committed.title, "a".repeat(199))
+        assert.strictEqual(committed.headCursor, 1)
+        // The list says the attempt is not known yet, never that there is none.
+        assert.deepStrictEqual(committed.workstreamStart, { type: "failed", reason: "unconfirmed" })
+        const { updates } = yield* manager.readUpdates(committed.id, { limit: 10 })
+        const first = updates[0]?.update
+        assert(first?.sessionUpdate === "user_message")
+        assert.deepStrictEqual(first.content, prompt)
+        assert.strictEqual(driver.opens.length, 0)
+
+        const retry = yield* Effect.forkChild(
+          manager.create({
+            ...input,
+            firstPrompt: {
+              ...input.firstPrompt,
+              prompt: text("Different"),
+              workstream: { type: "none" }
+            }
+          })
+        )
+        yield* Deferred.succeed(proceed, undefined)
+        assert.deepStrictEqual((yield* Fiber.join(creator)).workstream, attached)
+        const repeated = yield* Fiber.join(retry)
+        assert.strictEqual(repeated.id, committed.id)
+        assert.deepStrictEqual(repeated.workstream, attached)
+        assert.strictEqual(writes, 1)
+        // Its summary is sent again with the outcome.
+        const relisted = yield* manager.listUpdates().pipe(
+          Stream.takeUntil((update) => update.type === "caught_up"),
+          Stream.filter((update) => update.type === "session"),
+          Stream.runCollect
+        )
+        const [again] = relisted
+        assert(again?.type === "session")
+        assert.deepStrictEqual(again.session.workstreamStart, attached)
+        assert.isAbove(again.revision, listed.revision)
+
+        const agent = yield* driver.nextSession
+        assert.deepStrictEqual((yield* agent.nextTurn).prompt, prompt)
+        const duplicate = yield* manager.prompt(committed.id, text("Different"), "creation")
+        assert.strictEqual(duplicate.messageId, first.messageId)
+        agent.emit(ended)
+        yield* logged(committed.id, "idle: end_turn")
+        yield* quiet
+        assert.lengthOf(agent.turns, 1)
+      }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinator)))
+    }).pipe(Effect.provide(NodeServices.layer))
+)
+
+test.effect("keeps a failed attachment and recovers a waiting first prompt across restart", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    const { input: acceptedInput, session: acceptedSession } = yield* Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const manager = yield* SessionManager
+      const project = yield* seedProject()
+      driver.failOpen = new AgentError({ agent: "claude", message: "Try later" })
+      const input = {
+        projectId: project.id,
+        agent: "claude",
+        firstPrompt: {
+          prompt: text("  Fix it  \nDetails"),
+          idempotencyKey: "restart",
+          workstream: { type: "new" }
+        }
+      } as const
+      const session = yield* manager.create(input)
+      assert.strictEqual(session.title, "Fix it")
+      assert.deepStrictEqual(session.workstream, { type: "failed", reason: "challenge" })
+      yield* logged(session.id, "error: Claude could not start")
+      return { input, session }
+    }).pipe(Effect.provide(managerAt(dataDir)))
+
+    const unexpected = fakeCoordinator(() => Effect.die("A retried creation attempted to attach"))
+    yield* Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const manager = yield* SessionManager
+      const agent = yield* driver.nextSession
+      assert.deepStrictEqual((yield* agent.nextTurn).prompt, acceptedInput.firstPrompt.prompt)
+      const repeated = yield* manager.create(acceptedInput)
+      assert.strictEqual(repeated.id, acceptedSession.id)
+      assert.deepStrictEqual(repeated.workstream, acceptedSession.workstream)
+      assert.lengthOf(yield* manager.list(), 1)
+      agent.emit(ended)
+      yield* logged(acceptedSession.id, "idle: end_turn")
+      yield* quiet
+      assert.lengthOf(agent.turns, 1)
+    }).pipe(Effect.provide(managerAt(dataDir, Effect.void, unexpected)))
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
+  it.effect("trims a title again after truncating the first non-blank text line", () =>
+    Effect.gen(function* () {
+      const session = yield* newSession({
+        firstPrompt: {
+          prompt: [
+            { type: "text", text: "\n  \t" },
+            { type: "text", text: ` ${"a".repeat(199)} continued\nDetails` }
+          ],
+          idempotencyKey: "trimmed"
+        }
+      })
+      assert.strictEqual(session.title, "a".repeat(199))
+    })
+  )
+
   it.effect("creates a session on a worktree of its own, and starts no agent", () =>
     Effect.gen(function* () {
       const manager = yield* SessionManager
@@ -143,6 +303,27 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       const refused = manager.create({ projectId: other.id, agent: "claude" })
       assert.strictEqual((yield* Effect.flip(refused))._tag, "StoreError")
       yield* nothingLeft
+    })
+  )
+
+  it.effect("rolls back the session and worktree if the first prompt cannot be queued", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const checkouts = yield* FakeCheckouts
+      const project = yield* seedProject()
+      const create = manager.create({
+        projectId: project.id,
+        agent: "claude",
+        firstPrompt: { prompt: text("First"), idempotencyKey: "retry" }
+      })
+      yield* refuse("INSERT ON prompts")
+      assert.strictEqual((yield* Effect.flip(create))._tag, "StoreError")
+      assert.lengthOf(yield* manager.list(), 0)
+      assert.strictEqual(checkouts.worktrees.size, 0)
+      yield* allow
+      const session = yield* create
+      assert.strictEqual(session.headCursor, 1)
+      assert.isUndefined(session.workstream)
     })
   )
 
@@ -760,6 +941,38 @@ layer(TestManager, { buildPerTest: true })("SessionManager", (it) => {
       assert.strictEqual((yield* Effect.flip(manager.agentDefaults("claude")))._tag, "StoreError")
       assert.strictEqual((yield* Effect.flip(newSession()))._tag, "StoreError")
       assert.strictEqual((yield* manager.list()).length, 1)
+    })
+  )
+
+  it.effect("warns once of a default mode the driver no longer offers, not on every read", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const defaults = yield* AgentDefaultsStore
+      const warnings: Array<string> = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(String(message))
+      })
+      const stale = () => {
+        driver.failValidateConfig = new InvalidConfigOption({ configId: "mode", value: "old" })
+      }
+      yield* Effect.gen(function* () {
+        yield* defaults.setMode("claude", "a mode of last year")
+        for (let read = 0; read < 3; read++) {
+          stale()
+          assert.strictEqual((yield* manager.agentDefaults("claude")).mode, "default")
+        }
+        stale()
+        assert.strictEqual((yield* newSession()).config.mode, "default")
+        assert.strictEqual(warnings.length, 1)
+        assert.include(warnings[0], "a mode of last year")
+
+        // Another stale choice is news again.
+        yield* defaults.setMode("claude", "a mode of the year before")
+        stale()
+        yield* manager.agentDefaults("claude")
+        assert.strictEqual(warnings.length, 2)
+      }).pipe(Effect.provide(Logger.layer([logger])))
     })
   )
 

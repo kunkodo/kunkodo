@@ -7,19 +7,29 @@ client token. See [AGENTS.md](AGENTS.md) for the proof of access.
 ## Start and stop
 
 ```ts
-import { createClient } from "@kunkodo/client"
+import { coordinatorRpcUrl, createClient, rpcUrl } from "@kunkodo/client"
 
-const client = createClient({ url: "ws://127.0.0.1:7420/rpc", token })
+const client = createClient({
+  url: rpcUrl("http://127.0.0.1:7420"),
+  token: agentManagerToken,
+  coordinator: {
+    url: coordinatorRpcUrl("http://127.0.0.1:7430"),
+    token: coordinatorToken
+  }
+})
+client.coordinator.start()
 const chat = client.session(sessionId)
 ```
 
-Give `token` as a redacted string or an Effect that gets one from the host. The
-Effect runs again on every connection, including after a restart. Check the
-Agent Manager version in the host before connecting (client 0008). The desktop
-app's main process does it with `proveAccess(url, token)`, which is the first
-half of a connection on its own, then `Health`.
-`rpcUrl("http://127.0.0.1:7420")` gives the endpoint for an Agent Manager's
-address.
+Give each token as a redacted string or an Effect that gets it from the host.
+The Effect runs again on every connection, including after a restart. Check each
+service's version in the host before connecting (client 0008). The desktop app's
+main process does it with `proveAccess(service, url, token)`, which is the first
+half of a connection on its own, then `Health`, for the Agent Manager and for
+the Workstream Coordinator. `rpcUrl` and `coordinatorRpcUrl` give each service's
+endpoint for its address. Every host gives both services' addresses and tokens:
+`coordinator` is required (workstream-coordinator-core 0027), and the workstream
+features read from the cache while it cannot be reached.
 
 The first call or collection subscription starts the shared ManagedRuntime. Read
 `client.projects`, `client.sessions` and `chat.entries` with TanStack DB live
@@ -120,6 +130,33 @@ Use the client's other promise methods with the corresponding RPC payloads.
 their second argument, for use in query functions. Warn before choosing a mode
 marked `loosens` and keep model information out of logs.
 
+## Following the Coordinator
+
+`client.coordinator` has its own connection state and `reconnect()`. `start()`
+keeps the workstream, entry and attachment collections subscribed as the
+engineer changes pages. The corresponding state stores report feed readiness and
+the applied position. Use `workstreamHistory` for entries and derived decision
+status in log order.
+
+Coordinator writes use the caller's idempotency key. `pending` holds the latest
+edit or membership intent for each target and separate creates and entry writes.
+`withPendingWorkstream` and `withPendingMembership` apply pending choices to the
+display. The committed rows come from the feed.
+
+A write requires a live projection. An accepted write confirms when that
+projection has committed its row, including when a later change has already
+replaced it in the same log. If the feed is lost or no confirmation arrives
+within 15 seconds, the call resolves as `sent-but-unconfirmed`.
+`WorkstreamActionFailed.outcome` is `rejected` for a definite server error and
+`reply-unconfirmed` when there is no definite reply. Retry the latter with the
+original input and key.
+
+Membership is an attachment, `null` for no attachment, or `undefined` while
+unknown. Pass a `CreateSession` reply to `membershipAfterCreate` to wait for its
+attachment cursor before showing current membership. A creation outcome of
+`unconfirmed` stays unknown until the feed shows an attachment or detachment for
+that session.
+
 ## SQLite integration
 
 Pass a `WrapCollection` as the second argument of either client factory to wrap
@@ -147,11 +184,15 @@ session head restores finished rows and status via `Transcript.from`. Its cursor
 precedes the oldest unfinished entry, so replay rebuilds in-flight output even
 when that cursor is zero. Each finished row's `through` guards against duplicate
 pieces. A different store, a regressed head or an invalid checkpoint requires a
-fresh snapshot. Projects always start with a full read. The desktop app supplies
-the SQLite wrapper (`apps/desktop/src/renderer/wrapCollection.ts`).
+fresh snapshot. Projects always start with a full read. Each Coordinator
+projection checks its first and last applied change against the live log before
+resuming. The desktop app supplies the SQLite wrapper
+(`apps/desktop/src/renderer/wrapCollection.ts`).
 
 ## Lower level
 
-`AgentManagerClient.layer({ url, token })` and `CoordinatorClient.layer(url)`
-provide the two typed Effect RPC clients. `layerWebSocketProtocol` is their
-shared JSON transport. A reconnect does not resume raw RPC streams.
+`AgentManagerClient.layer({ url, token })` and
+`CoordinatorClient.layer({ url, token })` provide the two typed Effect RPC
+clients. Use `coordinatorRpcUrl` for the Coordinator's `/rpc/client` endpoint.
+Both use the shared JSON WebSocket transport. Callers following raw RPC streams
+own their cursor and resubscribe on reconnect.

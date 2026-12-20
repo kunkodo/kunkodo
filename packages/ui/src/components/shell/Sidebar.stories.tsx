@@ -1,11 +1,17 @@
-import { expect, fn } from "storybook/test"
+import { expect, fn, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
+import { AppMemoryProvider } from "../../AppMemory.tsx"
+import { coordinatorUnavailable } from "../../lib/connection.ts"
 import { groupSessions } from "../../lib/sessions.ts"
+import { groupWorkstreams } from "../../lib/workstreams.ts"
+import { projectsAsLastRead, projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
 import { now, project, projectId, session } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
+import { workstreams } from "../../test/workstreamFixtures.ts"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
+import { findOption } from "../../test/options.ts"
 
 const projects = [
   project(1, { name: "kunkodo" }),
@@ -47,12 +53,17 @@ const meta = preview.meta({
   decorators: [
     (Story) => (
       <div className="h-[36rem] w-72 border">
-        <Story />
+        <AppMemoryProvider>
+          <Story />
+        </AppMemoryProvider>
       </div>
     ),
     withRouter
   ],
   args: {
+    // Every host has a Coordinator (0027); the session stories keep its
+    // section empty.
+    workstreams: { groups: groupWorkstreams([]), ready: true },
     groups: groupSessions(projects, sessions),
     ready: true,
     showClosed: false,
@@ -199,5 +210,272 @@ CheckAgainOffline.test(
   async ({ canvas, args, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Check again" }))
     await expect(args.onCheckAgents).not.toHaveBeenCalled()
+  }
+)
+
+const byStage = groupWorkstreams(workstreams)
+
+/** Workstreams by stage above the projects: active, then backlog; done waits behind its toggle. */
+export const Workstreams = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("heading", { name: "Workstreams" })).toBeInTheDocument()
+    await expect(canvas.getByRole("heading", { name: "Active (2)" })).toBeInTheDocument()
+    await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
+  }
+})
+
+Workstreams.test(
+  "links each workstream to its page, and New workstream to the form",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toHaveAttribute(
+      "href",
+      `/workstreams/${workstreams[0]!.id}`
+    )
+    await expect(canvas.getByRole("link", { name: "New workstream" })).toHaveAttribute(
+      "href",
+      "/workstreams/new"
+    )
+    // Sessions stay reachable beside them.
+    await expect(canvas.getByRole("link", { name: /Fix the reconnect loop/ })).toBeInTheDocument()
+  }
+)
+
+/** The done workstreams shown on request. */
+export const DoneWorkstreamsShown = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    const done = canvas.getByRole("button", { name: "Done (2)" })
+    await expect(done).toHaveAttribute("aria-expanded", "false")
+    await userEvent.click(done)
+    await expect(done).toHaveAttribute("aria-expanded", "true")
+    await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeInTheDocument()
+  }
+})
+
+DoneWorkstreamsShown.test(
+  "Done folds the list again",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Done (2)" })
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await userEvent.click(toggle)
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
+  }
+)
+
+export const ActiveWorkstreamsFolded = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
+  }
+})
+
+ActiveWorkstreamsFolded.test(
+  "controls its own list and opens with the keyboard",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Active (2)" })
+    const list = canvasElement.ownerDocument.getElementById(toggle.getAttribute("aria-controls")!)
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(list).not.toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+    await expect(toggle).toHaveFocus()
+    await userEvent.keyboard("{Enter}")
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(list).toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+  }
+)
+
+export const BacklogWorkstreamsFolded = meta.story({
+  args: { workstreams: { groups: byStage, ready: true } },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Backlog (2)" }))
+  }
+})
+
+BacklogWorkstreamsFolded.test(
+  "folds only the backlog",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const toggle = canvas.getByRole("button", { name: "Backlog (2)" })
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(canvas.queryByRole("link", { name: "Inbox and checker" })).toBeNull()
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+    await userEvent.click(toggle)
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+  }
+)
+
+/** No workstream yet: a line, and New workstream. */
+export const NoWorkstreams = meta.story({
+  args: { workstreams: { groups: groupWorkstreams([]), ready: true } },
+  async play({ canvas }) {
+    await expect(canvas.getByText("No workstreams yet")).toBeInTheDocument()
+  }
+})
+
+/** The Coordinator's feed not caught up yet: an empty list says nothing. */
+export const WorkstreamsLoading = meta.story({
+  args: { workstreams: { groups: groupWorkstreams([]), ready: false } },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Loading workstreams…")).toBeInTheDocument()
+  }
+})
+
+/**
+ * The Coordinator unavailable: the workstreams as the cache last read them,
+ * muted, under a line that says so (0027).
+ */
+export const WorkstreamsUnavailable = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: false,
+      unavailable: coordinatorUnavailable({ status: "retrying" })
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(
+      canvas.getByRole("link", { name: "Workstream Coordinator core" })
+    ).toBeInTheDocument()
+  }
+})
+
+WorkstreamsUnavailable.test(
+  "says why the list is not current, to a screen reader too",
+  noSnapshot,
+  async ({ canvas }) => {
+    const section = canvas.getByRole("region", { name: "Workstreams" })
+    await expect(section).toHaveAccessibleDescription(/Workstreams show what was last read/)
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toHaveClass(
+      "text-muted-foreground"
+    )
+  }
+)
+
+/** Connecting, as when the app opens: the cached workstreams, muted, until it connects. */
+export const WorkstreamsConnecting = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: false,
+      unavailable: coordinatorUnavailable({ status: "connecting" })
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Connecting…")).toBeInTheDocument()
+  }
+})
+
+// Workstreams 1, 2 and 5 have sessions in kunkodo; 1 in old-tool too; none in website.
+const byProject = {
+  projects: projects.slice(0, 2),
+  workstreams: new Map([
+    [projectId(1), new Set([workstreams[0]!.id, workstreams[1]!.id, workstreams[4]!.id])],
+    [projectId(3), new Set([workstreams[0]!.id])]
+  ])
+}
+
+const chooseProject = async (
+  canvasElement: HTMLElement,
+  userEvent: { click: (element: Element) => Promise<void> },
+  name: string
+) => {
+  const page = within(canvasElement.ownerDocument.body)
+  await userEvent.click(page.getByRole("combobox", { name: "Workstreams in project" }))
+  await userEvent.click(await findOption(canvasElement, name))
+}
+
+/** The workstreams narrowed to one project: those with a session in it. */
+export const WorkstreamsInProject = meta.story({
+  args: { workstreams: { groups: byStage, ready: true, byProject } },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "kunkodo")
+    await expect(canvas.queryByRole("link", { name: "Inbox and checker" })).toBeNull()
+  }
+})
+
+WorkstreamsInProject.test(
+  "shows only the project's workstreams, done ones counted, and all again on request",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
+    await expect(canvas.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
+    await expect(canvas.queryByRole("heading", { name: /^Backlog/ })).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: "Done (1)" }))
+    await expect(canvas.getByRole("button", { name: "Done (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
+    await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeVisible()
+    await expect(canvas.queryByRole("link", { name: "Repository scaffolding" })).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
+    await chooseProject(canvasElement, userEvent, "website")
+    await canvas.findByText("No workstreams in website")
+    await chooseProject(canvasElement, userEvent, "All projects")
+    await expect(canvas.getByRole("link", { name: "Inbox and checker" })).toBeVisible()
+    await expect(canvas.getByRole("button", { name: "Active (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    )
+    await expect(canvas.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
+  }
+)
+
+/** A project no workstream touches: a line that says so. */
+export const ProjectWithNoWorkstreams = meta.story({
+  args: { workstreams: { groups: byStage, ready: true, byProject } },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("No workstreams in website")).toBeInTheDocument()
+  }
+})
+
+/**
+ * Narrowed to a project while the feeds catch up: what is known so far, and a
+ * line that it may be short; no "no workstreams" while the list is not final.
+ */
+export const WorkstreamsInProjectWhileFeedsCatchUp = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: true,
+      byProject: { ...byProject, waiting: projectsWaitingForCoordinator }
+    }
+  },
+  async play({ canvasElement, canvas, userEvent }) {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("Still reading sessions…")).toBeInTheDocument()
+    await expect(canvas.queryByText("No workstreams in website")).toBeNull()
+  }
+})
+
+WorkstreamsUnavailable.test(
+  "narrowed to a project, says only that the list is as last read, not that it is reading",
+  {
+    ...noSnapshot,
+    args: {
+      workstreams: {
+        groups: byStage,
+        ready: false,
+        unavailable: coordinatorUnavailable({ status: "retrying" }),
+        byProject: { ...byProject, waiting: projectsAsLastRead }
+      }
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    await chooseProject(canvasElement, userEvent, "website")
+    await expect(canvas.getByText("Coordinator unavailable")).toBeInTheDocument()
+    await expect(canvas.queryByText("Still reading sessions…")).toBeNull()
+    // Not final either: the record of sessions may have changed meanwhile.
+    await expect(canvas.queryByText("No workstreams in website")).toBeNull()
   }
 )

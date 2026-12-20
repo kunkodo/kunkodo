@@ -52,9 +52,10 @@ import { asSpawned, fallbackModels, listModels } from "./ClaudeModels.ts"
 import { sayModes } from "./ClaudeOutput.ts"
 import { ClaudePermissions } from "./ClaudePermissions.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { claudeMcpOptions, kunkodoServer } from "../AgentMcp.ts"
 
 type Connection = AsyncIterable<unknown> &
-  Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close"> & {
+  Pick<Query, "interrupt" | "setModel" | "setPermissionMode" | "close" | "mcpServerStatus"> & {
     initializationResult(): Promise<unknown>
   }
 
@@ -112,7 +113,7 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
   plan: {
     name: "Plan",
     description:
-      "Reads and plans, and asks you to approve the plan before it changes files. Where Claude Code has an automatic mode, its classifier can let commands run meanwhile without asking you.",
+      "Reads and plans, and asks you to approve the plan before it changes files. Your own Claude Code rules and hooks can still allow a change without asking, and where Claude Code has an automatic mode, its classifier can let commands run meanwhile.",
     loosens: true
   },
   dontAsk: {
@@ -133,6 +134,8 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
     loosens: true
   }
 }
+/** What the engineer sees a mode called, in every notice and error. */
+const nameOf = (mode: string) => (isMode(mode) ? modes[mode].name : mode)
 /** The CLI also calls the default mode "manual". The SDK knows, in some places. */
 const modeNamed = (said: unknown) => (said === "manual" ? "default" : said)
 const uuid = Schema.is(
@@ -191,6 +194,35 @@ const disallowedTools = [
 ]
 
 const object = Schema.is(Schema.JsonObject)
+
+const ServerStatus = Schema.Struct({ name: Schema.String, status: Schema.String })
+const isServerStatus = Schema.is(ServerStatus)
+
+/**
+ * How Kunkodo's MCP server stands in a list of servers that the CLI reports:
+ * `connected`, `pending`, `missing`, or what else the CLI says of it.
+ * `alwaysLoad` has the CLI connect before its first report, but one that is
+ * still `pending` then is asked about again (`mcpRechecks`).
+ */
+export const kunkodoStatus = (servers: unknown): string | undefined => {
+  if (!Array.isArray(servers)) return undefined
+  const ours = servers.find((server) => isServerStatus(server) && server.name === kunkodoServer)
+  return isServerStatus(ours) ? ours.status : "missing"
+}
+
+/** How often, and how far apart, a server still `pending` is asked about. */
+export const mcpRechecks = { times: 5, apart: "2 seconds" } as const
+
+/** The notice for it, in our words: the CLI's can name the account. */
+const mcpNotice = (problem: string) =>
+  [
+    "Kunkodo's tools are not available to Claude",
+    problem === "pending"
+      ? "Claude Code did not connect to the Agent Manager's MCP server in time. Claude cannot read or write workstreams until it does, at the latest with its next process."
+      : problem === "missing"
+        ? "Claude Code did not load the Agent Manager's MCP server, which your Claude Code settings can rule out. Claude cannot read or write workstreams in this session until it does."
+        : `Claude Code could not connect to the Agent Manager's MCP server (${problem === "needs-auth" ? "it asked for a login" : problem === "disabled" ? "it is turned off" : "it failed"}). Claude cannot read or write workstreams until its next process.`
+  ] as const
 
 /** The client ids of the user messages that a message of the CLI is about. */
 function namedIn(m: Schema.JsonObject): ReadonlyArray<Schema.Json> | undefined {
@@ -341,15 +373,15 @@ const configFailed = "Could not update the Claude Code configuration."
 /** It names the mode only if it is one of ours: the CLI can say anything. */
 const switchedTo = (mode: unknown) =>
   isMode(mode)
-    ? `Claude Code switched to the permission mode "${mode}", which you did not choose`
+    ? `Claude Code switched to the permission mode "${modes[mode].name}", which you did not choose`
     : "Claude Code switched to a permission mode that Kunkodo does not offer"
 /** Why the CLI refuses a mode. Its own text can say more than we may show. */
 const ruledOut = (mode: Mode) =>
   mode === "auto"
-    ? 'Claude Code does not allow the mode "auto" here. Its settings, your organization, your plan or the model rule it out.'
+    ? 'Claude Code does not allow the mode "Auto" here. Its settings, your organization, your plan or the model rule it out.'
     : mode === "bypassPermissions"
       ? "Claude Code does not allow full access here. Its settings or your organization rule it out."
-      : `Claude Code did not take the mode "${mode}".`
+      : `Claude Code did not take the mode "${modes[mode].name}".`
 const unavailable = (mode: Mode) =>
   isUnasked(mode) ? `${ruledOut(mode)} Choose another mode.` : configFailed
 /** The one refusal of full access that is only about how the process was started. */
@@ -431,6 +463,8 @@ const open = (sdk: ClaudeSdk) =>
     })
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
+    /** Whether the CLI has said if Kunkodo's MCP server connected. */
+    let mcpReported = false
     let turn: Turn | undefined
     // Whether the CLI says of each prompt when it has it and starts on it, as
     // newer versions do. The first message of any turn shows whether it does.
@@ -491,8 +525,8 @@ const open = (sdk: ClaudeSdk) =>
       planned = undefined
       changed({ ...config, mode: "default" })
       messages.notice(
-        `Claude Code did not confirm the mode "${mode}"`,
-        'The session goes on in "default", where Claude asks before each edit and command. Its next turn runs in a new process.'
+        `Claude Code did not confirm the mode "${modes[mode].name}"`,
+        'The session goes on in "Ask", where Claude asks before each edit and command. Its next turn runs in a new process.'
       )
     }
 
@@ -584,6 +618,8 @@ const open = (sdk: ClaudeSdk) =>
             includePartialMessages: true,
             canUseTool,
             disallowedTools,
+            // Kunkodo's MCP server for this process, beside the engineer's own.
+            ...claudeMcpOptions(options.kunkodo),
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code" },
             spawnClaudeCodeProcess: (command) => {
@@ -629,6 +665,25 @@ const open = (sdk: ClaudeSdk) =>
     }).pipe(Effect.onError(() => release))
     connection = q
 
+    /**
+     * Asks the CLI again about a Kunkodo MCP server that was still connecting
+     * at its first report, a few times, and says so if it does not connect.
+     * Bounded: a CLI that does not answer counts as a server still pending.
+     */
+    const recheckMcp = Effect.gen(function* () {
+      for (let tries = 0; tries < mcpRechecks.times; tries++) {
+        yield* Effect.sleep(mcpRechecks.apart)
+        const servers = yield* control(
+          () => q.mcpServerStatus(),
+          "Claude Code did not report its MCP servers."
+        ).pipe(Effect.orElseSucceed(() => "silent" as const))
+        const reported = servers === "silent" ? "pending" : kunkodoStatus(servers)
+        if (reported === "connected" || reported === undefined) return
+        if (reported !== "pending") return messages.notice(...mcpNotice(reported))
+      }
+      messages.notice(...mcpNotice("pending"))
+    })
+
     // ── The config ──────────────────────────────────────────────────────────
 
     const changed = (next: SessionConfig, nextLater = later) => {
@@ -661,7 +716,7 @@ const open = (sdk: ClaudeSdk) =>
       if (answer === "silent" || answer?.mode !== mode)
         return yield* claudeError(`${switched}, and stayed in it. Its process was ended.`)
       stray = undefined
-      if (!noticed) messages.notice(`${switched}. It is back in "${mode}".`)
+      if (!noticed) messages.notice(`${switched}. It is back in "${nameOf(mode)}".`)
       // The CLI can have said so several times before it got the request.
       noticed = true
     })
@@ -821,6 +876,12 @@ const open = (sdk: ClaudeSdk) =>
           )
       }
       const ours = turn && isOurs(turn)
+      if (m.type === "system" && m.subtype === "init" && !mcpReported) {
+        mcpReported = true
+        const first = kunkodoStatus(m.mcp_servers)
+        if (first === "pending") yield* Effect.forkIn(recheckMcp, scope, { startImmediately: true })
+        else if (first !== undefined && first !== "connected") messages.notice(...mcpNotice(first))
+      }
       switch (m.type) {
         case "system":
           if (reportsMode) return
@@ -998,11 +1059,11 @@ const open = (sdk: ClaudeSdk) =>
               : claudeError(`${switchedTo(instead)}, and stayed in it. Its process was ended.`)
           )
         }
-        if (!left) messages.notice(`${switchedTo(instead)}. It is back in "default".`)
+        if (!left) messages.notice(`${switchedTo(instead)}. It is back in "Ask".`)
       }
       if (stands(wanted) && wanted.mode !== "default")
         messages.notice(
-          `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${wanted.mode}"`} is not available here`,
+          `${wanted.mode === "bypassPermissions" ? "Full access" : `The mode "${modes[wanted.mode].name}"`} is not available here`,
           `Claude asks before each edit and command instead. ${ruledOut(wanted.mode)}`
         )
     })

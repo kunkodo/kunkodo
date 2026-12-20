@@ -19,6 +19,8 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
+  Redacted,
   References,
   Scope,
   Stream
@@ -28,6 +30,7 @@ import { TestClock } from "effect/testing"
 import { type DriverEvent, AgentSessionLost } from "./AgentDriver.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
+import { McpTokens } from "./McpTokens.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
@@ -43,6 +46,7 @@ import {
   says,
   startTurn,
   TestManager,
+  testMcpUrl,
   text,
   transcript
 } from "./test/TestManager.ts"
@@ -101,7 +105,12 @@ layer(TestManager, { buildPerTest: true })("SessionActors: turns", (it) => {
 
       yield* Deferred.succeed(open, undefined)
       const agent = yield* driver.nextSession
-      assert.deepStrictEqual(agent.options, { sessionId: id, cwd: checkout.path, config })
+      const { kunkodo, ...options } = agent.options
+      assert.deepStrictEqual(options, { sessionId: id, cwd: checkout.path, config })
+      // The MCP server, with a token of this process's own for the session.
+      assert.strictEqual(kunkodo.url, testMcpUrl)
+      const caller = yield* (yield* McpTokens).callerOf(Redacted.value(kunkodo.token))
+      assert.deepStrictEqual(caller, Option.some({ sessionId: id, agent: "claude" as const }))
       assert.deepStrictEqual(yield* agent.nextTurn, { messageId, prompt: text("hello") })
       agent.emit({ type: "native_session_id", nativeSessionId: "native_1" })
       agent.emit(says("hi"))
@@ -1322,19 +1331,28 @@ layer(TestManager, { buildPerTest: true })("SessionActors: the config in effect"
       const driver = yield* FakeDriver
       const { id } = yield* newSession()
       const agent = yield* startTurn(id)
-      driver.takeConfig = (config) => ({ ...config, mode: "acceptEdits" })
+      driver.takeConfig = (config) => ({ ...config, mode: "plan" })
 
-      const session = yield* manager.setConfig(id, "mode", "default")
+      const session = yield* manager.setConfig(id, "mode", "auto")
       assert.deepStrictEqual(session, yield* manager.get(id))
-      assert.strictEqual(session.config.mode, "acceptEdits")
+      assert.strictEqual(session.config.mode, "plan")
       assert.deepStrictEqual((yield* transcript(id)).slice(2), [
-        "config: default, acceptEdits",
+        "config: default, plan",
         "warning: Claude did not accept the change"
       ])
+      // The modes by the names the engineer sees, as the drivers name them.
+      const { updates } = yield* manager.readUpdates(id, { limit: 100 })
+      assert.deepStrictEqual(updates.at(-1)?.update, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "Claude did not accept the change",
+        description:
+          'Asked for mode "Auto" and model "default", it is using mode "Plan" and model "default".'
+      })
       agent.emit(ended)
       yield* agent.exit
       yield* logged(id, "idle: end_turn")
-      assert.strictEqual((yield* startTurn(id)).options.config.mode, "acceptEdits")
+      assert.strictEqual((yield* startTurn(id)).options.config.mode, "plan")
     })
   )
 

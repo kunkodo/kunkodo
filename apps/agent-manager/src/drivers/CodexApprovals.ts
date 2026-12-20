@@ -7,6 +7,7 @@ import {
 import { Effect, Schema } from "effect"
 import { isDeepStrictEqual } from "node:util"
 import type { DriverEvent } from "../AgentDriver.ts"
+import { kunkodoApproval, kunkodoServer } from "../AgentMcp.ts"
 import { type CodexMessages, shownCommand } from "./CodexMessages.ts"
 import type { RpcId } from "./CodexRpc.ts"
 import type { NativeIds } from "./NativeIds.ts"
@@ -348,9 +349,11 @@ export class CodexApprovals {
     if (!call || another) return undefined
     this.mcpAsked.add(call.toolCallId)
     const toolCall = { ...call, rawInput }
+    // One of Kunkodo's tools that write: asked in the same words as for Claude.
+    const kunkodo = server === kunkodoServer ? kunkodoApproval(meta.tool_name, rawInput) : undefined
     return {
-      title: `Let ${line(server)} run ${line(meta.tool_name)}?`,
-      description: "MCP servers run outside Codex's sandbox.",
+      title: kunkodo?.title ?? `Let ${line(server)} run ${line(meta.tool_name)}?`,
+      description: kunkodo?.description ?? "MCP servers run outside Codex's sandbox.",
       toolCall,
       ...([meta.persist].flat().includes("session")
         ? { always: `later calls of ${line(server)}'s ${line(meta.tool_name)}` }

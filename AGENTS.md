@@ -12,16 +12,20 @@ A pnpm workspace (decision 0025):
 
 - `apps/agent-manager`: the per-machine service. Clients prove that they have
   its token to connect. It serves a browser one page, which says that it runs.
-- `apps/workstream-coordinator`: the shared service. **FSL-1.1-ALv2**, unlike
-  the rest of the repository (Apache-2.0).
+- `apps/workstream-coordinator`: the shared service. Clients prove that they
+  have its own token, separate from the Agent Manager's. **FSL-1.1-ALv2**,
+  unlike the rest of the repository (Apache-2.0).
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
-  bundle of `packages/ui`. Its page is the Agent Manager's client; its main
-  process starts the Agent Manager, hands the page the token and keeps the
-  SQLite cache.
+  bundle of `packages/ui`. Its main process starts the Agent Manager and
+  Workstream Coordinator, hands the page each service's token and keeps the
+  SQLite cache. The page connects directly to both services.
 - `apps/mobile`: the Expo phone app.
 - `packages/protocol`: Effect Schemas and the RPC groups.
 - `packages/data-directory`: where the services keep their data (decision 0031),
-  and the file with the Agent Manager's client token. Node-only.
+  and the files with the local services' client tokens. Node-only.
+- `packages/local-server`: what both services share to listen on this machine
+  (workstream-coordinator-core 0009): the guard and its proofs, the loopback
+  listener, the exclusive SQLite lock and `Shutdown`. Node-only.
 - `packages/client`: RPC clients, the TanStack DB collections and the
   transcript.
 - `packages/workflow`: the workflow engine wiring and interpreter.
@@ -42,7 +46,8 @@ Node `>=24.23` and pnpm `12.29.0` (see `packageManager`).
   the typecheck; suggestions are reported only.
 - `pnpm lint`: oxlint
 - `pnpm format` / `pnpm format:check`: oxfmt
-- `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`)
+- `pnpm test`: Vitest, one project per package (`src/**/*.test.ts` and `.tsx`,
+  and the Agent Manager's `evals/*.test.ts`)
 - `pnpm test:storybook` runs the UI stories and accessibility checks in Chromium
   (once:
   `pnpm --filter @kunkodo/ui exec playwright install --only-shell chromium`).
@@ -142,10 +147,13 @@ in `.reference/effect/`.
 Each test file sits next to the file it tests: `src/Foo.ts` and
 `src/Foo.test.ts`. Fakes, test layers and helpers that test files share go in
 the package's `src/test/`, and only tests import from it. End-to-end tests are
-in the package's `e2e/`, and what they share is in `e2e/support/`. Test Effect
-code with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake
-layers for services instead of real processes, databases or network. Use
-`TestClock` rather than real waits. Effect tests assert with the `assert` that
+in the package's `e2e/`, and what they share is in `e2e/support/`. The Agent
+Manager's MCP eval keeps the unit tests of its scorer and helpers beside them in
+`evals/` (`evals/score.ts` and `evals/score.test.ts`), and `pnpm test` runs
+them; the eval itself (`evals/*.eval.ts`) runs only by hand. Test Effect code
+with Vitest and `@effect/vitest` (`it.effect`, `layer`), providing fake layers
+for services instead of real processes, databases or network. Use `TestClock`
+rather than real waits. Effect tests assert with the `assert` that
 `@effect/vitest` exports, other tests with Vitest's `expect`, and neither uses
 `node:assert`.
 

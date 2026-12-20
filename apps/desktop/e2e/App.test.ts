@@ -3,19 +3,24 @@
 // reads the session list, and the Agent Manager outlives the app.
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Effect, type Scope } from "effect"
-import { existsSync, mkdirSync } from "node:fs"
+import { Attachment, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
+import { Effect, Schema, type Scope } from "effect"
+import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
 import {
   answers,
   attempt,
+  cachedRow,
   connect,
+  connectCoordinator,
+  coordinatorLive,
+  coordinatorsAt,
   logOf,
   openApp,
   type Place,
   type RunningApp,
-  stopAgentManager,
+  stopServices,
   temporaryPlace,
   until
 } from "./support/BuiltApp.ts"
@@ -25,21 +30,33 @@ import {
  * Agent Manager that they left running is stopped, and the test fails if it
  * does not stop. When the test itself fails, it is stopped all the same.
  */
-const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
-  it.live(name, () =>
-    Effect.gen(function* () {
-      const place = yield* temporaryPlace
-      yield* Effect.addFinalizer(() => Effect.ignore(stopAgentManager(place)))
-      yield* Effect.scoped(test(place)).pipe(
-        Effect.tapCause(() =>
-          Effect.sync(() => console.error(`The Agent Manager's log:\n${logOf(place)}`))
+const e2e = <E>(
+  name: string,
+  test: (place: Place) => Effect.Effect<void, E, Scope.Scope>,
+  timeout?: number
+) =>
+  it.live(
+    name,
+    () =>
+      Effect.gen(function* () {
+        const place = yield* temporaryPlace
+        yield* Effect.addFinalizer(() => Effect.ignore(stopServices(place)))
+        yield* Effect.scoped(test(place)).pipe(
+          Effect.tapCause(() =>
+            Effect.sync(() => console.error(`The Agent Manager's log:\n${logOf(place)}`))
+          )
         )
-      )
-      yield* stopAgentManager(place)
-    })
+        yield* stopServices(place)
+      }),
+    timeout
   )
 
-/** Connected, with the session list read: the sidebar says there is nothing yet. */
+/**
+ * Connected, with the session list read: the sidebar says there is nothing yet.
+ * It does not wait for the Coordinator, which one test keeps from starting; a
+ * test that needs it, or quits the app and opens it again, waits for it
+ * (`coordinatorLive`).
+ */
 const live = ({ page, shows }: RunningApp) =>
   until(
     Effect.zipWith(
@@ -93,16 +110,147 @@ e2e(
     })
 )
 
-e2e("connects to the Agent Manager that is already running, and starts no other", (place) =>
+e2e("starts in the default new workstream, caches it and approves an agent write", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, fake.environment)
+    yield* live(opened)
+    // The desktop app starts the Coordinator and its private token file.
+    yield* until(
+      Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+    )
+    const coordinator = yield* connectCoordinator(place)
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Record from the Coordinator",
+      idempotencyKey: "create-workstream"
+    })
+    // Only a connected renderer writes this cache.
+    yield* until(Effect.map(cachedRow(place, "workstreams", workstream.id), Schema.is(Workstream)))
+
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const { page } = opened
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    const title = "The session's workstream"
+    const sessionId = yield* attempt("start a Workspace session in a new workstream", async () => {
+      await sidebar.getByRole("link", { name: "Projects", exact: true }).click()
+      await page.getByRole("textbox", { name: "Folder", exact: true }).fill(repository)
+      await page
+        .getByRole("textbox", { name: "Name (optional)", exact: true })
+        .fill("Workstream project")
+      await page.getByRole("button", { name: "Register", exact: true }).click()
+      await sidebar.getByRole("link", { name: "New session in Workstream project" }).click()
+      await page.getByRole("radio", { name: /Codex/ }).click()
+      await page.getByRole("radio", { name: /The project's checkout/ }).click()
+      await page.getByRole("combobox", { name: "Mode", exact: true }).click()
+      await page.getByRole("option", { name: "Workspace", exact: true }).click()
+      const choice = page.getByRole("radio", { name: /A new workstream/ })
+      assert.isTrue(await choice.isChecked())
+      await page.getByRole("textbox", { name: "Workstream title (optional)" }).fill(title)
+      await page.getByRole("textbox", { name: "First prompt" }).fill("say Starting in a workstream")
+      await page.getByRole("button", { name: "Start Codex session" }).click()
+      await page
+        .getByRole("group", { name: "Workstream" })
+        .getByRole("link", { name: title })
+        .waitFor()
+      await page.getByText("Starting in a workstream", { exact: true }).waitFor()
+      return SessionId.make(
+        /#\/sessions\/([0-9a-f-]+)$/.exec(page.url())?.[1] ?? assert.fail(page.url())
+      )
+    })
+    const attachmentRow = Schema.is(Schema.Struct({ attachment: Attachment }))
+    yield* until(Effect.map(cachedRow(place, "session-attachments", sessionId), attachmentRow))
+    const cached = yield* cachedRow(place, "session-attachments", sessionId)
+    assert.isTrue(attachmentRow(cached))
+    const attached = yield* coordinator.FindSessionWorkstream({ sessionId })
+    const own = attached.workstream ?? assert.fail("The session has no workstream")
+    assert.strictEqual(own.title, title)
+    assert.strictEqual(own.stage, "active")
+    if (attachmentRow(cached)) assert.strictEqual(cached.attachment.workstreamId, own.id)
+
+    const note = "A note approved in Workspace"
+    const card = page.getByRole("region", { name: "Write a note in this session's workstream?" })
+    yield* attempt("see an approval request for the agent's note", async () => {
+      const box = page.getByRole("textbox", { name: "Prompt" })
+      await box.fill(`mcp write_note ${JSON.stringify({ workstreamId: own.id, text: note })}`)
+      await box.press("Enter")
+      await card.getByText(`The agent wrote: ${note}`).waitFor()
+    })
+    assert.isEmpty((yield* coordinator.ListEntries({ workstreamId: own.id })).entries)
+    yield* attempt("approve the note and see it in the workstream log", async () => {
+      const allow = card.getByRole("button", { name: "Allow once", exact: true })
+      await allow.click()
+      await allow.waitFor({ state: "detached" })
+      await page
+        .getByRole("group", { name: "Workstream" })
+        .getByRole("link", { name: title })
+        .click()
+      const log = page.getByRole("list", { name: "Log" })
+      await log.getByText(note, { exact: true }).waitFor()
+    })
+    yield* attempt("quit the app", () => opened.app.close())
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
+  })
+)
+
+e2e("reports an unavailable Coordinator and still starts a session", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    mkdirSync(place.dataRoot, { mode: 0o700 })
+    symlinkSync(place.home, join(place.dataRoot, "workstream-coordinator"))
+    const opened = yield* openApp(place, fake.environment)
+    const { page } = opened
+    yield* live(opened)
+    yield* attempt("see the Coordinator failure, and how to start it again", async () => {
+      const notice = page.locator("#coordinator-notice")
+      await notice.getByText("The Workstream Coordinator is not running.").waitFor()
+      await notice.getByText(/Sessions still work\./).waitFor()
+      await notice.getByRole("button", { name: "Start Coordinator" }).waitFor()
+    })
+    const repository = join(place.folder, "repository")
+    mkdirSync(repository)
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const manager = yield* connect(place)
+    const project = yield* manager.RegisterProject({ path: repository, name: "Offline project" })
+    const session = yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: [{ type: "text", text: "say Sessions still run" }],
+        idempotencyKey: "session-without-coordinator",
+        workstream: { type: "new" }
+      }
+    })
+    assert.strictEqual(session.workstream?.type, "failed")
+    yield* attempt("open the session and see the agent's reply", async () => {
+      await page.goto(`kunkodo://app/#/sessions/${session.id}`)
+      await page.getByText("Sessions still run", { exact: true }).waitFor()
+    })
+  })
+)
+
+e2e("connects to the services that are already running, and starts no others", (place) =>
   Effect.gen(function* () {
     const first = yield* openApp(place)
     yield* live(first)
+    // Its Coordinator too, so that none of the first app's is still starting.
+    assert.strictEqual((yield* coordinatorLive(place)).status, "ok")
+    const coordinators = yield* coordinatorsAt(place)
+    assert.lengthOf(coordinators, 1)
     yield* attempt("quit the app", () => first.app.close())
     const listening = logOf(place).split("Listening on").length
 
     const second = yield* openApp(place)
     yield* live(second)
     assert.strictEqual(logOf(place).split("Listening on").length, listening)
+    assert.strictEqual((yield* coordinatorLive(place)).status, "ok")
+    assert.deepStrictEqual(yield* coordinatorsAt(place), coordinators)
   })
 )
 
@@ -118,11 +266,19 @@ e2e("Stop Agent Manager stops it, and Start Agent Manager brings it back", (plac
         )
       )
 
+    yield* until(
+      Effect.sync(() => existsSync(join(place.dataRoot, "workstream-coordinator", "client-token")))
+    )
+    assert.lengthOf(yield* coordinatorsAt(place), 1)
+    const coordinator = yield* connectCoordinator(place)
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
+
     yield* click("stop-agent-manager")
     yield* until(
       Effect.map(opened.shows("connection"), (shown) => shown === "Agent Manager stopped")
     )
     assert.isFalse(yield* answers(place))
+    assert.strictEqual((yield* coordinator.Health()).status, "ok")
     // Stopped on purpose: the footer says only that, not that the connection failed.
     const footer = yield* attempt("read the sidebar's foot", () =>
       opened.page.getByRole("status", { name: "Connection to the Agent Manager" }).innerText()
@@ -213,25 +369,36 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
     execFileSync("git", ["init", "--quiet", repository], {
       env: { PATH: process.env["PATH"], HOME: place.home }
     })
-    const manager = yield* connect(place)
-    const project = yield* manager.RegisterProject({ path: repository, name: "Chat project" })
-    yield* manager.CreateSession({
-      projectId: project.id,
-      agent: "codex",
-      title: "Codex chat",
-      checkout: "shared"
+    yield* attempt("register the chat project", async () => {
+      await page
+        .getByRole("complementary", { name: "Projects and sessions" })
+        .getByRole("link", { name: "Projects", exact: true })
+        .click()
+      await page.getByRole("textbox", { name: "Folder", exact: true }).fill(repository)
+      await page.getByRole("textbox", { name: "Name (optional)", exact: true }).fill("Chat project")
+      await page.getByRole("button", { name: "Register", exact: true }).click()
     })
 
-    yield* attempt("open the session and track CSP violations", async () => {
+    yield* attempt("track CSP violations", async () => {
       await page.evaluate(() => {
         document.addEventListener("securitypolicyviolation", (event) => {
           const violations = document.documentElement.dataset.cspViolations ?? ""
           document.documentElement.dataset.cspViolations = `${violations}${event.effectiveDirective} `
         })
       })
-      await page.getByRole("link", { name: /Codex chat/ }).click({ timeout: 30_000 })
-      await page.getByRole("heading", { name: "Codex chat", exact: true }).waitFor()
     })
+    yield* attempt("start a Codex session from its first prompt", async () => {
+      await page
+        .getByTestId("project-list")
+        .getByRole("link", { name: "New session in Chat project" })
+        .click({ timeout: 30_000 })
+      await page.getByRole("radio", { name: /The project's checkout/ }).click()
+      await page.getByRole("textbox", { name: "First prompt" }).fill("say Codex chat")
+      await page.getByRole("button", { name: "Start Codex session" }).click({ timeout: 30_000 })
+      await page.getByRole("heading", { name: "say Codex chat", exact: true }).waitFor()
+      await page.getByText("Codex chat", { exact: true }).waitFor()
+    })
+
     const send = (prompt: string) =>
       attempt("send a prompt from the composer", async () => {
         const box = page.getByRole("textbox", { name: "Prompt" })
@@ -368,4 +535,240 @@ e2e("chats with Codex in the built renderer under the production CSP", (place) =
     })
     assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
   })
+)
+
+/** A decision as an agent writes it through Kunkodo's MCP server. */
+const decision = (choice: string) => ({
+  choice,
+  optionsRejected: "",
+  rationale: `Because ${choice}.`,
+  authority: "own-call",
+  needsReview: true
+})
+
+e2e(
+  "records a workstream: the engineer's screens and the agent's MCP writes",
+  (place) =>
+    Effect.gen(function* () {
+      const fake = installFakeCodex(place.folder)
+      const opened = yield* openApp(place, fake.environment)
+      yield* live(opened)
+      const { page } = opened
+      const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+      const main = page.getByRole("main")
+      const repository = join(place.folder, "repository")
+      mkdirSync(repository)
+      execFileSync("git", ["init", "--quiet", repository], {
+        env: { PATH: process.env["PATH"], HOME: place.home }
+      })
+      yield* attempt("register the project", async () => {
+        await sidebar.getByRole("link", { name: "Projects", exact: true }).click()
+        await page.getByRole("textbox", { name: "Folder", exact: true }).fill(repository)
+        await page.getByRole("textbox", { name: "Name (optional)", exact: true }).fill("Records")
+        await page.getByRole("button", { name: "Register", exact: true }).click()
+        await sidebar.getByRole("link", { name: "New session in Records" }).waitFor()
+      })
+
+      const createWorkstream = (title: string) =>
+        attempt(`create the workstream ${title}`, async () => {
+          await sidebar.getByRole("link", { name: "New workstream" }).click({ timeout: 30_000 })
+          await page.getByRole("textbox", { name: "Title", exact: true }).fill(title)
+          await page
+            .getByRole("textbox", { name: "Brief (optional)" })
+            .fill(`What ${title} is for.`)
+          await page.getByRole("button", { name: "Create workstream" }).click()
+          await main.getByRole("heading", { name: title, level: 1 }).waitFor({ timeout: 30_000 })
+          return /#\/workstreams\/([0-9a-f-]+)$/.exec(page.url())?.[1] ?? assert.fail(page.url())
+        })
+      const first = yield* createWorkstream("Acceptance workstream")
+      yield* createWorkstream("Second workstream")
+
+      /** Starts a Codex session from the form, with the workstream choice `choose` makes. */
+      const startSession = (prompt: string, choose: () => Promise<void>, mode?: RegExp) =>
+        attempt(`start the session "${prompt}"`, async () => {
+          await sidebar.getByRole("link", { name: "New session in Records" }).click()
+          await main.getByRole("heading", { name: "New session", level: 1 }).waitFor()
+          await page.getByRole("radio", { name: /Codex/ }).click({ timeout: 30_000 })
+          await page.getByRole("radio", { name: /The project's checkout/ }).click()
+          if (mode !== undefined) {
+            await page.getByRole("combobox", { name: "Mode", exact: true }).click()
+            await page.getByRole("option", { name: mode }).click()
+          }
+          // A session starts only with a first prompt (decision 0005).
+          const start = page.getByRole("button", { name: "Start Codex session" })
+          assert.strictEqual(await start.getAttribute("aria-disabled"), "true")
+          await page.getByRole("textbox", { name: "First prompt" }).fill(prompt)
+          await choose()
+          await page.getByRole("button", { name: "Start Codex session" }).click({ timeout: 30_000 })
+          // The title is the first prompt's first line (decision 0005).
+          await main.getByRole("heading", { name: prompt, exact: true, level: 1 }).waitFor()
+        })
+      const bar = page.getByRole("group", { name: "Workstream" })
+
+      // With full access Codex runs Kunkodo's writes unasked, as Codex does
+      // under the approval policy `never` with no sandbox (decision 0019).
+      yield* startSession(
+        "say Starting the record",
+        async () => {
+          await page.getByRole("radio", { name: /An existing workstream/ }).click()
+          await page.getByRole("combobox", { name: "Workstream to start in" }).click()
+          await page.getByRole("option", { name: /^Acceptance workstream/ }).click()
+        },
+        /^Full access/
+      )
+      yield* attempt("see the session in its workstream", () =>
+        bar.getByRole("link", { name: "Acceptance workstream" }).waitFor({ timeout: 30_000 })
+      )
+
+      /** Has the agent call a tool of Kunkodo's MCP server, and waits for its answer. */
+      const tool = (name: string, input: object) =>
+        attempt(`have the agent call ${name}`, async () => {
+          const before = await page.getByText(/"entry":/).count()
+          const box = page.getByRole("textbox", { name: "Prompt" })
+          await box.fill(`mcp ${name} ${JSON.stringify({ workstreamId: first, ...input })}`)
+          await box.press("Enter")
+          // The tool's answer, the written entry, is the agent's reply.
+          await page.waitForFunction(
+            (count) => document.body.innerText.split('"entry":').length - 1 > count,
+            before,
+            { timeout: 30_000 }
+          )
+          assert.notInclude(
+            await page.getByRole("list", { name: "Messages and activity" }).innerText(),
+            "error:"
+          )
+        })
+      yield* tool("write_note", { text: "Found the cause", idempotencyKey: "note" })
+      yield* tool("write_decision", { ...decision("Keep the cache"), idempotencyKey: "keep" })
+      yield* tool("write_decision", { ...decision("Drop the poller"), idempotencyKey: "drop" })
+
+      const entry = (text: string) => main.locator("article").filter({ hasText: text })
+      yield* attempt("see the agent's entries with their session and turn", async () => {
+        await bar.getByRole("link", { name: "Acceptance workstream" }).click()
+        await main.getByRole("heading", { name: "Acceptance workstream", level: 1 }).waitFor()
+        // Started in it: the workstream is active.
+        await main
+          .getByRole("combobox", { name: "Stage" })
+          .getByText("Active", { exact: true })
+          .waitFor()
+        await entry("Found the cause").getByText("in say Starting the record, turn 2").waitFor()
+        await entry("Keep the cache").getByText("in say Starting the record, turn 3").waitFor()
+        await entry("Drop the poller").getByText("in say Starting the record, turn 4").waitFor()
+        await entry("Keep the cache").getByText("Declared", { exact: true }).waitFor()
+        await entry("Keep the cache").getByText("Needs review", { exact: true }).waitFor()
+        await main
+          .getByRole("list", { name: "Sessions" })
+          .getByRole("link", { name: /say Starting the record/ })
+          .waitFor()
+      })
+      yield* attempt("approve one decision and dispute the other", async () => {
+        await entry("Keep the cache").getByRole("button", { name: "Approve" }).click()
+        await entry("Keep the cache").getByText("Approved", { exact: true }).waitFor()
+        const drop = entry("Drop the poller")
+        await drop.getByRole("button", { name: "Dispute…" }).click()
+        await drop.getByRole("textbox", { name: "Why (optional)" }).fill("It still serves the CLI.")
+        await drop.getByRole("button", { name: "Dispute", exact: true }).click()
+        await drop.getByText("Disputed", { exact: true }).waitFor()
+        await main.getByText("It still serves the CLI.").waitFor()
+        assert.strictEqual(await entry("Keep the cache").getByText("Needs review").count(), 0)
+      })
+      yield* attempt("write a note as the engineer", async () => {
+        const note = "Keep the CLI tests in the gate."
+        await main.getByRole("textbox", { name: "Note", exact: true }).fill(note)
+        await main.getByRole("button", { name: "Add note" }).click()
+        await entry(note).getByText(note, { exact: true }).waitFor()
+      })
+
+      // A session in no workstream, attached, then moved.
+      yield* startSession("say On its own", () => page.getByRole("radio", { name: /None/ }).click())
+      /** Waits until the bar's change is saved and confirmed, not only shown. */
+      const saved = async () => {
+        await bar.getByText(/Saving…|Detaching…/).waitFor({ state: "detached" })
+        assert.strictEqual(await bar.getByRole("alert").count(), 0)
+        await bar.getByText(/has not shown it yet/).waitFor({ state: "detached" })
+      }
+      const sessionPage = page.url()
+      /** A workstream's sessions, on its page. */
+      const sessionsOf = async (title: string) => {
+        await sidebar.getByRole("link", { name: title, exact: true }).click()
+        await main.getByRole("heading", { name: title, level: 1 }).waitFor()
+        return main.getByRole("list", { name: "Sessions" })
+      }
+      const onItsOwn = { name: /say On its own/ }
+      yield* attempt("attach the session, and see it in the workstream", async () => {
+        await bar.getByText("None", { exact: true }).waitFor({ timeout: 30_000 })
+        await bar.getByRole("button", { name: "Add to a workstream…" }).click()
+        await bar.getByRole("combobox", { name: "Workstream", exact: true }).click()
+        await page.getByRole("option", { name: /^Acceptance workstream/ }).click()
+        await bar.getByRole("button", { name: "Add", exact: true }).click()
+        await bar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
+        await saved()
+        await (await sessionsOf("Acceptance workstream")).getByRole("link", onItsOwn).waitFor()
+      })
+      yield* attempt("move the session, and see it only in the other workstream", async () => {
+        await page.goto(sessionPage)
+        await bar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
+        await bar.getByRole("button", { name: "Move…" }).click()
+        await bar.getByRole("combobox", { name: "Workstream", exact: true }).click()
+        await page.getByRole("option", { name: /^Second workstream/ }).click()
+        await bar.getByRole("button", { name: "Move", exact: true }).click()
+        await bar.getByRole("link", { name: "Second workstream" }).waitFor()
+        await saved()
+        await (await sessionsOf("Second workstream")).getByRole("link", onItsOwn).waitFor()
+        const left = await sessionsOf("Acceptance workstream")
+        await left.getByRole("link", { name: /say Starting the record/ }).waitFor()
+        await left.getByRole("link", onItsOwn).waitFor({ state: "detached" })
+      })
+      const coordinator = yield* connectCoordinator(place)
+      const sessionId = /#\/sessions\/([0-9a-f-]+)$/.exec(sessionPage)?.[1]
+      assert.isDefined(sessionId)
+      const { workstreams } = yield* coordinator.ListWorkstreams({})
+      const second = workstreams.find(({ title }) => title === "Second workstream")
+      const { workstream } = yield* coordinator.FindSessionWorkstream({
+        sessionId: SessionId.make(sessionId!)
+      })
+      assert.strictEqual(workstream?.id, second?.id)
+      yield* attempt("detach the session and see it leave the workstream", async () => {
+        await page.goto(sessionPage)
+        await bar.getByRole("link", { name: "Second workstream" }).waitFor()
+        await bar.getByRole("button", { name: "Detach", exact: true }).click()
+        await bar.getByText("None", { exact: true }).waitFor()
+        await saved()
+        await sidebar.getByRole("link", { name: "Second workstream", exact: true }).click()
+        await main.getByRole("heading", { name: "Second workstream", level: 1 }).waitFor()
+        await main
+          .getByRole("list", { name: "Sessions" })
+          .getByRole("link", onItsOwn)
+          .waitFor({ state: "detached" })
+      })
+      assert.isNull(
+        (yield* coordinator.FindSessionWorkstream({ sessionId: SessionId.make(sessionId!) }))
+          .workstream
+      )
+      yield* attempt("move the workstream to Done from its stage control", async () => {
+        await sessionsOf("Acceptance workstream")
+        const stage = main.getByRole("combobox", { name: "Stage" })
+        await stage.click()
+        await page.getByRole("option", { name: "Done", exact: true }).click()
+        await stage.getByText("Done", { exact: true }).waitFor()
+        await main.getByText("Saving stage…", { exact: true }).waitFor({ state: "hidden" })
+        const done = sidebar.getByRole("button", { name: "Done (1)", exact: true })
+        await done.waitFor()
+        assert.strictEqual(await done.getAttribute("aria-expanded"), "false")
+        assert.strictEqual(
+          await sidebar.getByRole("link", { name: "Acceptance workstream" }).count(),
+          0
+        )
+        await done.click()
+        await done.and(page.locator('[aria-expanded="true"]')).waitFor()
+        await sidebar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
+      })
+      assert.strictEqual(
+        (yield* coordinator.GetWorkstream({ workstreamId: WorkstreamId.make(first) })).workstream
+          ?.stage,
+        "done"
+      )
+      assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+    }),
+  240_000
 )

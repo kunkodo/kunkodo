@@ -2,10 +2,12 @@
 // use this: everything else goes through their services.
 import {
   droppedPromptsNotice,
+  IdempotencyKey,
   PermissionOutcome,
   PermissionRequestId,
   type QuestionOutcome,
   QuestionRequestId,
+  Prompt,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -161,6 +163,41 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
   const appendExisting = (sessionId: SessionId, update: SessionUpdate, timestamp: number) =>
     append(sessionId, update, timestamp).pipe(Effect.catchTag("SessionNotFound", Effect.die))
 
+  const insertPrompt = SqlSchema.void({
+    Request: Schema.Struct({
+      sessionId: SessionId,
+      cursor: SessionUpdateEnvelope.fields.cursor,
+      messageId: UserMessageId,
+      key: Schema.NullOr(IdempotencyKey)
+    }),
+    execute: ({ sessionId, cursor, messageId, key }) =>
+      sql`
+        INSERT INTO prompts (session_id, cursor, message_id, idempotency_key)
+        VALUES (${sessionId}, ${cursor}, ${messageId}, ${key})
+      `
+  })
+
+  /** Adds both parts of an accepted prompt inside the caller's transaction. */
+  const enqueuePrompt = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    messageId: UserMessageId,
+    prompt: Prompt,
+    key: IdempotencyKey | undefined,
+    now: number
+  ) {
+    // A user_message update may have no content, but a prompt may not.
+    const content = yield* Schema.encodeEffect(Prompt)(prompt).pipe(
+      Effect.flatMap(Schema.decodeEffect(Prompt))
+    )
+    const envelope = yield* append(
+      sessionId,
+      { sessionUpdate: "user_message", messageId, content },
+      now
+    )
+    yield* insertPrompt({ sessionId, cursor: envelope.cursor, messageId, key: key ?? null })
+    return envelope
+  })
+
   /** Drops every undispatched prompt, and logs a notice saying how many. */
   const dropPrompts = Effect.fnUntraced(function* (sessionId: SessionId, at: number) {
     const rows = yield* dropWaiting({ sessionId, at })
@@ -267,6 +304,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
   return {
     append,
     appendExisting,
+    enqueuePrompt,
     dropPrompts,
     answerPermission,
     cancelPermissions,

@@ -46,12 +46,38 @@ describe("The list of sessions", () => {
     })
   )
 
-  it("is a session with the number of requests that wait, and nothing private", () => {
+  it("is a session with the number of requests that wait, its start's outcome, and nothing private", () => {
     assert.deepStrictEqual(
       Object.keys(SessionSummary.fields).toSorted(),
-      [...Object.keys(Session.fields), "pendingPermissions", "pendingQuestions"].toSorted()
+      [
+        ...Object.keys(Session.fields),
+        "pendingPermissions",
+        "pendingQuestions",
+        "workstreamStart"
+      ].toSorted()
     )
   })
+
+  it.effect("carries how its start in a workstream went, which an older client ignores", () =>
+    Effect.gen(function* () {
+      const started = {
+        ...summary,
+        workstreamStart: { type: "failed", reason: "unconfirmed" }
+      } as const
+      yield* assertRoundTrip(SessionSummary, started)
+      // A reason from a later version is kept.
+      yield* assertRoundTrip(SessionSummary, {
+        ...summary,
+        workstreamStart: { type: "failed", reason: "later_reason" }
+      })
+      const older = Schema.Struct({
+        ...Session.fields,
+        pendingPermissions: Schema.Natural,
+        pendingQuestions: Schema.Natural
+      })
+      assert.deepStrictEqual(yield* Schema.decodeEffect(older)(started), summary)
+    })
+  )
 
   it.effect("a client from before questions can still read the summary", () =>
     Effect.gen(function* () {

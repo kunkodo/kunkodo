@@ -3,6 +3,17 @@ import type { AgentModel } from "@kunkodo/protocol"
 /** The most of a description that is passed on. A picker shows a line or two. */
 export const maxDescription = 200
 
+/**
+ * The start of a text that is too long, with an ellipsis, in `maxDescription`
+ * UTF-16 code units. A character outside the BMP is two of them, and is not
+ * split.
+ */
+const cut = (text: string) => {
+  const start = text.slice(0, maxDescription - 1)
+  const whole = /[\uD800-\uDBFF]$/.test(start) ? start.slice(0, -1) : start
+  return `${whole.trimEnd()}…`
+}
+
 /** What an agent's CLI lists of one model, as far as a driver reads it. */
 export interface ListedModel {
   /** What a session's config takes for this model. */
@@ -31,12 +42,7 @@ export function offeredModel({ id, displayName, description, isDefault }: Listed
   const model: AgentModel = {
     id,
     name: displayName?.trim() || id,
-    ...(said
-      ? {
-          description:
-            said.length > maxDescription ? `${said.slice(0, maxDescription - 1).trimEnd()}…` : said
-        }
-      : {}),
+    ...(said ? { description: said.length > maxDescription ? cut(said) : said } : {}),
     ...(isDefault ? { isDefault } : {})
   }
   return model

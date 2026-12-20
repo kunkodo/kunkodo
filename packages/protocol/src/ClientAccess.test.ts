@@ -35,11 +35,41 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
       const key = yield* keyOf(token)
       const exchange = { authority, clientNonce, serverNonce }
       assert.strictEqual(
-        yield* proveServer(key, exchange),
+        yield* proveServer("agent-manager", key, exchange),
+        hmac(token, "kunkodo-server:agent-manager", authority, clientNonce, serverNonce)
+      )
+      assert.strictEqual(
+        yield* proveClient("agent-manager", key, exchange),
+        hmac(token, "kunkodo-client:agent-manager", authority, serverNonce)
+      )
+    }).pipe(Effect.provide(CryptoLive))
+  )
+
+  it.effect("binds both proof directions to their service even with identical tokens", () =>
+    Effect.gen(function* () {
+      const key = yield* keyOf(token)
+      const exchange = { authority, clientNonce, serverNonce }
+      const services = ["agent-manager", "workstream-coordinator", "legacy-agent-manager"] as const
+      for (const service of services) {
+        const server = yield* proveServer(service, key, exchange)
+        const client = yield* proveClient(service, key, exchange)
+        for (const expected of services) {
+          assert.strictEqual(
+            yield* verifyServer(expected, key, exchange, server),
+            service === expected
+          )
+          assert.strictEqual(
+            yield* verifyClient(expected, key, exchange, client),
+            service === expected
+          )
+        }
+      }
+      assert.strictEqual(
+        yield* proveServer("legacy-agent-manager", key, exchange),
         hmac(token, "kunkodo-server", authority, clientNonce, serverNonce)
       )
       assert.strictEqual(
-        yield* proveClient(key, exchange),
+        yield* proveClient("legacy-agent-manager", key, exchange),
         hmac(token, "kunkodo-client", authority, serverNonce)
       )
     }).pipe(Effect.provide(CryptoLive))
@@ -49,10 +79,10 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
     Effect.gen(function* () {
       const key = yield* keyOf(token)
       const exchange = { authority, clientNonce, serverNonce }
-      const server = yield* proveServer(key, exchange)
-      const client = yield* proveClient(key, exchange)
-      assert.isTrue(yield* verifyServer(key, exchange, server))
-      assert.isTrue(yield* verifyClient(key, exchange, client))
+      const server = yield* proveServer("agent-manager", key, exchange)
+      const client = yield* proveClient("agent-manager", key, exchange)
+      assert.isTrue(yield* verifyServer("agent-manager", key, exchange, server))
+      assert.isTrue(yield* verifyClient("agent-manager", key, exchange, client))
 
       const others = [
         // Another port, as a program that passes the exchange on listens on.
@@ -62,15 +92,23 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
         { ...exchange, clientNonce: serverNonce, serverNonce: clientNonce }
       ]
       for (const other of others) {
-        assert.isFalse(yield* verifyServer(key, other, server), JSON.stringify(other))
-        assert.isFalse(yield* verifyClient(key, other, client), JSON.stringify(other))
+        assert.isFalse(
+          yield* verifyServer("agent-manager", key, other, server),
+          JSON.stringify(other)
+        )
+        assert.isFalse(
+          yield* verifyClient("agent-manager", key, other, client),
+          JSON.stringify(other)
+        )
       }
-      assert.isFalse(yield* verifyServer(key, { ...exchange, clientNonce: unit("x") }, server))
+      assert.isFalse(
+        yield* verifyServer("agent-manager", key, { ...exchange, clientNonce: unit("x") }, server)
+      )
 
       // Under the token of another Agent Manager.
       const foreign = yield* keyOf(token.replace("a-", "b-"))
-      assert.isFalse(yield* verifyServer(foreign, exchange, server))
-      assert.isFalse(yield* verifyClient(foreign, exchange, client))
+      assert.isFalse(yield* verifyServer("agent-manager", foreign, exchange, server))
+      assert.isFalse(yield* verifyClient("agent-manager", foreign, exchange, client))
     }).pipe(Effect.provide(CryptoLive))
   )
 
@@ -79,13 +117,19 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
       const key = yield* keyOf(token)
       // Whoever asks for challenges chooses the client's nonce, and gets the
       // Agent Manager's proofs over it. None of them opens a WebSocket.
-      const server = yield* proveServer(key, { authority, clientNonce, serverNonce })
+      const server = yield* proveServer("agent-manager", key, {
+        authority,
+        clientNonce,
+        serverNonce
+      })
       for (const nonce of [clientNonce, serverNonce]) {
-        assert.isFalse(yield* verifyClient(key, { authority, serverNonce: nonce }, server))
+        assert.isFalse(
+          yield* verifyClient("agent-manager", key, { authority, serverNonce: nonce }, server)
+        )
       }
-      const client = yield* proveClient(key, { authority, serverNonce })
+      const client = yield* proveClient("agent-manager", key, { authority, serverNonce })
       const exchange = { authority, clientNonce: serverNonce, serverNonce }
-      assert.isFalse(yield* verifyServer(key, exchange, client))
+      assert.isFalse(yield* verifyServer("agent-manager", key, exchange, client))
     }).pipe(Effect.provide(CryptoLive))
   )
 
@@ -93,7 +137,7 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
     Effect.gen(function* () {
       const key = yield* keyOf(token)
       const exchange = { authority, clientNonce, serverNonce }
-      const proof = yield* proveClient(key, exchange)
+      const proof = yield* proveClient("agent-manager", key, exchange)
       const changed = `${proof.startsWith("A") ? "B" : "A"}${proof.slice(1)}`
       for (const presented of [
         "",
@@ -105,7 +149,7 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
         `${proof.slice(0, 20)}.${proof.slice(21)}`,
         unit("+")
       ]) {
-        assert.isFalse(yield* verifyClient(key, exchange, presented), presented)
+        assert.isFalse(yield* verifyClient("agent-manager", key, exchange, presented), presented)
       }
     }).pipe(Effect.provide(CryptoLive))
   )
@@ -122,12 +166,12 @@ describe("the proofs that a client and the Agent Manager give each other", () =>
 describe("the challenge", () => {
   it("is asked for at the address of the RPC endpoint, over HTTP", () => {
     assert.strictEqual(
-      challengeUrl("ws://127.0.0.1:7420/rpc", clientNonce),
-      `http://127.0.0.1:7420/access/challenge?client=${clientNonce}`
+      challengeUrl("agent-manager", "ws://127.0.0.1:7420/rpc", clientNonce),
+      `http://127.0.0.1:7420/access/challenge?client=${clientNonce}&service=agent-manager`
     )
     assert.strictEqual(
-      challengeUrl("wss://Kunkodo.example/rpc?x=1", clientNonce),
-      `https://kunkodo.example/access/challenge?client=${clientNonce}`
+      challengeUrl("agent-manager", "wss://Kunkodo.example/rpc?x=1", clientNonce),
+      `https://kunkodo.example/access/challenge?client=${clientNonce}&service=agent-manager`
     )
     assert.strictEqual(authorityOf("ws://127.0.0.1:7420/rpc"), "127.0.0.1:7420")
     assert.strictEqual(authorityOf("ws://LOCALHOST:80/rpc"), "localhost")

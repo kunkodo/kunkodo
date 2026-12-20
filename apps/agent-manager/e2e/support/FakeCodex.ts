@@ -8,6 +8,12 @@
 // - `count`: counts until it is interrupted.
 // - `run <command>`: asks for approval, then really runs it with sh.
 // - `recall`: answers with the thread's earlier prompts and notices.
+// - `mcp <tool> <json>`: calls the tool of Kunkodo's MCP server, which it
+//   finds in its thread config, with the arguments, and answers with what the
+//   tool answered (`error: ` before it when the tool failed). As Codex does
+//   with the approval modes it is given, a tool that writes is first asked
+//   about; under the approval policy `never` it is refused in a sandbox and
+//   runs unasked with full access.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -39,6 +45,7 @@ interface Message {
     readonly model?: string
     readonly config?: Record<string, unknown>
     readonly approvalPolicy?: string
+    readonly sandboxPolicy?: { readonly type?: string }
     readonly approvalsReviewer?: string
     readonly sandbox?: string
     readonly cwd?: string
@@ -53,6 +60,7 @@ interface Message {
   }
   readonly result?: {
     readonly decision?: string
+    readonly action?: string
     readonly answers?: Record<string, { answers: string[] }>
   }
 }
@@ -107,11 +115,45 @@ const running = new Map<string, ChildProcess>()
 /** What was asked and is not answered, by the request's id. */
 const asked = new Map<number | string, (decision: string) => void>()
 
+/** Kunkodo's MCP server, as the thread config names it (`AgentMcp.ts`). */
+interface Mcp {
+  readonly url: string
+  readonly headers: Record<string, string>
+  /** Its MCP session, once initialized. */
+  session?: Promise<string>
+}
+let mcp: Mcp | undefined
+/** The approval policy of the turn, as the driver last gave it. */
+let approvalPolicy: string | undefined
+/** The kind of sandbox, as the thread was opened with it or a turn changed it. */
+let sandbox: string | undefined
+const sandboxTypes: Record<string, string> = {
+  "read-only": "readOnly",
+  "workspace-write": "workspaceWrite",
+  "danger-full-access": "dangerFullAccess"
+}
+/** What Codex runs without asking, with the approval mode `writes` (0019). */
+const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
+
 const notify = (method: string, params: object) =>
   print({ method, params: { threadId: thread, ...params } })
 /** Says something about a turn, unless that has ended. */
 const say = (about: Turn, method: string, params: object) => {
   if (turn === about) notify(method, { turnId: about.id, ...params })
+}
+
+function mcpStatus(status: "ready" | "failed") {
+  print({
+    method: "mcpServer/startupStatus/updated",
+    params: {
+      threadId: null,
+      name: "kunkodo",
+      environmentId: null,
+      status,
+      error: null,
+      failureReason: null
+    }
+  })
 }
 
 function endTurn(status: "completed" | "interrupted" | "failed") {
@@ -236,6 +278,141 @@ const textOf = (parts: ReadonlyArray<Text> | undefined, type: string) => {
   return parts.map(({ text }) => text).join("\n")
 }
 
+/** One JSON-RPC message to the MCP server, as Codex sends it: 2025-06-18. */
+async function postMcp(server: Mcp, body: object, session?: string) {
+  const response = await fetch(server.url, {
+    method: "POST",
+    headers: {
+      ...server.headers,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(session === undefined
+        ? {}
+        : { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" })
+    },
+    body: JSON.stringify(body)
+  })
+  const text = await response.text()
+  if (!response.ok) throw new Error(`The MCP server answered ${response.status}`)
+  const data = response.headers.get("content-type")?.startsWith("text/event-stream")
+    ? text
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .filter(Boolean)
+        .at(-1)
+    : text
+  return { session: response.headers.get("mcp-session-id"), message: data ? JSON.parse(data) : {} }
+}
+
+/** Starts the server's MCP session, as Codex does when a thread opens. */
+function startMcp(server: Mcp) {
+  server.session ??= (async () => {
+    const { session, message } = await postMcp(server, {
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "fake-codex", version: version ?? "0" }
+      }
+    })
+    if (!session || message.error) throw new Error("The MCP server did not initialize")
+    await postMcp(server, { jsonrpc: "2.0", method: "notifications/initialized" }, session)
+    return session
+  })()
+  return server.session
+}
+
+/** Asks for an MCP tool as Codex does, by an elicitation, and says whether it was accepted. */
+async function approved(current: Turn, tool: string, input: unknown) {
+  const id = randomUUID()
+  say(current, "item/started", {
+    item: {
+      type: "mcpToolCall",
+      id,
+      server: "kunkodo",
+      tool,
+      status: "inProgress",
+      arguments: input
+    }
+  })
+  const request = randomUUID()
+  const action = await new Promise<string>((resolve) => {
+    asked.set(request, resolve)
+    print({
+      id: request,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: thread,
+        turnId: current.id,
+        serverName: "kunkodo",
+        mode: "form",
+        message: `Allow kunkodo to run ${tool}?`,
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool, tool_params: input }
+      }
+    })
+  })
+  const item = { type: "mcpToolCall", id, server: "kunkodo", tool, arguments: input }
+  if (action !== "accept") {
+    const error = { message: "user rejected MCP tool call" }
+    say(current, "item/completed", { item: { ...item, status: "failed", error } })
+    return undefined
+  }
+  return (said: string) =>
+    say(current, "item/completed", {
+      item: { ...item, status: "completed", result: { content: [{ type: "text", text: said }] } }
+    })
+}
+
+async function callTool(current: Turn, tool: string, args: string) {
+  let text: string
+  try {
+    if (!mcp) throw new Error("There is no Kunkodo MCP server")
+    let complete: ((said: string) => void) | undefined
+    // As Codex 0.177.4 does: under `never` with no sandbox a call runs
+    // unasked (codex-mcp `mcp_permission_prompt_is_auto_approved`); under
+    // `never` in a sandbox, one that needs approval is refused.
+    if (
+      !kunkodoReads.has(tool) &&
+      !(approvalPolicy === "never" && sandbox === "dangerFullAccess")
+    ) {
+      if (approvalPolicy === "never")
+        throw new Error("MCP tool call requires approval, but approval policy is never")
+      complete = await approved(current, tool, JSON.parse(args))
+      if (!complete) throw new Error("user rejected MCP tool call")
+    }
+    const session = await startMcp(mcp)
+    const { message } = await postMcp(
+      mcp,
+      {
+        jsonrpc: "2.0",
+        id: randomUUID(),
+        method: "tools/call",
+        params: { name: tool, arguments: JSON.parse(args) }
+      },
+      session
+    )
+    const result = message.result ?? {}
+    const said = (result.content ?? [])
+      .map((part: { readonly text?: string }) => part.text ?? "")
+      .join("")
+    text = message.error
+      ? `error: ${message.error.message}`
+      : result.isError
+        ? `error: ${said}`
+        : said
+    complete?.(text)
+  } catch (error) {
+    text = `error: ${error instanceof Error ? error.message : String(error)}`
+  }
+  if (turn !== current) return
+  answer(current, text)
+  endTurn("completed")
+}
+
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
   if (verb === "ask" && !rest) {
@@ -287,6 +464,8 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   }
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
+  const [, tool, args] = /^(\w+) (.+)$/s.exec(rest) ?? []
+  if (verb === "mcp" && tool && args) return void callTool(current, tool, args)
   if (verb === "say" && rest) answer(current, rest)
   else if (verb === "recall" && !rest)
     answer(current, earlier.map(({ kind, text }) => `${kind}: ${text}`).join("\n"))
@@ -306,15 +485,36 @@ function open(id: string, resumed: boolean, params: Params) {
   questionsEnabled =
     experimental && params.config?.["features.default_mode_request_user_input"] === true
   thread = id
+  // Every thread is given Kunkodo's MCP server, with the session's token.
+  const url = params.config?.["mcp_servers.kunkodo.url"]
+  const headers = params.config?.["mcp_servers.kunkodo.http_headers"]
+  if (typeof url !== "string" || typeof headers !== "object" || headers === null)
+    throw forbid("a thread without Kunkodo's MCP server")
+  if (params.config?.["mcp_servers.kunkodo.default_tools_approval_mode"] !== "writes")
+    throw forbid("Kunkodo's writes not left to the approval policy")
+  for (const tool of kunkodoReads)
+    if (params.config?.[`mcp_servers.kunkodo.tools.${tool}.approval_mode`] !== "approve")
+      throw forbid(`Kunkodo's ${tool} left to ask for approval`)
+  approvalPolicy = params.approvalPolicy
+  sandbox = sandboxTypes[params.sandbox ?? ""] ?? "workspaceWrite"
+  mcp = { url, headers: headers as Record<string, string> }
+  const server = mcp
+  // As Codex reports the start of each server, after the thread has opened.
+  setImmediate(() =>
+    startMcp(server).then(
+      () => mcpStatus("ready"),
+      () => mcpStatus("failed")
+    )
+  )
   // What an earlier process left, if it was not ended before this one came.
   const others = processesIn(process.cwd()).filter(({ pid }) => pid !== process.pid)
-  note("opened", { thread: id, resumed, others })
+  note("opened", { thread: id, resumed, others, mcp: { url, headers } })
   return {
     thread: { id },
     model: params.model ?? "fake-model",
     approvalPolicy: params.approvalPolicy,
     approvalsReviewer: params.approvalsReviewer,
-    sandbox: { type: params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }
+    sandbox: { type: sandbox }
   }
 }
 
@@ -382,6 +582,8 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
       const id = ours()
       if (turn) throw forbid("a turn while another runs")
       if (params.approvalsReviewer !== "user") throw forbid("a reviewer other than the user")
+      if (params.approvalPolicy) approvalPolicy = params.approvalPolicy
+      if (params.sandboxPolicy?.type) sandbox = params.sandboxPolicy.type
       const prompt = textOf(params.input, "text")
       const earlier = history(id)
       keep(id, { kind: "prompt", text: prompt })
@@ -450,7 +652,7 @@ function receive(line: string) {
       }
       return
     }
-    const decision = result?.decision ?? ""
+    const decision = result?.decision ?? result?.action ?? ""
     const decide = asked.get(id)
     asked.delete(id)
     if (!decide) forbid("an answer to no request")

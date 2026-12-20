@@ -52,19 +52,27 @@ Still open:
 
 - **Scaffold follow-ups,** left as TODOs in the code:
   - the Coordinator's cursor event feed, not yet declared in
-    `packages/protocol`;
-  - the TanStack DB adapter in `packages/client`;
+    `packages/protocol`: now epic 3's
+    ([workstream-coordinator-core](../workstream-coordinator-core/workstream.md),
+    0001);
+  - ~~the TanStack DB adapter in `packages/client`.~~ Done in client 0013;
   - starting the workflow engine inside the Agent Manager, and a custom table
     prefix for its tables;
-  - desktop spawning the services;
-  - the browser bootstrap's `?coordinator=` stopgap.
+  - desktop spawning the services: the Agent Manager is done in client 0014; the
+    Coordinator is now epic 3's (workstream-coordinator-core 0004);
+  - ~~the browser bootstrap's `?coordinator=` stopgap.~~ Done in client 0002.
 - **Deferred to the phone app:** the Hermes and Metro checks named in 0021
   and 0022. The operator judged that neither could change the stack.
 - **Handed to epic 1:**
-  - check whether the Agent SDK starts the CLI in bare mode (see 0012);
-  - check Claude Code and Codex against Effect's MCP server (see 0021).
+  - ~~check whether the Agent SDK starts the CLI in bare mode (see 0012);~~ done
+    in agent-manager-core 0004;
+  - ~~check Claude Code and Codex against Effect's MCP server (see 0021).~~ Both
+    work: agent-manager-core 0016.
 - **Notes for the real Agent Manager,** from 0016:
-  - when killing a process tree, check each pid against its start time before
-    sending SIGKILL;
-  - emit a session's terminal event and remove it from the session map in the
-    same step.
+  - ~~when killing a process tree, check each pid against its start time before
+    sending SIGKILL;~~ done in agent-manager-core 0017 (`endProcesses` in
+    `apps/agent-manager/src/drivers/AgentProcess.ts`);
+  - ~~emit a session's terminal event and remove it from the session map in the
+    same step.~~ Designed out in agent-manager-core 0013: a session's actor is
+    never removed, and closing runs under its lock
+    (`apps/agent-manager/src/SessionActors.ts`).

@@ -19,6 +19,7 @@ import { SessionNotFound } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
+import { fakeCoordinator, type FakeCoordinatorOptions } from "./fakeCoordinator.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "./fixtures.ts"
 
 export const fixed = <T>(value: T): Store<T> => ({
@@ -131,9 +132,11 @@ export interface FakeClientOptions {
   readonly chats?: Readonly<Record<string, FakeChat>>
   /** What each call does instead of answering from the fixtures. */
   readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
+  /** The Workstream Coordinator, in memory. */
+  readonly coordinator?: FakeCoordinatorOptions
 }
 
-type Lists = "connection" | "listState" | "sessions" | "projects"
+type Lists = "connection" | "listState" | "sessions" | "projects" | "coordinator"
 
 const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string): T => {
   const value = table[agent as "claude" | "codex"]
@@ -154,6 +157,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
   const agentDefaults = { ...defaults, ...options.defaults }
   const views = new Map<string, FakeChat>()
   const connection = settable<Connection>(options.connection ?? { status: "live" })
+  const coordinator = fakeCoordinator(options.coordinator)
   const getSession = (id: string) => {
     const summary =
       sessions.collection.get(id) ?? options.sessions?.find((session) => session.id === id)
@@ -217,11 +221,16 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     createSession: async (): Promise<Session> => {
       throw new Error("createSession is not faked here.")
     },
-    ...options.calls
+    ...options.calls,
+    coordinator: coordinator.coordinator
   }
   return {
     client,
+    /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
+    coordinator,
     putSession: sessions.put,
+    /** Inserts or replaces a project, as the list would, such as one removed. */
+    putProject: projects.put,
     /** As the client reports its connection, such as a reconnection. */
     setConnection: connection.set,
     /** What `getAgentStatus` answers from now on. */
@@ -242,7 +251,10 @@ export const fakeHost = (
   const config: HostConfig = {
     agentManagerUrl: "http://127.0.0.1:7420",
     clientToken: () => Promise.reject(new Error("No token in a test.")),
-    coordinatorUrl: null,
+    coordinator: {
+      url: "http://127.0.0.1:7430",
+      clientToken: () => Promise.reject(new Error("No token in a test."))
+    },
     ...(agentManager === undefined
       ? {}
       : {
@@ -250,6 +262,7 @@ export const fakeHost = (
             notify: (notice) => notices.push(notice),
             setBadge: (count) => badges.push(count),
             agentManager: fixed(agentManager),
+            coordinator: fixed<AgentManagerStatus>({ state: "running", version: "0.3.0" }),
             onOpenSession: (open) => {
               opening.add(open)
               return () => opening.delete(open)

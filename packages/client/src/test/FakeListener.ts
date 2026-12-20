@@ -2,6 +2,7 @@
 // the network. Only the tests import this.
 import {
   type AccessChallenge,
+  type AccessProofService,
   accessKey,
   authorityOf,
   challengeParameter,
@@ -41,7 +42,8 @@ export interface Asked {
  * with `token` would say.
  */
 export const fakeListener = (
-  answer: (honest: AccessChallenge, asked: Asked) => Answer = (honest) => ({ body: honest })
+  answer: (honest: AccessChallenge, asked: Asked) => Answer = (honest) => ({ body: honest }),
+  service: AccessProofService = "agent-manager"
 ) => {
   const state = { token: "the-token-of-the-agent-manager_0123456789AB" }
   const asked: Array<Asked> = []
@@ -60,7 +62,7 @@ export const fakeListener = (
           const key = yield* accessKey(Redacted.make(state.token))
           const serverNonce = yield* makeNonce
           const exchange = { authority: url.host, clientNonce: clientNonce ?? "", serverNonce }
-          const honest = { nonce: serverNonce, proof: yield* proveServer(key, exchange) }
+          const honest = { nonce: serverNonce, proof: yield* proveServer(service, key, exchange) }
           const said = answer(honest, entry)
           if (said === "never") return yield* Effect.never
           if (said.body === honest) issued.set(serverNonce, url.host)
@@ -91,7 +93,7 @@ export const fakeListener = (
       if (authority !== authorityOf(url)) return false
       const key = yield* accessKey(Redacted.make(state.token))
       const exchange = { authority, serverNonce: presented.nonce }
-      return yield* verifyClient(key, exchange, presented.proof)
+      return yield* verifyClient(service, key, exchange, presented.proof)
     }).pipe(Effect.provide(CryptoLive), Effect.orDie)
 
   return { layer, asked, admits, state }

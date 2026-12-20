@@ -46,6 +46,7 @@ import {
   type RpcId
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { codexMcpConfig, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
 // own Codex settings still count, as they do in Codex: what their rules, hooks
@@ -143,6 +144,13 @@ const offeredModes = (Object.keys(modes) as Mode[]).map((id): AgentMode => ({
 }))
 const same = (a: SessionConfig, b: SessionConfig) => a.mode === b.mode && a.model === b.model
 
+/** Text for the model that is not the user's: a developer message in the thread. */
+const developer = (text: string) => ({
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text }]
+})
+
 const validateConfig = Effect.fn("CodexDriver.validateConfig")(function* (config: SessionConfig) {
   if (!isMode(config.mode))
     return yield* new InvalidConfigOption({ configId: "mode", value: config.mode })
@@ -211,6 +219,15 @@ const TurnStarted = Schema.Struct({ turn: Schema.Struct({ id: Schema.NonEmptyStr
 const TurnCompleted = Schema.Struct({ turn: Turn })
 const ofThread = Schema.is(Schema.Struct({ threadId: Schema.String }))
 const isConfigWarning = Schema.is(Schema.Struct({ summary: Schema.String }))
+/**
+ * The startup states from Codex 0.177.4's app-server schema.
+ */
+const isKunkodoStartup = Schema.is(
+  Schema.Struct({
+    name: Schema.Literal(kunkodoServer),
+    status: Schema.Literals(["starting", "ready", "failed", "cancelled"])
+  })
+)
 const isResolved = Schema.is(
   Schema.Struct({ requestId: Schema.Union([Schema.String, Schema.Finite]) })
 )
@@ -452,6 +469,13 @@ const open = (cli: CodexCli) =>
     const early: Array<Effect.Effect<void>> = []
     // What Codex said about its settings as it started.
     const warnings: string[] = []
+    let mcpReady = false
+    let mcpWarned = false
+    const warnMcp = (description: string) => {
+      if (mcpWarned || closed) return
+      mcpWarned = true
+      messages.notice("warning", "Kunkodo's tools are not available to Codex", description)
+    }
 
     // Never wait for Codex to take an answer while reading what it prints: it
     // may itself be waiting for that to be read.
@@ -601,6 +625,17 @@ const open = (cli: CodexCli) =>
         )
         return
       }
+      if (method === "mcpServer/startupStatus/updated") {
+        // Of this process's own config, whichever thread it names, if any.
+        if (isKunkodoStartup(raw)) {
+          if (raw.status === "ready") mcpReady = true
+          if (raw.status === "failed" || raw.status === "cancelled")
+            warnMcp(
+              "Codex could not start the Agent Manager's MCP server. Its workstream tools may be missing."
+            )
+        }
+        return
+      }
       if (!ofThread(raw)) return yield* Effect.logDebug("Codex notification", method)
       if (threadId === undefined || !client) return void early.push(notification(method, raw))
       // Codex runs threads of its own, for a reviewer for example. Their
@@ -659,6 +694,8 @@ const open = (cli: CodexCli) =>
           // feature is still under development in Codex 0.177.4: check it,
           // with the live question test, when Codex has a new version.
           "features.default_mode_request_user_input": true,
+          // Kunkodo's MCP server for this thread, beside the engineer's own.
+          ...codexMcpConfig(options.kunkodo),
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [
@@ -723,8 +760,25 @@ const open = (cli: CodexCli) =>
     )
     if (failure) return yield* failure
     ready = true
+    if (!mcpReady && !mcpWarned)
+      yield* inBackground(
+        Effect.gen(function* () {
+          yield* Effect.sleep("10 seconds")
+          if (!mcpReady)
+            warnMcp(
+              "Codex did not report that the Agent Manager's MCP server was ready within 10 seconds. Its workstream tools may be missing."
+            )
+        })
+      )
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
+    // Codex 0.177.4 does not pass the MCP server's instructions on to its
+    // model, so a thread that this process started gets them once, in its
+    // history, before its first turn (workstream-coordinator-core 0028).
+    // Decided by what was asked for: after a resume, whatever thread Codex
+    // answers with, nothing is added, also to a thread from before the policy.
+    // The engineer's own developer instructions are left as they are.
+    let instructed = Boolean(options.nativeSessionId)
 
     const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
       switch (type) {
@@ -747,28 +801,20 @@ const open = (cli: CodexCli) =>
       // As it is now: a change from here on is for the turn after this one.
       const chosen = config
       const had = applied
-      if (next.context)
-        yield* rpc.request(
-          "thread/inject_items",
-          {
-            threadId: thread,
-            items: [
-              {
-                type: "message",
-                role: "developer",
-                content: [
-                  {
-                    type: "input_text",
-                    text:
-                      "This notice is from the Kunkodo Agent Manager, not from the user: " +
-                      next.context
-                  }
-                ]
-              }
+      const items = [
+        ...(instructed ? [] : [developer(kunkodoInstructions)]),
+        ...(next.context
+          ? [
+              developer(
+                "This notice is from the Kunkodo Agent Manager, not from the user: " + next.context
+              )
             ]
-          },
-          Nothing
-        )
+          : [])
+      ]
+      if (items.length) {
+        yield* rpc.request("thread/inject_items", { threadId: thread, items }, Nothing)
+        instructed = true
+      }
       const previous = applied
       // Unless it is Codex that changed it: never undo that.
       const wanted = previous && previous !== had ? previous : chosen
@@ -926,8 +972,9 @@ const open = (cli: CodexCli) =>
       if (refused)
         messages.notice(
           "warning",
-          `The mode "${requested}" is not available here`,
-          `Codex stays in "${config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
+          // Named as the engineer sees them, as Claude's notice names them.
+          `${requested === "full-access" ? "Full access" : `The mode "${shown[requested].name}"`} is not available here`,
+          `Codex stays in "${isMode(config.mode) ? shown[config.mode].name : config.mode}". Its managed settings (requirements) rule the mode out. Choose another mode.`
         )
       changed({
         mode: refused ? config.mode : requested,

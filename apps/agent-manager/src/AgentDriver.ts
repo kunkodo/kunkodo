@@ -21,6 +21,7 @@ import type {
   UserMessageId
 } from "@kunkodo/protocol"
 import { type Effect, Schema, type Scope, type Stream } from "effect"
+import type { KunkodoEndpoint } from "./AgentMcp.ts"
 
 export interface OpenOptions {
   /** Kunkodo's own id. It marks every process the agent starts. */
@@ -28,6 +29,12 @@ export interface OpenOptions {
   readonly cwd: string
   readonly config: SessionConfig
   readonly nativeSessionId?: string
+  /**
+   * Kunkodo's MCP server, with the token of this process alone. Give it to
+   * the agent in the options of this process, never in a settings file
+   * (`AgentMcp.ts`, workstream-coordinator-core 0019).
+   */
+  readonly kunkodo: KunkodoEndpoint
 }
 
 export interface DriverTurn {

@@ -4,6 +4,7 @@ import type { AgentManagerStatus, Notice } from "@kunkodo/ui"
 
 /** The argument by which the main process gives the preload the Agent Manager's address. */
 export const agentManagerUrlArgument = "--kunkodo-agent-manager-url="
+export const coordinatorUrlArgument = "--kunkodo-coordinator-url="
 
 /**
  * What the preload gives the page, as `window.kunkodo`: one narrow function
@@ -14,6 +15,9 @@ export interface PreloadApi {
   /** `http://127.0.0.1:<port>`. */
   readonly agentManagerUrl: string
   readonly clientToken: () => Promise<string>
+  readonly coordinatorUrl: string
+  readonly coordinatorToken: () => Promise<string>
+  readonly coordinatorStatus: Store<AgentManagerStatus>
   /** TanStack DB's SQLite store, over its own protocol. */
   readonly persistence: NonNullable<ElectronSQLitePersistenceOptions["invoke"]>
   readonly notify: (notice: Notice) => void
@@ -27,4 +31,6 @@ export interface PreloadApi {
   readonly agentManagerStatus: Store<AgentManagerStatus>
   /** Starts the Agent Manager, as the menu's Start Agent Manager does; how it went is in the status. */
   readonly startAgentManager: () => Promise<void>
+  /** Finds or starts the Workstream Coordinator again; how it went is in its status. */
+  readonly startCoordinator: () => Promise<void>
 }

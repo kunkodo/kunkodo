@@ -1,3 +1,4 @@
+import { AgentManagerClient } from "./AgentManagerClient.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -20,7 +21,13 @@ describe("feed", () => {
         const { runtime } = yield* fakeManager()
         const cursors: number[] = []
         let closed = false
-        const { collection, state } = feed<Row, number>({
+        const { collection, state } = feed<
+          Row,
+          number,
+          typeof AgentManagerClient.Service,
+          AgentManagerClient
+        >({
+          service: AgentManagerClient,
           runtime,
           id: "sample",
           getKey: (row) => row.id,
@@ -78,7 +85,13 @@ describe("feed", () => {
       const first = Promise.withResolvers<void>()
       const second = Promise.withResolvers<void>()
       let commits = 0
-      const { collection, state } = feed<Row, number>({
+      const { collection, state } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
         runtime,
         wrap: (options) => ({
           ...options,
@@ -117,6 +130,63 @@ describe("feed", () => {
       yield* Effect.tryPromise(() => collection.cleanup())
     })
   )
+  it.effect("reloads after a rejected commit from a snapshot, not from its checkpoint", () =>
+    Effect.gen(function* () {
+      const { runtime } = yield* fakeManager()
+      const seeds: unknown[] = []
+      let commits = 0
+      const { collection, state } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
+        runtime,
+        reloadOnCommitFailure: true,
+        wrap: (options) => ({
+          ...options,
+          sync: {
+            ...options.sync,
+            sync: (params) =>
+              options.sync.sync({
+                ...params,
+                commit(signal) {
+                  const receipt = params.commit(signal)
+                  // The second commit, the first of the second batch, fails
+                  // after its checkpoint was set.
+                  return Promise.resolve(receipt).then(() => {
+                    if (++commits === 2) throw new Error("write failed")
+                  })
+                }
+              })
+          }
+        }),
+        id: "reload",
+        getKey: (row) => row.id,
+        initial: 0,
+        makeSource: (seed) => {
+          seeds.push(seed)
+          return () =>
+            seeds.length === 1
+              ? Stream.concat(
+                  Stream.make(snapshot, { ...snapshot, snapshot: false, position: 2 }),
+                  Stream.never
+                )
+              : Stream.concat(Stream.succeed({ ...snapshot, position: 3 }), Stream.never)
+        }
+      })
+      collection.startSyncImmediate()
+      yield* until(() => state.getSnapshot().status === "failed")
+      assert.deepEqual(seeds, [undefined])
+      yield* TestClock.adjust(250)
+      yield* until(() => state.getSnapshot().status === "live")
+      // The rows and the checkpoint of the failed commit may disagree.
+      assert.deepEqual(seeds, [undefined, undefined])
+      assert.strictEqual(state.getSnapshot().position, 3)
+      yield* Effect.tryPromise(() => collection.cleanup())
+    })
+  )
 })
 
 describe("persistence bridge", () => {
@@ -127,7 +197,13 @@ describe("persistence bridge", () => {
       let loads = 0
       let commits = 0
       const seeds: unknown[] = []
-      const { collection } = feed<Row, number>({
+      const { collection } = feed<
+        Row,
+        number,
+        typeof AgentManagerClient.Service,
+        AgentManagerClient
+      >({
+        service: AgentManagerClient,
         runtime,
         wrap: (options) => ({
           ...options,

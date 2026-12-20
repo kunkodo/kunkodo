@@ -1,4 +1,4 @@
-import { createClient, rpcUrl } from "@kunkodo/client"
+import { coordinatorRpcUrl, createClient, rpcUrl } from "@kunkodo/client"
 import { Effect, Redacted, Schema } from "effect"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -11,27 +11,34 @@ export class TokenUnavailable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("TokenUnavailable", {}) {}
 
-/** The client for a host: its address, its token and its store. */
+/** Asked for again before each connection, so the host can replace a token. */
+const tokenFrom = (read: () => Promise<string>) =>
+  Effect.tryPromise({ try: read, catch: () => new TokenUnavailable() }).pipe(
+    Effect.map(Redacted.make)
+  )
+
+/** The client for a host: its addresses, tokens and collection store. */
 export const clientFor = (config: HostConfig) =>
   createClient(
     {
       url: rpcUrl(config.agentManagerUrl),
-      // Asked for again before every connection.
-      token: Effect.tryPromise({
-        try: () => config.clientToken(),
-        catch: () => new TokenUnavailable()
-      }).pipe(Effect.map(Redacted.make))
+      token: tokenFrom(config.clientToken),
+      coordinator: {
+        url: coordinatorRpcUrl(config.coordinator.url),
+        token: tokenFrom(config.coordinator.clientToken)
+      }
     },
     config.wrapCollection
   )
 
 /**
  * Renders the application into `element` with the host's configuration, and
- * its one client of the Agent Manager. Returns a function that unmounts it and
- * closes that client.
+ * its local service clients. Returns a function that unmounts it and
+ * closes both connections.
  */
 export function mount(element: Element, config: HostConfig): () => Promise<void> {
   const client = clientFor(config)
+  client.coordinator.start()
   const root = createRoot(element)
   root.render(
     <StrictMode>

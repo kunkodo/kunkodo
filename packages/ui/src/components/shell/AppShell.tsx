@@ -1,8 +1,10 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { Outlet, useNavigate, useRouter } from "@tanstack/react-router"
-import type { SessionSummary } from "@kunkodo/protocol"
+import type { Project, SessionSummary } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
-import { useApp, useStore } from "../../AppContext.tsx"
+import { useApp, useStore, type AppClient } from "../../AppContext.tsx"
+import type { AgentManagerStatus, HostConfig } from "../../HostConfig.ts"
+import type { Store } from "@kunkodo/client"
 import { useAppMemory } from "../../AppMemory.tsx"
 import { agentStatusQuery } from "../../hooks/queries.ts"
 import { recheckAgents, useRecheckOnFocus } from "../../hooks/useAgentStatus.ts"
@@ -11,12 +13,19 @@ import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
-import { notConnected } from "../../lib/connection.ts"
+import { connectionProblem, notConnected } from "../../lib/connection.ts"
 import { cleanMemory } from "../../lib/memory.ts"
 import { groupSessions } from "../../lib/sessions.ts"
+import {
+  useCoordinatorUnavailable,
+  useWorkstreamProjects,
+  useWorkstreams
+} from "../../hooks/useWorkstreams.ts"
+import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { ConnectionNotice } from "../connection/ConnectionNotice.tsx"
+import { CoordinatorNotice } from "../connection/CoordinatorNotice.tsx"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
-import { type AgentWarning, Sidebar } from "./Sidebar.tsx"
+import { type AgentWarning, Sidebar, type SidebarWorkstreams } from "./Sidebar.tsx"
 import { ShellLayout } from "./ShellLayout.tsx"
 
 /**
@@ -77,19 +86,85 @@ const useOpenSessionFromNotices = () => {
 
 /**
  * After each navigation, focus goes to the new page's heading, so that a
- * screen reader announces it and the keyboard starts from there. Not on the
- * first page: the window has just opened.
+ * screen reader announces it and the keyboard starts from there; or, when the
+ * address names a place in the page that takes focus, such as an entry of a
+ * workstream's log, to that place, brought into view. Not on the first page:
+ * the window has just opened.
  */
 const useFocusOnNavigation = () => {
   const router = useRouter()
   useEffect(
     () =>
-      router.subscribe("onRendered", ({ fromLocation, pathChanged }) => {
+      router.subscribe("onRendered", ({ fromLocation, toLocation, pathChanged }) => {
         if (fromLocation === undefined || !pathChanged) return
+        const place =
+          toLocation.hash === ""
+            ? null
+            : document.querySelector<HTMLElement>(`main [id="${CSS.escape(toLocation.hash)}"]`)
+        if (place !== null && place.hasAttribute("tabindex")) {
+          place.scrollIntoView({ block: "center" })
+          place.focus({ preventScroll: true })
+          return
+        }
         document.querySelector<HTMLElement>("main h1")?.focus()
       }),
     [router]
   )
+}
+
+const noStatus: Store<AgentManagerStatus | undefined> = {
+  getSnapshot: () => undefined,
+  subscribe: () => () => {}
+}
+
+/**
+ * The Coordinator's notice, from the main process's status (on the desktop)
+ * and the page's connection, with Retry, and Start where the host can.
+ */
+function CoordinatorStatus({
+  client,
+  desktop
+}: {
+  readonly client: AppClient["coordinator"]
+  readonly desktop: HostConfig["desktop"]
+}) {
+  const problem = connectionProblem(
+    useStore(client.connection),
+    useStore(desktop?.coordinator ?? noStatus),
+    "coordinator"
+  )
+  return (
+    <CoordinatorNotice
+      problem={problem}
+      onStart={desktop?.startCoordinator}
+      onRetry={client.reconnect}
+    />
+  )
+}
+
+/**
+ * The sidebar's workstreams, with the projects it can narrow them to: every
+ * project a session can start in, and a removed one while a workstream
+ * touches it.
+ */
+const useSidebarWorkstreams = (projects: ReadonlyArray<Project>): SidebarWorkstreams => {
+  const { workstreams, ready } = useWorkstreams()
+  const unavailable = useCoordinatorUnavailable()
+  const touched = useWorkstreamProjects()
+  const groups = useMemo(() => groupWorkstreams(workstreams), [workstreams])
+  const offered = useMemo(
+    () =>
+      projects
+        .filter((project) => project.removedAt === undefined || touched.byProject.has(project.id))
+        .toSorted((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1)),
+    [projects, touched.byProject]
+  )
+  return {
+    groups,
+    ready,
+    unavailable,
+    byProject: { projects: offered, workstreams: touched.byProject, waiting: touched.waiting }
+  }
 }
 
 /**
@@ -108,6 +183,7 @@ export function AppShell() {
   const [showClosed, setShowClosed] = useState(false)
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
   const agentStatus = useAgentWarnings(connection.status === "live")
+  const workstreams = useSidebarWorkstreams(projects)
   useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
   useMemoryCleanup(sessions)
   useOpenSessionFromNotices()
@@ -115,14 +191,18 @@ export function AppShell() {
   return (
     <ShellLayout
       notice={
-        <ConnectionNotice
-          problem={problem}
-          onStart={config.desktop?.startAgentManager}
-          onRetry={client.reconnect}
-        />
+        <>
+          <ConnectionNotice
+            problem={problem}
+            onStart={config.desktop?.startAgentManager}
+            onRetry={client.reconnect}
+          />
+          <CoordinatorStatus client={client.coordinator} desktop={config.desktop} />
+        </>
       }
       sidebar={
         <Sidebar
+          workstreams={workstreams}
           groups={groups}
           ready={sessionsReady && projectsReady}
           showClosed={showClosed}

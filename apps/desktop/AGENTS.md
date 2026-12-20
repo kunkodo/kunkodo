@@ -1,10 +1,12 @@
 # AGENTS.md: `@kunkodo/desktop`
 
-`@kunkodo/desktop` (`apps/desktop`): the Electron shell (electron-vite). The
-window's page is the Agent Manager's only client (client decision 0002): it runs
-`@kunkodo/client` over the WebSocket and mounts `@kunkodo/ui`. The main process
-does only what needs Node or the operating system, each offered to the page
-through one narrow function of the preload (`src/shared/PreloadApi.ts`).
+`@kunkodo/desktop` (`apps/desktop`): the Electron shell (electron-vite). It
+looks after two local services, the Agent Manager (sessions) and the Workstream
+Coordinator (workstreams and their log), and its window's page is the client of
+both (client decision 0002, workstream-coordinator-core 0020): it runs
+`@kunkodo/client` over a WebSocket to each and mounts `@kunkodo/ui`. The main
+process does only what needs Node or the operating system, each offered to the
+page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
 
 - **The page's scheme** (`src/main/AppScheme.ts`). The window loads
   `kunkodo://app/`, registered before `ready` as standard (so the page has an
@@ -23,8 +25,21 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     origin and the path as text, never resolving one against the other, and
     follows no redirect.
   - The policy lets the page connect to `http://127.0.0.1:*` and
-    `ws://127.0.0.1:*` only (client decision 0012). `index.html` has it in a
-    `<meta>` tag too; a test keeps the two the same.
+    `ws://127.0.0.1:*` only (client decision 0012), which covers both services.
+    `index.html` has it in a `<meta>` tag too; a test keeps the two the same.
+- **Two services, one supervisor each** (`src/main/Supervisor.ts`, `Supervisor`
+  and `CoordinatorSupervisor`, configured per service by `DesktopConfig.ts`).
+  Each has its own bundled program, port, private data directory under the data
+  root (`agent-manager/`, `workstream-coordinator/`), log and client token, and
+  the same rules, written below for the Agent Manager. The Coordinator is
+  checked first, but nothing waits for it: the Agent Manager starts while the
+  Coordinator is checked, started or replaced, and a Coordinator that fails is
+  reported on its own (`coordinatorStatus`), while sessions go on (decision
+  0020). Both outlive the app. The menu's Stop Agent Manager stops only the
+  Agent Manager: the Coordinator keeps the record and answers the page while
+  sessions are stopped. The Coordinator has no Stop; the page's Start
+  Coordinator (`startCoordinator`) finds or starts it again after it failed
+  (workstream-coordinator-core 0027).
 - **The Agent Manager** (`src/main/Supervisor.ts`). The page asks for the token
   before each connection, and the main process first makes sure that an Agent
   Manager of the version it brings, or newer, answers (client decision 0008).
@@ -66,30 +81,39 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     waits for a start or restart to end. The menu's Stop Agent Manager stops it,
     and the app starts none until Start Agent Manager.
   - Quitting the app leaves the Agent Manager running.
-- **The token** goes to the page as a string from `clientToken()`, read with
-  `readClientToken` each time. The page keeps it `Redacted`. Never log it.
+- **The tokens.** Each service has its own token in its own directory
+  (`<root>/agent-manager/client-token`,
+  `<root>/workstream-coordinator/client-token`), and a proof made for one fails
+  at the other (workstream-coordinator-core 0004). The page gets each as a
+  string, `clientToken()` for the Agent Manager and `coordinatorToken()` for the
+  Coordinator, read with `readClientToken` each time, only after the main
+  process has proved that service and checked its version; then the page proves
+  it again for its own connection. The preload passes each service's address in
+  its own argument (`agentManagerUrlArgument`, `coordinatorUrlArgument`). The
+  page keeps the tokens `Redacted`. Never log them.
 - **IPC** (`src/main/DesktopIpc.ts`, `src/shared/channels.ts`). Every handler
   takes requests only from a frame at `kunkodo://app`, and only of the shape
-  that the preload sends (Schema). The Agent Manager's status, as the main
-  process sees it, reaches the page as a store of the preload's: it asks for it
-  once (`agentManagerStatus`), and the main process sends each change
-  (`agentManagerStatusChanged`). The SQLite store's requests (`fromAppOnly`) are
-  checked as far as concerns us: one of the client's collection ids (`projects`,
-  `sessions`, `transcript:<uuid>`, `src/shared/collections.ts`), the
-  `sync-present` mode and the cache's version; the rest of them is TanStack's
-  protocol, which its package checks. The window stays `contextIsolation: true`,
-  `sandbox: true`; it navigates nowhere else, opens no windows, and is granted
-  no permission, by request or by check. The page's Start Agent Manager
-  (`startAgentManager`, no argument) runs the menu's own `Supervisor.start`, the
-  one way to start it again. The folder picker (`pickFolder`) opens the system's
-  dialog and returns only an absolute path, or nothing. Two functions reach
-  beyond the window, each after the page asked the engineer to confirm:
-  `openExternal` opens an `http:` or `https:` address (no credentials, at most
-  2,081 characters, re-serialised by `URL`) in the system's browser, loopback
-  included, so that an agent's `http://localhost:…` works; `copyText` writes at
-  most 65,536 characters to the clipboard. Neither grants the page a browser
-  permission. Anything the context bridge hands the page is a copy: a store that
-  crosses it needs `bridgedStore` before React reads it.
+  that the preload sends (Schema). Each service's status, as the main process
+  sees it, reaches the page as a store of the preload's: it asks for it once
+  (`agentManagerStatus`, `coordinatorStatus`), and the main process sends each
+  change (`agentManagerStatusChanged`, `coordinatorStatusChanged`). The SQLite
+  store's requests (`fromAppOnly`) are checked as far as concerns us: one of the
+  client's collection ids (`projects`, `sessions`, `transcript:<uuid>`, and the
+  Coordinator's `workstreams`, `workstream-entries` and `session-attachments`,
+  `src/shared/collections.ts`), the `sync-present` mode and the cache's version;
+  the rest of them is TanStack's protocol, which its package checks. The window
+  stays `contextIsolation: true`, `sandbox: true`; it navigates nowhere else,
+  opens no windows, and is granted no permission, by request or by check. The
+  page's Start Agent Manager (`startAgentManager`, no argument) runs the menu's
+  own `Supervisor.start`, the one way to start it again. The folder picker
+  (`pickFolder`) opens the system's dialog and returns only an absolute path, or
+  nothing. Two functions reach beyond the window, each after the page asked the
+  engineer to confirm: `openExternal` opens an `http:` or `https:` address (no
+  credentials, at most 2,081 characters, re-serialised by `URL`) in the system's
+  browser, loopback included, so that an agent's `http://localhost:…` works;
+  `copyText` writes at most 65,536 characters to the clipboard. Neither grants
+  the page a browser permission. Anything the context bridge hands the page is a
+  copy: a store that crosses it needs `bridgedStore` before React reads it.
 - **The SQLite store** (`src/main/CollectionStore.ts`). TanStack DB's
   persistence core over `node:sqlite` (`NodeSqliteDriver.ts`), no native module,
   in `desktop/collections.sqlite`. A file there that is no database is moved
@@ -108,24 +132,28 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   window's focus (`Notices.ts`); clicking one about a session shows the window
   and sends the page that session's id (`openSession`, checked by the IPC on the
   way in and by the preload on the way out).
-- **Data:** `KUNKODO_DATA_DIR` (made absolute once) and
-  `KUNKODO_AGENT_MANAGER_PORT`, as the Agent Manager reads them
-  (`DesktopConfig.ts`). Electron's own data, with the cached transcripts, goes
-  in `desktop/` under the data root, which is made private and never a link
-  (`ensurePrivateDirectorySync`); the Agent Manager's log is opened without
-  following a link, as 0600 (`openPrivateAppend`). Not packaged (development,
-  and the tests), the defaults are `<data root>-development` and port 7421, so a
-  development build never runs its Agent Manager on the engineer's real data.
+- **Data:** `KUNKODO_DATA_DIR` (made absolute once),
+  `KUNKODO_AGENT_MANAGER_PORT` and `KUNKODO_COORDINATOR_PORT`, as the services
+  read them (`DesktopConfig.ts`). Electron's own data, with the cached
+  transcripts, goes in `desktop/` under the data root, which is made private and
+  never a link (`ensurePrivateDirectorySync`); the Agent Manager's log is opened
+  without following a link, as 0600 (`openPrivateAppend`), and so is the
+  Coordinator's. The ports default to 7420 and 7430. Not packaged (development,
+  and the tests), the defaults are `<data root>-development` and ports 7421 and
+  7431, so a development build never runs its services on the engineer's real
+  data.
 - **Build:** everything but Electron is bundled into `out/`
-  (`externalizeDeps: false`), and `out/agent-manager/main.js` is the Agent
-  Manager.
+  (`externalizeDeps: false`); `out/agent-manager/main.js` is the Agent Manager
+  and `out/workstream-coordinator/main.js` the Coordinator, copied from each
+  app's `dist/` with the Coordinator's FSL license beside it.
 - **Packaging** (`electron-builder.config.ts`, `pnpm package`): electron-builder
   puts `out/` alone into `app.asar`, with no `node_modules`, and unpacks
-  `out/agent-manager` beside it (`app.asar.unpacked`, where `index.ts` looks),
-  since Electron's Node cannot run a file inside the archive. The output is in
-  `dist/`: on macOS a zip of `Kunkodo.app` for the host's architecture
-  (`dist/mac-arm64/Kunkodo.app` unzipped), on Linux a tarball of
-  `dist/linux-unpacked/`. Client decision 0001: unsigned, not released.
+  `out/agent-manager` and `out/workstream-coordinator` beside it
+  (`app.asar.unpacked`, where `index.ts` looks), since Electron's Node cannot
+  run a file inside the archive. The output is in `dist/`: on macOS a zip of
+  `Kunkodo.app` for the host's architecture (`dist/mac-arm64/Kunkodo.app`
+  unzipped), on Linux a tarball of `dist/linux-unpacked/`. Client decision 0001:
+  unsigned, not released.
   - Never signed: `mac.identity` is `null` (ad hoc, `"-"`, would first look in
     the keychain for any identity with a `-` in its name), and the script sets
     `CSC_IDENTITY_AUTO_DISCOVERY=false`. Flipping the fuses leaves an ad-hoc
@@ -182,13 +210,16 @@ through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   the shells that are here, without their profiles, and stand-in login shells
   that echo, hang or leave a helper writing. `pnpm test:e2e` builds the Agent
   Manager and the app, and runs the app with Playwright's Electron support on a
-  data directory and port of the test's own, with a home of its own. Each test
-  stops the Agent Manager that the app leaves running, after its apps have quit,
-  and fails if it does not stop. Chromium's sandbox stays on
-  (`chromiumSandbox: true`: Playwright turns it off on Linux otherwise), and a
-  test checks the arguments that the app got. On Linux they need a display
-  (`xvfb-run`); as root, as in a container, where Chromium refuses the sandbox,
-  set `KUNKODO_E2E_NO_SANDBOX=1`.
+  data directory and ports of the test's own, with a home of its own. Each test
+  stops both services that the app leaves running, after its apps have quit, and
+  fails if one does not stop. The fake Codex
+  (`apps/agent-manager/e2e/support/FakeCodex.ts`) plays the agent with no model:
+  the workstream test has it write a note and decisions through the Agent
+  Manager's MCP server, and drives the workstream screens around them.
+  Chromium's sandbox stays on (`chromiumSandbox: true`: Playwright turns it off
+  on Linux otherwise), and a test checks the arguments that the app got. On
+  Linux they need a display (`xvfb-run`); as root, as in a container, where
+  Chromium refuses the sandbox, set `KUNKODO_E2E_NO_SANDBOX=1`.
 - **The packaged app's test** (`e2e/packaged/`, `pnpm test:e2e:packaged`, after
   `pnpm package`): what the archive holds, the fuses, and the app started from
   its own executable (or the one that `KUNKODO_PACKAGED_APP` names) on a data

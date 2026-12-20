@@ -1,7 +1,7 @@
 import type { ConfigEntry } from "@kunkodo/client"
 import type { UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
-import { expect, waitFor } from "storybook/test"
+import { expect, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
@@ -11,8 +11,10 @@ import { permission, question, stamp } from "../test/chatFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
 import { claudeOptions, now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
+import { coreWorkstream, workstreams } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
+import { findOption } from "../test/options.ts"
 
 // The stories of the whole app open a session's page, the first session's
 // unless they say otherwise, over the client and chats they give.
@@ -464,8 +466,9 @@ export const SmallWindowWithEditorOpen = meta.story({
     // A shadow below its bottom edge says there is more of it below. It is cast
     // onto the transcript, never over the header's content: from the header's
     // bottom border down, outside the header.
+    // Shown by a scroll-state query, which the browser updates on a later frame.
     const shadow = header.querySelector<HTMLElement>('[data-slot="session-header-shadow"]')!
-    await expect(getComputedStyle(shadow).visibility).toBe("visible")
+    await waitFor(() => expect(getComputedStyle(shadow).visibility).toBe("visible"))
     const cast = shadow.getBoundingClientRect()
     await expect(cast.top).toBeGreaterThanOrEqual(bottomEdge)
     await expect(cast.bottom).toBeGreaterThan(header.getBoundingClientRect().bottom)
@@ -554,3 +557,168 @@ export const NotConnected = meta.story({
     )
   }
 })
+
+/** A session in a workstream: the bar under the header links to it. */
+export const InWorkstream = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(1, { title: "Add the projects page" })],
+        coordinator: {
+          workstreams,
+          attachments: [
+            { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
+          ]
+        }
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByRole("link", { name: coreWorkstream.title })
+  }
+})
+
+InWorkstream.test(
+  "moves the session to another workstream, detaches it, and adds it again",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    const pick = async (name: string) => {
+      await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
+      await userEvent.click(await findOption(canvasElement, new RegExp(`^${name}`)))
+    }
+    await userEvent.click(bar.getByRole("button", { name: "Move…" }))
+    await pick("Desktop packaging")
+    await userEvent.click(bar.getByRole("button", { name: "Move" }))
+    await bar.findByRole("link", { name: "Desktop packaging" })
+    await userEvent.click(bar.getByRole("button", { name: "Detach" }))
+    await bar.findByText("None")
+    await userEvent.click(bar.getByRole("button", { name: "Add to a workstream…" }))
+    await pick("Inbox and checker")
+    await userEvent.click(bar.getByRole("button", { name: "Add" }))
+    await bar.findByRole("link", { name: "Inbox and checker" })
+    // And its page lists the session.
+    await userEvent.click(bar.getByRole("link", { name: "Inbox and checker" }))
+    const sessions = await canvas.findByRole("list", { name: "Sessions" }, { timeout: 5000 })
+    await expect(sessions).toHaveTextContent("Add the projects page")
+  }
+)
+
+/**
+ * A session in a workstream after the Coordinator went away: its workstream as
+ * last read, said to be so, and nothing to change until it is back.
+ */
+export const InWorkstreamWhileCoordinatorUnavailable = meta.story({
+  ...appStory,
+  parameters: InWorkstream.input.parameters,
+  async play({ canvas, loaded }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByRole("link", { name: coreWorkstream.title })
+    loadedApp(loaded).coordinator.loseConnection()
+    await within(bar).findByText(/as last read/)
+  }
+})
+
+InWorkstreamWhileCoordinatorUnavailable.test(
+  "keeps the workstream last read, marked so, with every change blocked, until it is back",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.getByRole("link", { name: coreWorkstream.title })).toBeInTheDocument()
+    await expect(bar.queryByText("None")).toBeNull()
+    for (const name of ["Move…", "Detach"])
+      await expect(bar.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+    // A feed retries during the outage, and recovers at a later try.
+    await loadedApp(loaded).coordinator.retriedWhileAway()
+    loadedApp(loaded).coordinator.regainConnection()
+    await waitFor(() => expect(bar.queryByText(/as last read/)).toBeNull(), { timeout: 5000 })
+    // Changes wait until every feed has caught up, each at its own next try.
+    await waitFor(
+      () =>
+        expect(bar.getByRole("button", { name: "Detach" })).not.toHaveAttribute(
+          "aria-disabled",
+          "true"
+        ),
+      { timeout: 5000 }
+    )
+  }
+)
+
+/**
+ * The Agent Manager could not confirm the start's outcome. The live feed has
+ * no attachment yet, so the engineer can choose a workstream.
+ */
+export const StartingInWorkstream = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [
+          session(1, {
+            title: "Add the projects page",
+            workstreamStart: { type: "failed", reason: "unconfirmed" }
+          })
+        ],
+        coordinator: { workstreams }
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const bar = await canvas.findByRole("group", { name: "Workstream" }, { timeout: 5000 })
+    await within(bar).findByText("Not known yet")
+  }
+})
+
+StartingInWorkstream.test(
+  "allows an explicit choice while the start is unconfirmed, even if its attachment arrives",
+  noSnapshot,
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.queryByText("None")).toBeNull()
+    await userEvent.click(await bar.findByRole("button", { name: "Add to a workstream…" }))
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    await userEvent.click(bar.getByRole("combobox", { name: "Workstream" }))
+    await userEvent.click(await findOption(canvasElement, /^Desktop packaging/))
+    loadedApp(loaded).coordinator.append({
+      type: "session_attached",
+      attachment: { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now }
+    })
+    await bar.findByRole("link", { name: coreWorkstream.title })
+    await userEvent.click(bar.getByRole("button", { name: "Move" }))
+    await bar.findByRole("link", { name: "Desktop packaging" })
+    await waitFor(() => expect(bar.queryByText("Saving…")).toBeNull())
+    await expect(bar.queryByRole("alert")).toBeNull()
+  }
+)
+
+StartingInWorkstream.test(
+  "an attachment the feed has yet to reach is not known either",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          projects: [project(1, { name: "kunkodo" })],
+          sessions: [
+            session(1, {
+              title: "Add the projects page",
+              workstreamStart: { type: "attached", workstreamId: coreWorkstream.id, cursor: 99 }
+            })
+          ],
+          coordinator: { workstreams }
+        })
+      } satisfies Partial<AppParameters>
+    }
+  },
+  async ({ canvas }) => {
+    const bar = within(canvas.getByRole("group", { name: "Workstream" }))
+    await expect(bar.getByText("Not known yet")).toBeInTheDocument()
+    await expect(bar.queryByText("None")).toBeNull()
+    await expect(bar.queryByRole("button", { name: "Add to a workstream…" })).toBeNull()
+  }
+)

@@ -4,6 +4,7 @@ import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SettingsView } from "./SettingsPage.tsx"
+import { findOption } from "../test/options.ts"
 
 const meta = preview.meta({
   component: SettingsView,
@@ -47,8 +48,7 @@ Defaults.test(
       "true"
     )
     await userEvent.click(codex.getByRole("combobox", { name: "Default mode" }))
-    const page = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await page.findByRole("option", { name: /^Auto/ }))
+    await userEvent.click(await findOption(canvasElement, /^Auto/))
     await expect(codex.getByRole("alert")).toHaveTextContent("Auto loosens permissions")
     // Marked until it is saved.
     await expect(codex.getByText("Not saved yet.")).toBeInTheDocument()
@@ -60,8 +60,7 @@ export const Saved = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
     const codex = within(canvas.getByRole("region", { name: "Codex" }))
     await userEvent.click(codex.getByRole("combobox", { name: "Default mode" }))
-    const page = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await page.findByRole("option", { name: /^Auto/ }))
+    await userEvent.click(await findOption(canvasElement, /^Auto/))
     await userEvent.click(codex.getByRole("button", { name: "Save" }))
     await codex.findByText("Saved.")
   }
@@ -85,8 +84,7 @@ export const LockedWhileSaving = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
     const claude = within(canvas.getByRole("region", { name: "Claude" }))
     await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
-    const page = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await page.findByRole("option", { name: /^Accept edits/ }))
+    await userEvent.click(await findOption(canvasElement, /^Accept edits/))
     await userEvent.click(claude.getByRole("button", { name: "Save" }))
     await expect(claude.getByRole("button", { name: "Saving…" })).toBeInTheDocument()
     // What is shown is what was sent: it cannot be changed before the answer.
@@ -122,8 +120,7 @@ export const Refused = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
     const claude = within(canvas.getByRole("region", { name: "Claude" }))
     await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
-    const page = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await page.findByRole("option", { name: /Accept edits/ }))
+    await userEvent.click(await findOption(canvasElement, /Accept edits/))
     await userEvent.click(claude.getByRole("button", { name: "Save" }))
     await claude.findByText(/does not accept/)
   }
@@ -134,14 +131,13 @@ Refused.test(
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
     const claude = within(canvas.getByRole("region", { name: "Claude" }))
-    const page = within(canvasElement.ownerDocument.body)
     // The mode's name, not its id.
     await expect(claude.getAllByRole("alert").at(-1)).toHaveTextContent(
       'The agent does not accept the mode "Accept edits".'
     )
     // About that value only: another clears it.
     await userEvent.click(claude.getByRole("combobox", { name: "Default mode" }))
-    await userEvent.click(await page.findByRole("option", { name: /^Plan/ }))
+    await userEvent.click(await findOption(canvasElement, /^Plan/))
     await expect(claude.queryByText(/does not accept/)).toBeNull()
   }
 )

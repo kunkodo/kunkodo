@@ -8,6 +8,14 @@ export type ProjectId = typeof ProjectId.Type
 export const SessionId = UUIDv7.pipe(Schema.brand("SessionId"))
 export type SessionId = typeof SessionId.Type
 
+// Workstreams and their entries (workstream-coordinator-core 0001). The
+// Coordinator mints them; a session in a workstream is named by its `SessionId`.
+export const WorkstreamId = UUIDv7.pipe(Schema.brand("WorkstreamId"))
+export type WorkstreamId = typeof WorkstreamId.Type
+
+export const EntryId = UUIDv7.pipe(Schema.brand("EntryId"))
+export type EntryId = typeof EntryId.Type
+
 export const PermissionRequestId = UUIDv7.pipe(Schema.brand("PermissionRequestId"))
 export type PermissionRequestId = typeof PermissionRequestId.Type
 

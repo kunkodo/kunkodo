@@ -221,9 +221,15 @@ importers:
       '@effect/sql-sqlite-node':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)
+      '@kunkodo/client':
+        specifier: workspace:*
+        version: link:../../packages/client
       '@kunkodo/data-directory':
         specifier: workspace:*
         version: link:../../packages/data-directory
+      '@kunkodo/local-server':
+        specifier: workspace:*
+        version: link:../../packages/local-server
       '@kunkodo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -240,9 +246,6 @@ importers:
       '@effect/vitest':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
-      '@kunkodo/client':
-        specifier: workspace:*
-        version: link:../../packages/client
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
@@ -255,6 +258,9 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
+      vitest-evals:
+        specifier: 0.19.0
+        version: 0.19.0(tinyrainbow@3.2.1)(vitest@5.1.2)(zod@4.3.6)
 
   apps/desktop:
     dependencies:
@@ -295,6 +301,9 @@ importers:
       '@kunkodo/agent-manager':
         specifier: workspace:*
         version: link:../agent-manager
+      '@kunkodo/workstream-coordinator':
+        specifier: workspace:*
+        version: link:../workstream-coordinator
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
@@ -356,6 +365,9 @@ importers:
       '@kunkodo/data-directory':
         specifier: workspace:*
         version: link:../../packages/data-directory
+      '@kunkodo/local-server':
+        specifier: workspace:*
+        version: link:../../packages/local-server
       '@kunkodo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -369,6 +381,9 @@ importers:
       '@effect/vitest':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
+      '@kunkodo/client':
+        specifier: workspace:*
+        version: link:../../packages/client
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
@@ -422,6 +437,37 @@ importers:
       '@effect/platform-node':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@effect/vitest':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
+
+  packages/local-server:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@effect/sql-sqlite-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)
+      '@kunkodo/data-directory':
+        specifier: workspace:*
+        version: link:../data-directory
+      '@kunkodo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+    devDependencies:
       '@effect/vitest':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
@@ -3029,6 +3075,12 @@ packages:
 
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
+
+  '@vitest-evals/core@0.19.0':
+    resolution: {integrity: sha512-nnIq8gcQGSmmbblwcPSESzQaetV7DQp/g+MXDsgChRATUzutMoM4puLiUYEk+h9FyVGdm+nsL/xfum5M5rEhSg==}
+
+  '@vitest-evals/report-ui@0.19.0':
+    resolution: {integrity: sha512-q5SoPA9Nw70f1xqhld+IGAolL09ze9DSKEAtrOEgKK4eGN5UuaxQLbvDUYwajEC+nNL2IQs+DiOmdTP3743opw==}
 
   '@vitest/browser-playwright@5.1.2':
     resolution: {integrity: sha512-fwkxsv+FGONg0liOTRJ0zEvxf0phquLCshOM3Ufg3o/zAvb/5bN3GPT0Y/pcx6V3+skbDF7FZu++yaOChFQIjA==}
@@ -5835,6 +5887,20 @@ packages:
       yaml:
         optional: true
 
+  vitest-evals@0.19.0:
+    resolution: {integrity: sha512-3x/wMfEz+Sn7gW5agmcvcJijSs9/y8Q7WSmN5rxjL78erAD260bOJ1chEmjsBO7MSZ6KYq06PWkhdcmudWLyww==}
+    hasBin: true
+    peerDependencies:
+      ai: '>=4 <7'
+      tinyrainbow: '>=2 <4'
+      vitest: '>=5 <6'
+      zod: '>=3 <5'
+    peerDependenciesMeta:
+      ai:
+        optional: true
+      zod:
+        optional: true
+
   vitest@5.1.2:
     resolution: {integrity: sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==}
     engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
@@ -8241,6 +8307,14 @@ snapshots:
     optional: true
 
   '@ungap/structured-clone@1.4.0': {}
+
+  '@vitest-evals/core@0.19.0':
+    dependencies:
+      zod: 4.3.6
+
+  '@vitest-evals/report-ui@0.19.0':
+    dependencies:
+      '@vitest-evals/core': 0.19.0
 
   '@vitest/browser-playwright@5.1.2(playwright@1.66.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))(vitest@5.1.2)':
     dependencies:
@@ -11851,6 +11925,15 @@ snapshots:
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0
       terser: 5.51.4
+
+  vitest-evals@0.19.0(tinyrainbow@3.2.1)(vitest@5.1.2)(zod@4.3.6):
+    dependencies:
+      '@vitest-evals/core': 0.19.0
+      '@vitest-evals/report-ui': 0.19.0
+      tinyrainbow: 3.2.1
+      vitest: 5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))
+    optionalDependencies:
+      zod: 4.3.6
 
   vitest@5.1.2(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)):
     dependencies:

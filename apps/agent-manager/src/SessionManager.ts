@@ -10,6 +10,8 @@ import {
   type AgentStatus,
   type KnownCheckout,
   type ConfigId,
+  type CreatedSession,
+  type FirstPrompt,
   type IdempotencyKey,
   type InvalidConfigOption,
   type InvalidPermissionOption,
@@ -45,10 +47,21 @@ import {
   type WorktreeError,
   type WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
-import { Clock, Context, Duration, Effect, Layer, Option, Semaphore, type Stream } from "effect"
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  RcMap,
+  Semaphore,
+  type Stream
+} from "effect"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
+import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
@@ -64,11 +77,31 @@ export interface CreateSession {
   readonly projectId: ProjectId
   readonly agent: AgentKind
   readonly title?: string
+  readonly firstPrompt?: FirstPrompt
   /** Default `worktree`. */
   readonly checkout?: KnownCheckout["type"]
   readonly model?: string
   /** Default: the engineer's own default for the agent, or else the driver's. */
   readonly mode?: string
+}
+
+const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
+
+const titleFrom = (prompt: Prompt) => {
+  for (const block of prompt) {
+    if (block.type !== "text") continue
+    const first = block.text.split(/\r\n|[\r\n\u2028\u2029]/).find((line) => line.trim() !== "")
+    if (first === undefined) continue
+    // Cutting a UTF-16 string can leave half of one character at the end.
+    return first
+      .trim()
+      .toWellFormed()
+      .replaceAll("\0", "\uFFFD")
+      .slice(0, 200)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd()
+  }
+  return "Untitled session"
 }
 
 /**
@@ -156,8 +189,9 @@ export class SessionManager extends Context.Service<
     /**
      * In this order: the project, the config and the agent's status are
      * checked, the worktree is made, and the row is written last. If the row
-     * cannot be written, the worktree is discarded. The agent is not started
-     * until the first prompt.
+     * cannot be written, the worktree is discarded. A first prompt is accepted
+     * in the same transaction, once per key, and dispatched after the initial
+     * workstream attempt.
      *
      * A caller that goes away during the checks creates nothing. From the
      * worktree on, the session is created whether or not anyone waits for it.
@@ -165,7 +199,7 @@ export class SessionManager extends Context.Service<
     create(
       options: CreateSession
     ): Effect.Effect<
-      Session,
+      CreatedSession,
       | ProjectNotFound
       | NotGitRepository
       | InvalidConfigOption
@@ -273,7 +307,9 @@ export class SessionManager extends Context.Service<
       const feed = yield* UpdateFeed
       const defaults = yield* AgentDefaultsStore
       const settings = yield* SessionSettings
+      const coordinator = yield* CoordinatorConnection
       const actors = yield* makeSessionActors
+      const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
 
       const knownModels = new Map<AgentKind, KnownModels>()
       const asking = new Map<AgentKind, Semaphore.Semaphore>()
@@ -304,6 +340,8 @@ export class SessionManager extends Context.Service<
         )
       })
 
+      /** Per agent, the stale default mode that was last warned of. */
+      const warnedStale = new Map<AgentKind, string>()
       /** The engineer's choice, unless this driver does not offer it (any more). */
       const defaultMode = Effect.fnUntraced(function* (driver: AgentDriver) {
         const chosen = yield* defaults.mode(driver.kind)
@@ -311,11 +349,16 @@ export class SessionManager extends Context.Service<
         const mode = chosen.value
         return yield* driver.validateConfig({ ...driver.defaultConfig, mode }).pipe(
           Effect.as(mode),
-          Effect.catchTag("InvalidConfigOption", () =>
-            Effect.logWarning(
+          Effect.catchTag("InvalidConfigOption", () => {
+            // Once, not on every read: nothing changes until the engineer
+            // chooses again.
+            if (warnedStale.get(driver.kind) === mode)
+              return Effect.succeed(driver.defaultConfig.mode)
+            warnedStale.set(driver.kind, mode)
+            return Effect.logWarning(
               `The default mode "${mode}" is none of ${driver.kind}'s, so its own default is used`
             ).pipe(Effect.as(driver.defaultConfig.mode))
-          )
+          })
         )
       })
 
@@ -381,8 +424,8 @@ export class SessionManager extends Context.Service<
         return options
       })
 
-      const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
-        const { projectId, agent, title, checkout: type = "worktree", model, mode } = options
+      const createNew = Effect.fn("SessionManager.createNew")(function* (options: CreateSession) {
+        const { projectId, agent, firstPrompt, checkout: type = "worktree", model, mode } = options
         const { path: projectPath } = yield* projects.get(projectId)
         const driver = yield* drivers.get(agent)
         const config: SessionConfig = {
@@ -394,23 +437,37 @@ export class SessionManager extends Context.Service<
         // Fresh, not kept: the engineer may just have installed or logged in.
         yield* checkAgent(driver, yield* checkStatus(driver, true))
         const id = yield* ids.sessionId
-        return yield* Effect.gen(function* () {
+        const title = firstPrompt === undefined ? options.title : titleFrom(firstPrompt.prompt)
+        const choice = firstPrompt?.workstream
+        const wantsWorkstream = choice !== undefined && choice.type !== "none"
+        const first =
+          firstPrompt === undefined
+            ? undefined
+            : {
+                prompt: firstPrompt.prompt,
+                idempotencyKey: firstPrompt.idempotencyKey,
+                messageId: yield* ids.userMessageId,
+                workstream: wantsWorkstream ? unconfirmed : null
+              }
+        const createLocal = Effect.gen(function* () {
           const { checkout, hookFailure, discard } = yield* checkouts.create({
             sessionId: id,
             projectPath,
             type
           })
           const session = yield* sessions
-            .create({
-              id,
-              projectId,
-              agent,
-              checkout,
-              config,
-              ...(title === undefined ? {} : { title })
-            })
+            .create(
+              {
+                id,
+                projectId,
+                agent,
+                checkout,
+                config,
+                ...(title === undefined ? {} : { title })
+              },
+              first
+            )
             .pipe(Effect.onError(() => discard))
-          // For those who watch the list of sessions.
           yield* feed.wake(id)
           if (hookFailure === undefined) return session
           // The session exists by now, so nothing here may fail its creation.
@@ -426,7 +483,44 @@ export class SessionManager extends Context.Service<
               Effect.andThen(sessions.get(id)),
               Effect.orElseSucceed(() => session)
             )
-        }).pipe(Effect.uninterruptible)
+        })
+        if (first === undefined) {
+          return yield* createLocal.pipe(Effect.uninterruptible)
+        }
+        return yield* actors.initialize(
+          id,
+          Effect.gen(function* () {
+            const session = yield* createLocal
+            if (!wantsWorkstream) return session
+            // The local transaction has committed. Bound and interrupt the
+            // remote attempt independently, leaving the durable fallback if it
+            // is cut off before we get an answer.
+            const outcome = yield* coordinator
+              .start(id, choice, title ?? "Untitled session")
+              .pipe(Effect.interruptible)
+            const workstream = yield* sessions.setWorkstreamStart(id, outcome).pipe(
+              Effect.as(outcome),
+              Effect.catchTag("StoreError", () => Effect.succeed(unconfirmed))
+            )
+            // The list's summary carries the outcome too.
+            yield* feed.wake(id)
+            return { ...session, workstream }
+          })
+        )
+      })
+
+      const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
+        const key = options.firstPrompt?.idempotencyKey
+        if (key === undefined) return yield* createNew(options)
+        return yield* Effect.gen(function* () {
+          const lock = yield* RcMap.get(creating, key)
+          return yield* lock.withPermit(
+            Effect.gen(function* () {
+              const prior = yield* sessions.findCreation(key)
+              return Option.isSome(prior) ? prior.value : yield* createNew(options)
+            })
+          )
+        }).pipe(Effect.scoped)
       })
 
       const list = Effect.fn("SessionManager.list")(function* (options?: {

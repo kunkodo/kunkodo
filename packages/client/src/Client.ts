@@ -6,6 +6,7 @@ import {
   SessionConfig,
   SessionState,
   type Project,
+  type FirstPrompt,
   type SessionId,
   type SessionSummary,
   SessionListCursor,
@@ -13,7 +14,7 @@ import {
   type SessionUpdateEnvelope,
   UserMessageId
 } from "@kunkodo/protocol"
-import { Effect, type Layer, ManagedRuntime, Queue, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Queue, Schema, Stream } from "effect"
 import {
   AgentManagerClient,
   type AgentManagerOptions,
@@ -28,10 +29,10 @@ import {
   feed,
   store,
   type Batch,
-  type Manager,
-  type Runtime,
   type WrapCollection
 } from "./Feed.ts"
+import { CoordinatorClient, type CoordinatorOptions } from "./CoordinatorClient.ts"
+import { workstreamClientFromRuntime } from "./WorkstreamClient.ts"
 import { notifySafely } from "./notifySafely.ts"
 import { RetryNow } from "./RetryNow.ts"
 import {
@@ -44,6 +45,9 @@ import {
   type TranscriptEntry,
   type TranscriptStatus
 } from "./Transcript.ts"
+
+type Manager = typeof AgentManagerClient.Service
+type Runtime = ManagedRuntime.ManagedRuntime<AgentManagerClient, never>
 
 type Input<K extends keyof Manager> = Parameters<Manager[K]>[0]
 export type PendingAction =
@@ -272,8 +276,9 @@ function summaries(rpc: Manager, after: SessionListCursor | undefined) {
 }
 
 function sessionList(runtime: Runtime, wrap?: WrapCollection, reconnect?: Store<number>) {
-  return feed<SessionSummary, SessionListCursor | undefined>({
+  return feed<SessionSummary, SessionListCursor | undefined, Manager, AgentManagerClient>({
     runtime,
+    service: AgentManagerClient,
     wrap,
     id: "sessions",
     getKey: (row) => row.id,
@@ -301,8 +306,14 @@ function sessionView(
   reconnect?: Store<number>
 ) {
   let retired = false
-  const { collection: entries, state: progress } = feed<TranscriptEntry, Position>({
+  const { collection: entries, state: progress } = feed<
+    TranscriptEntry,
+    Position,
+    Manager,
+    AgentManagerClient
+  >({
     runtime,
+    service: AgentManagerClient,
     wrap,
     id: "transcript:" + sessionId,
     getKey: (row) => row.id,
@@ -460,8 +471,9 @@ export function clientFromRuntime(
   // made while ListProjects is in progress into one more read.
   const refresh = store(undefined)
   const refreshProjects = () => refresh.set(undefined)
-  const projects = feed<Project, null>({
+  const projects = feed<Project, null, Manager, AgentManagerClient>({
     runtime,
+    service: AgentManagerClient,
     wrap,
     id: "projects",
     getKey: (row) => row.id,
@@ -511,7 +523,8 @@ export function clientFromRuntime(
         ...Array.from(views.values(), (view) => view.entries.cleanup())
       ])
     },
-    createSession: (input: Input<"CreateSession">) => call((rpc) => rpc.CreateSession(input)),
+    createSession: (input: Input<"CreateSession"> & { readonly firstPrompt: FirstPrompt }) =>
+      call((rpc) => rpc.CreateSession(input)),
     /** One session, as the Agent Manager has it now, whatever the list says yet. */
     getSession: (input: Input<"GetSession">, signal?: AbortSignal) =>
       call((rpc) => rpc.GetSession(input), signal),
@@ -542,23 +555,19 @@ export function clientFromRuntime(
   }
 }
 
-export function createClient<E>(
-  options: AgentManagerOptions<E>,
-  wrap?: WrapCollection,
-  layer: (
-    options: AgentManagerOptions<E>
-  ) => Layer.Layer<AgentManagerClient> = AgentManagerClient.layer
-) {
-  const reconnect = store(0)
+function watchConnection<E>(options: AgentManagerOptions<E>) {
+  const epoch = store(0)
   const connection = store<Connection>({ status: "connecting" })
   const retryNow = options.retryNow ?? new RetryNow()
-  /** Those waiting for the outcome of a `reconnect`: the next state reported. */
   const outcomes = new Set<(next: Connection) => void>()
-  const runtime = ManagedRuntime.make(
-    layer({
+  let closed = false
+  return {
+    epoch: epoch.view,
+    connection: connection.view,
+    options: {
       ...options,
       retryNow,
-      onConnection(next) {
+      onConnection(next: Connection) {
         const previous = connection.view.getSnapshot()
         connection.set(next)
         const waiting = [...outcomes]
@@ -568,37 +577,82 @@ export function createClient<E>(
           next.status === "live" &&
           previous.status !== "connecting" &&
           previous.status !== "live"
-        ) {
-          reconnect.set(reconnect.view.getSnapshot() + 1)
-          client.refreshProjects()
-        }
+        )
+          epoch.set(epoch.view.getSnapshot() + 1)
         notifySafely(() => options.onConnection?.(next))
       }
-    })
-  )
-  const client = clientFromRuntime(runtime, wrap, reconnect.view)
-  return {
-    ...client,
-    connection: connection.view,
-    /**
-     * Tries to connect now, rather than at the next backoff, and resolves
-     * with how that attempt went (the next state the transport reports). A
-     * live connection resolves at once; an attempt already under way is
-     * waited for, not doubled.
-     */
+    },
     reconnect(): Promise<Connection> {
       const now = connection.view.getSnapshot()
-      if (now.status === "live") return Promise.resolve(now)
+      if (closed || now.status === "live") return Promise.resolve(now)
       return new Promise((resolve) => {
         outcomes.add(resolve)
         retryNow.now()
       })
     },
+    close() {
+      closed = true
+      for (const settle of outcomes) settle(connection.view.getSnapshot())
+      outcomes.clear()
+    }
+  }
+}
+
+/**
+ * The page's clients of both local services: the Agent Manager's and the
+ * Workstream Coordinator's, each with its own connection state. Every host
+ * gives both (workstream-coordinator-core 0027). `layer` and
+ * `coordinatorLayer` stand in for the transports in tests.
+ */
+export function createClient<E, CoError = never>(
+  options: AgentManagerOptions<E> & { readonly coordinator: CoordinatorOptions<CoError> },
+  wrap?: WrapCollection,
+  layer: (
+    options: AgentManagerOptions<E>
+  ) => Layer.Layer<AgentManagerClient> = AgentManagerClient.layer,
+  coordinatorLayer: (
+    options: CoordinatorOptions<CoError>
+  ) => Layer.Layer<CoordinatorClient> = CoordinatorClient.layer
+) {
+  const { coordinator: coordinatorOptions, ...managerOptions } = options
+  const manager = watchConnection(managerOptions)
+  const managerLayer = layer(manager.options)
+  const makeManager = (runtime: Runtime) => {
+    const client = clientFromRuntime(runtime, wrap, manager.epoch)
+    const unsubscribe = manager.epoch.subscribe(client.refreshProjects)
+    return {
+      ...client,
+      connection: manager.connection,
+      reconnect: manager.reconnect,
+      async dispose() {
+        unsubscribe()
+        manager.close()
+        try {
+          await client.cleanup()
+        } finally {
+          await runtime.dispose()
+        }
+      }
+    }
+  }
+
+  const link = watchConnection(coordinatorOptions)
+  const runtime = ManagedRuntime.make(Layer.merge(managerLayer, coordinatorLayer(link.options)))
+  const client = makeManager(runtime)
+  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch)
+  return {
+    ...client,
+    coordinator: {
+      ...coordinator,
+      connection: link.connection,
+      reconnect: link.reconnect
+    },
     async dispose() {
+      link.close()
       try {
-        await client.cleanup()
+        await coordinator.cleanup()
       } finally {
-        await runtime.dispose()
+        await client.dispose()
       }
     }
   }

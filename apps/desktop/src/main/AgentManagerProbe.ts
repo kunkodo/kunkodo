@@ -1,4 +1,11 @@
-import { type AccessUnproven, AgentManagerClient, proveAccess, rpcUrl } from "@kunkodo/client"
+import {
+  type AccessUnproven,
+  AgentManagerClient,
+  CoordinatorClient,
+  coordinatorRpcUrl,
+  proveAccess,
+  rpcUrl
+} from "@kunkodo/client"
 import { challengePath } from "@kunkodo/protocol"
 import { Context, Effect, Layer, type Redacted } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
@@ -69,21 +76,27 @@ export class AgentManagerProbe extends Context.Service<
   static readonly layerNoDeps = Layer.effect(
     AgentManagerProbe,
     Effect.gen(function* () {
-      const { url } = yield* DesktopConfig
+      const { url, service } = yield* DesktopConfig
       const http = yield* HttpClient.HttpClient
       const context = yield* Effect.context<
         HttpClient.HttpClient | Mac.Mac | SecureRandom.SecureRandom
       >()
-      const rpc = rpcUrl(url)
+      const rpc = service === "agent-manager" ? rpcUrl(url) : coordinatorRpcUrl(url)
 
       /** A client of the Agent Manager for one call, closed after it. */
       const withClient = <A, E>(
         token: Redacted.Redacted<string>,
-        use: (client: typeof AgentManagerClient.Service) => Effect.Effect<A, E>
+        use: (
+          client: Pick<typeof AgentManagerClient.Service, "Health" | "Shutdown">
+        ) => Effect.Effect<A, E>
       ) =>
         Effect.gen(function* () {
-          const built = yield* Layer.build(AgentManagerClient.layer({ url: rpc, token }))
-          return yield* use(Context.get(built, AgentManagerClient))
+          if (service === "agent-manager") {
+            const built = yield* Layer.build(AgentManagerClient.layer({ url: rpc, token }))
+            return yield* use(Context.get(built, AgentManagerClient))
+          }
+          const built = yield* Layer.build(CoordinatorClient.layer({ url: rpc, token }))
+          return yield* use(Context.get(built, CoordinatorClient))
         }).pipe(Effect.scoped)
 
       /** Whether the challenge is answered 503, as an Agent Manager that is starting answers it. */
@@ -98,7 +111,10 @@ export class AgentManagerProbe extends Context.Service<
       const check = Effect.fn("AgentManagerProbe.check")(function* (
         token: Redacted.Redacted<string>
       ) {
-        const proved = yield* proveAccess(rpc, token).pipe(Effect.provide(context), Effect.result)
+        const proved = yield* proveAccess(service, rpc, token).pipe(
+          Effect.provide(context),
+          Effect.result
+        )
         if (proved._tag === "Failure") {
           const { step, unreachable } = proved.failure
           if (unreachable === true) return { _tag: "Unreachable" } as const

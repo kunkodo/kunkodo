@@ -17,6 +17,7 @@ import type { Connection } from "./AgentManagerClient.ts"
 import { FeedUnavailable, type WrapCollection } from "./Feed.ts"
 import { RetryNow } from "./RetryNow.ts"
 import { createClient, withPendingAnswer, PromptFailed } from "./Client.ts"
+import { idleCoordinatorLayer } from "./test/FakeCoordinator.ts"
 import { fakeLayer, fakeManager, offline, projectId, summary, until } from "./test/FakeManager.ts"
 import {
   event,
@@ -28,6 +29,14 @@ import {
   permission,
   question
 } from "./test/Updates.ts"
+
+// The Coordinator every host gives; these tests leave it idle.
+const coordinator = { url: "ws://127.0.0.1:7430/rpc/client", token: Redacted.make("fake") }
+
+// Never called: the typecheck refuses it.
+const withoutCoordinator = () =>
+  // @ts-expect-error: a client with no Coordinator is not one any host makes
+  createClient({ url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake") })
 
 describe("session feeds", () => {
   it.effect("shares a live session until cleanup and replays a fresh view on the next visit", () =>
@@ -446,7 +455,14 @@ describe("one-off calls", () => {
     Effect.gen(function* () {
       const calls: string[] = []
       const { client } = yield* fakeManager({
-        CreateSession: ({ agent }) => Effect.succeed({ ...summary, agent }),
+        CreateSession: ({ agent, firstPrompt }) => {
+          assert.deepStrictEqual(firstPrompt, {
+            prompt: [{ type: "text", text: "First" }],
+            idempotencyKey: "creation-1",
+            workstream: { type: "none" }
+          })
+          return Effect.succeed({ ...summary, agent })
+        },
         RenameSession: ({ title }) => Effect.succeed({ ...summary, title }),
         GetSession: ({ sessionId: id }) => Effect.succeed({ ...summary, id, title: "asked" }),
         SetSessionConfig: ({ value }) => Effect.succeed({ ...summary, config: { mode: value } }),
@@ -467,7 +483,17 @@ describe("one-off calls", () => {
       })
       const agent = "claude"
       assert.strictEqual(
-        (yield* Effect.tryPromise(() => client.createSession({ agent, projectId }))).agent,
+        (yield* Effect.tryPromise(() =>
+          client.createSession({
+            agent,
+            projectId,
+            firstPrompt: {
+              prompt: [{ type: "text", text: "First" }],
+              idempotencyKey: "creation-1",
+              workstream: { type: "none" }
+            }
+          })
+        )).agent,
         agent
       )
       assert.strictEqual(
@@ -546,13 +572,15 @@ describe("client lifecycle", () => {
             token: Redacted.make("fake"),
             onConnection: () => {
               throw new Error("host callback")
-            }
+            },
+            coordinator
           },
           undefined,
           (options) => {
             report = options.onConnection
             return layer
-          }
+          },
+          idleCoordinatorLayer
         )
         yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
         assert.strictEqual(client.connection.getSnapshot().status, "connecting")
@@ -586,6 +614,10 @@ describe("client lifecycle", () => {
       })
   )
 
+  it("needs the Workstream Coordinator's address and token, as every host gives them (0027)", () => {
+    assert.isFunction(withoutCoordinator)
+  })
+
   it.effect("reconnects now when asked, and says how that attempt went", () =>
     Effect.gen(function* () {
       let report: ((next: Connection) => void) | undefined
@@ -597,12 +629,13 @@ describe("client lifecycle", () => {
       }
       const layer = yield* fakeLayer()
       const client = createClient(
-        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), retryNow },
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), retryNow, coordinator },
         undefined,
         (options) => {
           report = options.onConnection
           return layer
-        }
+        },
+        idleCoordinatorLayer
       )
       yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
       report?.({ status: "retrying" })

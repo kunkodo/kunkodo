@@ -9,17 +9,19 @@ over WebSocket, and its SQLite store.
 its client (client decision 0002). Settings come from `Config`
 (`AgentManagerConfig`).
 
-- **Who may connect** (`src/ConnectionGuard.ts`). The RPCs start agents that run
+- **Who may connect** (`@kunkodo/local-server`). The RPCs start agents that run
   commands as the user.
   - It listens on `127.0.0.1` only, with no setting to widen that. Remote access
     needs a design of its own.
   - Every request and WebSocket upgrade passes the guard before any route, so
     before any RPC is decoded.
-  - **The token** (client decision 0004, `src/ClientAccess.ts`) is what keeps
-    others out. Every request has to prove that it comes from a program that has
-    it, `Health` included. The exceptions are `GET /`, the placeholder page, and
-    `GET /access/challenge`, where a proof starts. A route that is added later
-    needs a proof too, unless the guard names it. Without one the answer is 401.
+  - **The token** (client decision 0004, `ClientAccess.ts` in
+    `@kunkodo/local-server`) is what keeps others out. Every request has to
+    prove that it comes from a program that has it, `Health` included. The
+    exceptions are `GET /`, the placeholder page, and `GET /access/challenge`,
+    where a proof starts, and `/mcp`, the agents' MCP server, which checks a
+    token of its own (see **MCP server**). A route that is added later needs a
+    proof too, unless the guard names it. Without one the answer is 401.
     - The token is in the file `client-token` in the data directory, which only
       the engineer's own user can read: mode 0600, in a directory of mode 0700
       (`@kunkodo/data-directory`). Programs that they run read it there, as the
@@ -45,23 +47,23 @@ its client (client decision 0002). Settings come from `Config`
     - **The token never travels.** A program that listens on the port while the
       Agent Manager is down would be handed it. Each side proves that it has it,
       in two requests (`ClientAccess.ts` in `@kunkodo/protocol`):
-      1. The client asks `GET /access/challenge?client=<its nonce>`. The answer
-         is a nonce of the Agent Manager's and its HMAC-SHA256 under the token
-         over both. A client that cannot verify it stops, and has sent nothing
-         but a random number.
+      1. The client asks for `GET /access/challenge` with its nonce in `client`
+         and `agent-manager` in `service`. The answer is a nonce of the Agent
+         Manager's and its HMAC-SHA256 under the token over both. A client that
+         cannot verify it stops, and has sent nothing but a random number.
       2. The client opens the WebSocket with two subprotocols: `kunkodo.rpc`,
          and `kunkodo.proof.<the nonce>.<its HMAC over the nonce>`. The server
          answers with `kunkodo.rpc` and never with the other (`handleProtocols`
-         in `Server.ts`). Chromium and Node end a connection that gets no
-         answer.
+         in `@kunkodo/local-server`). Chromium and Node end a connection that
+         gets no answer.
     - A nonce of the Agent Manager's is good for one try, for 30 seconds by the
       clock that only runs forward, and only in the process that made it. At
       most 1024 wait at a time; beyond that the oldest goes. Asking for a
       challenge needs no proof, so keep what it costs small and bounded.
-    - Each proof covers a label for its direction, so neither side can be made
-      to write the other's, and the address that the client dialled, so a
-      program on another port cannot pass the exchange on. Proofs are verified
-      in constant time.
+    - Each proof covers a label for its direction and service, plus the address
+      that the client dialled. The original Agent Manager labels are used for
+      clients that omit `service`. Each nonce uses the label selected when it
+      was issued. Proofs are verified in constant time.
     - Never log the token, a proof or the `Sec-WebSocket-Protocol` header. The
       guard takes that header off the request before the routes see it, since
       Effect logs a failed request with its headers, and names it among the
@@ -107,12 +109,12 @@ its client (client decision 0002). Settings come from `Config`
   (`Database.ts`), so a second server on the same data directory fails too, and
   so does any other program that queries it meanwhile. The lock goes with the
   process, however that ends. The server stops in the reverse order, on SIGINT,
-  SIGTERM and SIGHUP, and when a client calls `Shutdown` (`src/Shutdown.ts`):
-  `main.ts` runs it until one of those. The desktop app calls it to replace an
-  older Agent Manager with its own, and for Stop Agent Manager (client decision
-  0008). It needs a proof like any call, and its answer can be lost as the
-  connections close. Keep `Health` and `Shutdown` as they are: newer clients
-  send them to older Agent Managers.
+  SIGTERM and SIGHUP, and when a client calls `Shutdown`
+  (`@kunkodo/local-server`): `main.ts` runs it until one of those. The desktop
+  app calls it to replace an older Agent Manager with its own, and for Stop
+  Agent Manager (client decision 0008). It needs a proof like any call, and its
+  answer can be lost as the connections close. Keep `Health` and `Shutdown` as
+  they are: newer clients send them to older Agent Managers.
 - **RPC handlers** (`src/RpcHandlers.ts`) only pass calls to the services. A
   defect fails its own call, with a message that says nothing of what happened;
   the log has that.
@@ -122,7 +124,7 @@ its client (client decision 0002). Settings come from `Config`
   `src/migrations.ts`. Migrations only go forward: add the next id, never edit
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
-- **Stores:** six services over that database, merged as `StoresLive`
+- **Stores:** seven services over that database, merged as `StoresLive`
   (`src/Stores.ts`). Nothing else queries it.
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
@@ -152,6 +154,9 @@ its client (client decision 0002). Settings come from `Config`
   - `AgentDefaultsStore`: the mode that the engineer chose for the new sessions
     of each agent. It keeps what it is given: the session manager checks it
     against the driver when it is set, and again each time it is used.
+  - `McpTokens`: the token that each session's latest agent process sends to the
+    MCP server, as its SHA-256 only, and the session's turn for the tools (how
+    many of its prompts were dispatched).
 
   The list of sessions is read from `SessionStore` too (`listChanged`). Each
   session has a `revision`: its place in the order in which the summaries of all
@@ -183,6 +188,59 @@ its client (client decision 0002). Settings come from `Config`
   - Callers pass ids in. `IdGenerator` mints them (UUIDv7, from Effect's
     `SecureRandom` and `Clock`). The stores take timestamps from `Clock`.
 
+- **MCP server** (`src/KunkodoMcp.ts`, `src/KunkodoTools.ts`,
+  workstream-coordinator-core 0017 to 0019): Effect's `McpServer.layerHttp` at
+  `/mcp`, the only way agents reach the Workstream Coordinator. Effect marks it
+  unstable.
+  - The guard asks no client proof there, and refuses any `Origin` and any
+    request without `x-kunkodo-agent-token`. `Caller` then finds the open
+    session that the token belongs to, on every request, before the MCP server
+    reads it, and refuses with 403, never 401: an MCP client takes a 401 as the
+    start of an OAuth login. Never identify the session by `Mcp-Session-Id`.
+  - `SessionActors` issues a new token for each agent process, right before
+    `open`, once `endLeftovers` has ended the last one, and passes it with the
+    server's address as `OpenOptions.kunkodo`. A token outlives a restart and
+    stops working when its session closes. Never log one: the header is
+    redacted, and drivers hold it as `Redacted` until they hand it over.
+  - It offers 2026-07-28 (Claude Code), 2025-06-18 (Codex) and 2025-11-25.
+  - The tools read any workstream, and append a note, a report or a decision to
+    the session's own workstream, or create one for a session in none. Nothing
+    else: no review, stage or attachment, which the Coordinator refuses as well.
+    Each is annotated. Writes name the workstream they mean; the turn is
+    `McpTokens.turnOf`; the Coordinator key is the agent's (`agent:`) or one
+    made from the tool and the arguments (`writeKey`), so a repeat is written
+    once in any turn (0028).
+  - The server's instructions are the recording policy (`kunkodoInstructions` in
+    `src/AgentMcp.ts`, 0028): when to keep the record, not only how. Each tool
+    that writes repeats its trigger. Claude Code passes the instructions to its
+    model; Codex 0.177.4 does not, so the Codex driver injects the same text as
+    a developer message before the first turn of a thread that its process
+    started, never on a resume. `e2e/live/ServerInstructions.test.ts` checks
+    which agent passes them on: run it when an agent's CLI has a new version,
+    and keep the delivery in step with what it finds.
+  - `get_session_workstream` says why a session is in none (`noWorkstream`):
+    from its start outcome (`McpTokens.startOf`, 0016) and the Coordinator's
+    `detachedAt`, a detach winning over the start.
+  - Every call dials the Coordinator through `CoordinatorConnection.manager`,
+    with 3 seconds to prove access and 10 for the calls, and retries nothing.
+    Failures reach the model as tool errors with our own text (`explain`).
+    `get_session_workstream` returns the workstream with its id in one lookup.
+    `get_workstream` also loads the sessions and entry log.
+  - How each agent gets it is in `src/AgentMcp.ts`, in the options of the
+    session's own process only: Claude's `mcpServers` (with `alwaysLoad`) and
+    `allowedTools` for the reads, Codex's thread config
+    (`mcp_servers.kunkodo.*`: approval mode `writes`, and `approve` for each
+    read). Only the reads are approved for the session; the writes go by the
+    session's mode, as any other change, and are asked about in the same words
+    for both agents (`kunkodoApproval`). Never write either agent's settings
+    files. Each driver shows the engineer a notice, once per process, when the
+    agent reports that `kunkodo` did not connect or startup stays unconfirmed
+    for ten seconds. Claude polls when its first report says `pending`, and
+    Codex listens for startup notifications. A change to one agent's wiring
+    needs the same for the other.
+  - What a write sends is checked against the protocol's own schemas first
+    (`checked`), so what the Coordinator would refuse reaches the agent in
+    words, never as an internal error.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -498,7 +556,10 @@ its client (client decision 0002). Settings come from `Config`
   Agent Manager with its own (client decision 0008). Raise the minor whenever
   the protocol changes, or what the desktop app expects of the Agent Manager:
   two builds with the same version are taken to be the same. 0.1.0 is the first
-  with action cursors, questions, the proof of access and `Shutdown`.
+  with action cursors, questions, the proof of access and `Shutdown`. 0.2.0 adds
+  service-specific proofs. 0.3.0 adds the first prompt and the workstream choice
+  to session creation. 0.4.0 adds the workstream start outcome to the session
+  list. 0.5.0 adds typed links. 0.6.0 gives the agents the recording policy.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -532,10 +593,15 @@ its client (client decision 0002). Settings come from `Config`
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `ask`, `run <command>` or `recall`. It lists two models. A request that it
-    does not know, or one that the driver must not make (`forbid`), fails the
-    test. When `CodexDriver` comes to use more of the protocol, add that to the
-    fake too.
+    `ask`, `run <command>`, `recall`, or `mcp <tool> <json>`, which calls a tool
+    of the MCP server in its thread config, with its headers, and answers with
+    what the tool said. A tool that writes is first asked about, as Codex does
+    with approval mode `writes`; under the approval policy `never` it is refused
+    in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
+    refuses a thread without that server, starts it as Codex does, and reports
+    whether it did. It lists two models. A request that it does not know, or one
+    that the driver must not make (`forbid`), fails the test. When `CodexDriver`
+    comes to use more of the protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
     by their working folder. Never use `ProcessTable` or the marks of
     `AgentProcess` for it: those are what is tested. Assert that a process is
@@ -549,8 +615,11 @@ its client (client decision 0002). Settings come from `Config`
   - `e2e/Support.test.ts` tests what keeps the live tests off the rest of the
     engineer's machine. Change those guards only together with it.
 - **Live tests** (`e2e/live/`): `pnpm --filter @kunkodo/agent-manager test:live`
-  runs the drivers, and one short journey per agent through the built server,
-  against the installed CLIs. Add a file's name (`CodexDriver`) or `-t "name"`
+  runs the drivers, one short journey per agent through the built server, and
+  one note per agent through the MCP server into a built Coordinator, and a
+  canary in an MCP server's instructions per agent, against the installed CLIs.
+  The drivers' own tests give the agent an MCP server with no tools
+  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
   for a part. They spend model capacity and run the engineer's hooks, so they
   take minutes: keep them out of CI and `pnpm test`. Run the part that fits
   after changing a driver, the process code or how the server recovers, and when

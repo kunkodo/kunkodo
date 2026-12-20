@@ -1,0 +1,129 @@
+import {
+  type Change,
+  type ChangeEnvelope,
+  ClientCoordinatorRpcs,
+  StoreError
+} from "@kunkodo/protocol"
+import { Clock, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
+import { type Rpc, type RpcGroup, RpcTest } from "effect/rpc"
+import { CoordinatorClient } from "../CoordinatorClient.ts"
+import { workstreamClientFromRuntime } from "../WorkstreamClient.ts"
+import type { Coordinator } from "../WorkstreamCollections.ts"
+import type { WrapCollection } from "../Feed.ts"
+
+type Handlers = {
+  [R in RpcGroup.Rpcs<typeof ClientCoordinatorRpcs> as R["_tag"]]: Rpc.ToHandlerFn<R, never>
+}
+const unused = () => Effect.die("Unexpected Coordinator RPC")
+
+export const coordinatorLog = () => {
+  let log: ChangeEnvelope[] = []
+  const afters: number[] = []
+  const listeners = new Set<Queue.Enqueue<ChangeEnvelope, StoreError>>()
+  return {
+    afters,
+    append(change: Change): number {
+      const cursor = log.length + 1
+      const envelope = { cursor, timestamp: cursor, change }
+      log.push(envelope)
+      for (const listener of listeners) Queue.offerUnsafe(listener, envelope)
+      return cursor
+    },
+    read: ({ afterCursor = 0, limit }: { afterCursor?: number; limit: number }) =>
+      Effect.sync(() => ({
+        headCursor: log.length,
+        changes: log.slice(afterCursor, afterCursor + limit)
+      })),
+    changes: ({ afterCursor = 0 }: { afterCursor?: number }) =>
+      Stream.callback<ChangeEnvelope, StoreError>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            afters.push(afterCursor)
+            for (const envelope of log.slice(afterCursor)) Queue.offerUnsafe(queue, envelope)
+            listeners.add(queue)
+          }),
+          () =>
+            Effect.sync(() => {
+              listeners.delete(queue)
+            })
+        )
+      ),
+    disconnect: Effect.fnUntraced(function* () {
+      for (const listener of listeners)
+        yield* Queue.fail(listener, new StoreError({ message: "offline" }))
+    }),
+    replace(changes: ChangeEnvelope[]) {
+      log = [...changes]
+    }
+  }
+}
+
+/**
+ * A Coordinator client over handlers that fail every call, and feeds that
+ * never answer: for a test of something beside it, such as `createClient`'s
+ * connection to the Agent Manager.
+ */
+export const idleCoordinatorLayer = () =>
+  Layer.effect(CoordinatorClient, RpcTest.makeClient(ClientCoordinatorRpcs)).pipe(
+    Layer.provide(
+      ClientCoordinatorRpcs.toLayer({
+        Health: unused,
+        Shutdown: unused,
+        CreateWorkstream: unused,
+        UpdateWorkstream: unused,
+        ListWorkstreams: unused,
+        GetWorkstream: unused,
+        ListEntries: unused,
+        WriteEntry: unused,
+        AttachSession: unused,
+        DetachSession: unused,
+        FindSessionWorkstream: unused,
+        ReadChanges: () => Effect.never,
+        Changes: () => Stream.never
+      })
+    )
+  )
+
+export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
+  log: ReturnType<typeof coordinatorLog>,
+  handlers: Partial<Handlers> = {},
+  wrap?: WrapCollection,
+  // Client-side calls in place of the real ones, such as one whose reply is
+  // lost after the server answered.
+  intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({})
+) {
+  const clock = yield* Clock.Clock
+  const runtime = ManagedRuntime.make(
+    Layer.effect(
+      CoordinatorClient,
+      Effect.map(RpcTest.makeClient(ClientCoordinatorRpcs), (rpc): Coordinator => ({
+        ...rpc,
+        ...intercept(rpc)
+      }))
+    ).pipe(
+      Layer.provide(
+        ClientCoordinatorRpcs.toLayer({
+          Health: unused,
+          Shutdown: unused,
+          CreateWorkstream: unused,
+          UpdateWorkstream: unused,
+          ListWorkstreams: unused,
+          GetWorkstream: unused,
+          ListEntries: unused,
+          WriteEntry: unused,
+          AttachSession: unused,
+          DetachSession: unused,
+          FindSessionWorkstream: unused,
+          ReadChanges: log.read,
+          Changes: log.changes,
+          ...handlers
+        })
+      ),
+      Layer.merge(Layer.succeed(Clock.Clock, clock))
+    )
+  )
+  yield* Effect.addFinalizer(() => runtime.disposeEffect)
+  const client = workstreamClientFromRuntime(runtime, wrap)
+  yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
+  return client
+})

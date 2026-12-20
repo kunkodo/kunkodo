@@ -8,12 +8,12 @@ collections and transcript assembly for the window's page.
 `layerWebSocketProtocol` (global `WebSocket`, JSON serialization, reconnect with
 backoff), so the package runs in browsers, Electron and Node alike.
 
-- **The token** (client decision 0004). `AgentManagerClient.layer` takes the
-  Agent Manager's client token. The package cannot read the token's file, so its
-  host gives it the token, as a value or as an effect. Give an effect where the
-  token can change: it is run again for every connection, so after the Agent
-  Manager restarted with a new token the client connects by itself. Keep the
-  token `Redacted`, and out of errors and logs.
+- **The token** (client decision 0004). `AgentManagerClient.layer` and
+  `CoordinatorClient.layer` each take the client token of their own service. The
+  host gives each client its token, as a value or as an effect. Give an effect
+  where the token can change. It runs again for every connection, so the client
+  reconnects after a service restarts with a new token. Keep each token
+  `Redacted`, and out of errors and logs.
 - **The token never travels** (`src/AccessProof.ts`, and `ClientAccess.ts` in
   `@kunkodo/protocol`). Before every connection the client asks what listens for
   a challenge, with `fetch`, and goes on only when the answer proves that it has
@@ -86,6 +86,12 @@ backoff), so the package runs in browsers, Electron and Node alike.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep
   the checkpoint with the finished entries it describes.
+- **WorkstreamClient.ts** owns the workstream, entry and attachment collections
+  over the Coordinator's change feed. Pending writes stay separate from the
+  collections and confirm against their committed rows and cursors. Check
+  payloads with the Coordinator RPC schemas before dispatch. Retry a lost reply
+  only with the same input and idempotency key. A live attachment feed without a
+  row can leave the start unconfirmed while permitting an explicit attachment.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the

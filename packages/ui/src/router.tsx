@@ -11,6 +11,7 @@ import type { AppClient } from "./AppContext.tsx"
 import { AppShell } from "./components/shell/AppShell.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "./hooks/queries.ts"
 import { agents } from "./lib/agents.ts"
+import { CreateWorkstreamPage } from "./pages/CreateWorkstreamPage.tsx"
 import { HomePage } from "./pages/HomePage.tsx"
 import { NewSessionPage } from "./pages/NewSessionPage.tsx"
 import { NotFoundPage } from "./pages/NotFoundPage.tsx"
@@ -69,6 +70,19 @@ const sessionRoute = createRoute({
   component: lazyRouteComponent(() => import("./pages/SessionPage.tsx"), "SessionPage")
 })
 
+const newWorkstreamRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workstreams/new",
+  component: CreateWorkstreamPage
+})
+
+// Its log renders Markdown, loaded with the page as the chat is.
+const workstreamRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workstreams/$workstreamId",
+  component: lazyRouteComponent(() => import("./pages/WorkstreamPage.tsx"), "WorkstreamPage")
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -81,6 +95,8 @@ const routeTree = rootRoute.addChildren([
   projectsRoute,
   newSessionRoute,
   sessionRoute,
+  newWorkstreamRoute,
+  workstreamRoute,
   settingsRoute
 ])
 

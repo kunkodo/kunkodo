@@ -12,7 +12,8 @@ import {
   SessionId,
   SessionListUpdate,
   SessionUpdateEnvelope,
-  UserMessageId
+  UserMessageId,
+  WorkstreamId
 } from "./index.ts"
 
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
@@ -356,6 +357,23 @@ describe("ClientManagerRpcs", () => {
       })
       yield* assertRejected(rpc.payloadSchema, { path: "/repo", agent: "claude" })
       yield* assertRejected(rpc.payloadSchema, { projectId, agent: "claude", checkout: "bad" })
+      const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+      const firstPrompt = {
+        prompt: [{ type: "text", text: "Start here" }],
+        idempotencyKey: "start-1",
+        workstream: { type: "existing", workstreamId }
+      } as const
+      yield* assertRoundTrip(rpc.payloadSchema, { projectId, agent: "claude", firstPrompt })
+      yield* assertRejected(rpc.payloadSchema, {
+        projectId,
+        agent: "claude",
+        firstPrompt: { prompt: firstPrompt.prompt }
+      })
+      yield* assertRejected(rpc.payloadSchema, {
+        projectId,
+        agent: "claude",
+        firstPrompt: { ...firstPrompt, workstream: { type: "existing" } }
+      })
     })
   )
 

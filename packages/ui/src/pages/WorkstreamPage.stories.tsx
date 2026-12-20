@@ -1,0 +1,1454 @@
+import type { CoordinatorClient } from "@kunkodo/client"
+import { type Link, makeLink, StoreError } from "@kunkodo/protocol"
+import { Effect } from "effect"
+import { expect, fn, waitFor, within } from "storybook/test"
+import preview from "../../.storybook/preview.ts"
+import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
+import { type FakeCoordinatorOptions, holdReplies, loseReplies } from "../test/fakeCoordinator.ts"
+import { now, project, session, sessionId } from "../test/fixtures.ts"
+import { held } from "../test/held.ts"
+import { noSnapshot } from "../test/storyTest.ts"
+import {
+  projectsAsLastRead,
+  projectsWaitingForAgentManager,
+  projectsWaitingForCoordinator
+} from "../lib/workstreamProjects.ts"
+import {
+  coreAttachments,
+  coreEntries,
+  coreWorkstream,
+  entryId,
+  workstream,
+  workstreams
+} from "../test/workstreamFixtures.ts"
+import { workstreamId } from "../test/fakeCoordinator.ts"
+import { WorkstreamPage } from "./WorkstreamPage.tsx"
+import { findOption } from "../test/options.ts"
+
+const projects = [project(1, { name: "kunkodo" })]
+const sessions = [session(1, { title: "Build the store", agent: "codex", state: "running" })]
+
+/** The whole app at the core workstream's page, over a Coordinator that has `coordinator`. */
+const at = (coordinator: FakeCoordinatorOptions = {}, path = `/workstreams/${coreWorkstream.id}`) =>
+  ({
+    path,
+    client: () => ({
+      projects,
+      sessions,
+      coordinator: {
+        workstreams,
+        entries: coreEntries,
+        attachments: coreAttachments,
+        ...coordinator
+      }
+    })
+  }) satisfies AppParameters
+
+const meta = preview.meta({
+  component: WorkstreamPage,
+  parameters: { layout: "fullscreen", app: at() }
+})
+
+const heading = (canvas: Pick<ReturnType<typeof within>, "findByRole">) =>
+  canvas.findByRole("heading", { name: coreWorkstream.title, level: 1 }, { timeout: 5000 })
+
+const stageControl = (canvas: Pick<ReturnType<typeof within>, "getByRole">) =>
+  canvas.getByRole("combobox", { name: "Stage" })
+
+const chooseStage = async (
+  canvas: Pick<ReturnType<typeof within>, "getByRole">,
+  userEvent: { click: (element: Element) => Promise<void> },
+  label: "Backlog" | "Active" | "Done"
+) => {
+  const stage = stageControl(canvas)
+  await waitFor(() => expect(stage).toBeEnabled())
+  await userEvent.click(stage)
+  await userEvent.click(await findOption(stage, label))
+}
+
+/** An entry of the log, by the fixture's number. */
+const decision = (canvasElement: HTMLElement, id: number) =>
+  within(canvasElement.ownerDocument.getElementById(`entry-${entryId(id)}`)!)
+
+/**
+ * The core workstream: its stage, brief and links, its sessions (one on this
+ * machine, one not), and a log with a note, a report, and a decision in each
+ * status, one still needing review, one superseded, and the engineer's reviews.
+ */
+export const Loaded = meta.story({
+  ...appStory,
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    // Its sessions, named from the Agent Manager's list.
+    const attached = await canvas.findByRole("list", { name: "Sessions" })
+    await within(attached).findByRole("link", { name: /Build the store/ })
+  }
+})
+
+Loaded.test(
+  "shows each decision's status, what supersedes it, and its session and turn",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await expect(declared.getByText("Declared")).toBeInTheDocument()
+    await expect(declared.getByText("Needs review")).toBeInTheDocument()
+    await expect(declared.getByText(/turn 3/)).toBeInTheDocument()
+    await expect(decision(canvasElement, 3).getByText("Approved")).toBeInTheDocument()
+    await expect(
+      decision(canvasElement, 3).getByText(/a session not on this machine/)
+    ).toBeInTheDocument()
+    await expect(decision(canvasElement, 5).getByText("Disputed")).toBeInTheDocument()
+    const superseded = decision(canvasElement, 7)
+    const badge = superseded.getByText("Superseded", { exact: true })
+    const oldChoice = superseded.getByText("Poll the Coordinator every second", { exact: true })
+    const currentChoice = decision(canvasElement, 8).getByText(
+      "Follow the Coordinator's change feed",
+      {
+        exact: true
+      }
+    )
+    await expect(badge).toHaveStyle({ textDecorationLine: "none" })
+    await expect(oldChoice).toHaveStyle({ color: getComputedStyle(badge).color })
+    await expect(oldChoice).not.toHaveStyle({ color: getComputedStyle(currentChoice).color })
+    await expect(superseded.getByText(/Superseded by/)).toBeVisible()
+    // No review of a decision that is superseded for good.
+    await expect(superseded.queryByRole("button", { name: "Approve" })).toBeNull()
+    await userEvent.click(
+      superseded.getByRole("button", { name: "Follow the Coordinator's change feed" })
+    )
+    await expect(canvasElement.ownerDocument.getElementById(`entry-${entryId(8)}`)).toHaveFocus()
+    // The entry's session is a link to it.
+    await userEvent.click(declared.getByRole("link", { name: "Build the store" }))
+    await canvas.findByRole("heading", { name: "Build the store", level: 1 }, { timeout: 5000 })
+  }
+)
+
+Loaded.test(
+  "approving a decision writes the engineer's review, and the status follows the log",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Approve" }))
+    await waitFor(() => expect(declared.getByText("Approved")).toBeInTheDocument())
+    await expect(declared.queryByText("Needs review")).toBeNull()
+    // The review is in the log, by the engineer.
+    const log = within(canvasElement.ownerDocument.querySelector("[aria-label=Log]")!)
+    await expect(log.getAllByRole("heading", { name: "Approval" })).toHaveLength(2)
+  }
+)
+
+Loaded.test(
+  "a note is added to the log and the box is emptied",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await userEvent.type(box, "Paging waits for the backlog.")
+    await userEvent.click(canvas.getByRole("button", { name: "Add note" }))
+    await canvas.findByText("Paging waits for the backlog.")
+    await waitFor(() => expect(box).toHaveValue(""))
+  }
+)
+
+/** Disputing a decision: the reason, before it is sent. */
+export const Disputing = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Why (optional)" }),
+      "Status belongs in a column."
+    )
+  }
+})
+
+Disputing.test(
+  "writes the dispute with its reason, and the decision is disputed",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await expect(canvas.getByRole("textbox", { name: "Why (optional)" })).toHaveAttribute(
+      "maxlength",
+      "100000"
+    )
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
+    await canvas.findByText("Status belongs in a column.")
+  }
+)
+
+/** An approval waiting for the Coordinator's answer. */
+export const Approving = meta.story({
+  ...appStory,
+  parameters: { app: at({ handlers: { WriteEntry: () => Effect.never } }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("button", { name: "Approving…" })
+  }
+})
+
+/** The Coordinator refused the review: said as such, with no Retry. */
+export const ReviewRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { WriteEntry: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+ReviewRefused.test(
+  "offers no Retry, and the decision stays declared",
+  noSnapshot,
+  async ({ canvas, canvasElement }) => {
+    await expect(canvas.getByRole("alert")).toHaveTextContent(
+      "The Workstream Coordinator could not read or write its data."
+    )
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+    await expect(decision(canvasElement, 2).getByText("Declared")).toBeInTheDocument()
+  }
+)
+
+/** The review was sent and its reply lost: it may have been written, so Retry is offered. */
+export const ReviewReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["WriteEntry"]) }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+ReviewReplyLost.test(
+  "Retry sends the same review under the same key, which writes it once",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    const log = within(canvasElement.ownerDocument.querySelector("[aria-label=Log]")!)
+    // The fixture's approval, and this one: once, though it was sent twice.
+    await expect(log.getAllByRole("heading", { name: "Approval" })).toHaveLength(2)
+    await expect(decision(canvasElement, 2).getByText("Approved")).toBeInTheDocument()
+  }
+)
+
+/** Editing the workstream: its title, brief and links. */
+export const Editing = meta.story({
+  ...appStory,
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await canvas.findByRole("form", { name: "Edit workstream" })
+  }
+})
+
+Editing.test(
+  "limits the brief, link fields and number of links",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        workstreams: [
+          {
+            ...coreWorkstream,
+            links: Array.from({ length: 99 }, (_, i) => ({ kind: "path", target: `link-${i}` }))
+          },
+          ...workstreams.slice(1)
+        ]
+      })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveAttribute(
+      "maxlength",
+      "100000"
+    )
+    const add = canvas.getByRole("button", { name: "Add link" })
+    await userEvent.click(add)
+    await expect(add).toHaveAttribute("aria-disabled", "true")
+    await expect(
+      canvas.getByRole("textbox", { name: "Link 100: address or path" })
+    ).toHaveAttribute("maxlength", "2048")
+    await expect(canvas.getByRole("textbox", { name: "Link 100: label" })).toHaveAttribute(
+      "maxlength",
+      "200"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Remove link 100" }))
+    await expect(add).not.toHaveAttribute("aria-disabled", "true")
+  }
+)
+
+Editing.test(
+  "saves only what changed, and the page and the sidebar follow",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.clear(title)
+    await userEvent.type(title, "Coordinator core")
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "apps/workstream-coordinator"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", { name: "Coordinator core", level: 1 })
+    await expect(canvas.getByText("apps/workstream-coordinator")).toBeInTheDocument()
+    const sidebar = canvas.getByRole("complementary", { name: "Projects and sessions" })
+    await within(sidebar).findByRole("link", { name: "Coordinator core" })
+    await expect(stageControl(canvas)).toHaveTextContent("Active")
+  }
+)
+
+Editing.test(
+  "detects a link's kind from its address, and keeps a kind the engineer chose",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    const kind = canvas.getByRole("combobox", { name: "Link 3: kind" })
+    await expect(kind).toHaveTextContent("Detect")
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "https://gitea.example.test/team/app/pulls/9"
+    )
+    await expect(kind).toHaveTextContent("Detect: Pull request")
+    // A stored link that its address would detect as it is says Detect too.
+    await expect(canvas.getByRole("combobox", { name: "Link 1: kind" })).toHaveTextContent(
+      "Detect: Pull request"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 4: address or path" }),
+      "https://github.com/kunkodo/kunkodo/issues/3"
+    )
+    const chosen = canvas.getByRole("combobox", { name: "Link 4: kind" })
+    await userEvent.click(chosen)
+    await userEvent.click(await findOption(chosen, "Web page"))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await expect(await within(links).findByText("team/app#9")).toHaveClass("font-mono")
+    // Kept as a web page: shown by its address, not as an issue.
+    await expect(
+      within(links).getByRole("button", { name: "https://github.com/kunkodo/kunkodo/issues/3" })
+    ).toBeInTheDocument()
+  }
+)
+
+/** An edit waiting for the Coordinator's answer: shown over the record, the editor open meanwhile. */
+export const EditPending = meta.story({
+  ...appStory,
+  parameters: { app: at({ handlers: { UpdateWorkstream: () => Effect.never } }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+  }
+})
+
+/** The Coordinator refused the edit: the record as it was, the editor with what was typed, and why. */
+export const EditRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { UpdateWorkstream: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+/**
+ * A link refused, with an entry's kind and no entry's id: the editor stays
+ * open with everything typed, and says why.
+ */
+export const EditLinkRefused = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "the feed decision"
+    )
+    await userEvent.click(canvas.getByRole("combobox", { name: "Link 3: kind" }))
+    await userEvent.click(await findOption(canvasElement, "Entry"))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("alert")
+  }
+})
+
+EditLinkRefused.test(
+  "keeps every change typed, and saves them all once the link is corrected",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveValue(
+      `${coreWorkstream.brief} More.`
+    )
+    const target = canvas.getByRole("textbox", { name: "Link 3: address or path" })
+    await expect(target).toHaveValue("the feed decision")
+    await userEvent.clear(target)
+    await userEvent.type(target, entryId(8))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await within(links).findByRole("link", { name: "Follow the Coordinator's change feed" })
+    await expect(
+      canvas.getByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    ).toBeInTheDocument()
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+    await expect(canvas.queryByRole("alert")).toBeNull()
+  }
+)
+
+/** The edit sent, its reply lost: Retry, with the editor still open. */
+export const EditReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["UpdateWorkstream"]) }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+EditReplyLost.test("Retry confirms the same edit", noSnapshot, async ({ canvas, userEvent }) => {
+  await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+  await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+  await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+})
+
+EditReplyLost.test(
+  "after leaving and coming back, Retry still says newer changes are not in it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("link", { name: "Inbox and checker" }))
+    await canvas.findByRole("heading", { name: "Inbox and checker", level: 1 })
+    await userEvent.click(
+      await canvas.findByRole("link", { name: `${coreWorkstream.title} (revised)` })
+    )
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await canvas.findByText(/Retry sends the version you saved/)
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(canvas.getByRole("textbox", { name: "Brief" })).toHaveValue(
+      `${coreWorkstream.brief} More.`
+    )
+  }
+)
+
+const editHeld = holdReplies(["UpdateWorkstream"])
+const titleBox = (canvas: Pick<ReturnType<typeof within>, "getByRole">) =>
+  canvas.getByRole("textbox", { name: "Title" })
+
+/**
+ * Typed into while its save was answered: the saved version shows, and the
+ * editor stays open with the newer changes, which it says are not saved yet.
+ */
+export const EditChangedWhileSaving = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: editHeld.intercept }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(titleBox(canvas), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(titleBox(canvas), " again")
+    editHeld.release()
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await canvas.findByText(/The earlier version was saved/)
+  }
+})
+
+EditChangedWhileSaving.test(
+  "keeps the newer changes, and Save sends them",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", {
+      name: `${coreWorkstream.title} (revised) again`,
+      level: 1
+    })
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+    await expect(canvas.queryByText(/The earlier version was saved/)).toBeNull()
+  }
+)
+
+const editWrite = fn<(input: Parameters<Coordinator["UpdateWorkstream"]>[0]) => void>()
+const loseEditReply = (rpc: Coordinator): Pick<Coordinator, "UpdateWorkstream"> => {
+  const lost = loseReplies(["UpdateWorkstream"])(rpc) as Pick<Coordinator, "UpdateWorkstream">
+  return {
+    UpdateWorkstream: (input, options) => {
+      editWrite(input)
+      return lost.UpdateWorkstream(input, options)
+    }
+  }
+}
+
+/**
+ * Changed after its reply was lost: Retry sends the version first submitted,
+ * under its key, and says the newer changes wait for Save.
+ */
+export const EditChangedBeforeRetry = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseEditReply }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(titleBox(canvas), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(titleBox(canvas), " again")
+    await canvas.findByText(/Retry sends the version you saved/)
+  }
+})
+
+EditChangedBeforeRetry.test(
+  "Retry saves the original under its key, and the newer changes stay for Save",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(editWrite).toHaveBeenCalledTimes(2)
+    const [first, retried] = editWrite.mock.calls.map(([input]) => input)
+    await expect(retried).toEqual(first)
+    await expect(retried).toMatchObject({ title: `${coreWorkstream.title} (revised)` })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", {
+      name: `${coreWorkstream.title} (revised) again`,
+      level: 1
+    })
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+  }
+)
+
+const linkHeld = holdReplies(["UpdateWorkstream"])
+
+/**
+ * A link added while the previous save was sent, with its label typed and no
+ * address yet: the save answered, the editor stays open with the new row.
+ */
+export const EditLinkAddedWhileSaving = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: linkHeld.intercept }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 3: label" }), "Review notes")
+    linkHeld.release()
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await canvas.findByText(/The earlier version was saved/)
+  }
+})
+
+EditLinkAddedWhileSaving.test(
+  "keeps the half-entered link, and Save sends it once it has an address",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Link 3: label" })).toHaveValue("Review notes")
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "docs/review.md"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await within(links).findByText("Review notes")
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+  }
+)
+
+const renameElsewhere = (
+  loaded: Parameters<typeof loadedApp>[0],
+  fields: { readonly title?: string; readonly links?: ReadonlyArray<Link> }
+) =>
+  loadedApp(loaded).coordinator.append({
+    type: "workstream",
+    workstream: { ...coreWorkstream, ...fields, updatedAt: now + 60_000 }
+  })
+
+Editing.test(
+  "after a title save, a later Save of the brief leaves a rename made elsewhere",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: at({ intercept: editHeld.intercept }) }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(titleBox(canvas), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    editHeld.release()
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { title: "Renamed elsewhere" })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+  }
+)
+
+Editing.test(
+  "after a link save, a later Save of the brief leaves links changed elsewhere",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: at({ intercept: editHeld.intercept }) }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    editHeld.release()
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { links: [makeLink({ target: "docs/elsewhere.md" })] })
+    const links = () => canvas.getByRole("list", { name: "Links" })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(within(links()).getByText("docs/elsewhere.md")).toBeInTheDocument()
+    await expect(within(links()).getAllByRole("listitem")).toHaveLength(1)
+  }
+)
+
+Editing.test(
+  "after Retry saves the title, a later Save of the brief leaves a rename made elsewhere",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ intercept: loseReplies(["UpdateWorkstream"]) })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(titleBox(canvas), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { title: "Renamed elsewhere" })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+  }
+)
+
+Editing.test(
+  "Retry keeps a link added since with only its label, and says it waits for Save",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ intercept: loseReplies(["UpdateWorkstream"]) })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    const label = canvas.getByRole("textbox", { name: "Link 3: label" })
+    await userEvent.type(label, "Review notes")
+    await canvas.findByText(/Retry sends the version you saved/)
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Link 3: label" })).toHaveValue("Review notes")
+  }
+)
+
+export const StageChoices = meta.story({
+  ...appStory,
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    const stage = stageControl(canvas)
+    await waitFor(() => expect(stage).toBeEnabled())
+    await userEvent.click(stage)
+    await within(stage.ownerDocument.body).findByRole("listbox", { name: "Stage" })
+  }
+})
+
+type Coordinator = typeof CoordinatorClient.Service
+const stageWrite = fn<(input: Parameters<Coordinator["UpdateWorkstream"]>[0]) => void>()
+const trackStageWrites = (rpc: Coordinator): Pick<Coordinator, "UpdateWorkstream"> => ({
+  UpdateWorkstream: (input, options) => {
+    stageWrite(input)
+    return rpc.UpdateWorkstream(input, options)
+  }
+})
+
+export const StageChanged = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: trackStageWrites }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await chooseStage(canvas, userEvent, "Done")
+    await canvas.findByRole("button", { name: "Done (3)" })
+    await waitFor(() => expect(canvas.queryByText("Saving stage…")).toBeNull())
+  }
+})
+
+StageChanged.test(
+  "sends only the stage and moves the workstream to the folded Done list",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(stageWrite).toHaveBeenCalledExactlyOnceWith({
+      workstreamId: coreWorkstream.id,
+      stage: "done",
+      idempotencyKey: expect.any(String)
+    })
+    await expect(stageControl(canvas)).toHaveTextContent("Done")
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await expect(sidebar.queryByRole("link", { name: coreWorkstream.title })).toBeNull()
+    await userEvent.click(sidebar.getByRole("button", { name: "Done (3)" }))
+    await expect(sidebar.getByRole("link", { name: coreWorkstream.title })).toBeVisible()
+  }
+)
+
+Loaded.test(
+  "stage folds are remembered across navigation",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Backlog (2)" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Done (2)" }))
+    await userEvent.click(canvas.getByRole("link", { name: "Agent Manager core" }))
+    await canvas.findByRole("heading", { name: "Agent Manager core", level: 1 })
+    for (const label of ["Active (2)", "Backlog (2)"]) {
+      await expect(canvas.getByRole("button", { name: label })).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      )
+    }
+    await expect(canvas.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
+  }
+)
+
+export const StagePending = meta.story({
+  ...appStory,
+  parameters: { app: at({ handlers: { UpdateWorkstream: () => Effect.never } }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await chooseStage(canvas, userEvent, "Backlog")
+    await canvas.findByText("Saving stage…")
+  }
+})
+
+StagePending.test(
+  "shows the pending choice after leaving and reopening the workstream",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("link", { name: "Inbox and checker" }))
+    await canvas.findByRole("heading", { name: "Inbox and checker", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: coreWorkstream.title }))
+    await heading(canvas)
+    await expect(stageControl(canvas)).toHaveTextContent("Backlog")
+    await expect(canvas.getByText("Saving stage…")).toBeVisible()
+  }
+)
+
+const firstStageWrite = held<[], void>()
+const firstStageReply = held<[], void>()
+const secondStageWrite = held<[], void>()
+const waitForRelease = (release: () => Promise<void>) =>
+  Effect.tryPromise({
+    try: release,
+    catch: () => new StoreError({ message: "The test hold failed" })
+  }).pipe(Effect.orDie)
+
+Loaded.test(
+  "an earlier stage arriving in the feed and replying late leaves the newer choice in place",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        intercept: (rpc) => ({
+          UpdateWorkstream: (input, options) =>
+            Effect.gen(function* () {
+              const first = input.stage === "backlog"
+              yield* waitForRelease(first ? firstStageWrite.fn : secondStageWrite.fn)
+              const answer = yield* rpc.UpdateWorkstream(input, options)
+              if (first) yield* waitForRelease(firstStageReply.fn)
+              return answer
+            })
+        })
+      })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    const coordinator = loadedApp(loaded).client.coordinator!
+    await chooseStage(canvas, userEvent, "Backlog")
+    await chooseStage(canvas, userEvent, "Done")
+    await waitFor(() => expect(firstStageWrite.fn).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(secondStageWrite.fn).toHaveBeenCalledTimes(1))
+    firstStageWrite.resolve()
+    await waitFor(() => expect(firstStageReply.fn).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(coordinator.workstreams.get(coreWorkstream.id)?.stage).toBe("backlog")
+    )
+    await expect(stageControl(canvas)).toHaveTextContent("Done")
+    await expect(canvas.getByText("Saving stage…")).toBeVisible()
+    firstStageReply.resolve()
+    secondStageWrite.resolve()
+    await waitFor(() => expect(canvas.queryByText("Saving stage…")).toBeNull())
+    await expect(coordinator.workstreams.get(coreWorkstream.id)?.stage).toBe("done")
+    await expect(stageControl(canvas)).toHaveTextContent("Done")
+  }
+)
+
+export const StageRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { UpdateWorkstream: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await chooseStage(canvas, userEvent, "Backlog")
+    await canvas.findByRole("alert")
+  }
+})
+
+StageRefused.test("shows the recorded stage and the refusal", noSnapshot, async ({ canvas }) => {
+  await expect(stageControl(canvas)).toHaveTextContent("Active")
+  await expect(canvas.getByRole("alert")).toHaveTextContent("could not read or write its data")
+  await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+})
+
+export const StageReplyLost = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      intercept: (rpc) => trackStageWrites({ ...rpc, ...loseReplies(["UpdateWorkstream"])(rpc) })
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await chooseStage(canvas, userEvent, "Backlog")
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+StageReplyLost.test(
+  "Retry waits for the connection and uses the original input and key",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const { coordinator } = loadedApp(loaded)
+    const retry = canvas.getByRole("button", { name: "Retry" })
+    await expect(canvas.getByRole("alert")).toHaveTextContent("No reply came")
+    coordinator.setConnection({ status: "retrying" })
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
+    coordinator.setConnection({ status: "live" })
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(retry)
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(stageWrite).toHaveBeenCalledTimes(2)
+    await expect(stageWrite.mock.calls[1]).toEqual(stageWrite.mock.calls[0])
+    await expect(stageControl(canvas)).toHaveTextContent("Backlog")
+  }
+)
+
+export const StageUnconfirmedWhileFeedsCatchUp = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      dropFeedsOn: ["UpdateWorkstream"],
+      intercept: (rpc) => ({
+        ReadChanges: (input, options) =>
+          input.afterCursor === undefined ? rpc.ReadChanges(input, options) : Effect.never
+      }),
+      handlers: {
+        UpdateWorkstream: () =>
+          Effect.succeed({ workstream: { ...coreWorkstream, stage: "backlog" }, cursor: 99 })
+      }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await chooseStage(canvas, userEvent, "Backlog")
+    await canvas.findByText("Stage saved. The Workstream Coordinator's feed has not shown it yet.")
+  }
+})
+
+StageUnconfirmedWhileFeedsCatchUp.test(
+  "keeps the choice visible and blocks changes while the feeds catch up",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(stageControl(canvas)).toHaveTextContent("Backlog")
+    await expect(stageControl(canvas)).toBeDisabled()
+    await expect(stageControl(canvas)).toHaveAttribute(
+      "title",
+      "Waiting for the Workstream Coordinator's record to catch up."
+    )
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+  }
+)
+
+const everyKind = {
+  ...coreWorkstream,
+  links: [
+    makeLink({ target: "https://github.com/kunkodo/kunkodo/pull/5", label: "The pull request" }),
+    makeLink({ target: "https://gitea.example.test/team/app/issues/12" }),
+    makeLink({ target: "https://github.com/kunkodo/kunkodo/commit/a314c78d0e2f" }),
+    makeLink({ target: "https://example.test/design", label: "Design notes" }),
+    makeLink({ target: "packages/protocol/src/Workstream.ts" }),
+    makeLink({ target: workstreams[4]!.id, kind: "workstream" }),
+    makeLink({ target: entryId(8), kind: "entry", label: "The feed decision" }),
+    makeLink({ target: entryId(3), kind: "entry" }),
+    // Not in this Coordinator's record: named by the end of its id.
+    makeLink({ target: workstreamId(99), kind: "workstream" }),
+    // Written before links had a kind: a web page, as it was then.
+    { kind: "url", target: "https://github.com/kunkodo/kunkodo/issues/4" },
+    // A kind from a later version: its label and target.
+    { kind: "dataset", target: "s3://benchmarks/runs/42", label: "Benchmark run" }
+  ]
+}
+
+/**
+ * A link of every kind, each with its icon: forge items by repository and
+ * number or short sha, a workstream and entries by their titles, one not
+ * known yet, an old link and a later version's kind by their targets.
+ */
+export const LinksOfEveryKind = meta.story({
+  ...appStory,
+  parameters: { app: at({ workstreams: [everyKind, ...workstreams.slice(1)] }) },
+  async play({ canvas }) {
+    await heading(canvas)
+    const links = canvas.getByRole("list", { name: "Links" })
+    await within(links).findByRole("link", { name: "The feed decision" })
+  }
+})
+
+LinksOfEveryKind.test(
+  "names each kind for a screen reader, and goes to a linked workstream and entry",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const links = canvas.getByRole("list", { name: "Links" })
+    const items = within(links).getAllByRole("listitem")
+    await expect(items.map((item) => item.textContent)).toEqual([
+      "Pull request: The pull requestkunkodo/kunkodo#5",
+      "Issue: team/app#12",
+      "Commit: kunkodo/kunkodo@a314c78",
+      "Web page: Design noteshttps://example.test/design",
+      "Path: packages/protocol/src/Workstream.ts",
+      "Workstream: Agent Manager core",
+      "Entry: The feed decisionFollow the Coordinator's change feed",
+      "Entry: Keep millisecond timestamps",
+      `Workstream: Workstream …${workstreamId(99).slice(-8)}`,
+      "Web page: https://github.com/kunkodo/kunkodo/issues/4",
+      "dataset: Benchmark runs3://benchmarks/runs/42"
+    ])
+    await expect(within(links).getByRole("link", { name: "The feed decision" })).toHaveAttribute(
+      "href",
+      `/workstreams/${coreWorkstream.id}#entry-${entryId(8)}`
+    )
+    await userEvent.click(within(links).getByRole("button", { name: "The pull request" }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", {
+      name: "Open external link?"
+    })
+    await expect(dialog).toHaveTextContent("https://github.com/kunkodo/kunkodo/pull/5")
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    await userEvent.click(within(links).getByRole("link", { name: "Agent Manager core" }))
+    await canvas.findByRole("heading", { name: "Agent Manager core", level: 1 })
+  }
+)
+
+// Kinds of a later version, named as an object's own properties are, and as
+// the editor's choice to detect a kind is.
+const laterKinds = {
+  ...coreWorkstream,
+  links: [
+    { kind: "constructor", target: "s3://runs/1", label: "Run one" },
+    { kind: "toString", target: "s3://runs/2" },
+    { kind: "__proto__", target: "s3://runs/3" },
+    { kind: "detect", target: "s3://runs/4" }
+  ]
+}
+
+Loaded.test(
+  "shows a kind it does not know by its name, with the plain link icon, whatever the name",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [laterKinds, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas }) => {
+    const links = await canvas.findByRole("list", { name: "Links" })
+    const items = within(links).getAllByRole("listitem")
+    await expect(items.map((item) => item.textContent)).toEqual([
+      "constructor: Run ones3://runs/1",
+      "toString: s3://runs/2",
+      "__proto__: s3://runs/3",
+      "detect: s3://runs/4"
+    ])
+    for (const item of items) {
+      await expect(item.querySelector("svg")).toHaveClass("lucide-link")
+    }
+  }
+)
+
+Editing.test(
+  "keeps a later version's kind named detect, which is not detecting a kind",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [laterKinds, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const kind = canvas.getByRole("combobox", { name: "Link 4: kind" })
+    await expect(kind).toHaveTextContent("detect")
+    await expect(kind).not.toHaveTextContent("Detect")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 4: label" }), "Run four")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await waitFor(() =>
+      expect(within(links).getAllByRole("listitem")[3]).toHaveTextContent(
+        "detect: Run fours3://runs/4"
+      )
+    )
+    await expect(within(links).getAllByRole("listitem")[0]).toHaveTextContent(
+      "constructor: Run ones3://runs/1"
+    )
+  }
+)
+
+/** Whether any of `element` is inside the window, as the engineer sees it. */
+const onScreen = (element: Element) => {
+  const box = element.getBoundingClientRect()
+  const height = element.ownerDocument.defaultView?.innerHeight ?? 0
+  return box.height > 0 && box.bottom > 0 && box.top < height
+}
+
+LinksOfEveryKind.test(
+  "goes to an entry in another workstream: the entry has the keyboard, in view",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      // The log is Desktop packaging's here, so the entry is on another page,
+      // far enough down its log to need scrolling to.
+      app: at({
+        workstreams: [everyKind, ...workstreams.slice(1)],
+        entries: coreEntries.map((entry) => ({ ...entry, workstreamId: workstreams[1]!.id }))
+      })
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    const links = canvas.getByRole("list", { name: "Links" })
+    await userEvent.click(within(links).getByRole("link", { name: "The feed decision" }))
+    await canvas.findByRole("heading", { name: "Desktop packaging", level: 1 })
+    const target = canvasElement.ownerDocument.getElementById(`entry-${entryId(8)}`)!
+    await waitFor(() => expect(target).toHaveFocus())
+    await expect(onScreen(target)).toBe(true)
+    // And it stays so once the page has settled.
+    await new Promise((settle) => requestAnimationFrame(() => requestAnimationFrame(settle)))
+    await expect(target).toHaveFocus()
+    await expect(onScreen(target)).toBe(true)
+  }
+)
+
+/** A workstream just created: no sessions, nothing in the log. */
+export const Empty = meta.story({
+  ...appStory,
+  parameters: { app: at({ entries: [], attachments: [] }, `/workstreams/${workstreams[2]!.id}`) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Inbox and checker", level: 1 }, { timeout: 5000 })
+    await canvas.findByText("Nothing in the log yet.")
+  }
+})
+
+/**
+ * The Coordinator gone after the page loaded, its feeds with it: shown from
+ * what was last read, said to be so, and nothing to change.
+ */
+export const CoordinatorUnavailable = meta.story({
+  ...appStory,
+  async play({ canvas, loaded }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    await canvas.findByRole("list", { name: "Projects" })
+    loadedApp(loaded).coordinator.loseConnection()
+    await waitFor(() =>
+      expect(canvas.getByRole("button", { name: "Edit" })).toHaveAttribute("aria-disabled", "true")
+    )
+  }
+})
+
+CoordinatorUnavailable.test(
+  "says so, and blocks every change",
+  noSnapshot,
+  async ({ canvas, canvasElement }) => {
+    await expect(canvas.getAllByText(/Workstream Coordinator is unavailable/)[0]).toBeVisible()
+    await expect(stageControl(canvas)).toBeDisabled()
+    await expect(
+      decision(canvasElement, 2).getByRole("button", { name: "Approve" })
+    ).toHaveAttribute("aria-disabled", "true")
+    await expect(canvas.getByRole("button", { name: "Add note" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    // The projects its sessions were last read in, said to be that.
+    const touched = within(canvas.getByRole("list", { name: "Projects" }))
+    await expect(touched.getByText("kunkodo")).toBeInTheDocument()
+    await expect(canvas.getByText(projectsAsLastRead)).toBeVisible()
+    await expect(canvas.queryByText(projectsWaitingForCoordinator)).toBeNull()
+  }
+)
+
+/** The Coordinator unreachable and nothing read yet: loading, and why. */
+export const NotLoadedWhileUnavailable = meta.story({
+  ...appStory,
+  parameters: { app: at({ connection: { status: "retrying" } }) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Loading the workstream…" }, { timeout: 5000 })
+  }
+})
+
+/** No workstream by this id. */
+export const NoSuchWorkstream = meta.story({
+  ...appStory,
+  parameters: { app: at({}, `/workstreams/${sessionId(99)}`) },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "No such workstream" }, { timeout: 5000 })
+  }
+})
+
+Disputing.test(
+  "Cancel returns the keyboard to Dispute…",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Cancel" }))
+    await waitFor(() =>
+      expect(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" })).toHaveFocus()
+    )
+  }
+)
+
+Editing.test(
+  "keeps a stage the Coordinator changed while the title was being edited",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    // Another client moves it to Done while the editor is open.
+    loadedApp(loaded).coordinator.append({
+      type: "workstream",
+      workstream: { ...coreWorkstream, stage: "done", updatedAt: now + 1 }
+    })
+    await canvas.findByRole("button", { name: "Done (3)" })
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.clear(title)
+    await userEvent.type(title, "Coordinator core")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", { name: "Coordinator core", level: 1 })
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(stageControl(canvas)).toHaveTextContent("Done")
+  }
+)
+
+Editing.test(
+  "Save waits while the Coordinator is unavailable, and keeps what was typed",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const title = canvas.getByRole("textbox", { name: "Title" })
+    await userEvent.type(title, " (draft)")
+    loadedApp(loaded).coordinator.setConnection({ status: "retrying" })
+    const save = canvas.getByRole("button", { name: "Save" })
+    await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"))
+    await expect(title).toHaveValue(`${coreWorkstream.title} (draft)`)
+  }
+)
+
+EditReplyLost.test(
+  "Retry waits while the Coordinator is unavailable",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const { coordinator } = loadedApp(loaded)
+    coordinator.setConnection({ status: "retrying" })
+    const retry = canvas.getByRole("button", { name: "Retry" })
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
+    coordinator.setConnection({ status: "live" })
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"))
+  }
+)
+
+const typeNote = async (
+  canvas: Pick<ReturnType<typeof within>, "getByRole">,
+  userEvent: {
+    type: (element: Element, text: string) => Promise<void>
+    click: (element: Element) => Promise<void>
+  }
+) => {
+  await userEvent.type(canvas.getByRole("textbox", { name: "Note" }), "Paging can wait.")
+  await userEvent.click(canvas.getByRole("button", { name: "Add note" }))
+}
+
+/** A note sent, and its reply lost: it may be in the log, so Retry is offered. */
+export const NoteReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseReplies(["WriteEntry"]) }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    await typeNote(canvas, userEvent)
+    await canvas.findByRole("button", { name: "Retry" })
+  }
+})
+
+NoteReplyLost.test(
+  "Retry writes the note once and empties the box",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await waitFor(() => expect(box).toHaveValue(""))
+    await expect(canvas.queryByRole("alert")).toBeNull()
+    await expect(canvas.getAllByText("Paging can wait.")).toHaveLength(1)
+  }
+)
+
+NoteReplyLost.test(
+  "a note changed before Retry stays in the box",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const box = canvas.getByRole("textbox", { name: "Note" })
+    await userEvent.type(box, " Not now.")
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(box).toHaveValue("Paging can wait. Not now.")
+    await expect(canvas.getAllByText("Paging can wait.")).toHaveLength(1)
+  }
+)
+
+/** A workstream whose title is 200 characters with no space: it wraps. */
+export const LongTitle = meta.story({
+  ...appStory,
+  parameters: {
+    app: at(
+      { workstreams: [...workstreams, workstream(9, { title: "W".repeat(200) })] },
+      `/workstreams/${workstream(9).id}`
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "W".repeat(200), level: 1 }, { timeout: 5000 })
+  }
+})
+
+LongTitle.test("wraps within the page's column", noSnapshot, async ({ canvas }) => {
+  const title = canvas.getByRole("heading", { name: "W".repeat(200), level: 1 })
+  await expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth)
+})
+
+// The record as another client wrote it: a title with spaces around it, a
+// link with an empty label. Untouched, they must not be sent back.
+const untidy = {
+  ...coreWorkstream,
+  title: `  ${coreWorkstream.title} `,
+  links: [{ kind: "path", target: "docs/a.md", label: "" }]
+}
+
+Editing.test(
+  "sends only the field edited, so a change made elsewhere to the others stays",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ workstreams: [untidy, ...workstreams.slice(1)] })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    loadedApp(loaded).coordinator.append({
+      type: "workstream",
+      workstream: {
+        ...untidy,
+        title: "Renamed elsewhere",
+        links: [{ kind: "path", target: "docs/b.md" }],
+        updatedAt: now + 1
+      }
+    })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+    await expect(canvas.getByText("docs/b.md")).toBeInTheDocument()
+  }
+)
+
+/** An edit answered while the feed dropped: kept until the feed shows it. */
+export const EditUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      dropFeedsOn: ["UpdateWorkstream"],
+      // Answered, and never in the log the feed reads.
+      handlers: {
+        UpdateWorkstream: () =>
+          Effect.succeed({
+            workstream: { ...coreWorkstream, title: `${coreWorkstream.title} (revised)` },
+            cursor: 99
+          })
+      }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Title" }), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(
+      "Saved. The Workstream Coordinator's feed has not shown it yet.",
+      {},
+      {
+        timeout: 5000
+      }
+    )
+  }
+})
+
+/** A review answered while the feed dropped: kept until the log shows it. */
+export const ReviewUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      dropFeedsOn: ["WriteEntry"],
+      handlers: {
+        WriteEntry: ({ entry }) =>
+          Effect.succeed({
+            entry: {
+              id: entryId(98),
+              workstreamId: coreWorkstream.id,
+              author: { type: "person", name: "Engineer" },
+              createdAt: now,
+              body: entry
+            },
+            cursor: 99
+          })
+      }
+    })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await canvas.findByText(
+      "Review sent. The Workstream Coordinator's feed has not shown it yet.",
+      {},
+      { timeout: 5000 }
+    )
+  }
+})
+
+Loaded.test(
+  "lists the projects its sessions are in, closed ones too, as the session list brings them",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const touched = within(await canvas.findByRole("list", { name: "Projects" }))
+    await expect(touched.getByText("kunkodo")).toBeInTheDocument()
+    await expect(touched.getByText("1 session")).toBeInTheDocument()
+    await expect(touched.getByRole("link", { name: "New session in kunkodo" })).toHaveAttribute(
+      "href",
+      `/projects/${projects[0]!.id}/new`
+    )
+    // The other session is not in the Agent Manager's list: said, not dropped.
+    await expect(touched.getByText(/1 session whose project is not known/)).toBeInTheDocument()
+    // It turns up, closed: its project still counts.
+    loadedApp(loaded).putSession(session(9, { title: "Spike the feed", closedAt: now }))
+    await waitFor(() => expect(touched.getByText("2 sessions")).toBeInTheDocument())
+    await expect(touched.queryByText(/whose project is not known/)).toBeNull()
+  }
+)
+
+Loaded.test(
+  "the sidebar narrows the workstreams to a project its sessions are in",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(await findOption(canvasElement, "kunkodo"))
+    await expect(sidebar.getByRole("link", { name: coreWorkstream.title })).toBeVisible()
+    await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
+  }
+)
+
+Loaded.test(
+  "the sidebar's filter can still be cleared once its project leaves the list",
+  noSnapshot,
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
+    const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(await findOption(canvasElement, "kunkodo"))
+    await expect(sidebar.queryByRole("link", { name: "Desktop packaging" })).toBeNull()
+    // The project is removed, and the one session that kept it on offer leaves.
+    const app = loadedApp(loaded)
+    app.putProject({ ...projects[0]!, removedAt: now })
+    app.coordinator.append({
+      type: "session_detached",
+      sessionId: sessionId(1),
+      workstreamId: coreWorkstream.id
+    })
+    // Named as it was chosen, and still offered, so that All projects stays in reach.
+    await sidebar.findByText("No workstreams in kunkodo")
+    await userEvent.click(sidebar.getByRole("combobox", { name: "Workstreams in project" }))
+    await userEvent.click(await findOption(canvasElement, "All projects"))
+    await expect(sidebar.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
+  }
+)
+
+/** The Agent Manager's session list not caught up: the projects may be incomplete, and say so. */
+export const ProjectsWhileSessionsLoad = meta.story({
+  ...appStory,
+  parameters: {
+    app: { ...at(), client: () => ({ ...at().client(), list: "connecting" as const }) }
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByText(projectsWaitingForAgentManager)
+  }
+})

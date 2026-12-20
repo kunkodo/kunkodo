@@ -6,6 +6,9 @@
 export const channels = {
   /** invoke → the client token, once an Agent Manager of this version answers. */
   clientToken: "kunkodo:client-token",
+  coordinatorToken: "kunkodo:coordinator-token",
+  coordinatorStatus: "kunkodo:coordinator-status",
+  coordinatorStatusChanged: "kunkodo:coordinator-status-changed",
   /** invoke → the main process's status of the Agent Manager. */
   agentManagerStatus: "kunkodo:agent-manager-status",
   /**
@@ -14,6 +17,11 @@ export const channels = {
    * says how).
    */
   startAgentManager: "kunkodo:start-agent-manager",
+  /**
+   * invoke: find or start the Workstream Coordinator again; it resolves when
+   * that has ended, however it went (the status says how).
+   */
+  startCoordinator: "kunkodo:start-coordinator",
   /** main → page: the status changed. */
   agentManagerStatusChanged: "kunkodo:agent-manager-status-changed",
   /** send: a notice to show. */

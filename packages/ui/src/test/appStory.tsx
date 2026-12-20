@@ -2,6 +2,7 @@ import type { Parameters as StoryParameters, StoryContext } from "@storybook/rea
 import { createMemoryHistory } from "@tanstack/react-router"
 import { App } from "../App.tsx"
 import { fakeChat, fakeClient, fakeHost, type FakeClientOptions } from "./fakeClient.ts"
+import { loadLazyRoutes } from "./preload.ts"
 
 /** A session's fake chat, with what a story does to it: as `fakeChat` makes it. */
 export type FakeChatControls = ReturnType<typeof fakeChat>
@@ -54,6 +55,7 @@ export type LoadedApp = ReturnType<typeof loadApp>
  */
 export const appStory = {
   loaders: [
+    loadLazyRoutes,
     ({ parameters }: { parameters: StoryParameters }) => ({
       app: loadApp(parameters["app"] as AppParameters)
     })

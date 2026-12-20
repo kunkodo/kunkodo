@@ -1,10 +1,11 @@
 import { assert, it } from "@effect/vitest"
 import { SessionId, UserMessageId } from "@kunkodo/protocol"
-import { Effect, Fiber, Schema, type Scope, Stream } from "effect"
+import { Effect, Fiber, Redacted, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
+import { kunkodoInstructions } from "../AgentMcp.ts"
 import { maxDescription } from "./AgentModels.ts"
 import type { CodexCli } from "./CodexCli.ts"
 import { CodexDriver } from "./CodexDriver.ts"
@@ -19,7 +20,20 @@ const turn: DriverTurn = {
   ]
 }
 const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e")
-const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" } }
+const kunkodo = { url: "http://127.0.0.1:7420/mcp", token: Redacted.make("session-token") }
+const openOptions = { sessionId, cwd: "/repo", config: { mode: "workspace" }, kunkodo }
+/** What the thread is told of Kunkodo's MCP server (`AgentMcp.ts`). */
+const kunkodoConfig = {
+  "mcp_servers.kunkodo.url": kunkodo.url,
+  "mcp_servers.kunkodo.http_headers": { "x-kunkodo-agent-token": "session-token" },
+  "mcp_servers.kunkodo.enabled": true,
+  "mcp_servers.kunkodo.required": false,
+  "mcp_servers.kunkodo.tool_timeout_sec": 60,
+  "mcp_servers.kunkodo.default_tools_approval_mode": "writes",
+  "mcp_servers.kunkodo.tools.list_workstreams.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.get_workstream.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.get_session_workstream.approval_mode": "approve"
+}
 const resume = { ...openOptions, nativeSessionId: thread }
 
 const Message = Schema.fromJsonString(
@@ -251,7 +265,10 @@ test("opens a thread with the user as reviewer, without naming the folder", (cod
             input: [{ text: "hello" }, { text: "a (file:///a)" }]
           }
         ])
-        assert.deepStrictEqual(codex.sent("thread/inject_items"), [])
+        // Only the recording policy, which this new thread is told once.
+        partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+          { threadId: thread, items: [{ content: [{ text: kunkodoInstructions }] }] }
+        ])
         codex.complete()
         assert.deepStrictEqual(yield* untilEnd(session), [
           { type: "config_changed", config: { mode: "workspace", model: "default-model" } },
@@ -376,7 +393,7 @@ test("a Codex that hangs or is given up while opening is ended", (codex, driver)
 
 test("the manager's notice goes in as a developer message, before the prompt", (codex, driver) =>
   Effect.gen(function* () {
-    const session = yield* driver.open(openOptions)
+    const session = yield* driver.open(resume)
     yield* session.startTurn({ ...turn, context: "restarted" })
     partialDeepStrictEqual(codex.sent("thread/inject_items"), [
       {
@@ -394,6 +411,39 @@ test("the manager's notice goes in as a developer message, before the prompt", (
     ])
     const methods = codex.received.map((m) => m.method)
     assert.ok(methods.indexOf("thread/inject_items") < methods.indexOf("turn/start"))
+  }))
+
+test("a thread it starts is told the recording policy once, and a resumed one never", (codex, driver) =>
+  Effect.gen(function* () {
+    const session = yield* driver.open(openOptions)
+    yield* session.startTurn({ ...turn, context: "restarted" })
+    // The server's instructions, which Codex does not pass on, first; then
+    // the notice. Both as the developer, never as the user.
+    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+      {
+        threadId: thread,
+        items: [
+          { type: "message", role: "developer", content: [{ text: kunkodoInstructions }] },
+          { type: "message", role: "developer", content: [{ type: "input_text" }] }
+        ]
+      }
+    ])
+    const [sent] = codex.sent("thread/inject_items")
+    assert.isTrue(Array.isArray(sent?.items) && sent.items.length === 2, "two items")
+    codex.complete()
+    yield* untilEnd(session)
+    yield* session.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told again")
+
+    const resumed = yield* driver.open(resume)
+    yield* resumed.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on resume")
+
+    // Not even when Codex answers a resume with another thread: what was asked
+    // for decides, not what came back.
+    const moved = yield* driver.open({ ...resume, nativeSessionId: "another-thread" })
+    yield* moved.startTurn(turn)
+    assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on a moved resume")
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>
@@ -775,10 +825,19 @@ const rule = (codex: TestCodex, requirements: Schema.JsonObject) => {
 }
 test("shows a notice and keeps the old mode when Codex requirements rule out a change", (codex, driver) =>
   Effect.gen(function* () {
-    for (const [requirements, refused] of [
-      [{ allowedApprovalsReviewers: ["user"] }, "auto"],
-      [{ allowedSandboxModes: ["read-only", "workspace-write"] }, "full-access"],
-      [{ allowedApprovalPolicies: ["on-request"] }, "full-access"]
+    // Named as the engineer sees the modes, as Claude's notice names them.
+    for (const [requirements, refused, title] of [
+      [{ allowedApprovalsReviewers: ["user"] }, "auto", 'The mode "Auto" is not available here'],
+      [
+        { allowedSandboxModes: ["read-only", "workspace-write"] },
+        "full-access",
+        "Full access is not available here"
+      ],
+      [
+        { allowedApprovalPolicies: ["on-request"] },
+        "full-access",
+        "Full access is not available here"
+      ]
     ] as const) {
       rule(codex, requirements)
       const session = yield* driver.open(openOptions)
@@ -789,9 +848,9 @@ test("shows a notice and keeps the old mode when Codex requirements rule out a c
         {
           sessionUpdate: "notice",
           severity: "warning",
-          title: `The mode "${refused}" is not available here`,
+          title,
           description:
-            'Codex stays in "workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
+            'Codex stays in "Workspace". Its managed settings (requirements) rule the mode out. Choose another mode.'
         }
       ])
     }
@@ -1432,6 +1491,7 @@ running("an interrupt that is given up goes on, and ends nothing else", (codex, 
 
 running("a Codex that does not stop ends the turn and fails the stream", (codex, session) =>
   Effect.gen(function* () {
+    mcpStartup(codex, "ready")
     codex.replies["turn/interrupt"] = () => undefined
     const stopping = yield* Effect.forkChild(Effect.flip(session.interrupt), {
       startImmediately: true
@@ -2010,6 +2070,29 @@ test("an MCP tool is approved like any other call", (codex, driver) =>
     }
   }))
 
+running("asks the engineer about a Kunkodo write in Kunkodo's own words", (codex, session) =>
+  Effect.gen(function* () {
+    const params = { workstreamId: "w", text: "Found the bug" }
+    codex.item("started", { ...tool, server: "kunkodo", tool: "write_note", arguments: params })
+    codex.ask(1, "mcpServer/elicitation/request", {
+      ...approval,
+      serverName: "kunkodo",
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "write_note", tool_params: params }
+    })
+    const found = yield* Stream.runHead(
+      Stream.filter(session.events, (e) => e.type === "permission_requested")
+    )
+    if (found._tag !== "Some" || found.value.type !== "permission_requested")
+      return assert.fail("not asked")
+    assert.strictEqual(found.value.title, "Write a note in this session's workstream?")
+    assert.match(found.value.description ?? "", /The agent wrote: Found the bug/)
+    yield* found.value.answer({ outcome: "selected", optionId: "reject_once" })
+    partialDeepStrictEqual(yield* codex.answer(1), [{ result: { action: "decline" } }])
+    codex.complete()
+    yield* untilEnd(session)
+  })
+)
+
 running(
   "offers always for an MCP tool only where Codex keeps it for the session",
   (codex, session) =>
@@ -2331,10 +2414,86 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
       "features.default_mode_request_user_input": true,
       "features.exec_permission_approvals": false,
       "features.request_permissions_tool": false,
-      "shell_environment_policy.set.MARK": "mark-1"
+      "shell_environment_policy.set.MARK": "mark-1",
+      ...kunkodoConfig
     })
     partialDeepStrictEqual(codex.sent("initialize"), [{ capabilities: { experimentalApi: true } }])
   }))
+
+test("gives a resumed thread Kunkodo's MCP server too, as overrides of the thread alone", (codex, driver) =>
+  Effect.gen(function* () {
+    yield* driver.open(resume)
+    partialDeepStrictEqual(codex.sent("thread/resume")[0]?.config, kunkodoConfig)
+    // Not a key of the engineer's own `config.toml` is written: there is no
+    // request that writes one.
+    assert.deepStrictEqual(
+      codex.received.filter(
+        ({ method }) => method?.startsWith("config/") && method !== "config/read"
+      ),
+      []
+    )
+  }))
+
+const mcpStartup = (codex: TestCodex, status: string, name = "kunkodo") =>
+  codex.print({
+    method: "mcpServer/startupStatus/updated",
+    params: {
+      threadId: null,
+      name,
+      environmentId: null,
+      status,
+      error: "secret",
+      failureReason: status === "failed" ? "reauthenticationRequired" : null
+    }
+  })
+
+const mcpWarnings = (events: ReadonlyArray<DriverEvent>) =>
+  updates(events).filter(
+    (update) =>
+      update.sessionUpdate === "notice" &&
+      update.title === "Kunkodo's tools are not available to Codex"
+  )
+
+for (const status of ["failed", "cancelled"]) {
+  test(`warns once when Kunkodo's MCP startup is ${status}`, (codex, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      mcpStartup(codex, "failed", "theirs")
+      mcpStartup(codex, "starting")
+      mcpStartup(codex, status)
+      mcpStartup(codex, status)
+      yield* session.startTurn(turn)
+      codex.complete()
+      const shown = updates(yield* untilEnd(session)).filter(
+        (update) => update.sessionUpdate === "notice"
+      )
+      assert.deepStrictEqual(
+        shown.map(({ title }) => title),
+        ["Kunkodo's tools are not available to Codex"]
+      )
+      assert.notMatch(shown[0]?.description ?? "", /secret/)
+    }))
+}
+
+for (const status of ["starting", "missing", "ready"]) {
+  test(`checks a ${status} Kunkodo MCP startup after ten seconds`, (codex, driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open(openOptions)
+      if (status !== "missing") mcpStartup(codex, status)
+      mcpStartup(codex, "ready", "theirs")
+      yield* TestClock.adjust("9 seconds")
+      yield* session.startTurn(turn)
+      codex.complete()
+      assert.strictEqual(mcpWarnings(yield* untilEnd(session)).length, 0)
+      yield* TestClock.adjust("1 second")
+      if (status !== "ready") mcpStartup(codex, "failed")
+      yield* session.startTurn(turn)
+      codex.complete()
+      const warnings = mcpWarnings(yield* untilEnd(session))
+      assert.strictEqual(warnings.length, status === "ready" ? 0 : 1)
+      if (status !== "ready") assert.match(JSON.stringify(warnings[0]), /within 10 seconds/)
+    }))
+}
 
 test("keeps a mode that the machine's sandbox list rules out", (codex, driver) =>
   Effect.gen(function* () {

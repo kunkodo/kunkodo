@@ -11,14 +11,16 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
 - **Boundary:** definitions only: no handlers, no transports. The main entry
   (`src/index.ts`) runs in browsers, so nothing in it may import Node.
 - **Access** (`ClientAccess.ts`, client decision 0004): how a client and the
-  Agent Manager prove to each other that they have the client token, which never
+  service prove to each other that they have the client token, which never
   travels. It has the path of the challenge, the names of the subprotocols, the
   desktop app's origin, and the proofs themselves, so that both sides work them
   out with the same code. A proof is an HMAC-SHA256 under the token over a label
-  for its direction, the address that the client dialled, and the nonces, one to
-  a line. Changing any of that locks out every client of another version, so it
-  needs a new label, and a server that takes both for a while. The token's file
-  is in `@kunkodo/data-directory`.
+  for its direction and service, the address that the client dialled, and the
+  nonces, one to a line. Changing any of that locks out every client of another
+  version, so it needs a new label, and a server that takes both for a while:
+  the original labels are kept for the Agent Manager 0.1 exchange alone
+  (workstream-coordinator-core 0009). The token's file is in
+  `@kunkodo/data-directory`.
 - **Agent Manager:** `ClientManagerRpcs` defines the full client contract. The
   update stream carries per-session cursors. Skip `sessionUpdate: "unknown"`
   while advancing the cursor.
@@ -90,4 +92,19 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   was sent before it is every session there is, and a client drops any other. A
   session that changed while the client caught up can come right after
   `caught_up` instead, so one that was dropped for it is back at once.
+- **Workstream Coordinator** (`Workstream.ts`, `DecisionStatus.ts`,
+  `CoordinatorErrors.ts`; workstream-coordinator-core 0010–0013): what is read
+  is open (an entry of an unknown kind or a change of an unknown type decodes to
+  `type: "unknown"`, which a client skips while advancing its cursor), and what
+  is written is closed (`PersonEntryInput`, `AgentEntryInput`). The change log
+  carries full states, so a client that reads it from 0 needs no other call.
+  Every write takes an idempotency key and answers with the cursor of its last
+  change. A decision's status is never sent: compute it with
+  `deriveDecisionStates`, from the entries in log order.
+- **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
+  workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
+  and defaults to `url` or `path` for a link written without one; write it as
+  `LinkInput`, which reads a forge item's `forge` from the target and drops any
+  the client sent. Build one with `makeLink`, which recognises a GitHub or Gitea
+  address when no kind is given. Recognition is pure and fetches nothing.
 - **Tests:** each schema round-trips through JSON.

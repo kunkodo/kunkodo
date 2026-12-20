@@ -13,6 +13,7 @@ import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { endingSession } from "./support/LiveCleanUp.ts"
 import { isCodeQuestion, newSessionId } from "./support/LiveAgent.ts"
 import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
+import { isExpectedNote } from "./support/LiveMcp.ts"
 import { processesIn } from "./support/Processes.ts"
 
 /** Sets variables of this process for as long as the scope is open. */
@@ -192,6 +193,50 @@ it("only the very command is allowed, whatever it is called", () => {
   assert.isFalse(allowed(right, { rawInput: { command: right } }))
   assert.isFalse(allowed(right, { name: "apply_patch" }))
   assert.isFalse(allowed(right, { kind: "edit" }))
+})
+
+const workstream = "01a28c92-e3d4-75c9-ad5b-5d05d75f3805"
+const note = (
+  change: object = {},
+  rawInput: unknown = { workstreamId: workstream, text: "code" }
+) =>
+  isExpectedNote(
+    {
+      subject: {
+        type: "tool_call",
+        toolCall: {
+          toolCallId: ToolCallId.make("call"),
+          name: "mcp__kunkodo__write_note",
+          kind: "other",
+          title: "kunkodo: write_note",
+          rawInput,
+          ...change
+        }
+      }
+    } as never,
+    workstream,
+    "code"
+  )
+
+it("only the very note asked for may be written in a live test", () => {
+  assert.isTrue(note())
+  assert.isTrue(note({}, { workstreamId: workstream, text: "code", idempotencyKey: "k" }))
+  for (const rawInput of [
+    { workstreamId: workstream, text: "code " },
+    { workstreamId: workstream, text: "other" },
+    { workstreamId: "01a28c92-e3d4-75c9-ad5b-5d05d75f3806", text: "code" },
+    { workstreamId: workstream, text: "code", choice: "more" },
+    { workstreamId: workstream },
+    { text: "code" },
+    null,
+    "code"
+  ])
+    assert.isFalse(note({}, rawInput), JSON.stringify(rawInput))
+  for (const name of ["mcp__kunkodo__write_decision", "mcp__other__write_note", "write_note"])
+    assert.isFalse(note({ name }), name)
+  assert.isFalse(
+    isExpectedNote({ subject: { type: "plan", plan: "" } } as never, workstream, "code")
+  )
 })
 
 it.live("a shell that the engineer's settings name by a relative path is not known", () =>

@@ -1,0 +1,574 @@
+import { assert, describe, it } from "@effect/vitest"
+import {
+  type Attachment,
+  type Entry,
+  EntryId,
+  IdempotencyKeyReused,
+  maxTextLength,
+  StoreError,
+  type Workstream,
+  WorkstreamId,
+  WorkstreamNotFound
+} from "@kunkodo/protocol"
+import { Deferred, Effect, Fiber } from "effect"
+import { RpcClientError } from "effect/rpc"
+import { Socket } from "effect/socket"
+import { TestClock } from "effect/testing"
+import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
+import { until } from "./test/FakeManager.ts"
+import { sessionId } from "./test/Updates.ts"
+import { FeedUnavailable } from "./Feed.ts"
+import {
+  type WorkstreamAction,
+  WorkstreamActionFailed,
+  withPendingMembership,
+  withPendingWorkstream
+} from "./WorkstreamClient.ts"
+
+const workstream: Workstream = {
+  id: WorkstreamId.make("01960000-1111-7111-8111-111111111101"),
+  title: "Workstream",
+  brief: "",
+  stage: "backlog",
+  links: [],
+  createdAt: 1,
+  updatedAt: 1
+}
+const another = {
+  ...workstream,
+  id: WorkstreamId.make("01960000-1111-7111-8111-111111111102"),
+  title: "Another"
+}
+const attachment: Attachment = { sessionId, workstreamId: workstream.id, attachedAt: 3 }
+const decision: Entry = {
+  id: EntryId.make("01960000-1111-7111-8111-111111111103"),
+  workstreamId: workstream.id,
+  author: { type: "agent", name: "Codex" },
+  createdAt: 2,
+  body: {
+    type: "decision",
+    choice: "Use the shared fold",
+    optionsRejected: "",
+    rationale: "One set of rules",
+    authority: "own-call",
+    needsReview: true,
+    supersedes: [],
+    links: []
+  }
+}
+
+/** Until the accepted write's 15-second wait has started on the test clock. */
+const awaitingConfirmation = TestClock.testClockWith((clock) =>
+  until(() => clock.stateUnsafe().sleeps.some(([deadline]) => deadline === 15_000))
+)
+
+describe("workstream client", () => {
+  it.effect("keeps log order, resumes every projection, and replaces rows from another log", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "workstream", workstream })
+      log.append({ type: "entry", entry: decision })
+      log.append({ type: "session_attached", attachment })
+      const client = yield* fakeCoordinator(log, {
+        WriteEntry: ({ entry }) =>
+          Effect.sync(() => {
+            const review: Entry = {
+              ...decision,
+              id: EntryId.make("01960000-1111-7111-8111-111111111104"),
+              author: { type: "person", name: "Engineer" },
+              body: entry
+            }
+            return { entry: review, cursor: log.append({ type: "entry", entry: review }) }
+          }),
+        AttachSession: ({ workstreamId }) =>
+          Effect.sync(() => {
+            const moved = { ...attachment, workstreamId, attachedAt: 5 }
+            return {
+              attachment: moved,
+              cursor: log.append({
+                type: "session_attached",
+                attachment: moved,
+                movedFrom: workstream.id
+              })
+            }
+          }),
+        DetachSession: () =>
+          Effect.sync(() => ({
+            cursor: log.append({ type: "session_detached", sessionId, workstreamId: another.id })
+          }))
+      })
+      assert.isUndefined(client.membership(sessionId))
+      client.start()
+      yield* until(() => client.membership(sessionId)?.workstreamId === workstream.id)
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const reviewed = yield* Effect.tryPromise(() =>
+        client.reviewDecision({
+          decisionId: decision.id,
+          workstreamId: workstream.id,
+          idempotencyKey: "review",
+          verdict: "approve",
+          text: ""
+        })
+      )
+      assert.strictEqual(reviewed.confirmation, "confirmed")
+      assert.strictEqual(
+        client.history(workstream.id).decisions.get(decision.id)?.status,
+        "approved"
+      )
+      const moved = yield* Effect.tryPromise(() =>
+        client.attachSession({
+          sessionId,
+          workstreamId: another.id,
+          idempotencyKey: "move"
+        })
+      )
+      assert.strictEqual(moved.confirmation, "confirmed")
+      assert.strictEqual(client.membership(sessionId)?.workstreamId, another.id)
+      const detached = yield* Effect.tryPromise(() =>
+        client.detachSession({ sessionId, idempotencyKey: "detach" })
+      )
+      assert.strictEqual(detached.confirmation, "confirmed")
+      assert.isNull(client.membership(sessionId))
+
+      yield* until(() => client.workstreamState.getSnapshot().position?.last.cursor === 6)
+      yield* until(() => client.entryState.getSnapshot().position?.last.cursor === 6)
+      const retrying = () =>
+        [client.workstreamState, client.entryState, client.attachmentState].every(
+          (state) => state.getSnapshot().status === "retrying"
+        )
+      yield* log.disconnect()
+      yield* until(retrying)
+      assert.isUndefined(client.membership(sessionId))
+      yield* TestClock.adjust(250)
+      yield* until(() => log.afters.length === 6)
+      assert.deepEqual(log.afters, [0, 0, 0, 6, 6, 6])
+
+      yield* log.disconnect()
+      yield* until(retrying)
+      log.replace([
+        { cursor: 1, timestamp: 1, change: { type: "workstream", workstream: another } }
+      ])
+      yield* TestClock.adjust(500)
+      yield* until(
+        () =>
+          client.workstreams.has(another.id) &&
+          client.attachmentState.getSnapshot().status === "live"
+      )
+      assert.isFalse(client.workstreams.has(workstream.id))
+      assert.isNull(client.membership(sessionId))
+      yield* until(() => client.entries.size === 0)
+    })
+  )
+
+  it.effect(
+    "ignores an older reply for the pending edit and reports accepted writes as unconfirmed after loss",
+    () =>
+      Effect.gen(function* () {
+        const log = coordinatorLog()
+        const older = yield* Deferred.make<{ cursor: number; workstream: Workstream }>()
+        const newer = yield* Deferred.make<{ cursor: number; workstream: Workstream }>()
+        log.append({ type: "workstream", workstream })
+        const sent: string[] = []
+        const client = yield* fakeCoordinator(log, {
+          UpdateWorkstream: ({ idempotencyKey }) =>
+            Effect.gen(function* () {
+              sent.push(idempotencyKey)
+              return yield* Deferred.await(idempotencyKey === "older" ? older : newer)
+            })
+        })
+        client.start()
+        yield* until(() => client.workstreamState.getSnapshot().status === "live")
+        const submit = (key: string) =>
+          Effect.tryPromise(() =>
+            client.updateWorkstream({
+              workstreamId: workstream.id,
+              title: key,
+              idempotencyKey: key
+            })
+          )
+        const first = yield* Effect.forkChild(submit("older"))
+        yield* until(() => sent.length === 1)
+        const second = yield* Effect.forkChild(submit("newer"))
+        yield* until(() => sent.length === 2)
+        const changed = { ...workstream, title: "older", updatedAt: 2 }
+        const cursor = log.append({ type: "workstream", workstream: changed })
+        const latest = { ...workstream, title: "newer", updatedAt: 3 }
+        const latestCursor = log.append({ type: "workstream", workstream: latest })
+        yield* until(() => client.workstreams.get(workstream.id)?.cursor === latestCursor)
+        yield* Deferred.succeed(older, { workstream: changed, cursor })
+        assert.strictEqual((yield* Fiber.join(first)).confirmation, "confirmed")
+        assert.deepEqual(
+          client.pending.getSnapshot().map(({ input }) => input.idempotencyKey),
+          ["newer"]
+        )
+
+        yield* log.disconnect()
+        yield* until(() => client.workstreamState.getSnapshot().status === "retrying")
+        yield* Deferred.succeed(newer, {
+          workstream: latest,
+          cursor: latestCursor
+        })
+        assert.strictEqual((yield* Fiber.join(second)).confirmation, "sent-but-unconfirmed")
+        assert.deepEqual(client.pending.getSnapshot(), [])
+      })
+  )
+  it.effect(
+    "does not dispatch before the feed is live and confirms a created workstream through its row",
+    () =>
+      Effect.gen(function* () {
+        const log = coordinatorLog()
+        const sent: string[] = []
+        const client = yield* fakeCoordinator(log, {
+          CreateWorkstream: ({ idempotencyKey }) =>
+            Effect.sync(() => {
+              sent.push(idempotencyKey)
+              return { workstream, cursor: log.append({ type: "workstream", workstream }) }
+            })
+        })
+        const create = () =>
+          client.createWorkstream({ title: workstream.title, idempotencyKey: "create" })
+        const refused = yield* Effect.flip(Effect.tryPromise(create))
+        assert.instanceOf(refused.cause, FeedUnavailable)
+        assert.isEmpty(sent)
+        assert.isEmpty(client.pending.getSnapshot())
+
+        client.start()
+        yield* until(() => client.workstreamState.getSnapshot().status === "live")
+        const result = yield* Effect.tryPromise(create)
+        assert.deepEqual(result, { workstream, cursor: 1, confirmation: "confirmed" })
+        assert.deepEqual(sent, ["create"])
+        assert.isEmpty(client.pending.getSnapshot())
+      })
+  )
+
+  it.effect("waits 15 seconds for an accepted write whose row has yet to arrive", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      let received = false
+      const client = yield* fakeCoordinator(log, {
+        CreateWorkstream: () =>
+          Effect.sync(() => {
+            received = true
+            return { workstream, cursor: 1 }
+          })
+      })
+      client.start()
+      yield* until(() => client.workstreamState.getSnapshot().status === "live")
+      const action = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.createWorkstream({ title: workstream.title, idempotencyKey: "wait" })
+        )
+      )
+      yield* until(() => received)
+      yield* awaitingConfirmation
+      yield* TestClock.adjust(14999)
+      assert.isUndefined(action.pollUnsafe())
+      assert.strictEqual(client.pending.getSnapshot()[0]?.input.idempotencyKey, "wait")
+      yield* TestClock.adjust(1)
+      assert.strictEqual((yield* Fiber.join(action)).confirmation, "sent-but-unconfirmed")
+      assert.isEmpty(client.pending.getSnapshot())
+    })
+  )
+
+  it.effect(
+    "keeps a lost reply's key and confirms its retry after a later edit to the same row",
+    () =>
+      Effect.gen(function* () {
+        const log = coordinatorLog()
+        log.append({ type: "workstream", workstream })
+        const sent: string[] = []
+        const replyLost = new RpcClientError.RpcClientError({
+          reason: new Socket.SocketCloseError({ code: 1006 })
+        })
+        const edited = { ...workstream, title: "first edit", updatedAt: 2 }
+        let acceptedCursor = 0
+        // The Coordinator commits the edit once and answers a retry of its key
+        // with the same result. The first reply is lost on the way back.
+        const client = yield* fakeCoordinator(
+          log,
+          {
+            UpdateWorkstream: ({ idempotencyKey }) =>
+              Effect.sync(() => {
+                sent.push(idempotencyKey)
+                if (acceptedCursor === 0)
+                  acceptedCursor = log.append({ type: "workstream", workstream: edited })
+                return { workstream: edited, cursor: acceptedCursor }
+              })
+          },
+          undefined,
+          (rpc) => ({
+            UpdateWorkstream: (input, options) =>
+              sent.length === 0
+                ? Effect.andThen(rpc.UpdateWorkstream(input, options), Effect.fail(replyLost))
+                : rpc.UpdateWorkstream(input, options)
+          })
+        )
+        client.start()
+        yield* until(() => client.workstreamState.getSnapshot().status === "live")
+        const edit = (idempotencyKey: string) =>
+          client.updateWorkstream({
+            workstreamId: workstream.id,
+            title: edited.title,
+            idempotencyKey
+          })
+        const { cause: error } = yield* Effect.flip(Effect.tryPromise(() => edit("edit-key")))
+        assert.instanceOf(error, WorkstreamActionFailed)
+        assert.strictEqual(error.outcome, "reply-unconfirmed")
+        assert.strictEqual(error.idempotencyKey, "edit-key")
+        assert.strictEqual(error.cause, replyLost)
+        assert.isEmpty(client.pending.getSnapshot())
+        const newer = { ...edited, title: "newer edit", updatedAt: 3 }
+        const latest = log.append({ type: "workstream", workstream: newer })
+        yield* until(() => client.workstreamState.getSnapshot().position?.last.cursor === latest)
+        const retry = yield* Effect.tryPromise(() => edit(error.idempotencyKey))
+        assert.strictEqual(retry.confirmation, "confirmed")
+        assert.deepEqual(sent, ["edit-key", "edit-key"])
+        assert.strictEqual(client.workstreams.get(workstream.id)?.title, "newer edit")
+      })
+  )
+
+  it.effect("marks a server rejection as definite", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      const rejections = [
+        new WorkstreamNotFound({ workstreamId: workstream.id }),
+        new IdempotencyKeyReused({ operation: "UpdateWorkstream" }),
+        new StoreError({ message: "write rolled back" })
+      ] as const
+      const client = yield* fakeCoordinator(log, {
+        UpdateWorkstream: ({ idempotencyKey }) =>
+          Effect.fail(rejections[Number(idempotencyKey)] ?? rejections[0])
+      })
+      client.start()
+      yield* until(() => client.workstreamState.getSnapshot().status === "live")
+      for (const [index, rejection] of rejections.entries()) {
+        const idempotencyKey = String(index)
+        const { cause: error } = yield* Effect.flip(
+          Effect.tryPromise(() =>
+            client.updateWorkstream({
+              workstreamId: workstream.id,
+              title: "Edited",
+              idempotencyKey
+            })
+          )
+        )
+        assert.instanceOf(error, WorkstreamActionFailed)
+        assert.strictEqual(error.outcome, "rejected")
+        assert.strictEqual(error.idempotencyKey, idempotencyKey)
+        assert.strictEqual(error.cause, rejection)
+      }
+    })
+  )
+
+  it.effect("reports invalid entry text before calling the RPC", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "workstream", workstream })
+      const called: unknown[] = []
+      const client = yield* fakeCoordinator(log, {}, undefined, (rpc) => ({
+        WriteEntry: (input, options) => {
+          called.push(input)
+          return rpc.WriteEntry(input, options)
+        }
+      }))
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const inputs = [
+        { text: "a".repeat(maxTextLength + 1), message: /100000/ },
+        { text: "a\u0000", message: /no NUL/ },
+        { text: "a\uD800", message: /no unpaired surrogate/ }
+      ]
+      for (const { text, message } of inputs) {
+        const { cause } = yield* Effect.flip(
+          Effect.tryPromise(() =>
+            client.writeEntry({
+              workstreamId: workstream.id,
+              entry: { type: "note", text },
+              idempotencyKey: "invalid-note"
+            })
+          )
+        )
+        assert.instanceOf(cause, WorkstreamActionFailed)
+        assert.strictEqual(cause.outcome, "invalid")
+        assert.instanceOf(cause.cause, Error)
+        assert.match(cause.cause.message, message)
+      }
+      assert.isEmpty(called)
+      assert.isEmpty(client.pending.getSnapshot())
+    })
+  )
+
+  it.effect("confirms a detach that is followed by an attachment before the reply", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "session_attached", attachment })
+      const reply = yield* Deferred.make<{ cursor: number }>()
+      const client = yield* fakeCoordinator(log, { DetachSession: () => Deferred.await(reply) })
+      client.start()
+      yield* until(() => client.attachmentState.getSnapshot().status === "live")
+      const action = yield* Effect.forkChild(
+        Effect.tryPromise(() => client.detachSession({ sessionId, idempotencyKey: "detach" }))
+      )
+      yield* until(() => client.pending.getSnapshot().length === 1)
+      const cursor = log.append({
+        type: "session_detached",
+        sessionId,
+        workstreamId: workstream.id
+      })
+      const reattached = { ...attachment, workstreamId: another.id }
+      const latest = log.append({ type: "session_attached", attachment: reattached })
+      yield* until(() => client.attachmentState.getSnapshot().position?.last.cursor === latest)
+      yield* Deferred.succeed(reply, { cursor })
+      assert.strictEqual((yield* Fiber.join(action)).confirmation, "confirmed")
+      assert.deepEqual(client.membership(sessionId), reattached)
+    })
+  )
+
+  it.effect(
+    "distinguishes an unconfirmed start on a live feed from a feed that has yet to catch up",
+    () =>
+      Effect.gen(function* () {
+        const log = coordinatorLog()
+        log.append({ type: "workstream", workstream })
+        const client = yield* fakeCoordinator(log)
+        const created = {
+          id: sessionId,
+          workstream: { type: "attached", workstreamId: workstream.id, cursor: 3 }
+        } as const
+        const failed = { id: sessionId, workstream: { type: "failed", reason: "token" } } as const
+        const unconfirmed = {
+          id: sessionId,
+          workstream: { type: "failed", reason: "unconfirmed" }
+        } as const
+        assert.isUndefined(client.membershipAfterCreate(failed))
+        assert.isUndefined(client.membershipAfterCreate(unconfirmed))
+        client.start()
+        yield* until(() => client.attachmentState.getSnapshot().status === "live")
+        assert.isNull(client.membershipAfterCreate(failed))
+        assert.isNull(client.membershipAfterCreate({ id: sessionId }))
+        assert.isUndefined(client.membershipAfterCreate(created))
+        assert.strictEqual(client.membershipAfterCreate(unconfirmed), "start-unconfirmed")
+        assert.isUndefined(
+          client.membershipAfterCreate({
+            id: sessionId,
+            workstream: { type: "unknown", raw: { type: "queued" } }
+          })
+        )
+        log.append({ type: "session_attached", attachment })
+        yield* until(() => client.attachmentState.getSnapshot().position?.last.cursor === 2)
+        assert.isUndefined(client.membershipAfterCreate(created))
+        assert.deepEqual(client.membershipAfterCreate(unconfirmed), attachment)
+
+        const moved = { ...attachment, workstreamId: another.id }
+        log.append({ type: "session_attached", attachment: moved })
+        yield* until(() => client.attachmentState.getSnapshot().position?.last.cursor === 3)
+        assert.deepEqual(client.membershipAfterCreate(created), moved)
+        log.append({ type: "session_detached", sessionId, workstreamId: another.id })
+        yield* until(() => client.attachmentState.getSnapshot().position?.last.cursor === 4)
+        assert.isNull(client.membershipAfterCreate(created))
+        assert.isNull(client.membershipAfterCreate(unconfirmed))
+      })
+  )
+
+  it.effect("resumes a new sync run from its committed checkpoint only on the same log", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "workstream", workstream })
+      // TanStack keeps the rows and metadata a sync run committed for the
+      // next run, as the desktop's SQLite store does across restarts.
+      const client = yield* fakeCoordinator(log, {}, (options) => options)
+      yield* Effect.tryPromise(() => client.workstreams.preload())
+      log.append({ type: "workstream", workstream: another })
+      yield* until(() => client.workstreams.has(another.id))
+      yield* Effect.tryPromise(() => client.workstreams.reload())
+      yield* until(() => client.workstreamState.getSnapshot().status === "live")
+      assert.deepEqual(log.afters, [0, 2])
+      assert.sameMembers([...client.workstreams.keys()], [workstream.id, another.id])
+
+      // Same length, another last change: the checkpoint no longer matches.
+      const renamed = { ...another, title: "Renamed", updatedAt: 2 }
+      log.replace([
+        { cursor: 1, timestamp: 1, change: { type: "workstream", workstream } },
+        { cursor: 2, timestamp: 2, change: { type: "workstream", workstream: renamed } }
+      ])
+      yield* Effect.tryPromise(() => client.workstreams.reload())
+      yield* until(() => client.workstreamState.getSnapshot().status === "live")
+      assert.deepEqual(log.afters, [0, 2, 0])
+      assert.strictEqual(client.workstreams.get(another.id)?.title, "Renamed")
+    })
+  )
+
+  it.effect(
+    "rebuilds from a longer divergent log that shares the first change and overlaps the applied cursor",
+    () =>
+      Effect.gen(function* () {
+        const log = coordinatorLog()
+        const root = { type: "workstream", workstream } as const
+        log.append(root)
+        log.append({ type: "workstream", workstream: another })
+        const client = yield* fakeCoordinator(log)
+        client.workstreams.startSyncImmediate()
+        yield* until(() => client.workstreamState.getSnapshot().position?.last.cursor === 2)
+        yield* log.disconnect()
+        yield* until(() => client.workstreamState.getSnapshot().status === "retrying")
+        const edited = { ...workstream, title: "Different history", updatedAt: 2 }
+        const latest = { ...edited, stage: "done" as const, updatedAt: 3 }
+        log.replace([
+          { cursor: 1, timestamp: 1, change: root },
+          { cursor: 2, timestamp: 2, change: { type: "workstream", workstream: edited } },
+          { cursor: 3, timestamp: 3, change: { type: "workstream", workstream: latest } }
+        ])
+        yield* TestClock.adjust(250)
+        yield* until(() => client.workstreamState.getSnapshot().position?.last.cursor === 3)
+        assert.deepEqual(log.afters, [0, 0])
+        assert.isFalse(client.workstreams.has(another.id))
+        assert.deepEqual(client.workstreams.base.get(workstream.id), { ...latest, cursor: 3 })
+      })
+  )
+
+  it("applies pending fields and membership only to their target without changing the committed rows", () => {
+    const row = { ...workstream, cursor: 2 }
+    const unrelated: WorkstreamAction = {
+      type: "edit",
+      input: { workstreamId: another.id, title: "Other", idempotencyKey: "unrelated" }
+    }
+    const edit: WorkstreamAction = {
+      type: "edit",
+      input: {
+        workstreamId: workstream.id,
+        title: "Pending",
+        stage: "done",
+        idempotencyKey: "edit"
+      }
+    }
+    assert.strictEqual(withPendingWorkstream(row, [unrelated]), row)
+    assert.deepEqual(withPendingWorkstream(row, [unrelated, edit]), {
+      ...row,
+      title: "Pending",
+      stage: "done"
+    })
+    assert.strictEqual(row.title, workstream.title)
+    assert.strictEqual(withPendingMembership(sessionId, attachment, [edit]), workstream.id)
+    assert.strictEqual(withPendingMembership(sessionId, null, []), null)
+    assert.strictEqual(withPendingMembership(sessionId, undefined, []), undefined)
+    assert.strictEqual(
+      withPendingMembership(sessionId, attachment, [
+        {
+          type: "attach",
+          input: { sessionId, workstreamId: another.id, idempotencyKey: "move" }
+        }
+      ]),
+      another.id
+    )
+    assert.strictEqual(
+      withPendingMembership(sessionId, attachment, [
+        {
+          type: "detach",
+          input: { sessionId, idempotencyKey: "detach" }
+        }
+      ]),
+      null
+    )
+    assert.strictEqual(attachment.workstreamId, workstream.id)
+  })
+})

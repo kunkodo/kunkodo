@@ -1,15 +1,190 @@
-import { Migrator } from "effect/sql"
+import { SessionId } from "@kunkodo/protocol"
+import { Effect, Option, Schema } from "effect"
+import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 
 /**
- * The Coordinator's migrations. There are none yet. One set serves both of
- * its dialects, SQLite for the solo Coordinator and Postgres for a team
- * (decision 0020), so they keep to portable SQL: ids are TEXT UUIDv7, JSON
- * goes in TEXT columns and is decoded with Schema, timestamps are ISO-8601
- * TEXT. Where a dialect really differs, branch with `sql.onDialectOrElse`.
- * They only go forward: add each one under the next id, as
- * `"0001_<name>": Effect.gen(…)`.
+ * The Coordinator's migrations. One set serves both of its dialects, SQLite
+ * for the solo Coordinator and Postgres for a team (decision 0020), so they
+ * keep to portable SQL: ids are TEXT UUIDv7, JSON goes in TEXT columns and is
+ * decoded with Schema, timestamps are BIGINT Unix milliseconds, as everywhere
+ * in the protocol (workstream-coordinator-core 0012). No table is STRICT,
+ * which Postgres does not know. Where a dialect really differs, branch with
+ * `sql.onDialectOrElse`. They only go forward: add each one under the next
+ * id, as `"0002_<name>": Effect.gen(…)`.
  */
-export const migrations = Migrator.fromRecord({})
+export const migrationSteps = {
+  // The change log, and what it records: workstreams, their entries, the
+  // sessions attached to them, and the idempotency keys of the writes.
+  //
+  // `changes.cursor` starts at one and has no gaps. Every write appends its
+  // changes in the same transaction as the rows they describe, so the log is
+  // the whole record (`Change`). Entries and changes are never updated or
+  // deleted: triggers refuse it, on both dialects.
+  "0001_workstreams": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE changes (
+        cursor INTEGER PRIMARY KEY NOT NULL CHECK (cursor > 0),
+        created_at BIGINT NOT NULL CHECK (created_at >= 0),
+        change_json TEXT NOT NULL
+      )
+    `
+    yield* sql`
+      CREATE TABLE workstreams (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        brief TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        links_json TEXT NOT NULL,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      )
+    `
+    // `kind` is the body's type, so that a reference can be checked without
+    // decoding the entry. `cursor` is the change that recorded it: its place
+    // in the log.
+    yield* sql`
+      CREATE TABLE entries (
+        id TEXT PRIMARY KEY NOT NULL,
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        kind TEXT NOT NULL,
+        cursor INTEGER NOT NULL UNIQUE REFERENCES changes (cursor),
+        entry_json TEXT NOT NULL
+      )
+    `
+    yield* sql`CREATE INDEX entries_workstream ON entries (workstream_id, cursor)`
+    // A session is in at most one workstream. `cursor` is the change that put
+    // it there.
+    yield* sql`
+      CREATE TABLE session_attachments (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        attached_at BIGINT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`
+      CREATE INDEX session_attachments_workstream
+        ON session_attachments (workstream_id, attached_at, session_id)
+    `
+    // `scope` is `client` for the engineer's writes, and `session:<id>` for
+    // the writes made for a session. `response_json` is what the first call
+    // answered, which a retry gets again.
+    yield* sql`
+      CREATE TABLE idempotency_keys (
+        scope TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        PRIMARY KEY (scope, idempotency_key)
+      )
+    `
+    yield* sql.onDialectOrElse({
+      pg: () =>
+        Effect.gen(function* () {
+          yield* sql`
+            CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              RAISE EXCEPTION '% rows are never changed', TG_TABLE_NAME;
+            END
+            $$
+          `
+          yield* sql`
+            CREATE TRIGGER changes_immutable BEFORE UPDATE OR DELETE ON changes
+            FOR EACH ROW EXECUTE FUNCTION refuse_change()
+          `
+          yield* sql`
+            CREATE TRIGGER entries_immutable BEFORE UPDATE OR DELETE ON entries
+            FOR EACH ROW EXECUTE FUNCTION refuse_change()
+          `
+          // TRUNCATE fires no row trigger. `INSERT … ON CONFLICT DO UPDATE`
+          // fires the UPDATE one above.
+          yield* sql`
+            CREATE TRIGGER changes_no_truncate BEFORE TRUNCATE ON changes
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_truncate BEFORE TRUNCATE ON entries
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()
+          `
+        }),
+      orElse: () =>
+        Effect.gen(function* () {
+          yield* sql`
+            CREATE TRIGGER changes_no_update BEFORE UPDATE ON changes
+            BEGIN SELECT RAISE(ABORT, 'changes rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER changes_no_delete BEFORE DELETE ON changes
+            BEGIN SELECT RAISE(ABORT, 'changes rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_update BEFORE UPDATE ON entries
+            BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries
+            BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
+          `
+          // `INSERT OR REPLACE` deletes the row it conflicts with without
+          // firing a DELETE trigger (unless recursive triggers are on), so an
+          // insert that would conflict is refused before it gets that far. That
+          // includes the hidden `rowid` of `entries`, whose key is TEXT.
+          yield* sql`
+            CREATE TRIGGER changes_no_replace BEFORE INSERT ON changes
+            WHEN EXISTS (SELECT 1 FROM changes WHERE cursor = NEW.cursor)
+            BEGIN SELECT RAISE(ABORT, 'changes rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER entries_no_replace BEFORE INSERT ON entries
+            WHEN EXISTS (
+              SELECT 1 FROM entries
+              WHERE id = NEW.id OR cursor = NEW.cursor OR rowid = NEW.rowid
+            )
+            BEGIN SELECT RAISE(ABORT, 'entries rows are never changed'); END
+          `
+        })
+    })
+  }),
+
+  // When each session was last taken out of a workstream, so that an agent can
+  // be told why its session is in none (workstream-coordinator-core 0028). A
+  // session's attachment row goes when it is detached, so this keeps the last
+  // detach of each, filled in from the change log for the detaches before it.
+  "0002_session_detachments": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE session_detachments (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        detached_at BIGINT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    const changes = yield* SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Schema.Struct({ cursor: Schema.Int, createdAt: Schema.Int, json: Schema.String }),
+      execute: () =>
+        sql`SELECT cursor, created_at AS "createdAt", change_json AS json FROM changes ORDER BY cursor`
+    })(undefined)
+    const detached = Schema.decodeUnknownOption(
+      Schema.fromJsonString(
+        Schema.Struct({ type: Schema.Literal("session_detached"), sessionId: SessionId })
+      )
+    )
+    for (const { cursor, createdAt, json } of changes) {
+      const change = detached(json)
+      if (Option.isNone(change)) continue
+      yield* sql`
+        INSERT INTO session_detachments (session_id, detached_at, cursor)
+        VALUES (${change.value.sessionId}, ${createdAt}, ${cursor})
+        ON CONFLICT (session_id) DO UPDATE
+        SET detached_at = excluded.detached_at, cursor = excluded.cursor
+      `
+    }
+  })
+}
+
+export const migrations = Migrator.fromRecord(migrationSteps)
 
 /**
  * Runs the migrations on whichever `SqlClient` is provided. Effect's

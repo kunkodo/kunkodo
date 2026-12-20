@@ -2,13 +2,19 @@ import { defaultDataRoot } from "@kunkodo/data-directory"
 import { Config, Context, Effect, Layer } from "effect"
 import { join, resolve, sep } from "node:path"
 
+export type LocalService = "agent-manager" | "workstream-coordinator"
+export const serviceName = (service: LocalService) =>
+  service === "agent-manager" ? "Agent Manager" : "Workstream Coordinator"
+export const portSetting = (service: LocalService) =>
+  service === "agent-manager" ? "KUNKODO_AGENT_MANAGER_PORT" : "KUNKODO_COORDINATOR_PORT"
+
 /** What only the app knows of itself, at its start. */
 export interface AppFacts {
   /** Whether it runs from an installer's package, or from the repository. */
   readonly packaged: boolean
-  /** The Agent Manager that it brings: the built server's `main.js`. */
+  /** The service that it brings: the built server's `main.js`. */
   readonly program: string
-  /** That Agent Manager's version. An older one that answers is replaced. */
+  /** That service's version. An older one that answers is replaced. */
   readonly bundledVersion: string
 }
 
@@ -16,15 +22,16 @@ export interface AppFacts {
 export const defaultPort = 7420
 /** Run from the repository, beside an installed app's Agent Manager. */
 export const developmentPort = 7421
+export const defaultCoordinatorPort = 7430
+export const developmentCoordinatorPort = 7431
 
 /**
- * Where the app keeps its data, and where it finds its Agent Manager, read
- * from the environment as the Agent Manager reads them:
+ * Where the app keeps its data, and where it finds each local service. Both use the same data root.
  *
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root (decision 0031). The Agent
  *   Manager's folder is `agent-manager` in it, and the app's own is `desktop`,
  *   which holds Electron's data and the SQLite cache of the collections.
- * - `KUNKODO_AGENT_MANAGER_PORT`: its port on 127.0.0.1.
+ * - `KUNKODO_AGENT_MANAGER_PORT` and `KUNKODO_COORDINATOR_PORT`: loopback ports.
  *
  * Run from the repository (not packaged), the defaults are a data root and a
  * port of their own, so that a development build never runs its Agent
@@ -34,9 +41,11 @@ export class DesktopConfig extends Context.Service<
   DesktopConfig,
   AppFacts & {
     readonly dataRoot: string
-    readonly agentManagerDir: string
+    readonly service: LocalService
+    readonly serviceDir: string
+    readonly coordinatorPort: number
     readonly desktopDir: string
-    /** The Agent Manager's output, when the app started it. */
+    /** The service's output, when the app started it. */
     readonly logFile: string
     /** TanStack DB's SQLite store (client decision 0013). */
     readonly cacheFile: string
@@ -45,7 +54,7 @@ export class DesktopConfig extends Context.Service<
     readonly url: string
   }
 >()("kunkodo/desktop/DesktopConfig") {
-  static readonly layer = (facts: AppFacts) =>
+  static readonly layer = (facts: AppFacts, service: LocalService = "agent-manager") =>
     Layer.effect(
       DesktopConfig,
       Effect.gen(function* () {
@@ -54,19 +63,27 @@ export class DesktopConfig extends Context.Service<
             facts.packaged ? defaultDataRoot() : `${defaultDataRoot()}-development`
           )
         )
-        const port = yield* Config.Port("KUNKODO_AGENT_MANAGER_PORT").pipe(
-          Config.withDefault(facts.packaged ? defaultPort : developmentPort)
+        const coordinatorPort = yield* Config.Port(portSetting("workstream-coordinator")).pipe(
+          Config.withDefault(facts.packaged ? defaultCoordinatorPort : developmentCoordinatorPort)
         )
+        const port =
+          service === "workstream-coordinator"
+            ? coordinatorPort
+            : yield* Config.Port(portSetting(service)).pipe(
+                Config.withDefault(facts.packaged ? defaultPort : developmentPort)
+              )
         // Once, as an absolute path: the Agent Manager starts in another folder.
         const dataRoot = resolve(given)
-        const agentManagerDir = join(dataRoot, "agent-manager")
+        const serviceDir = join(dataRoot, service)
         const desktopDir = join(dataRoot, "desktop")
         return DesktopConfig.of({
           ...facts,
           dataRoot,
-          agentManagerDir,
+          service,
+          serviceDir,
+          coordinatorPort,
           desktopDir,
-          logFile: join(agentManagerDir, "agent-manager.log"),
+          logFile: join(serviceDir, `${service}.log`),
           cacheFile: join(desktopDir, "collections.sqlite"),
           port,
           url: `http://127.0.0.1:${port}`
