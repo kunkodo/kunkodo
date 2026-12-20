@@ -115,6 +115,16 @@ export class GitError extends Schema.TaggedError<GitError, { readonly brand: uni
   { message: Schema.String }
 ) {}
 
+/**
+ * A checker model was chosen for an agent that is no longer the checker's:
+ * another client changed it. `agent` is the checker's agent now, absent for
+ * the reporting session's.
+ */
+export class CheckerAgentChanged extends Schema.TaggedError<
+  CheckerAgentChanged,
+  { readonly brand: unique symbol }
+>()("CheckerAgentChanged", { agent: Schema.optionalKey(AgentKind) }) {}
+
 export class InvalidConfigOption extends Schema.TaggedError<
   InvalidConfigOption,
   { readonly brand: unique symbol }

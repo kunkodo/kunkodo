@@ -1,5 +1,6 @@
 import {
   AgentKind,
+  CheckerAgentChanged,
   CheckerSettings,
   type CheckerSettingsChange,
   Entry,
@@ -75,8 +76,14 @@ export class CheckerStore extends Context.Service<
   {
     /** The engineer's settings, or the defaults when they chose none. */
     readonly settings: Effect.Effect<CheckerSettings, StoreError>
-    /** Changes what is given, keeps the rest, and returns what is stored. */
-    setSettings(change: CheckerSettingsChange): Effect.Effect<CheckerSettings, StoreError>
+    /**
+     * Changes what is given, keeps the rest, and returns what is stored. A
+     * model with an `expectedAgent` other than the stored agent is refused,
+     * read in the same transaction as the write.
+     */
+    setSettings(
+      change: CheckerSettingsChange
+    ): Effect.Effect<CheckerSettings, CheckerAgentChanged | StoreError>
     /**
      * Keeps a snapshot, once per session and point. Returns false when there
      * was one already, as for a report that a retried call wrote again. With
@@ -234,6 +241,14 @@ export class CheckerStore extends Context.Service<
       const setSettings = Effect.fn("CheckerStore.setSettings")(
         function* (change: CheckerSettingsChange) {
           const before = yield* readSettings
+          if (
+            change.expectedAgent !== undefined &&
+            change.agent === undefined &&
+            before.agent !== change.expectedAgent
+          )
+            return yield* new CheckerAgentChanged(
+              before.agent === undefined ? {} : { agent: before.agent }
+            )
           const agent = change.agent === undefined ? before.agent : change.agent
           const model = change.model === undefined ? before.model : change.model
           const next = yield* Schema.decodeEffect(CheckerSettings)({

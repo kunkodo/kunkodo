@@ -1,7 +1,7 @@
 import type { CoordinatorClient } from "@kunkodo/client"
-import { StoreError } from "@kunkodo/protocol"
+import { type Session, SessionNotFound, StoreError } from "@kunkodo/protocol"
 import { Effect } from "effect"
-import { expect, waitFor, within } from "storybook/test"
+import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, holdReplies, loseRequests } from "../test/fakeCoordinator.ts"
@@ -282,7 +282,7 @@ ReviewReplyLost.test(
 )
 
 ReviewReplyLost.test(
-  "once another client reviews a decision of it, Retry is not offered and it can be dismissed",
+  "once another client reviews a decision of it, Retry is refused, writes nothing, and can be dismissed",
   noSnapshot,
   async ({ canvas, loaded, userEvent }) => {
     loadedApp(loaded).coordinator.append({
@@ -298,13 +298,14 @@ ReviewReplyLost.test(
     const item = await reportItem(canvas)
     await userEvent.click(item.getAllByRole("link", { name: "In the log" })[0]!)
     const entry = await entryOnPage(11)
-    await expect(entry.getByRole("button", { name: "Retry" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
+    await userEvent.click(entry.getByRole("button", { name: "Retry" }))
+    await expect(await entry.findByRole("alert")).toHaveTextContent(
+      /reviewed some of these decisions since/
     )
-    await expect(entry.getByText(/A newer review of these decisions is in the log/)).toBeVisible()
+    await expect(entry.queryByRole("button", { name: "Retry" })).toBeNull()
+    await expect(entry.getByText("Declared")).toBeVisible()
     await userEvent.click(entry.getByRole("button", { name: "Dismiss" }))
-    await waitFor(() => expect(entry.queryByRole("button", { name: "Retry" })).toBeNull())
+    await waitFor(() => expect(entry.queryByRole("alert")).toBeNull())
     await expect((await entryOnPage(10)).getByText("Disputed")).toBeVisible()
   }
 )
@@ -371,7 +372,7 @@ const refuseFirst = (rpc: Coordinator): Partial<Coordinator> => {
 }
 
 ReviewFailed.test(
-  "Retry of the failed review waits once a decision of it was reviewed since",
+  "Retry of the failed review is refused once a decision of it was reviewed since",
   {
     ...noSnapshot,
     parameters: { ...noSnapshot.parameters, app: at({ handlers: {}, intercept: refuseFirst }) }
@@ -386,12 +387,13 @@ ReviewFailed.test(
     await entry.findByText("Disputed")
     // The failed approval stays on the other, and cannot undo that dispute.
     const other = await entryOnPage(11)
-    await expect(other.getByRole("button", { name: "Retry" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
+    await userEvent.click(other.getByRole("button", { name: "Retry" }))
+    await waitFor(() =>
+      expect(other.getByRole("alert")).toHaveTextContent(/reviewed some of these decisions since/)
     )
-    await expect(other.getByText(/A newer review of these decisions is in the log/)).toBeVisible()
+    await expect(other.queryByRole("button", { name: "Retry" })).toBeNull()
     await expect(entry.getByText("Disputed")).toBeVisible()
+    await expect(other.getByText("Declared")).toBeVisible()
   }
 )
 
@@ -613,6 +615,9 @@ BeforeTheReport.test(
   }
 )
 
+/** Each lookup of a session the list lacks: by default, never answered. */
+const lookups = fn((): Promise<Session> => new Promise<never>(() => {}))
+
 /** The session list not read yet: the sessions items come from are named as just that. */
 export const SessionsNotRead = meta.story({
   ...appStory,
@@ -622,8 +627,7 @@ export const SessionsNotRead = meta.story({
       client: () => ({
         ...at({}, { sessions: [] }).client(),
         sessionsUnread: true,
-        // The Agent Manager has not answered for them either.
-        calls: { getSession: () => new Promise<never>(() => {}) }
+        calls: { getSession: lookups }
       })
     }
   },
@@ -634,9 +638,10 @@ export const SessionsNotRead = meta.story({
 })
 
 SessionsNotRead.test(
-  "says a session, not that it is elsewhere, and the badge counts the items",
+  "says a session, asks nothing yet, and the badge counts the items",
   noSnapshot,
   async ({ canvas, loaded }) => {
+    await expect(lookups).not.toHaveBeenCalled()
     const { host } = loadedApp(loaded)
     await waitFor(() => expect(host.badges.at(-1)).toBe(3))
     await expect(canvas.queryByText("a session not on this machine")).toBeNull()
@@ -710,5 +715,62 @@ OnlyAgentsNotTold.test(
   async ({ canvas }) => {
     await expect(canvas.queryByRole("article")).toBeNull()
     await expect(canvas.queryByText("Nothing waits for you.")).toBeNull()
+  }
+)
+
+/** A summary of the reporting session as `GetSession` answers with it. */
+const asSession = (fields: Partial<Session> = {}): Session => {
+  const { pendingPermissions: _p, pendingQuestions: _q, ...rest } = reporting
+  return { ...rest, ...fields }
+}
+
+/** The story's client, with `GetSession` answering as given. */
+const lookingUp = (getSession: () => Promise<Session>) => ({
+  ...noSnapshot,
+  parameters: {
+    ...noSnapshot.parameters,
+    app: {
+      ...at(),
+      client: () => ({
+        ...at({}, { sessions: [closed, checker] }).client(),
+        calls: { getSession }
+      })
+    }
+  }
+})
+
+SessionNotListedYet.test(
+  "names it as the Agent Manager has it",
+  lookingUp(async () => asSession()),
+  async ({ canvas }) => {
+    const item = await reportItem(canvas)
+    await expect(await item.findByRole("link", { name: "Build the store" })).toBeVisible()
+  }
+)
+
+SessionNotListedYet.test(
+  "says it is not on this machine once the Agent Manager has no such session",
+  lookingUp(async () => {
+    throw new SessionNotFound({ sessionId: reporting.id })
+  }),
+  async ({ canvas }) => {
+    const item = await reportItem(canvas)
+    await expect(await item.findByText("a session not on this machine")).toBeVisible()
+  }
+)
+
+let lateAnswer: PromiseWithResolvers<Session> | undefined
+
+SessionNotListedYet.test(
+  "takes the list's row once it comes, whatever the lookup answers later",
+  lookingUp(() => (lateAnswer = Promise.withResolvers<Session>()).promise),
+  async ({ canvas, loaded }) => {
+    const item = await reportItem(canvas)
+    await waitFor(() => expect(lateAnswer).toBeDefined())
+    loadedApp(loaded).putSession(reporting)
+    await expect(await item.findByRole("link", { name: "Build the store" })).toBeVisible()
+    lateAnswer!.resolve(asSession({ title: "An older title" }))
+    await expect(item.getByRole("link", { name: "Build the store" })).toBeVisible()
+    await expect(item.queryByText("An older title")).toBeNull()
   }
 )

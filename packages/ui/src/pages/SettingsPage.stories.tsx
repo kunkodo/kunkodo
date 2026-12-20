@@ -1,5 +1,11 @@
 import type { CheckerSettingsState } from "@kunkodo/client"
-import { type CheckerSettings, InvalidConfigOption, StoreError } from "@kunkodo/protocol"
+import {
+  CheckerAgentChanged,
+  type CheckerSettings,
+  type CheckerSettingsChange,
+  InvalidConfigOption,
+  StoreError
+} from "@kunkodo/protocol"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
@@ -428,6 +434,22 @@ export const CheckerRefused = meta.story({
   }
 })
 
+/** A model refused because another client changed the checker's agent: choose again. */
+export const CheckerModelRefused = meta.story({
+  args: checkerArgs({
+    read: "idle",
+    settings: { enabled: true, agent: "codex", rules: "" },
+    save: {
+      input: { idempotencyKey: "save-3", change: { model: "opus", expectedAgent: "claude" } },
+      status: "failed",
+      cause: new CheckerAgentChanged({ agent: "codex" })
+    }
+  }),
+  async play({ canvas }) {
+    await canvas.findByText(/Choose a model again/)
+  }
+})
+
 /** The engineer's save, confirmed. */
 export const CheckerSaved = meta.story({
   args: checkerArgs({
@@ -533,6 +555,59 @@ CheckerInApp.test(
     await expect(checker().getByRole("button", { name: "Save" })).toHaveAttribute(
       "aria-disabled",
       "true"
+    )
+    // Back on Claude, the model dropped stays dropped.
+    switchedTo = "claude"
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await waitFor(() =>
+      expect(checker().getByRole("combobox", { name: "Agent" })).toHaveTextContent("Claude")
+    )
+    await expect(checker().getByRole("combobox", { name: "Model" })).toHaveTextContent(
+      "The reporting session's model"
+    )
+    await expect(checker().getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  }
+)
+
+const saves = fn(async (change: CheckerSettingsChange): Promise<CheckerSettings> => {
+  if (change.expectedAgent !== undefined && change.expectedAgent !== switchedTo)
+    throw new CheckerAgentChanged({ agent: switchedTo })
+  return {
+    enabled: true,
+    agent: switchedTo,
+    rules: "",
+    ...(change.model ? { model: change.model } : {})
+  }
+})
+
+CheckerInApp.test(
+  "Save sends a model with the agent it was chosen for, and a refusal says to choose again",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        path: "/settings",
+        client: () => ({ checker: { read: switching, save: saves } })
+      }
+    }
+  },
+  async ({ canvas, canvasElement, userEvent }) => {
+    const checker = () => within(canvas.getByRole("region", { name: "Checker" }))
+    await waitFor(() => expect(checker().getByRole("combobox", { name: "Model" })).toBeEnabled())
+    await userEvent.click(checker().getByRole("combobox", { name: "Model" }))
+    await userEvent.click(await findOption(canvasElement, "Opus"))
+    // Another client moves the checker to Codex before the save.
+    switchedTo = "codex"
+    await userEvent.click(checker().getByRole("button", { name: "Save" }))
+    await expect(saves).toHaveBeenCalledWith({ model: "opus", expectedAgent: "claude" })
+    await expect(await checker().findByRole("alert")).toHaveTextContent(
+      "The checker's agent was changed elsewhere. Choose a model again."
     )
     switchedTo = "claude"
   }

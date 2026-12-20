@@ -5,6 +5,7 @@ import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/Sc
 import {
   AgentDefaults,
   AgentOptions,
+  CheckerAgentChanged,
   CheckerSettings,
   ClientManagerRpcs,
   maxCheckerRulesLength,
@@ -51,7 +52,7 @@ const expectedErrors = {
   GetAgentDefaults: ["AgentError", "StoreError"],
   SetAgentDefaultMode: ["AgentError", "InvalidConfigOption", "StoreError"],
   GetCheckerSettings: ["StoreError"],
-  SetCheckerSettings: ["AgentError", "InvalidConfigOption", "StoreError"],
+  SetCheckerSettings: ["AgentError", "CheckerAgentChanged", "InvalidConfigOption", "StoreError"],
   RegisterProject: ["ProjectAlreadyRegistered", "NotGitRepository", "GitError", "StoreError"],
   ListProjects: ["StoreError"],
   RemoveProject: ["ProjectNotFound", "ProjectHasOpenSessions", "StoreError"],
@@ -250,6 +251,10 @@ describe("ClientManagerRpcs", () => {
       yield* assertRoundTrip(set.payloadSchema, { enabled: true })
       yield* assertRoundTrip(set.payloadSchema, { agent: null, model: null, rules: "" })
       yield* assertRoundTrip(set.payloadSchema, { agent: "codex", model: "gpt" })
+      // A model with the agent it was chosen for; an older client omits it.
+      yield* assertRoundTrip(set.payloadSchema, { model: "opus", expectedAgent: "claude" })
+      yield* assertRoundTrip(CheckerAgentChanged, new CheckerAgentChanged({ agent: "codex" }))
+      yield* assertRoundTrip(CheckerAgentChanged, new CheckerAgentChanged({}))
       yield* assertRejected(set.payloadSchema, { model: "" })
       yield* assertRejected(set.payloadSchema, { rules: "x".repeat(maxCheckerRulesLength + 1) })
       yield* assertRejected(set.payloadSchema, { rules: "half \uD800" })

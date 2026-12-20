@@ -40,12 +40,12 @@ Each decision shows its latest review from the client's keyed state, which the
 inbox and the workstream page share: sending; sent and not shown by the feed
 yet; sent with no reply, with Retry; or failed, with Dismiss, and with Retry
 unless the refusal is definite (an unknown workstream or decision, a reused key,
-a detached session). Retry sends exactly what was submitted, under its key, and
-waits while another review of any of its decisions is under way; once the
-engineer has reviewed one of them since, Retry is not offered and says why, so
-an older verdict never lands over a newer one, and the engineer dismisses it and
-reviews the rest anew. A decision's controls wait while any review of it is
-under way, not only its latest.
+a detached session). Retry sends exactly what was submitted, under its key. The
+Coordinator refuses a review that a person's later review of its decisions
+overtook (0016), so an older verdict never lands over a newer one; the refusal
+shows as failed, says that the decisions were reviewed since, and offers only
+Dismiss, after which the engineer reviews the rest anew. A decision's controls
+wait while any review of it is under way, not only its latest.
 
 Whether its agent was told is shown on each decision in the log, whatever became
 of the review or form that sent it and whether or not the decision can still be
@@ -53,12 +53,6 @@ reviewed: every event still outstanding, with "Tell the agent again" and
 Dismiss, then the latest delivered or skipped one. The client gained a dismissal
 for an event that failed or was not confirmed; a dismissed event is never
 delivered again for that write.
-
-A review that a newer review overtook is never sent again (0016): the client
-remembers how far the engineer had read the log when they submitted it, and if a
-person reviewed one of its decisions after that, from this client or another,
-with any other verdict, targets or text, Retry is not offered and says so, and
-the engineer dismisses it, unconfirmed or failed, and reviews anew.
 
 The comment is kept in the page's memory and empties when its review is
 confirmed, only if it still holds what was sent. A comment that cannot be saved

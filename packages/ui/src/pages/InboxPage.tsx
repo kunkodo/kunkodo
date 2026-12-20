@@ -63,8 +63,9 @@ interface SessionList {
 }
 
 /**
- * A session by its title once the list has it. One the list lacks, as when a
- * decision arrives before its session's row, is asked of the Agent Manager,
+ * A session by its title once the list has it. One the list, once read, lacks,
+ * as when a decision arrives before its session's row, is asked of the Agent
+ * Manager,
  * and is "not on this machine" only once it says it has no such session
  * (client 0019); until then it is "a session".
  */
@@ -80,7 +81,8 @@ function SessionName({
   const asked = useQuery({
     queryKey: ["session", sessionId],
     queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
-    enabled: listed === undefined,
+    // Only once the list is read: until then, missing from it means nothing.
+    enabled: list.ready && listed === undefined,
     retry: false
   })
   const known = listed ?? asked.data

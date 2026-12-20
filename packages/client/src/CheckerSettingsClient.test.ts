@@ -1,4 +1,9 @@
-import { type CheckerSettings, type CheckerSettingsChange, StoreError } from "@kunkodo/protocol"
+import {
+  CheckerAgentChanged,
+  type CheckerSettings,
+  type CheckerSettingsChange,
+  StoreError
+} from "@kunkodo/protocol"
 import { expect, it, vi } from "vitest"
 import { checkerSettingsClient } from "./CheckerSettingsClient.ts"
 
@@ -102,4 +107,17 @@ it("reads again once a save settles when a read was asked for during it", async 
   await vi.waitFor(() =>
     expect(client.checkerSettings.getSnapshot().settings?.rules).toBe("From elsewhere")
   )
+})
+
+it("marks a model refused for an agent changed elsewhere as failed, sent with its agent", async () => {
+  const set = vi
+    .fn<(change: CheckerSettingsChange) => Promise<CheckerSettings>>()
+    .mockRejectedValue(new CheckerAgentChanged({ agent: "codex" }))
+  const client = checkerSettingsClient(async () => defaults, set)
+  const change = { model: "opus", expectedAgent: "claude" } as const
+  expect(await client.setCheckerSettings({ idempotencyKey: "m", change })).toMatchObject({
+    status: "failed",
+    cause: { _tag: "CheckerAgentChanged" }
+  })
+  expect(set).toHaveBeenCalledWith(change)
 })

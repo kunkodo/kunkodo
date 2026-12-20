@@ -60,6 +60,23 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
     })
   )
 
+  it.effect("refuses, in its transaction, a model chosen for another agent", () =>
+    Effect.gen(function* () {
+      const store = yield* CheckerStore
+      yield* store.setSettings({ agent: "codex" })
+      const refused = yield* store
+        .setSettings({ model: "opus", expectedAgent: "claude" })
+        .pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "CheckerAgentChanged")
+      assert.deepStrictEqual(yield* store.settings, { enabled: false, agent: "codex", rules: "" })
+      // Changing the agent too needs no expectation.
+      assert.deepStrictEqual(
+        yield* store.setSettings({ agent: "claude", model: "opus", expectedAgent: "codex" }),
+        { enabled: false, agent: "claude", model: "opus", rules: "" }
+      )
+    })
+  )
+
   it.effect("keeps one snapshot per session and point", () =>
     Effect.gen(function* () {
       const store = yield* CheckerStore

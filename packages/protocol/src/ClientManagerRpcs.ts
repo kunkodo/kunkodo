@@ -18,6 +18,7 @@ import {
   AgentError,
   AgentNotLoggedIn,
   GitError,
+  CheckerAgentChanged,
   InvalidConfigOption,
   InvalidPermissionOption,
   InvalidQuestionAnswer,
@@ -146,11 +147,12 @@ const SessionRpcs = RpcGroup.make(
     error: StoreError
   }),
   // Changes what is given, keeps the rest, and returns the settings as stored.
-  // An agent without a driver, or a model that agent refuses, is refused.
+  // An agent without a driver, or a model that agent refuses, is refused, and
+  // a model chosen for another agent than the stored one (`expectedAgent`).
   Rpc.make("SetCheckerSettings", {
     payload: CheckerSettingsChange,
     success: CheckerSettings,
-    error: Schema.Union([AgentError, InvalidConfigOption, StoreError])
+    error: Schema.Union([AgentError, CheckerAgentChanged, InvalidConfigOption, StoreError])
   }),
   Rpc.make("CreateSession", {
     payload: {

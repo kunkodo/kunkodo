@@ -1,5 +1,6 @@
 import {
   type AgentError,
+  CheckerAgentChanged,
   type CheckerSettings,
   type CheckerSettingsChange,
   type Entry,
@@ -64,7 +65,10 @@ export class Checker extends Context.Service<
      */
     setSettings(
       change: CheckerSettingsChange
-    ): Effect.Effect<CheckerSettings, AgentError | InvalidConfigOption | StoreError>
+    ): Effect.Effect<
+      CheckerSettings,
+      AgentError | CheckerAgentChanged | InvalidConfigOption | StoreError
+    >
     /**
      * Called once a session's agent has written a report. Keeps a snapshot of
      * the session's folder and how far its log is, once per report, and, when
@@ -92,6 +96,16 @@ export class Checker extends Context.Service<
         change: CheckerSettingsChange
       ) {
         const current = yield* store.settings
+        // Said before the model is checked against another agent; the store
+        // checks it again, atomically, as it writes.
+        if (
+          change.expectedAgent !== undefined &&
+          change.agent === undefined &&
+          current.agent !== change.expectedAgent
+        )
+          return yield* new CheckerAgentChanged(
+            current.agent === undefined ? {} : { agent: current.agent }
+          )
         const agent = change.agent === undefined ? current.agent : (change.agent ?? undefined)
         const model = change.model === undefined ? current.model : (change.model ?? undefined)
         if (agent !== undefined) {

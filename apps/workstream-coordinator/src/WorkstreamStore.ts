@@ -18,6 +18,7 @@ import {
   Link,
   NotSessionWorkstream,
   type PersonEntryInput,
+  ReviewConflict,
   SessionAlreadyAttached,
   SessionId,
   SessionNotAttached,
@@ -157,17 +158,27 @@ export class WorkstreamStore extends Context.Service<
       idempotency: Idempotency,
       edit: WorkstreamEdit
     ): Effect.Effect<WrittenWorkstream, WorkstreamNotFound | IdempotencyKeyReused | StoreError>
-    /** An entry by the engineer, or anyone else the caller names. */
+    /**
+     * An entry by the engineer, or anyone else the caller names. A review
+     * with `seenThrough` is refused once a person's review of one of its
+     * targets is in the log after that cursor; a retry of a key already
+     * written answers as the first call did, before that check.
+     */
     writeEntry(
       idempotency: Idempotency,
       entry: {
         readonly workstreamId: WorkstreamId
         readonly author: Author
         readonly body: PersonEntryInput
+        readonly seenThrough?: number
       }
     ): Effect.Effect<
       WrittenEntry,
-      WorkstreamNotFound | InvalidDecisionReference | IdempotencyKeyReused | StoreError
+      | WorkstreamNotFound
+      | InvalidDecisionReference
+      | ReviewConflict
+      | IdempotencyKeyReused
+      | StoreError
     >
     /**
      * An entry by a session's agent, to the workstream the session is in now,
@@ -294,6 +305,17 @@ export class WorkstreamStore extends Context.Service<
           sql`
             SELECT id, entry_json AS entry FROM entries
             WHERE workstream_id = ${workstreamId}
+            ORDER BY cursor
+          `
+      })
+
+      const findReviewsAfter = SqlSchema.findAll({
+        Request: Schema.Struct({ workstreamId: WorkstreamId, after: Schema.Number }),
+        Result: Schema.Unknown,
+        execute: ({ workstreamId, after }) =>
+          sql`
+            SELECT id, entry_json AS entry FROM entries
+            WHERE workstream_id = ${workstreamId} AND kind = 'review' AND cursor > ${after}
             ORDER BY cursor
           `
       })
@@ -672,12 +694,36 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.UpdateWorkstream")))
 
+      // A person's review of one of the targets committed after `seenThrough`,
+      // read in the write's own transaction: no other write comes between.
+      const checkReviewConflict = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        targets: ReadonlyArray<EntryId>,
+        seenThrough: number
+      ) {
+        const rows = yield* findReviewsAfter({ workstreamId, after: seenThrough })
+        const reviews = (yield* readableRows("Entry", EntryRow)(rows)).map(({ entry }) => entry)
+        const overtaken = new Set<EntryId>()
+        for (const { author, body } of reviews) {
+          if (author.type !== "person" || body.type !== "review") continue
+          for (const id of body.targets) if (targets.includes(id)) overtaken.add(id)
+        }
+        if (overtaken.size > 0)
+          return yield* new ReviewConflict({
+            decisionIds: targets.filter((id) => overtaken.has(id))
+          })
+      })
+
       const writeEntry = (
         idempotency: Idempotency,
-        entry: {
+        {
+          seenThrough,
+          ...entry
+        }: {
           readonly workstreamId: WorkstreamId
           readonly author: Author
           readonly body: PersonEntryInput
+          readonly seenThrough?: number
         }
       ) =>
         keyed(
@@ -686,6 +732,9 @@ export class WorkstreamStore extends Context.Service<
           idempotency,
           Effect.gen(function* () {
             yield* requireWorkstream(entry.workstreamId)
+            // After the key: a review already written answers with its receipt.
+            if (entry.body.type === "review" && seenThrough !== undefined)
+              yield* checkReviewConflict(entry.workstreamId, entry.body.targets, seenThrough)
             return yield* appendEntry(entry)
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteEntry")))

@@ -67,6 +67,17 @@ export class NotSessionWorkstream extends Schema.TaggedError<
   current: WorkstreamId
 }) {}
 
+/**
+ * A review by the engineer that a person's review of the same decisions,
+ * committed after the log position the engineer had seen (`seenThrough`),
+ * overtook: writing it would put the older verdict over the newer one
+ * (decision-review 0016). Nothing was written; the engineer reviews anew.
+ */
+export class ReviewConflict extends Schema.TaggedError<
+  ReviewConflict,
+  { readonly brand: unique symbol }
+>()("ReviewConflict", { decisionIds: Schema.Array(EntryId) }) {}
+
 /** The idempotency key was first used for a different call. */
 export class IdempotencyKeyReused extends Schema.TaggedError<
   IdempotencyKeyReused,

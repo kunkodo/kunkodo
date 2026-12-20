@@ -14,7 +14,6 @@ import {
   eventLine,
   fieldProblems,
   inboxItemKey,
-  retryBlock,
   reviewPending,
   reasonText,
   tellAgentOffer,
@@ -175,22 +174,7 @@ const reviewWrite = (key: string, targets: string[], status: string) =>
     ...(status === "failed" ? { cause: new Error("x") } : {})
   }) as unknown as DecisionWriteState
 
-describe("Retry of a review", () => {
-  it("waits for a review of the same decisions under way, and never undoes a newer one", () => {
-    const refused = reviewWrite("a", [entryId(1), entryId(2)], "failed")
-    expect(retryBlock([refused], refused)).toBeUndefined()
-    expect(
-      retryBlock([refused, reviewWrite("b", [entryId(3)], "confirmed")], refused)
-    ).toBeUndefined()
-    expect(retryBlock([refused, reviewWrite("b", [entryId(1)], "confirmed")], refused)).toMatch(
-      /reviewed some of these decisions since/
-    )
-    // An older one under way blocks it too.
-    expect(retryBlock([reviewWrite("b", [entryId(2)], "sending"), refused], refused)).toMatch(
-      /under way/
-    )
-  })
-
+describe("reviews under way", () => {
   it("counts every review under way of a decision, not only the latest", () => {
     const writes = [
       reviewWrite("a", [entryId(1)], "sent-but-unconfirmed"),

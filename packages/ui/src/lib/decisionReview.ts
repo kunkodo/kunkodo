@@ -102,30 +102,6 @@ export const reviewPending = (
       write.input.entry.targets.includes(decisionId)
   )
 
-/**
- * Why Retry of a review must wait or not be sent: another review of one of its
- * decisions is under way, or the engineer reviewed one since. Sending it again
- * would put the older verdict over the newer one; the engineer can dismiss it
- * and review the remaining decisions anew. `undefined` when Retry is safe.
- */
-export const retryBlock = (
-  writes: ReadonlyArray<DecisionWriteState>,
-  write: DecisionWriteState
-): string | undefined => {
-  const { entry } = write.input
-  if (entry.type !== "review") return undefined
-  const at = writes.findIndex(({ input }) => input.idempotencyKey === write.input.idempotencyKey)
-  const shared = (other: DecisionWriteState) =>
-    other.input.entry.type === "review" &&
-    other.input.entry.targets.some((id) => entry.targets.includes(id))
-  const others = writes.filter(({ input }) => input.idempotencyKey !== write.input.idempotencyKey)
-  if (others.some((other) => isPending(other) && shared(other)))
-    return "Another review of these decisions is under way. Retry waits for its answer."
-  if (writes.slice(at + 1).some(shared))
-    return "You have reviewed some of these decisions since, so Retry would undo that. Dismiss this one and review the others anew."
-  return undefined
-}
-
 /** An event still to be delivered, or whose delivery is not known: the engineer can act on it. */
 export const isOutstanding = (state: DecisionEventState): boolean =>
   state.status === "sending" || state.status === "sent-but-unconfirmed" || state.status === "failed"
@@ -232,6 +208,7 @@ export const eventLine = (state: DecisionEventState): string => {
 
 /** Refusals that sending the same write again cannot change. */
 const final = new Set([
+  "ReviewConflict",
   "WorkstreamNotFound",
   "InvalidDecisionReference",
   "IdempotencyKeyReused",

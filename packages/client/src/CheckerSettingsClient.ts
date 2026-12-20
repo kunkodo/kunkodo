@@ -1,5 +1,6 @@
 import {
   AgentError,
+  CheckerAgentChanged,
   type CheckerSettings,
   CheckerSettingsChange,
   InvalidConfigOption,
@@ -30,7 +31,9 @@ export interface CheckerSettingsState {
 
 const encodeChange = Schema.encodeUnknownSync(CheckerSettingsChange)
 const sameChange = Schema.toEquivalence(CheckerSettingsChange)
-const refused = Schema.is(Schema.Union([AgentError, InvalidConfigOption, StoreError]))
+const refused = Schema.is(
+  Schema.Union([AgentError, CheckerAgentChanged, InvalidConfigOption, StoreError])
+)
 
 export class CheckerSettingsKeyReused extends Schema.TaggedError<
   CheckerSettingsKeyReused,

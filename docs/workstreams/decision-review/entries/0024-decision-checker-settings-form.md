@@ -34,10 +34,13 @@ the reporting session's. A confirmed save leaves the edits that still hold what
 was sent; edits made since stay. Saving, sent with no reply (Retry), refused
 (why, and Retry) and saved are each shown; with no reply, that is all the form
 says, not that an edit is unsaved. Retry sends the same save by its key. A model
-chosen without choosing the agent belongs to the agent it was chosen for: if the
-agent changes elsewhere, the model edit is dropped, the form says so and asks
-for a model again, and Save never sends it alone. A read asked for during a
-save, on opening or reconnecting, is made once the save settles.
+chosen without choosing the agent belongs to the agent it was chosen for, and is
+sent with it (`expectedAgent`): the Agent Manager refuses it with
+`CheckerAgentChanged`, in the same transaction as the write, when the stored
+agent is another, and the form then says to choose a model again; so does Retry
+of that save. If a read shows the agent changed under a model edit, the edit is
+cleared for good, and the form says so. A read asked for during a save, on
+opening or reconnecting, is made once the save settles.
 
 In the client (amending 0016): a write with no receipt whose recovery attempt
 meets the Coordinator's store error stays unconfirmed, not failed, since the

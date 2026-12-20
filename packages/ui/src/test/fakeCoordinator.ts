@@ -17,6 +17,7 @@ import {
   type Entry,
   EntryId,
   IdempotencyKeyReused,
+  ReviewConflict,
   SessionNotAttached,
   StoreError,
   type Workstream,
@@ -172,9 +173,24 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
           return { workstream: row, cursor: append({ type: "workstream", workstream: row }) }
         })
       ),
-    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body }) =>
+    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body, seenThrough }) =>
       once("WriteEntry", idempotencyKey, () =>
-        Effect.map(found(id), () => {
+        Effect.flatMap(found(id), () => {
+          // As the store: a review that a person's later review overtook.
+          if (body.type === "review" && seenThrough !== undefined) {
+            const overtaken = body.targets.filter((target) =>
+              log.some(
+                ({ cursor, change }) =>
+                  cursor > seenThrough &&
+                  change.type === "entry" &&
+                  change.entry.author.type === "person" &&
+                  change.entry.body.type === "review" &&
+                  change.entry.body.targets.includes(target)
+              )
+            )
+            if (overtaken.length > 0)
+              return Effect.fail(new ReviewConflict({ decisionIds: overtaken }))
+          }
           const entry: Entry = {
             id: entryId(++ids),
             workstreamId: id,
@@ -182,7 +198,7 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
             createdAt: at(),
             body
           }
-          return { entry, cursor: append({ type: "entry", entry }) }
+          return Effect.succeed({ entry, cursor: append({ type: "entry", entry }) })
         })
       ),
     AttachSession: ({ idempotencyKey, sessionId, workstreamId: id }) =>

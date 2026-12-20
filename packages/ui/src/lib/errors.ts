@@ -46,6 +46,8 @@ export const describeError = (
       })
     case "AgentNotLoggedIn":
       return describeProblem(text(error["agent"]), { kind: "logged-out" })
+    case "CheckerAgentChanged":
+      return "The checker's agent was changed elsewhere. Choose a model again."
     case "InvalidConfigOption":
       return `The agent does not accept the ${text(error["configId"])} "${name(text(error["configId"]), text(error["value"]))}".`
     case "GitError":

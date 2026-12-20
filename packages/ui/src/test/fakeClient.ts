@@ -18,7 +18,7 @@ import type {
   Session,
   SessionSummary
 } from "@kunkodo/protocol"
-import { SessionNotFound, UserMessageId } from "@kunkodo/protocol"
+import { CheckerAgentChanged, SessionNotFound, UserMessageId } from "@kunkodo/protocol"
 import { createCollection } from "@tanstack/db"
 import type { AppClient } from "../AppContext.tsx"
 import type { AgentManagerStatus, HostConfig, Notice } from "../HostConfig.ts"
@@ -219,7 +219,16 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     ...checkerSettingsClient(
       options.checker?.read ?? (async () => settings),
       options.checker?.save ??
-        (async ({ agent, model, ...change }) => {
+        (async ({ agent, model, expectedAgent, ...change }) => {
+          // As the Agent Manager: a model chosen for another agent is refused.
+          if (
+            expectedAgent !== undefined &&
+            agent === undefined &&
+            settings.agent !== expectedAgent
+          )
+            throw new CheckerAgentChanged(
+              settings.agent === undefined ? {} : { agent: settings.agent }
+            )
           const next = { ...settings, ...change }
           if (agent === null) delete next.agent
           else if (agent !== undefined) next.agent = agent

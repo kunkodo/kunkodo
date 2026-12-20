@@ -1,23 +1,16 @@
 import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
-import { type EntryRow, reviewOvertaken } from "@kunkodo/client"
-import { useLiveQuery } from "@tanstack/react-db"
 import type { ReactNode } from "react"
-import { useDecisionEvents, useDecisionWrites } from "../../hooks/useDecisions.ts"
+import { useDecisionEvents } from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
   decisionEventsShown,
   eventLine,
   isOutstanding,
-  retryBlock,
   writeFailure
 } from "../../lib/decisionReview.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
-
-/** Why Retry is not offered once a newer review of its decisions is in the log (0016). */
-const overtakenReason =
-  "A newer review of these decisions is in the log, so Retry would undo it. Dismiss this one and review anew."
 
 const sendingText = (write: DecisionWriteState) => {
   const { entry } = write.input
@@ -134,8 +127,9 @@ export function OutstandingEvents({
  * Where the engineer's review or decision stands, from the client's keyed
  * state (0016): sending; sent and not shown by the feed yet, with Retry when
  * no reply came; failed, with Retry where sending it again could help and
- * Dismiss. Retry sends exactly what was submitted, under its key, and waits
- * while it would overlap or undo a newer review of the same decisions.
+ * Dismiss. Retry sends exactly what was submitted, under its key; the
+ * Coordinator refuses a review that a newer one of its decisions overtook
+ * (`ReviewConflict`), which is then shown as failed, with Dismiss.
  */
 export function WriteStatus({
   write,
@@ -146,12 +140,8 @@ export function WriteStatus({
   readonly unavailable?: string | undefined
 }) {
   const coordinator = useCoordinator()
-  const writes = useDecisionWrites()
-  const { data } = useLiveQuery(() => coordinator.entries)
   if (write === undefined) return null
   const key = write.input.idempotencyKey
-  const overtaken = reviewOvertaken(write, (data as ReadonlyArray<EntryRow> | undefined) ?? [])
-  const blocked = overtaken ? overtakenReason : retryBlock(writes, write)
   const dismiss = (
     <Button
       type="button"
@@ -162,27 +152,21 @@ export function WriteStatus({
       Dismiss
     </Button>
   )
+  // Sent exactly as submitted, under its key: the Coordinator answers a write
+  // already made with its receipt, and refuses a review a newer one overtook.
   const retry = () => void coordinator.retryDecisionWrite(key)?.catch(() => {})
   const retryButton = (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        disabled={unavailable !== undefined || blocked !== undefined}
-        focusableWhenDisabled
-        title={unavailable ?? blocked}
-        aria-describedby={blocked === undefined ? undefined : `retry-block-${key}`}
-        onClick={retry}
-      >
-        Retry
-      </Button>
-      {blocked === undefined ? null : (
-        <span id={`retry-block-${key}`} className="text-xs">
-          {blocked}
-        </span>
-      )}
-    </>
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={unavailable !== undefined}
+      focusableWhenDisabled
+      title={unavailable}
+      onClick={retry}
+    >
+      Retry
+    </Button>
   )
   switch (write.status) {
     case "sending":
@@ -199,10 +183,7 @@ export function WriteStatus({
             Retry sends the same {write.input.entry.type === "decision" ? "decision" : "review"},
             which is never written twice.
           </p>
-          <span className="flex flex-wrap items-center gap-2">
-            {retryButton}
-            {overtaken ? dismiss : null}
-          </span>
+          {retryButton}
         </div>
       ) : (
         <p role="status" className="text-xs text-muted-foreground">

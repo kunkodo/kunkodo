@@ -31,12 +31,16 @@ export type CheckerSettings = typeof CheckerSettings.Type
 
 /**
  * What the engineer changed, and only that. `null` takes the agent or the
- * model back to the reporting session's.
+ * model back to the reporting session's. A model changed without the agent
+ * says which agent it was chosen for (`expectedAgent`): it is refused with
+ * `CheckerAgentChanged` when the stored agent is another, checked in the same
+ * transaction as the write (decision-review 0024). An older client omits it.
  */
 export const CheckerSettingsChange = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   agent: Schema.optionalKey(Schema.NullOr(AgentKind)),
   model: Schema.optionalKey(Schema.NullOr(CheckerModel)),
-  rules: Schema.optionalKey(CheckerRules)
+  rules: Schema.optionalKey(CheckerRules),
+  expectedAgent: Schema.optionalKey(AgentKind)
 })
 export type CheckerSettingsChange = typeof CheckerSettingsChange.Type

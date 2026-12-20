@@ -6,6 +6,7 @@ import {
   IdempotencyKeyReused,
   InvalidDecisionReference,
   PersonEntryInput,
+  ReviewConflict,
   SessionNotAttached,
   StoreError,
   type SessionId,
@@ -17,8 +18,6 @@ import { Effect, Schema } from "effect"
 import { decisionEvents, type DecisionEventManager } from "./DecisionEvents.ts"
 import {
   decisionSubmission,
-  ReviewOvertaken,
-  reviewOvertaken,
   reviewSubmission,
   type DecisionSubmission,
   type DecisionWriteResult,
@@ -89,6 +88,7 @@ const isRejection = Schema.is(
   Schema.Union([
     IdempotencyKeyReused,
     InvalidDecisionReference,
+    ReviewConflict,
     SessionNotAttached,
     StoreError,
     WorkstreamNotFound
@@ -289,10 +289,7 @@ export function workstreamClientFromRuntime(
       if (state.status !== "sent-but-unconfirmed") continue
       if (state.answer) {
         if (showsEntry(state.answer, position?.last.cursor ?? 0)) confirmWrite(write, state.answer)
-      } else if (
-        write.generation !== entryGeneration &&
-        !reviewOvertaken(write.submission, entries.collection.values())
-      ) {
+      } else if (write.generation !== entryGeneration) {
         // Request the receipt once per live feed. A later row alone cannot
         // identify this write, and another lost reply must not spin retries.
         void dispatch(write).catch(() => {
@@ -378,12 +375,19 @@ export function workstreamClientFromRuntime(
       }
       return retryWrite(previous)
     }
-    // What the engineer had seen of the log, so that no retry or recovery of
-    // it lands over a review made since.
-    const seen = {
-      ...submission,
-      seenThrough: entries.state.getSnapshot().position?.last.cursor ?? 0
-    }
+    // A review says how far the engineer had read the log: the Coordinator
+    // refuses it, retried or recovered, once a person reviewed one of its
+    // decisions after that (`ReviewConflict`).
+    const seen: DecisionSubmission =
+      submission.input.entry.type === "review"
+        ? {
+            ...submission,
+            input: {
+              ...submission.input,
+              seenThrough: entries.state.getSnapshot().position?.last.cursor ?? 0
+            }
+          }
+        : submission
     const write: DecisionAttempt = { submission: seen, state: { ...seen, status: "sending" } }
     writes.set(key, write)
     return dispatch(write)
@@ -393,10 +397,6 @@ export function workstreamClientFromRuntime(
     if (write.state.status === "sending") return write.result!
     if (write.state.status === "confirmed")
       return Promise.resolve({ ...write.state.answer, confirmation: "confirmed" as const })
-    if (reviewOvertaken(write.submission, entries.collection.values()))
-      return Promise.reject(
-        new ReviewOvertaken({ idempotencyKey: write.submission.input.idempotencyKey })
-      )
     return dispatch(write)
   }
 
@@ -421,15 +421,8 @@ export function workstreamClientFromRuntime(
       const write = writes.get(key)
       return write && retryWrite(write)
     },
-    /** Forgets a failed write, or an unconfirmed one a newer review overtook. */
     dismissDecisionWrite(key: string) {
-      const write = writes.get(key)
-      const state = write?.state
-      const overtaken =
-        state?.status === "sent-but-unconfirmed" &&
-        reviewOvertaken(write!.submission, entries.collection.values())
-      if (state?.status !== "failed" && !overtaken) return
-      unconfirmedWrites.delete(write!)
+      if (writes.get(key)?.state.status !== "failed") return
       writes.delete(key)
       publishWrites()
     },

@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import {
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  ReviewConflict,
   SessionNotAttached,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
@@ -98,17 +99,22 @@ const WorkstreamRpcs = RpcGroup.make(
   }),
   // Written by the engineer: a note, a decision, or a review, which is how
   // a decision is approved or disputed. A review's targets, and a decision's
-  // `supersedes`, are decisions of the same workstream.
+  // `supersedes`, are decisions of the same workstream. A review may say how
+  // far the engineer had read the log (`seenThrough`): once a person's review
+  // of one of its targets is committed after that, it is refused with
+  // `ReviewConflict` (decision-review 0016). An older client omits it.
   Rpc.make("WriteEntry", {
     payload: {
       workstreamId: WorkstreamId,
       entry: PersonEntryInput,
-      idempotencyKey: CoordinatorIdempotencyKey
+      idempotencyKey: CoordinatorIdempotencyKey,
+      seenThrough: Schema.optionalKey(Schema.Natural)
     },
     success: Schema.Struct({ entry: Entry, ...Logged }),
     error: Schema.Union([
       WorkstreamNotFound,
       InvalidDecisionReference,
+      ReviewConflict,
       IdempotencyKeyReused,
       StoreError
     ])

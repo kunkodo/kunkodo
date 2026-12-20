@@ -243,6 +243,55 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect(
+      "refuses a review that a person's later review of its targets overtook, after its key",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const workstreamId = (yield* store.createWorkstream(fresh(), { title: "A" })).workstream
+            .id
+          const write = (idempotency: Idempotency, body: PersonEntryInput, seenThrough?: number) =>
+            store.writeEntry(idempotency, {
+              workstreamId,
+              author: engineer,
+              body,
+              ...(seenThrough === undefined ? {} : { seenThrough })
+            })
+          const first = (yield* write(fresh(), decision())).entry.id
+          const second = (yield* write(fresh(), decision())).entry.id
+          const seen = (yield* allChanges).headCursor
+          // An approval from another client, identical to the engineer's, then a dispute.
+          yield* write(fresh(), review("approve", first))
+          yield* write(fresh(), review("dispute", first))
+          const head = (yield* allChanges).headCursor
+          const conflict = yield* write(fresh(), review("approve", first, second), seen).pipe(
+            Effect.flip
+          )
+          assert.deepInclude(conflict, { _tag: "ReviewConflict", decisionIds: [first] })
+          assert.strictEqual((yield* allChanges).headCursor, head)
+          // Reviews of other decisions, an agent's, and an older client's do not count.
+          yield* write(fresh(), review("approve", second), head)
+          const agentKey = fresh()
+          const agentWrote = yield* store.writeEntry(agentKey, {
+            workstreamId,
+            author: { type: "agent", name: "Codex" },
+            body: review("dispute", second)
+          })
+          assert.isDefined(agentWrote)
+          yield* write(fresh(), review("approve", first))
+          // A write already made answers with its receipt, whatever came since.
+          const key = fresh()
+          const landed = yield* write(
+            key,
+            review("approve", second),
+            (yield* allChanges).headCursor
+          )
+          yield* write(fresh(), review("dispute", second))
+          const retried = yield* write(key, review("approve", second), 1)
+          assert.deepStrictEqual(retried, landed)
+        })
+    )
+
     it.effect("derives each decision's status from the entries it lists", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore

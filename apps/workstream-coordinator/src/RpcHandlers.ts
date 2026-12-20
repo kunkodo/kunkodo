@@ -40,11 +40,12 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         store.updateWorkstream(engineerKey(idempotencyKey), edit),
       ListEntries: ({ workstreamId }) =>
         Effect.map(store.listEntries(workstreamId), (entries) => ({ entries })),
-      WriteEntry: ({ workstreamId, entry, idempotencyKey }) =>
+      WriteEntry: ({ workstreamId, entry, idempotencyKey, seenThrough }) =>
         store.writeEntry(engineerKey(idempotencyKey), {
           workstreamId,
           author: { type: "person", name: engineerName },
-          body: entry
+          body: entry,
+          ...(seenThrough === undefined ? {} : { seenThrough })
         }),
       AttachSession: ({ sessionId, workstreamId, idempotencyKey }) =>
         store.attachSession(engineerKey(idempotencyKey), sessionId, workstreamId),

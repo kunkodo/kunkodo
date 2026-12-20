@@ -4,6 +4,7 @@ import {
   AgentError,
   type Entry,
   EntryId,
+  CheckerAgentChanged,
   InvalidConfigOption,
   SessionId,
   ToolCallId,
@@ -239,6 +240,30 @@ describe("The checker", () => {
         model: "any",
         rules: ""
       })
+    }).pipe(Effect.provide(testChecker()))
+  )
+
+  it.effect("refuses a model chosen for an agent that is no longer the checker's", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const store = yield* CheckerStore
+      yield* checker.setSettings({ agent: "claude" })
+      // Another client moved the checker to Codex, whose driver this one lacks.
+      yield* store.setSettings({ agent: "codex" })
+      const refused = yield* checker
+        .setSettings({ model: "opus", expectedAgent: "claude" })
+        .pipe(Effect.flip)
+      assert.deepStrictEqual(refused, new CheckerAgentChanged({ agent: "codex" }))
+      assert.deepStrictEqual(yield* checker.settings, {
+        enabled: false,
+        agent: "codex",
+        rules: ""
+      })
+      yield* checker.setSettings({ agent: "claude" })
+      assert.deepStrictEqual(
+        yield* checker.setSettings({ model: "opus", expectedAgent: "claude" }),
+        { enabled: false, agent: "claude", model: "opus", rules: "" }
+      )
     }).pipe(Effect.provide(testChecker()))
   )
 
