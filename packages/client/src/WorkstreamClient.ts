@@ -5,6 +5,7 @@ import {
   Entry,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidDecisionSourceTrust,
   PersonEntryInput,
   ReviewConflict,
   SessionNotAttached,
@@ -88,6 +89,7 @@ const isRejection = Schema.is(
   Schema.Union([
     IdempotencyKeyReused,
     InvalidDecisionReference,
+    InvalidDecisionSourceTrust,
     ReviewConflict,
     SessionNotAttached,
     StoreError,

@@ -4,6 +4,7 @@ import {
   CheckerWriteForbidden,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidDecisionSourceTrust,
   InvalidReportReference,
   NotSessionWorkstream,
   SessionAlreadyAttached,
@@ -105,6 +106,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       SessionNotAttached,
       NotSessionWorkstream,
       InvalidDecisionReference,
+      InvalidDecisionSourceTrust,
       IdempotencyKeyReused,
       StoreError
     ])

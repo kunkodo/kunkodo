@@ -64,7 +64,7 @@ import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { eventPrompt } from "./AgentEvents.ts"
-import { CheckerStore, turnPoint } from "./CheckerStore.ts"
+import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { PermissionStore } from "./PermissionStore.ts"
@@ -384,7 +384,6 @@ export class SessionManager extends Context.Service<
               if (!enabled) return yield* checkerStore.clearTurn(sessionId, turn)
               const session = yield* sessions.get(sessionId)
               if (session.checker !== undefined) return
-              if (Option.isSome(yield* checkerStore.snapshot(sessionId, turnPoint(turn)))) return
               const tree =
                 session.checkout.type === "unknown"
                   ? null

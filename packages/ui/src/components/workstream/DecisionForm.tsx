@@ -311,11 +311,17 @@ function DecisionForm({
             autoComplete="off"
             aria-required="true"
             onChange={(event) => set("sourceTrust", event.target.value)}
-            {...describe(`${id}-trust`, trustProblems, `${id}-trust-help`)}
+            {...describe(
+              `${id}-trust`,
+              trustProblems,
+              trustProblems.length === 0 ? `${id}-trust-help` : undefined
+            )}
           />
-          <p id={`${id}-trust-help`} className="text-xs text-muted-foreground">
-            {sourceTrustRequired}
-          </p>
+          {trustProblems.length === 0 ? (
+            <p id={`${id}-trust-help`} className="text-xs text-muted-foreground">
+              {sourceTrustRequired}
+            </p>
+          ) : null}
           <FieldProblems id={`${id}-trust-problems`} problems={trustProblems} />
         </div>
       ) : null}

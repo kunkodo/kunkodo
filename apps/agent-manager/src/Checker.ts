@@ -3,6 +3,7 @@ import {
   CheckerAgentChanged,
   type CheckerSettings,
   type CheckerSettingsChange,
+  type EntryId,
   type InvalidConfigOption,
   maxListLength,
   type Session,
@@ -207,12 +208,15 @@ export class Checker extends Context.Service<
         const { entries } = yield* coordinator.manager((client) =>
           client.ListEntries({ sessionId, workstreamId })
         )
-        const previousTurn = entries.reduce((previous, { body }) => {
-          const checked = body.type === "check" ? body.checkedTurn : undefined
-          return checked?.id === sessionId && checked.turn < turn
-            ? Math.max(previous, checked.turn)
-            : previous
-        }, 0)
+        let previousTurn = 0
+        const covered = new Set<EntryId>()
+        for (const { body } of entries) {
+          if (body.type !== "check") continue
+          for (const { decisionId } of body.results) covered.add(decisionId)
+          const checked = body.checkedTurn
+          if (checked?.id === sessionId && checked.turn < turn)
+            previousTurn = Math.max(previousTurn, checked.turn)
+        }
         // The first turn check can continue from the last historical report check.
         const checkedReports = new Set(
           entries.flatMap(({ body }) =>
@@ -228,17 +232,25 @@ export class Checker extends Context.Service<
                   checkedReports.has(id) && session?.id === sessionId && session.turn < turn
               )
             : -1
-        const interval = entries
+        const all = entries.filter(
+          ({ id, body, session }) =>
+            body.type === "decision" &&
+            session?.id === sessionId &&
+            session.turn <= turn &&
+            !covered.has(id)
+        )
+        // A refused or replayed write may leave no uncovered decisions.
+        if (all.length === 0) return
+        const decisions = all.slice(0, maxListLength)
+        const reports = entries
           .slice(previousReport + 1)
           .filter(
-            ({ session }) =>
-              session?.id === sessionId && session.turn > previousTurn && session.turn <= turn
+            ({ body, session }) =>
+              body.type === "report" &&
+              session?.id === sessionId &&
+              session.turn > previousTurn &&
+              session.turn <= turn
           )
-        const all = interval.filter(({ body }) => body.type === "decision")
-        // An attempted write with a rejected or repeated key is not a decision of this turn.
-        if (!all.some(({ session }) => session?.turn === turn)) return
-        const decisions = all.slice(0, maxListLength)
-        const reports = interval.filter(({ body }) => body.type === "report")
         const previous = previousTurn > 0 ? turnPoint(previousTurn) : entries[previousReport]?.id
         const sincePrevious = previous !== undefined
         const from = yield* store.snapshot(sessionId, previous ?? "start")
@@ -288,13 +300,12 @@ export class Checker extends Context.Service<
 
       const startOrTell = (interval: CheckedInterval) =>
         start(interval).pipe(
-          Effect.catchCause((cause) =>
-            // A manager shutdown leaves this interval due for the next start.
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
+          Effect.catch((error) =>
+            error._tag === "StoreError" || error._tag === "CoordinatorConnectionError"
+              ? Effect.fail(error)
               : Effect.logWarning(
                   `No checker for session ${interval.sessionId}, turn ${interval.turn}`,
-                  cause
+                  error
                 ).pipe(
                   Effect.andThen(
                     notice(
@@ -321,11 +332,23 @@ export class Checker extends Context.Service<
       // Work already recorded before a shutdown or crash stays due. An open
       // checker blocks later turns in its own workstream until it finishes.
       yield* Effect.gen(function* () {
+        let retryDelay = 1000
         while (true) {
-          yield* store.pendingChanged.close
-          const due = yield* store.nextPending
-          if (Option.isSome(due)) yield* startOrTell(due.value)
-          else yield* store.pendingChanged.await
+          yield* Effect.gen(function* () {
+            yield* store.pendingChanged.close
+            const due = yield* store.nextPending
+            if (Option.isSome(due)) yield* startOrTell(due.value)
+            else yield* store.pendingChanged.await
+            retryDelay = 1000
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning("The checker worker will retry", error)
+                yield* Effect.sleep(retryDelay)
+                retryDelay = Math.min(retryDelay * 2, 30_000)
+              })
+            )
+          )
         }
       }).pipe(
         Effect.catchCause((cause) =>

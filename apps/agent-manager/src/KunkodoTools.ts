@@ -5,6 +5,7 @@ import {
   type CheckerWriteForbidden,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
+  type InvalidDecisionSourceTrust,
   type InvalidReportReference,
   type NotSessionWorkstream,
   type SessionAlreadyAttached,
@@ -407,6 +408,7 @@ type ToolFailure =
   | NotSessionWorkstream
   | SessionAlreadyAttached
   | InvalidDecisionReference
+  | InvalidDecisionSourceTrust
   | IdempotencyKeyReused
   | StoreError
 
@@ -475,6 +477,8 @@ const explain =
         return told(
           `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
         )
+      case "InvalidDecisionSourceTrust":
+        return told(error.message)
       case "IdempotencyKeyReused":
         return told(
           "That idempotencyKey was used before, for another write in this session. Use a new one."
@@ -561,23 +565,22 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
       ) {
         const { sessionId, agent } = yield* McpCaller
         const valid = yield* checked(AgentEntryInput, entry)
-        const turn = yield* currentTurn(sessionId)
-        const send = coordinator.manager((client) =>
-          client.WriteSessionEntry({
-            session: { id: sessionId, turn },
-            agent: authorNames[agent] ?? agent,
-            workstreamId: id,
-            entry: valid,
-            idempotencyKey: writeKey(tool, input)
-          })
-        )
+        const send = Effect.gen(function* () {
+          const turn = yield* currentTurn(sessionId)
+          if (valid.type === "decision")
+            yield* checkerStore.recordDecisionWrite({ sessionId, turn, workstreamId: id })
+          return yield* coordinator.manager((client) =>
+            client.WriteSessionEntry({
+              session: { id: sessionId, turn },
+              agent: authorNames[agent] ?? agent,
+              workstreamId: id,
+              entry: valid,
+              idempotencyKey: writeKey(tool, input)
+            })
+          )
+        })
         if (valid.type !== "decision") return yield* send
-        return yield* checkerStore.withDecisionWrites(
-          sessionId,
-          checkerStore
-            .recordDecisionWrite({ sessionId, turn, workstreamId: id })
-            .pipe(Effect.andThen(send))
-        )
+        return yield* checkerStore.withDecisionWrites(sessionId, send)
       })
 
     return KunkodoTools.of({
@@ -632,7 +635,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               optionsRejected: input.optionsRejected,
               rationale: input.rationale,
               authority: input.authority,
-              ...(input.sourceTrust === undefined ? {} : { sourceTrust: input.sourceTrust }),
+              ...(input.sourceTrust ? { sourceTrust: input.sourceTrust } : {}),
               needsReview: input.needsReview,
               supersedes: input.supersedes ?? [],
               links: linkInputs(input.links ?? [])

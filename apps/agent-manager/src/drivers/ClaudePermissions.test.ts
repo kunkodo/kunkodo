@@ -47,7 +47,7 @@ const request = Effect.fn("request")(function* (
     options: event?.type === "permission_requested" ? event.options.map((o) => o.kind) : []
   }
 })
-it.effect("asks for the source's trust in a Kunkodo decision approval", () =>
+it.effect("explains that a decision approval with missing source trust will be refused", () =>
   Effect.gen(function* () {
     const r = yield* request(
       [],
@@ -61,7 +61,10 @@ it.effect("asks for the source's trust in a Kunkodo decision approval", () =>
     const event = r.events[0]
     if (event?.type !== "permission_requested") return assert.fail("not asked")
     assert.strictEqual(event.title, "Record a decision in this session's workstream?")
-    assert.match(event.description ?? "", /Say how far the source is trusted.*Unverified/)
+    assert.include(
+      event.description ?? "",
+      "The agent gave no source trust. The write will be refused."
+    )
     yield* r.respond({ outcome: "selected", optionId: "reject_once" })
     yield* r.result
   })

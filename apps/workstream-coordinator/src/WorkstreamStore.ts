@@ -6,6 +6,7 @@ import {
   ChangeCursor,
   CheckerWriteForbidden,
   type CheckEntryInput,
+  decisionSourceTrustProblem,
   type DisplayName,
   Entry,
   EntryId,
@@ -13,6 +14,7 @@ import {
   type IdempotencyKey,
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidDecisionSourceTrust,
   InvalidReportReference,
   type KnownWorkstreamStage,
   Link,
@@ -56,6 +58,18 @@ interface SessionEntry<Body> {
   readonly workstreamId: WorkstreamId
   readonly body: Body
 }
+
+const authored = <Body extends AgentEntryInput | CheckEntryInput>({
+  session,
+  agent,
+  workstreamId,
+  body
+}: SessionEntry<Body>) => ({
+  workstreamId,
+  author: { type: "agent" as const, name: agent },
+  session,
+  body
+})
 
 export interface NewWorkstream {
   readonly title: Workstream["title"]
@@ -176,6 +190,7 @@ export class WorkstreamStore extends Context.Service<
       WrittenEntry,
       | WorkstreamNotFound
       | InvalidDecisionReference
+      | InvalidDecisionSourceTrust
       | ReviewConflict
       | IdempotencyKeyReused
       | StoreError
@@ -193,6 +208,7 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
+      | InvalidDecisionSourceTrust
       | IdempotencyKeyReused
       | StoreError
     >
@@ -634,6 +650,18 @@ export class WorkstreamStore extends Context.Service<
         return { entry: stored, cursor: envelope.cursor }
       })
 
+      const appendOrdinaryEntry = Effect.fnUntraced(function* (
+        entry: Parameters<typeof appendEntry>[0] & {
+          readonly body: PersonEntryInput | AgentEntryInput
+        }
+      ) {
+        if (entry.body.type === "decision") {
+          const message = decisionSourceTrustProblem(entry.body)
+          if (message !== undefined) return yield* new InvalidDecisionSourceTrust({ message })
+        }
+        return yield* appendEntry(entry)
+      })
+
       const listWorkstreams = findWorkstreams(undefined).pipe(
         Effect.flatMap(readableRows("Workstream", WorkstreamRow)),
         Effect.catchTags(storeFailures("WorkstreamStore.listWorkstreams")),
@@ -752,7 +780,7 @@ export class WorkstreamStore extends Context.Service<
             // After the key: a review already written answers with its receipt.
             if (entry.body.type === "review" && seenThrough !== undefined)
               yield* checkReviewConflict(entry.workstreamId, entry.body.targets, seenThrough)
-            return yield* appendEntry(entry)
+            return yield* appendOrdinaryEntry(entry)
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteEntry")))
 
@@ -777,14 +805,6 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const appendSessionEntry = ({
-        session,
-        agent,
-        workstreamId,
-        body
-      }: SessionEntry<AgentEntryInput | CheckEntryInput>) =>
-        appendEntry({ workstreamId, author: { type: "agent", name: agent }, session, body })
-
       const writeSessionEntry = (key: IdempotencyKey, entry: SessionEntry<AgentEntryInput>) =>
         keyed(
           "WriteSessionEntry",
@@ -793,7 +813,7 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             yield* requireOrdinarySession(entry.session.id)
             yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
-            return yield* appendSessionEntry(entry)
+            return yield* appendOrdinaryEntry(authored(entry))
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
 
@@ -809,7 +829,7 @@ export class WorkstreamStore extends Context.Service<
             }
             yield* requireSessionWorkstream(session.id, workstreamId)
             if ("reportId" in body) yield* checkReport(workstreamId, body.reportId)
-            return yield* appendSessionEntry(entry)
+            return yield* appendEntry(authored(entry))
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))
 

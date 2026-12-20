@@ -108,8 +108,8 @@ export class CheckerStore extends Context.Service<
     ): Effect.Effect<A, E, R>
     /** Durable before calling the Coordinator, including when its reply is lost. */
     recordDecisionWrite(interval: CheckedInterval): Effect.Effect<void, StoreError>
-    hasDecisionWrites(sessionId: SessionId, turn: number): Effect.Effect<boolean, StoreError>
-    /** Atomically keeps the snapshot and marks its workstreams due for a check. */
+    hasDecisionWrites(sessionId: SessionId, throughTurn: number): Effect.Effect<boolean, StoreError>
+    /** Keeps the snapshot and makes unprocessed attempts through this turn due at it. */
     recordTurn(
       sessionId: SessionId,
       turn: number,
@@ -194,9 +194,13 @@ export class CheckerStore extends Context.Service<
       const insertDecisionWrite = SqlSchema.void({
         Request: CheckedInterval,
         execute: ({ sessionId, turn, workstreamId }) =>
+          // A late write must not share the row that the worker may be clearing.
           sql`
             INSERT INTO decision_turns (session_id, turn, workstream_id)
-            VALUES (${sessionId}, ${turn}, ${workstreamId})
+            VALUES (${sessionId}, ${turn} + EXISTS (
+              SELECT 1 FROM checker_snapshots WHERE session_id = ${sessionId}
+                AND point = ${turnPoint(turn)}
+            ), ${workstreamId})
             ON CONFLICT DO NOTHING
           `
       })
@@ -206,13 +210,19 @@ export class CheckerStore extends Context.Service<
         Request: SessionTurn,
         Result: Schema.Struct({ found: Schema.Literal(1) }),
         execute: ({ sessionId, turn }) =>
-          sql`SELECT 1 AS found FROM decision_turns WHERE session_id = ${sessionId} AND turn = ${turn} LIMIT 1`
+          sql`SELECT 1 AS found FROM decision_turns
+            WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0 LIMIT 1`
       })
 
       const markPending = SqlSchema.void({
         Request: SessionTurn,
         execute: ({ sessionId, turn }) =>
-          sql`UPDATE decision_turns SET pending = 1 WHERE session_id = ${sessionId} AND turn = ${turn}`
+          sql`
+            INSERT INTO decision_turns (session_id, turn, workstream_id, pending)
+            SELECT DISTINCT session_id, ${turn}, workstream_id, 1 FROM decision_turns
+            WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0
+            ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
+          `
       })
 
       const findPending = SqlSchema.findOneOption({
@@ -240,7 +250,8 @@ export class CheckerStore extends Context.Service<
       const deleteTurn = SqlSchema.void({
         Request: SessionTurn,
         execute: ({ sessionId, turn }) =>
-          sql`DELETE FROM decision_turns WHERE session_id = ${sessionId} AND turn = ${turn} AND pending = 0`
+          sql`DELETE FROM decision_turns
+            WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0`
       })
 
       const findRun = SqlSchema.findOneOption({
@@ -387,6 +398,7 @@ export class CheckerStore extends Context.Service<
         function* (sessionId: SessionId, turn: number, atEnd: Snapshot) {
           yield* recordSnapshot(sessionId, turnPoint(turn), atEnd)
           yield* markPending({ sessionId, turn })
+          yield* deleteTurn({ sessionId, turn })
         },
         committed,
         Effect.andThen(pendingChanged.open),

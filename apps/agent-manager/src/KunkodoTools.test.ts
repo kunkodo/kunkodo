@@ -66,15 +66,17 @@ const client = (
     start = Option.none(),
     run,
     decisionWrites = [],
+    withDecisionWrites = (_id, effect) => effect,
     checked = []
   }: {
-    readonly turn?: number
+    readonly turn?: number | (() => number)
     readonly kind?: AgentKind
     /** How the session's start went, as `McpTokens.startOf` gives it. */
     readonly start?: Option.Option<SessionWorkstreamStart | null>
     /** Makes the session a checker of this. */
     readonly run?: CheckerRun
     readonly decisionWrites?: Array<CheckedInterval>
+    readonly withDecisionWrites?: typeof CheckerStore.Service.withDecisionWrites
     /** The checks that were recorded as written. */
     readonly checked?: Array<string>
   } = {}
@@ -92,7 +94,7 @@ const client = (
       settings: Effect.die("not used"),
       setSettings: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
-      withDecisionWrites: (_id, effect) => effect,
+      withDecisionWrites,
       recordDecisionWrite: (interval) =>
         Effect.sync(() => {
           decisionWrites.push(interval)
@@ -118,7 +120,7 @@ const client = (
     McpTokens.of({
       issue: () => Effect.die("not used"),
       callerOf: () => Effect.die("not used"),
-      turnOf: () => Effect.succeed(turn),
+      turnOf: () => Effect.sync(() => (typeof turn === "number" ? turn : turn())),
       startOf: () => Effect.succeed(start)
     })
   )
@@ -365,7 +367,7 @@ describe("Kunkodo's MCP tools", () => {
     assert.notStrictEqual(one, writeKey("write_note", { workstreamId: own, text: "other" }))
   })
 
-  it.effect("records a decision with what it leaves out filled in", () =>
+  it.effect("fills in decision defaults and treats empty source trust as absent", () =>
     Effect.gen(function* () {
       const { writes, handlers } = recording()
       const mcp = yield* client(handlers, { kind: "claude" })
@@ -377,6 +379,7 @@ describe("Kunkodo's MCP tools", () => {
           optionsRejected: "In the path: Codex prints it.",
           rationale: "0016",
           authority: "own-call",
+          sourceTrust: "",
           needsReview: true
         }
       })
@@ -594,6 +597,36 @@ describe("Kunkodo's MCP tools", () => {
       })
       assert.isFalse(decision.isError)
       assert.deepStrictEqual(decisionWrites, [{ sessionId, turn: 3, workstreamId: own }])
+    })
+  )
+
+  it.effect("reads the decision's turn after acquiring the capture lock", () =>
+    Effect.gen(function* () {
+      let turn = 1
+      const decisionWrites: Array<CheckedInterval> = []
+      const { writes, handlers } = recording()
+      const mcp = yield* client(handlers, {
+        decisionWrites,
+        turn: () => turn,
+        withDecisionWrites: (_id, write) =>
+          Effect.sync(() => {
+            turn = 2
+          }).pipe(Effect.andThen(write))
+      })
+      const result = yield* mcp.callTool({
+        name: "write_decision",
+        arguments: {
+          workstreamId: own,
+          choice: "Choose",
+          optionsRejected: "",
+          rationale: "Because",
+          authority: "own-call",
+          needsReview: true
+        }
+      })
+      assert.isFalse(result.isError)
+      assert.deepStrictEqual(writes[0]?.session, { id: sessionId, turn: 2 })
+      assert.deepStrictEqual(decisionWrites, [{ sessionId, turn: 2, workstreamId: own }])
     })
   )
 

@@ -13,6 +13,7 @@ import type { SqlClient } from "effect/sql"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { AgentDrivers } from "../AgentDrivers.ts"
 import { Checker } from "../Checker.ts"
+import { CheckerStore } from "../CheckerStore.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
@@ -59,8 +60,13 @@ export const TestManager = Manager.pipe(
  * A manager with the checker beside it, on a new data directory, with the
  * Coordinator given: by default as when there is none.
  */
-export const testChecker = (coordinator = fakeCoordinator()) =>
+export const testChecker = (
+  coordinator = fakeCoordinator(),
+  updateStore: (store: typeof CheckerStore.Service) => typeof CheckerStore.Service = (store) =>
+    store
+) =>
   Checker.layer.pipe(
+    Layer.updateService(CheckerStore, updateStore),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
     Layer.provideMerge(Fakes),

@@ -210,6 +210,7 @@ const final = new Set([
   "ReviewConflict",
   "WorkstreamNotFound",
   "InvalidDecisionReference",
+  "InvalidDecisionSourceTrust",
   "IdempotencyKeyReused",
   "SessionNotAttached"
 ])

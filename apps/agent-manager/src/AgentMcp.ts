@@ -1,4 +1,3 @@
-import { sourceTrustRequired } from "@kunkodo/protocol"
 import { agentTokenHeader } from "@kunkodo/local-server"
 import { Redacted } from "effect"
 
@@ -115,7 +114,7 @@ export const kunkodoApproval = (
       said === undefined ? undefined : `The agent wrote: ${said}`,
       tool === "write_decision" && fields.authority === "externally-informed"
         ? trust === undefined
-          ? sourceTrustRequired
+          ? "The agent gave no source trust. The write will be refused."
           : `The agent gave this source trust: ${trust}`
         : undefined,
       tool === "create_workstream"

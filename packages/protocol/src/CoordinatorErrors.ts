@@ -10,6 +10,12 @@ export class WorkstreamNotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("WorkstreamNotFound", { workstreamId: WorkstreamId }) {}
 
+/** A new decision's source trust does not match its authority. */
+export class InvalidDecisionSourceTrust extends Schema.TaggedError<
+  InvalidDecisionSourceTrust,
+  { readonly brand: unique symbol }
+>()("InvalidDecisionSourceTrust", { message: Schema.String }) {}
+
 /**
  * A reference in a review, supersede or check is not a decision of the same
  * workstream that is already in the log.

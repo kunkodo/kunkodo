@@ -7,12 +7,16 @@ import {
   CheckerAgentChanged,
   InvalidConfigOption,
   SessionId,
+  StoreError,
   ToolCallId,
-  WorkstreamId
+  WorkstreamId,
+  WorkstreamNotFound
 } from "@kunkodo/protocol"
-import { Deferred, Effect, Option } from "effect"
+import { Deferred, Effect, Fiber, Layer, Option } from "effect"
+import { TestClock } from "effect/testing"
 import { Checker } from "./Checker.ts"
 import { CheckerStore, turnPoint } from "./CheckerStore.ts"
+import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
@@ -32,13 +36,13 @@ import { UpdateLog } from "./UpdateLog.ts"
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const claude = { type: "agent", name: "Claude" } as const
 
-let entries = 0
+let entrySequence = 0
 const entryOf = (sessionId: SessionId, body: Entry["body"], turn = 1): Entry => ({
-  id: EntryId.make(`01a28d6d-51b4-7691-9683-${String(++entries).padStart(12, "0")}`),
+  id: EntryId.make(`01a28d6d-51b4-7691-9683-${String(++entrySequence).padStart(12, "0")}`),
   workstreamId,
   author: claude,
   session: { id: sessionId, turn },
-  createdAt: entries,
+  createdAt: entrySequence,
   body
 })
 const decision = (sessionId: SessionId, choice: string, turn = 1) =>
@@ -56,6 +60,8 @@ const decision = (sessionId: SessionId, choice: string, turn = 1) =>
     },
     turn
   )
+
+const attached = () => Effect.succeed({ type: "attached", workstreamId, cursor: 1 } as const)
 
 /**
  * A Coordinator whose log is `log`, as it is when it is read, and that
@@ -232,7 +238,11 @@ describe("The checker", () => {
         const checked = entryOf(secondChecker.options.sessionId, {
           type: "check",
           checkedTurn: { id: session.id, turn: 2 },
-          results: [],
+          results: [first, second].map(({ id }) => ({
+            decisionId: id,
+            result: "corroborated",
+            reason: "Checked"
+          })),
           undeclared: ""
         })
         log.push(checked)
@@ -266,6 +276,275 @@ describe("The checker", () => {
       yield* quiet
       assert.strictEqual((yield* manager.list()).length, 1)
     }).pipe(Effect.provide(testChecker(coordinatorOf([], []))))
+  )
+
+  it.effect("checks a decision recorded after its turn went idle, at the next turn's end", () =>
+    Effect.gen(function* () {
+      const entries: Array<Entry> = []
+      yield* Effect.gen(function* () {
+        const session = yield* reporting
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const driver = yield* FakeDriver
+        const agent = yield* startTurn(session.id)
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
+
+        const late = decision(session.id, "Arrived after turn one")
+        yield* decisionAttempt(session.id)
+        entries.push(late)
+        yield* manager.prompt(session.id, text("A turn with no decisions"))
+        yield* agent.nextTurn
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn", 2)
+        const checker = yield* driver.nextSession
+        const run = Option.getOrThrow(yield* store.run(checker.options.sessionId))
+        assert.strictEqual(run.turn, 2)
+        assert.deepStrictEqual(run.decisionIds, [late.id])
+      }).pipe(Effect.provide(testChecker(coordinatorOf(entries, []))))
+    })
+  )
+
+  it.effect(
+    "checks a late decision of an already checked turn without rechecking its first decision",
+    () =>
+      Effect.gen(function* () {
+        const entries: Array<Entry> = []
+        const reading = yield* Deferred.make<void>()
+        const releaseRead = yield* Deferred.make<void>()
+        let firstRead = true
+        const coordinator = fakeCoordinator(
+          () => Effect.succeed({ type: "attached", workstreamId, cursor: 1 }),
+          {
+            ListEntries: () =>
+              Effect.gen(function* () {
+                const visible = [...entries]
+                if (firstRead) {
+                  firstRead = false
+                  yield* Deferred.succeed(reading, undefined)
+                  yield* Deferred.await(releaseRead)
+                }
+                return { entries: visible }
+              })
+          }
+        )
+        yield* Effect.gen(function* () {
+          const session = yield* reporting
+          const manager = yield* SessionManager
+          const store = yield* CheckerStore
+          const driver = yield* FakeDriver
+          const agent = yield* startTurn(session.id)
+          const first = decision(session.id, "First decision")
+          yield* decisionAttempt(session.id)
+          entries.push(first)
+          agent.emit(ended)
+          yield* logged(session.id, "idle: end_turn")
+          yield* Deferred.await(reading)
+
+          // The first interval is pending and has already read the Coordinator.
+          const late = decision(session.id, "Late decision")
+          yield* decisionAttempt(session.id)
+          entries.push(late)
+          yield* Deferred.succeed(releaseRead, undefined)
+          const firstChecker = yield* driver.nextSession
+          yield* firstChecker.nextTurn
+          const check = entryOf(firstChecker.options.sessionId, {
+            type: "check",
+            checkedTurn: { id: session.id, turn: 1 },
+            results: [{ decisionId: first.id, result: "corroborated", reason: "Checked" }],
+            undeclared: ""
+          })
+          entries.push(check)
+          yield* store.markChecked(firstChecker.options.sessionId, check.id)
+          firstChecker.emit(ended)
+          yield* logged(firstChecker.options.sessionId, "closed")
+
+          yield* manager.prompt(session.id, text("A turn with no decisions"))
+          yield* agent.nextTurn
+          agent.emit(ended)
+          const nextChecker = yield* driver.nextSession
+          const run = Option.getOrThrow(yield* store.run(nextChecker.options.sessionId))
+          assert.strictEqual(run.turn, 2)
+          assert.deepStrictEqual(run.decisionIds, [late.id])
+        }).pipe(Effect.provide(testChecker(coordinator)))
+      })
+  )
+
+  it.effect("waits for an in-flight decision and captures before dispatching a queued prompt", () =>
+    Effect.gen(function* () {
+      const entries: Array<Entry> = []
+      yield* Effect.gen(function* () {
+        const session = yield* reporting
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const driver = yield* FakeDriver
+        const agent = yield* startTurn(session.id)
+        const writing = yield* Deferred.make<void>()
+        const finish = yield* Deferred.make<void>()
+        const written = decision(session.id, "Written while the turn is ending")
+        const write = yield* store
+          .withDecisionWrites(
+            session.id,
+            Effect.gen(function* () {
+              yield* decisionAttempt(session.id)
+              yield* Deferred.succeed(writing, undefined)
+              yield* Deferred.await(finish)
+              entries.push(written)
+            })
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(writing)
+        yield* manager.prompt(session.id, text("Next"))
+        const { headCursor } = yield* manager.get(session.id)
+        agent.emit(ended)
+        yield* quiet
+        assert.strictEqual(agent.turns.length, 1)
+        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
+        yield* Deferred.succeed(finish, undefined)
+        yield* Fiber.join(write)
+        yield* agent.nextTurn
+        const snapshot = Option.getOrThrow(yield* store.snapshot(session.id, turnPoint(1)))
+        assert.strictEqual(snapshot.logCursor, headCursor)
+        const checker = yield* driver.nextSession
+        assert.deepStrictEqual(
+          Option.getOrThrow(yield* store.run(checker.options.sessionId)).decisionIds,
+          [written.id]
+        )
+      }).pipe(Effect.provide(testChecker(coordinatorOf(entries, []))))
+    })
+  )
+
+  it.effect("recovers a cut-off running turn and checks its recorded decision on restart", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const entries: Array<Entry> = []
+      const { id, headCursor } = yield* Effect.gen(function* () {
+        const session = yield* reporting
+        yield* startTurn(session.id)
+        yield* decisionAttempt(session.id)
+        entries.push(decision(session.id, "Committed before shutdown"))
+        const running = yield* (yield* SessionManager).get(session.id)
+        assert.strictEqual(running.state, "running")
+        return running
+      }).pipe(Effect.provide(checkerAt(dataDir)))
+
+      yield* Effect.gen(function* () {
+        const store = yield* CheckerStore
+        const snapshot = Option.getOrThrow(yield* store.snapshot(id, turnPoint(1)))
+        assert.isAbove(snapshot.logCursor, headCursor)
+        const checker = yield* (yield* FakeDriver).nextSession
+        const run = Option.getOrThrow(yield* store.run(checker.options.sessionId))
+        assert.strictEqual(run.reportingSessionId, id)
+        assert.strictEqual(run.turn, 1)
+        assert.deepStrictEqual(run.decisionIds, [entries[0]!.id])
+      }).pipe(Effect.provide(checkerAt(dataDir, coordinatorOf(entries, []))))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("keeps running after a local StoreError while reading due turns", () =>
+    Effect.gen(function* () {
+      const entries: Array<Entry> = []
+      const failed = yield* Deferred.make<void>()
+      let failNextRead = true
+      yield* Effect.gen(function* () {
+        const session = yield* reporting
+        entries.push(decision(session.id, "Check after recovery"))
+        yield* dueTurn(session.id)
+        yield* Deferred.await(failed)
+        yield* TestClock.adjust("1 second")
+        const checker = yield* (yield* FakeDriver).nextSession
+        assert.isTrue(checker.options.checker)
+      }).pipe(
+        Effect.provide(
+          testChecker(coordinatorOf(entries, []), (store) => ({
+            ...store,
+            nextPending: Effect.gen(function* () {
+              if (!failNextRead) return yield* store.nextPending
+              failNextRead = false
+              yield* Deferred.succeed(failed, undefined)
+              return yield* new StoreError({ message: "Temporary read failure" })
+            })
+          }))
+        )
+      )
+    })
+  )
+
+  for (const failure of ["store", "connection"] as const) {
+    it.effect(`keeps a turn due and backs off on a ListEntries ${failure} failure`, () =>
+      Effect.gen(function* () {
+        const entries: Array<Entry> = []
+        const attempted = yield* Deferred.make<void>()
+        let reads = 0
+        const connected = fakeCoordinator(attached, {
+          ListEntries: () =>
+            Effect.gen(function* () {
+              reads++
+              if (failure === "store" && reads === 1) {
+                yield* Deferred.succeed(attempted, undefined)
+                return yield* new StoreError({ message: "The Coordinator store is unavailable" })
+              }
+              return { entries: [...entries] }
+            })
+        })
+        const refusedOnce = Layer.effect(
+          CoordinatorConnection,
+          Effect.gen(function* () {
+            const live = yield* CoordinatorConnection
+            return CoordinatorConnection.of({
+              ...live,
+              manager: (use) =>
+                Effect.gen(function* () {
+                  if (reads > 0) return yield* live.manager(use)
+                  reads++
+                  yield* Deferred.succeed(attempted, undefined)
+                  return yield* new CoordinatorConnectionError({ step: "listener" })
+                })
+            })
+          })
+        ).pipe(Layer.provide(connected))
+        yield* Effect.gen(function* () {
+          const session = yield* reporting
+          const store = yield* CheckerStore
+          entries.push(decision(session.id, "Check when the Coordinator answers"))
+          yield* dueTurn(session.id)
+          yield* Deferred.await(attempted)
+          yield* TestClock.adjust("999 millis")
+          assert.strictEqual(reads, 1)
+          assert.deepStrictEqual(Option.getOrThrow(yield* store.nextPending), {
+            sessionId: session.id,
+            workstreamId,
+            turn: 1
+          })
+          yield* TestClock.adjust("1 millis")
+          const checker = yield* (yield* FakeDriver).nextSession
+          assert.isTrue(checker.options.checker)
+          assert.isFalse(
+            (yield* transcript(session.id)).includes("error: The checker could not start")
+          )
+        }).pipe(Effect.provide(testChecker(failure === "store" ? connected : refusedOnce)))
+      })
+    )
+  }
+
+  it.effect("clears a turn with a notice when the Coordinator says the workstream is missing", () =>
+    Effect.gen(function* () {
+      const session = yield* reporting
+      const store = yield* CheckerStore
+      yield* dueTurn(session.id)
+      yield* logged(session.id, "error: The checker could not start")
+      yield* quiet
+      assert.isTrue(Option.isNone(yield* store.nextPending))
+    }).pipe(
+      Effect.provide(
+        testChecker(
+          fakeCoordinator(undefined, {
+            ListEntries: () => Effect.fail(new WorkstreamNotFound({ workstreamId }))
+          })
+        )
+      )
+    )
   )
 
   it.effect("closes a checker once it has written its check, without a word", () =>
@@ -311,10 +590,13 @@ describe("The checker", () => {
     Effect.gen(function* () {
       const manager = yield* SessionManager
       const session = yield* reporting
+      const driver = yield* FakeDriver
+      driver.failStatus = new AgentError({ agent: "claude", message: "Agent unavailable" })
+      log.push(decision(session.id, "Needs a checker"))
       yield* dueTurn(session.id)
       yield* logged(session.id, "error: The checker could not start")
       assert.strictEqual((yield* manager.list()).length, 1)
-    }).pipe(Effect.provide(testChecker()))
+    }).pipe(Effect.provide(testChecker(coordinatorOf(log, []))))
   )
 
   it.effect("refuses an agent without a driver, and a model that the agent refuses", () =>

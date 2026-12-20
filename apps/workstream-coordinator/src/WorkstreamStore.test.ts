@@ -262,22 +262,24 @@ for (const [name, client] of dialects) {
           const seen = (yield* allChanges).headCursor
           // An approval from another client, identical to the engineer's, then a dispute.
           yield* write(fresh(), review("approve", first))
-          yield* write(fresh(), review("dispute", first))
-          const head = (yield* allChanges).headCursor
+          const { cursor: head } = yield* write(fresh(), review("dispute", first))
           const conflict = yield* write(fresh(), review("approve", first, second), seen).pipe(
             Effect.flip
           )
           assert.deepInclude(conflict, { _tag: "ReviewConflict", decisionIds: [first] })
           assert.strictEqual((yield* allChanges).headCursor, head)
-          // Reviews of other decisions, an agent's, and an older client's do not count.
+          // A review at the supplied cursor is already visible to the client.
+          const atBoundary = yield* write(fresh(), review("approve", first), head)
+          assert.isAbove(atBoundary.cursor, head)
           yield* write(fresh(), review("approve", second), head)
-          const agentKey = fresh()
-          const agentWrote = yield* store.writeEntry(agentKey, {
+          const beforeAgent = (yield* allChanges).headCursor
+          const agentWrote = yield* store.writeEntry(fresh(), {
             workstreamId,
             author: { type: "agent", name: "Codex" },
             body: review("dispute", second)
           })
-          assert.isDefined(agentWrote)
+          const afterAgent = yield* write(fresh(), review("approve", second), beforeAgent)
+          assert.isAbove(afterAgent.cursor, agentWrote.cursor)
           yield* write(fresh(), review("approve", first))
           // A write already made answers with its receipt, whatever came since.
           const key = fresh()
@@ -515,8 +517,25 @@ for (const [name, client] of dialects) {
             agent: "Claude"
           })
         const head = (yield* allChanges).headCursor
-        assert.strictEqual((yield* Effect.flip(writePerson(body)))._tag, "StoreError")
-        assert.strictEqual((yield* Effect.flip(writeAgent(body)))._tag, "StoreError")
+        for (const missing of [
+          yield* Effect.flip(writePerson(body)),
+          yield* Effect.flip(writeAgent(body))
+        ]) {
+          assert.deepInclude(missing, {
+            _tag: "InvalidDecisionSourceTrust",
+            message: "Say how far the source is trusted. “Unverified” is acceptable."
+          })
+        }
+        const withTrust = { ...decision(), sourceTrust: "Vendor" }
+        for (const unexpected of [
+          yield* Effect.flip(writePerson(withTrust)),
+          yield* Effect.flip(writeAgent(withTrust))
+        ]) {
+          assert.deepInclude(unexpected, {
+            _tag: "InvalidDecisionSourceTrust",
+            message: "Only an externally informed decision has a source trust"
+          })
+        }
         assert.strictEqual((yield* allChanges).headCursor, head)
         const unverified = { ...body, sourceTrust: "Unverified" }
         assert.deepStrictEqual((yield* writePerson(unverified)).entry.body, unverified)

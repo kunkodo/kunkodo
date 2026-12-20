@@ -1,5 +1,11 @@
 import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
-import { type Link, makeLink, StoreError, WorkstreamNotFound } from "@kunkodo/protocol"
+import {
+  type Link,
+  makeLink,
+  sourceTrustRequired,
+  StoreError,
+  WorkstreamNotFound
+} from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
@@ -1741,7 +1747,9 @@ NewDecision.test(
     const trust = form.getByRole("textbox", { name: "Source trust" })
     await userEvent.click(form.getByRole("button", { name: "Write decision" }))
     await waitFor(() => expect(trust).toHaveAttribute("aria-invalid", "true"))
-    await expect(trust).toHaveAccessibleDescription(/Say how far the source is trusted.*Unverified/)
+    await expect(trust).toHaveAttribute("aria-describedby", `${trust.id}-problems`)
+    await expect(form.getAllByText(sourceTrustRequired)).toHaveLength(1)
+    await expect(trust).toHaveAccessibleDescription(sourceTrustRequired)
     await expect(loadedApp(loaded).client.coordinator.decisionWrites.getSnapshot()).toHaveLength(0)
     await userEvent.type(trust, "Unverified")
     await userEvent.click(form.getByRole("button", { name: "Write decision" }))

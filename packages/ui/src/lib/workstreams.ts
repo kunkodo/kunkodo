@@ -1,4 +1,5 @@
 import type { WorkstreamRow } from "@kunkodo/client"
+import { sourceTrustRequired } from "@kunkodo/protocol"
 import type {
   DecisionStatus,
   Entry,
@@ -110,6 +111,8 @@ const rejection = (cause: unknown): string => {
       return "The Workstream Coordinator refused it: the workstream no longer exists."
     case "InvalidDecisionReference":
       return "The Workstream Coordinator refused it: the decision is not in this workstream."
+    case "InvalidDecisionSourceTrust":
+      return typeof cause["message"] === "string" ? cause["message"] : sourceTrustRequired
     case "SessionNotAttached":
       return "The Workstream Coordinator refused it: the session is in no workstream."
     case "ReviewConflict":

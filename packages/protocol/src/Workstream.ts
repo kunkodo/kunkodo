@@ -239,28 +239,34 @@ const decisionFields = {
   supersedes: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength))
 }
 
-const trustedSource = Schema.makeFilter(
-  ({ authority, sourceTrust }: { readonly authority: string; readonly sourceTrust?: string }) =>
-    sourceTrust === undefined ||
-    // An authority from a later version may carry what that version allows.
-    !knownAuthorities.has(authority) ||
-    authority === "externally-informed" ||
-    "Only an externally informed decision has a source trust"
-)
+const unexpectedSourceTrust = ({
+  authority,
+  sourceTrust
+}: {
+  readonly authority: string
+  readonly sourceTrust?: string
+}) =>
+  sourceTrust !== undefined &&
+  // An authority from a later version may carry what that version allows.
+  knownAuthorities.has(authority) &&
+  authority !== "externally-informed"
+    ? "Only an externally informed decision has a source trust"
+    : undefined
 
 const Decision = Schema.Struct({
   ...decisionFields,
   authority: openEnum(KnownAuthority.literals),
   links: Links
-}).check(trustedSource)
+}).check(Schema.makeFilter(unexpectedSourceTrust))
 export const sourceTrustRequired = "Say how far the source is trusted. “Unverified” is acceptable."
 
-const requireSourceTrust = Schema.makeFilter(
-  ({ authority, sourceTrust }: { readonly authority: string; readonly sourceTrust?: string }) =>
-    authority === "externally-informed" && !sourceTrust?.trim()
-      ? { path: ["sourceTrust"], issue: sourceTrustRequired }
-      : undefined
-)
+export const decisionSourceTrustProblem = (decision: {
+  readonly authority: string
+  readonly sourceTrust?: string
+}) =>
+  decision.authority === "externally-informed" && !decision.sourceTrust?.trim()
+    ? sourceTrustRequired
+    : unexpectedSourceTrust(decision)
 
 const NewDecision = Schema.Struct({
   ...decisionFields,
@@ -268,7 +274,12 @@ const NewDecision = Schema.Struct({
   // Allow the conditional rule to give the same message for a missing or blank value.
   sourceTrust: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(200))),
   links: LinkInputs
-}).check(trustedSource, requireSourceTrust)
+}).check(
+  Schema.makeFilter((decision) => {
+    const issue = decisionSourceTrustProblem(decision)
+    return issue === undefined ? undefined : { path: ["sourceTrust"], issue }
+  })
+)
 
 const KnownVerdict = Schema.Literals(["approve", "dispute"])
 

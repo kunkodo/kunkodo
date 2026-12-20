@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import {
   IdempotencyKeyReused,
   InvalidDecisionReference,
+  InvalidDecisionSourceTrust,
   ReviewConflict,
   SessionNotAttached,
   WorkstreamNotFound
@@ -114,6 +115,7 @@ const WorkstreamRpcs = RpcGroup.make(
     error: Schema.Union([
       WorkstreamNotFound,
       InvalidDecisionReference,
+      InvalidDecisionSourceTrust,
       ReviewConflict,
       IdempotencyKeyReused,
       StoreError

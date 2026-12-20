@@ -2071,20 +2071,34 @@ const tool = {
   status: "inProgress",
   arguments: { path: "a" }
 }
-running("asks for the source's trust in a Kunkodo decision approval", (codex, session) =>
-  Effect.gen(function* () {
-    const input = { choice: "Follow the vendor", authority: "externally-informed" }
-    codex.item("started", { ...tool, server: "kunkodo", tool: "write_decision", arguments: input })
-    codex.ask(51, "mcpServer/elicitation/request", {
-      ...approval,
-      serverName: "kunkodo",
-      _meta: { ...approval._meta, tool_name: "write_decision", tool_params: input }
+running(
+  "explains that a decision approval with missing source trust will be refused",
+  (codex, session) =>
+    Effect.gen(function* () {
+      const input = {
+        choice: "Follow the vendor",
+        authority: "externally-informed",
+        sourceTrust: " "
+      }
+      codex.item("started", {
+        ...tool,
+        server: "kunkodo",
+        tool: "write_decision",
+        arguments: input
+      })
+      codex.ask(51, "mcpServer/elicitation/request", {
+        ...approval,
+        serverName: "kunkodo",
+        _meta: { ...approval._meta, tool_name: "write_decision", tool_params: input }
+      })
+      codex.complete()
+      const [event] = asked(yield* untilEnd(session))
+      assert.strictEqual(event?.title, "Record a decision in this session's workstream?")
+      assert.include(
+        event?.description ?? "",
+        "The agent gave no source trust. The write will be refused."
+      )
     })
-    codex.complete()
-    const [event] = asked(yield* untilEnd(session))
-    assert.strictEqual(event?.title, "Record a decision in this session's workstream?")
-    assert.match(event?.description ?? "", /Say how far the source is trusted.*Unverified/)
-  })
 )
 
 test("an MCP tool is approved like any other call", (codex, driver) =>
