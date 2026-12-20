@@ -47,7 +47,7 @@ Settled at the start, and approved in 0006:
   0031, restating it: 0003.
 - **GitHub and Gitea.** Polling the followed and linked items with conditional
   requests; a read-only token per host, kept by the Coordinator; nothing written
-  back: 0004.
+  back: 0004, superseded by 0011.
 - **Trust for outside authors.** `engineer`, `vouched` or `unvouched` on every
   outside event; an unvouched event flags the decisions of its turn: 0005.
 
@@ -72,6 +72,12 @@ Recorded as the epic goes, for the operator's review at the end:
   the forge affirms, the engineer by account id, no actor for pushes or checks;
   reasons in Kunkodo's words; tokens in a private file, changed whole, sent only
   over HTTPS: 0010.
+
+Settled with the operator during the epic:
+
+- **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the
+  Gitea token so that Gitea names the token's own account. Supersedes 0004;
+  approved in 0012: 0011.
 
 ## Steps
 
