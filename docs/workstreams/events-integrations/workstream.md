@@ -163,6 +163,14 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - An interruption that starts inside a dependency, not the owner's cancellation,
   can stop a host's poller while its status says `ok`. Detect a host with a
   token and no fiber, or tell the owner's cancellation from others (0010).
+- **Two Codex live tests fail on Linux with Codex 0.178.0.** "A command left
+  running ends with its turn, and one that detached itself with the agent" fails
+  on every run on the Linux machine (four-of-four): more than the detached
+  command is left after the turn. It fails the same way on epic 4's base
+  (`be30fa9`), so it predates epic 5; earlier epics ran it on macOS with Codex
+  0.177.4. "Takes codex through a session, and through kill -9" failed once
+  ("the agent was not resumed") and passed on the rerun. Find which process is
+  left on Linux, and capture what the resume saw when it fails.
 
 ## Left to later epics
 
