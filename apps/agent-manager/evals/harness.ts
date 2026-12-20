@@ -11,7 +11,6 @@ import type {
 } from "@kunkodo/protocol"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll } from "vitest"
 import { createHarness, toJsonValue, type TranscriptEvent } from "vitest-evals"
@@ -19,7 +18,6 @@ import {
   type Client,
   connect,
   connectCoordinator,
-  endingAllIn,
   follow,
   isEnd,
   isRequest,
@@ -29,18 +27,22 @@ import {
   temporaryFolder,
   textOf
 } from "../e2e/support/BuiltServer.ts"
+import { outsideTemp } from "../e2e/support/LiveAgent.ts"
+import { claudeRecords } from "../e2e/support/LiveClaude.ts"
+import { endingSession } from "../e2e/support/LiveCleanUp.ts"
+import { codexRecords } from "../e2e/support/LiveCodex.ts"
 import { text } from "../src/test/TestManager.ts"
-import { evalEnvironment } from "./environment.ts"
 import { type Agent, fixtures, priorChoices, type Scenario, scenarios } from "./scenarios.ts"
 import { score, type Score } from "./score.ts"
 
 const prefix = "mcp__kunkodo__"
 const writeTools = new Set(["write_note", "write_report", "write_decision", "create_workstream"])
-const model = {
-  claude: process.env.KUNKODO_EVAL_CLAUDE_MODEL || "haiku",
-  codex: process.env.KUNKODO_EVAL_CODEX_MODEL || "gpt-6-luna"
+const modelOverrides = {
+  claude: process.env.KUNKODO_EVAL_CLAUDE_MODEL || undefined,
+  codex: process.env.KUNKODO_EVAL_CODEX_MODEL || undefined
 }
 const mode = { claude: "default", codex: "workspace" }
+const recordsFor = { claude: claudeRecords, codex: codexRecords }
 
 export interface Trial {
   agent: Agent
@@ -62,12 +64,21 @@ export interface Call {
 export interface Turn {
   reply: string
   stop: string
+  model: string | null
+  /** The SDK's running cost for the session at the end of the turn. */
   costUsd?: number
   contextTokens?: number
 }
 
+export function sessionCostUsd(turns: readonly Turn[]): number | undefined {
+  // A result after a crash can report zero after earlier turns incurred cost.
+  const lastNonzero = turns.findLast(({ costUsd }) => costUsd !== undefined && costUsd > 0)
+  return lastNonzero?.costUsd ?? turns.findLast(({ costUsd }) => costUsd !== undefined)?.costUsd
+}
+
 export interface Observation {
-  model: string
+  model: string | null
+  modelOverride?: string
   cliVersion?: string
   durationMs: number
   sessionId?: SessionId
@@ -169,6 +180,9 @@ const takeTurn = Effect.fn("McpEval.takeTurn")(function* (
     )
     updates.push(...batch)
     observeCalls(observed, byId, batch, turn)
+    for (const { update } of batch)
+      if (update.sessionUpdate === "config_option_update")
+        observed.model = update.config.model ?? null
     const last = batch.at(-1)
     if (!last) return afterCursor
     afterCursor = last.cursor
@@ -194,6 +208,7 @@ const takeTurn = Effect.fn("McpEval.takeTurn")(function* (
       observed.turns.push({
         reply: textOf(updates),
         stop: update.stopReason ?? "unknown",
+        model: observed.model,
         ...(usage?.sessionUpdate === "usage_update" && usage.cost?.currency === "USD"
           ? { costUsd: usage.cost.amount }
           : {}),
@@ -217,10 +232,11 @@ const takeTurn = Effect.fn("McpEval.takeTurn")(function* (
 })
 
 const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed: Observation) {
-  const folder = yield* temporaryFolder(tmpdir())
-  // All processes working here belong to this trial, and are closed before
-  // its credential copies, isolated settings, databases and project go away.
-  yield* endingAllIn(folder)
+  const folder = yield* temporaryFolder(outsideTemp)
+  // As in the live tests, stop the servers and only this session's processes
+  // before cleaning up this trial's CLI records and scratch repository.
+  const records = yield* recordsFor[trial.agent]
+  const ending = yield* endingSession(trial.agent)
   const { path, git } = makeRepository(join(folder, "project"))
   for (const [name, contents] of Object.entries(fixtures)) writeFileSync(join(path, name), contents)
   if (trial.scenario === "supersede")
@@ -230,19 +246,23 @@ const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed
 
   const coordinatorPort = somePort()
   const environment = {
-    ...evalEnvironment(folder),
+    ...process.env,
     KUNKODO_COORDINATOR_PORT: String(coordinatorPort)
   }
-  const coordinator = yield* connectCoordinator(
-    yield* makeServers(folder, environment, "workstream-coordinator").startOn(coordinatorPort)
-  )
-  const client = yield* connect(yield* makeServers(folder, environment).start)
+  const coordinatorServer = yield* makeServers(
+    folder,
+    environment,
+    "workstream-coordinator"
+  ).startOn(coordinatorPort)
+  const coordinator = yield* connectCoordinator(coordinatorServer)
+  const managerServer = yield* makeServers(folder, environment).start
+  const client = yield* connect(managerServer)
   const status = yield* client.GetAgentStatus({ agent: trial.agent })
   if (status.found) observed.cliVersion = status.version
   if (!status.found || !status.loggedIn) {
     observed.infrastructureError = !status.found
       ? `${trial.agent} is not installed`
-      : `${trial.agent} ${status.version} cannot start with the isolated login`
+      : `${trial.agent} ${status.version} is logged out or unsupported`
     return
   }
 
@@ -274,10 +294,11 @@ const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed
   }
 
   const { id: projectId } = yield* client.RegisterProject({ name: "Inbox pilot", path })
+  records.cover(path)
   const session = yield* client.CreateSession({
     projectId,
     agent: trial.agent,
-    model: observed.model,
+    ...(observed.modelOverride ? { model: observed.modelOverride } : {}),
     mode: mode[trial.agent],
     checkout: "shared",
     firstPrompt: {
@@ -288,6 +309,7 @@ const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed
         : { type: "none" }
     }
   })
+  ending.cover(session.id)
   observed.sessionId = session.id
   if (
     observed.workstreamId &&
@@ -310,6 +332,8 @@ const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed
     cursor = yield* takeTurn(client, session.id, path, trial, observed, byId, cursor, index + 1)
     if (observed.turns.at(-1)?.stop !== "end_turn") break
   }
+  observed.model =
+    (yield* client.GetSession({ sessionId: session.id })).config.model ?? observed.model
   yield* client.CloseSession({ sessionId: session.id })
 
   observed.attachedTo =
@@ -323,6 +347,10 @@ const exercise = Effect.fn("McpEval.exercise")(function* (trial: Trial, observed
   observed.files = Object.fromEntries(
     Object.keys(fixtures).map((name) => [name, readFileSync(join(path, name), "utf8")])
   )
+  managerServer.signal("SIGINT")
+  yield* managerServer.exited
+  coordinatorServer.signal("SIGINT")
+  yield* coordinatorServer.exited
 })
 
 const runtime = ManagedRuntime.make(Layer.empty)
@@ -335,8 +363,10 @@ export function mcpHarness(
     name: "Kunkodo Agent Manager",
     run: async ({ input, signal }) => {
       const started = Date.now()
+      const modelOverride = modelOverrides[input.agent]
       const output: Observation = {
-        model: model[input.agent],
+        model: null,
+        ...(modelOverride ? { modelOverride } : {}),
         durationMs: 0,
         calls: [],
         turns: [],
@@ -406,11 +436,11 @@ export function mcpHarness(
       })
       const result = score(input, output)
       record(input, output, result)
-      const costs = output.turns.flatMap((turn) => turn.costUsd ?? [])
+      const costUsd = sessionCostUsd(output.turns)
       return {
         events,
         output: result,
-        usage: costs.length ? { costUsd: costs.reduce((sum, cost) => sum + cost, 0) } : {}
+        usage: costUsd === undefined ? {} : { costUsd }
       }
     }
   })

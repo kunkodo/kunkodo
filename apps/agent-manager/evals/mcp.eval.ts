@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { afterAll } from "vitest"
 import { createJudge, describeEval } from "vitest-evals"
-import { mcpHarness, type Observation, type Trial } from "./harness.ts"
+import { mcpHarness, type Observation, sessionCostUsd, type Trial } from "./harness.ts"
 import { type Scenario, scenarios } from "./scenarios.ts"
 import type { Score } from "./score.ts"
 
@@ -74,7 +74,7 @@ afterAll(() => {
   const cost = (agent: Trial["agent"]) => {
     const amounts = results
       .filter((row) => row.agent === agent)
-      .flatMap(({ observation }) => observation.turns.flatMap(({ costUsd }) => costUsd ?? []))
+      .flatMap(({ observation }) => sessionCostUsd(observation.turns) ?? [])
     return amounts.length ? amounts.reduce((sum, amount) => sum + amount, 0) : null
   }
   const sourceDigest = createHash("sha256")

@@ -6,7 +6,9 @@ export default defineConfig({
   test: {
     name: "agent-manager-mcp-eval",
     include: ["evals/*.eval.ts"],
+    setupFiles: ["e2e/support/LiveSetup.ts"],
     testTimeout: 300_000,
-    fileParallelism: false
+    fileParallelism: false,
+    maxConcurrency: 1
   }
 })
