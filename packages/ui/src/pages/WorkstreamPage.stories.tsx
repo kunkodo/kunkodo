@@ -259,7 +259,7 @@ Disputing.test(
     await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
     await canvas.findByText("Status belongs in a column.")
     // Its session is told, once the dispute is confirmed.
-    await declared.findByText("The agent was told.")
+    await declared.findByText("Your dispute: The agent was told.")
   }
 )
 
@@ -272,7 +272,7 @@ Disputing.test(
     await waitFor(() => expect(declared.getByText("Approved")).toBeInTheDocument())
     await canvas.findByText("Status belongs in a column.")
     // An approval tells no agent.
-    await expect(declared.queryByText("The agent was told.")).toBeNull()
+    await expect(declared.queryByText(/The agent was told/)).toBeNull()
   }
 )
 
@@ -1807,7 +1807,8 @@ Superseding.test(
     await waitFor(() =>
       expect(decision(canvasElement, 2).getByText("Superseded", { exact: true })).toBeVisible()
     )
-    await canvas.findByText("The agent was told.")
+    // Said on the decision superseded, not on the form, which has closed.
+    await decision(canvasElement, 2).findByText("Your supersede: The agent was told.")
   }
 )
 
@@ -1900,6 +1901,76 @@ export const AgentNotTold = meta.story({
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
-    await decision(canvasElement, 2).findByText("The agent could not be told.")
+    await decision(canvasElement, 2).findByText("Your dispute: The agent could not be told.")
+  }
+})
+
+AgentNotTold.test(
+  "the event stays on its decision once superseded, and after another decision, until dismissed",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(disputed.getByRole("button", { name: /^More for the decision/ }))
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("menuitem", {
+        name: "Supersede…"
+      })
+    )
+    const form = within(await canvas.findByRole("form", { name: "Write a decision" }))
+    await userEvent.click(form.getByRole("checkbox", { name: "Tell the agent" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Store the status")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads are hot.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(disputed.getByText("Superseded", { exact: true })).toBeVisible())
+    // No review of it any more, and its agent still not told, with a way to.
+    await expect(disputed.queryByRole("button", { name: "Review…" })).toBeNull()
+    await expect(disputed.getByText("Your dispute: The agent could not be told.")).toBeVisible()
+    await expect(disputed.getByRole("button", { name: "Tell the agent again" })).toBeVisible()
+    await userEvent.click(disputed.getByRole("button", { name: "Dismiss" }))
+    await waitFor(() => expect(disputed.queryByText(/could not be told/)).toBeNull())
+  }
+)
+
+/** A dispute confirmed and its agent being told: the Agent Manager has not answered yet. */
+export const AgentBeingTold = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at().client(),
+        calls: { sendEvent: () => new Promise<never>(() => {}) }
+      })
+    }
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await decision(canvasElement, 2).findByText("Your dispute: Telling the agent…")
+  }
+})
+
+/** A dispute confirmed and the event's reply lost: not known to be told, with a retry. */
+export const AgentTellingUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at().client(),
+        calls: {
+          sendEvent: async () => {
+            throw new Error("The connection closed.")
+          }
+        }
+      })
+    }
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await decision(canvasElement, 2).findByText(
+      "Your dispute: Sent to the agent. The Agent Manager has not confirmed it."
+    )
   }
 })

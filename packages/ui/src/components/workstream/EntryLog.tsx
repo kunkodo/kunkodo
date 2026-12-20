@@ -7,8 +7,8 @@ import { type ReactNode, useRef, useState } from "react"
 import { useDecisionWrites, useReviewDraft } from "../../hooks/useDecisions.ts"
 import {
   decisionName,
-  isPending,
   latestReview,
+  reviewPending,
   tellAgentBlocks,
   tellAgentOffer
 } from "../../lib/decisionReview.ts"
@@ -32,7 +32,7 @@ import {
 } from "./DecisionParts.tsx"
 import { LinkList } from "./LinkList.tsx"
 import { ReviewForm } from "./ReviewForm.tsx"
-import { WriteStatus } from "./WriteStatus.tsx"
+import { DecisionEventStatus, WriteStatus } from "./WriteStatus.tsx"
 
 const firstLine = (text: string, limit = 80) => {
   const line = text.split("\n", 1)[0]!.trim()
@@ -116,7 +116,9 @@ function ReviewControls({
   }
   const blocked =
     unavailable ??
-    (isPending(latest) ? "A review of this decision is waiting for its answer." : undefined)
+    (reviewPending(writes, decision.id)
+      ? "A review of this decision is waiting for its answer."
+      : undefined)
   const offer = tellAgentOffer(tellAgentBlocks([decision], sessions))
   const send = (verdict: "approve" | "dispute") => {
     if (blocked !== undefined) return
@@ -180,7 +182,7 @@ function ReviewControls({
           </DropdownMenu>
         </div>
       )}
-      <WriteStatus write={latest} decisionId={decision.id} unavailable={unavailable} />
+      <WriteStatus write={latest} unavailable={unavailable} />
     </div>
   )
 }
@@ -192,8 +194,10 @@ function DecisionBody({
   body,
   state,
   byId,
-  controls
+  controls,
+  unavailable
 }: {
+  readonly unavailable: string | undefined
   readonly entry: Entry
   readonly body: Extract<Entry["body"], { type: "decision" }>
   readonly state: DecisionState | undefined
@@ -256,6 +260,8 @@ function DecisionBody({
       )}
       <LinkList links={body.links} label={`Links of the decision ${firstLine(body.choice, 40)}`} />
       {state === undefined || state.status === "superseded" ? null : controls}
+      {/* Whether its agent was told stays, whether or not it can be reviewed now. */}
+      <DecisionEventStatus decisionId={entry.id} unavailable={unavailable} />
     </div>
   )
 }
@@ -382,6 +388,7 @@ export function EntryLog({
                   body={entry.body}
                   state={state}
                   byId={byId}
+                  unavailable={unavailable}
                   controls={
                     <ReviewControls
                       decision={entry}

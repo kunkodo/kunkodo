@@ -14,16 +14,18 @@ import {
   StatusBadge
 } from "../components/workstream/DecisionParts.tsx"
 import { ReviewForm } from "../components/workstream/ReviewForm.tsx"
-import { WriteStatus } from "../components/workstream/WriteStatus.tsx"
-import { useDecisionWrites, useReviewDraft } from "../hooks/useDecisions.ts"
+import { OutstandingEvents, WriteStatus } from "../components/workstream/WriteStatus.tsx"
+import { useDecisionEvents, useDecisionWrites, useReviewDraft } from "../hooks/useDecisions.ts"
 import { useInbox } from "../hooks/useInbox.ts"
 import { useSessionSummaries } from "../hooks/useLists.ts"
 import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { agentName } from "../lib/agents.ts"
 import {
   decisionName,
-  isPending,
+  inboxItemKey,
+  isOutstanding,
   latestReview,
+  reviewPending,
   tellAgentBlocks,
   tellAgentOffer
 } from "../lib/decisionReview.ts"
@@ -52,20 +54,26 @@ const toEntry =
     </Link>
   )
 
+/** The session list as the page has it: until it is read, a session missing from it is not known. */
+interface SessionList {
+  readonly sessions: ReadonlyArray<SessionSummary>
+  readonly ready: boolean
+}
+
 function SessionName({
   sessionId,
-  sessions
+  list
 }: {
   readonly sessionId: string
-  readonly sessions: ReadonlyArray<SessionSummary>
+  readonly list: SessionList
 }) {
-  const known = sessions.find((session) => session.id === sessionId)
+  const known = list.sessions.find((session) => session.id === sessionId)
   return known ? (
     <Link to="/sessions/$sessionId" params={{ sessionId }} className={linkClass}>
       {sessionTitle(known)}
     </Link>
   ) : (
-    <span title={sessionId}>a session not on this machine</span>
+    <span title={sessionId}>{list.ready ? "a session not on this machine" : "a session"}</span>
   )
 }
 
@@ -74,9 +82,13 @@ const firstLine = (text: string, limit: number) => {
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
 }
 
-const sessionName = (sessionId: string, sessions: ReadonlyArray<SessionSummary>) => {
+const sessionName = (sessionId: string, { sessions, ready }: SessionList) => {
   const known = sessions.find((session) => session.id === sessionId)
-  return known === undefined ? "a session not on this machine" : sessionTitle(known)
+  return known !== undefined
+    ? sessionTitle(known)
+    : ready
+      ? "a session not on this machine"
+      : "a session"
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
@@ -129,29 +141,32 @@ function SessionRequests({ items }: { readonly items: ReadonlyArray<SessionInbox
  */
 function DecisionItem({
   item,
+  itemKey,
   find,
-  sessions,
+  list,
   workstreamTitle,
   unavailable
 }: {
   readonly item: DecisionInboxItem
+  /** Its key across regrouping, as a report arrives (`inboxItemKey`). */
+  readonly itemKey: string
+  readonly list: SessionList
   readonly find: (id: EntryId) => EntryRow | undefined
-  readonly sessions: ReadonlyArray<SessionSummary>
   readonly workstreamTitle: string | undefined
   readonly unavailable: string | undefined
 }) {
   const id = useId()
+  const { sessions } = list
   const writes = useDecisionWrites()
-  const draft = useReviewDraft(`inbox:${item.id}`)
-  // The decisions the engineer unticked: any that arrive later start selected.
-  const [unselected, setUnselected] = useDraft<ReadonlyArray<EntryId>>(
-    `inbox:${item.id}:unselected`,
-    none
-  )
+  // Kept by the session's interval, so that a report arriving keeps them.
+  const draft = useReviewDraft(`inbox:${itemKey}`)
+  // The decisions the engineer unticked, by decision, whatever item they are
+  // in: any that arrive later start selected.
+  const [unselected, setUnselected] = useDraft<ReadonlyArray<EntryId>>("inbox:unselected", none)
   const entryRef = toEntry(item.workstreamId)
   const rows = item.decisions.map((decision) => {
     const latest = latestReview(writes, decision.entry.id)
-    return { ...decision, latest, pending: isPending(latest) }
+    return { ...decision, latest, pending: reviewPending(writes, decision.entry.id) }
   })
   const selected = rows.filter(({ entry, pending }) => !pending && !unselected.includes(entry.id))
   const offer = tellAgentOffer(
@@ -171,7 +186,7 @@ function DecisionItem({
         </h3>
         <p className="flex flex-wrap gap-x-1 text-xs text-muted-foreground">
           <span>From</span>
-          <SessionName sessionId={item.sessionId} sessions={sessions} />
+          <SessionName sessionId={item.sessionId} list={list} />
           <span>in</span>
           <Link
             to="/workstreams/$workstreamId"
@@ -194,7 +209,7 @@ function DecisionItem({
                 Check{" "}
                 {check.session === undefined ? null : (
                   <span className="font-normal text-muted-foreground">
-                    by <SessionName sessionId={check.session.id} sessions={sessions} />
+                    by <SessionName sessionId={check.session.id} list={list} />
                   </span>
                 )}
               </h4>
@@ -232,7 +247,7 @@ function DecisionItem({
             </div>
             <div className="flex flex-col gap-1 pl-5.5">
               <ReviewReasons decisionId={entry.id} state={state} find={find} entryRef={entryRef} />
-              <WriteStatus write={latest} decisionId={entry.id} unavailable={unavailable} />
+              <WriteStatus write={latest} unavailable={unavailable} />
             </div>
           </div>
         ))}
@@ -241,7 +256,7 @@ function DecisionItem({
         label={
           item.type === "report"
             ? `Review the decisions of the report ${firstLine(item.report.body.text, 60)}`
-            : `Review the decisions ${sessionName(item.sessionId, sessions)} has not reported`
+            : `Review the decisions ${sessionName(item.sessionId, list)} has not reported`
         }
         comment={draft.comment}
         onComment={draft.setComment}
@@ -261,6 +276,32 @@ function DecisionItem({
         }
       />
     </article>
+  )
+}
+
+/**
+ * The agents not told yet of the engineer's disputes and supersedes, each by
+ * its decision, with "Tell the agent again" and Dismiss: their items may have
+ * left the inbox once reviewed.
+ */
+function OutstandingEventsSection({
+  find,
+  unavailable
+}: {
+  readonly find: (id: EntryId) => EntryRow | undefined
+  readonly unavailable: string | undefined
+}) {
+  const outstanding = useDecisionEvents().some(isOutstanding)
+  if (!outstanding) return null
+  return (
+    <Section id="inbox-events" title="Agents not told yet">
+      <OutstandingEvents
+        unavailable={unavailable}
+        name={({ event }) =>
+          toEntry(event.workstreamId)(event.decisionId, decisionName(find(event.decisionId)))
+        }
+      />
+    </Section>
   )
 }
 
@@ -294,7 +335,7 @@ function Section({
 export function InboxPage() {
   const coordinator = useCoordinator()
   const { decisions, requests, entryStatus, ready } = useInbox()
-  const { sessions } = useSessionSummaries()
+  const list = useSessionSummaries()
   const { workstreams } = useWorkstreams()
   const blocked = useWorkstreamsBlocked()
   const { data } = useLiveQuery(() => coordinator.entries)
@@ -325,18 +366,23 @@ export function InboxPage() {
       {requests.length === 0 ? null : <SessionRequests items={requests} />}
       {decisions.length === 0 ? null : (
         <Section id="inbox-decisions" title="Decisions to review">
-          {decisions.map((item) => (
-            <DecisionItem
-              key={item.id}
-              item={item}
-              find={find}
-              sessions={sessions}
-              workstreamTitle={titles.get(item.workstreamId)}
-              unavailable={blocked}
-            />
-          ))}
+          {decisions.map((item) => {
+            const itemKey = inboxItemKey(item, byId.values())
+            return (
+              <DecisionItem
+                key={itemKey}
+                itemKey={itemKey}
+                item={item}
+                find={find}
+                list={list}
+                workstreamTitle={titles.get(item.workstreamId)}
+                unavailable={blocked}
+              />
+            )
+          })}
         </Section>
       )}
+      <OutstandingEventsSection find={find} unavailable={blocked} />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           {ready ? "Nothing waits for you." : "Loading the inbox…"}

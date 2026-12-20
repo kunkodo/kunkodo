@@ -68,15 +68,20 @@ export class NeedsInputAlerts {
    * `projectName` names a session's project in its notice, where it is known.
    */
   update(
-    sessions: ReadonlyArray<SessionSummary>,
+    /** `undefined` while the session list has not been read: what it said last stands. */
+    sessions: ReadonlyArray<SessionSummary> | undefined,
     projectName: (projectId: string) => string | undefined = () => undefined,
     inbox?: InboxAlerts
   ): Alerts {
-    const needing = needingInput(sessions)
-    const before = this.#needing
-    this.#needing = new Set(needing.map((session) => session.id))
-    const entered = before === undefined ? [] : needing.filter((s) => !before.has(s.id))
-    const notices = entered.map((session) => notice(session, projectName(session.projectId)))
+    const notices: Notice[] = []
+    // Each feed sets its own baseline: one read late holds up neither.
+    if (sessions !== undefined) {
+      const needing = needingInput(sessions)
+      const before = this.#needing
+      this.#needing = new Set(needing.map((session) => session.id))
+      const entered = before === undefined ? [] : needing.filter((s) => !before.has(s.id))
+      for (const session of entered) notices.push(notice(session, projectName(session.projectId)))
+    }
     if (inbox?.live) {
       const seen = this.#items
       this.#items = new Set(inbox.items.map((item) => item.id))
@@ -84,7 +89,7 @@ export class NeedsInputAlerts {
         for (const item of inbox.items)
           if (!seen.has(item.id)) notices.push(inboxNotice(item, inbox.from(item)))
     }
-    const badge = needing.length + (inbox?.items.length ?? 0)
+    const badge = (this.#needing?.size ?? 0) + (inbox?.items.length ?? 0)
     if (badge === this.#badge) return { notices }
     this.#badge = badge
     return { badge, notices }

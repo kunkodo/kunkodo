@@ -36,6 +36,16 @@ that arrives later starts selected. A decision whose review is still under way
 is left out of the next review and its box is disabled, here and on the
 workstream page, so one decision never has two reviews in flight.
 
+What the engineer chose survives regrouping: what they unticked is kept by
+decision, and an item's comment and "Tell the agent" by the session's interval
+since its previous report, which the decisions waiting for a report and the
+report that then arrives share. The session's next decisions start afresh.
+
+Agents not told yet of a dispute or supersede are listed on the page by their
+decision, with "Tell the agent again" and Dismiss, since a reviewed item has
+left the inbox. Until the session list is read, a session the inbox names is "a
+session", never one "not on this machine".
+
 While the Coordinator's entry feed is not live, the page says its decisions are
 as last read, and the sidebar's count is muted, marked with a question mark and
 says why to a screen reader and on hover. Nothing can be reviewed meanwhile.
@@ -45,8 +55,10 @@ items. A decision item that comes to the inbox is announced once, like a session
 that comes to need input, under client 0015's rules: the desktop shows the
 notice only while its window has no focus, and the first live inbox only sets
 the badge. Items read from the cache count for the badge and are never
-announced. A notice of an item names its session and workstream, and clicking it
-brings the window forward: the host's notice opens a session, not a page.
+announced. The session list and the inbox each set their own baseline, so either
+being read late holds up neither the other's badge nor its notices. A notice of
+an item names its session and workstream, and clicking it brings the window
+forward: the host's notice opens a session, not a page.
 
 ## Options rejected
 

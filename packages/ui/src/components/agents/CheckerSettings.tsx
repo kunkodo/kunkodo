@@ -264,11 +264,14 @@ export function CheckerSettingsSection({
             ? null
             : unavailable !== undefined
               ? unavailable
-              : changed
-                ? "Not saved yet."
-                : save?.status === "confirmed"
-                  ? "Saved."
-                  : null}
+              : // Not known to be unsaved: the alert below says so, with Retry.
+                save?.status === "sent-but-unconfirmed"
+                ? null
+                : changed
+                  ? "Not saved yet."
+                  : save?.status === "confirmed"
+                    ? "Saved."
+                    : null}
         </p>
       </div>
       {failure === undefined ? null : (

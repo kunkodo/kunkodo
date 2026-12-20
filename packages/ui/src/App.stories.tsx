@@ -3,6 +3,7 @@ import {
   type AgentDefaults,
   type AgentStatus,
   type CreatedSession as StartedSession,
+  type Entry,
   type Session as CreatedSession
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -50,6 +51,25 @@ const meta = preview.meta({
     app: { path: "/", client: () => ({ projects, sessions }) } satisfies AppParameters
   }
 })
+
+/** A decision an agent flagged for review, before any report of its session. */
+const flagged: Entry = {
+  id: entryId(50),
+  workstreamId: coreWorkstream.id,
+  author: { type: "agent", name: "Claude" },
+  session: { id: sessionId(1), turn: 2 },
+  createdAt: now,
+  body: {
+    type: "decision",
+    choice: "Cache the project list",
+    optionsRejected: "",
+    rationale: "It is read on every page.",
+    authority: "own-call",
+    needsReview: true,
+    supersedes: [],
+    links: []
+  }
+}
 
 /** The sidebar's Inbox entry, with its count. */
 const inboxLink = (canvas: ReturnType<typeof within>) =>
@@ -112,23 +132,7 @@ Home.test(
     await waitFor(() => expect(inboxLink(canvas)).toHaveAccessibleName(/^Inbox\s*1 item$/))
     coordinator.append({
       type: "entry",
-      entry: {
-        id: entryId(50),
-        workstreamId: coreWorkstream.id,
-        author: { type: "agent", name: "Claude" },
-        session: { id: sessionId(1), turn: 2 },
-        createdAt: now,
-        body: {
-          type: "decision",
-          choice: "Cache the project list",
-          optionsRejected: "",
-          rationale: "It is read on every page.",
-          authority: "own-call",
-          needsReview: true,
-          supersedes: [],
-          links: []
-        }
-      }
+      entry: flagged
     })
     await waitFor(() => expect(host.badges.at(-1)).toBe(2))
     await expect(host.notices).toEqual([

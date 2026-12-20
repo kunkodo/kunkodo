@@ -1,3 +1,4 @@
+import type { CoordinatorClient } from "@kunkodo/client"
 import { StoreError } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { expect, waitFor, within } from "storybook/test"
@@ -14,6 +15,8 @@ import {
   workstreams
 } from "../test/workstreamFixtures.ts"
 import { InboxPage, inboxAsLastRead } from "./InboxPage.tsx"
+
+type Coordinator = typeof CoordinatorClient.Service
 
 const projects = [project(1, { name: "kunkodo" })]
 const reporting = session(1, { title: "Build the store", agent: "codex", state: "running" })
@@ -323,6 +326,47 @@ ReviewFailed.test(
   }
 )
 
+/** An `intercept` whose first review the Coordinator could not store; the rest go through. */
+const refuseFirst = (rpc: Coordinator): Partial<Coordinator> => {
+  let refused = false
+  const writeEntry = (input: never, options: never) =>
+    refused
+      ? (rpc.WriteEntry as (input: never, options: never) => Effect.Effect<unknown, unknown>)(
+          input,
+          options
+        )
+      : Effect.suspend(() => {
+          refused = true
+          return Effect.fail(new StoreError({ message: "disk full" }))
+        })
+  return { WriteEntry: writeEntry } as Partial<Coordinator>
+}
+
+ReviewFailed.test(
+  "Retry of the failed review waits once a decision of it was reviewed since",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: at({ handlers: {}, intercept: refuseFirst }) }
+  },
+  async ({ canvas, userEvent }) => {
+    const item = await reportItem(canvas)
+    // One of the two disputed on its own since.
+    await userEvent.click(item.getAllByRole("link", { name: "In the log" })[0]!)
+    const entry = await entryOnPage(10)
+    await userEvent.click(entry.getByRole("button", { name: "Review…" }))
+    await userEvent.click(entry.getByRole("button", { name: "Dispute" }))
+    await entry.findByText("Disputed")
+    // The failed approval stays on the other, and cannot undo that dispute.
+    const other = await entryOnPage(11)
+    await expect(other.getByRole("button", { name: "Retry" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(other.getByText(/You have reviewed some of these decisions since/)).toBeVisible()
+    await expect(entry.getByText("Disputed")).toBeVisible()
+  }
+)
+
 /** A dispute confirmed, and telling its agents failed: each with Tell the agent again. */
 export const AgentNotTold = meta.story({
   ...appStory,
@@ -350,12 +394,25 @@ export const AgentNotTold = meta.story({
 })
 
 AgentNotTold.test(
-  "the decision's page says the agent was not told, with a retry of its own",
+  "the inbox keeps each agent not told, by its decision, until it is dismissed",
   noSnapshot,
   async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getAllByRole("link", { name: "Workstream Coordinator core" })[0]!)
+    const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
+    await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(2))
+    await expect(list.getByRole("link", { name: "Index the log by cursor" })).toBeVisible()
+    await expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2)
+    await userEvent.click(list.getAllByRole("button", { name: "Dismiss" })[0]!)
+    await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(1))
+  }
+)
+
+AgentNotTold.test(
+  "the decision in the log says so too, with a retry of its own",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getAllByRole("link", { name: "Index the log by cursor" })[0]!)
     const entry = await entryOnPage(10)
-    await entry.findByText("The agent could not be told.")
+    await entry.findByText("Your dispute: The agent could not be told.")
     await expect(entry.getByRole("button", { name: "Tell the agent again" })).toBeVisible()
   }
 )
@@ -452,7 +509,7 @@ const held = holdReplies(["WriteEntry"])
 export const CommentChangedWhileSending = meta.story({
   ...appStory,
   parameters: { app: at({ intercept: held.intercept }) },
-  async play({ canvas, userEvent }) {
+  async play({ canvas, loaded, userEvent }) {
     await heading(canvas)
     const item = await reportItem(canvas)
     const box = item.getByRole("textbox", { name: "Comment (optional)" })
@@ -461,8 +518,10 @@ export const CommentChangedWhileSending = meta.story({
     await userEvent.click(item.getByRole("button", { name: "Approve 1" }))
     await userEvent.type(box, " And more.")
     held.release()
+    // The write's own confirmation, not the feed's row, which can come first.
+    const { coordinator } = loadedApp(loaded).client
     await waitFor(() =>
-      expect(item.queryByRole("checkbox", { name: "Index the log by cursor" })).toBeNull()
+      expect(coordinator.decisionWrites.getSnapshot()[0]?.status).toBe("confirmed")
     )
   }
 })
@@ -475,5 +534,76 @@ CommentChangedWhileSending.test(
     await expect(item.getByRole("textbox", { name: "Comment (optional)" })).toHaveValue(
       "First. And more."
     )
+  }
+)
+
+/** Session 1's decisions before its report arrives: under the session, not a report. */
+const beforeReport = checkedEntries.filter(
+  (entry) => entry.id !== entryId(12) && entry.id !== entryId(13)
+)
+
+export const BeforeTheReport = meta.story({
+  ...appStory,
+  parameters: { app: at({ entries: beforeReport }) },
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByRole("checkbox", { name: "Keep second timestamps" })
+  }
+})
+
+BeforeTheReport.test(
+  "the engineer's choices stay as the report arrives, and go to no other item",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const item = within(
+      canvas.getByRole("checkbox", { name: "Keep second timestamps" }).closest("article")!
+    )
+    await userEvent.click(item.getByRole("checkbox", { name: "Tell the agent" }))
+    await userEvent.type(item.getByRole("textbox", { name: "Comment (optional)" }), "Kept.")
+    await userEvent.click(item.getByRole("checkbox", { name: "Keep second timestamps" }))
+    const { coordinator } = loadedApp(loaded)
+    for (const n of [12, 13])
+      coordinator.append({
+        type: "entry",
+        entry: checkedEntries.find((entry) => entry.id === entryId(n))!
+      })
+    const report = await reportItem(canvas)
+    await report.findByRole("checkbox", { name: "Index the log by cursor" })
+    await expect(report.getByRole("checkbox", { name: "Index the log by cursor" })).toBeChecked()
+    await expect(report.getByRole("checkbox", { name: "Keep second timestamps" })).not.toBeChecked()
+    await expect(report.getByRole("checkbox", { name: "Tell the agent" })).not.toBeChecked()
+    const kept = report.getByRole("textbox", { name: "Comment (optional)" })
+    await expect(kept).toHaveValue("Kept.")
+    const others = canvas
+      .getAllByRole("textbox", { name: "Comment (optional)" })
+      .filter((box) => box !== kept)
+    await expect(others.length).toBeGreaterThan(0)
+    for (const box of others) await expect(box).toHaveValue("")
+  }
+)
+
+/** The session list not read yet: the sessions items come from are named as just that. */
+export const SessionsNotRead = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({ ...at({}, { sessions: [] }).client(), sessionsUnread: true })
+    }
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await reportItem(canvas)
+  }
+})
+
+SessionsNotRead.test(
+  "says a session, not that it is elsewhere, and the badge counts the items",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const { host } = loadedApp(loaded)
+    await waitFor(() => expect(host.badges.at(-1)).toBe(3))
+    await expect(canvas.queryByText("a session not on this machine")).toBeNull()
+    await expect(canvas.getAllByText("a session").length).toBeGreaterThan(0)
   }
 )

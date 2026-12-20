@@ -27,11 +27,13 @@ sentence that each check is a session that uses the agent's quota; the agent,
 the reporting session's by default, and the model, offered only once an agent is
 chosen, with that agent's models and the reporting session's by default; the
 rules, free text; and the chosen agent's status warning. The settings are read
-when the page opens. The form keeps the fields the engineer changed and Save
-sends only those; choosing an agent also resets the model to the reporting
-session's. A confirmed save leaves the edits that still hold what was sent;
-edits made since stay. Saving, sent with no reply (Retry), refused (why, and
-Retry) and saved are each shown; Retry sends the same save by its key.
+each time the page opens and each time the connection comes back, and the
+engineer's edits stay over what is read. The form keeps the fields the engineer
+changed and Save sends only those; choosing an agent also resets the model to
+the reporting session's. A confirmed save leaves the edits that still hold what
+was sent; edits made since stay. Saving, sent with no reply (Retry), refused
+(why, and Retry) and saved are each shown; with no reply, that is all the form
+says, not that an edit is unsaved. Retry sends the same save by its key.
 
 In the client (amending 0016): a write with no receipt whose recovery attempt
 meets the Coordinator's store error stays unconfirmed, not failed, since the

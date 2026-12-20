@@ -412,6 +412,7 @@ export function workstreamClientFromRuntime(
       publishWrites()
     },
     retryDecisionEvent: events.retry,
+    dismissDecisionEvent: events.dismiss,
     history: (workstreamId: WorkstreamId) =>
       workstreamHistory(workstreamId, entries.collection.values()),
     /** Undefined means membership has yet to be established from the Coordinator. */

@@ -134,5 +134,24 @@ describe("NeedsInputAlerts", () => {
       )
       expect(inboxAlerts.update([], names, inbox([item("a"), item("b")])).notices).toHaveLength(1)
     })
+
+    it("follows the inbox while the session list is not read, each from its own baseline", () => {
+      const inboxAlerts = new NeedsInputAlerts()
+      expect(inboxAlerts.update(undefined, names, inbox([item("a")]))).toEqual({
+        badge: 1,
+        notices: []
+      })
+      expect(
+        inboxAlerts.update(undefined, names, inbox([item("a"), item("b")])).notices
+      ).toHaveLength(1)
+      // The list read at last: its own first list announces nothing.
+      expect(
+        inboxAlerts.update(
+          [session(1, { state: "requires_action" })],
+          names,
+          inbox([item("a"), item("b")])
+        )
+      ).toEqual({ badge: 3, notices: [] })
+    })
   })
 })

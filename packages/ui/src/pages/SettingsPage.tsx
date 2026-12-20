@@ -273,15 +273,15 @@ export function SettingsPage() {
     })
   ) as Record<KnownAgent, AgentSettings>
   const checker = useStore(client.checkerSettings)
-  const loaded = checker.settings !== undefined
-  // Read once the page opens and the connection is there; a save under way
-  // or a read already done needs no other.
+  // Read each time the page opens and each time the connection comes back:
+  // another client may have changed them. The engineer's edits are the
+  // form's, and stay over what is read.
   useEffect(() => {
-    if (loaded || unavailable !== undefined) return
+    if (unavailable !== undefined) return
     const abort = new AbortController()
     void client.getCheckerSettings(abort.signal)
     return () => abort.abort()
-  }, [client, loaded, unavailable])
+  }, [client, unavailable])
   return (
     <SettingsView
       agents={settings}

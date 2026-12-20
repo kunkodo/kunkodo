@@ -80,7 +80,8 @@ Recorded as the epic goes, for the operator's review at the end:
   dock badge and notices counting decision items from the live log (0020).
 - **Review in the app.** One review form for a decision or a selection, with a
   comment and "Tell the agent" for disputes; each decision's review and event
-  states from the client's keyed state, with Retry and Dismiss (0021).
+  states from the client's keyed state, with Retry that never undoes a newer
+  review and Dismiss (0021).
 - **The decision form.** The engineer's decisions and supersedes, a draft kept
   per workstream and closed only if unchanged, and field problems in words
   (0022).

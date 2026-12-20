@@ -9,7 +9,8 @@ import { type InboxAlerts, NeedsInputAlerts } from "../lib/needsInput.ts"
  * to need input or an item comes to the inbox; the desktop shows the notice
  * only while its window has no focus. Nothing outside the desktop shell. The
  * work is `NeedsInputAlerts`'s; this feeds it the list once the list is
- * ready, with the inbox, and hands what it says to the host.
+ * ready and the inbox as it comes, each on its own, and hands what it says to
+ * the host.
  */
 export const useNeedsInputAlerts = (
   desktop: Pick<DesktopCapabilities, "notify" | "setBadge"> | undefined,
@@ -20,10 +21,14 @@ export const useNeedsInputAlerts = (
 ) => {
   const alerts = useRef<NeedsInputAlerts | undefined>(undefined)
   useEffect(() => {
-    if (desktop === undefined || !ready) return
+    if (desktop === undefined) return
     alerts.current ??= new NeedsInputAlerts()
     const names = new Map(projects.map((project) => [project.id as string, project.name]))
-    const { badge, notices } = alerts.current.update(sessions, (id) => names.get(id), inbox)
+    const { badge, notices } = alerts.current.update(
+      ready ? sessions : undefined,
+      (id) => names.get(id),
+      inbox
+    )
     if (badge !== undefined) desktop.setBadge(badge)
     for (const notice of notices) desktop.notify(notice)
   }, [desktop, sessions, ready, projects, inbox])

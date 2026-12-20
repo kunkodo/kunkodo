@@ -75,7 +75,8 @@ interface FormContext {
  * away. Once the decision is confirmed, the form closes if it still holds
  * what was sent; changes made since stay, and would be another decision. A
  * field that cannot be saved is said in words below it, and nothing is sent.
- * Whether each agent was told of a supersede stays below the button.
+ * Whether each agent was told of a supersede is said on the decision it
+ * superseded, in the log.
  */
 export function DecisionSection({
   workstreamId,
@@ -90,7 +91,6 @@ export function DecisionSection({
   const [submitted, setSubmitted] = useDraft<
     { readonly key: string; readonly draft: DecisionDraft } | undefined
   >(`decision-submitted:${workstreamId}`, undefined)
-  const [last, setLast] = useDraft<string | undefined>(`decision-last:${workstreamId}`, undefined)
   const [problems, setProblems] = useState<ReadonlyArray<FieldProblem>>([])
   // A decision confirmed while the form held changes made since it was sent.
   const [savedEarlier, setSavedEarlier] = useDraft(`decision-saved-earlier:${workstreamId}`, false)
@@ -100,13 +100,12 @@ export function DecisionSection({
   const confirmed = write?.status === "confirmed"
   useEffect(() => {
     if (!confirmed || submitted === undefined) return
-    setLast(submitted.key)
     setSubmitted(undefined)
     const now = draft
     if (now === undefined) return
     if (sameDraft(now, submitted.draft)) setDraft(undefined)
     else setSavedEarlier(true)
-  }, [confirmed, submitted, draft, setDraft, setLast, setSubmitted, setSavedEarlier])
+  }, [confirmed, submitted, draft, setDraft, setSubmitted, setSavedEarlier])
   const blocked =
     context.unavailable ??
     (isPending(write) ? "The decision sent is waiting for its answer." : undefined)
@@ -145,7 +144,7 @@ export function DecisionSection({
         >
           New decision
         </Button>
-        <WriteStatus write={write ?? byKey(last)} unavailable={context.unavailable} />
+        <WriteStatus write={write} unavailable={context.unavailable} />
       </div>
     )
   return (

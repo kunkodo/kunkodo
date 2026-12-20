@@ -116,3 +116,27 @@ it("fails a client-side encode error before attempting SendEvent", async () => {
   )
   expect(rpc.sendEvent).not.toHaveBeenCalled()
 })
+
+it("dismisses a failed event only, and never delivers it again for that write", async () => {
+  const rpc = manager()
+  rpc.sendEvent.mockRejectedValue(new StoreError({ message: "locked" }))
+  const delivery = decisionEvents(rpc, () => decision)
+  delivery.notify(submission, review)
+  await vi.waitFor(() => expect(delivery.state.getSnapshot()).toMatchObject([{ status: "failed" }]))
+  delivery.dismiss(writeKey, decision.id)
+  expect(delivery.state.getSnapshot()).toEqual([])
+  delivery.notify(submission, review)
+  expect(delivery.state.getSnapshot()).toEqual([])
+  expect(delivery.retry(writeKey, decision.id)).toBeUndefined()
+  expect(rpc.sendEvent).toHaveBeenCalledTimes(1)
+})
+
+it("keeps a delivered event when asked to dismiss it", async () => {
+  const delivery = decisionEvents(manager(), () => decision)
+  delivery.notify(submission, review)
+  await vi.waitFor(() =>
+    expect(delivery.state.getSnapshot()).toMatchObject([{ status: "confirmed" }])
+  )
+  delivery.dismiss(writeKey, decision.id)
+  expect(delivery.state.getSnapshot()).toMatchObject([{ status: "confirmed" }])
+})

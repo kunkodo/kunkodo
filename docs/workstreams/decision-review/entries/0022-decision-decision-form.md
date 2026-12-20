@@ -30,7 +30,9 @@ decisions it supersedes, picked from the workstream's decisions not yet
 superseded, and links, with the same editor as the workstream's details,
 extracted to `LinkEditor`. Supersede… in a decision's menu opens the form with
 that decision added to what it supersedes; a draft already open keeps all else.
-With supersedes, "Tell the agent" is offered as in a review, on by default.
+With supersedes, "Tell the agent" is offered as in a review, on by default;
+whether each agent was told is shown on the decision superseded, in the log
+(0021), not on the form, so writing another decision does not hide it.
 
 The draft is the page's, kept per workstream while the engineer is away. The
 choice and rationale are trimmed when sent. Once the decision is confirmed, the

@@ -1,8 +1,15 @@
 import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
-import { useDecisionEvents } from "../../hooks/useDecisions.ts"
+import type { ReactNode } from "react"
+import { useDecisionEvents, useDecisionWrites } from "../../hooks/useDecisions.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
-import { eventLine, eventsOf, writeFailure } from "../../lib/decisionReview.ts"
+import {
+  decisionEventsShown,
+  eventLine,
+  isOutstanding,
+  retryBlock,
+  writeFailure
+} from "../../lib/decisionReview.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 
@@ -17,41 +24,103 @@ const sentText = (write: DecisionWriteState) =>
     ? "Decision sent. The Workstream Coordinator's feed has not shown it yet."
     : "Review sent. The Workstream Coordinator's feed has not shown it yet."
 
+const eventKind = (state: DecisionEventState) =>
+  state.event.type === "decision_superseded" ? "Your supersede" : "Your dispute"
+
 function EventStatus({
   state,
+  label,
   unavailable
 }: {
   readonly state: DecisionEventState
+  /** What the event concerns, where the decision is not beside it. */
+  readonly label?: ReactNode
   readonly unavailable: string | undefined
 }) {
   const coordinator = useCoordinator()
-  const retry = state.status === "failed" || state.status === "sent-but-unconfirmed"
+  const actionable = state.status === "failed" || state.status === "sent-but-unconfirmed"
+  const { writeKey, event } = state
   return (
-    <p
+    <div
       role="status"
       className={
         state.status === "failed"
-          ? "flex flex-wrap items-center gap-2 text-xs text-destructive"
-          : "flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+          ? "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive"
+          : "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
       }
     >
-      {eventLine(state)}
-      {retry ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={unavailable !== undefined}
-          focusableWhenDisabled
-          title={unavailable}
-          onClick={() =>
-            void coordinator.retryDecisionEvent(state.writeKey, state.event.decisionId)
-          }
-        >
-          Tell the agent again
-        </Button>
+      <span>
+        {label === undefined ? eventKind(state) : label}: {eventLine(state)}
+      </span>
+      {actionable ? (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={unavailable !== undefined}
+            focusableWhenDisabled
+            title={unavailable}
+            onClick={() => void coordinator.retryDecisionEvent(writeKey, event.decisionId)}
+          >
+            Tell the agent again
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => coordinator.dismissDecisionEvent(writeKey, event.decisionId)}
+          >
+            Dismiss
+          </Button>
+        </>
       ) : null}
-    </p>
+    </div>
+  )
+}
+
+/**
+ * Whether the agent of a decision was told of the engineer's dispute or
+ * supersede (0018), whatever became of the review or form that sent it:
+ * every event still outstanding, with "Tell the agent again" and Dismiss,
+ * then the latest delivered or skipped one.
+ */
+export function DecisionEventStatus({
+  decisionId,
+  unavailable
+}: {
+  readonly decisionId: EntryId
+  readonly unavailable?: string | undefined
+}) {
+  const shown = decisionEventsShown(useDecisionEvents(), decisionId)
+  if (shown.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1">
+      {shown.map((state) => (
+        <EventStatus key={state.writeKey} state={state} unavailable={unavailable} />
+      ))}
+    </div>
+  )
+}
+
+/** Every event still outstanding, each named by its decision: for a page without the log. */
+export function OutstandingEvents({
+  name,
+  unavailable
+}: {
+  readonly name: (state: DecisionEventState) => ReactNode
+  readonly unavailable?: string | undefined
+}) {
+  const outstanding = useDecisionEvents().filter(isOutstanding)
+  if (outstanding.length === 0) return null
+  return (
+    <ul aria-label="Agents not told yet" className="flex flex-col gap-1.5">
+      {outstanding.map((state) => (
+        <li key={`${state.writeKey}:${state.event.decisionId}`}>
+          <EventStatus state={state} label={name(state)} unavailable={unavailable} />
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -59,37 +128,43 @@ function EventStatus({
  * Where the engineer's review or decision stands, from the client's keyed
  * state (0016): sending; sent and not shown by the feed yet, with Retry when
  * no reply came; failed, with Retry where sending it again could help and
- * Dismiss; and, once confirmed, whether each agent was told, with a retry of
- * its own (0018). Retry sends exactly what was submitted, under its key.
+ * Dismiss. Retry sends exactly what was submitted, under its key, and waits
+ * while it would overlap or undo a newer review of the same decisions.
  */
 export function WriteStatus({
   write,
-  decisionId,
   unavailable
 }: {
   readonly write: DecisionWriteState | undefined
-  /** Only this decision's event; all of the write's events when absent. */
-  readonly decisionId?: EntryId | undefined
   /** Why Retry waits, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }) {
   const coordinator = useCoordinator()
-  const events = useDecisionEvents()
+  const writes = useDecisionWrites()
   if (write === undefined) return null
   const key = write.input.idempotencyKey
+  const blocked = retryBlock(writes, write)
   const retry = () => void coordinator.retryDecisionWrite(key)?.catch(() => {})
   const retryButton = (
-    <Button
-      type="button"
-      variant="outline"
-      size="xs"
-      disabled={unavailable !== undefined}
-      focusableWhenDisabled
-      title={unavailable}
-      onClick={retry}
-    >
-      Retry
-    </Button>
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={unavailable !== undefined || blocked !== undefined}
+        focusableWhenDisabled
+        title={unavailable ?? blocked}
+        aria-describedby={blocked === undefined ? undefined : `retry-block-${key}`}
+        onClick={retry}
+      >
+        Retry
+      </Button>
+      {blocked === undefined ? null : (
+        <span id={`retry-block-${key}`} className="text-xs">
+          {blocked}
+        </span>
+      )}
+    </>
   )
   switch (write.status) {
     case "sending":
@@ -134,19 +209,8 @@ export function WriteStatus({
         </Alert>
       )
     }
-    case "confirmed": {
-      const told = eventsOf(events, key, decisionId)
-      return told.length === 0 ? null : (
-        <div className="flex flex-col gap-1">
-          {told.map((state) => (
-            <EventStatus
-              key={`${state.writeKey}:${state.event.decisionId}`}
-              state={state}
-              unavailable={undefined}
-            />
-          ))}
-        </div>
-      )
-    }
+    case "confirmed":
+      // What became of telling the agent is the decision's (`DecisionEventStatus`).
+      return null
   }
 }

@@ -56,7 +56,11 @@ export const settable = <T>(initial: T) => {
 let lists = 0
 
 /** A collection that holds `rows` as soon as it is read, and that a test can change. */
-const listOf = <T extends { readonly id: string }>(name: string, rows: ReadonlyArray<T>) => {
+const listOf = <T extends { readonly id: string }>(
+  name: string,
+  rows: ReadonlyArray<T>,
+  ready = true
+) => {
   let write: ((row: T) => void) | undefined
   const collection = createCollection<T, string>({
     id: `${name}-fake-${++lists}`,
@@ -66,7 +70,7 @@ const listOf = <T extends { readonly id: string }>(name: string, rows: ReadonlyA
         begin()
         for (const row of rows) put({ type: "insert", value: row })
         commit()
-        markReady()
+        if (ready) markReady()
         write = (row) => {
           begin()
           put({ type: collection.has(row.id) ? "update" : "insert", value: row })
@@ -128,6 +132,8 @@ export interface FakeClientOptions {
   readonly sessions?: ReadonlyArray<SessionSummary>
   readonly connection?: Connection
   readonly list?: FeedStatus
+  /** The session list never read: its collection never ready, as while it loads. */
+  readonly sessionsUnread?: boolean
   readonly status?: Partial<Record<"claude" | "codex", AgentStatus>>
   readonly options?: Partial<Record<"claude" | "codex", AgentOptions>>
   readonly checker?: {
@@ -161,7 +167,7 @@ const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string
 /** A client over fixtures. Calls resolve at once unless `calls` says otherwise. */
 export const fakeClient = (options: FakeClientOptions = {}) => {
   const projects = listOf("projects", options.projects ?? [])
-  const sessions = listOf("sessions", options.sessions ?? [])
+  const sessions = listOf("sessions", options.sessions ?? [], options.sessionsUnread !== true)
   // A test may change it, as when the engineer installs or logs in.
   const status: Partial<Record<"claude" | "codex", AgentStatus>> = {
     ...readyStatus,

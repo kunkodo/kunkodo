@@ -119,6 +119,8 @@ export function decisionEvents(
     state: DecisionEventState
   }
   const records = new Map<string, Record>()
+  // Events the engineer gave up on: never delivered again for that write.
+  const dismissed = new Set<string>()
   const state = store<readonly DecisionEventState[]>([])
   const publish = () => state.set(Array.from(records.values(), (record) => record.state))
   let active = true
@@ -189,7 +191,7 @@ export function decisionEvents(
       for (const event of events(entry)) {
         const writeKey = submission.input.idempotencyKey
         const key = deliveryKey(writeKey, event.decisionId)
-        if (records.has(key)) continue
+        if (records.has(key) || dismissed.has(key)) continue
         const decision = findEntry(event.decisionId)
         const sessionId = decision?.session?.id
         const delivery: Delivery = {
@@ -210,6 +212,15 @@ export function decisionEvents(
           publish()
         }
       }
+    },
+    /** Forgets an event that failed or was not confirmed, as the engineer asks. */
+    dismiss(writeKey: string, decisionId: EntryId) {
+      const key = deliveryKey(writeKey, decisionId)
+      const status = records.get(key)?.state.status
+      if (status !== "failed" && status !== "sent-but-unconfirmed") return
+      records.delete(key)
+      dismissed.add(key)
+      publish()
     },
     retry(writeKey: string, decisionId: EntryId) {
       const record = records.get(deliveryKey(writeKey, decisionId))

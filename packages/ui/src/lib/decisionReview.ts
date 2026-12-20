@@ -2,7 +2,9 @@ import {
   decisionEventIneligibility,
   decisionFieldIssues,
   type DecisionEventState,
-  type DecisionWriteState
+  type DecisionInboxItem,
+  type DecisionWriteState,
+  type EntryRow
 } from "@kunkodo/client"
 import type {
   DecisionReviewReason,
@@ -87,6 +89,62 @@ export const latestReview = (
 /** Whether a write is still under way: sent, and neither confirmed nor refused. */
 export const isPending = (write: DecisionWriteState | undefined): boolean =>
   write?.status === "sending" || write?.status === "sent-but-unconfirmed"
+
+/** Whether any review of the decision is under way, whichever came last. */
+export const reviewPending = (
+  writes: ReadonlyArray<DecisionWriteState>,
+  decisionId: EntryId
+): boolean =>
+  writes.some(
+    (write) =>
+      isPending(write) &&
+      write.input.entry.type === "review" &&
+      write.input.entry.targets.includes(decisionId)
+  )
+
+/**
+ * Why Retry of a review must wait or not be sent: another review of one of its
+ * decisions is under way, or the engineer reviewed one since. Sending it again
+ * would put the older verdict over the newer one; the engineer can dismiss it
+ * and review the remaining decisions anew. `undefined` when Retry is safe.
+ */
+export const retryBlock = (
+  writes: ReadonlyArray<DecisionWriteState>,
+  write: DecisionWriteState
+): string | undefined => {
+  const { entry } = write.input
+  if (entry.type !== "review") return undefined
+  const at = writes.findIndex(({ input }) => input.idempotencyKey === write.input.idempotencyKey)
+  const shared = (other: DecisionWriteState) =>
+    other.input.entry.type === "review" &&
+    other.input.entry.targets.some((id) => entry.targets.includes(id))
+  const others = writes.filter(({ input }) => input.idempotencyKey !== write.input.idempotencyKey)
+  if (others.some((other) => isPending(other) && shared(other)))
+    return "Another review of these decisions is under way. Retry waits for its answer."
+  if (writes.slice(at + 1).some(shared))
+    return "You have reviewed some of these decisions since, so Retry would undo that. Dismiss this one and review the others anew."
+  return undefined
+}
+
+/** An event still to be delivered, or whose delivery is not known: the engineer can act on it. */
+export const isOutstanding = (state: DecisionEventState): boolean =>
+  state.status === "sending" || state.status === "sent-but-unconfirmed" || state.status === "failed"
+
+/**
+ * What the decision shows of telling its agent: every event still
+ * outstanding, then the latest settled one, whichever write it came from.
+ */
+export const decisionEventsShown = (
+  events: ReadonlyArray<DecisionEventState>,
+  decisionId: EntryId
+): ReadonlyArray<DecisionEventState> => {
+  const mine = events.filter((state) => state.event.decisionId === decisionId)
+  const settled = mine.findLast((state) => !isOutstanding(state))
+  const outstanding = mine.filter(isOutstanding)
+  const latest = mine.at(-1)
+  // A settled event older than an outstanding one says nothing new.
+  return settled !== undefined && latest === settled ? [...outstanding, settled] : outstanding
+}
 
 /** The events the client keeps for one write, and one decision of it when given. */
 export const eventsOf = (
@@ -291,4 +349,28 @@ export const fieldProblems = (
     if (!problems.has(key)) problems.set(key, problem)
   }
   return [...problems.values()]
+}
+
+/**
+ * A key for an inbox item that outlives its grouping: the session's interval
+ * since its previous report. Decisions waiting for a report and the report
+ * that then arrives share it, so a comment and "Tell the agent" begun before
+ * the report stay with them; the session's next decisions get a new one.
+ */
+export const inboxItemKey = (
+  item: Pick<DecisionInboxItem, "sessionId" | "workstreamId" | "decisions">,
+  entries: Iterable<EntryRow>
+): string => {
+  const first = item.decisions[0]?.entry.cursor ?? Infinity
+  let previous: EntryRow | undefined
+  for (const entry of entries)
+    if (
+      entry.body.type === "report" &&
+      entry.workstreamId === item.workstreamId &&
+      entry.session?.id === item.sessionId &&
+      entry.cursor < first &&
+      (previous === undefined || entry.cursor > previous.cursor)
+    )
+      previous = entry
+  return `${item.workstreamId}:${item.sessionId}:after:${previous?.id ?? "start"}`
 }

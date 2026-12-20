@@ -392,6 +392,17 @@ export const CheckerUnconfirmed = meta.story({
 })
 
 CheckerUnconfirmed.test(
+  "says only that it is not known, even with an edit made since",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await userEvent.type(checker.getByRole("textbox", { name: "Rules (optional)" }), "More.")
+    await expect(checker.queryByText("Not saved yet.")).toBeNull()
+    await expect(checker.getByText(/not known whether it was saved/)).toBeVisible()
+  }
+)
+
+CheckerUnconfirmed.test(
   "Retry sends that save again, by its key",
   noSnapshot,
   async ({ args, canvas, userEvent }) => {
@@ -458,5 +469,31 @@ CheckerInApp.test(
       "Cite tests."
     )
     await expect(checker.queryByText("Not saved yet.")).toBeNull()
+  }
+)
+
+const reads = fn(async (): Promise<CheckerSettings> => ({ enabled: true, rules: "From disk." }))
+
+CheckerInApp.test(
+  "reads the settings again on coming back, and keeps the edits made",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { path: "/settings", client: () => ({ checker: { read: reads } }) }
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const checker = () => within(canvas.getByRole("region", { name: "Checker" }))
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1))
+    await userEvent.type(checker().getByRole("textbox", { name: "Rules (optional)" }), " Mine.")
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    await canvas.findByRole("region", { name: "Checker" })
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2))
+    await expect(checker().getByRole("textbox", { name: "Rules (optional)" })).toHaveValue(
+      "From disk. Mine."
+    )
   }
 )
