@@ -54,7 +54,7 @@ const stageOptions = (["backlog", "active", "done"] as const).map((value) => ({
 
 type Field = "title" | "brief" | "links"
 
-/** What is typed in the editor, and which fields the engineer edited. */
+/** What is typed in the editor, and which fields the engineer edited and has not saved. */
 interface Draft {
   readonly touched: ReadonlySet<Field>
   readonly title: string
@@ -72,7 +72,8 @@ const draftOf = (workstream: Workstream): Draft => ({
 /**
  * What a save of the draft sends: only the fields the engineer edited,
  * whatever their values, so that a change the Coordinator made meanwhile to
- * any other field stays.
+ * any other field stays. A field saved and not changed since is no longer
+ * edited (`afterSaved`).
  */
 const fieldsOf = ({ touched, title, brief, links }: Draft): EditFields => ({
   ...(touched.has("title") ? { title: title.trim() } : {}),
@@ -80,19 +81,35 @@ const fieldsOf = ({ touched, title, brief, links }: Draft): EditFields => ({
   ...(touched.has("links") ? { links: linksFromDrafts(links) } : {})
 })
 
-const sameLinks = (a: ReadonlyArray<Link> | undefined, b: ReadonlyArray<Link> | undefined) =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.length === b.length &&
-    a.every(
-      (link, at) =>
-        link.kind === b[at]!.kind && link.target === b[at]!.target && link.label === b[at]!.label
-    ))
+const fields: ReadonlyArray<Field> = ["title", "brief", "links"]
 
-/** Whether two saves send the same thing (the idempotency key aside). */
-const sameFields = (a: EditFields, b: EditFields) =>
-  a.title === b.title && a.brief === b.brief && sameLinks(a.links, b.links)
+const sameLinkDrafts = (a: ReadonlyArray<LinkDraft>, b: ReadonlyArray<LinkDraft>) =>
+  a.length === b.length &&
+  a.every(
+    (link, at) =>
+      link.target === b[at]!.target && link.label === b[at]!.label && link.kind === b[at]!.kind
+  )
+
+/**
+ * Whether a field holds what it held in another draft, as typed: a link row
+ * with no address yet counts, though a save drops it.
+ */
+const sameField = (field: Field, a: Draft, b: Draft) =>
+  field === "links" ? sameLinkDrafts(a.links, b.links) : a[field] === b[field]
+
+/** Whether the editor holds exactly what it held when a save was submitted. */
+const unchangedSince = (now: Draft, submitted: Draft) =>
+  fields.every((field) => sameField(field, now, submitted))
+
+/**
+ * The draft once a save of `submitted` is answered: a field that still holds
+ * what was submitted is no longer the engineer's change, so that the next
+ * Save leaves a change made elsewhere since; one changed since stays.
+ */
+const afterSaved = (now: Draft, submitted: Draft): Draft => ({
+  ...now,
+  touched: new Set([...now.touched].filter((field) => !sameField(field, now, submitted)))
+})
 
 // The select's values: one to detect the kind, and one per kind, prefixed, so
 // that no kind, even one a later version names `detect`, is taken for it.
@@ -164,7 +181,7 @@ function Editor({
 }: {
   readonly draft: Draft
   readonly onChange: (update: (before: Draft) => Draft) => void
-  readonly onSave: (fields: EditFields) => void
+  readonly onSave: (submitted: Draft) => void
   readonly onCancel: () => void
   /** Why Save waits; what is typed stays, and can still be changed. */
   readonly blocked: string | undefined
@@ -186,7 +203,7 @@ function Editor({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (title.trim() === "" || blocked !== undefined) return
-    onSave(fieldsOf(draft))
+    onSave(draft)
   }
   const setLink = (index: number, next: Partial<LinkDraft>) =>
     setLinks((before) => before.map((link, at) => (at === index ? { ...link, ...next } : link)))
@@ -339,23 +356,35 @@ export function WorkstreamDetails({
     setDraft(undefined)
     requestAnimationFrame(() => editButton.current?.focus())
   }
+  // What the editor held when the latest save was submitted, as typed, so
+  // that Retry, which sends that save again, compares with it too.
+  const [submitted, setSubmitted] = useState<{
+    readonly idempotencyKey: string
+    readonly draft: Draft
+  }>()
   // The editor, and everything typed in it, stays until the Coordinator
   // answers its save: a refusal or a lost reply leaves it to correct or retry.
-  // Answered, it closes only if it still holds what was sent: changes made
-  // since, while the save was sent or before Retry, stay for another Save.
-  const closeWhenAnswered = (sent: EditFields) => (outcome: ActionOutcome) => {
-    if (outcome !== "answered" || !editorOpen.current) return
+  // Answered, it closes only if it still holds what was submitted: changes
+  // made since, while the save was sent or before Retry, stay for another
+  // Save, which sends only them.
+  const closeWhenAnswered = (then: Draft | undefined) => (outcome: ActionOutcome) => {
+    if (outcome !== "answered" || !editorOpen.current || then === undefined) return
     const now = typed.current
-    if (now === undefined || sameFields(fieldsOf(now), sent)) close()
-    else setSavedEarlier(true)
+    if (now === undefined || unchangedSince(now, then)) return close()
+    setDraft((before) => (before === undefined ? before : afterSaved(before, then)))
+    setSavedEarlier(true)
   }
   // Retry sends what was first submitted, under its key (decision 0022).
   const lostInput =
     edit.state?.status === "failed" && edit.state.failure.kind === "lost"
       ? edit.state.input
       : undefined
+  const lostDraft =
+    lostInput !== undefined && submitted?.idempotencyKey === lostInput.idempotencyKey
+      ? submitted.draft
+      : undefined
   const changedSinceLost =
-    lostInput !== undefined && draft !== undefined && !sameFields(fieldsOf(draft), lostInput)
+    lostDraft !== undefined && draft !== undefined && !unchangedSince(draft, lostDraft)
   return (
     <section aria-label="About the workstream" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -424,12 +453,13 @@ export function WorkstreamDetails({
             }
             blocked={saveUnavailable}
             onCancel={close}
-            onSave={(fields) => {
-              if (Object.keys(fields).length === 0) return close()
+            onSave={(now) => {
+              const edited = fieldsOf(now)
+              if (Object.keys(edited).length === 0) return close()
               setSavedEarlier(false)
-              void edit
-                .run({ ...fields, idempotencyKey: crypto.randomUUID() })
-                .then(closeWhenAnswered(fields))
+              const idempotencyKey = crypto.randomUUID()
+              setSubmitted({ idempotencyKey, draft: now })
+              void edit.run({ ...edited, idempotencyKey }).then(closeWhenAnswered(now))
             }}
           />
           {savedEarlier ? (
@@ -456,7 +486,7 @@ export function WorkstreamDetails({
             ? undefined
             : () => {
                 setSavedEarlier(false)
-                void edit.retry?.().then(closeWhenAnswered(lostInput))
+                void edit.retry?.().then(closeWhenAnswered(lostDraft))
               }
         }
         retryNote={

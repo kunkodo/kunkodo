@@ -62,17 +62,25 @@ How the desktop app's screens show and change workstreams.
 - **Form limits** follow the protocol: 100,000 UTF-16 code units for notes,
   dispute reasons and briefs, 200 for titles and link labels, 2,048 for link
   targets, and at most 100 links.
-- **An edit sends only the fields the engineer edited** in the editor, whatever
-  their values, never a comparison with the record: a change the Coordinator
-  made meanwhile to any other field stays. The editor, with everything typed in
-  it, stays open until the Coordinator answers the save: after a refusal or a
-  lost reply the engineer corrects the field or retries, and loses nothing. Its
-  fields stay editable while the save is sent. Answered, it closes only if it
-  still holds what was sent; if it was changed meanwhile, or before Retry, it
-  stays open with the newer changes and says the earlier version was saved.
-  Retry always sends exactly what was first submitted, under its key, and says
-  so when the editor has changed since; the newer changes wait for Save, which
-  sends them under a new key.
+- **An edit sends only the fields the engineer edited** in the editor and has
+  not saved yet, whatever their values, never a comparison with the record: a
+  change the Coordinator made meanwhile to any other field stays. This protects
+  only fields the engineer has not edited since their last answered save; a
+  field the engineer edits again is sent as the editor holds it, over any change
+  made elsewhere meanwhile. The editor, with everything typed in it, stays open
+  until the Coordinator answers the save: after a refusal or a lost reply the
+  engineer corrects the field or retries, and loses nothing. Its fields stay
+  editable while the save is sent. When the save is pressed, the editor keeps
+  what it holds as typed, link rows with no address yet included. Answered (at
+  once or after Retry), it closes only if it still holds exactly that; else it
+  stays open with the newer changes and says the earlier version was saved, and
+  each field that still holds what was submitted is no longer counted as edited,
+  so the next Save sends only the fields changed since. Retry always sends
+  exactly what was first submitted, under its key, and says so when the editor
+  has changed since, compared as typed; the newer changes wait for Save, which
+  sends them under a new key. The editor does not take changes made elsewhere
+  into fields the engineer has not edited: it shows them as they were when it
+  opened, and Save leaves them.
 - **Every pending action** keeps its state in the page's memory under its own
   key (a details edit and a stage change per workstream, a review per decision,
   a note per workstream, a membership per session), so leaving and coming back

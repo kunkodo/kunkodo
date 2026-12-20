@@ -1,5 +1,5 @@
 import type { CoordinatorClient } from "@kunkodo/client"
-import { makeLink, StoreError } from "@kunkodo/protocol"
+import { type Link, makeLink, StoreError } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
@@ -526,6 +526,149 @@ EditChangedBeforeRetry.test(
       level: 1
     })
     await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+  }
+)
+
+const linkHeld = holdReplies(["UpdateWorkstream"])
+
+/**
+ * A link added while the previous save was sent, with its label typed and no
+ * address yet: the save answered, the editor stays open with the new row.
+ */
+export const EditLinkAddedWhileSaving = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: linkHeld.intercept }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 3: label" }), "Review notes")
+    linkHeld.release()
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await canvas.findByText(/The earlier version was saved/)
+  }
+})
+
+EditLinkAddedWhileSaving.test(
+  "keeps the half-entered link, and Save sends it once it has an address",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Link 3: label" })).toHaveValue("Review notes")
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Link 3: address or path" }),
+      "docs/review.md"
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    const links = await canvas.findByRole("list", { name: "Links" })
+    await within(links).findByText("Review notes")
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+  }
+)
+
+const renameElsewhere = (
+  loaded: Parameters<typeof loadedApp>[0],
+  fields: { readonly title?: string; readonly links?: ReadonlyArray<Link> }
+) =>
+  loadedApp(loaded).coordinator.append({
+    type: "workstream",
+    workstream: { ...coreWorkstream, ...fields, updatedAt: now + 60_000 }
+  })
+
+Editing.test(
+  "after a title save, a later Save of the brief leaves a rename made elsewhere",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: at({ intercept: editHeld.intercept }) }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(titleBox(canvas), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    editHeld.release()
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { title: "Renamed elsewhere" })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+  }
+)
+
+Editing.test(
+  "after a link save, a later Save of the brief leaves links changed elsewhere",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: at({ intercept: editHeld.intercept }) }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    editHeld.release()
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { links: [makeLink({ target: "docs/elsewhere.md" })] })
+    const links = () => canvas.getByRole("list", { name: "Links" })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(within(links()).getByText("docs/elsewhere.md")).toBeInTheDocument()
+    await expect(within(links()).getAllByRole("listitem")).toHaveLength(1)
+  }
+)
+
+Editing.test(
+  "after Retry saves the title, a later Save of the brief leaves a rename made elsewhere",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ intercept: loseReplies(["UpdateWorkstream"]) })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    await userEvent.type(titleBox(canvas), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(canvas.getByRole("textbox", { name: "Brief" }), " More.")
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByText(/The earlier version was saved/)
+    renameElsewhere(loaded, { title: "Renamed elsewhere" })
+    await canvas.findByRole("heading", { name: "Renamed elsewhere", level: 1 })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText(/Agents write through the Agent Manager's MCP server\. More\./)
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed elsewhere")
+  }
+)
+
+Editing.test(
+  "Retry keeps a link added since with only its label, and says it waits for Save",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({ intercept: loseReplies(["UpdateWorkstream"]) })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.click(canvas.getByRole("button", { name: "Add link" }))
+    const label = canvas.getByRole("textbox", { name: "Link 3: label" })
+    await userEvent.type(label, "Review notes")
+    await canvas.findByText(/Retry sends the version you saved/)
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await expect(canvas.getByRole("textbox", { name: "Link 3: label" })).toHaveValue("Review notes")
   }
 )
 
