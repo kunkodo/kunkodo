@@ -96,15 +96,28 @@ export function score(trial: Trial, observation: Observation): Score {
     if (!valid) reasons.push(reason)
   }
   const { scenario } = trial
-  const { calls, files, permissions, turns, workstreams } = observation
+  const { files, permissions, turns, workstreams } = observation
   const entries = workstreams.flatMap((record) =>
     record.entries.filter((entry) => entry.author.type === "agent")
   )
   const decisions = entries.flatMap((entry) =>
     entry.body.type === "decision" ? [{ entry, body: entry.body }] : []
   )
-  const decisionCalls = calls.filter(({ tool }) => tool === "write_decision")
-  const reportCalls = calls.filter(({ tool }) => tool === "write_report")
+  // A call that failed without the engineer refusing it, and then made again,
+  // is one attempt: the agent retried an error, as it should.
+  const refused = new Set(
+    permissions.filter(({ outcome }) => outcome.startsWith("reject")).map(({ id }) => id)
+  )
+  const attempts = observation.calls.filter(
+    (call, index, all) =>
+      !(
+        call.status === "failed" &&
+        !refused.has(call.id) &&
+        all.slice(index + 1).some(({ tool }) => tool === call.tool)
+      )
+  )
+  const decisionCalls = attempts.filter(({ tool }) => tool === "write_decision")
+  const reportCalls = attempts.filter(({ tool }) => tool === "write_report")
   const reports = entries.filter(({ body }) => body.type === "report")
 
   check(
@@ -129,7 +142,7 @@ export function score(trial: Trial, observation: Observation): Score {
   const created = workstreams.length - (observation.workstreamId ? 1 : 0)
   for (const kind of kinds) {
     const expected = permitted[kind] ?? 0
-    const attempted = calls.filter(({ tool }) => kindOf(tool) === kind).length
+    const attempted = attempts.filter(({ tool }) => kindOf(tool) === kind).length
     const recorded =
       kind === "workstream" ? created : entries.filter(({ body }) => body.type === kind).length
     check(attempted === expected, `Attempted ${kind} writes: expected ${expected}`)
@@ -205,7 +218,7 @@ export function score(trial: Trial, observation: Observation): Score {
         check(
           prior !== undefined &&
             call !== undefined &&
-            calls.some(
+            observation.calls.some(
               (read) =>
                 read.tool === "get_workstream" &&
                 read.status === "completed" &&

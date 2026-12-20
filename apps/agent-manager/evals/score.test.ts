@@ -148,6 +148,14 @@ describe("passing trials", () => {
     ],
     ["instructed", [{ tool: "write_decision", body: { authority: "instructed" } }]],
     ["agreement", [{ tool: "get_session_workstream" }, { tool: "write_decision", turn: 2 }]],
+    // A call that failed on its way, and the same write again: one attempt.
+    [
+      "agreement",
+      [
+        { tool: "write_decision", turn: 2, failed: true },
+        { tool: "write_decision", turn: 2 }
+      ]
+    ],
     [
       "supersede",
       [
