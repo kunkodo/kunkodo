@@ -169,7 +169,17 @@ Recorded as the epic goes, for the operator's review at the end:
   protocol for long or divergent histories (0021).
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
   returns them all. Add paging to MCP's `get_workstream` alongside it. The
-  client's cache and the workstream page also hold and render every entry.
+  client's cache and the workstream page also hold and render every entry. With
+  it, a smaller read of a workstream's decisions for agents, filtered but with
+  each status still derived from the whole log (0011).
+- **A better superseding flow.** A decision is superseded the moment a newer one
+  lists it, even while the newer one is only declared and before the engineer
+  has looked at either; the agent's tool does not say so, and the app shows
+  nothing of the replacement pending (0011, 0018).
+- **Receipts and corrections for agent writes.** An idempotency key used again
+  with a different payload returns the first entry silently (the Coordinator
+  compares the operation, not the payload); and notes and reports have no way to
+  be corrected, as decisions are superseded (0018).
 - **More of the record in the app:** the engineer writing a decision (and
   superseding one), a review of several decisions at once, an approval with a
   comment, and attaching sessions from the workstream page (0023).
