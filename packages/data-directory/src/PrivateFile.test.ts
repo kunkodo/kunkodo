@@ -51,4 +51,23 @@ describe("private files", () => {
       assert.deepInclude(refused, { _tag: "PrivateFileError", problem: "unreadable" })
     }).pipe(Effect.provide(NodeServices.layer))
   )
+
+  it.effect("refuses more than it reads, and leaves no draft behind a failure", () =>
+    Effect.gen(function* () {
+      const directory = yield* newDirectory
+      const fs = yield* FileSystem.FileSystem
+      const tooLarge = yield* writePrivateFile(
+        directory,
+        "big.json",
+        "x".repeat(1024 * 1024 + 1)
+      ).pipe(Effect.flip)
+      assert.deepInclude(tooLarge, { _tag: "PrivateFileError", problem: "too_large" })
+      assert.isFalse(yield* fs.exists(join(directory, "big.json")))
+      // A directory in the file's place: the move fails after the draft is written.
+      yield* fs.makeDirectory(join(directory, "taken.json", "inside"), { recursive: true })
+      const refused = yield* writePrivateFile(directory, "taken.json", "text").pipe(Effect.flip)
+      assert.deepInclude(refused, { _tag: "PrivateFileError", problem: "unwritable" })
+      assert.isFalse(yield* fs.exists(join(directory, "taken.json.new")))
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
 })

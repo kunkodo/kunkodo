@@ -85,7 +85,8 @@ export const readPrivateFile = Effect.fn("readPrivateFile")(function* (path: str
 /**
  * Writes a private file whole, with mode 0600, in a private directory: beside
  * it first, then moved into place, so a reader sees the old text or the new.
- * One writer at a time per file: the caller sees to that.
+ * Text longer than a private file is read whole is refused; a draft left by a
+ * failure is removed. One writer at a time per file: the caller sees to that.
  */
 export const writePrivateFile = Effect.fn("writePrivateFile")(function* (
   directory: string,
@@ -94,6 +95,9 @@ export const writePrivateFile = Effect.fn("writePrivateFile")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem
   const path = join(directory, name)
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    return yield* new PrivateFileError({ path, problem: "too_large" })
+  }
   const unwritable = (cause: unknown) =>
     new PrivateFileError({ path, problem: "unwritable", cause })
   yield* ensurePrivateDirectory(directory).pipe(Effect.mapError(unwritable))
@@ -102,5 +106,11 @@ export const writePrivateFile = Effect.fn("writePrivateFile")(function* (
     yield* fs.remove(draft, { force: true })
     yield* fs.writeFileString(draft, text, { flag: "wx", mode: privateFile })
     yield* fs.rename(draft, path)
-  }).pipe(Effect.mapError(unwritable))
+  }).pipe(
+    Effect.tapError(() =>
+      // Best effort: the failure that matters is the write's.
+      fs.remove(draft, { force: true }).pipe(Effect.ignore({ log: true }))
+    ),
+    Effect.mapError(unwritable)
+  )
 })
