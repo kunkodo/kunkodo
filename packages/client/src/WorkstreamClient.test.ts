@@ -924,7 +924,7 @@ describe("decision writes", () => {
               idempotencyKey: "invalid",
               choice: "",
               rationale: "",
-              links: [{ target: "" }]
+              links: [{ kind: "url", target: "" }]
             })
           )
         )

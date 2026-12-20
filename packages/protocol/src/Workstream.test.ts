@@ -329,7 +329,7 @@ describe("Workstream schemas", () => {
       yield* assertRoundTrip(Entry, { ...entry, body: fromLater })
       yield* assertRejected(CheckEntryInput, fromLater)
 
-      // Exercise the same fallback used by Coordinator 0.2 readers on a
+      // Exercise the same fallback used by Coordinator 0.3 readers on a
       // check emitted by the new schema.
       const OlderEntry = Schema.Struct({
         ...Entry.fields,
