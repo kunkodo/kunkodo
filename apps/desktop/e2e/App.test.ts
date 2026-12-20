@@ -752,7 +752,7 @@ e2e(
         await page.getByRole("option", { name: "Done", exact: true }).click()
         await stage.getByText("Done", { exact: true }).waitFor()
         await main.getByText("Saving stage…", { exact: true }).waitFor({ state: "hidden" })
-        const done = sidebar.getByRole("button", { name: "Show done (1)" })
+        const done = sidebar.getByRole("button", { name: "Done (1)", exact: true })
         await done.waitFor()
         assert.strictEqual(await done.getAttribute("aria-expanded"), "false")
         assert.strictEqual(
@@ -760,7 +760,7 @@ e2e(
           0
         )
         await done.click()
-        await sidebar.getByRole("button", { name: "Hide done (1)" }).waitFor()
+        await done.and(page.locator('[aria-expanded="true"]')).waitFor()
         await sidebar.getByRole("link", { name: "Acceptance workstream" }).waitFor()
       })
       assert.strictEqual(

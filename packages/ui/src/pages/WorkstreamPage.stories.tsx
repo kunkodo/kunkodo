@@ -720,7 +720,7 @@ export const StageChanged = meta.story({
   async play({ canvas, userEvent }) {
     await heading(canvas)
     await chooseStage(canvas, userEvent, "Done")
-    await canvas.findByRole("button", { name: "Show done (3)" })
+    await canvas.findByRole("button", { name: "Done (3)" })
     await waitFor(() => expect(canvas.queryByText("Saving stage…")).toBeNull())
   }
 })
@@ -738,7 +738,7 @@ StageChanged.test(
     await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
     const sidebar = within(canvas.getByRole("complementary", { name: "Projects and sessions" }))
     await expect(sidebar.queryByRole("link", { name: coreWorkstream.title })).toBeNull()
-    await userEvent.click(sidebar.getByRole("button", { name: "Show done (3)" }))
+    await userEvent.click(sidebar.getByRole("button", { name: "Done (3)" }))
     await expect(sidebar.getByRole("link", { name: coreWorkstream.title })).toBeVisible()
   }
 )
@@ -749,7 +749,7 @@ Loaded.test(
   async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Active (2)" }))
     await userEvent.click(canvas.getByRole("button", { name: "Backlog (2)" }))
-    await userEvent.click(canvas.getByRole("button", { name: "Show done (2)" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Done (2)" }))
     await userEvent.click(canvas.getByRole("link", { name: "Agent Manager core" }))
     await canvas.findByRole("heading", { name: "Agent Manager core", level: 1 })
     for (const label of ["Active (2)", "Backlog (2)"]) {
@@ -758,7 +758,7 @@ Loaded.test(
         "false"
       )
     }
-    await expect(canvas.getByRole("button", { name: "Hide done (2)" })).toHaveAttribute(
+    await expect(canvas.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
       "aria-expanded",
       "true"
     )
@@ -1181,7 +1181,7 @@ Editing.test(
       type: "workstream",
       workstream: { ...coreWorkstream, stage: "done", updatedAt: now + 1 }
     })
-    await canvas.findByRole("button", { name: "Show done (3)" })
+    await canvas.findByRole("button", { name: "Done (3)" })
     const title = canvas.getByRole("textbox", { name: "Title" })
     await userEvent.clear(title)
     await userEvent.type(title, "Coordinator core")

@@ -246,23 +246,22 @@ Workstreams.test(
 export const DoneWorkstreamsShown = meta.story({
   args: { workstreams: { groups: byStage, ready: true } },
   async play({ canvas, userEvent }) {
-    await userEvent.click(canvas.getByRole("button", { name: "Show done (2)" }))
-    await canvas.findByRole("button", { name: "Hide done (2)" })
+    const done = canvas.getByRole("button", { name: "Done (2)" })
+    await expect(done).toHaveAttribute("aria-expanded", "false")
+    await userEvent.click(done)
+    await expect(done).toHaveAttribute("aria-expanded", "true")
     await expect(canvas.getByRole("link", { name: "Agent Manager core" })).toBeInTheDocument()
   }
 })
 
 DoneWorkstreamsShown.test(
-  "Hide done folds the list again",
+  "Done folds the list again",
   noSnapshot,
   async ({ canvas, userEvent }) => {
-    const toggle = canvas.getByRole("button", { name: "Hide done (2)" })
+    const toggle = canvas.getByRole("button", { name: "Done (2)" })
     await expect(toggle).toHaveAttribute("aria-expanded", "true")
     await userEvent.click(toggle)
-    await expect(canvas.getByRole("button", { name: "Show done (2)" })).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    )
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
     await expect(canvas.queryByRole("link", { name: "Agent Manager core" })).toBeNull()
   }
 )
@@ -408,8 +407,8 @@ WorkstreamsInProject.test(
     await expect(canvas.getByRole("link", { name: "Workstream Coordinator core" })).toBeVisible()
     await expect(canvas.getByRole("link", { name: "Desktop packaging" })).toBeVisible()
     await expect(canvas.queryByRole("heading", { name: /^Backlog/ })).toBeNull()
-    await userEvent.click(canvas.getByRole("button", { name: "Show done (1)" }))
-    await expect(canvas.getByRole("button", { name: "Hide done (1)" })).toHaveAttribute(
+    await userEvent.click(canvas.getByRole("button", { name: "Done (1)" }))
+    await expect(canvas.getByRole("button", { name: "Done (1)" })).toHaveAttribute(
       "aria-expanded",
       "true"
     )
@@ -424,7 +423,7 @@ WorkstreamsInProject.test(
       "aria-expanded",
       "false"
     )
-    await expect(canvas.getByRole("button", { name: "Hide done (2)" })).toHaveAttribute(
+    await expect(canvas.getByRole("button", { name: "Done (2)" })).toHaveAttribute(
       "aria-expanded",
       "true"
     )

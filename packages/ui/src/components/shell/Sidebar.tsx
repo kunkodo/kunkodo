@@ -204,7 +204,6 @@ function WorkstreamStageSection({
 }: SidebarWorkstreams["groups"][number] & { readonly stale: boolean }) {
   const [expanded, setExpanded] = useDraft(`sidebar:workstreams:${stage}`, stage !== "done")
   const listId = useId()
-  const label = stage === "done" ? (expanded ? "Hide done" : "Show done") : stageLabel(stage)
   return (
     <div className="flex flex-col gap-px">
       <h3>
@@ -218,7 +217,7 @@ function WorkstreamStageSection({
           onClick={() => setExpanded((open) => !open)}
         >
           <ChevronRight aria-hidden className="size-3 group-aria-expanded:rotate-90" />
-          {label} ({workstreams.length})
+          {stageLabel(stage)} ({workstreams.length})
         </Button>
       </h3>
       <ul id={listId} hidden={!expanded} className="space-y-px">

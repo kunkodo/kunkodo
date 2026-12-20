@@ -21,9 +21,13 @@ links:
 ## Choice
 
 Each sidebar stage heading discloses its workstream list. Active and Backlog
-open by default, and Done starts folded. Done's heading says “Show done” or
-“Hide done.” Each count reflects the selected project. Folds stay in app memory
-across navigation and filter changes, for as long as the app is open.
+open by default, and Done starts folded. Every heading reads the same way, the
+stage and its count, such as “Done (3)”: its chevron shows whether it is open,
+and it says so to assistive technology (`aria-expanded`). Done first said “Show
+done” or “Hide done,” from a review comment made while it was the only stage
+that folded; once every stage folded, that read as inconsistent. Each count
+reflects the selected project. Folds stay in app memory across navigation and
+filter changes, for as long as the app is open.
 
 The existing-workstream picker sits under its radio in New Session, using the
 same indent as the optional title field. Superseded decisions use muted text
