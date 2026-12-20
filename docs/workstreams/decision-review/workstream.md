@@ -158,6 +158,18 @@ Settled with the operator during the epic:
 
 ## Left to later epics
 
+- **A "capturing" state for a session:** after a turn that wrote decisions, the
+  snapshot is taken under the session's lock, so the session shows running and a
+  prompt, cancel or close waits until it is captured (up to the snapshot's 30 s
+  cap). Releasing the lock needs a state of its own across dispatch, cancel,
+  failure and recovery (0028).
+- **Late decisions:** a decision recorded after its turn was captured is checked
+  with the next checked turn, against that turn's diff and tool calls, which may
+  not contain its work, so its result can read unsupported; if the session runs
+  no further turn, it is never checked; and the inbox shows it under its own
+  turn rather than under the check that covered it (0028).
+- **A defect inside a checker's start** stops the checker worker until the Agent
+  Manager restarts, with no notice; typed errors are retried or told (0028).
 - **Flagging a decision after the fact:** a person setting `needsReview` on a
   decision that already exists, with the same kind of entry the checker writes.
   For one engineer, a dispute does the same job (0001).
