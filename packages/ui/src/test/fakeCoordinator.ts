@@ -71,6 +71,7 @@ export interface FakeCoordinatorOptions {
 }
 
 const engineer = { type: "person", name: "Engineer" } as const
+const offline = () => new StoreError({ message: "offline" })
 
 /** An in-memory Coordinator's change log, and the client RPC group's answers from it. */
 export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
@@ -82,6 +83,14 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
   let ids = 1000
   // Unreachable: the feeds stay as they were, never live, until it is back.
   let unreachable = options.connection !== undefined && options.connection.status !== "live"
+  // Whether a feed has tried to read since the Coordinator went, and who waits for one.
+  let triedWhileAway = false
+  const awaitingTry = new Set<() => void>()
+  const tried = () => {
+    triedWhileAway = true
+    for (const wake of awaitingTry) wake()
+    awaitingTry.clear()
+  }
   const at = () => now + log.length * 1000
 
   const append = (change: Change) => {
@@ -204,10 +213,12 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
           })
         })
       ),
+    // While it is gone, every read fails, as a dropped socket does, so that
+    // the feeds back off and try again until it is back.
     ReadChanges: ({ afterCursor = 0, limit }) =>
       Effect.suspend(() =>
         unreachable
-          ? Effect.never
+          ? Effect.andThen(Effect.sync(tried), Effect.fail(offline()))
           : Effect.succeed({
               headCursor: log.length,
               changes: log.slice(afterCursor, afterCursor + limit)
@@ -216,7 +227,7 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
     Changes: ({ afterCursor = 0 }) =>
       Stream.callback<ChangeEnvelope, StoreError>((queue) =>
         unreachable
-          ? Effect.void
+          ? Effect.andThen(Effect.sync(tried), Effect.fail(offline()))
           : Effect.acquireRelease(
               Effect.sync(() => {
                 for (const envelope of log.slice(afterCursor)) Queue.offerUnsafe(queue, envelope)
@@ -230,8 +241,7 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
       )
   }
   const dropFeeds = () => {
-    for (const listener of listeners)
-      Queue.failCauseUnsafe(listener, Cause.fail(new StoreError({ message: "offline" })))
+    for (const listener of listeners) Queue.failCauseUnsafe(listener, Cause.fail(offline()))
     listeners.clear()
   }
   const all: Handlers = { ...handlers, ...options.handlers }
@@ -244,11 +254,19 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
     handlers: all,
     /** Appends a change as another client or an agent would, such as an agent's entry. */
     append,
-    /** The Coordinator goes: every feed fails, and none reconnects until it is back. */
+    /** The Coordinator goes: every feed fails, and every read fails until it is back. */
     goAway: () => {
       unreachable = true
+      triedWhileAway = false
       dropFeeds()
     },
+    /** Settles once a feed has tried to read again since the Coordinator went. */
+    triedWhileAway: () =>
+      triedWhileAway
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            awaitingTry.add(resolve)
+          }),
     /** The Coordinator is back: the feeds reconnect at their next try. */
     comeBack: () => {
       unreachable = false
@@ -292,6 +310,8 @@ export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
       server.goAway()
       connection.set({ status: "retrying" })
     },
+    /** Settles once a feed has retried while the Coordinator was gone. */
+    retriedWhileAway: server.triedWhileAway,
     /** It comes back: connected, and the feeds catch up at their next try. */
     regainConnection: () => {
       server.comeBack()

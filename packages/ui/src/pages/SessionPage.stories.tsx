@@ -630,11 +630,18 @@ InWorkstreamWhileCoordinatorUnavailable.test(
     await expect(bar.queryByText("None")).toBeNull()
     for (const name of ["Move…", "Detach"])
       await expect(bar.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true")
+    // A feed retries during the outage, and recovers at a later try.
+    await loadedApp(loaded).coordinator.retriedWhileAway()
     loadedApp(loaded).coordinator.regainConnection()
     await waitFor(() => expect(bar.queryByText(/as last read/)).toBeNull(), { timeout: 5000 })
-    await expect(bar.getByRole("button", { name: "Detach" })).not.toHaveAttribute(
-      "aria-disabled",
-      "true"
+    // Changes wait until every feed has caught up, each at its own next try.
+    await waitFor(
+      () =>
+        expect(bar.getByRole("button", { name: "Detach" })).not.toHaveAttribute(
+          "aria-disabled",
+          "true"
+        ),
+      { timeout: 5000 }
     )
   }
 )
