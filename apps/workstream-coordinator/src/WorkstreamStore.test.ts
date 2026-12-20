@@ -53,7 +53,7 @@ const changeTypes = (changes: ReadonlyArray<{ readonly change: Change }>) =>
   changes.map(({ change }) => change.type)
 
 for (const [name, client] of dialects) {
-  layer(storesOn(client), { buildPerTest: true, timeout: 30_000 })(name, (it) => {
+  layer(storesOn(client), { buildPerTest: true })(name, (it) => {
     it.effect("creates and edits workstreams, each change in the log with no gap", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore
@@ -442,7 +442,7 @@ for (const [name, client] of dialects) {
     Layer.provideMerge(Layer.effectDiscard(runMigrations)),
     Layer.provideMerge(client)
   )
-  layer(counted, { buildPerTest: true, timeout: 30_000 })(`${name}, waking the feed`, (it) => {
+  layer(counted, { buildPerTest: true })(`${name}, waking the feed`, (it) => {
     it.effect("wakes the feed after each commit, a retry's too, and not after a rollback", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore

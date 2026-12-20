@@ -25,7 +25,7 @@ const from = (after: number, to: number) =>
   Array.from({ length: to - after }, (_, i) => after + 1 + i)
 
 for (const [name, client] of dialects) {
-  layer(storesOn(client), { buildPerTest: true, timeout: 30_000 })(name, (it) => {
+  layer(storesOn(client), { buildPerTest: true })(name, (it) => {
     it.effect(
       "replays and goes on live, with no gap and no duplicate, for every subscriber",
       () =>

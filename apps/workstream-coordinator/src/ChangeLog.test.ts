@@ -44,7 +44,7 @@ let keys = 0
 const key = () => ({ scope: { client: true }, key: `log-${++keys}` }) as const
 
 for (const [name, client] of dialects) {
-  layer(storesOn(client), { buildPerTest: true, timeout: 30_000 })(name, (it) => {
+  layer(storesOn(client), { buildPerTest: true })(name, (it) => {
     it.effect(
       "ends a page before its UTF-8 bytes pass the limit, and reads it with its head",
       () =>

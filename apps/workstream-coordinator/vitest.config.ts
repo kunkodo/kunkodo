@@ -5,10 +5,10 @@ export default defineProject({
     name: "workstream-coordinator",
     include: ["src/**/*.test.ts"],
     // The store tests build SQLite and PGlite afresh in each test
-    // (`layer(…, { buildPerTest: true })`). With buildPerTest, @effect/vitest
-    // applies the block's `timeout` to its hooks only, not to each test's
-    // build, so PGlite's start counts against the test's own timeout: give it
-    // the 30 seconds the blocks ask for. Starting PGlite takes over 5 seconds
+    // (`layer(…, { buildPerTest: true })`), so PGlite's start counts against
+    // each test's own timeout. A block's `timeout` cannot give it longer: with
+    // buildPerTest, @effect/vitest returns before it registers the hooks that
+    // use it, so it has no effect at all. Starting PGlite takes over 5 seconds
     // when the machine is busy, as in the full `pnpm test` run.
     testTimeout: 30_000
   }

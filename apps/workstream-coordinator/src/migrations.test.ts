@@ -9,7 +9,7 @@ const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.
 
 // The same migrations, on both of the Coordinator's dialects.
 for (const [name, client] of dialects) {
-  layer(client, { buildPerTest: true, timeout: 30_000 })(name, (it) => {
+  layer(client, { buildPerTest: true })(name, (it) => {
     it.effect("applies every migration once", () =>
       Effect.gen(function* () {
         assert.deepStrictEqual(yield* runMigrations, [[1, "workstreams"]])
