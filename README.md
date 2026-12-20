@@ -23,7 +23,7 @@ other parts are scaffolds. The design is in
 
 Requirements:
 
-- Node `>=24.23` (`.node-version` says 24). Install it however you like.
+- Node `>=24.23` (`.node-version` pins 24.24.0). Install it however you like.
 - pnpm `12.29.0`, the version in `packageManager`.
 
 Commands, from the repository root:

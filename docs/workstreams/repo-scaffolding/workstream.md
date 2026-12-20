@@ -43,6 +43,8 @@ Settled so far:
 - **No UI spike in epic 0:** 0027, approved in 0028.
 - **Effect diagnostics** through `@effect/tsgo`, replacing 0025's
   language-service line: 0029, approved in 0030.
+- **Node pin.** `.node-version` pins an exact release, replacing 0025's
+  `.node-version` line: 0001 in [dev-environment](../dev-environment/).
 - **Scaffold.** The repository matches 0025: every app and package typechecks,
   lints, tests and builds, and CI runs on Node 24 and 26.
 
