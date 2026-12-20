@@ -134,7 +134,14 @@ export function tellAgentOffer(
   subscriptions: readonly Subscription[],
   through: number | undefined,
   sampledHead?: number
-): { readonly offered: boolean; readonly note?: string } | undefined {
+):
+  | {
+      readonly offered: boolean
+      /** How many sessions are told: every one that follows a decision, whoever wrote it. */
+      readonly sessions?: number
+      readonly note?: string
+    }
+  | undefined {
   // A session's decision and its automatic subscription are consecutive
   // changes in one transaction. At the entry cursor itself, a head read made
   // after observing the entry distinguishes a missing row from its next change.
@@ -148,7 +155,7 @@ export function tellAgentOffer(
   )
     return undefined
 
-  let offered = false
+  const told = new Set<string>()
   let closed = 0
   let checker = 0
   for (const decision of decisions) {
@@ -159,7 +166,10 @@ export function tellAgentOffer(
         target.decisionId === decision.id &&
         target.workstreamId === decision.workstreamId
     )
-    if (follows.some(({ ended }) => ended === undefined)) offered = true
+    const live = follows.filter(({ ended }) => ended === undefined)
+    for (const { subscriber } of live)
+      if (subscriber.type === "session") told.add(subscriber.sessionId)
+    if (live.length > 0) continue
     else if (follows.some(({ ended }) => ended?.reason === "session_closed")) closed++
     else if (follows.some(({ ended }) => ended?.reason === "checker")) checker++
   }
@@ -175,7 +185,11 @@ export function tellAgentOffer(
         ? "A checker wrote it, so no agent is told."
         : `A checker wrote ${checker} of these: no agent is told of those.`
   ].filter((note) => note !== undefined)
-  return { offered, ...(notes.length === 0 ? {} : { note: notes.join(" ") }) }
+  return {
+    offered: told.size > 0,
+    ...(told.size > 0 ? { sessions: told.size } : {}),
+    ...(notes.length === 0 ? {} : { note: notes.join(" ") })
+  }
 }
 
 export const eventLine = (delivery: EventDelivery): string => {

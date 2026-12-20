@@ -65,10 +65,14 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     state.set({ ...state.view.getSnapshot(), status: "loading" })
     void listIntegrations(read.signal).then(
       (snapshot) => {
-        if (currentRead === read) state.set({ snapshot, status: "ready" })
+        if (currentRead !== read) return
+        currentRead = undefined
+        state.set({ snapshot, status: "ready" })
       },
       () => {
-        if (currentRead === read) state.set({ ...state.view.getSnapshot(), status: "failed" })
+        if (currentRead !== read) return
+        currentRead = undefined
+        state.set({ ...state.view.getSnapshot(), status: "failed" })
       }
     )
   }
@@ -121,7 +125,8 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         if (readers.size === 0) unwatch = reconnect?.subscribe(refresh)
         const reader = {}
         readers.add(reader)
-        refresh()
+        // Views opened together share the read under way.
+        if (currentRead === undefined) refresh()
         return () => {
           if (readers.delete(reader) && readers.size === 0) {
             unwatch?.()
@@ -130,6 +135,8 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
           }
         }
       },
+      /** Reads the list again, in place of any read under way, while a view is open. */
+      refreshIntegrations: () => refresh(),
       setForgeToken({ provider, host, token }: SetToken) {
         const input = { provider, host, token }
         return changeToken(input, "set-token", (rpc) =>

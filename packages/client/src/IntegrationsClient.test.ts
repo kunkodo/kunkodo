@@ -205,3 +205,40 @@ it.effect("times out each token mutation without keeping the host busy or retryi
     assert.strictEqual(sends, 2)
   })
 )
+
+it.effect("shares one read among views opened together, and refreshes on request", () =>
+  Effect.gen(function* () {
+    const epoch = store(0)
+    const hold = yield* Deferred.make<void>()
+    let calls = 0
+    const client = yield* fakeCoordinator(
+      coordinatorLog(),
+      {
+        ListIntegrations: () =>
+          Effect.gen(function* () {
+            calls++
+            yield* Deferred.await(hold)
+            return listed({ ...integration, lastPolledAt: calls })
+          })
+      },
+      undefined,
+      undefined,
+      epoch.view
+    )
+    const first = client.openIntegrations()
+    const second = client.openIntegrations()
+    yield* until(() => calls === 1)
+    yield* Deferred.succeed(hold, undefined)
+    yield* until(() => client.integrations.getSnapshot().status === "ready")
+    assert.strictEqual(calls, 1)
+    client.refreshIntegrations()
+    yield* until(
+      () => client.integrations.getSnapshot().snapshot?.integrations[0]?.lastPolledAt === 2
+    )
+    first()
+    second()
+    // With no view open, nothing is read.
+    client.refreshIntegrations()
+    assert.strictEqual(calls, 2)
+  })
+)

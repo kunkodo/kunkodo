@@ -2174,12 +2174,20 @@ type ReadChanges = (input: {
   readonly limit: number
 }) => Effect.Effect<unknown, unknown>
 
+/** How many reads of the log's head the latest render's Coordinator was asked. */
+let headReadCount = 0
+
 /** Reads of the log's head after a cursor that `answer` decides; the feeds' own reads as usual. */
 const headReads =
   (answer: (read: ReadChanges) => ReadChanges) =>
   (rpc: Coordinator): Partial<Coordinator> => {
     const read: ReadChanges = (input) => rpc.ReadChanges(input)
-    const head = answer(read)
+    const answered = answer(read)
+    headReadCount = 0
+    const head: ReadChanges = (input) => {
+      headReadCount++
+      return answered(input)
+    }
     return {
       ReadChanges: ((input: Parameters<ReadChanges>[0]) =>
         input.afterCursor === undefined || input.afterCursor === 0
@@ -2350,5 +2358,84 @@ ForgeLinksRead.test(
       "href",
       "/settings"
     )
+  }
+)
+
+ReviewWaitingForSubscriptions.test(
+  "says why the review waits, on the page and not only in a tooltip",
+  noSnapshot,
+  async ({ canvasElement }) => {
+    const fresh = decision(canvasElement, 40)
+    const reason = fresh.getByText(
+      "Waiting for the Workstream Coordinator's subscriptions to catch up."
+    )
+    await expect(reason).toBeVisible()
+    await expect(reason).toHaveAttribute("role", "status")
+  }
+)
+
+ReviewHeadReadFailed.test(
+  "asks the log's head again at once when the Coordinator's connection comes back",
+  noSnapshot,
+  async ({ canvasElement, loaded }) => {
+    const fresh = decision(canvasElement, 40)
+    await expect(fresh.getByText(subscriptionsUnchecked)).toBeVisible()
+    // The second try comes after a wait, and the third after a longer one.
+    await waitFor(() => expect(headReadCount).toBe(2), { timeout: 5000 })
+    const { coordinator } = loadedApp(loaded)
+    coordinator.setConnection({ status: "retrying" })
+    coordinator.setConnection({ status: "live" })
+    await waitFor(() => expect(headReadCount).toBe(3), { timeout: 1000 })
+  }
+)
+
+// Session 9 follows decision 2 too, set to by the engineer: both are told.
+const twoFollowers = at({
+  subscriptions: [
+    {
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000051"),
+      subscriber: { type: "session", sessionId: sessionId(1) },
+      target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+      createdBy: { type: "agent", name: "Codex" },
+      createdAt: now - 3_000_000
+    },
+    {
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000052"),
+      subscriber: { type: "session", sessionId: sessionId(9) },
+      target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+      createdBy: { type: "person", name: "Engineer" },
+      createdAt: now - 2_000_000
+    }
+  ]
+})
+
+/**
+ * Disputing a decision two sessions follow, its author's and one the engineer
+ * set to follow it: "Tell the agent" says both are told.
+ */
+export const DisputeToEveryFollower = meta.story({
+  ...appStory,
+  parameters: { app: twoFollowers },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Review…" }))
+    await declared.findByText(/^Each of the 2 sessions that follow the decision is told/)
+  }
+})
+
+DisputeToEveryFollower.test(
+  "tells every session that follows the decision",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() =>
+      expect(declared.getAllByText("Your dispute: The agent was told.")).toHaveLength(2)
+    )
+    const told = [...loadedApp(loaded).client.coordinator.events.values()].map(
+      ({ sessionId: id }) => id
+    )
+    await expect(told.toSorted()).toEqual([sessionId(1), sessionId(9)].toSorted())
   }
 )

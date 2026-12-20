@@ -2,7 +2,7 @@ import type { DecisionWriteState, EntryRow, EventRow } from "@kunkodo/client"
 import type { EntryId, WorkstreamId } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "@tanstack/react-db"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import {
@@ -52,8 +52,13 @@ export function useTellAgentOffer(decisions: readonly EntryRow[]): {
   const { status, position } = useStore(subscriptionState)
   const through = status === "live" ? (position?.last.cursor ?? 0) : undefined
   const atTip = decisions.find(({ cursor, session }) => session !== undefined && cursor === through)
+  const queryClient = useQueryClient()
+  const queryKey = useMemo(
+    () => ["decision-subscription-head", atTip?.id, atTip?.cursor] as const,
+    [atTip?.id, atTip?.cursor]
+  )
   const head = useQuery({
-    queryKey: ["decision-subscription-head", atTip?.id, atTip?.cursor],
+    queryKey,
     enabled: atTip !== undefined,
     queryFn: ({ signal }) =>
       readChangeHead(
@@ -64,11 +69,13 @@ export function useTellAgentOffer(decisions: readonly EntryRow[]): {
     retry: true,
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000)
   })
-  const { refetch } = head
+  // Back from an outage, the read starts over at once: its failures and the
+  // wait before its next try are dropped.
+  const waitingForHead = atTip !== undefined
   useEffect(() => {
-    if (atTip === undefined) return
-    return onReconnect(connection, () => void refetch())
-  }, [atTip, connection, refetch])
+    if (!waitingForHead) return
+    return onReconnect(connection, () => void queryClient.resetQueries({ queryKey, exact: true }))
+  }, [waitingForHead, connection, queryClient, queryKey])
   const offer = tellAgentOffer(
     decisions,
     [...subscriptions.base.values()].filter((row) => row.cursor <= (through ?? 0)),

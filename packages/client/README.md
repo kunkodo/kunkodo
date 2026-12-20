@@ -169,8 +169,10 @@ the written entry's id. `eventsForWrite` takes the write receipt and returns
 `undefined` until the event feed has applied its cursor.
 
 Call `openIntegrations()` while an integrations view is open and call its
-cleanup when the view closes. The `integrations` store shows the last list and
-its read status. `listIntegrations` makes a standalone read. `setForgeToken`
+cleanup when the view closes. Views opened while a read is under way share it.
+The `integrations` store shows the last list and its read status.
+`refreshIntegrations()` reads it again while a view is open, in place of any
+read under way. `listIntegrations` makes a standalone read. `setForgeToken`
 takes a redacted token for one call. `pendingIntegrations` exposes the active
 operation and host, and either token operation refreshes the list when it
 settles.

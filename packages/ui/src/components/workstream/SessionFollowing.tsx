@@ -9,18 +9,21 @@ import {
 import { useLiveQuery } from "@tanstack/react-db"
 import { Link } from "@tanstack/react-router"
 import { Bell, CircleDot, ScrollText } from "lucide-react"
-import { type FormEvent, type ReactNode, useId, useMemo, useState } from "react"
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { useForgeItems } from "../../hooks/useForge.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   useCoordinator,
   usePendingWorkstreamActions,
-  useWorkstreamHistory
+  useWorkstreamHistory,
+  useWorkstreams
 } from "../../hooks/useWorkstreams.ts"
 import { decisionName } from "../../lib/decisionReview.ts"
 import { forgeEventTitle, isForgeEvent, itemAddressName } from "../../lib/forge.ts"
 import { entryName } from "../../lib/links.ts"
+import { type ActionFailure, actionFailure } from "../../lib/workstreams.ts"
+import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx"
@@ -114,12 +117,15 @@ function SubscriptionItem({
   row,
   name,
   removing,
+  elsewhere,
   blocked
 }: {
   readonly row: SubscriptionRow
   readonly name: (id: EntryId) => string | undefined
   /** Whether the client has the engineer's Remove of it pending. */
   readonly removing: boolean
+  /** The workstream it follows the item in, when that is not the session's now. */
+  readonly elsewhere: string | undefined
   readonly blocked: string | undefined
 }) {
   const coordinator = useCoordinator()
@@ -128,38 +134,44 @@ function SubscriptionItem({
       (coordinator.subscriptions.get(answer.subscription.id)?.cursor ?? 0) >= answer.cursor
   })
   const busy = removing || action.sending
+  // Answered and not shown by the feed yet: sending it again would change nothing.
+  const awaitingFeed = action.state?.status === "unconfirmed"
   return (
-    <li className="flex flex-col gap-1">
+    <li data-row className="flex flex-col gap-1">
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         <TargetName target={row.target} name={name} />
+        {elsewhere === undefined ? null : (
+          <span className="text-muted-foreground">in {elsewhere}</span>
+        )}
         <span className="text-muted-foreground">
           {row.createdBy.type === "person" ? "· followed on your word" : "· followed by the agent"}
         </span>
         <span className="ml-auto">
-          {busy ? (
-            <span role="status" className="text-muted-foreground">
-              Removing…
-            </span>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={blocked !== undefined}
-              focusableWhenDisabled
-              title={blocked}
-              onClick={() =>
-                void action.run(
-                  action.state?.input ?? {
-                    subscriptionId: row.id,
-                    idempotencyKey: crypto.randomUUID()
-                  }
-                )
-              }
-            >
-              {action.retry ? "Retry removal" : "Remove"}
-            </Button>
-          )}
+          {/* One button throughout, so that the keyboard stays on it. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={blocked !== undefined || busy || awaitingFeed}
+            focusableWhenDisabled
+            title={blocked}
+            onClick={() =>
+              void action.run(
+                action.state?.input ?? {
+                  subscriptionId: row.id,
+                  idempotencyKey: crypto.randomUUID()
+                }
+              )
+            }
+          >
+            {busy
+              ? "Removing…"
+              : awaitingFeed
+                ? "Removal sent…"
+                : action.retry
+                  ? "Retry removal"
+                  : "Remove"}
+          </Button>
         </span>
       </span>
       <ActionFeedback
@@ -186,6 +198,7 @@ function FollowForm({
   sessionId,
   workstreamId,
   followed,
+  outstanding,
   blocked,
   onSubmit,
   onCancel
@@ -194,6 +207,8 @@ function FollowForm({
   readonly workstreamId: WorkstreamId
   /** What the session follows now, so that following it again says so. */
   readonly followed: ReadonlyArray<SubscriptionTarget>
+  /** The targets of follows sent and not settled, by `targetKey`. */
+  readonly outstanding: ReadonlySet<string>
   readonly blocked: string | undefined
   readonly onSubmit: (input: SubscribeInput) => void
   readonly onCancel: () => void
@@ -210,10 +225,20 @@ function FollowForm({
         (entry) =>
           entry.body.type === "decision" &&
           decisions.get(entry.id)?.status !== "superseded" &&
-          !followed.some((target) => target.type === "decision" && target.decisionId === entry.id)
+          !followed.some(
+            (target) =>
+              target.type === "decision" &&
+              target.workstreamId === workstreamId &&
+              target.decisionId === entry.id
+          )
       ),
-    [entries, decisions, followed]
+    [entries, decisions, followed, workstreamId]
   )
+  // A choice the feed has since made unavailable, such as a decision
+  // superseded meanwhile, is never shown or sent.
+  const chosen =
+    decision !== null && choices.some((entry) => entry.id === decision) ? decision : null
+  const stale = decision !== null && chosen === null
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (blocked !== undefined) return
@@ -232,35 +257,57 @@ function FollowForm({
         ])
         return
       }
-      if (followed.some((target) => target.type === "forge_item" && target.item.url === item.url)) {
+      const target = { type: "forge_item", workstreamId, url: typed } as const
+      if (
+        followed.some(
+          (candidate) =>
+            candidate.type === "forge_item" &&
+            candidate.workstreamId === workstreamId &&
+            candidate.item.url === item.url
+        )
+      ) {
         setProblems([{ field: "address", message: "The session follows this item already." }])
+        return
+      }
+      if (outstanding.has(targetKey(target))) {
+        setProblems([
+          { field: "address", message: "A follow of this item is under way. See below." }
+        ])
         return
       }
       setProblems([])
       setAddress("")
-      onSubmit({
-        sessionId,
-        target: { type: "forge_item", workstreamId, url: typed },
-        idempotencyKey: crypto.randomUUID()
-      })
+      onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
       return
     }
-    if (decision === null) {
+    if (chosen === null) {
+      setDecision(null)
       setProblems([{ field: "decision", message: "Choose a decision to follow." }])
+      return
+    }
+    const target = { type: "decision", workstreamId, decisionId: chosen } as const
+    if (outstanding.has(targetKey(target))) {
+      setProblems([
+        { field: "decision", message: "A follow of this decision is under way. See below." }
+      ])
       return
     }
     setProblems([])
     setDecision(null)
-    onSubmit({
-      sessionId,
-      target: { type: "decision", workstreamId, decisionId: decision },
-      idempotencyKey: crypto.randomUUID()
-    })
+    onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
   }
   const problem = (field: FollowProblem["field"]) =>
     problems.find((candidate) => candidate.field === field)
   const addressProblem = problem("address")
-  const decisionProblem = problem("decision")
+  const decisionProblem =
+    problem("decision") ??
+    (stale
+      ? {
+          field: "decision" as const,
+          message:
+            "The decision chosen can no longer be followed: it was superseded or is followed now. Choose another."
+        }
+      : undefined)
   return (
     <form
       onSubmit={submit}
@@ -326,7 +373,7 @@ function FollowForm({
             Decision
           </label>
           <Select
-            value={decision}
+            value={chosen}
             onValueChange={(value) => setDecision(value as EntryId | null)}
             items={choices.map((entry) => ({ value: entry.id, label: decisionName(entry) }))}
           >
@@ -377,12 +424,104 @@ function FollowForm({
   )
 }
 
+/**
+ * A follow's target by its parts: the workstream, and the decision or the
+ * item's own address, so that two addresses of one item are one target.
+ */
+const targetKey = (target: SubscribeInput["target"]): string =>
+  JSON.stringify(
+    target.type === "decision"
+      ? [target.workstreamId, "decision", target.decisionId]
+      : [target.workstreamId, "forge_item", forgeItemRefOf(target.url)?.url ?? target.url]
+  )
+
+/** A follow sent and not settled, kept in the page's memory under its target. */
+type FollowState =
+  | { readonly status: "sending"; readonly input: SubscribeInput }
+  | {
+      readonly status: "unconfirmed"
+      readonly input: SubscribeInput
+      readonly answer: { readonly subscription: { readonly id: string }; readonly cursor: number }
+    }
+  | { readonly status: "failed"; readonly input: SubscribeInput; readonly failure: ActionFailure }
+
 /** A pending follow, named from what was sent. */
 function pendingName(input: SubscribeInput, name: (id: EntryId) => string | undefined): string {
   const { target } = input
   if (target.type === "decision") return name(target.decisionId) ?? "a decision"
   const item = forgeItemRefOf(target.url)
   return item === undefined ? target.url : itemAddressName(item)
+}
+
+/**
+ * One follow sent on the session's behalf and not settled, named by what was
+ * sent: sending, answered and not shown by the feed yet, or failed, with
+ * Retry of exactly what was sent when no reply came.
+ */
+function FollowAttempt({
+  state,
+  label,
+  blocked,
+  onRetry,
+  onDismiss
+}: {
+  readonly state: FollowState
+  readonly label: string
+  readonly blocked: string | undefined
+  readonly onRetry: () => void
+  readonly onDismiss: () => void
+}) {
+  if (state.status === "sending")
+    return (
+      <li data-row className="text-muted-foreground">
+        <span role="status">Following {label}…</span>
+      </li>
+    )
+  if (state.status === "unconfirmed")
+    return (
+      <li data-row className="text-muted-foreground">
+        <span role="status">
+          {label}: sent. The Workstream Coordinator's feed has not shown it yet.
+        </span>
+      </li>
+    )
+  const lost = state.failure.kind === "lost"
+  return (
+    <li data-row>
+      <Alert variant="destructive">
+        <AlertDescription className="flex flex-col items-start gap-1.5">
+          <span>
+            {label}: {state.failure.message}
+          </span>
+          <span className="flex gap-2">
+            {lost ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={blocked !== undefined}
+                focusableWhenDisabled
+                title={blocked}
+                aria-label={`Retry following ${label}`}
+                onClick={onRetry}
+              >
+                Retry
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={`Dismiss the follow of ${label}`}
+              onClick={onDismiss}
+            >
+              Dismiss
+            </Button>
+          </span>
+        </AlertDescription>
+      </Alert>
+    </li>
+  )
 }
 
 /** An undelivered event in a line: what it was about. */
@@ -426,10 +565,41 @@ export function SessionFollowing({
   const pending = usePendingWorkstreamActions()
   const [open, setOpen] = useDraft(`following:${sessionId}:open`, false)
   const [adding, setAdding] = useState(false)
-  const follow = useWorkstreamAction(`subscribe:${sessionId}`, coordinator.subscribe, {
-    shows: (answer) =>
-      (coordinator.subscriptions.get(answer.subscription.id)?.cursor ?? 0) >= answer.cursor
-  })
+  const followButton = useRef<HTMLButtonElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  // Each follow under its own target, so that one never replaces another's
+  // state or Retry; a retry sends what was submitted, under its key.
+  const [follows, setFollows] = useDraft<Readonly<Record<string, FollowState>>>(
+    `following:${sessionId}:follows`,
+    {}
+  )
+  const runFollow = async (input: SubscribeInput) => {
+    const key = targetKey(input.target)
+    const mine = (state: FollowState | undefined) =>
+      state?.input.idempotencyKey === input.idempotencyKey
+    const settle = (next: FollowState | undefined) =>
+      setFollows((previous) => {
+        if (!mine(previous[key])) return previous
+        const { [key]: _settled, ...rest } = previous
+        return next === undefined ? rest : { ...rest, [key]: next }
+      })
+    setFollows((previous) => ({ ...previous, [key]: { status: "sending", input } }))
+    try {
+      const { confirmation, ...answer } = await coordinator.subscribe(input)
+      settle(confirmation === "confirmed" ? undefined : { status: "unconfirmed", input, answer })
+    } catch (error) {
+      settle({ status: "failed", input, failure: actionFailure(error) })
+    }
+  }
+  const forget = (key: string) =>
+    setFollows((previous) => {
+      const { [key]: _gone, ...rest } = previous
+      return rest
+    })
+  const backToFollow = () => requestAnimationFrame(() => followButton.current?.focus())
+  const { workstreams } = useWorkstreams()
+  const workstreamTitle = (target: WorkstreamId) =>
+    workstreams.find((workstream) => workstream.id === target)?.title
   const name = useMemo(() => {
     const byId = new Map(
       ((entryRows ?? none) as ReadonlyArray<EntryRow>).map((entry) => [entry.id, entry])
@@ -463,34 +633,80 @@ export function SessionFollowing({
       action.type === "unsubscribe" ? [action.input.subscriptionId as string] : []
     )
   )
-  const following = pending.flatMap((action) =>
-    action.type === "subscribe" && action.input.sessionId === sessionId ? [action.input] : []
+  // A follow answered and not shown in time settles once the feed shows it.
+  const shown = Object.entries(follows).flatMap(([key, state]) =>
+    state.status === "unconfirmed" &&
+    (coordinator.subscriptions.get(state.answer.subscription.id as SubscriptionRow["id"])?.cursor ??
+      0) >= state.answer.cursor
+      ? [key]
+      : []
   )
+  useEffect(() => {
+    if (shown.length === 0) return
+    setFollows((previous) => {
+      const next = { ...previous }
+      for (const key of shown) if (next[key]?.status === "unconfirmed") delete next[key]
+      return next
+    })
+  })
+  // Where the keyboard was in the bar, so that it lands on the next row when
+  // that row goes, rather than on the page's body.
+  const lastFocus = useRef<{ readonly list: string; readonly index: number } | undefined>(undefined)
+  useEffect(() => {
+    const element = root.current
+    const place = lastFocus.current
+    if (element === null || place === undefined) return
+    if (element.ownerDocument.activeElement !== element.ownerDocument.body) return
+    lastFocus.current = undefined
+    const rows = [
+      ...element.querySelectorAll<HTMLElement>(`[data-rows="${place.list}"] > [data-row]`)
+    ]
+    const row = rows[Math.min(place.index, rows.length - 1)]
+    const target =
+      // The row's action, its last button: not the link to the item it names.
+      (row === undefined ? undefined : [...row.querySelectorAll<HTMLElement>("button")].at(-1)) ??
+      element.querySelector<HTMLElement>("[data-focus-home]") ??
+      followButton.current ??
+      element
+    target.focus()
+  })
+  const outstanding = Object.entries(follows)
   const addable = canFollow && workstreamId !== undefined
-  if (!addable && live.length === 0 && undelivered.length === 0 && following.length === 0)
+  if (!addable && live.length === 0 && undelivered.length === 0 && outstanding.length === 0)
     return null
   const count = live.length
   return (
     <div
+      ref={root}
       role="group"
       aria-label="Following"
-      className="flex shrink-0 flex-col gap-1.5 border-b px-4 py-1.5 text-xs"
+      tabIndex={-1}
+      className="flex shrink-0 flex-col gap-1.5 border-b px-4 py-1.5 text-xs outline-none"
+      onFocus={(event) => {
+        const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row]")
+        const list = row?.parentElement
+        lastFocus.current =
+          row && list?.dataset["rows"] !== undefined
+            ? { list: list.dataset["rows"], index: [...list.children].indexOf(row) }
+            : undefined
+      }}
+      onBlur={(event) => {
+        // Moved elsewhere on purpose: nothing to restore.
+        if (event.relatedTarget !== null || (event.target as Element).isConnected)
+          lastFocus.current = undefined
+      }}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Bell aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="text-muted-foreground">Follows:</span>
         <span>{count === 0 ? "Nothing" : summary(live.map(({ target }) => target))}</span>
-        {following.length === 0 ? null : (
-          <span role="status" className="text-muted-foreground">
-            Following {following.map((input) => pendingName(input, name)).join(", ")}…
-          </span>
-        )}
         <span className="ml-auto flex gap-1.5">
           {count === 0 ? null : (
             <Button
               type="button"
               variant="ghost"
               size="xs"
+              data-focus-home
               aria-expanded={open}
               aria-controls={`${id}-list`}
               onClick={() => setOpen(!open)}
@@ -500,6 +716,7 @@ export function SessionFollowing({
           )}
           {addable && !adding ? (
             <Button
+              ref={followButton}
               type="button"
               variant="ghost"
               size="xs"
@@ -516,6 +733,7 @@ export function SessionFollowing({
       {open && count > 0 ? (
         <ul
           id={`${id}-list`}
+          data-rows="following"
           aria-label="What the session follows"
           className="flex max-h-40 flex-col gap-1 overflow-y-auto"
         >
@@ -525,6 +743,11 @@ export function SessionFollowing({
               row={row}
               name={name}
               removing={removing.has(row.id)}
+              elsewhere={
+                row.target.type !== "unknown" && row.target.workstreamId !== workstreamId
+                  ? (workstreamTitle(row.target.workstreamId) ?? "another workstream")
+                  : undefined
+              }
               blocked={blocked}
             />
           ))}
@@ -532,31 +755,46 @@ export function SessionFollowing({
       ) : null}
       {addable && adding ? (
         <FollowForm
+          // Another workstream starts the form afresh: nothing chosen in one is sent to another.
+          key={workstreamId}
           sessionId={sessionId}
           workstreamId={workstreamId}
           followed={live.map(({ target }) => target)}
+          outstanding={new Set(outstanding.map(([key]) => key))}
           blocked={blocked}
           onSubmit={(input) => {
             setAdding(false)
-            void follow.run(input)
+            backToFollow()
+            void runFollow(input)
           }}
-          onCancel={() => setAdding(false)}
+          onCancel={() => {
+            setAdding(false)
+            backToFollow()
+          }}
         />
       ) : null}
-      <ActionFeedback
-        state={follow.state}
-        unavailable={blocked}
-        onRetry={follow.retry === undefined ? undefined : () => void follow.retry?.()}
-        unconfirmed="Sent. The Workstream Coordinator's feed has not shown it yet."
-      />
+      {outstanding.length === 0 ? null : (
+        <ul aria-label="Follows under way" data-rows="follows" className="flex flex-col gap-1">
+          {outstanding.map(([key, state]) => (
+            <FollowAttempt
+              key={key}
+              state={state}
+              label={pendingName(state.input, name)}
+              blocked={blocked}
+              onRetry={() => void runFollow(state.input)}
+              onDismiss={() => forget(key)}
+            />
+          ))}
+        </ul>
+      )}
       {undelivered.length === 0 ? null : (
         <section aria-labelledby={`${id}-undelivered`} className="flex flex-col gap-1">
           <h2 id={`${id}-undelivered`} className="font-medium text-destructive">
             Not delivered
           </h2>
-          <ul className="flex flex-col gap-1">
+          <ul data-rows="undelivered" className="flex flex-col gap-1">
             {undelivered.map((row) => (
-              <li key={row.id}>
+              <li key={row.id} data-row>
                 <EventStatus state={row} label={eventLabel(row, name)} unavailable={blocked} />
               </li>
             ))}

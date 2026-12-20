@@ -382,7 +382,13 @@ function DecisionForm({
             offer={offer}
             checked={draft.tellAgent}
             onChange={(checked) => set("tellAgent", checked)}
-            help="Once the decision is saved, the session of each decision it supersedes is told of it."
+            help={(sessions) =>
+              `Once the decision is saved, ${
+                sessions === 1
+                  ? "the session that follows"
+                  : `each of the ${sessions} sessions that follow`
+              } the decisions it supersedes is told of it, including a session you set to follow them.`
+            }
           />
         )}
       </fieldset>

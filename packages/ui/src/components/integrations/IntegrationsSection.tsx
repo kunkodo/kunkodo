@@ -59,7 +59,7 @@ const problemText = (problem: unknown, key: IntegrationKey): string => {
     case "rate_limited":
       return `${name} asked Kunkodo to wait before asking again. The token was not kept; try later.`
     default:
-      return "The Workstream Coordinator refused it, and kept nothing."
+      return `The Workstream Coordinator refused the token for ${key.host}, and kept nothing.`
   }
 }
 
@@ -74,21 +74,21 @@ const failureOutcome = (
     case "busy":
       return {
         kind: "failed",
-        message: "A change to this host's token is under way. Wait for it, then try again."
+        message: `A change to the token for ${key.host} is under way. Wait for it, then try again.`
       }
     case "invalid":
       return {
         kind: "failed",
-        message: "Not sent: the host or token cannot be sent as it is."
+        message: `Not sent: the token for ${key.host} cannot be sent as it is.`
       }
     case "rejected":
       return { kind: "failed", message: problemText(isTagged(cause) && cause["problem"], key) }
     default:
       return {
         kind: "unconfirmed",
-        message: `No reply came from the Workstream Coordinator, so it is not known whether the token was ${
-          removing ? "removed" : "saved"
-        }. The list shows what it has now.`
+        message: `No reply came from the Workstream Coordinator, so it is not known whether the token for ${
+          key.host
+        } was ${removing ? "removed" : "saved"}.`
       }
   }
 }
@@ -327,6 +327,11 @@ export function IntegrationsSection({
         )
       ) : (
         <>
+          {status === "loading" ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              Reading the integrations again; this is the list as last read.
+            </p>
+          ) : null}
           {status === "failed" ? (
             <p role="status" className="text-xs text-destructive">
               The integrations could not be read again: this is the list as last read.{" "}
@@ -342,7 +347,11 @@ export function IntegrationsSection({
             </p>
           ) : null}
           {integrations.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No host has a token yet.</p>
+            <p className="text-xs text-muted-foreground">
+              {status === "ready"
+                ? "No host has a token yet."
+                : "No host had a token at the last read."}
+            </p>
           ) : (
             <ul aria-label="Hosts with a token" className="flex flex-col gap-1.5">
               {integrations.map((integration) => (
@@ -385,6 +394,8 @@ export function IntegrationsSection({
                       aria-label={`Add a token for ${waiting.host}`}
                       onClick={() => {
                         setHost(waiting.host)
+                        // A token typed for another host is never sent to this one.
+                        if (token.current) token.current.value = ""
                         setProblems([])
                         token.current?.focus()
                       }}
@@ -414,7 +425,11 @@ export function IntegrationsSection({
           <Input
             id={`${id}-host`}
             value={host}
-            onChange={(event) => setHost(event.target.value)}
+            onChange={(event) => {
+              setHost(event.target.value)
+              // A token typed for another host is never sent to this one.
+              if (token.current) token.current.value = ""
+            }}
             aria-invalid={hostProblem !== undefined || undefined}
             aria-describedby={`${id}-provider${hostProblem === undefined ? "" : ` ${id}-host-problem`}`}
             className="max-w-sm"

@@ -839,7 +839,9 @@ export const TokenReplyUnconfirmed = meta.story({
   }),
   async play({ canvas, userEvent }) {
     await typeToken(canvas, userEvent)
-    await integrationsRegion(canvas).findByText(/it is not known whether the token was saved/)
+    await integrationsRegion(canvas).findByText(
+      /it is not known whether the token for github.com was saved/
+    )
   }
 })
 
@@ -907,5 +909,70 @@ IntegrationsInApp.test(
     await expect(hosts).toHaveTextContent("github.com")
     await expect(region.queryByRole("list", { name: "Hosts waiting for a token" })).toBeNull()
     await region.findByText("Saved. Kunkodo reads github.com as engineer.")
+  }
+)
+
+Integrations.test(
+  "a token typed for one host is emptied when the host is changed by hand",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.type(region.getByLabelText("Token"), "github_pat_example")
+    await userEvent.type(region.getByRole("textbox", { name: "Host" }), "x")
+    await expect(region.getByLabelText("Token")).toHaveValue("")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await region.findByText("Paste the token.")
+    await expect(args.integrations!.onSetToken).not.toHaveBeenCalled()
+  }
+)
+
+Integrations.test(
+  "a token typed for one host is emptied when Add a token picks a waiting host",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.type(region.getByLabelText("Token"), "github_pat_example")
+    await userEvent.click(region.getByRole("button", { name: "Add a token for git.other.test" }))
+    await expect(region.getByLabelText("Token")).toHaveValue("")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await region.findByText("Paste the token.")
+    await expect(args.integrations!.onSetToken).not.toHaveBeenCalled()
+  }
+)
+
+/** The list as last read, after a read again failed: marked so, with Retry. */
+export const IntegrationsRefreshFailed = meta.story({
+  args: integrationsArgs({ state: { ...listed, status: "failed" } }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText(/could not be read again/)
+  }
+})
+
+/**
+ * A token change with no reply while the list is read again: the change is
+ * not known, the list is marked as last read, and nothing says it is current.
+ */
+export const TokenUnconfirmedWhileReading = meta.story({
+  args: integrationsArgs({
+    state: { status: "loading", snapshot: { integrations: [], hostsWithoutToken: [] } },
+    onSetToken: fn(async () => {
+      throw new IntegrationActionFailed({ outcome: "reply-unconfirmed" })
+    })
+  }),
+  async play({ canvas, userEvent }) {
+    await typeToken(canvas, userEvent)
+    await integrationsRegion(canvas).findByText(/whether the token for github.com was saved/)
+  }
+})
+
+TokenUnconfirmedWhileReading.test(
+  "marks the list as last read, and never says it is current",
+  noSnapshot,
+  async ({ canvas }) => {
+    const region = integrationsRegion(canvas)
+    await expect(region.queryByText(/shows what it has now/)).toBeNull()
+    await expect(region.queryByText("No host has a token yet.")).toBeNull()
+    await expect(region.getByText("No host had a token at the last read.")).toBeVisible()
+    await expect(region.getByText(/Reading the integrations again/)).toBeVisible()
   }
 )

@@ -312,9 +312,7 @@ export function SettingsPage() {
         unavailable: coordinatorProblem,
         onSetToken: coordinator.setForgeToken,
         onRemoveToken: coordinator.removeForgeToken,
-        // A reader opened and closed at once asks again; the page's own
-        // reader keeps the list open.
-        onReload: () => coordinator.openIntegrations()()
+        onReload: coordinator.refreshIntegrations
       }}
       onRetry={(agent) =>
         void queryClient.refetchQueries(

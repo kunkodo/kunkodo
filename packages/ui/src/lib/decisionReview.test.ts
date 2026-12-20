@@ -100,7 +100,14 @@ describe("Tell the agent", () => {
       createdBy: first.author,
       createdAt: now
     }
-    expect(tellAgentOffer([first, other], [follows], 3)).toEqual({ offered: true })
+    expect(tellAgentOffer([first, other], [follows], 3)).toEqual({ offered: true, sessions: 1 })
+    // Every session that follows it is told, not only the one that wrote it.
+    const added = {
+      ...follows,
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000002"),
+      subscriber: { type: "session", sessionId: sessionId(3) }
+    } as const
+    expect(tellAgentOffer([first], [follows, added], 3)).toEqual({ offered: true, sessions: 2 })
     expect(tellAgentOffer([other], [follows], 3)).toEqual({ offered: false })
     expect(
       tellAgentOffer(

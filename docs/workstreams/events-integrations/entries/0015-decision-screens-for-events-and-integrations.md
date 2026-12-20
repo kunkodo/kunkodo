@@ -40,23 +40,39 @@ leave it open:
 - **A session's follows** are one bar under its workstream bar: a count by kind
   ("1 decision, 1 pull request, 1 issue"), the list behind Show, each with
   Remove, and Follow… for an address or a decision of its workstream not yet
-  followed and not superseded. The address is recognised with the protocol's
-  `forgeItemRefOf` before it is sent, and one the session follows already is
-  refused in the form. A pending follow or removal is shown from the client's
-  keyed actions until the feed confirms it. Follow… is offered only for a
-  session that is open, not a checker, and in a workstream the feed confirms.
-  The same bar lists the session's undelivered events with their reason and
-  Dismiss. A checker's page shows no bar.
+  followed and not superseded. A target is its workstream and its decision or
+  item, so an item followed in an earlier workstream can be followed again in
+  the session's current one, and the list names the workstream of any target not
+  in it. The address is recognised with the protocol's `forgeItemRefOf` before
+  it is sent, and a target the session follows already, or has a follow under
+  way for, is refused in the form. A decision chosen and since made unavailable
+  by the feed is cleared and the form says why; the form starts afresh in
+  another workstream. Each follow is kept under its target, sending, sent and
+  not shown, or failed with Retry of what was sent under its key, so one follow
+  never replaces another's state. A removal stays unavailable from its sending
+  until the feed shows it. Follow… is offered only for a session that is open,
+  not a checker, and in a workstream the feed confirms. The same bar lists the
+  session's undelivered events with their reason and Dismiss. When a removed or
+  dismissed row takes the keyboard with it, it moves to the next row's action,
+  else to Show or Follow…. A checker's page shows no bar.
 - **Integrations** is a section of Settings. The token is read from an
   uncontrolled password field when it is sent and the field is emptied at once:
   it is never in the page's state. The provider follows from the host as typed,
-  with the help for that provider's token. A change that got no reply says that
-  it is not known whether the token was kept, as a status rather than an error,
-  and offers no Retry; the list is read again.
+  with the help for that provider's token, and changing the host, by hand or
+  through a waiting host's "Add a token", empties the token field, so a token is
+  sent only to the host it was typed for. A change that got no reply says,
+  naming the host, that it is not known whether the token was kept, as a status
+  rather than an error, and offers no Retry; the list is read again, and until
+  that read answers it is marked as the list as last read. Views opened together
+  share one read; Retry asks the client to read again.
 - **Telling the agent at the tip of the log.** The read of the log's head has a
   deadline of 10 seconds, is asked again while it fails, backing off to 10
-  seconds between tries, and again when the Coordinator's connection comes back.
-  While it fails the form says it is asking again.
+  seconds between tries, and starts over at once, its failures dropped, when the
+  Coordinator's connection comes back. Why a review waits is said on the page,
+  as a status, not only in the buttons' tooltip, and while the read fails it
+  says it is asking again.
+- **Who "Tell the agent" tells:** every session that follows the decisions,
+  whoever made the subscription, as 0013 has it; the form says how many.
 
 ## Options rejected
 
@@ -73,6 +89,10 @@ leave it open:
 - **Unknown trust shown plainly.** A level a newer Coordinator adds could be
   anything; until this version knows it, weighing it as `unvouched` is the safe
   reading, as the protocol says.
+- **One follow action per session.** A later follow of another item replaced a
+  lost one's Retry, though that item was never followed.
+- **Naming the writing session as the one told.** Sessions the engineer set to
+  follow a decision are told too, and the form would have hidden them.
 - **Leaving a failed head read to a remount.** The form stayed blocked with a
   reason that the feed was catching up, which was no longer true.
 

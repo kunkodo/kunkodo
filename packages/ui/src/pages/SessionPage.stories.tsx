@@ -1,4 +1,4 @@
-import type { ConfigEntry } from "@kunkodo/client"
+import type { ConfigEntry, CoordinatorClient } from "@kunkodo/client"
 import type { SessionSummary, UserMessageId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { useState } from "react"
@@ -831,6 +831,8 @@ const following = (
   })
 })
 
+type Coordinator = typeof CoordinatorClient.Service
+
 const followingBar = (canvas: Pick<ReturnType<typeof within>, "findByRole">) =>
   canvas.findByRole("group", { name: "Following" }, { timeout: 5000 })
 
@@ -970,10 +972,23 @@ export const FollowPending = meta.story({
   }
 })
 
+// Every follow sent, in order; the first never reaches the Coordinator.
+let subscribeCalls: Array<{ readonly target: unknown; readonly idempotencyKey: string }> = []
+const recordFollows = (rpc: Coordinator): Partial<Coordinator> => {
+  subscribeCalls = []
+  const lose = loseRequests(["Subscribe"])(rpc)
+  return {
+    Subscribe: ((input, options) => {
+      subscribeCalls.push(input)
+      return lose.Subscribe!(input, options)
+    }) as Coordinator["Subscribe"]
+  }
+}
+
 /** A follow whose request was lost: not known whether it was saved, with Retry of the same. */
 export const FollowReplyLost = meta.story({
   ...appStory,
-  parameters: { app: following({ intercept: loseRequests(["Subscribe"]) }) },
+  parameters: { app: following({ intercept: recordFollows }) },
   async play({ canvas, userEvent }) {
     const bar = within(await followingBar(canvas))
     await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
@@ -982,15 +997,40 @@ export const FollowReplyLost = meta.story({
       "https://github.com/kunkodo/kunkodo/issues/31"
     )
     await userEvent.click(bar.getByRole("button", { name: "Follow" }))
-    await bar.findByRole("button", { name: "Retry" })
+    await bar.findByRole("button", { name: "Retry following kunkodo/kunkodo#31" })
   }
 })
 
-FollowReplyLost.test("Retry sends the same follow", noSnapshot, async ({ canvas, userEvent }) => {
-  const bar = within(canvas.getByRole("group", { name: "Following" }))
-  await userEvent.click(bar.getByRole("button", { name: "Retry" }))
-  await bar.findByText("1 decision, 1 pull request, 2 issues")
-})
+FollowReplyLost.test(
+  "keeps the lost follow's Retry through another follow, and Retry sends it again under its key",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await expect(bar.getByText(/kunkodo\/kunkodo#31: No reply came/)).toBeVisible()
+    await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://github.com/kunkodo/kunkodo/issues/32"
+    )
+    await userEvent.click(bar.getByRole("button", { name: "Follow" }))
+    await bar.findByText("1 decision, 1 pull request, 2 issues")
+    // Issue 31 was never followed: its Retry stays.
+    await userEvent.click(bar.getByRole("button", { name: "Retry following kunkodo/kunkodo#31" }))
+    await bar.findByText("1 decision, 1 pull request, 3 issues")
+    const thirtyOne = {
+      type: "forge_item",
+      workstreamId: coreWorkstream.id,
+      url: "https://github.com/kunkodo/kunkodo/issues/31"
+    }
+    await expect(subscribeCalls.map(({ target }) => target)).toEqual([
+      thirtyOne,
+      { ...thirtyOne, url: "https://github.com/kunkodo/kunkodo/issues/32" },
+      thirtyOne
+    ])
+    await expect(subscribeCalls[2]!.idempotencyKey).toBe(subscribeCalls[0]!.idempotencyKey)
+    await expect(subscribeCalls[1]!.idempotencyKey).not.toBe(subscribeCalls[0]!.idempotencyKey)
+  }
+)
 
 /** Removing one: pending until the Coordinator answers and its feed shows it ended. */
 export const RemovePending = meta.story({
@@ -1098,3 +1138,211 @@ export const ForgeEventsInChat = meta.story({
     await within(card).findByRole("button", { name: "Keep subscriptions in the Coordinator" })
   }
 })
+
+FollowForm.test(
+  "a session moved to another workstream follows an item again there, told apart in the list",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: following({
+        attachments: [
+          { sessionId: sessionId(1), workstreamId: workstreams[1]!.id, attachedAt: now }
+        ]
+      })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://github.com/kunkodo/kunkodo/pull/12"
+    )
+    await userEvent.click(bar.getByRole("button", { name: "Follow" }))
+    await bar.findByText("1 decision, 2 pull requests, 1 issue")
+    await userEvent.click(bar.getByRole("button", { name: "Show" }))
+    const items = within(bar.getByRole("list", { name: "What the session follows" })).getAllByRole(
+      "listitem"
+    )
+    await expect(items[1]).toHaveTextContent(`in ${coreWorkstream.title}`)
+    await expect(items[3]).not.toHaveTextContent(`in ${coreWorkstream.title}`)
+  }
+)
+
+FollowForm.test(
+  "Cancel and Follow give the keyboard back to Follow…",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await userEvent.click(bar.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(bar.getByRole("button", { name: "Follow…" })).toHaveFocus())
+    await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://github.com/kunkodo/kunkodo/issues/40"
+    )
+    await userEvent.click(bar.getByRole("button", { name: "Follow" }))
+    await waitFor(() => expect(bar.getByRole("button", { name: "Follow…" })).toHaveFocus())
+  }
+)
+
+const chooseDecisionMode = async (
+  bar: ReturnType<typeof within>,
+  userEvent: { click: (element: Element) => Promise<void> }
+) => {
+  await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
+  await userEvent.click(bar.getByRole("radio", { name: "A decision in its workstream" }))
+}
+
+/** Following a decision: chosen in the picker by its choice. */
+export const FollowDecisionPicker = meta.story({
+  ...appStory,
+  parameters: { app: following() },
+  async play({ canvas, canvasElement, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await chooseDecisionMode(bar, userEvent)
+    await userEvent.click(bar.getByRole("combobox", { name: "Decision" }))
+    await userEvent.click(await findOption(canvasElement, "Keep millisecond timestamps"))
+    await expect(bar.getByRole("combobox", { name: "Decision" })).toHaveTextContent(
+      "Keep millisecond timestamps"
+    )
+  }
+})
+
+/** No decision left to follow: the session follows every one of its workstream. */
+export const FollowNoDecisionToFollow = meta.story({
+  ...appStory,
+  parameters: {
+    app: following({
+      entries: coreEntries.filter(({ id }) => id === entryId(1) || id === entryId(2))
+    })
+  },
+  async play({ canvas, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await chooseDecisionMode(bar, userEvent)
+    await expect(bar.getByRole("combobox", { name: "Decision" })).toHaveTextContent(
+      "No decision to follow"
+    )
+  }
+})
+
+/**
+ * A decision chosen, then superseded before it was sent: the choice is
+ * cleared and says why, and nothing is sent.
+ */
+export const FollowDecisionNoLongerOffered = meta.story({
+  ...appStory,
+  parameters: { app: following() },
+  async play({ canvas, canvasElement, loaded, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await chooseDecisionMode(bar, userEvent)
+    await userEvent.click(bar.getByRole("combobox", { name: "Decision" }))
+    await userEvent.click(await findOption(canvasElement, "Keep millisecond timestamps"))
+    // Hidden while the engineer types an address, and superseded meanwhile.
+    await userEvent.click(bar.getByRole("radio", { name: "A pull request, issue or commit" }))
+    loadedApp(loaded).coordinator.append({
+      type: "entry",
+      entry: {
+        id: entryId(60),
+        workstreamId: coreWorkstream.id,
+        author: { type: "person", name: "Engineer" },
+        createdAt: now,
+        body: {
+          type: "decision",
+          choice: "Keep second timestamps",
+          optionsRejected: "",
+          rationale: "Coarser is enough.",
+          authority: "own-call",
+          needsReview: false,
+          supersedes: [entryId(3)],
+          links: []
+        }
+      }
+    })
+    await userEvent.click(bar.getByRole("radio", { name: "A decision in its workstream" }))
+    await bar.findByText(/The decision chosen can no longer be followed/)
+  }
+})
+
+FollowDecisionNoLongerOffered.test(
+  "shows no stale choice and sends nothing",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await expect(bar.getByRole("combobox", { name: "Decision" })).toHaveTextContent(
+      "Choose a decision"
+    )
+    const before = [...loadedApp(loaded).client.coordinator.subscriptions.values()].length
+    await userEvent.click(bar.getByRole("button", { name: "Follow" }))
+    await bar.findByText("Choose a decision to follow.")
+    await expect(loadedApp(loaded).client.coordinator.pending.getSnapshot()).toHaveLength(0)
+    await expect([...loadedApp(loaded).client.coordinator.subscriptions.values()]).toHaveLength(
+      before
+    )
+  }
+)
+
+/**
+ * A removal the Coordinator answered and its feed has not shown yet: it says
+ * so, and Remove stays unavailable until the feed shows it.
+ */
+export const RemoveAwaitingFeed = meta.story({
+  ...appStory,
+  parameters: {
+    app: following({
+      dropFeedsOn: ["Unsubscribe"],
+      handlers: {
+        Unsubscribe: () =>
+          Effect.succeed({
+            subscription: {
+              ...sessionSubscriptions[1]!,
+              ended: { at: now, reason: "removed" }
+            },
+            cursor: 99
+          })
+      }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await userEvent.click(bar.getByRole("button", { name: "Show" }))
+    const list = within(await bar.findByRole("list", { name: "What the session follows" }))
+    const [, pull] = list.getAllByRole("listitem")
+    await userEvent.click(within(pull!).getByRole("button", { name: "Remove" }))
+    await list.findByText("Removal sent. The Workstream Coordinator's feed has not shown it yet.")
+    await waitFor(() =>
+      expect(within(pull!).getByRole("button", { name: "Removal sent…" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    )
+  }
+})
+
+Following.test(
+  "keeps the keyboard on a removal, then on the next row once it is gone",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    const list = within(bar.getByRole("list", { name: "What the session follows" }))
+    const [, pull] = list.getAllByRole("listitem")
+    await userEvent.click(within(pull!).getByRole("button", { name: "Remove" }))
+    await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(2))
+    const [, issue] = list.getAllByRole("listitem")
+    await waitFor(() =>
+      expect(within(issue!).getByRole("button", { name: "Remove" })).toHaveFocus()
+    )
+  }
+)
+
+ClosedWithUndeliveredEvents.test(
+  "gives the keyboard to the next Dismiss once one is dismissed",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    const [first] = bar.getAllByRole("button", { name: "Dismiss" })
+    await userEvent.click(first!)
+    await waitFor(() => expect(bar.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1))
+    await waitFor(() => expect(bar.getByRole("button", { name: "Dismiss" })).toHaveFocus())
+  }
+)
