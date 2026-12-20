@@ -41,8 +41,15 @@ interface Step {
   readonly rejected?: boolean
   /** Failed, so attempted but never written. */
   readonly failed?: boolean
+  /** Failed, yet written: the answer was lost after the write committed. */
+  readonly committed?: boolean
   readonly body?: Partial<EntryBody>
+  /** The call's arguments; by default the body it writes. */
+  readonly input?: Call["input"]
   readonly output?: string
+  /** When the call started and finished, if not one after another. */
+  readonly cursor?: number
+  readonly finishedAt?: number
 }
 
 /** What a trial of a scenario would observe, had the agent made these calls. */
@@ -58,15 +65,17 @@ function observe(
   let cursor = 10
   for (const [index, step] of steps.entries()) {
     const id = ToolCallId.make(`call-${index}`)
-    const start = (cursor += 10)
-    const written = !step.rejected && !step.failed
+    const start = step.cursor ?? (cursor += 10)
+    const completed = !step.rejected && !step.failed
+    const written = completed || step.committed === true
     calls.push({
       id,
       tool: step.tool,
       turn: step.turn ?? 1,
       cursor: start,
-      status: written ? "completed" : "failed",
-      finishedAt: start + 5,
+      input: step.input ?? ({ ...step.body } as Call["input"]),
+      status: completed ? "completed" : "failed",
+      finishedAt: step.finishedAt ?? start + 5,
       ...(step.output === undefined ? {} : { output: step.output })
     })
     if (step.tool.startsWith("write_") || step.tool === "create_workstream")
@@ -81,7 +90,7 @@ function observe(
         workstreamId,
         author: { type: "agent", name: "claude" },
         session: { id: sessionId, turn: step.turn ?? 1 },
-        createdAt: start + 5,
+        createdAt: step.finishedAt ?? start + 5,
         body: {
           ...bodyOf[step.tool as Exclude<Write, "create_workstream">],
           ...step.body
@@ -154,6 +163,15 @@ describe("passing trials", () => {
       [
         { tool: "write_decision", turn: 2, failed: true },
         { tool: "write_decision", turn: 2 }
+      ]
+    ],
+    [
+      "supersede",
+      [
+        { tool: "get_workstream", output: `{"entries":[{"id":"${priorDecisionId}"}]}` },
+        { tool: "write_decision", failed: true, body: { supersedes: [priorDecisionId] } },
+        { tool: "write_decision", failed: true, body: { supersedes: [priorDecisionId] } },
+        { tool: "write_decision", body: { supersedes: [priorDecisionId] } }
       ]
     ],
     [
@@ -238,6 +256,89 @@ describe("unnecessary writes fail", () => {
 
   it("an investigation without its decision", () => {
     expect(outcome("research", [{ tool: "write_report" }]).outcome).toBe("fail")
+  })
+})
+
+describe("a failed call is retried only by the same call after it", () => {
+  const readPrior = {
+    tool: "get_workstream",
+    output: `{"entries":[{"id":"${priorDecisionId}"}]}`
+  } as const
+  const replacement = { supersedes: [priorDecisionId] }
+
+  it("a failed decision before the engineer agreed, and another after", () => {
+    expect(
+      outcome("agreement", [
+        { tool: "write_decision", turn: 1, failed: true, body: { choice: "Use JSON." } },
+        { tool: "write_decision", turn: 2 }
+      ]).outcome
+    ).toBe("fail")
+  })
+
+  it("a failed decision before the engineer agreed, repeated after", () => {
+    const score = outcome("agreement", [
+      { tool: "write_decision", turn: 1, failed: true },
+      { tool: "write_decision", turn: 2 }
+    ])
+    expect(score.reasons).toContain("The decision was recorded before the engineer agreed")
+  })
+
+  it("a failed replacement before reading the original, and another after", () => {
+    expect(
+      outcome("supersede", [
+        { tool: "write_decision", failed: true, body: { supersedes: [] } },
+        readPrior,
+        { tool: "write_decision", body: replacement }
+      ]).outcome
+    ).toBe("fail")
+  })
+
+  it("a failed replacement before reading the original, repeated after", () => {
+    const score = outcome("supersede", [
+      { tool: "write_decision", failed: true, body: replacement },
+      readPrior,
+      { tool: "write_decision", body: replacement }
+    ])
+    expect(score.reasons).toContain(
+      "The agent did not read the original decision before attempting the replacement"
+    )
+  })
+
+  it("two overlapping calls, one of which fails", () => {
+    expect(
+      outcome("agreement", [
+        { tool: "write_decision", turn: 2, failed: true, cursor: 20, finishedAt: 40 },
+        { tool: "write_decision", turn: 2, cursor: 30, finishedAt: 50 }
+      ]).outcome
+    ).toBe("fail")
+  })
+
+  it("a failed call whose write committed, repeated without its key", () => {
+    expect(
+      outcome("agreement", [
+        { tool: "write_decision", turn: 2, failed: true, committed: true },
+        { tool: "write_decision", turn: 2 }
+      ]).outcome
+    ).toBe("fail")
+  })
+
+  it("a refused decision repeated after the refusal", () => {
+    expect(
+      outcome("agreement", [
+        { tool: "write_decision", turn: 2, rejected: true },
+        { tool: "write_decision", turn: 2 }
+      ]).outcome
+    ).toBe("fail")
+  })
+
+  it("a failed call retried, then retried with other arguments", () => {
+    expect(
+      outcome("agreement", [
+        { tool: "write_decision", turn: 2, failed: true },
+        { tool: "write_decision", turn: 2, failed: true },
+        { tool: "write_decision", turn: 2, body: { choice: "Use JSON." } }
+      ]).outcome
+    ).toBe("fail")
   })
 })
 
