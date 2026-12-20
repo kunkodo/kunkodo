@@ -12,12 +12,15 @@ export function ActionFeedback({
   state,
   onRetry,
   unavailable,
+  retryNote,
   unconfirmed = "Sent. The Workstream Coordinator's feed has not shown it yet."
 }: {
   readonly state: ActionState<unknown, unknown> | undefined
   readonly onRetry?: (() => void) | undefined
   /** Why Retry waits, such as the Coordinator being unavailable: the key is kept. */
   readonly unavailable?: string | undefined
+  /** What Retry sends, when that is not what the control now holds. */
+  readonly retryNote?: string | undefined
   /** What the quiet line says for this action. */
   readonly unconfirmed?: string
 }) {
@@ -47,6 +50,7 @@ export function ActionFeedback({
             >
               Retry
             </Button>
+            {retryNote === undefined ? null : <p className="mt-1.5">{retryNote}</p>}
           </div>
         ) : null}
       </AlertDescription>

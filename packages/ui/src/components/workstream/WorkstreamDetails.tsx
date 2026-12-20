@@ -32,10 +32,13 @@ import { ActionFeedback } from "./ActionFeedback.tsx"
 import { LinkList } from "./LinkList.tsx"
 
 /** What the details editor sets; what it leaves out stays as it is. */
-interface DetailsEdit {
+interface EditFields {
   readonly title?: string
   readonly brief?: string
   readonly links?: ReadonlyArray<Link>
+}
+
+interface DetailsEdit extends EditFields {
   readonly idempotencyKey: string
 }
 
@@ -50,6 +53,46 @@ const stageOptions = (["backlog", "active", "done"] as const).map((value) => ({
 }))
 
 type Field = "title" | "brief" | "links"
+
+/** What is typed in the editor, and which fields the engineer edited. */
+interface Draft {
+  readonly touched: ReadonlySet<Field>
+  readonly title: string
+  readonly brief: string
+  readonly links: ReadonlyArray<LinkDraft>
+}
+
+const draftOf = (workstream: Workstream): Draft => ({
+  touched: new Set(),
+  title: workstream.title,
+  brief: workstream.brief,
+  links: workstream.links.map(linkDraft)
+})
+
+/**
+ * What a save of the draft sends: only the fields the engineer edited,
+ * whatever their values, so that a change the Coordinator made meanwhile to
+ * any other field stays.
+ */
+const fieldsOf = ({ touched, title, brief, links }: Draft): EditFields => ({
+  ...(touched.has("title") ? { title: title.trim() } : {}),
+  ...(touched.has("brief") ? { brief } : {}),
+  ...(touched.has("links") ? { links: linksFromDrafts(links) } : {})
+})
+
+const sameLinks = (a: ReadonlyArray<Link> | undefined, b: ReadonlyArray<Link> | undefined) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.length === b.length &&
+    a.every(
+      (link, at) =>
+        link.kind === b[at]!.kind && link.target === b[at]!.target && link.label === b[at]!.label
+    ))
+
+/** Whether two saves send the same thing (the idempotency key aside). */
+const sameFields = (a: EditFields, b: EditFields) =>
+  a.title === b.title && a.brief === b.brief && sameLinks(a.links, b.links)
 
 // The select's values: one to detect the kind, and one per kind, prefixed, so
 // that no kind, even one a later version names `detect`, is taken for it.
@@ -113,49 +156,37 @@ function KindSelect({
 }
 
 function Editor({
-  workstream,
+  draft,
+  onChange,
   onSave,
   onCancel,
   blocked
 }: {
-  readonly workstream: Workstream
-  readonly onSave: (fields: Omit<DetailsEdit, "idempotencyKey">) => void
+  readonly draft: Draft
+  readonly onChange: (update: (before: Draft) => Draft) => void
+  readonly onSave: (fields: EditFields) => void
   readonly onCancel: () => void
-  /** Why Save waits; what is typed stays. */
+  /** Why Save waits; what is typed stays, and can still be changed. */
   readonly blocked: string | undefined
 }) {
   const id = useId()
-  // Only the fields the engineer edited are sent, whatever their values: a
-  // change the Coordinator made meanwhile to any other field stays.
-  const [touched, setTouched] = useState<ReadonlySet<Field>>(new Set())
-  const touch = (field: Field) =>
-    setTouched((before) => (before.has(field) ? before : new Set([...before, field])))
-  const [title, setTitleDraft] = useState(workstream.title)
-  const [brief, setBriefDraft] = useState(workstream.brief)
-  const [links, setLinksDraft] = useState<ReadonlyArray<LinkDraft>>(workstream.links.map(linkDraft))
-  const setTitle = (next: string) => {
-    touch("title")
-    setTitleDraft(next)
-  }
-  const setBrief = (next: string) => {
-    touch("brief")
-    setBriefDraft(next)
-  }
-  const setLinks = (next: (before: ReadonlyArray<LinkDraft>) => ReadonlyArray<LinkDraft>) => {
-    touch("links")
-    setLinksDraft(next)
-  }
+  const { title, brief, links } = draft
+  const set = <K extends Field>(field: K, next: (before: Draft[K]) => Draft[K]) =>
+    onChange((before) => ({
+      ...before,
+      [field]: next(before[field]),
+      touched: before.touched.has(field) ? before.touched : new Set([...before.touched, field])
+    }))
+  const setTitle = (next: string) => set("title", () => next)
+  const setBrief = (next: string) => set("brief", () => next)
+  const setLinks = (next: (before: ReadonlyArray<LinkDraft>) => ReadonlyArray<LinkDraft>) =>
+    set("links", next)
   const titleField = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => titleField.current?.focus(), [])
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (title.trim() === "" || blocked !== undefined) return
-    const nextLinks = linksFromDrafts(links)
-    onSave({
-      ...(touched.has("title") ? { title: title.trim() } : {}),
-      ...(touched.has("brief") ? { brief } : {}),
-      ...(touched.has("links") ? { links: nextLinks } : {})
-    })
+    onSave(fieldsOf(draft))
   }
   const setLink = (index: number, next: Partial<LinkDraft>) =>
     setLinks((before) => before.map((link, at) => (at === index ? { ...link, ...next } : link)))
@@ -264,9 +295,17 @@ export function WorkstreamDetails({
   /** Why nothing can be changed now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }) {
-  const [editing, setEditing] = useState(false)
-  // Read when a save is answered, which can be after Cancel.
+  // What is typed in the editor while it is open.
+  const [draft, setDraft] = useState<Draft>()
+  const editing = draft !== undefined
+  // Read when a save is answered, which can be after Cancel or more typing.
   const editorOpen = useRef(false)
+  const typed = useRef(draft)
+  useLayoutEffect(() => {
+    typed.current = draft
+  })
+  // A save was answered while the editor held newer changes, which stay.
+  const [savedEarlier, setSavedEarlier] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const stageId = useId()
   // The row has reached the write's place in the log, or gone past it.
@@ -291,18 +330,32 @@ export function WorkstreamDetails({
       : workstream.stage
   const open = () => {
     editorOpen.current = true
-    setEditing(true)
+    setSavedEarlier(false)
+    setDraft(draftOf(workstream))
   }
   const close = () => {
     editorOpen.current = false
-    setEditing(false)
+    setSavedEarlier(false)
+    setDraft(undefined)
     requestAnimationFrame(() => editButton.current?.focus())
   }
   // The editor, and everything typed in it, stays until the Coordinator
   // answers its save: a refusal or a lost reply leaves it to correct or retry.
-  const closeWhenAnswered = (outcome: ActionOutcome) => {
-    if (outcome === "answered" && editorOpen.current) close()
+  // Answered, it closes only if it still holds what was sent: changes made
+  // since, while the save was sent or before Retry, stay for another Save.
+  const closeWhenAnswered = (sent: EditFields) => (outcome: ActionOutcome) => {
+    if (outcome !== "answered" || !editorOpen.current) return
+    const now = typed.current
+    if (now === undefined || sameFields(fieldsOf(now), sent)) close()
+    else setSavedEarlier(true)
   }
+  // Retry sends what was first submitted, under its key (decision 0022).
+  const lostInput =
+    edit.state?.status === "failed" && edit.state.failure.kind === "lost"
+      ? edit.state.input
+      : undefined
+  const changedSinceLost =
+    lostInput !== undefined && draft !== undefined && !sameFields(fieldsOf(draft), lostInput)
   return (
     <section aria-label="About the workstream" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -363,17 +416,28 @@ export function WorkstreamDetails({
         unconfirmed="Stage saved. The Workstream Coordinator's feed has not shown it yet."
       />
       {editing ? (
-        <Editor
-          workstream={workstream}
-          blocked={saveUnavailable}
-          onCancel={close}
-          onSave={(fields) => {
-            if (Object.keys(fields).length === 0) return close()
-            void edit
-              .run({ ...fields, idempotencyKey: crypto.randomUUID() })
-              .then(closeWhenAnswered)
-          }}
-        />
+        <>
+          <Editor
+            draft={draft}
+            onChange={(update) =>
+              setDraft((before) => (before === undefined ? before : update(before)))
+            }
+            blocked={saveUnavailable}
+            onCancel={close}
+            onSave={(fields) => {
+              if (Object.keys(fields).length === 0) return close()
+              setSavedEarlier(false)
+              void edit
+                .run({ ...fields, idempotencyKey: crypto.randomUUID() })
+                .then(closeWhenAnswered(fields))
+            }}
+          />
+          {savedEarlier ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              The earlier version was saved. The changes made since are not saved yet.
+            </p>
+          ) : null}
+        </>
       ) : (
         <>
           {workstream.brief.trim() === "" ? (
@@ -388,7 +452,17 @@ export function WorkstreamDetails({
         state={edit.state}
         unavailable={editUnavailable}
         onRetry={
-          edit.retry === undefined ? undefined : () => void edit.retry?.().then(closeWhenAnswered)
+          edit.retry === undefined || lostInput === undefined
+            ? undefined
+            : () => {
+                setSavedEarlier(false)
+                void edit.retry?.().then(closeWhenAnswered(lostInput))
+              }
+        }
+        retryNote={
+          changedSinceLost
+            ? "Retry sends the version you saved; the changes made since wait for Save."
+            : undefined
         }
         unconfirmed="Saved. The Workstream Coordinator's feed has not shown it yet."
       />

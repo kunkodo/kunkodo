@@ -354,3 +354,32 @@ export const loseReplies =
       ])
     ) as Partial<Coordinator>
   }
+
+/**
+ * An `intercept` whose calls reach the Coordinator, which commits them, and
+ * whose replies wait until the story calls `release`, so that the engineer
+ * can act while a write is answered. Each render holds afresh.
+ */
+export const holdReplies = (calls: ReadonlyArray<Call>) => {
+  let gate = Promise.withResolvers<void>()
+  return {
+    intercept: (rpc: Coordinator): Partial<Coordinator> => {
+      gate = Promise.withResolvers<void>()
+      return Object.fromEntries(
+        calls.map((call) => [
+          call,
+          (input: never, options: never) =>
+            Effect.tap(
+              (rpc[call] as (input: never, options: never) => Effect.Effect<unknown, unknown>)(
+                input,
+                options
+              ),
+              () => Effect.promise(() => gate.promise)
+            )
+        ])
+      ) as Partial<Coordinator>
+    },
+    /** The held replies arrive. */
+    release: () => gate.resolve()
+  }
+}

@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
-import { type FakeCoordinatorOptions, loseReplies } from "../test/fakeCoordinator.ts"
+import { type FakeCoordinatorOptions, holdReplies, loseReplies } from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
@@ -440,6 +440,99 @@ EditReplyLost.test("Retry confirms the same edit", noSnapshot, async ({ canvas, 
   await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
   await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
 })
+
+const editHeld = holdReplies(["UpdateWorkstream"])
+const titleBox = (canvas: Pick<ReturnType<typeof within>, "getByRole">) =>
+  canvas.getByRole("textbox", { name: "Title" })
+
+/**
+ * Typed into while its save was answered: the saved version shows, and the
+ * editor stays open with the newer changes, which it says are not saved yet.
+ */
+export const EditChangedWhileSaving = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: editHeld.intercept }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(titleBox(canvas), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    await userEvent.type(titleBox(canvas), " again")
+    editHeld.release()
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await waitFor(() => expect(canvas.queryByText("Saving…")).toBeNull())
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await canvas.findByText(/The earlier version was saved/)
+  }
+})
+
+EditChangedWhileSaving.test(
+  "keeps the newer changes, and Save sends them",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", {
+      name: `${coreWorkstream.title} (revised) again`,
+      level: 1
+    })
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+    await expect(canvas.queryByText(/The earlier version was saved/)).toBeNull()
+  }
+)
+
+const editWrite = fn<(input: Parameters<Coordinator["UpdateWorkstream"]>[0]) => void>()
+const loseEditReply = (rpc: Coordinator): Pick<Coordinator, "UpdateWorkstream"> => {
+  const lost = loseReplies(["UpdateWorkstream"])(rpc) as Pick<Coordinator, "UpdateWorkstream">
+  return {
+    UpdateWorkstream: (input, options) => {
+      editWrite(input)
+      return lost.UpdateWorkstream(input, options)
+    }
+  }
+}
+
+/**
+ * Changed after its reply was lost: Retry sends the version first submitted,
+ * under its key, and says the newer changes wait for Save.
+ */
+export const EditChangedBeforeRetry = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseEditReply }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }))
+    await userEvent.type(titleBox(canvas), " (revised)")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    await userEvent.type(titleBox(canvas), " again")
+    await canvas.findByText(/Retry sends the version you saved/)
+  }
+})
+
+EditChangedBeforeRetry.test(
+  "Retry saves the original under its key, and the newer changes stay for Save",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByRole("heading", { name: `${coreWorkstream.title} (revised)`, level: 1 })
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(titleBox(canvas)).toHaveValue(`${coreWorkstream.title} (revised) again`)
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(editWrite).toHaveBeenCalledTimes(2)
+    const [first, retried] = editWrite.mock.calls.map(([input]) => input)
+    await expect(retried).toEqual(first)
+    await expect(retried).toMatchObject({ title: `${coreWorkstream.title} (revised)` })
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByRole("heading", {
+      name: `${coreWorkstream.title} (revised) again`,
+      level: 1
+    })
+    await expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull()
+  }
+)
 
 export const StageChoices = meta.story({
   ...appStory,

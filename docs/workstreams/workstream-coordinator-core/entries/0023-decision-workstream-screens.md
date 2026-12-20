@@ -66,7 +66,13 @@ How the desktop app's screens show and change workstreams.
   their values, never a comparison with the record: a change the Coordinator
   made meanwhile to any other field stays. The editor, with everything typed in
   it, stays open until the Coordinator answers the save: after a refusal or a
-  lost reply the engineer corrects the field or retries, and loses nothing.
+  lost reply the engineer corrects the field or retries, and loses nothing. Its
+  fields stay editable while the save is sent. Answered, it closes only if it
+  still holds what was sent; if it was changed meanwhile, or before Retry, it
+  stays open with the newer changes and says the earlier version was saved.
+  Retry always sends exactly what was first submitted, under its key, and says
+  so when the editor has changed since; the newer changes wait for Save, which
+  sends them under a new key.
 - **Every pending action** keeps its state in the page's memory under its own
   key (a details edit and a stage change per workstream, a review per decision,
   a note per workstream, a membership per session), so leaving and coming back
