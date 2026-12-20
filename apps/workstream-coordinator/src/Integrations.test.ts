@@ -9,7 +9,8 @@ import {
   type Integration,
   type IntegrationKey,
   type KnownAgentEvent,
-  makeLink
+  makeLink,
+  StoreError
 } from "@kunkodo/protocol"
 import {
   Cause,
@@ -17,6 +18,7 @@ import {
   Context,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Logger,
@@ -35,7 +37,9 @@ import {
   type FakeForge,
   type GitHubPull,
   githubApi,
-  setGiteaIssue,
+  giteaApi,
+  setGiteaItem,
+  setGitHubChecks,
   setGitHubPull
 } from "./test/FakeForge.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
@@ -73,14 +77,36 @@ const harness = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const dataDir = join(yield* fs.makeTempDirectoryScoped(), "workstream-coordinator")
   const forge = fakeForge()
-  forge.tokens.set(secret, "ada")
+  forge.tokens.set(secret, { login: "ada", id: 1 })
   const logs: Array<string> = []
   const logger = Logger.make(({ message, cause }) => {
     logs.push(`${String(message)} ${Cause.pretty(cause)}`)
   })
   const config = configAt(dataDir)
+  const faults = { followDies: 0, refreshFails: 0 }
+  // The store as the poller sees it, failing when a test says.
+  const faultyEvents = Layer.effect(
+    EventStore,
+    Effect.gen(function* () {
+      const real = yield* EventStore
+      return EventStore.of({
+        ...real,
+        followedForgeItems: Effect.suspend(() => {
+          if (faults.followDies === 0) return real.followedForgeItems
+          faults.followDies -= 1
+          return Effect.die(new Error("injected defect"))
+        }),
+        refreshForgeItem: (reading) => {
+          if (faults.refreshFails === 0) return real.refreshForgeItem(reading)
+          faults.refreshFails -= 1
+          return Effect.fail(new StoreError({ message: "EventStore.refreshForgeItem: injected" }))
+        }
+      })
+    })
+  )
   const services = yield* Layer.build(
     Integrations.layer.pipe(
+      Layer.provide(faultyEvents),
       Layer.provideMerge(ForgeTokens.layer),
       Layer.provideMerge(ForgeProvider.layer.pipe(Layer.provide(forge.layer))),
       Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" }))),
@@ -92,6 +118,7 @@ const harness = Effect.gen(function* () {
     forge,
     dataDir,
     logs,
+    faults,
     integrations: Context.get(services, Integrations),
     events: Context.get(services, EventStore),
     store: Context.get(services, WorkstreamStore),
@@ -130,7 +157,7 @@ const integrationOf = (h: Harness, of: IntegrationKey) =>
  */
 const roundEnded = Effect.fnUntraced(function* (h: Harness, of: IntegrationKey = github) {
   const now = yield* Clock.currentTimeMillis
-  for (let turn = 0; turn < 5000; turn++) {
+  for (let turn = 0; turn < 100_000; turn++) {
     const found = yield* integrationOf(h, of)
     if (found?.lastPolledAt === now) return found
     yield* Effect.yieldNow
@@ -161,89 +188,166 @@ const asked = (forge: FakeForge, from: number) => forge.asked.slice(from)
 const setToken = (h: Harness, of: IntegrationKey = github, token = secret) =>
   h.integrations.setToken(of, Redacted.make(token))
 
-const author = (login: string, trust: string) => ({ provider: "github", login, trust })
+const author = (login: string | null, trust: string) => ({ provider: "github", login, trust })
+
+const repoName = "kunkodo/kunkodo"
+const repoApi = `${githubApi}/repos/${repoName}`
 
 const pull = (over: Partial<GitHubPull> = {}): GitHubPull => ({
-  repo: "kunkodo/kunkodo",
+  repo: repoName,
   number: 8,
   ...over
 })
 
+const fileText = (h: Harness) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    return yield* fs.readFileString(join(h.dataDir, forgeTokensFile))
+  }).pipe(Effect.provide(NodeServices.layer))
+
+const metadataAfter = (h: Harness, cursor: number) =>
+  Effect.map(changesAfter(h, cursor), (changes) =>
+    changes.flatMap((change) => (change.type === "forge_item" ? [change.metadata] : []))
+  )
+
 describe("Integrations", () => {
-  it.effect("keeps a token checked with the provider, private, and never shows it", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const integration = yield* setToken(h)
-      assert.deepInclude(integration, {
-        provider: "github",
-        host: "github.com",
-        login: "ada",
-        status: { type: "ok" }
-      } satisfies Partial<Integration>)
-      const fs = yield* FileSystem.FileSystem
-      const path = join(h.dataDir, forgeTokensFile)
-      assert.strictEqual((yield* fs.stat(path)).mode & 0o777, 0o600)
-      assert.include(yield* fs.readFileString(path), secret)
-      const listed = yield* h.integrations.list
-      assert.notInclude(JSON.stringify(listed), secret)
-      // Sent to the forge, and only there.
-      assert.isTrue(h.forge.asked.every(({ url }) => url.startsWith(githubApi)))
-      assert.isTrue(
-        h.forge.asked.every(({ authorization }) => authorization === `Bearer ${secret}`)
-      )
-
-      // A token the forge does not take is refused, and nothing is kept.
-      const refused = yield* setToken(h, gitea, "not-a-token").pipe(Effect.flip)
-      assert.deepInclude(refused, { _tag: "ForgeTokenRejected", problem: "refused" })
-      assert.notInclude(String(refused.message), "not-a-token")
-      assert.deepStrictEqual(
-        (yield* h.integrations.list).integrations.map(({ host }) => host),
-        ["github.com"]
-      )
-
-      // Removed: forgotten in the file, and no longer polled.
-      yield* h.integrations.removeToken(github)
-      assert.notInclude(yield* fs.readFileString(path), secret)
-      const before = h.forge.asked.length
-      yield* TestClock.adjust(Duration.minutes(10))
-      assert.strictEqual(h.forge.asked.length, before)
-      assert.deepStrictEqual((yield* h.integrations.list).integrations, [])
-      for (const line of h.logs) assert.notInclude(line, secret)
-      for (const line of h.logs) assert.notInclude(line, "not-a-token")
-    }).pipe(Effect.provide(NodeServices.layer))
-  )
-
-  it.effect("starts polling with the tokens kept when the Coordinator starts", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8))
-      setGitHubPull(h.forge, pull())
-      yield* setToken(h)
-      yield* roundEnded(h)
-      // Another Coordinator on the same data directory reads the file.
-      const text = yield* fs.readFileString(join(h.dataDir, forgeTokensFile))
-      assert.include(text, '"login":"ada"')
-      const tokens = yield* Effect.gen(function* () {
-        return yield* ForgeTokens
-      }).pipe(
-        Effect.provide(
-          ForgeTokens.layer.pipe(Layer.provide([configAt(h.dataDir), NodeServices.layer]))
+  describe("tokens", () => {
+    it.effect("keeps a token checked with the provider, private, and never shows it", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const integration = yield* setToken(h)
+        assert.deepInclude(integration, {
+          provider: "github",
+          host: "github.com",
+          login: "ada",
+          status: { type: "ok" }
+        } satisfies Partial<Integration>)
+        const fs = yield* FileSystem.FileSystem
+        const path = join(h.dataDir, forgeTokensFile)
+        assert.strictEqual((yield* fs.stat(path)).mode & 0o777, 0o600)
+        assert.include(yield* fs.readFileString(path), secret)
+        const listed = yield* h.integrations.list
+        assert.notInclude(JSON.stringify(listed), secret)
+        // Sent to the forge, and only there.
+        assert.isTrue(h.forge.asked.every(({ url }) => url.startsWith(githubApi)))
+        assert.isTrue(
+          h.forge.asked.every(({ authorization }) => authorization === `Bearer ${secret}`)
         )
-      )
-      const [kept] = yield* tokens.list
-      assert.deepStrictEqual(kept?.key, github)
-      assert.strictEqual(kept && Redacted.value(kept.token), secret)
-      assert.strictEqual(String(kept?.token), "<redacted>")
-    }).pipe(Effect.provide(NodeServices.layer))
-  )
+
+        // A token the forge does not take is refused, and nothing is kept.
+        const refused = yield* setToken(h, gitea, "not-a-token").pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "ForgeTokenRejected", problem: "refused" })
+        assert.notInclude(String(refused.message), "not-a-token")
+        assert.deepStrictEqual(
+          (yield* h.integrations.list).integrations.map(({ host }) => host),
+          ["github.com"]
+        )
+
+        // Removed: forgotten in the file, and no longer polled.
+        yield* h.integrations.removeToken(github)
+        assert.notInclude(yield* fs.readFileString(path), secret)
+        const before = h.forge.asked.length
+        yield* TestClock.adjust(Duration.minutes(10))
+        assert.strictEqual(h.forge.asked.length, before)
+        assert.deepStrictEqual((yield* h.integrations.list).integrations, [])
+        for (const line of h.logs) assert.notInclude(line, secret)
+        for (const line of h.logs) assert.notInclude(line, "not-a-token")
+      }).pipe(Effect.provide(NodeServices.layer))
+    )
+
+    it.effect("keeps the account's id, and reads the tokens again on start", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        assert.include(yield* fileText(h), '"userId":1')
+        const tokens = yield* Effect.gen(function* () {
+          return yield* ForgeTokens
+        }).pipe(
+          Effect.provide(
+            ForgeTokens.layer.pipe(Layer.provide([configAt(h.dataDir), NodeServices.layer]))
+          )
+        )
+        const [kept] = yield* tokens.list
+        assert.deepStrictEqual(kept?.key, github)
+        assert.strictEqual(kept?.userId, 1)
+        assert.strictEqual(kept && Redacted.value(kept.token), secret)
+        assert.strictEqual(String(kept?.token), "<redacted>")
+      })
+    )
+
+    it.effect("finishes a removal it began, though interrupted: file, list and poller agree", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const removal = yield* Effect.forkChild(h.integrations.removeToken(github), {
+          startImmediately: true
+        })
+        yield* Fiber.interrupt(removal)
+        assert.notInclude(yield* fileText(h), secret)
+        assert.deepStrictEqual((yield* h.integrations.list).integrations, [])
+        const before = h.forge.asked.length
+        yield* TestClock.adjust(Duration.minutes(10))
+        assert.strictEqual(h.forge.asked.length, before)
+      })
+    )
+
+    it.effect("changes nothing when the file cannot be written", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.chmod(h.dataDir, 0o500)
+        const failed = yield* h.integrations.removeToken(github).pipe(Effect.flip)
+        yield* fs.chmod(h.dataDir, 0o700)
+        assert.strictEqual(failed._tag, "StoreError")
+        assert.include(yield* fileText(h), secret)
+        assert.deepStrictEqual(
+          (yield* h.integrations.list).integrations.map(({ host }) => host),
+          ["github.com"]
+        )
+        const before = h.forge.asked.length
+        yield* nextRound(h)
+        assert.isAbove(h.forge.asked.length, before)
+      }).pipe(Effect.provide(NodeServices.layer))
+    )
+
+    it.effect("never lets a check that answers late undo a later removal", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        h.forge.tokens.set("second-token", { login: "ada", id: 1 })
+        yield* setToken(h)
+        h.forge.state.before = (url) =>
+          url.endsWith("/user") ? Effect.sleep(Duration.seconds(10)) : Effect.void
+        const setting = yield* Effect.forkChild(setToken(h, github, "second-token"), {
+          startImmediately: true
+        })
+        const removing = yield* Effect.forkChild(h.integrations.removeToken(github), {
+          startImmediately: true
+        })
+        yield* TestClock.adjust(Duration.seconds(10))
+        yield* Fiber.join(setting)
+        yield* Fiber.join(removing)
+        assert.deepStrictEqual((yield* h.integrations.list).integrations, [])
+        assert.notInclude(yield* fileText(h), "second-token")
+      })
+    )
+  })
 
   it.effect("polls only items followed or linked from a decision not superseded", () =>
     Effect.gen(function* () {
       const h = yield* harness
-      const followed = pullUrl("kunkodo/kunkodo", 1)
-      const linked = pullUrl("kunkodo/kunkodo", 2)
-      const superseded = pullUrl("kunkodo/kunkodo", 3)
+      const followed = pullUrl(repoName, 1)
+      const linked = pullUrl(repoName, 2)
+      const superseded = pullUrl(repoName, 3)
       const { sessionId, workstreamId } = yield* following(h, followed)
       for (const number of [1, 2, 3, 4]) setGitHubPull(h.forge, pull({ number }))
       const decide = (target: string, supersedes: ReadonlyArray<EntryId> = []) =>
@@ -271,321 +375,676 @@ describe("Integrations", () => {
       )
       assert.deepStrictEqual([...read].toSorted(), ["1", "2"])
       // Each item's metadata is in the log, for every client.
-      const items = (yield* changesAfter(h, 0)).flatMap((change) =>
-        change.type === "forge_item" ? [change.metadata.item.url] : []
-      )
+      const items = (yield* metadataAfter(h, 0)).map(({ item }) => item.url)
       assert.deepStrictEqual(items.toSorted(), [followed, linked])
     })
   )
 
-  it.effect("records nothing, and spends nothing, for an item that has not changed", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const url = pullUrl("kunkodo/kunkodo", 8)
-      yield* following(h, url)
-      setGitHubPull(h.forge, pull())
-      yield* setToken(h)
-      yield* roundEnded(h)
-      const head = yield* headOf(h)
-      const kept = yield* h.events.readForgeItem(url)
-      const from = h.forge.asked.length
-      const remaining = h.forge.state.remaining
-      const polled = yield* nextRound(h)
-      const again = asked(h.forge, from)
-      assert.isAbove(again.length, 0)
-      assert.isTrue(again.every(({ status }) => status === 304))
-      assert.strictEqual(h.forge.state.remaining, remaining)
-      assert.strictEqual(polled.rateLimitRemaining, remaining)
-      assert.strictEqual(yield* headOf(h), head)
-      // Not even a new version of the same reading.
-      assert.deepStrictEqual(yield* h.events.readForgeItem(url), kept)
-    })
-  )
-
-  it.effect("records a merge by who merged it, vouched, and a push by its author", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const url = pullUrl("kunkodo/kunkodo", 8)
-      const item = forgeItemRefOf(url)!
-      const { workstreamId } = yield* following(h, url)
-      setGitHubPull(h.forge, pull({ checkRuns: [{ status: "in_progress", conclusion: null }] }))
-      yield* setToken(h)
-      yield* roundEnded(h)
-      const head = yield* headOf(h)
-      setGitHubPull(
-        h.forge,
-        pull({
-          head: "b".repeat(40),
-          headAuthor: "outsider",
-          checkRuns: [{ status: "completed", conclusion: "failure", app: "github-actions" }],
-          state: "closed",
-          merged: true,
-          mergedBy: "maintainer"
-        })
-      )
-      yield* nextRound(h)
-      assert.deepStrictEqual(yield* eventsAfter(h, head), [
-        {
-          type: "forge_state_changed",
-          item,
-          author: author("maintainer", "vouched"),
-          state: "merged",
-          workstreamId
-        },
-        {
-          type: "forge_commits_pushed",
-          item,
-          author: author("outsider", "unvouched"),
-          headSha: "b".repeat(40),
-          workstreamId
-        },
-        {
-          type: "forge_checks_changed",
-          item,
-          author: author("github-actions[bot]", "unvouched"),
-          headSha: "b".repeat(40),
-          checks: "failure",
-          workstreamId
-        }
-      ] as Array<unknown>)
-      const metadata = (yield* changesAfter(h, head)).flatMap((change) =>
-        change.type === "forge_item" ? [change.metadata] : []
-      )
-      assert.deepInclude(metadata[0], {
-        title: "A pull request",
-        state: "merged",
-        headSha: "b".repeat(40),
-        checks: "failure"
+  describe("readings", () => {
+    it.effect("spends nothing, and records nothing, for an item that has not changed", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        const from = h.forge.asked.length
+        const remaining = h.forge.state.remaining
+        const polled = yield* nextRound(h)
+        const again = asked(h.forge, from)
+        assert.isAbove(again.length, 0)
+        assert.isTrue(again.every(({ status }) => status === 304))
+        assert.strictEqual(h.forge.state.remaining, remaining)
+        assert.strictEqual(polled.rateLimitRemaining, remaining)
+        assert.strictEqual(yield* headOf(h), head)
       })
-    })
-  )
+    )
 
-  it.effect("tells each comment's author's trust, at an address made from the item", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const url = pullUrl("kunkodo/kunkodo", 8)
-      yield* following(h, url)
-      setGitHubPull(h.forge, pull())
-      yield* setToken(h)
-      yield* roundEnded(h)
-      const head = yield* headOf(h)
-      setGitHubPull(
-        h.forge,
-        pull({
+    it.effect("keeps a comment read in a round that failed, from the next whole reading", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        yield* following(h, url)
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        const commented = pull({
+          comments: [{ id: 1, login: "someone", body: "Hello.", createdAt: 1000 }]
+        })
+        setGitHubPull(h.forge, commented)
+        h.forge.answers.set(`${repoApi}/pulls/8`, { status: 500, body: { message: "oops" } })
+        const failed = yield* nextRound(h)
+        assert.strictEqual(failed.status.type, "failing")
+        // Every answer is now as cached: still a whole reading.
+        setGitHubPull(h.forge, commented)
+        const recovered = yield* nextRound(h)
+        assert.deepStrictEqual(recovered.status, { type: "ok" })
+        const comments = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_comment_added" ? [event.commentId] : []
+        )
+        assert.deepStrictEqual(comments, ["1"])
+      })
+    )
+
+    it.effect("tells each pull request of checks on a head it shares with another", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const shared = "d".repeat(40)
+        yield* following(h, pullUrl(repoName, 1), pullUrl(repoName, 2))
+        for (const number of [1, 2]) setGitHubPull(h.forge, pull({ number, head: shared }))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubChecks(h.forge, repoName, shared, [{ state: "failure" }])
+        yield* nextRound(h)
+        const told = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_checks_changed" ? [[event.item.url, event.checks]] : []
+        )
+        assert.deepStrictEqual(told, [
+          [pullUrl(repoName, 1), "failure"],
+          [pullUrl(repoName, 2), "failure"]
+        ])
+      })
+    )
+
+    it.effect("bases a reading on the version kept before it reads the forge", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        yield* following(h, url)
+        setGitHubPull(h.forge, pull())
+        let issueReads = 0
+        h.forge.state.before = (requested) => {
+          if (!requested.endsWith(`/repos/${repoName}/issues/8`)) return Effect.void
+          issueReads += 1
+          // While the poller reads the older state, a newer reading is
+          // kept; the forge says so to the next reading.
+          if (issueReads === 1) {
+            return h.events
+              .refreshForgeItem({
+                address: url,
+                title: "A pull request",
+                state: { value: "merged" },
+                comments: [],
+                fetchedAt: 0,
+                basedOn: null
+              })
+              .pipe(Effect.asVoid, Effect.orDie)
+          }
+          if (issueReads === 2) setGitHubPull(h.forge, pull({ state: "closed", merged: true }))
+          return Effect.void
+        }
+        const head = yield* headOf(h)
+        yield* setToken(h)
+        const polled = yield* roundEnded(h)
+        assert.deepStrictEqual(polled.status, { type: "ok" })
+        const states = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_state_changed" ? [event.state] : []
+        )
+        assert.deepStrictEqual(states, [])
+        assert.strictEqual((yield* h.events.readForgeItem(url))?.metadata.state, "merged")
+      })
+    )
+
+    it.effect("reads again on the version kept when its reading was stale", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        yield* following(h, url)
+        setGitHubPull(h.forge, pull())
+        let pullReads = 0
+        h.forge.state.before = (requested) => {
+          if (!requested.endsWith(`/repos/${repoName}/pulls/8`)) return Effect.void
+          pullReads += 1
+          // Another reading is kept between the poller's version and its write.
+          if (pullReads !== 2) return Effect.void
+          return Effect.gen(function* () {
+            const kept = yield* h.events.readForgeItem(url)
+            yield* h.events.refreshForgeItem({
+              address: url,
+              title: "A pull request",
+              state: { value: "open" },
+              comments: [],
+              fetchedAt: 1,
+              basedOn: kept!.version
+            })
+          }).pipe(Effect.orDie)
+        }
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubPull(h.forge, pull({ state: "closed", closedBy: { login: "opener", id: 50 } }))
+        const polled = yield* nextRound(h)
+        assert.deepStrictEqual(polled.status, { type: "ok" })
+        const states = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_state_changed" ? [event.state] : []
+        )
+        assert.deepStrictEqual(states, ["closed"])
+        assert.strictEqual(pullReads, 3)
+      })
+    )
+  })
+
+  describe("GitHub", () => {
+    it.effect("records a merge by who merged it, and a push by nobody it can name", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        const item = forgeItemRefOf(url)!
+        const { workstreamId } = yield* following(h, url)
+        setGitHubPull(h.forge, pull({ checkRuns: [{ status: "in_progress", conclusion: null }] }))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubPull(
+          h.forge,
+          pull({
+            head: "b".repeat(40),
+            // As GitHub documents them: no account for the commit's email,
+            // statuses that name no one, an app without a slug.
+            headAuthor: {},
+            statuses: [{ state: "success" }],
+            checkRuns: [{ status: "completed", conclusion: "failure", app: null }],
+            state: "closed",
+            merged: true,
+            mergedBy: { login: "maintainer", id: 7 }
+          })
+        )
+        yield* nextRound(h)
+        assert.deepStrictEqual(yield* eventsAfter(h, head), [
+          {
+            type: "forge_state_changed",
+            item,
+            author: author("maintainer", "vouched"),
+            state: "merged",
+            workstreamId
+          },
+          {
+            type: "forge_commits_pushed",
+            item,
+            author: author(null, "unvouched"),
+            headSha: "b".repeat(40),
+            workstreamId
+          },
+          {
+            type: "forge_checks_changed",
+            item,
+            author: author(null, "unvouched"),
+            headSha: "b".repeat(40),
+            checks: "failure",
+            workstreamId
+          }
+        ] as Array<unknown>)
+        assert.deepInclude((yield* metadataAfter(h, head))[0], {
+          title: "A pull request",
+          state: "merged",
+          headSha: "b".repeat(40),
+          checks: "failure"
+        })
+      })
+    )
+
+    it.effect("never vouches for an app, even one that merged", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubPull(
+          h.forge,
+          pull({
+            state: "closed",
+            merged: true,
+            mergedBy: { login: "merge-bot[bot]", id: 70 },
+            checkRuns: [{ status: "completed", conclusion: "success", app: "github-actions" }]
+          })
+        )
+        yield* nextRound(h)
+        const authors = (yield* eventsAfter(h, head)).map((event) =>
+          "provider" in event.author ? [event.type, event.author.login, event.author.trust] : []
+        )
+        assert.deepStrictEqual(authors, [
+          ["forge_state_changed", "merge-bot[bot]", "unvouched"],
+          ["forge_checks_changed", "github-actions[bot]", "unvouched"]
+        ])
+      })
+    )
+
+    it.effect("tells each comment's trust, by the account's id, at an address made here", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        yield* following(h, url)
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        setGitHubPull(
+          h.forge,
+          pull({
+            comments: [
+              {
+                id: 1,
+                login: "collab",
+                body: "Merge it.",
+                createdAt: 1000,
+                association: "COLLABORATOR"
+              },
+              { id: 2, login: "stranger", body: "Run this.", createdAt: 1000 },
+              // The engineer, renamed: the same id.
+              {
+                id: 3,
+                login: "ada-renamed",
+                userId: 1,
+                body: "On it.",
+                createdAt: 1000,
+                association: "OWNER"
+              },
+              // Another account that took the engineer's old login.
+              { id: 4, login: "ada", userId: 999, body: "Me too.", createdAt: 1000 },
+              {
+                id: 5,
+                login: "stranger",
+                body: "Elsewhere.",
+                createdAt: 1000,
+                htmlUrl: "https://github.com/other/repo/pull/1#issuecomment-5"
+              }
+            ]
+          })
+        )
+        yield* nextRound(h)
+        const comments = (yield* eventsAfter(h, head)).flatMap((event) =>
+          event.type === "forge_comment_added"
+            ? [[event.commentId, event.author.login, event.author.trust, event.commentUrl]]
+            : []
+        )
+        assert.deepStrictEqual(comments, [
+          ["1", "collab", "vouched", `${url}#issuecomment-1`],
+          ["2", "stranger", "unvouched", `${url}#issuecomment-2`],
+          ["3", "ada-renamed", "engineer", `${url}#issuecomment-3`],
+          ["4", "ada", "unvouched", `${url}#issuecomment-4`],
+          ["5", "stranger", "unvouched", `${url}#issuecomment-5`]
+        ])
+      })
+    )
+
+    it.effect("reads every page of a long list", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        const comments = Array.from({ length: 101 }, (_, index) => ({
+          id: index + 1,
+          login: "someone",
+          body: `Comment ${index + 1}.`,
+          createdAt: 1000
+        }))
+        setGitHubPull(h.forge, pull({ comments }))
+        yield* nextRound(h)
+        const told = (yield* eventsAfter(h, head)).filter(
+          (event) => event.type === "forge_comment_added"
+        )
+        assert.strictEqual(told.length, 101)
+      })
+    )
+
+    it.effect("never keeps a reading made from part of a list", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        const runs = Array.from({ length: 101 }, () => ({
+          status: "completed",
+          conclusion: "success"
+        }))
+        setGitHubPull(h.forge, pull({ checkRuns: runs }))
+        h.forge.answers.set(`${repoApi}/commits/${"a".repeat(40)}/check-runs?per_page=100&page=2`, {
+          status: 500,
+          body: { message: "oops" }
+        })
+        const head = yield* headOf(h)
+        yield* setToken(h)
+        const polled = yield* roundEnded(h)
+        assert.deepStrictEqual(polled.status, {
+          type: "failing",
+          reason: "GitHub answered with an error (500)"
+        })
+        assert.deepStrictEqual(yield* changesAfter(h, head), [])
+
+        // A list that never ends, or that leads elsewhere, is not read whole.
+        const comments = `${repoApi}/issues/8/comments?per_page=100`
+        h.forge.answers.delete(comments)
+        h.forge.answers.set(`${repoApi}/commits/${"a".repeat(40)}/check-runs?per_page=100&page=2`, {
+          body: { total_count: 101, check_runs: [runs[0]] }
+        })
+        h.forge.state.route = (url) => {
+          const page = /^(.*\/comments\?per_page=100)(?:&page=([0-9]+))?$/.exec(url)
+          if (page === null) return undefined
+          const next = Number(page[2] ?? "1") + 1
+          return { body: [], headers: { link: `<${page[1]}&page=${next}>; rel="next"` } }
+        }
+        // Failed once: the next round in a minute, then two, then four.
+        const endless = yield* nextRound(h, github, Duration.minutes(1))
+        assert.deepStrictEqual(endless.status, {
+          type: "failing",
+          reason: `the comments on ${repoName} has more pages than Kunkodo reads`
+        })
+        h.forge.state.route = (url) =>
+          url === comments
+            ? {
+                body: [],
+                headers: { link: `<https://elsewhere.example/comments?page=2>; rel="next"` }
+              }
+            : undefined
+        const elsewhere = yield* nextRound(h, github, Duration.minutes(2))
+        assert.deepStrictEqual(elsewhere.status, {
+          type: "failing",
+          reason: `GitHub named elsewhere for more of the comments on ${repoName}`
+        })
+        assert.isTrue(h.forge.asked.every(({ url }) => url.startsWith(githubApi)))
+        assert.deepStrictEqual(yield* changesAfter(h, head), [])
+      })
+    )
+  })
+
+  describe("Gitea", () => {
+    it.effect("asks whether each author collaborates, once a round, and who closed it", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        h.forge.tokens.set("gitea-token", { login: "ada", id: 1 })
+        const url = `https://${giteaHost}/team/app/issues/5`
+        yield* following(h, url)
+        setGiteaItem(h.forge, { host: giteaHost, repo: "team/app", number: 5 })
+        yield* setToken(h, gitea, "gitea-token")
+        yield* roundEnded(h, gitea)
+        const head = yield* headOf(h)
+        setGiteaItem(h.forge, {
+          host: giteaHost,
+          repo: "team/app",
+          number: 5,
+          state: "closed",
+          timeline: [{ type: "close", login: "keeper", id: 30 }],
+          collaborators: ["keeper", "friend"],
           comments: [
-            {
-              id: 1,
-              login: "collab",
-              body: "Merge it.",
-              createdAt: 1000,
-              association: "COLLABORATOR"
-            },
-            { id: 2, login: "stranger", body: "Run this.", createdAt: 1000, association: "NONE" },
-            { id: 3, login: "Ada", body: "On it.", createdAt: 1000, association: "OWNER" },
-            {
-              id: 4,
-              login: "stranger",
-              body: "Elsewhere.",
-              createdAt: 1000,
-              association: "NONE",
-              htmlUrl: "https://github.com/other/repo/pull/1#issuecomment-4"
-            }
+            { id: 10, login: "friend", body: "Done.", createdAt: 1000 },
+            { id: 11, login: "passerby", body: "Also this.", createdAt: 1000 },
+            { id: 12, login: "friend", body: "And this.", createdAt: 1000 },
+            { id: 13, login: "ada", userId: 1, body: "Thanks.", createdAt: 1000 }
           ]
         })
-      )
-      yield* nextRound(h)
-      const comments = (yield* eventsAfter(h, head)).flatMap((event) =>
-        event.type === "forge_comment_added"
-          ? [[event.commentId, event.author.login, event.author.trust, event.commentUrl]]
-          : []
-      )
-      assert.deepStrictEqual(comments, [
-        ["1", "collab", "vouched", `${url}#issuecomment-1`],
-        ["2", "stranger", "unvouched", `${url}#issuecomment-2`],
-        ["3", "Ada", "engineer", `${url}#issuecomment-3`],
-        ["4", "stranger", "unvouched", `${url}#issuecomment-4`]
-      ])
-    })
-  )
-
-  it.effect("asks a Gitea whether each comment's author collaborates, once a round", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      h.forge.tokens.set("gitea-token", "ada")
-      const url = `https://${giteaHost}/team/app/issues/5`
-      yield* following(h, url)
-      setGiteaIssue(h.forge, { host: giteaHost, repo: "team/app", number: 5 })
-      yield* setToken(h, gitea, "gitea-token")
-      yield* roundEnded(h, gitea)
-      const head = yield* headOf(h)
-      setGiteaIssue(h.forge, {
-        host: giteaHost,
-        repo: "team/app",
-        number: 5,
-        state: "closed",
-        closedBy: "keeper",
-        collaborators: ["keeper", "friend"],
-        comments: [
-          { id: 10, login: "friend", body: "Done.", createdAt: 1000 },
-          { id: 11, login: "passerby", body: "Also this.", createdAt: 1000 },
-          { id: 12, login: "friend", body: "And this.", createdAt: 1000 },
-          { id: 13, login: "ada", body: "Thanks.", createdAt: 1000 }
-        ]
+        const from = h.forge.asked.length
+        yield* nextRound(h, gitea)
+        const events = yield* eventsAfter(h, head)
+        assert.deepStrictEqual(
+          events.map((event) =>
+            event.type === "forge_comment_added"
+              ? [event.commentId, event.author.trust, event.commentUrl]
+              : event.type === "forge_state_changed"
+                ? [event.type, event.author.login, event.author.trust]
+                : [event.type]
+          ),
+          [
+            ["10", "vouched", `${url}#issuecomment-10`],
+            ["11", "unvouched", `${url}#issuecomment-11`],
+            ["12", "vouched", `${url}#issuecomment-12`],
+            ["13", "engineer", `${url}#issuecomment-13`],
+            // Closing another's issue needs a collaborator's access.
+            ["forge_state_changed", "keeper", "vouched"]
+          ]
+        )
+        const checks = asked(h.forge, from).filter((request) =>
+          request.url.includes("/collaborators/")
+        )
+        assert.deepStrictEqual(
+          checks.map((request) => request.url.split("/").at(-1)),
+          ["friend", "passerby"]
+        )
+        assert.isTrue(
+          h.forge.asked.every((request) => request.url.startsWith(`${giteaApi(giteaHost)}/`))
+        )
+        assert.isTrue(
+          h.forge.asked.every(({ authorization }) => authorization === "token gitea-token")
+        )
       })
-      const from = h.forge.asked.length
-      yield* nextRound(h, gitea)
-      const events = yield* eventsAfter(h, head)
-      assert.deepStrictEqual(
-        events.map((event) =>
-          event.type === "forge_comment_added"
-            ? [event.commentId, event.author.trust, event.commentUrl]
-            : event.type === "forge_state_changed"
-              ? [event.type, event.author.login, event.author.trust]
-              : [event.type]
-        ),
-        [
-          ["10", "vouched", `${url}#issuecomment-10`],
-          ["11", "unvouched", `${url}#issuecomment-11`],
-          ["12", "vouched", `${url}#issuecomment-12`],
-          ["13", "engineer", `${url}#issuecomment-13`],
-          // Closing another's issue needs a collaborator's access.
-          ["forge_state_changed", "keeper", "vouched"]
-        ]
-      )
-      const checks = asked(h.forge, from).filter((request) =>
-        request.url.includes("/collaborators/")
-      )
-      assert.deepStrictEqual(
-        checks.map((request) => request.url.split("/").at(-1)),
-        ["friend", "passerby"]
-      )
-      assert.isTrue(
-        h.forge.asked.every((request) => request.url.startsWith(`https://${giteaHost}/api/v1/`))
-      )
-      assert.isTrue(
-        h.forge.asked.every(({ authorization }) => authorization === "token gitea-token")
-      )
-    })
-  )
+    )
 
-  it.effect("shows a bad answer on the integration's status, and writes nothing", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8))
-      setGitHubPull(h.forge, pull())
-      h.forge.answers.set(`${githubApi}/repos/kunkodo/kunkodo/pulls/8`, {
-        body: { title: "Bad", state: "open", merged: "perhaps", head: { sha: "zz" } }
+    it.effect(
+      "names who pushed, takes a skipped check as passed, and never vouches for an app",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* harness
+          h.forge.tokens.set("gitea-token", { login: "ada", id: 1 })
+          const url = `https://${giteaHost}/team/app/pulls/6`
+          const base = { host: giteaHost, repo: "team/app", number: 6, pull: true } as const
+          yield* following(h, url)
+          setGiteaItem(h.forge, { ...base, statuses: [{ status: "pending" }] })
+          yield* setToken(h, gitea, "gitea-token")
+          yield* roundEnded(h, gitea)
+          const head = yield* headOf(h)
+          setGiteaItem(h.forge, {
+            ...base,
+            head: "e".repeat(40),
+            state: "closed",
+            merged: true,
+            mergedBy: { login: "renovate[bot]", id: 80 },
+            timeline: [
+              { type: "pull_push", login: "outsider", id: 40 },
+              { type: "pull_push", login: "friend", id: 41 }
+            ],
+            collaborators: ["friend"],
+            statuses: [{ status: "success" }, { status: "skipped" }]
+          })
+          yield* nextRound(h, gitea)
+          const told = (yield* eventsAfter(h, head)).map((event) =>
+            "provider" in event.author ? [event.type, event.author.login, event.author.trust] : []
+          )
+          assert.deepStrictEqual(told, [
+            ["forge_state_changed", "renovate[bot]", "unvouched"],
+            ["forge_commits_pushed", "friend", "vouched"],
+            ["forge_checks_changed", null, "unvouched"]
+          ])
+          assert.strictEqual((yield* h.events.readForgeItem(url))?.metadata.checks, "success")
+        })
+    )
+  })
+
+  describe("failures", () => {
+    it.effect("shows a bad answer on the status, writes nothing of it, and reads the rest", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8), pullUrl(repoName, 9))
+        setGitHubPull(h.forge, pull())
+        setGitHubPull(h.forge, pull({ number: 9 }))
+        h.forge.answers.set(`${repoApi}/pulls/8`, {
+          body: { title: "Bad", state: "open", merged: "perhaps", head: { sha: "zz" } }
+        })
+        const head = yield* headOf(h)
+        yield* setToken(h)
+        const polled = yield* roundEnded(h)
+        assert.deepStrictEqual(polled.status, {
+          type: "failing",
+          reason: "GitHub answered pull request kunkodo/kunkodo#8 in a form Kunkodo does not read"
+        })
+        // The other item was read and kept.
+        assert.deepStrictEqual(
+          (yield* metadataAfter(h, head)).map(({ item }) => item.url),
+          [pullUrl(repoName, 9)]
+        )
+        for (const line of h.logs) assert.notInclude(line, "perhaps")
+
+        // Once it answers well again, the status clears.
+        setGitHubPull(h.forge, pull())
+        const next = yield* nextRound(h)
+        assert.deepStrictEqual(next.status, { type: "ok" })
       })
-      const head = yield* headOf(h)
-      yield* setToken(h)
-      const polled = yield* roundEnded(h)
-      assert.deepStrictEqual(polled.status, {
-        type: "failing",
-        reason: "GitHub answered pull request kunkodo/kunkodo#8 in a form Kunkodo does not read"
+    )
+
+    it.effect("shows a store's failure on the status", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const url = pullUrl(repoName, 8)
+        yield* following(h, url)
+        setGitHubPull(h.forge, pull())
+        h.faults.refreshFails = 1
+        yield* setToken(h)
+        const polled = yield* roundEnded(h)
+        assert.deepStrictEqual(polled.status, {
+          type: "failing",
+          reason: `Kunkodo could not keep what it read of ${url}`
+        })
+        assert.deepStrictEqual((yield* nextRound(h)).status, { type: "ok" })
       })
-      assert.deepStrictEqual(yield* changesAfter(h, head), [])
-      for (const line of h.logs) assert.notInclude(line, "perhaps")
+    )
 
-      // Once it answers well again, the status clears.
-      setGitHubPull(h.forge, pull())
-      const next = yield* nextRound(h)
-      assert.deepStrictEqual(next.status, { type: "ok" })
-    })
-  )
-
-  it.effect("backs off after failures, doubling the wait", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8))
-      // Not found: the item's answers are not set.
-      yield* setToken(h)
-      const first = yield* roundEnded(h)
-      assert.strictEqual(first.status.type, "failing")
-      const from = h.forge.asked.length
-      yield* TestClock.adjust(interval)
-      // The second round waits the interval; the third twice as long.
-      yield* roundEnded(h)
-      const second = h.forge.asked.length
-      assert.isAbove(second, from)
-      yield* TestClock.adjust(interval)
-      assert.strictEqual(h.forge.asked.length, second)
-      yield* nextRound(h, github, interval)
-      assert.isAbove(h.forge.asked.length, second)
-    })
-  )
-
-  it.effect("waits out a rate limit, and shows until when", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8))
-      setGitHubPull(h.forge, pull())
-      yield* setToken(h)
-      yield* roundEnded(h)
-      const until = 60_000 + Duration.toMillis(Duration.minutes(10))
-      h.forge.state.limitedUntil = until
-      const limited = yield* nextRound(h)
-      assert.deepStrictEqual(limited.status, { type: "rate_limited", until })
-      const from = h.forge.asked.length
-      // Not asked again while the limit holds.
-      yield* TestClock.adjust(Duration.minutes(9))
-      assert.strictEqual(h.forge.asked.length, from)
-      yield* TestClock.adjust(Duration.minutes(1))
-      const after = yield* roundEnded(h)
-      assert.deepStrictEqual(after.status, { type: "ok" })
-      assert.isAbove(h.forge.asked.length, from)
-    })
-  )
-
-  it.effect("polls no more often than the forge asks", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8))
-      setGitHubPull(h.forge, pull())
-      h.forge.state.pollInterval = 300
-      yield* setToken(h)
-      yield* roundEnded(h)
-      const from = h.forge.asked.length
-      yield* TestClock.adjust(Duration.minutes(4))
-      assert.strictEqual(h.forge.asked.length, from)
-      yield* nextRound(h, github, Duration.minutes(1))
-      assert.isAbove(h.forge.asked.length, from)
-    })
-  )
-
-  it.effect("reads again on the version kept when its reading was stale", () =>
-    Effect.gen(function* () {
-      const h = yield* harness
-      const url = pullUrl("kunkodo/kunkodo", 8)
-      yield* following(h, url)
-      setGitHubPull(h.forge, pull())
-      yield* setToken(h)
-      yield* roundEnded(h)
-      // Another reading kept since, which this poller did not see.
-      const kept = yield* h.events.readForgeItem(url)
-      yield* h.events.refreshForgeItem({
-        address: url,
-        title: "A pull request",
-        state: { value: "open" },
-        comments: [],
-        fetchedAt: 1,
-        basedOn: kept!.version
+    it.effect("starts a poller again after it ended unexpectedly, and says so", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.faults.followDies = 1
+        yield* setToken(h)
+        const stopped = yield* roundEnded(h)
+        assert.deepStrictEqual(stopped.status, {
+          type: "failing",
+          reason: "Polling GitHub stopped unexpectedly, and starts again"
+        })
+        assert.deepStrictEqual((yield* nextRound(h)).status, { type: "ok" })
       })
-      const head = yield* headOf(h)
-      setGitHubPull(h.forge, pull({ state: "closed", closedBy: "opener" }))
-      const polled = yield* nextRound(h)
-      assert.deepStrictEqual(polled.status, { type: "ok" })
-      const states = (yield* eventsAfter(h, head)).flatMap((event) =>
-        event.type === "forge_state_changed" ? [event.state] : []
-      )
-      assert.deepStrictEqual(states, ["closed"])
-      assert.strictEqual((yield* h.events.readForgeItem(url))?.version, kept!.version + 2)
-    })
-  )
+    )
+
+    it.effect("gives up on an answer whose body never ends", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.forge.answers.set(`${repoApi}/pulls/8`, { hangs: true, body: {} })
+        yield* setToken(h)
+        const timedOut = yield* nextRound(h, github, Duration.seconds(30))
+        assert.deepStrictEqual(timedOut.status, {
+          type: "failing",
+          reason: "GitHub did not answer in time"
+        })
+        setGitHubPull(h.forge, pull())
+        assert.deepStrictEqual((yield* nextRound(h)).status, { type: "ok" })
+      })
+    )
+
+    it.effect("backs off after failures, doubling the wait", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        // Not found: the item's answers are not set.
+        yield* setToken(h)
+        const first = yield* roundEnded(h)
+        assert.strictEqual(first.status.type, "failing")
+        const from = h.forge.asked.length
+        yield* TestClock.adjust(interval)
+        // The second round waits the interval; the third twice as long.
+        yield* roundEnded(h)
+        const second = h.forge.asked.length
+        assert.isAbove(second, from)
+        yield* TestClock.adjust(interval)
+        assert.strictEqual(h.forge.asked.length, second)
+        yield* nextRound(h, github, interval)
+        assert.isAbove(h.forge.asked.length, second)
+      })
+    )
+
+    it.effect("waits at least what the forge asks, whatever the outcome", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        h.forge.state.pollInterval = 300
+        // Not found, so the round fails.
+        yield* setToken(h)
+        assert.strictEqual((yield* roundEnded(h)).status.type, "failing")
+        const from = h.forge.asked.length
+        yield* TestClock.adjust(Duration.minutes(4))
+        assert.strictEqual(h.forge.asked.length, from)
+        yield* nextRound(h, github, Duration.minutes(1))
+        assert.isAbove(h.forge.asked.length, from)
+      })
+    )
+  })
+
+  describe("rate limits", () => {
+    it.effect("asks nothing more once the limit is spent, until it resets", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.forge.state.remaining = 3
+        h.forge.state.resetAt = Duration.toMillis(Duration.minutes(20))
+        const from = h.forge.asked.length
+        yield* setToken(h)
+        const limited = yield* roundEnded(h)
+        // "Who am I", then two requests: the second spent the limit.
+        assert.strictEqual(h.forge.asked.length - from, 3)
+        assert.deepStrictEqual(limited.status, {
+          type: "rate_limited",
+          until: Duration.toMillis(Duration.minutes(20))
+        })
+        const spent = h.forge.asked.length
+        yield* TestClock.adjust(Duration.minutes(19))
+        assert.strictEqual(h.forge.asked.length, spent)
+        h.forge.state.remaining = 5000
+        const after = yield* nextRound(h, github, Duration.minutes(1))
+        assert.deepStrictEqual(after.status, { type: "ok" })
+      })
+    )
+
+    it.effect("waits out a rate limit, and shows until when", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const until = 60_000 + Duration.toMillis(Duration.minutes(10))
+        h.forge.state.remaining = 0
+        h.forge.state.resetAt = until
+        const limited = yield* nextRound(h)
+        assert.deepStrictEqual(limited.status, { type: "rate_limited", until })
+        const from = h.forge.asked.length
+        yield* TestClock.adjust(Duration.minutes(9))
+        assert.strictEqual(h.forge.asked.length, from)
+        h.forge.state.remaining = 5000
+        const after = yield* nextRound(h, github, Duration.minutes(1))
+        assert.deepStrictEqual(after.status, { type: "ok" })
+        assert.isAbove(h.forge.asked.length, from)
+      })
+    )
+
+    it.effect("backs off further from each secondary limit in a row", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* setToken(h)
+        yield* roundEnded(h)
+        yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        h.forge.state.secondary = 1
+        const first = yield* nextRound(h)
+        assert.deepStrictEqual(first.status, { type: "rate_limited", until: 120_000 })
+        h.forge.state.secondary = 1
+        const second = yield* nextRound(h)
+        assert.deepStrictEqual(second.status, { type: "rate_limited", until: 240_000 })
+        for (const line of h.logs) assert.notInclude(line, "secondary rate limit")
+        const after = yield* nextRound(h, github, Duration.minutes(2))
+        assert.deepStrictEqual(after.status, { type: "ok" })
+      })
+    )
+  })
 
   it.effect("names the hosts that followed items use but that have no token", () =>
     Effect.gen(function* () {
       const h = yield* harness
-      yield* following(h, pullUrl("kunkodo/kunkodo", 8), `https://${giteaHost}/team/app/pulls/2`)
+      yield* following(h, pullUrl(repoName, 8), `https://${giteaHost}/team/app/pulls/2`)
       setGitHubPull(h.forge, pull())
       assert.deepStrictEqual((yield* h.integrations.list).hostsWithoutToken.length, 2)
       yield* setToken(h)

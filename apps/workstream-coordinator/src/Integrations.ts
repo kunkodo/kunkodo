@@ -10,10 +10,10 @@ import {
   type IntegrationStatus,
   type StoreError
 } from "@kunkodo/protocol"
-import { Clock, Context, Duration, Effect, FiberMap, Layer, Semaphore } from "effect"
+import { Cause, Clock, Context, Duration, Effect, FiberMap, Layer, Semaphore } from "effect"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { EventStore } from "./EventStore.ts"
-import type { ForgeFailure } from "./ForgeHttp.ts"
+import { type ForgeFailure, ForgeRateLimited, secondaryWait } from "./ForgeHttp.ts"
 import { type ForgeConnection, ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens, integrationKeyString, type StoredForgeToken } from "./ForgeTokens.ts"
 
@@ -24,7 +24,12 @@ interface HostState {
   rateLimitRemaining: number | null
   /** Rounds that failed in a row: each waits twice as long as the last. */
   failures: number
+  /** Secondary limits met in a row: each is waited out twice as long. */
+  limits: number
 }
+
+/** What went wrong in a round, in Kunkodo's words; or the forge's limit. */
+type Trouble = ForgeRateLimited | { readonly reason: string; readonly hostWide: boolean }
 
 /** The longest a host that keeps failing waits between rounds. */
 export const maxBackoff = Duration.hours(1)
@@ -52,14 +57,19 @@ const rejected = (key: IntegrationKey) => (failure: ForgeFailure) =>
           : failure.message
   })
 
+const doubling = (base: number, times: number, cap: number) =>
+  Math.min(base * 2 ** Math.min(Math.max(times - 1, 0), 20), Math.max(cap, base))
+
 /**
- * The integrations with forges (events-integrations 0004): the engineer's
+ * The integrations with forges (events-integrations 0004, 0010): the engineer's
  * tokens, and a poller for each host that has one. Each host is polled by a
  * fiber of its own, started with the Coordinator and with each token set,
  * and stopped when its token is removed or the Coordinator stops. A round
  * reads every item at the host worth polling (`followedForgeItems`), hands
- * each changed reading to the store (`refreshForgeItem`), and waits the
- * interval, what the forge asks, or longer after failures.
+ * each whole reading to the store (`refreshForgeItem`), which records what
+ * changed, and waits the interval, what the forge asks, or longer after
+ * failures. A round that ends unexpectedly is reported and started again
+ * after a wait.
  */
 export class Integrations extends Context.Service<
   Integrations,
@@ -99,127 +109,179 @@ export class Integrations extends Context.Service<
           status: { type: "ok" },
           lastPolledAt: null,
           rateLimitRemaining: null,
-          failures: 0
+          failures: 0,
+          limits: 0
         }
         states.set(name, fresh)
         return fresh
       }
 
+      const storedVersion = (url: string) =>
+        Effect.map(events.readForgeItem(url), (stored) => stored?.version ?? null)
+
       /**
-       * Polls one item: reads it, and hands the reading to the store unless
-       * nothing was read anew since the last reading the store kept. A
-       * reading based on a version no longer kept is read again, once, on
-       * the version kept now.
+       * Polls one item: the version kept is read first, then the forge, and
+       * the whole reading is handed to the store, which records only what
+       * changed. A reading based on a version no longer kept is read again,
+       * once, on the version kept now.
        */
       const pollItem = Effect.fnUntraced(function* (
         connection: ForgeConnection,
-        versions: Map<string, number>,
         item: ForgeItemRef
       ) {
-        const read = yield* connection.readItem(item)
-        const known = versions.get(item.url)
-        // Unchanged since a reading the store kept: nothing to do.
-        if (known !== undefined && !read.fresh) return
-        const storedVersion = Effect.map(
-          events.readForgeItem(item.url),
-          (stored) => stored?.version ?? null
-        )
-        const basedOn = known !== undefined ? known : yield* storedVersion
-        // Forgotten until kept: a failure below reads the store again.
-        versions.delete(item.url)
-        const fetchedAt = yield* Clock.currentTimeMillis
-        const kept = yield* events.refreshForgeItem({ ...read.reading, fetchedAt, basedOn }).pipe(
-          Effect.catchTag("StaleForgeReading", () =>
-            Effect.gen(function* () {
-              const current = yield* storedVersion
-              const again = yield* connection.readItem(item)
-              return yield* events.refreshForgeItem({
-                ...again.reading,
-                fetchedAt: yield* Clock.currentTimeMillis,
-                basedOn: current
+        const basedOn = yield* storedVersion(item.url)
+        const reading = yield* connection.readItem(item)
+        yield* events
+          .refreshForgeItem({ ...reading, fetchedAt: yield* Clock.currentTimeMillis, basedOn })
+          .pipe(
+            Effect.catchTag("StaleForgeReading", () =>
+              Effect.gen(function* () {
+                const current = yield* storedVersion(item.url)
+                const again = yield* connection.readItem(item)
+                return yield* events.refreshForgeItem({
+                  ...again,
+                  fetchedAt: yield* Clock.currentTimeMillis,
+                  basedOn: current
+                })
               })
-            })
+            )
+          )
+      })
+
+      /** What went wrong with one item, as a trouble of the round. */
+      const itemTrouble = (connection: ForgeConnection, item: ForgeItemRef) =>
+        pollItem(connection, item).pipe(
+          Effect.as(undefined),
+          Effect.catchTags({
+            ForgeRequestFailed: (error) =>
+              Effect.succeed<Trouble>({
+                reason: error.message,
+                // Without the token or the forge, no other item can be read.
+                hostWide: error.problem === "refused" || error.problem === "unreachable"
+              }),
+            ForgeRateLimited: (error) => Effect.succeed<Trouble>(error),
+            StoreError: () =>
+              Effect.succeed<Trouble>({
+                reason: `Kunkodo could not keep what it read of ${item.url}`,
+                hostWide: false
+              }),
+            // Another reading was kept meanwhile, twice: read again next round.
+            StaleForgeReading: () => Effect.succeed(undefined)
+          }),
+          Effect.catchDefect((defect) =>
+            Effect.logError(`Reading ${item.url} failed unexpectedly`, defect).pipe(
+              Effect.as<Trouble>({
+                reason: `Reading ${item.url} failed unexpectedly`,
+                hostWide: false
+              })
+            )
           )
         )
-        versions.set(item.url, kept.version)
-      })
 
       /**
        * One round at a host: every item worth polling there, in turn. A
-       * refused token, an unreachable forge or its limit ends the round; an
-       * item that cannot be read is passed over. Answers how long to wait.
+       * refused token, an unreachable forge or its limit ends the round; any
+       * other item's trouble is noted and the next item read. Answers how
+       * long to wait.
        */
       const pollRound = Effect.fnUntraced(function* (
         key: IntegrationKey,
-        connection: ForgeConnection,
-        versions: Map<string, number>
+        connection: ForgeConnection
       ) {
         const state = stateOf(key)
-        const items = (yield* events.followedForgeItems.pipe(
-          Effect.catchTag("StoreError", () => Effect.succeed([]))
-        ))
+        let trouble: Trouble | undefined
+        const followed = yield* events.followedForgeItems.pipe(
+          Effect.catchTag("StoreError", () => {
+            trouble = { reason: "Kunkodo could not read which items to poll", hostWide: true }
+            return Effect.succeed([])
+          })
+        )
+        const items = followed
           .filter((url) => sameKey(integrationKeyOf(url), key))
           .flatMap((url) => {
             const item = forgeItemRefOf(url)
             return item === undefined ? [] : [item]
           })
         yield* connection.startRound
-        let failure: ForgeFailure | undefined
         for (const item of items) {
-          const outcome = yield* pollItem(connection, versions, item).pipe(
-            Effect.as(undefined),
-            Effect.catchTags({
-              ForgeRequestFailed: (error) => Effect.succeed(error),
-              ForgeRateLimited: (error) => Effect.succeed(error),
-              // The store's own failure, logged there: the item is read
-              // again next round.
-              StoreError: () => Effect.succeed(undefined),
-              StaleForgeReading: () => Effect.succeed(undefined)
-            })
-          )
-          if (outcome === undefined) continue
-          failure ??= outcome
-          if (outcome._tag === "ForgeRateLimited") failure = outcome
-          if (outcome._tag === "ForgeRateLimited" || outcome.problem !== "not_found") break
+          const found = yield* itemTrouble(connection, item)
+          if (found === undefined) continue
+          if (trouble === undefined || found instanceof ForgeRateLimited) trouble = found
+          if (found instanceof ForgeRateLimited || found.hostWide) break
         }
         const now = yield* Clock.currentTimeMillis
         const meter = yield* connection.meter
         state.lastPolledAt = now
         state.rateLimitRemaining = meter.remaining
-        const spentUntil =
+        // The least wait the forge asks for, whatever the outcome.
+        const least = Math.max(interval, meter.pollIntervalMillis ?? 0)
+        const backoff = Duration.toMillis(maxBackoff)
+        const spent =
           meter.remaining === 0 && meter.resetAt !== null && meter.resetAt > now
             ? meter.resetAt
             : undefined
-        if (failure?._tag === "ForgeRateLimited" || spentUntil !== undefined) {
-          const until = failure?._tag === "ForgeRateLimited" ? failure.until : (spentUntil ?? now)
-          state.status = { type: "rate_limited", until }
-          return Math.max(until - now, interval)
+        if (trouble instanceof ForgeRateLimited || spent !== undefined) {
+          let wait = (trouble instanceof ForgeRateLimited ? trouble.until : (spent ?? now)) - now
+          if (trouble instanceof ForgeRateLimited && trouble.secondary) {
+            state.limits += 1
+            wait = Math.max(wait, doubling(secondaryWait, state.limits, backoff))
+          }
+          wait = Math.max(wait, least)
+          state.status = { type: "rate_limited", until: now + wait }
+          return wait
         }
-        if (failure !== undefined) {
+        state.limits = 0
+        if (trouble !== undefined) {
           state.failures += 1
-          state.status = { type: "failing", reason: failure.message }
-          yield* Effect.logWarning(`Polling ${providerName(key)} failed: ${failure.message}`)
-          return Math.min(
-            interval * 2 ** Math.min(state.failures - 1, 20),
-            Math.max(Duration.toMillis(maxBackoff), interval)
-          )
+          state.status = { type: "failing", reason: trouble.reason }
+          yield* Effect.logWarning(`Polling ${providerName(key)} failed: ${trouble.reason}`)
+          return Math.max(doubling(interval, state.failures, backoff), least)
         }
         state.failures = 0
         state.status = { type: "ok" }
-        return Math.max(interval, meter.pollIntervalMillis ?? 0)
+        return least
       })
 
-      /** Polls a host with its token, round after round, until stopped. */
+      /**
+       * Polls a host with its token, round after round, until stopped. A
+       * round that ends unexpectedly is reported on the status, without what
+       * went wrong, and the poller waits as after a failure and goes on.
+       */
       const pollHost = Effect.fnUntraced(function* (stored: StoredForgeToken) {
         const connection = yield* provider.connect(stored)
-        // The version of each item's reading the store last kept, as this
-        // poller saw it.
-        const versions = new Map<string, number>()
         while (true) {
-          const wait = yield* pollRound(stored.key, connection, versions)
+          const wait = yield* pollRound(stored.key, connection).pipe(
+            Effect.catchCause((cause) => {
+              // Stopped on purpose: let it stop.
+              if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+              return Effect.gen(function* () {
+                yield* Effect.logError(
+                  `Polling ${providerName(stored.key)} stopped unexpectedly`,
+                  cause
+                )
+                const state = stateOf(stored.key)
+                state.failures += 1
+                state.lastPolledAt = yield* Clock.currentTimeMillis
+                state.status = {
+                  type: "failing",
+                  reason: `Polling ${providerName(stored.key)} stopped unexpectedly, and starts again`
+                }
+                return doubling(interval, state.failures, Duration.toMillis(maxBackoff))
+              })
+            })
+          )
           yield* Effect.sleep(Duration.millis(wait))
         }
       })
+
+      /** Starts the host's poller, in place of the one it had. */
+      const startPolling = (stored: StoredForgeToken) =>
+        FiberMap.run(
+          pollers,
+          integrationKeyString(stored.key),
+          // Interruptible, though started where a token's change is not.
+          Effect.interruptible(pollHost(stored))
+        )
 
       const view = (stored: StoredForgeToken): Integration => {
         const state = stateOf(stored.key)
@@ -232,30 +294,42 @@ export class Integrations extends Context.Service<
         }
       }
 
+      /**
+       * Checks the token, keeps it, and starts its poller in place of the
+       * last, one change at a time from the check on: a later removal cannot
+       * be undone by an earlier check. Once the check has answered, keeping
+       * and starting run whole.
+       */
       const setToken = Effect.fn("Integrations.setToken")(function* (
         key: IntegrationKey,
         token: typeof ForgeToken.Type
       ) {
-        const login = yield* provider.whoAmI(key, token).pipe(Effect.mapError(rejected(key)))
-        const stored = { key, login, token }
         return yield* changes.withPermits(1)(
           Effect.gen(function* () {
-            yield* tokens.set(stored)
-            states.delete(integrationKeyString(key))
-            // In place of the host's last poller, with its token's cache.
-            yield* FiberMap.run(pollers, integrationKeyString(key), pollHost(stored))
-            return view(stored)
+            const account = yield* provider.whoAmI(key, token).pipe(Effect.mapError(rejected(key)))
+            const stored = { key, login: account.login, userId: account.id, token }
+            return yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                yield* tokens.set(stored)
+                states.delete(integrationKeyString(key))
+                yield* startPolling(stored)
+                return view(stored)
+              })
+            )
           })
         )
       })
 
+      /** Forgets the token and stops its poller, whole once begun. */
       const removeToken = Effect.fn("Integrations.removeToken")(function* (key: IntegrationKey) {
         yield* changes.withPermits(1)(
-          Effect.gen(function* () {
-            yield* tokens.remove(key)
-            yield* FiberMap.remove(pollers, integrationKeyString(key))
-            states.delete(integrationKeyString(key))
-          })
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              yield* tokens.remove(key)
+              yield* FiberMap.remove(pollers, integrationKeyString(key))
+              states.delete(integrationKeyString(key))
+            })
+          )
         )
       })
 
@@ -274,9 +348,7 @@ export class Integrations extends Context.Service<
         }
       }).pipe(Effect.withSpan("Integrations.list"))
 
-      for (const stored of yield* tokens.list) {
-        yield* FiberMap.run(pollers, integrationKeyString(stored.key), pollHost(stored))
-      }
+      for (const stored of yield* tokens.list) yield* startPolling(stored)
 
       return Integrations.of({ setToken, removeToken, list })
     })

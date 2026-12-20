@@ -56,18 +56,23 @@ both groups. An authenticated client can ask the process to stop with
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the
-  provider's `GET /user` and kept with its login in `forge-tokens.json` in the
-  data directory (mode 0600, `@kunkodo/data-directory`'s `PrivateFile`). Never
-  log a token, never answer with one, never send one but over HTTPS to the
-  provider's API, and never quote a forge's answer in a message or log. One
-  fiber per host with a token (a `FiberMap`, started with the server and with
-  each token set) polls the items `followedForgeItems` names at that host, every
-  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer, with
-  conditional requests, and hands each changed reading to `refreshForgeItem`; a
-  stale one is read again on the version kept. Status, last poll and rate limit
-  left are in memory, for `ListIntegrations`. Tests use the fake forge of
-  `src/test/FakeForge.ts` over `HttpClient`, never the network, and `TestClock`
-  for the rounds.
+  provider's `GET /user` and kept with the account's login and id in
+  `forge-tokens.json` in the data directory (mode 0600,
+  `@kunkodo/data-directory`'s `PrivateFile`); a change is written before it is
+  seen, whole once begun, one at a time from the check on. Never log a token,
+  never answer with one, never send one but over HTTPS to the provider's API,
+  and never quote a forge's answer in a message or log. One fiber per host with
+  a token (a `FiberMap`, started with the server and with each token set) polls
+  the items `followedForgeItems` names at that host, every
+  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer. Each round
+  reads the stored version, then the item whole (conditional requests only save
+  requests; every list read to its end), and hands the reading to
+  `refreshForgeItem`, which records what changed; a stale one is read again. A
+  round that ends unexpectedly is reported and started again after a wait.
+  Status, last poll and rate limit left are in memory, for `ListIntegrations`.
+  Tests use the fake forge of `src/test/FakeForge.ts` over `HttpClient`, in the
+  providers' documented shapes, never the network, and `TestClock` for the
+  rounds.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its

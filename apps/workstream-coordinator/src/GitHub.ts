@@ -4,18 +4,21 @@ import type { HttpClient } from "effect/http"
 import { type ForgeApi, ForgeRequestFailed, makeForgeRequests } from "./ForgeHttp.ts"
 import type { ForgeAccess, ForgeConnection, ItemReading } from "./ForgeProvider.ts"
 import { makeTrust, repoPath } from "./ForgeProvider.ts"
-import type { ForgeActor, ForgeComment } from "./ForgeReading.ts"
+import type { ForgeComment } from "./ForgeReading.ts"
 import {
   combineChecks,
   CommentNumber,
   firstLine,
   fitText,
+  ForgeAccount,
   ForgeTime,
-  ForgeUser
+  ForgeUser,
+  named
 } from "./ForgeText.ts"
 
 // GitHub's REST API, at api.github.com, read for the items at github.com
-// (events-integrations 0004, 0005).
+// (events-integrations 0004, 0005, 0010). Each shape asks only for what is
+// read, and takes a missing attribution as no actor.
 
 const api = (token: Redacted.Redacted<string>): ForgeApi => ({
   base: "https://api.github.com",
@@ -25,28 +28,27 @@ const api = (token: Redacted.Redacted<string>): ForgeApi => ({
   headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" }
 })
 
-const User = Schema.NullOr(ForgeUser)
+const User = Schema.optionalKey(ForgeUser)
 
 const Issue = Schema.Struct({
   title: Schema.String,
   state: Schema.Literals(["open", "closed"]),
   user: User,
   author_association: Schema.optionalKey(Schema.String),
-  closed_by: Schema.optionalKey(User)
+  closed_by: User
 })
 
 const Pull = Schema.Struct({
   title: Schema.String,
   state: Schema.Literals(["open", "closed"]),
   merged: Schema.Boolean,
-  merged_by: Schema.optionalKey(User),
+  merged_by: User,
   head: Schema.Struct({ sha: CommitSha })
 })
 
 const Commit = Schema.Struct({
   sha: CommitSha,
-  commit: Schema.Struct({ message: Schema.String }),
-  author: User
+  commit: Schema.Struct({ message: Schema.String })
 })
 
 const Comment = Schema.Struct({
@@ -57,27 +59,29 @@ const Comment = Schema.Struct({
   author_association: Schema.optionalKey(Schema.String)
 })
 
+// A combined status names no one who set a status.
 const Statuses = Schema.Struct({
+  total_count: Schema.optionalKey(Schema.Int),
   statuses: Schema.Array(
-    Schema.Struct({
-      state: Schema.Literals(["pending", "success", "failure", "error"]),
-      creator: User
-    })
+    Schema.Struct({ state: Schema.Literals(["pending", "success", "failure", "error"]) })
   )
 })
 
 const CheckRuns = Schema.Struct({
+  total_count: Schema.optionalKey(Schema.Int),
   check_runs: Schema.Array(
     Schema.Struct({
       status: Schema.String,
-      conclusion: Schema.NullOr(Schema.String),
-      app: Schema.optionalKey(Schema.NullOr(Schema.Struct({ slug: Schema.String })))
+      conclusion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      app: Schema.optionalKey(
+        Schema.NullOr(Schema.Struct({ slug: Schema.optionalKey(Schema.String) }))
+      )
     })
   )
 })
 
 /** A check run's state: not finished is pending; anything but a pass or a skip fails. */
-const runState = (status: string, conclusion: string | null): KnownForgeCheckState => {
+const runState = (status: string, conclusion: string | null | undefined): KnownForgeCheckState => {
   if (status !== "completed") return "pending"
   switch (conclusion) {
     case "success":
@@ -95,14 +99,11 @@ const runState = (status: string, conclusion: string | null): KnownForgeCheckSta
   }
 }
 
-const pageSize = 100
-const maxPages = 10
+const perPage = 100
 
-/** The login GitHub's REST API answers `GET /user` with. */
+/** The account GitHub's REST API answers `GET /user` with. */
 export const githubWhoAmI = (http: HttpClient.HttpClient, token: Redacted.Redacted<string>) =>
-  makeForgeRequests(http, api(token))
-    .getJson("/user", ForgeUser, "the token's user")
-    .pipe(Effect.map(({ value }) => value.login))
+  makeForgeRequests(http, api(token)).getJson("/user", ForgeAccount, "the token's user")
 
 export const connectGitHub = (
   http: HttpClient.HttpClient,
@@ -110,7 +111,7 @@ export const connectGitHub = (
 ): ForgeConnection => {
   const requests = makeForgeRequests(http, api(access.token))
   const trust = makeTrust({
-    engineer: access.login,
+    engineerId: access.userId,
     collaborates: (repo, login) =>
       requests.exists(
         `/repos/${repoPath(repo)}/collaborators/${encodeURIComponent(login)}`,
@@ -118,109 +119,72 @@ export const connectGitHub = (
       )
   })
 
-  const actor = Effect.fnUntraced(function* (
-    repo: string,
-    login: string,
-    how?: { readonly association?: string; readonly implied?: boolean }
-  ) {
-    return { login, trust: yield* trust.trustOf(repo, login, how) } satisfies ForgeActor
-  })
-
-  /** Every page of comments at `path`, oldest first, each with its address made here. */
+  /** Every comment at `path`, each with its address made here from the item. */
   const comments = Effect.fnUntraced(function* (
     repo: string,
     path: string,
     address: (id: number) => string
   ) {
+    const all = yield* requests.getAll(
+      `${path}?per_page=${perPage}`,
+      Schema.Array(Comment),
+      (page) => page,
+      `the comments on ${repo}`,
+      perPage
+    )
     const found: Array<ForgeComment> = []
-    let fresh = false
-    for (let page = 1; page <= maxPages; page++) {
-      const answer = yield* requests.getJson(
-        `${path}?per_page=${pageSize}&page=${page}`,
-        Schema.Array(Comment),
-        `the comments on ${repo}`
-      )
-      fresh ||= answer.fresh
-      for (const comment of answer.value) {
-        found.push({
-          id: String(comment.id),
-          // Made from the item, never taken from the answer.
-          url: address(comment.id),
-          author:
-            comment.user === null
-              ? { login: "ghost", trust: "unvouched" }
-              : yield* actor(
-                  repo,
-                  comment.user.login,
-                  // A comment's association is GitHub's whole answer.
-                  { association: comment.author_association ?? "NONE" }
-                ),
-          body: fitText(comment.body ?? ""),
-          createdAt: Date.parse(comment.created_at)
-        })
-      }
-      if (answer.value.length < pageSize) break
+    for (const comment of all) {
+      const author = named(comment.user)
+      found.push({
+        id: String(comment.id),
+        // Made from the item, never taken from the answer.
+        url: address(comment.id),
+        author:
+          author === undefined
+            ? { login: "ghost", trust: "unvouched" }
+            : yield* trust.actor(
+                repo,
+                author,
+                // A comment's association is GitHub's whole answer.
+                { association: comment.author_association ?? "NONE" }
+              ),
+        body: fitText(comment.body ?? ""),
+        createdAt: Date.parse(comment.created_at)
+      })
     }
-    return { comments: found, fresh }
+    return found
   })
 
   /** The combined state of the checks on a commit: its statuses and its check runs. */
   const checks = Effect.fnUntraced(function* (repo: string, sha: string) {
     const base = `/repos/${repoPath(repo)}/commits/${sha}`
-    const statuses = yield* requests.getJson(
-      `${base}/status?per_page=${pageSize}`,
+    const statuses = yield* requests.getAll(
+      `${base}/status?per_page=${perPage}`,
       Statuses,
-      `the statuses of ${sha}`
+      (page) => page.statuses,
+      `the statuses of ${sha}`,
+      perPage,
+      (page) => page.total_count
     )
-    const runs = yield* requests.getJson(
-      `${base}/check-runs?per_page=${pageSize}`,
+    const runs = yield* requests.getAll(
+      `${base}/check-runs?per_page=${perPage}`,
       CheckRuns,
-      `the check runs of ${sha}`
+      (page) => page.check_runs,
+      `the check runs of ${sha}`,
+      perPage,
+      (page) => page.total_count
     )
     const combined = combineChecks([
-      ...statuses.value.statuses.map(({ state, creator }) => ({
-        state,
-        ...(creator === null ? {} : { by: creator.login })
-      })),
-      ...runs.value.check_runs.map(({ status, conclusion, app }) => ({
+      ...statuses.map(({ state }) => ({ state })),
+      ...runs.map(({ status, conclusion, app }) => ({
         state: runState(status, conclusion),
-        ...(app === undefined || app === null ? {} : { by: `${app.slug}[bot]` })
+        ...(app?.slug === undefined ? {} : { by: `${app.slug}[bot]` })
       }))
     ])
-    const fresh = statuses.fresh || runs.fresh
-    if (combined === undefined) return { fresh }
+    if (combined === undefined) return undefined
     return {
-      fresh,
-      checks: {
-        state: combined.state,
-        ...(combined.by === undefined ? {} : { by: yield* actor(repo, combined.by) })
-      }
-    }
-  })
-
-  /** The commit, and who wrote it, where GitHub knows them. */
-  const commit = Effect.fnUntraced(function* (
-    repo: string,
-    sha: string,
-    author?: { readonly login: string; readonly association?: string }
-  ) {
-    const found = yield* requests.getJson(
-      `/repos/${repoPath(repo)}/commits/${sha}`,
-      Commit,
-      `commit ${sha} of ${repo}`
-    )
-    const login = found.value.author?.login
-    const how =
-      author !== undefined && login?.toLowerCase() === author.login.toLowerCase()
-        ? author.association === undefined
-          ? {}
-          : { association: author.association }
-        : {}
-    return {
-      fresh: found.fresh,
-      sha: found.value.sha,
-      title: firstLine(found.value.commit.message),
-      ...(login === undefined ? {} : { by: yield* actor(repo, login, how) })
+      state: combined.state,
+      ...(combined.by === undefined ? {} : { by: yield* trust.actor(repo, { login: combined.by }) })
     }
   })
 
@@ -228,41 +192,49 @@ export const connectGitHub = (
    * Who closed an issue or pull request: its author, as GitHub vouches for
    * them on it; anyone else needs a collaborator's access to close it.
    */
-  const closer = (repo: string, issue: typeof Issue.Type) =>
-    Effect.gen(function* () {
-      const login = issue.closed_by?.login
-      if (login === undefined) return undefined
-      const ownItem = login.toLowerCase() === issue.user?.login.toLowerCase()
-      return yield* actor(
-        repo,
-        login,
-        ownItem
-          ? issue.author_association === undefined
-            ? {}
-            : { association: issue.author_association }
-          : { implied: true }
-      )
-    })
+  const closer = Effect.fnUntraced(function* (repo: string, issue: typeof Issue.Type) {
+    const who = named(issue.closed_by)
+    if (who === undefined) return undefined
+    const author = named(issue.user)
+    const ownItem =
+      author !== undefined &&
+      (who.id !== undefined && author.id !== undefined
+        ? who.id === author.id
+        : who.login.toLowerCase() === author.login.toLowerCase())
+    return yield* trust.actor(
+      repo,
+      who,
+      ownItem
+        ? issue.author_association === undefined
+          ? {}
+          : { association: issue.author_association }
+        : { implied: true }
+    )
+  })
 
   const readItem = Effect.fn("GitHub.readItem")(function* (item: ForgeItemRef) {
     const { repo } = item.forge
     const repoAt = `/repos/${repoPath(repo)}`
     if (item.kind === "commit" && item.forge.sha !== undefined) {
-      const found = yield* commit(repo, item.forge.sha)
-      const found_checks = yield* checks(repo, found.sha)
+      const commit = yield* requests.getJson(
+        `${repoAt}/commits/${item.forge.sha}`,
+        Commit,
+        `commit ${item.forge.sha} of ${repo}`
+      )
+      const commitChecks = yield* checks(repo, commit.sha)
       const said = yield* comments(
         repo,
-        `${repoAt}/commits/${found.sha}/comments`,
+        `${repoAt}/commits/${commit.sha}/comments`,
         (id) => `${item.url}#commitcomment-${id}`
       )
-      const reading: ItemReading = {
+      return {
         address: item.url,
-        title: found.title,
-        head: { sha: found.sha, ...(found.by === undefined ? {} : { by: found.by }) },
-        ...(found_checks.checks === undefined ? {} : { checks: found_checks.checks }),
-        comments: said.comments
-      }
-      return { reading, fresh: found.fresh || found_checks.fresh || said.fresh }
+        title: firstLine(commit.commit.message),
+        // GitHub names no one who pushed a commit.
+        head: { sha: commit.sha },
+        ...(commitChecks === undefined ? {} : { checks: commitChecks }),
+        comments: said
+      } satisfies ItemReading
     }
     const number = item.forge.number
     if (number === undefined) {
@@ -277,60 +249,43 @@ export const connectGitHub = (
       `${repoAt}/issues/${number}/comments`,
       (id) => `${item.url}#issuecomment-${id}`
     )
-    const closedBy = issue.value.state === "closed" ? yield* closer(repo, issue.value) : undefined
+    const closedBy = issue.state === "closed" ? yield* closer(repo, issue) : undefined
     if (item.kind !== "pull-request") {
-      const reading: ItemReading = {
+      return {
         address: item.url,
-        title: fitText(issue.value.title, 1000),
-        state: {
-          value: issue.value.state,
-          ...(closedBy === undefined ? {} : { by: closedBy })
-        },
-        comments: said.comments
-      }
-      return { reading, fresh: issue.fresh || said.fresh }
+        title: fitText(issue.title, 1000),
+        state: { value: issue.state, ...(closedBy === undefined ? {} : { by: closedBy }) },
+        comments: said
+      } satisfies ItemReading
     }
     const pull = yield* requests.getJson(
       `${repoAt}/pulls/${number}`,
       Pull,
       `pull request ${repo}#${number}`
     )
-    const mergedBy = pull.value.merged_by?.login
-    const state = pull.value.merged
+    const mergedBy = named(pull.merged_by)
+    const state = pull.merged
       ? {
           value: "merged" as const,
           // Merging needs a collaborator's access.
-          ...(mergedBy === undefined ? {} : { by: yield* actor(repo, mergedBy, { implied: true }) })
+          ...(mergedBy === undefined
+            ? {}
+            : { by: yield* trust.actor(repo, mergedBy, { implied: true }) })
         }
-      : pull.value.state === "closed"
+      : pull.state === "closed"
         ? { value: "closed" as const, ...(closedBy === undefined ? {} : { by: closedBy }) }
         : { value: "open" as const }
-    const opener = issue.value.user
-    const head = yield* commit(
-      repo,
-      pull.value.head.sha,
-      opener === null
-        ? undefined
-        : {
-            login: opener.login,
-            ...(issue.value.author_association === undefined
-              ? {}
-              : { association: issue.value.author_association })
-          }
-    )
-    const headChecks = yield* checks(repo, head.sha)
-    const reading: ItemReading = {
-      address: item.url,
-      title: fitText(pull.value.title, 1000),
-      state,
-      head: { sha: head.sha, ...(head.by === undefined ? {} : { by: head.by }) },
-      ...(headChecks.checks === undefined ? {} : { checks: headChecks.checks }),
-      comments: said.comments
-    }
+    const headChecks = yield* checks(repo, pull.head.sha)
     return {
-      reading,
-      fresh: issue.fresh || said.fresh || pull.fresh || head.fresh || headChecks.fresh
-    }
+      address: item.url,
+      title: fitText(pull.title, 1000),
+      state,
+      // GitHub's REST API names no one who pushed: the commit's author is
+      // not the pusher.
+      head: { sha: pull.head.sha },
+      ...(headChecks === undefined ? {} : { checks: headChecks }),
+      comments: said
+    } satisfies ItemReading
   })
 
   return {

@@ -67,9 +67,10 @@ Recorded as the epic goes, for the operator's review at the end:
   reconciliation, and a fresh subscribe key to follow an item again: 0009.
 - **Polling GitHub and Gitea.** Followed items and those linked from a decision
   not superseded; 60 seconds by default, longer when the forge asks or after
-  failures; ETags per host; checks combined worst first; trust implied by what
-  an act needs where the forge gives no association; tokens in a private file,
-  sent only over HTTPS: 0010.
+  failures; every round a whole reading, ETags only to save requests; lists read
+  to the end; checks combined worst first; the engineer by account id, apps
+  never vouched, a merge or another's close vouched; tokens in a private file,
+  changed whole, sent only over HTTPS: 0010.
 
 ## Steps
 
@@ -127,6 +128,12 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - `includeEvents` on dropping queued prompts defaults to dropping events; both
   callers pass it, but a required parameter would keep a later caller from
   choosing by accident.
+- `followedForgeItems` decodes every decision of every workstream, for each
+  host, each round. Keep the linked items with the decision's write, or read
+  them once a round for every host (0010).
+- A host's response cache keeps the answers of old heads and of items no longer
+  followed until its token changes. Drop an item's addresses once it is no
+  longer polled (0010).
 
 ## Left to later epics
 

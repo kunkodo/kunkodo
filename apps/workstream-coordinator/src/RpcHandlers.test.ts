@@ -22,7 +22,7 @@ import { newSessionId, storesOn } from "./test/TestStores.ts"
 const expected = { status: "ok", version: packageJson.version }
 const defects = HideDefects.layer("Workstream Coordinator")
 const forge = fakeForge()
-forge.tokens.set("the-engineers-token", "ada")
+forge.tokens.set("the-engineers-token", { login: "ada", id: 1 })
 // A data directory of the test's own, for the forge tokens.
 const config = Layer.unwrap(
   Effect.gen(function* () {

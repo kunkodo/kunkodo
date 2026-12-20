@@ -4,8 +4,22 @@ import { Schema } from "effect"
 // What the forge adapters share: the shapes they read from any forge's
 // answers, and how they fit them to what the Coordinator keeps.
 
-/** A user as a forge names one. */
-export const ForgeUser = Schema.Struct({ login: ForgeLogin })
+/** The token's own user, as "who am I" names it: its login and its id, which never changes. */
+export const ForgeAccount = Schema.Struct({ login: ForgeLogin, id: Schema.Int })
+
+/**
+ * A user as an answer names one, where it may name nobody: null, or an
+ * object without a login (GitHub's commit author when the email matches no
+ * account). Nobody is no actor.
+ */
+export const ForgeUser = Schema.NullOr(
+  Schema.Struct({ login: Schema.optionalKey(ForgeLogin), id: Schema.optionalKey(Schema.Int) })
+)
+export type ForgeUser = typeof ForgeUser.Type
+
+/** The user, when the answer names one with a login. */
+export const named = (user: ForgeUser | undefined) =>
+  user?.login === undefined ? undefined : { login: user.login, id: user.id }
 
 /** A comment's id: a positive whole number, which the adapter writes into its address. */
 export const CommentNumber = Schema.Int.check(Schema.isGreaterThan(0))

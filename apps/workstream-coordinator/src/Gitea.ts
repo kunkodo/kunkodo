@@ -2,20 +2,23 @@ import { CommitSha, type ForgeItemRef, type KnownForgeCheckState } from "@kunkod
 import { Effect, type Redacted, Schema } from "effect"
 import type { HttpClient } from "effect/http"
 import { type ForgeApi, ForgeRequestFailed, makeForgeRequests } from "./ForgeHttp.ts"
-import type { ForgeAccess, ForgeConnection, ItemReading } from "./ForgeProvider.ts"
+import type { ForgeAccess, ForgeConnection, ForgeIdentity, ItemReading } from "./ForgeProvider.ts"
 import { makeTrust, repoPath } from "./ForgeProvider.ts"
-import type { ForgeActor, ForgeComment } from "./ForgeReading.ts"
+import type { ForgeComment } from "./ForgeReading.ts"
 import {
   combineChecks,
   CommentNumber,
   firstLine,
   fitText,
+  ForgeAccount,
   ForgeTime,
-  ForgeUser
+  ForgeUser,
+  named
 } from "./ForgeText.ts"
 
 // A Gitea's API, at `/api/v1` of its host, read for the items there
-// (events-integrations 0004, 0005). Forgejo has the same API.
+// (events-integrations 0004, 0005, 0010). Forgejo has the same API. The token
+// needs `read:user` (for "who am I"), `read:repository` and `read:issue`.
 
 const api = (host: string, token: Redacted.Redacted<string>): ForgeApi => ({
   base: `https://${host}/api/v1`,
@@ -25,7 +28,7 @@ const api = (host: string, token: Redacted.Redacted<string>): ForgeApi => ({
   headers: { accept: "application/json" }
 })
 
-const User = Schema.NullOr(ForgeUser)
+const User = Schema.optionalKey(ForgeUser)
 
 const Issue = Schema.Struct({
   title: Schema.String,
@@ -37,14 +40,13 @@ const Pull = Schema.Struct({
   title: Schema.String,
   state: Schema.Literals(["open", "closed"]),
   merged: Schema.Boolean,
-  merged_by: Schema.optionalKey(User),
+  merged_by: User,
   head: Schema.Struct({ sha: CommitSha })
 })
 
 const Commit = Schema.Struct({
   sha: CommitSha,
-  commit: Schema.Struct({ message: Schema.String }),
-  author: Schema.optionalKey(User)
+  commit: Schema.Struct({ message: Schema.String })
 })
 
 const Comment = Schema.Struct({
@@ -55,11 +57,12 @@ const Comment = Schema.Struct({
 })
 
 const Status = Schema.Struct({
+  total_count: Schema.optionalKey(Schema.Int),
   statuses: Schema.NullOr(
     Schema.Array(
       Schema.Struct({
-        status: Schema.Literals(["pending", "success", "error", "failure", "warning"]),
-        creator: Schema.optionalKey(User)
+        status: Schema.Literals(["pending", "success", "error", "failure", "warning", "skipped"]),
+        creator: User
       })
     )
   )
@@ -67,23 +70,24 @@ const Status = Schema.Struct({
 
 const TimelineEvent = Schema.Struct({ type: Schema.String, user: User })
 
-const pageSize = 50
-const maxPages = 10
+/** A warning or a skip does not fail a commit on Gitea. */
+const statusState = (
+  status: (typeof Status.Type.statuses & {})[number]["status"]
+): KnownForgeCheckState => (status === "warning" || status === "skipped" ? "success" : status)
 
-/** The login a Gitea answers `GET /api/v1/user` with. */
+const perPage = 50
+
+/** The account a Gitea answers `GET /api/v1/user` with: it needs `read:user`. */
 export const giteaWhoAmI = (
   http: HttpClient.HttpClient,
   host: string,
   token: Redacted.Redacted<string>
-) =>
-  makeForgeRequests(http, api(host, token))
-    .getJson("/user", ForgeUser, "the token's user")
-    .pipe(Effect.map(({ value }) => value.login))
+) => makeForgeRequests(http, api(host, token)).getJson("/user", ForgeAccount, "the token's user")
 
 export const connectGitea = (http: HttpClient.HttpClient, access: ForgeAccess): ForgeConnection => {
   const requests = makeForgeRequests(http, api(access.key.host, access.token))
   const trust = makeTrust({
-    engineer: access.login,
+    engineerId: access.userId,
     collaborates: (repo, login) =>
       requests.exists(
         `/repos/${repoPath(repo)}/collaborators/${encodeURIComponent(login)}`,
@@ -91,14 +95,7 @@ export const connectGitea = (http: HttpClient.HttpClient, access: ForgeAccess): 
       )
   })
 
-  const actor = Effect.fnUntraced(function* (
-    repo: string,
-    login: string,
-    how?: { readonly implied?: boolean }
-  ) {
-    return { login, trust: yield* trust.trustOf(repo, login, how) } satisfies ForgeActor
-  })
-
+  /** The comments: Gitea answers them all at once. */
   const comments = Effect.fnUntraced(function* (repo: string, number: number, itemUrl: string) {
     const answer = yield* requests.getJson(
       `/repos/${repoPath(repo)}/issues/${number}/comments`,
@@ -106,102 +103,84 @@ export const connectGitea = (http: HttpClient.HttpClient, access: ForgeAccess): 
       `the comments on ${repo}#${number}`
     )
     const found: Array<ForgeComment> = []
-    for (const comment of answer.value) {
+    for (const comment of answer) {
+      const author = named(comment.user)
       found.push({
         id: String(comment.id),
         // Made from the item, never taken from the answer.
         url: `${itemUrl}#issuecomment-${comment.id}`,
         author:
-          comment.user === null
+          author === undefined
             ? { login: "Ghost", trust: "unvouched" }
-            : yield* actor(repo, comment.user.login),
+            : yield* trust.actor(repo, author),
         body: fitText(comment.body),
         createdAt: Date.parse(comment.created_at)
       })
     }
-    return { comments: found, fresh: answer.fresh }
+    return found
   })
 
   const checks = Effect.fnUntraced(function* (repo: string, sha: string) {
-    const answer = yield* requests.getJson(
-      `/repos/${repoPath(repo)}/commits/${sha}/status`,
+    const statuses = yield* requests.getAll(
+      `/repos/${repoPath(repo)}/commits/${sha}/status?limit=${perPage}`,
       Status,
-      `the statuses of ${sha}`
+      (page) => page.statuses ?? [],
+      `the statuses of ${sha}`,
+      perPage,
+      (page) => page.total_count
     )
     const combined = combineChecks(
-      (answer.value.statuses ?? []).map(({ status, creator }) => ({
-        // A warning does not fail a commit on Gitea.
-        state: (status === "warning" ? "success" : status) satisfies KnownForgeCheckState,
-        ...(creator === undefined || creator === null ? {} : { by: creator.login })
-      }))
+      statuses.map(({ status, creator }) => {
+        const by = named(creator)?.login
+        return { state: statusState(status), ...(by === undefined ? {} : { by }) }
+      })
     )
-    if (combined === undefined) return { fresh: answer.fresh }
+    if (combined === undefined) return undefined
     return {
-      fresh: answer.fresh,
-      checks: {
-        state: combined.state,
-        ...(combined.by === undefined ? {} : { by: yield* actor(repo, combined.by) })
-      }
-    }
-  })
-
-  const commit = Effect.fnUntraced(function* (repo: string, sha: string) {
-    const found = yield* requests.getJson(
-      `/repos/${repoPath(repo)}/git/commits/${sha}`,
-      Commit,
-      `commit ${sha} of ${repo}`
-    )
-    const login = found.value.author?.login
-    return {
-      fresh: found.fresh,
-      sha: found.value.sha,
-      title: firstLine(found.value.commit.message),
-      ...(login === undefined ? {} : { by: yield* actor(repo, login) })
+      state: combined.state,
+      ...(combined.by === undefined ? {} : { by: yield* trust.actor(repo, { login: combined.by }) })
     }
   })
 
   /**
-   * Who last closed the issue or pull request, from its timeline: its author
-   * as Gitea vouches for them; anyone else needs a collaborator's access.
+   * The item's timeline, whole: who last closed it, and who last pushed to a
+   * pull request (`pull_push`, recorded by Gitea for the account that pushed).
    */
-  const closer = Effect.fnUntraced(function* (
-    repo: string,
-    number: number,
-    author: string | undefined
-  ) {
-    let last: string | undefined
-    let fresh = false
-    for (let page = 1; page <= maxPages; page++) {
-      const answer = yield* requests.getJson(
-        `/repos/${repoPath(repo)}/issues/${number}/timeline?limit=${pageSize}&page=${page}`,
-        Schema.Array(TimelineEvent),
-        `the timeline of ${repo}#${number}`
-      )
-      fresh ||= answer.fresh
-      for (const event of answer.value) {
-        if (event.type === "close" && event.user !== null) last = event.user.login
-      }
-      if (answer.value.length < pageSize) break
+  const timeline = Effect.fnUntraced(function* (repo: string, number: number) {
+    const events = yield* requests.getAll(
+      `/repos/${repoPath(repo)}/issues/${number}/timeline?limit=${perPage}`,
+      Schema.Array(TimelineEvent),
+      (page) => page,
+      `the timeline of ${repo}#${number}`,
+      perPage
+    )
+    let closer: ForgeIdentity | undefined
+    let pusher: ForgeIdentity | undefined
+    for (const event of events) {
+      const who = named(event.user)
+      if (event.type === "close") closer = who
+      if (event.type === "pull_push") pusher = who
     }
-    if (last === undefined) return { fresh }
-    const own = last.toLowerCase() === author?.toLowerCase()
-    return { fresh, by: yield* actor(repo, last, own ? {} : { implied: true }) }
+    return { closer, pusher }
   })
 
   const readItem = Effect.fn("Gitea.readItem")(function* (item: ForgeItemRef) {
     const { repo } = item.forge
     if (item.kind === "commit" && item.forge.sha !== undefined) {
-      const found = yield* commit(repo, item.forge.sha)
-      const found_checks = yield* checks(repo, found.sha)
-      const reading: ItemReading = {
+      const commit = yield* requests.getJson(
+        `/repos/${repoPath(repo)}/git/commits/${item.forge.sha}`,
+        Commit,
+        `commit ${item.forge.sha} of ${repo}`
+      )
+      const commitChecks = yield* checks(repo, commit.sha)
+      return {
         address: item.url,
-        title: found.title,
-        head: { sha: found.sha, ...(found.by === undefined ? {} : { by: found.by }) },
-        ...(found_checks.checks === undefined ? {} : { checks: found_checks.checks }),
+        title: firstLine(commit.commit.message),
+        head: { sha: commit.sha },
+        ...(commitChecks === undefined ? {} : { checks: commitChecks }),
         // A Gitea has no comments on a commit.
         comments: []
-      }
-      return { reading, fresh: found.fresh || found_checks.fresh }
+      } satisfies ItemReading
     }
     const number = item.forge.number
     if (number === undefined) {
@@ -224,45 +203,61 @@ export const connectGitea = (http: HttpClient.HttpClient, access: ForgeAccess): 
             `pull request ${repo}#${number}`
           )
         : undefined
-    const merged = pull?.value.merged === true
-    const closed =
-      issue.value.state === "closed" && !merged
-        ? yield* closer(repo, number, issue.value.user?.login)
-        : { fresh: false, by: undefined }
-    const mergedBy = pull?.value.merged_by?.login
+    const merged = pull?.merged === true
+    const needsTimeline = pull !== undefined || (issue.state === "closed" && !merged)
+    const events: {
+      readonly closer?: ForgeIdentity | undefined
+      readonly pusher?: ForgeIdentity | undefined
+    } = needsTimeline ? yield* timeline(repo, number) : {}
+    const author = named(issue.user)
+    const closer = events.closer
+    const closedBy =
+      issue.state === "closed" && !merged && closer !== undefined
+        ? yield* trust.actor(
+            repo,
+            closer,
+            // Closing another's item needs a collaborator's access.
+            author !== undefined &&
+              (closer.id !== undefined && author.id !== undefined
+                ? closer.id === author.id
+                : closer.login.toLowerCase() === author.login.toLowerCase())
+              ? {}
+              : { implied: true }
+          )
+        : undefined
+    const mergedBy = named(pull?.merged_by)
     const state: NonNullable<ItemReading["state"]> = merged
       ? {
           value: "merged",
           // Merging needs a collaborator's access.
-          ...(mergedBy === undefined ? {} : { by: yield* actor(repo, mergedBy, { implied: true }) })
+          ...(mergedBy === undefined
+            ? {}
+            : { by: yield* trust.actor(repo, mergedBy, { implied: true }) })
         }
-      : issue.value.state === "closed"
-        ? { value: "closed", ...(closed.by === undefined ? {} : { by: closed.by }) }
+      : issue.state === "closed"
+        ? { value: "closed", ...(closedBy === undefined ? {} : { by: closedBy }) }
         : { value: "open" }
     if (pull === undefined) {
-      const reading: ItemReading = {
+      return {
         address: item.url,
-        title: fitText(issue.value.title, 1000),
+        title: fitText(issue.title, 1000),
         state,
-        comments: said.comments
-      }
-      return { reading, fresh: issue.fresh || said.fresh || closed.fresh }
+        comments: said
+      } satisfies ItemReading
     }
-    const head = yield* commit(repo, pull.value.head.sha)
-    const headChecks = yield* checks(repo, head.sha)
-    const reading: ItemReading = {
-      address: item.url,
-      title: fitText(pull.value.title, 1000),
-      state,
-      head: { sha: head.sha, ...(head.by === undefined ? {} : { by: head.by }) },
-      ...(headChecks.checks === undefined ? {} : { checks: headChecks.checks }),
-      comments: said.comments
-    }
+    const headChecks = yield* checks(repo, pull.head.sha)
+    const pusher = events.pusher
     return {
-      reading,
-      fresh:
-        issue.fresh || said.fresh || closed.fresh || pull.fresh || head.fresh || headChecks.fresh
-    }
+      address: item.url,
+      title: fitText(pull.title, 1000),
+      state,
+      head: {
+        sha: pull.head.sha,
+        ...(pusher === undefined ? {} : { by: yield* trust.actor(repo, pusher) })
+      },
+      ...(headChecks === undefined ? {} : { checks: headChecks }),
+      comments: said
+    } satisfies ItemReading
   })
 
   return {
