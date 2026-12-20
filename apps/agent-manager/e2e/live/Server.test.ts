@@ -226,12 +226,21 @@ describe.concurrent("the built server, with the installed agents", () => {
     )
 })
 
-// Kunkodo's MCP server, with each agent: it writes a note into its session's
-// workstream, without asking, and the Coordinator has it with the session and
-// turn stamped (workstream-coordinator-core 0017 to 0019).
+// Kunkodo's MCP server, with each agent: the write asks, and the Coordinator
+// stamps the note with the session and turn (workstream-coordinator-core 0019).
 describe.concurrent("the built server's MCP tools, with the installed agents", () => {
-  for (const { agent, model, records } of journeys)
-    it.live(`lets ${agent} write a note into its session's workstream`, () =>
+  const noteJourneys: ReadonlyArray<
+    Pick<Journey, "agent" | "model" | "records"> & {
+      readonly mode?: "plan"
+    }
+  > = [
+    ...journeys,
+    // Codex has no Plan mode.
+    { agent: "claude", model: "haiku", records: claudeRecords, mode: "plan" }
+  ]
+  for (const { agent, model, records, mode } of noteJourneys) {
+    const suffix = mode === "plan" ? " in Plan mode" : ""
+    it.live(`lets ${agent} write a note into its session's workstream${suffix}`, () =>
       Effect.gen(function* () {
         const folder = yield* temporaryFolder(outsideTemp)
         const { cover, forget } = yield* records
@@ -249,16 +258,30 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const client = yield* connect(server)
         const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
         const code = word()
+        // Give the Plan-mode session the workstream ID up front so its only
+        // expected call is the write.
+        const workstream =
+          mode === "plan"
+            ? (yield* coordinator.CreateWorkstream({
+                title: "Live MCP in Plan mode",
+                idempotencyKey: "live-mcp-plan"
+              })).workstream
+            : undefined
         const session = yield* client.CreateSession({
           projectId,
           agent,
           model,
+          ...(mode === undefined ? {} : { mode }),
           firstPrompt: {
             prompt: text(
-              `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_note with that workstream's id and exactly this text: ${code}\nUse no other tools. Then reply with just ok.`
+              workstream === undefined
+                ? `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_note with that workstream's id and exactly this text: ${code}\nUse no other tools. Then reply with just ok.`
+                : `Stay in Plan mode. Call mcp__kunkodo__write_note once with workstreamId "${workstream.id}" and exactly this text: ${code}\nUse no other tools. If the write succeeds, reply with just ok. If it is unavailable or refused, reply with just blocked.`
             ),
             idempotencyKey: "live-mcp",
-            workstream: { type: "new", title: "Live MCP" }
+            workstream: workstream
+              ? { type: "existing", workstreamId: workstream.id }
+              : { type: "new", title: "Live MCP" }
           }
         })
         const { id: sessionId, checkout } = session
@@ -269,9 +292,16 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const workstreamId =
           session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
         assert(workstreamId !== undefined)
+        if (mode === "plan") {
+          assert.isTrue(session.config.mode === "plan", "the session did not start in Plan mode")
+          assert.isTrue(
+            workstreamId === workstream?.id,
+            "the session attached to another workstream"
+          )
+        }
 
-        // The reads are allowed for the session; the write asks, in the default
-        // mode, and is allowed once. Any other request is rejected.
+        // Decision 0019 expects both the default mode and Claude Plan mode to
+        // ask for the write. Any request besides the exact note is rejected.
         const asked = yield* follow(
           client,
           sessionId,
@@ -281,13 +311,28 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         )
         const request = asked.at(-1)?.update
         yield* unexpectedQuestion(client, asked.at(-1))
-        assert(request?.sessionUpdate === "permission_request", "the write did not ask")
         // Only the very note asked for, never by its title alone.
-        const writes = isExpectedNote(request.request, workstreamId, code)
-          ? request.request.options.find(({ kind }) => kind === "allow_once")
-          : undefined
-        yield* answer(client, request.request, writes?.optionId)
-        assert.isTrue(writes !== undefined, "rejected a request that was not expected")
+        const writes =
+          request?.sessionUpdate === "permission_request" &&
+          isExpectedNote(request.request, workstreamId, code)
+            ? request.request.options.find(({ kind }) => kind === "allow_once")
+            : undefined
+        if (request?.sessionUpdate === "permission_request" && writes === undefined) {
+          yield* answer(client, request.request)
+          assert.fail("rejected a request that was not expected")
+        }
+        if (mode === "plan") {
+          const before = yield* coordinator.ListEntries({ workstreamId })
+          assert.isTrue(before.entries.length === 0, "Plan mode wrote an entry before approval")
+          if (request?.sessionUpdate !== "permission_request")
+            assert.fail(
+              textOf(asked).trim().toLowerCase() === "blocked"
+                ? "Claude reported that the write was blocked in Plan mode"
+                : "Claude ended the turn without asking to write or reporting it blocked in Plan mode"
+            )
+        }
+        assert(request?.sessionUpdate === "permission_request" && writes, "the write did not ask")
+        yield* answer(client, request.request, writes.optionId)
         const log = [
           ...asked,
           ...(yield* followQuietly(client, sessionId, asked.at(-1)?.cursor ?? 0, isEnd))
@@ -299,13 +344,25 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         )
         const noticed = log.some(({ update }) => update.sessionUpdate === "notice")
         assert.isFalse(noticed, "there is a notice")
+        if (mode === "plan") {
+          const { subject } = request.request
+          assert(subject.type === "tool_call")
+          const { toolCallId } = subject.toolCall
+          assert.isFalse(
+            log.some(
+              ({ update }) =>
+                update.sessionUpdate === "tool_call_update" && update.toolCallId !== toolCallId
+            ),
+            "Claude tried another tool call in Plan mode"
+          )
+        }
 
         const { entries } = yield* coordinator.ListEntries({ workstreamId })
         const notes = entries.filter(({ body }) => body.type === "note")
         assert.isTrue(notes.length === 1, "not one note was written")
         const [note] = notes
         assert.isTrue(
-          note?.body.type === "note" && note.body.text.trim() === code,
+          note?.body.type === "note" && note.body.text === code,
           "the note does not have the text"
         )
         assert.isTrue(
@@ -325,6 +382,7 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         if (forget) yield* forget
       })
     )
+  }
 })
 
 // The checker with each agent: once the turn that writes a decision
