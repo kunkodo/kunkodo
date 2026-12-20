@@ -82,6 +82,9 @@ export const idleCoordinatorLayer = () =>
         Subscribe: unused,
         Unsubscribe: unused,
         DismissEvent: unused,
+        SetForgeToken: unused,
+        RemoveForgeToken: unused,
+        ListIntegrations: unused,
         ReadChanges: () => Effect.never,
         Changes: () => Stream.never
       })
@@ -122,6 +125,9 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           Subscribe: unused,
           Unsubscribe: unused,
           DismissEvent: unused,
+          SetForgeToken: unused,
+          RemoveForgeToken: unused,
+          ListIntegrations: unused,
           ReadChanges: log.read,
           Changes: log.changes,
           ...handlers

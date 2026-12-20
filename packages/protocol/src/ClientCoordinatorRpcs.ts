@@ -16,6 +16,14 @@ import {
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
 import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import {
+  ForgeToken,
+  ForgeTokenRejected,
+  HostWithoutToken,
+  Integration,
+  IntegrationKey,
+  providerFitsHost
+} from "./Integration.ts"
 import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
 import {
@@ -198,6 +206,37 @@ const SubscriptionRpcs = RpcGroup.make(
   })
 )
 
+// The engineer's tokens for GitHub and Gitea (events-integrations 0004). A
+// token is sent once, checked with the provider, and kept by the Coordinator
+// in its private data directory; no call returns it. They are not in the log.
+const IntegrationRpcs = RpcGroup.make(
+  // Checks the token with the provider's "who am I" call, then keeps it with
+  // the login it names, in place of the host's last one, and polls the host
+  // with it. A token the provider does not take is not kept.
+  Rpc.make("SetForgeToken", {
+    payload: Schema.Struct({ ...IntegrationKey.fields, token: ForgeToken }).check(providerFitsHost),
+    success: Schema.Struct({ integration: Integration }),
+    error: Schema.Union([ForgeTokenRejected, StoreError])
+  }),
+  // Forgets the host's token and stops polling it. None kept answers as well.
+  Rpc.make("RemoveForgeToken", {
+    payload: IntegrationKey,
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  // Every host with a token, how its polling goes, and the hosts that items
+  // followed or linked from a decision use but that have no token: their
+  // links have no metadata until they get one.
+  Rpc.make("ListIntegrations", {
+    payload: {},
+    success: Schema.Struct({
+      integrations: Schema.Array(Integration),
+      hostsWithoutToken: Schema.Array(HostWithoutToken)
+    }),
+    error: StoreError
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -214,11 +253,12 @@ const ChangeRpcs = RpcGroup.make(
 /**
  * Client ↔ Workstream Coordinator (decision 0021): workstreams, their
  * entries, the sessions in them, what they follow and the events recorded for
- * them, and the log of changes.
+ * them, the integrations with forges, and the log of changes.
  */
 export const ClientCoordinatorRpcs = HealthRpcs.merge(
   WorkstreamRpcs,
   SessionRpcs,
   SubscriptionRpcs,
+  IntegrationRpcs,
   ChangeRpcs
 )

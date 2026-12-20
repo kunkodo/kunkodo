@@ -50,11 +50,13 @@ export const ForgeLogin = Schema.NonEmptyString.check(wellFormed, Schema.isMaxLe
 /** A pull request's or issue's state. Open when read. */
 export const knownForgeItemStates = ["open", "closed", "merged"] as const
 export const KnownForgeItemState = Schema.Literals(knownForgeItemStates)
+export type KnownForgeItemState = typeof KnownForgeItemState.Type
 export const ForgeItemState = openEnum(knownForgeItemStates)
 
 /** The combined state of a commit's checks. Open when read. */
 export const knownForgeCheckStates = ["pending", "success", "failure", "error"] as const
 export const KnownForgeCheckState = Schema.Literals(knownForgeCheckStates)
+export type KnownForgeCheckState = typeof KnownForgeCheckState.Type
 export const ForgeCheckState = openEnum(knownForgeCheckStates)
 
 /**

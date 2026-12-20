@@ -135,6 +135,9 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
     Subscribe: () => Effect.die("Not faked"),
     Unsubscribe: () => Effect.die("Not faked"),
     DismissEvent: () => Effect.die("Not faked"),
+    SetForgeToken: () => Effect.die("Not faked"),
+    RemoveForgeToken: () => Effect.die("Not faked"),
+    ListIntegrations: () => Effect.die("Not faked"),
     ListWorkstreams: () => Effect.sync(() => ({ workstreams: [...workstreams.values()] })),
     GetWorkstream: ({ workstreamId: id }) =>
       Effect.map(found(id), (row) => ({
