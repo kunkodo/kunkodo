@@ -13,7 +13,13 @@ import {
 import { Cause, Clock, Context, Duration, Effect, FiberMap, Layer, Semaphore } from "effect"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { EventStore } from "./EventStore.ts"
-import { type ForgeFailure, ForgeRateLimited, secondaryWait } from "./ForgeHttp.ts"
+import {
+  type ForgeFailure,
+  type ForgeMeterHolder,
+  ForgeRateLimited,
+  makeForgeMeter,
+  secondaryWait
+} from "./ForgeHttp.ts"
 import { type ForgeConnection, ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens, integrationKeyString, type StoredForgeToken } from "./ForgeTokens.ts"
 
@@ -40,22 +46,30 @@ const sameKey = (a: IntegrationKey | undefined, b: IntegrationKey) =>
   a !== undefined && a.provider === b.provider && a.host === b.host
 
 /** Why a token was not kept, in Kunkodo's words. */
-const rejected = (key: IntegrationKey) => (failure: ForgeFailure) =>
-  new ForgeTokenRejected({
-    ...key,
-    problem:
-      failure._tag === "ForgeRateLimited"
-        ? "rate_limited"
-        : failure.problem === "not_found"
-          ? "refused"
-          : failure.problem,
-    message:
-      failure._tag === "ForgeRateLimited"
-        ? `${providerName(key)} asked to wait before it is asked again`
-        : failure.problem === "not_found"
-          ? `${providerName(key)} did not accept the token`
-          : failure.message
-  })
+const rejected = (key: IntegrationKey) => (failure: ForgeFailure) => {
+  const name = providerName(key)
+  if (failure._tag === "ForgeRateLimited") {
+    return new ForgeTokenRejected({
+      ...key,
+      problem: "rate_limited",
+      message: `${name} asked to wait before it is asked again`
+    })
+  }
+  switch (failure.problem) {
+    case "refused":
+    case "not_found":
+      return new ForgeTokenRejected({
+        ...key,
+        problem: "refused",
+        message: `${name} did not accept the token`
+      })
+    case "unreachable":
+    case "server_error":
+      return new ForgeTokenRejected({ ...key, problem: "unreachable", message: failure.message })
+    default:
+      return new ForgeTokenRejected({ ...key, problem: "unexpected", message: failure.message })
+  }
+}
 
 const doubling = (base: number, times: number, cap: number) =>
   Math.min(base * 2 ** Math.min(Math.max(times - 1, 0), 20), Math.max(cap, base))
@@ -98,6 +112,16 @@ export class Integrations extends Context.Service<
       const provider = yield* ForgeProvider
       const pollers = yield* FiberMap.make<string>()
       const states = new Map<string, HostState>()
+      // One meter of each host's limits, whatever token asks it.
+      const meters = new Map<string, ForgeMeterHolder>()
+      const meterOf = (key: IntegrationKey) => {
+        const name = integrationKeyString(key)
+        const found = meters.get(name) ?? makeForgeMeter()
+        meters.set(name, found)
+        return found
+      }
+      // The pollers run in the service's context: its logger, not a caller's.
+      const own = yield* Effect.context<never>()
       // A token kept and its poller started, or both stopped, one at a time.
       const changes = yield* Semaphore.make(1)
 
@@ -148,7 +172,14 @@ export class Integrations extends Context.Service<
           )
       })
 
-      /** What went wrong with one item, as a trouble of the round. */
+      /**
+       * What went wrong with one item, as a trouble of the round, in
+       * Kunkodo's words: from fixed text and values it chose, never from an
+       * answer. An error of the item's own (not found, the forge's error for
+       * it, an answer it cannot read, the store's) is the item's: the round
+       * goes on. Only a refused token, a host that cannot be reached, or a
+       * limit is the host's.
+       */
       const itemTrouble = (connection: ForgeConnection, item: ForgeItemRef) =>
         pollItem(connection, item).pipe(
           Effect.as(undefined),
@@ -156,7 +187,6 @@ export class Integrations extends Context.Service<
             ForgeRequestFailed: (error) =>
               Effect.succeed<Trouble>({
                 reason: error.message,
-                // Without the token or the forge, no other item can be read.
                 hostWide: error.problem === "refused" || error.problem === "unreachable"
               }),
             ForgeRateLimited: (error) => Effect.succeed<Trouble>(error),
@@ -168,25 +198,22 @@ export class Integrations extends Context.Service<
             // Another reading was kept meanwhile, twice: read again next round.
             StaleForgeReading: () => Effect.succeed(undefined)
           }),
-          Effect.catchDefect((defect) =>
-            Effect.logError(`Reading ${item.url} failed unexpectedly`, defect).pipe(
-              Effect.as<Trouble>({
-                reason: `Reading ${item.url} failed unexpectedly`,
-                hostWide: false
-              })
-            )
-          )
+          Effect.catchDefect(() => {
+            const reason = `Reading ${item.url} failed unexpectedly`
+            return Effect.logError(reason).pipe(Effect.as<Trouble>({ reason, hostWide: false }))
+          })
         )
 
       /**
        * One round at a host: every item worth polling there, in turn. A
-       * refused token, an unreachable forge or its limit ends the round; any
+       * refused token, an unreachable host or a limit ends the round; any
        * other item's trouble is noted and the next item read. Answers how
-       * long to wait.
+       * long to wait: never less than what the forge asks.
        */
       const pollRound = Effect.fnUntraced(function* (
         key: IntegrationKey,
-        connection: ForgeConnection
+        connection: ForgeConnection,
+        meter: ForgeMeterHolder
       ) {
         const state = stateOf(key)
         let trouble: Trouble | undefined
@@ -210,63 +237,65 @@ export class Integrations extends Context.Service<
           if (found instanceof ForgeRateLimited || found.hostWide) break
         }
         const now = yield* Clock.currentTimeMillis
-        const meter = yield* connection.meter
         state.lastPolledAt = now
-        state.rateLimitRemaining = meter.remaining
-        // The least wait the forge asks for, whatever the outcome.
-        const least = Math.max(interval, meter.pollIntervalMillis ?? 0)
+        state.rateLimitRemaining = meter.read().remaining
         const backoff = Duration.toMillis(maxBackoff)
-        const spent =
-          meter.remaining === 0 && meter.resetAt !== null && meter.resetAt > now
-            ? meter.resetAt
-            : undefined
-        if (trouble instanceof ForgeRateLimited || spent !== undefined) {
-          let wait = (trouble instanceof ForgeRateLimited ? trouble.until : (spent ?? now)) - now
-          if (trouble instanceof ForgeRateLimited && trouble.secondary) {
+        let wait: number
+        if (trouble instanceof ForgeRateLimited) {
+          wait = trouble.until - now
+          if (trouble.secondary) {
             state.limits += 1
             wait = Math.max(wait, doubling(secondaryWait, state.limits, backoff))
           }
-          wait = Math.max(wait, least)
-          state.status = { type: "rate_limited", until: now + wait }
-          return wait
+        } else {
+          state.limits = 0
+          if (trouble !== undefined) {
+            state.failures += 1
+            yield* Effect.logWarning(`Polling ${providerName(key)} failed: ${trouble.reason}`)
+            wait = doubling(interval, state.failures, backoff)
+          } else {
+            state.failures = 0
+            wait = interval
+          }
         }
-        state.limits = 0
-        if (trouble !== undefined) {
-          state.failures += 1
-          state.status = { type: "failing", reason: trouble.reason }
-          yield* Effect.logWarning(`Polling ${providerName(key)} failed: ${trouble.reason}`)
-          return Math.max(doubling(interval, state.failures, backoff), least)
-        }
-        state.failures = 0
-        state.status = { type: "ok" }
-        return least
+        // What the forge asks, whatever the outcome.
+        wait = Math.max(wait, interval, meter.leastWait(now))
+        const blocked = meter.blockedUntil(now)
+        state.status =
+          trouble instanceof ForgeRateLimited || blocked !== undefined
+            ? { type: "rate_limited", until: now + wait }
+            : trouble !== undefined
+              ? { type: "failing", reason: trouble.reason }
+              : { type: "ok" }
+        return wait
       })
 
       /**
        * Polls a host with its token, round after round, until stopped. A
-       * round that ends unexpectedly is reported on the status, without what
-       * went wrong, and the poller waits as after a failure and goes on.
+       * round that ends unexpectedly is reported on the status in Kunkodo's
+       * words, and the poller waits as after a failure, and at least what the
+       * forge asks, and goes on.
        */
       const pollHost = Effect.fnUntraced(function* (stored: StoredForgeToken) {
-        const connection = yield* provider.connect(stored)
+        const meter = meterOf(stored.key)
+        const connection = yield* provider.connect(stored, meter)
         while (true) {
-          const wait = yield* pollRound(stored.key, connection).pipe(
+          const wait = yield* pollRound(stored.key, connection, meter).pipe(
             Effect.catchCause((cause) => {
               // Stopped on purpose: let it stop.
               if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
               return Effect.gen(function* () {
-                yield* Effect.logError(
-                  `Polling ${providerName(stored.key)} stopped unexpectedly`,
-                  cause
-                )
+                const reason = `Polling ${providerName(stored.key)} stopped unexpectedly, and starts again`
+                yield* Effect.logError(reason)
                 const state = stateOf(stored.key)
+                const now = yield* Clock.currentTimeMillis
                 state.failures += 1
-                state.lastPolledAt = yield* Clock.currentTimeMillis
-                state.status = {
-                  type: "failing",
-                  reason: `Polling ${providerName(stored.key)} stopped unexpectedly, and starts again`
-                }
-                return doubling(interval, state.failures, Duration.toMillis(maxBackoff))
+                state.lastPolledAt = now
+                state.status = { type: "failing", reason }
+                return Math.max(
+                  doubling(interval, state.failures, Duration.toMillis(maxBackoff)),
+                  meter.leastWait(now)
+                )
               })
             })
           )
@@ -274,13 +303,16 @@ export class Integrations extends Context.Service<
         }
       })
 
-      /** Starts the host's poller, in place of the one it had. */
+      /**
+       * Starts the host's poller, in place of the one it had: in the
+       * service's own context, not the caller's, interruptible though started
+       * where a token's change is not.
+       */
       const startPolling = (stored: StoredForgeToken) =>
         FiberMap.run(
           pollers,
           integrationKeyString(stored.key),
-          // Interruptible, though started where a token's change is not.
-          Effect.interruptible(pollHost(stored))
+          Effect.interruptible(pollHost(stored)).pipe(Effect.provideContext(own))
         )
 
       const view = (stored: StoredForgeToken): Integration => {
@@ -306,7 +338,9 @@ export class Integrations extends Context.Service<
       ) {
         return yield* changes.withPermits(1)(
           Effect.gen(function* () {
-            const account = yield* provider.whoAmI(key, token).pipe(Effect.mapError(rejected(key)))
+            const account = yield* provider
+              .whoAmI(key, token, meterOf(key))
+              .pipe(Effect.mapError(rejected(key)))
             const stored = { key, login: account.login, userId: account.id, token }
             return yield* Effect.uninterruptible(
               Effect.gen(function* () {

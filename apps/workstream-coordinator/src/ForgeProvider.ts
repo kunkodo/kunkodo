@@ -2,7 +2,7 @@ import type { ForgeItemRef, IntegrationKey, KnownForgeTrust } from "@kunkodo/pro
 import type { ForgeActor } from "./ForgeReading.ts"
 import { Context, Effect, Layer, type Redacted, Schema } from "effect"
 import { HttpClient } from "effect/http"
-import { type ForgeFailure, ForgeRequestFailed, type ForgeMeter } from "./ForgeHttp.ts"
+import { type ForgeFailure, type ForgeMeterHolder, ForgeRequestFailed } from "./ForgeHttp.ts"
 import { ForgeReading } from "./ForgeReading.ts"
 import { connectGitea, giteaWhoAmI } from "./Gitea.ts"
 import { connectGitHub, githubWhoAmI } from "./GitHub.ts"
@@ -36,7 +36,6 @@ export interface ForgeConnection {
   readItem(item: ForgeItemRef): Effect.Effect<ItemReading, ForgeFailure>
   /** Starts a round of polling: what was learnt of who collaborates is asked again. */
   readonly startRound: Effect.Effect<void>
-  readonly meter: Effect.Effect<ForgeMeter>
 }
 
 /** Someone an answer names: their login, and their id where it gives one. */
@@ -46,11 +45,12 @@ export interface ForgeIdentity {
 }
 
 /**
- * Who someone is to a repository, for an author's trust (0005, 0010): the
- * engineer, when their id is the token's own user's; never an app's account;
- * vouched for only on the repository's word (GitHub's `author_association`,
- * the owner, a collaborator check that answers yes) or an act only a
- * collaborator can do (merging, closing another's item); otherwise not.
+ * Who someone is to a repository, for an author's trust (0005, 0010), on
+ * affirmative evidence only: the engineer, when their id is the token's own
+ * user's; vouched for, when the repository says they have a role there
+ * (GitHub's `author_association` OWNER, MEMBER or COLLABORATOR, the owner's
+ * name, or a collaborator check that answers yes); anyone else, an app's
+ * account included, is unvouched.
  */
 export const makeTrust = (options: {
   readonly engineerId: number
@@ -69,21 +69,20 @@ export const makeTrust = (options: {
 
   /**
    * The trust of `who` on `repo`. `association` is GitHub's
-   * `author_association` where it gives one, which is then the whole answer;
-   * `implied` is for an act that needs a collaborator's access. Otherwise the
-   * owner is vouched for, and anyone else is asked of the forge, once a round.
+   * `author_association` of this person on this item, where it gives one,
+   * which is then the whole answer. Otherwise the owner is vouched for, and
+   * anyone else is asked of the forge, once a round.
    */
   const trustOf = Effect.fnUntraced(function* (
     repo: string,
     who: ForgeIdentity,
-    how: { readonly association?: string; readonly implied?: boolean } = {}
+    association?: string
   ): Effect.fn.Return<KnownForgeTrust, ForgeFailure> {
     if (who.id !== undefined && who.id === options.engineerId) return "engineer"
-    // An app's account is nobody's collaborator, whatever it did.
+    // An app's account is nobody's collaborator.
     if (who.login.toLowerCase().endsWith("[bot]")) return "unvouched"
-    if (how.implied === true) return "vouched"
-    if (how.association !== undefined) {
-      return ["OWNER", "MEMBER", "COLLABORATOR"].includes(how.association) ? "vouched" : "unvouched"
+    if (association !== undefined) {
+      return ["OWNER", "MEMBER", "COLLABORATOR"].includes(association) ? "vouched" : "unvouched"
     }
     const owner = repo.split("/")[0] ?? ""
     if (who.login.toLowerCase() === owner.toLowerCase()) return "vouched"
@@ -94,9 +93,9 @@ export const makeTrust = (options: {
   const actor = Effect.fnUntraced(function* (
     repo: string,
     who: ForgeIdentity,
-    how?: { readonly association?: string; readonly implied?: boolean }
+    association?: string
   ) {
-    return { login: who.login, trust: yield* trustOf(repo, who, how) } satisfies ForgeActor
+    return { login: who.login, trust: yield* trustOf(repo, who, association) } satisfies ForgeActor
   })
 
   return { trustOf, actor, startRound: Effect.sync(() => known.clear()) }
@@ -123,9 +122,11 @@ export class ForgeProvider extends Context.Service<
     /** The account the token belongs to: the provider's "who am I". */
     whoAmI(
       key: IntegrationKey,
-      token: Redacted.Redacted<string>
+      token: Redacted.Redacted<string>,
+      meter: ForgeMeterHolder
     ): Effect.Effect<ForgeAccount, ForgeFailure>
-    connect(access: ForgeAccess): Effect.Effect<ForgeConnection>
+    /** A connection metered by the host's own meter. */
+    connect(access: ForgeAccess, meter: ForgeMeterHolder): Effect.Effect<ForgeConnection>
   }
 >()("kunkodo/workstream-coordinator/ForgeProvider") {
   static readonly layer = Layer.effect(
@@ -135,19 +136,20 @@ export class ForgeProvider extends Context.Service<
 
       const whoAmI = Effect.fn("ForgeProvider.whoAmI")(function* (
         key: IntegrationKey,
-        token: Redacted.Redacted<string>
+        token: Redacted.Redacted<string>,
+        meter: ForgeMeterHolder
       ) {
         return key.provider === "github"
-          ? yield* githubWhoAmI(http, token)
-          : yield* giteaWhoAmI(http, key.host, token)
+          ? yield* githubWhoAmI(http, token, meter)
+          : yield* giteaWhoAmI(http, key.host, token, meter)
       })
 
-      const connect = (access: ForgeAccess) =>
+      const connect = (access: ForgeAccess, meter: ForgeMeterHolder) =>
         Effect.sync((): ForgeConnection => {
           const connection =
             access.key.provider === "github"
-              ? connectGitHub(http, access)
-              : connectGitea(http, access)
+              ? connectGitHub(http, access, meter)
+              : connectGitea(http, access, meter)
           const unreadable = (item: ForgeItemRef) =>
             new ForgeRequestFailed({
               problem: "unexpected",

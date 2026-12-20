@@ -64,15 +64,18 @@ both groups. An authenticated client can ask the process to stop with
   and never quote a forge's answer in a message or log. One fiber per host with
   a token (a `FiberMap`, started with the server and with each token set) polls
   the items `followedForgeItems` names at that host, every
-  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer. Each round
-  reads the stored version, then the item whole (conditional requests only save
-  requests; every list read to its end), and hands the reading to
-  `refreshForgeItem`, which records what changed; a stale one is read again. A
-  round that ends unexpectedly is reported and started again after a wait.
-  Status, last poll and rate limit left are in memory, for `ListIntegrations`.
-  Tests use the fake forge of `src/test/FakeForge.ts` over `HttpClient`, in the
-  providers' documented shapes, never the network, and `TestClock` for the
-  rounds.
+  `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default) or longer, and never
+  sooner than the host's one meter of limits allows. Each round reads the stored
+  version, then the item whole (conditional requests only for single objects;
+  every list in full, to its end), and hands the reading to `refreshForgeItem`,
+  which records what changed; a stale one is read again. One item's error is
+  that item's; only a refused token, an unreachable host or a limit ends a
+  round. A round that ends unexpectedly is reported and started again after a
+  wait. Trust is only on a role the forge affirms; pushes and checks name no
+  one. Reasons and logs are Kunkodo's words only. Status, last poll and rate
+  limit left are in memory, for `ListIntegrations`. Tests use the fake forge of
+  `src/test/FakeForge.ts` over `HttpClient`, in the providers' documented
+  shapes, never the network, and `TestClock` for the rounds.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its

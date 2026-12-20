@@ -18,6 +18,8 @@ export interface Answer {
 export interface Asked {
   readonly url: string
   readonly authorization: string | undefined
+  /** Whether it was asked with `If-None-Match`. */
+  readonly conditional: boolean
   readonly status: number
 }
 
@@ -116,8 +118,8 @@ export const fakeForge = () => {
         const said = answer(url, request.headers, now)
         const status = said.status ?? 200
         const body = said.body === undefined ? null : JSON.stringify(said.body)
-        // Over what the answer says: its body, and where its next page is.
-        const etag = body === null ? undefined : `"${hash(body + (said.headers?.["link"] ?? ""))}"`
+        // Over the body alone, as GitHub's.
+        const etag = body === null ? undefined : `"${hash(body)}"`
         const unchanged =
           status === 200 && etag !== undefined && request.headers["if-none-match"] === etag
         if (!unchanged && status !== 401 && state.remaining > 0) state.remaining -= 1
@@ -131,6 +133,7 @@ export const fakeForge = () => {
         asked.push({
           url: url.href,
           authorization: request.headers["authorization"],
+          conditional: request.headers["if-none-match"] !== undefined,
           status: unchanged ? 304 : status
         })
         if (said.hangs === true) {

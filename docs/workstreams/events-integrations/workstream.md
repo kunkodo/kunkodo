@@ -67,10 +67,11 @@ Recorded as the epic goes, for the operator's review at the end:
   reconciliation, and a fresh subscribe key to follow an item again: 0009.
 - **Polling GitHub and Gitea.** Followed items and those linked from a decision
   not superseded; 60 seconds by default, longer when the forge asks or after
-  failures; every round a whole reading, ETags only to save requests; lists read
-  to the end; checks combined worst first; the engineer by account id, apps
-  never vouched, a merge or another's close vouched; tokens in a private file,
-  changed whole, sent only over HTTPS: 0010.
+  failures; every round a whole reading, ETags only for single objects; lists
+  read in full to the end; one meter of limits per host; trust only on a role
+  the forge affirms, the engineer by account id, no actor for pushes or checks;
+  reasons in Kunkodo's words; tokens in a private file, changed whole, sent only
+  over HTTPS: 0010.
 
 ## Steps
 
@@ -134,6 +135,9 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - A host's response cache keeps the answers of old heads and of items no longer
   followed until its token changes. Drop an item's addresses once it is no
   longer polled (0010).
+- An interruption that starts inside a dependency, not the owner's cancellation,
+  can stop a host's poller while its status says `ok`. Detect a host with a
+  token and no fiber, or tell the owner's cancellation from others (0010).
 
 ## Left to later epics
 

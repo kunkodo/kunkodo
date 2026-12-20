@@ -49,18 +49,13 @@ const checkRank: Record<KnownForgeCheckState, number> = {
 /**
  * The combined state of a commit's checks (events-integrations 0010): the
  * worst of them, failure before error before pending before success, or none
- * when it has none. Its actor is the one actor of the checks in that state,
- * when they have one alone; otherwise none.
+ * when it has none. Who set them is not said: a check's app or creator has no
+ * role in the repository to vouch for it.
  */
-export const combineChecks = (
-  checks: ReadonlyArray<{ readonly state: KnownForgeCheckState; readonly by?: string }>
-) => {
+export const combineChecks = (checks: ReadonlyArray<KnownForgeCheckState>) => {
   let worst: KnownForgeCheckState | undefined
-  for (const { state } of checks) {
+  for (const state of checks) {
     if (worst === undefined || checkRank[state] > checkRank[worst]) worst = state
   }
-  if (worst === undefined) return undefined
-  const actors = new Set(checks.filter(({ state }) => state === worst).map(({ by }) => by))
-  const [only] = actors
-  return { state: worst, by: actors.size === 1 ? only : undefined }
+  return worst
 }

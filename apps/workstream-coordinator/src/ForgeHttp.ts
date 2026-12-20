@@ -21,14 +21,23 @@ export class ForgeRateLimited extends Schema.TaggedError<ForgeRateLimited>()("Fo
 /**
  * A request to the forge did not give what was asked: `refused`, the token
  * was not accepted; `not_found`, the item is not there or the token cannot
- * read it; `unreachable`, no answer, or the forge's own error; `unexpected`,
- * an answer Kunkodo does not read; `incomplete`, a list that could not be
- * read whole. `message` is Kunkodo's.
+ * read it; `unreachable`, no answer from the host at all; `server_error`, the
+ * forge's own error for what was asked; `unexpected`, an answer Kunkodo does
+ * not read; `incomplete`, a list that could not be read whole. `message` is
+ * Kunkodo's words, from fixed text and values Kunkodo chose (the provider,
+ * the host, the item's address, a status code): never from the answer.
  */
 export class ForgeRequestFailed extends Schema.TaggedError<ForgeRequestFailed>()(
   "ForgeRequestFailed",
   {
-    problem: Schema.Literals(["refused", "not_found", "unreachable", "unexpected", "incomplete"]),
+    problem: Schema.Literals([
+      "refused",
+      "not_found",
+      "unreachable",
+      "server_error",
+      "unexpected",
+      "incomplete"
+    ]),
     message: Schema.String
   }
 ) {}
@@ -43,7 +52,56 @@ export interface ForgeMeter {
   readonly resetAt: number | null
   /** The least time it asks between polls (`X-Poll-Interval`), or null. */
   readonly pollIntervalMillis: number | null
+  /** Not to be asked before then (`Retry-After`, or a secondary limit), or null. */
+  readonly retryAt: number | null
 }
+
+/**
+ * One host's meter of its limits, shared by every request to it, the token's
+ * check included: each answer's headers update it as they arrive, and no
+ * request is sent while it says to wait.
+ */
+export const makeForgeMeter = () => {
+  let meter: ForgeMeter = {
+    remaining: null,
+    resetAt: null,
+    pollIntervalMillis: null,
+    retryAt: null
+  }
+  /** Until when no request may be sent, if that is still ahead. */
+  const blockedUntil = (now: number) => {
+    const spent =
+      meter.remaining === 0 && meter.resetAt !== null && meter.resetAt > now ? meter.resetAt : 0
+    const retry = meter.retryAt !== null && meter.retryAt > now ? meter.retryAt : 0
+    const until = Math.max(spent, retry)
+    return until > now ? until : undefined
+  }
+  return {
+    read: () => meter,
+    note: (headers: Readonly<Record<string, string | undefined>>, now: number) => {
+      const remaining = wholeNumber(headers["x-ratelimit-remaining"])
+      const reset = wholeNumber(headers["x-ratelimit-reset"])
+      const poll = wholeNumber(headers["x-poll-interval"])
+      const retryAt = retryAtOf(headers["retry-after"], now)
+      meter = {
+        remaining: remaining ?? meter.remaining,
+        resetAt: reset === null ? meter.resetAt : reset * 1000,
+        pollIntervalMillis: poll === null ? meter.pollIntervalMillis : poll * 1000,
+        retryAt: retryAt ?? meter.retryAt
+      }
+    },
+    /** Asks for no request before `until`: a secondary limit with no time of its own. */
+    holdUntil: (until: number) => {
+      meter = { ...meter, retryAt: Math.max(until, meter.retryAt ?? 0) }
+    },
+    blockedUntil,
+    /** The least wait the forge asks for now: its poll interval, a reset, a retry. */
+    leastWait: (now: number) =>
+      Math.max(meter.pollIntervalMillis ?? 0, (blockedUntil(now) ?? now) - now)
+  }
+}
+
+export type ForgeMeterHolder = ReturnType<typeof makeForgeMeter>
 
 /** How to reach one forge's API with one token. */
 export interface ForgeApi {
@@ -66,15 +124,24 @@ export const maxPages = 100
 /** How long a secondary limit with no time of its own is waited out, at first. */
 export const secondaryWait = 60_000
 
-const wholeNumber = (text: string | undefined) => {
+function wholeNumber(text: string | undefined) {
   if (text === undefined || !/^[0-9]{1,15}$/.test(text.trim())) return null
   return Number(text.trim())
+}
+
+/** `Retry-After`, in seconds or as a date, as a time. */
+function retryAtOf(retryAfter: string | undefined, now: number) {
+  if (retryAfter === undefined) return null
+  const seconds = wholeNumber(retryAfter)
+  if (seconds !== null) return now + seconds * 1000
+  const date = Date.parse(retryAfter)
+  return Number.isNaN(date) ? null : Math.max(date, now)
 }
 
 const failed = (problem: ForgeRequestFailed["problem"], message: string) =>
   new ForgeRequestFailed({ problem, message })
 
-/** An answer, read whole: its status, the headers that matter, and its body. */
+/** An answer, read whole: its status, its headers, and its body. */
 interface Exchange {
   readonly status: number
   readonly headers: Readonly<Record<string, string | undefined>>
@@ -97,45 +164,31 @@ const readBody = (response: HttpClientResponse.HttpClientResponse) =>
 const RateLimitMessage = Schema.Struct({ message: Schema.String })
 
 /**
- * The requests of one connection to a forge. It keeps the last answer to each
- * address with its ETag, and asks again with `If-None-Match`: an unchanged
- * answer (304) costs nothing on GitHub's limit. The cache only saves
- * requests: every reading is made whole from it. It is this connection's, so
- * a new token starts it afresh.
+ * The requests of one connection to a forge, metered by its host's meter.
+ * A single object's answer is kept with its ETag and asked again with
+ * `If-None-Match`: an unchanged answer (304) costs nothing on GitHub's limit,
+ * and is used as a fresh one. Lists are always read whole, never from the
+ * cache. The cache is this connection's, so a new token starts it afresh.
  */
-export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) => {
-  const cache = new Map<
-    string,
-    {
-      readonly etag: string
-      readonly body: unknown
-      readonly next: string | undefined
-      readonly total: number | null
-    }
-  >()
-  let meter: ForgeMeter = { remaining: null, resetAt: null, pollIntervalMillis: null }
-
-  const note = (headers: Exchange["headers"]) => {
-    const remaining = wholeNumber(headers["x-ratelimit-remaining"])
-    const reset = wholeNumber(headers["x-ratelimit-reset"])
-    const poll = wholeNumber(headers["x-poll-interval"])
-    meter = {
-      remaining: remaining ?? meter.remaining,
-      resetAt: reset === null ? meter.resetAt : reset * 1000,
-      pollIntervalMillis: poll === null ? meter.pollIntervalMillis : poll * 1000
-    }
-  }
+export const makeForgeRequests = (
+  http: HttpClient.HttpClient,
+  api: ForgeApi,
+  meter: ForgeMeterHolder
+) => {
+  const cache = new Map<string, { readonly etag: string; readonly body: unknown }>()
+  const root = new URL(`${api.base}/`)
 
   /**
    * One GET, with the token, and its answer read whole, all within the
-   * timeout. Not sent while a spent limit has not reset.
+   * timeout. Not sent while the meter says to wait; the meter is updated as
+   * soon as the answer's headers arrive, before its body is read.
    */
   const send = Effect.fnUntraced(function* (path: string, etag: string | undefined) {
-    const now = yield* Clock.currentTimeMillis
-    if (meter.remaining === 0 && meter.resetAt !== null && meter.resetAt > now) {
-      return yield* new ForgeRateLimited({ until: meter.resetAt, secondary: false })
+    const blocked = meter.blockedUntil(yield* Clock.currentTimeMillis)
+    if (blocked !== undefined) {
+      return yield* new ForgeRateLimited({ until: blocked, secondary: false })
     }
-    const exchange = yield* HttpClientRequest.get(`${api.base}${path}`).pipe(
+    return yield* HttpClientRequest.get(`${api.base}${path}`).pipe(
       HttpClientRequest.setHeaders({
         ...api.headers,
         authorization: `${api.scheme} ${Redacted.value(api.token)}`,
@@ -144,6 +197,9 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
       }),
       http.execute,
       Effect.mapError(() => failed("unreachable", `${api.name} could not be reached`)),
+      Effect.tap((response) =>
+        Effect.map(Clock.currentTimeMillis, (now) => meter.note(response.headers, now))
+      ),
       Effect.flatMap((response) => {
         const { status } = response
         const readsBody = (status >= 200 && status < 300) || status === 403 || status === 429
@@ -159,8 +215,6 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
       // Kunkodo's trace context is not the forge's business.
       Effect.provideService(HttpClient.TracerPropagationEnabled, false)
     )
-    note(exchange.headers)
-    return exchange
   })
 
   /**
@@ -173,13 +227,8 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
     const { status, headers } = exchange
     if (status !== 403 && status !== 429) return undefined
     const now = yield* Clock.currentTimeMillis
-    const remaining = wholeNumber(headers["x-ratelimit-remaining"])
-    const retryAfter = headers["retry-after"]
-    const seconds = wholeNumber(retryAfter)
-    const date = retryAfter === undefined ? Number.NaN : Date.parse(retryAfter)
-    const retryAt =
-      seconds !== null ? now + seconds * 1000 : Number.isNaN(date) ? undefined : Math.max(date, now)
-    if (remaining === 0) {
+    const retryAt = retryAtOf(headers["retry-after"], now) ?? undefined
+    if (wholeNumber(headers["x-ratelimit-remaining"]) === 0) {
       const reset = wholeNumber(headers["x-ratelimit-reset"])
       const until =
         retryAt ?? (reset !== null && reset * 1000 > now ? reset * 1000 : now + secondaryWait)
@@ -189,6 +238,7 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
     const said = Schema.decodeUnknownOption(RateLimitMessage)(exchange.body)
     const speaksOfLimit = said._tag === "Some" && /rate limit/i.test(said.value.message)
     if (status === 429 || speaksOfLimit) {
+      meter.holdUntil(now + secondaryWait)
       return new ForgeRateLimited({ until: now + secondaryWait, secondary: true })
     }
     return undefined
@@ -205,7 +255,7 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
       return yield* failed("not_found", `${what} was not found, or the token cannot read it`)
     }
     if (status >= 500) {
-      return yield* failed("unreachable", `${api.name} answered with an error (${status})`)
+      return yield* failed("server_error", `${api.name} answered ${status} for ${what}`)
     }
     return yield* failed("unexpected", `${api.name} answered ${status} for ${what}`)
   })
@@ -214,105 +264,87 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
     failed("unexpected", `${api.name} answered ${what} in a form Kunkodo does not read`)
 
   /**
-   * The next page's path, from a `Link` header: only one under this API's
-   * root, so that the token goes nowhere an answer chose.
+   * The next page's path, from a `Link` header: the address parsed and
+   * normalised first, then taken only when it is at this API's origin and
+   * under its root, so that the token goes nowhere an answer chose.
    */
   const nextPath = (headers: Exchange["headers"], what: string) => {
-    const url = nextLink(headers["link"])
-    if (url === undefined) return Effect.succeed(undefined)
-    if (!url.startsWith(`${api.base}/`)) {
-      return Effect.fail(failed("incomplete", `${api.name} named elsewhere for more of ${what}`))
+    const link = nextLink(headers["link"])
+    if (link === undefined) return Effect.succeed(undefined)
+    const elsewhere = failed("incomplete", `${api.name} named elsewhere for more of ${what}`)
+    if (!URL.canParse(link)) return Effect.fail(elsewhere)
+    const url = new URL(link)
+    if (
+      url.origin !== root.origin ||
+      url.username !== "" ||
+      url.password !== "" ||
+      !url.pathname.startsWith(root.pathname)
+    ) {
+      return Effect.fail(elsewhere)
     }
-    return Effect.succeed(url.slice(api.base.length))
+    return Effect.succeed(`/${url.pathname.slice(root.pathname.length)}${url.search}`)
   }
 
-  /**
-   * The JSON at `path`, decoded with `schema`, from the forge or, when it
-   * answers 304, from the cache; with the next page's path and the total
-   * count the forge gave (`X-Total-Count`), if any. `what` names it in a
-   * failure's message. Not `conditional`, it asks for the answer whole.
-   */
-  const getPage = Effect.fnUntraced(function* <A, I>(
-    path: string,
-    schema: Schema.Codec<A, I>,
-    what: string,
-    conditional = true
-  ) {
-    const cached = conditional ? cache.get(path) : undefined
-    const exchange = yield* send(path, cached?.etag)
-    let page: { body: unknown; next: string | undefined; total: number | null }
-    let fromCache = false
-    if (exchange.status === 304 && cached !== undefined) {
-      // Where the next page is, as it says now, if it says.
-      page =
-        exchange.headers["link"] === undefined
-          ? cached
-          : { ...cached, next: yield* nextPath(exchange.headers, what) }
-      fromCache = true
-    } else if (exchange.status >= 200 && exchange.status < 300) {
-      if (exchange.body === undefined) return yield* unreadable(what)
-      page = {
-        body: exchange.body,
-        next: yield* nextPath(exchange.headers, what),
-        total: wholeNumber(exchange.headers["x-total-count"])
-      }
-      const etag = exchange.headers["etag"]
-      if (etag === undefined) cache.delete(path)
-      else cache.set(path, { etag, ...page })
-    } else {
-      return yield* refusal(exchange, what)
-    }
-    const value = yield* Schema.decodeUnknownEffect(schema)(page.body).pipe(
+  const decode = <A, I>(schema: Schema.Codec<A, I>, body: unknown, what: string) =>
+    Schema.decodeUnknownEffect(schema)(body).pipe(
       // The issue would quote the answer.
       Effect.mapError(() => unreadable(what))
     )
-    return { value, next: page.next, total: page.total, fromCache }
+
+  /** The JSON of one object at `path`, from the forge, or from the cache on a 304. */
+  const getJson = Effect.fnUntraced(function* <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    what: string
+  ) {
+    const cached = cache.get(path)
+    const exchange = yield* send(path, cached?.etag)
+    if (exchange.status === 304 && cached !== undefined) {
+      return yield* decode(schema, cached.body, what)
+    }
+    if (exchange.status < 200 || exchange.status >= 300) return yield* refusal(exchange, what)
+    if (exchange.body === undefined) return yield* unreadable(what)
+    const etag = exchange.headers["etag"]
+    if (etag === undefined) cache.delete(path)
+    else cache.set(path, { etag, body: exchange.body })
+    return yield* decode(schema, exchange.body, what)
   })
 
-  /** The JSON at `path`, one answer. */
-  const getJson = <A, I>(path: string, schema: Schema.Codec<A, I>, what: string) =>
-    Effect.map(getPage(path, schema, what), ({ value }) => value)
-
   /**
-   * Every page of a list, from `path` on by the `Link` headers, and its
-   * items. A full page unchanged since it was last read, that named no next
-   * page then, is asked again unconditionally: a list that grew may have one
-   * now. When the forge gives a total (`totalOf` from a page's body, or
-   * `X-Total-Count`), the items must come to it. A list longer than
-   * `maxPages`, or that changed while it was read, fails as incomplete: a
-   * reading is never made from part of one.
+   * Every page of a list, from `path` on by the `Link` headers, each asked
+   * in full. The total the first page gives (`totalOf` from its body, or
+   * `X-Total-Count`) must be every page's, and the items must come to it. A
+   * list longer than `maxPages`, or that changed while it was read, fails as
+   * incomplete: a reading is never made from part of one.
    */
   const getAll = Effect.fnUntraced(function* <A, I, Item>(
     path: string,
     schema: Schema.Codec<A, I>,
     itemsOf: (page: A) => ReadonlyArray<Item>,
     what: string,
-    perPage: number,
     totalOf?: (page: A) => number | undefined
   ) {
+    const changed = failed("incomplete", `${what} changed while it was read`)
     const items: Array<Item> = []
-    let total: number | undefined
+    let total: number | null | undefined
     let next: string | undefined = path
     for (let pages = 0; next !== undefined; pages++) {
       if (pages === maxPages) {
         return yield* failed("incomplete", `${what} has more pages than Kunkodo reads`)
       }
-      let page: {
-        readonly value: A
-        readonly next: string | undefined
-        readonly total: number | null
-        readonly fromCache: boolean
-      } = yield* getPage(next, schema, what)
-      if (page.fromCache && page.next === undefined && itemsOf(page.value).length >= perPage) {
-        page = yield* getPage(next, schema, what, false)
+      const exchange: Exchange = yield* send(next, undefined)
+      if (exchange.status < 200 || exchange.status >= 300) {
+        return yield* refusal(exchange, what)
       }
-      items.push(...itemsOf(page.value))
-      total = totalOf?.(page.value) ?? page.total ?? total
-      next = page.next
+      if (exchange.body === undefined) return yield* unreadable(what)
+      const page: A = yield* decode(schema, exchange.body, what)
+      const pageTotal = totalOf?.(page) ?? wholeNumber(exchange.headers["x-total-count"])
+      if (total === undefined) total = pageTotal
+      else if (pageTotal !== total) return yield* changed
+      items.push(...itemsOf(page))
+      next = yield* nextPath(exchange.headers, what)
     }
-    if (total !== undefined && items.length !== total) {
-      return yield* failed("incomplete", `${what} changed while it was read`)
-    }
+    if (total !== undefined && total !== null && items.length !== total) return yield* changed
     return items
   })
 
@@ -328,7 +360,7 @@ export const makeForgeRequests = (http: HttpClient.HttpClient, api: ForgeApi) =>
     return yield* refusal(exchange, what)
   })
 
-  return { getJson, getAll, exists, meter: () => meter }
+  return { getJson, getAll, exists }
 }
 
 export type ForgeRequests = ReturnType<typeof makeForgeRequests>
