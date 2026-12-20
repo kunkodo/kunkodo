@@ -35,6 +35,9 @@ both groups. An authenticated client can ask the process to stop with
   targets committed after that cursor (0016).
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
+  0.5.0 adds checker sessions and the `check` entry, requires source trust on
+  externally informed decisions, and adds a review's `seenThrough`
+  (decision-review).
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

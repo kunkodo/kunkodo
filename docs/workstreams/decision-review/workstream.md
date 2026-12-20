@@ -155,8 +155,8 @@ Settled with the operator during the epic:
 - **Undeclared findings in the inbox.** Give them an inbox item of their own
   even when the interval has no decisions to review, with a way to dismiss it
   (0017).
-- **Source trust with Agent Manager 0.5.** Coordinator 0.4 refuses an externally
-  informed decision without source trust at payload decoding. Agent Manager 0.5
+- **Source trust with Agent Manager 0.6.** Coordinator 0.5 refuses an externally
+  informed decision without source trust at payload decoding. Agent Manager 0.6
   receives a decode refusal before the store can return
   `InvalidDecisionSourceTrust` (0026).
 - **Checker attachment failures.** If attachment fails after the checker session

@@ -48,7 +48,7 @@ clears the interval and leaves a notice. A restart also resumes watching checker
 sessions that already exist.
 
 The first release with a checker uses turn checks throughout the wire and
-storage schemas. Agent Manager 0.5 and Coordinator 0.3 have no checker. The
+storage schemas. Agent Manager 0.6 and Coordinator 0.4 have no checker. The
 interim report forms only existed on this branch, so the Agent Manager's checker
 migration creates the final schema directly.
 
