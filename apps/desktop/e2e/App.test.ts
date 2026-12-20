@@ -662,11 +662,17 @@ e2e(
           .waitFor()
       })
       yield* attempt("approve one decision and dispute the other", async () => {
-        await entry("Keep the cache").getByRole("button", { name: "Approve" }).click()
-        await entry("Keep the cache").getByText("Approved", { exact: true }).waitFor()
+        const keep = entry("Keep the cache")
+        await keep.getByRole("button", { name: "Review…" }).click()
+        await keep.getByRole("button", { name: "Approve", exact: true }).click()
+        await keep.getByText("Approved", { exact: true }).waitFor()
         const drop = entry("Drop the poller")
-        await drop.getByRole("button", { name: "Dispute…" }).click()
-        await drop.getByRole("textbox", { name: "Why (optional)" }).fill("It still serves the CLI.")
+        await drop.getByRole("button", { name: "Review…" }).click()
+        await drop
+          .getByRole("textbox", { name: "Comment (optional)" })
+          .fill("It still serves the CLI.")
+        // The agent is not told here: the review flow's own test covers events.
+        await drop.getByRole("checkbox", { name: "Tell the agent" }).uncheck()
         await drop.getByRole("button", { name: "Dispute", exact: true }).click()
         await drop.getByText("Disputed", { exact: true }).waitFor()
         await main.getByText("It still serves the CLI.").waitFor()

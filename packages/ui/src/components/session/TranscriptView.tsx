@@ -2,6 +2,7 @@ import type { PendingAction, TranscriptEntry, TranscriptStatus } from "@kunkodo/
 import type {
   AgentKind,
   AgentOptions,
+  EntryId,
   PermissionOutcome,
   QuestionOutcome,
   UserMessageId
@@ -11,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { modeName, modelName } from "../../lib/options.ts"
 import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts"
 import { Button } from "../ui/button.tsx"
+import { EventCard } from "./EventCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
 import { PlainContent, ToolCard } from "./ToolCard.tsx"
@@ -26,6 +28,8 @@ interface TranscriptViewProps {
   readonly options?: AgentOptions | undefined
   /** The session's agent, to name its default model. */
   readonly agent?: AgentKind | undefined
+  /** A decision's name, where the page knows it, for an event's card. */
+  readonly decisionName?: ((id: EntryId) => string | undefined) | undefined
   /** No request can be answered: the session is closed. */
   readonly disabled?: boolean | undefined
   /** No answer can be sent now; answers can still be begun. */
@@ -89,6 +93,7 @@ function TranscriptRow({
   feedback,
   options,
   agent,
+  decisionName,
   disabled,
   blocked,
   onPermission,
@@ -121,6 +126,14 @@ function TranscriptRow({
         </div>
       )
     }
+    case "event":
+      return (
+        <EventCard
+          event={entry.event}
+          label={waiting.has(entry.messageId) ? "Waiting for its turn" : undefined}
+          decisionName={decisionName}
+        />
+      )
     case "agent_message":
     case "agent_thought": {
       const streaming = flowing.has(entry.id)

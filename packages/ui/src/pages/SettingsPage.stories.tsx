@@ -1,7 +1,9 @@
-import { InvalidConfigOption } from "@kunkodo/protocol"
-import { expect, fn, within } from "storybook/test"
+import type { CheckerSettingsState } from "@kunkodo/client"
+import { type CheckerSettings, InvalidConfigOption, StoreError } from "@kunkodo/protocol"
+import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
+import { appStory, type AppParameters } from "../test/appStory.tsx"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SettingsView } from "./SettingsPage.tsx"
 import { findOption } from "../test/options.ts"
@@ -270,5 +272,191 @@ CheckingStatus.test(
     // One check at a time: it waits for the one under way.
     await userEvent.click(codex.getByRole("button", { name: "Checking…" }))
     await expect(args.onRetry).not.toHaveBeenCalled()
+  }
+)
+
+const checkerSaved = (settings: CheckerSettings): CheckerSettingsState => ({
+  read: "idle",
+  settings
+})
+
+const checkerArgs = (state: CheckerSettingsState) => ({
+  checker: { state, onSave: fn(async () => {}), onRetry: fn(), onReload: fn() }
+})
+
+/** The checker off, as it is until the engineer turns it on, with what it costs. */
+export const CheckerOff = meta.story({
+  args: checkerArgs(checkerSaved({ enabled: false, rules: "" })),
+  async play({ canvas }) {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await expect(checker.getByRole("checkbox", { name: "Check each report" })).not.toBeChecked()
+  }
+})
+
+CheckerOff.test(
+  "Save sends only the fields changed, and the model follows the agent chosen",
+  noSnapshot,
+  async ({ args, canvas, canvasElement, userEvent }) => {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await expect(checker.getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(checker.getByRole("combobox", { name: "Model" })).toBeDisabled()
+    await userEvent.click(checker.getByRole("checkbox", { name: "Check each report" }))
+    await userEvent.click(checker.getByRole("combobox", { name: "Agent" }))
+    await userEvent.click(await findOption(canvasElement, "Codex"))
+    await userEvent.click(checker.getByRole("combobox", { name: "Model" }))
+    await userEvent.click(await findOption(canvasElement, "GPT-5.5 mini"))
+    await expect(checker.getByText("Not saved yet.")).toBeVisible()
+    await userEvent.click(checker.getByRole("button", { name: "Save" }))
+    await expect(args.checker!.onSave).toHaveBeenCalledWith({
+      idempotencyKey: expect.any(String),
+      change: { enabled: true, agent: "codex", model: "gpt-5.5-mini" }
+    })
+  }
+)
+
+/** On, on Codex with a model of its own, and rules in the engineer's words. */
+export const CheckerOn = meta.story({
+  args: checkerArgs(
+    checkerSaved({
+      enabled: true,
+      agent: "codex",
+      model: "gpt-5.5-codex",
+      rules: "A decision that changes the store needs a migration in the diff."
+    })
+  ),
+  async play({ canvas }) {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await expect(checker.getByRole("combobox", { name: "Model" })).toHaveTextContent(
+      "GPT-5.5 Codex"
+    )
+  }
+})
+
+/** Its settings not read yet. */
+export const CheckerLoading = meta.story({
+  args: checkerArgs({ read: "loading" }),
+  async play({ canvas }) {
+    await canvas.findByText("Loading the checker's settings…")
+  }
+})
+
+/** Its settings could not be read: why, and Retry. */
+export const CheckerReadFailed = meta.story({
+  args: checkerArgs({
+    read: "failed",
+    readError: new StoreError({ message: "The settings file is locked." })
+  }),
+  async play({ canvas }) {
+    await canvas.findByText(/The checker's settings could not be read/)
+  }
+})
+
+CheckerReadFailed.test(
+  "Retry reads them again",
+  noSnapshot,
+  async ({ args, canvas, userEvent }) => {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await userEvent.click(checker.getByRole("button", { name: "Retry" }))
+    await expect(args.checker!.onReload).toHaveBeenCalledOnce()
+  }
+)
+
+const save = { idempotencyKey: "save-1", change: { enabled: true } }
+
+/** A save under way: the controls locked, the last saved settings shown. */
+export const CheckerSaving = meta.story({
+  args: checkerArgs({
+    read: "idle",
+    settings: { enabled: false, rules: "" },
+    save: { input: save, status: "saving" }
+  }),
+  async play({ canvas }) {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await expect(checker.getByRole("button", { name: "Saving…" })).toBeInTheDocument()
+  }
+})
+
+/** A save whose reply did not come: not known to be saved, with Retry. */
+export const CheckerUnconfirmed = meta.story({
+  args: checkerArgs({
+    read: "idle",
+    settings: { enabled: false, rules: "" },
+    save: { input: save, status: "sent-but-unconfirmed", cause: new Error("timed out") }
+  }),
+  async play({ canvas }) {
+    await canvas.findByText(/not known whether it was saved/)
+  }
+})
+
+CheckerUnconfirmed.test(
+  "Retry sends that save again, by its key",
+  noSnapshot,
+  async ({ args, canvas, userEvent }) => {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await userEvent.click(checker.getByRole("button", { name: "Retry" }))
+    await expect(args.checker!.onRetry).toHaveBeenCalledWith("save-1")
+  }
+)
+
+/** A save the Agent Manager refused: why, with Retry. */
+export const CheckerRefused = meta.story({
+  args: checkerArgs({
+    read: "idle",
+    settings: { enabled: false, rules: "" },
+    save: {
+      input: { idempotencyKey: "save-2", change: { model: "gpt-9" } },
+      status: "failed",
+      cause: new InvalidConfigOption({ configId: "model", value: "gpt-9" })
+    }
+  }),
+  async play({ canvas }) {
+    await canvas.findByText(/Not saved: The agent does not accept the model/)
+  }
+})
+
+/** The engineer's save, confirmed. */
+export const CheckerSaved = meta.story({
+  args: checkerArgs({
+    read: "idle",
+    settings: { enabled: true, rules: "" },
+    save: { input: save, status: "confirmed", settings: { enabled: true, rules: "" } }
+  }),
+  async play({ canvas }) {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await expect(checker.getByText("Saved.")).toBeVisible()
+  }
+})
+
+/** The whole app's Settings: the checker read from the Agent Manager, and saved to it. */
+export const CheckerInApp = meta.story({
+  ...appStory,
+  parameters: { app: { path: "/settings" } satisfies AppParameters },
+  async play({ canvas }) {
+    const checker = within(
+      await canvas.findByRole("region", { name: "Checker" }, { timeout: 5000 })
+    )
+    await waitFor(() =>
+      expect(checker.getByRole("checkbox", { name: "Check each report" })).toBeEnabled()
+    )
+  }
+})
+
+CheckerInApp.test(
+  "saves the fields changed, and then shows them as saved",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const checker = within(canvas.getByRole("region", { name: "Checker" }))
+    await userEvent.click(checker.getByRole("checkbox", { name: "Check each report" }))
+    await userEvent.type(checker.getByRole("textbox", { name: "Rules (optional)" }), "Cite tests.")
+    await userEvent.click(checker.getByRole("button", { name: "Save" }))
+    await checker.findByText("Saved.")
+    await expect(checker.getByRole("checkbox", { name: "Check each report" })).toBeChecked()
+    await expect(checker.getByRole("textbox", { name: "Rules (optional)" })).toHaveValue(
+      "Cite tests."
+    )
+    await expect(checker.queryByText("Not saved yet.")).toBeNull()
   }
 )

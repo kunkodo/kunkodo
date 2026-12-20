@@ -51,6 +51,7 @@ export function WorkstreamSessions({
                 <span className="min-w-0 truncate">{sessionTitle(session)}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   {agentName(session.agent)}
+                  {session.checker === undefined ? "" : " · Checker"}
                 </span>
               </Link>
             )}

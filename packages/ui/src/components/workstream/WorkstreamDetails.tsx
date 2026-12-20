@@ -2,27 +2,14 @@ import type { WorkstreamRow } from "@kunkodo/client"
 import {
   type KnownWorkstreamStage,
   type Link,
-  maxLinkLabelLength,
-  maxLinkTargetLength,
-  maxListLength,
   maxTextLength,
   maxWorkstreamTitleLength,
   type Workstream
 } from "@kunkodo/protocol"
-import { Plus, X } from "lucide-react"
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { type ActionOutcome, useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
-import {
-  detectedKind,
-  emptyLinkDraft,
-  isKnownLinkKind,
-  type LinkDraft,
-  linkDraft,
-  linkKindLabel,
-  linkKindOptions,
-  linksFromDrafts
-} from "../../lib/links.ts"
+import { type LinkDraft, linkDraft, linksFromDrafts } from "../../lib/links.ts"
 import { stageLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
 import { Button } from "../ui/button.tsx"
@@ -30,6 +17,7 @@ import { Input } from "../ui/input.tsx"
 import { Label } from "../ui/label.tsx"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx"
 import { ActionFeedback } from "./ActionFeedback.tsx"
+import { LinkEditor } from "./LinkEditor.tsx"
 import { LinkList } from "./LinkList.tsx"
 
 /** What the details editor sets; what it leaves out stays as it is. */
@@ -112,67 +100,6 @@ const afterSaved = (now: Draft, submitted: Draft): Draft => ({
   touched: new Set([...now.touched].filter((field) => !sameField(field, now, submitted)))
 })
 
-// The select's values: one to detect the kind, and one per kind, prefixed, so
-// that no kind, even one a later version names `detect`, is taken for it.
-const detectValue = "detect"
-const kindValue = (kind: string) => `kind:${kind}`
-
-/**
- * A link's kind: detected from its address by default, as the protocol
- * recognises one (a GitHub or Gitea pull request, issue or commit, another
- * web address, or a path), or one the engineer chooses. A kind from a later
- * version stays offered while the link has it.
- */
-function KindSelect({
-  index,
-  draft,
-  onChange
-}: {
-  readonly index: number
-  readonly draft: LinkDraft
-  readonly onChange: (kind: string | undefined) => void
-}) {
-  const detected =
-    draft.target.trim() === "" ? "Detect" : `Detect: ${linkKindLabel(detectedKind(draft.target))}`
-  const kinds = [
-    ...linkKindOptions,
-    ...(draft.kind === undefined || isKnownLinkKind(draft.kind)
-      ? []
-      : [{ value: draft.kind, label: draft.kind }])
-  ]
-  const items = [
-    { value: detectValue, label: detected, kind: undefined },
-    ...kinds.map((option) => ({
-      value: kindValue(option.value),
-      label: option.label,
-      kind: option.value
-    }))
-  ]
-  return (
-    <Select
-      items={items}
-      value={draft.kind === undefined ? detectValue : kindValue(draft.kind)}
-      onValueChange={(value) => {
-        const item = items.find((candidate) => candidate.value === value)
-        if (item !== undefined) onChange(item.kind)
-      }}
-    >
-      <SelectTrigger aria-label={`Link ${index + 1}: kind`} size="sm" className="w-40 shrink-0">
-        <SelectValue>
-          {(value: string) => items.find((item) => item.value === value)?.label ?? value}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
-}
-
 function Editor({
   draft,
   onChange,
@@ -206,8 +133,6 @@ function Editor({
     if (title.trim() === "" || blocked !== undefined) return
     onSave(draft)
   }
-  const setLink = (index: number, next: Partial<LinkDraft>) =>
-    setLinks((before) => before.map((link, at) => (at === index ? { ...link, ...next } : link)))
   return (
     <form onSubmit={submit} aria-label="Edit workstream" className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
@@ -233,51 +158,7 @@ function Editor({
           className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         />
       </div>
-      <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1.5 text-sm font-medium">Links</legend>
-        {links.map((link, index) => (
-          <div key={index} className="flex items-center gap-2">
-            <Input
-              aria-label={`Link ${index + 1}: address or path`}
-              value={link.target}
-              maxLength={maxLinkTargetLength}
-              placeholder="https://… or a path"
-              onChange={(event) => setLink(index, { target: event.target.value })}
-            />
-            <KindSelect index={index} draft={link} onChange={(kind) => setLink(index, { kind })} />
-            <Input
-              aria-label={`Link ${index + 1}: label`}
-              value={link.label}
-              maxLength={maxLinkLabelLength}
-              placeholder="Label (optional)"
-              className="w-40 shrink-0"
-              onChange={(event) => setLink(index, { label: event.target.value })}
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Remove link ${index + 1}`}
-              onClick={() => setLinks((before) => before.filter((_, at) => at !== index))}
-            >
-              <X />
-            </Button>
-          </div>
-        ))}
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="self-start"
-          disabled={links.length >= maxListLength}
-          focusableWhenDisabled
-          title={links.length >= maxListLength ? `Maximum ${maxListLength} links` : undefined}
-          onClick={() => setLinks((before) => [...before, emptyLinkDraft])}
-        >
-          <Plus aria-hidden />
-          Add link
-        </Button>
-      </fieldset>
+      <LinkEditor links={links} onChange={setLinks} />
       <div className="flex gap-2">
         <Button
           type="submit"

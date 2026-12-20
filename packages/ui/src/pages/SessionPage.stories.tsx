@@ -11,7 +11,13 @@ import { permission, question, stamp } from "../test/chatFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
 import { claudeOptions, now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
-import { coreWorkstream, workstreams } from "../test/workstreamFixtures.ts"
+import {
+  checkedEntries,
+  checkerSession,
+  coreWorkstream,
+  entryId,
+  workstreams
+} from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
 import { findOption } from "../test/options.ts"
@@ -722,3 +728,70 @@ StartingInWorkstream.test(
     await expect(bar.queryByRole("button", { name: "Add to a workstream…" })).toBeNull()
   }
 )
+
+/**
+ * A checker session's page: marked as a checker, with what it checks, and
+ * its transcript as any session's.
+ */
+export const CheckerSession = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/sessions/${sessionId(20)}`,
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(20, { ...checkerSession })],
+        coordinator: { workstreams, entries: checkedEntries }
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Check of Step 4", level: 1 }, { timeout: 5000 })
+    await canvas.findByText(/A checker: Kunkodo started it/)
+  }
+})
+
+CheckerSession.test("links to the report it checks", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.getByRole("link", { name: "a report" })).toHaveAttribute(
+    "href",
+    `/workstreams/${coreWorkstream.id}#entry-${entryId(12)}`
+  )
+})
+
+/** An event in the chat: the engineer's dispute, as a card that names the decision. */
+export const EventInChat = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(1, { title: "Build the store", agent: "codex" })],
+        coordinator: { workstreams, entries: checkedEntries }
+      }),
+      chats: () => ({
+        [sessionId(1)]: fakeChat([
+          {
+            ...stamp("event", 1),
+            type: "event",
+            messageId: "event-1" as UserMessageId,
+            event: {
+              type: "decision_disputed",
+              workstreamId: coreWorkstream.id,
+              decisionId: entryId(10),
+              author: { type: "person", name: "Engineer" },
+              reason: "No test or query uses the index."
+            }
+          }
+        ])
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const card = await canvas.findByRole(
+      "article",
+      { name: "Decision disputed" },
+      { timeout: 5000 }
+    )
+    await within(card).findByRole("link", { name: "Index the log by cursor" })
+  }
+})

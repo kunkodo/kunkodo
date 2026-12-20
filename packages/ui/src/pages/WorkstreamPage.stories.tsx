@@ -1,5 +1,5 @@
 import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
-import { type Link, makeLink, StoreError } from "@kunkodo/protocol"
+import { type Link, makeLink, StoreError, WorkstreamNotFound } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
@@ -8,7 +8,13 @@ import { AppContextProvider } from "../AppContext.tsx"
 import { useInbox } from "../hooks/useInbox.ts"
 import { appStory, loadedApp, type AppParameters, type LoadedApp } from "../test/appStory.tsx"
 import { settable } from "../test/fakeClient.ts"
-import { type FakeCoordinatorOptions, holdReplies, loseReplies } from "../test/fakeCoordinator.ts"
+import {
+  type FakeCoordinatorOptions,
+  holdReplies,
+  loseReplies,
+  loseRequests,
+  workstreamId
+} from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
@@ -18,6 +24,8 @@ import {
   projectsWaitingForCoordinator
 } from "../lib/workstreamProjects.ts"
 import {
+  checkedEntries,
+  checkerSession,
   coreAttachments,
   coreEntries,
   coreWorkstream,
@@ -25,7 +33,6 @@ import {
   workstream,
   workstreams
 } from "../test/workstreamFixtures.ts"
-import { workstreamId } from "../test/fakeCoordinator.ts"
 import { WorkstreamPage } from "./WorkstreamPage.tsx"
 import { findOption } from "../test/options.ts"
 
@@ -73,6 +80,24 @@ const chooseStage = async (
 /** An entry of the log, by the fixture's number. */
 const decision = (canvasElement: HTMLElement, id: number) =>
   within(canvasElement.ownerDocument.getElementById(`entry-${entryId(id)}`)!)
+
+/** Reviews a decision of the log as the engineer does: Review…, a comment, and the verdict. */
+const review = async (
+  canvasElement: HTMLElement,
+  userEvent: {
+    click: (element: Element) => Promise<void>
+    type: (element: Element, text: string) => Promise<void>
+  },
+  id: number,
+  verdict: "Approve" | "Dispute",
+  comment = ""
+) => {
+  const entry = decision(canvasElement, id)
+  await userEvent.click(entry.getByRole("button", { name: "Review…" }))
+  if (comment !== "")
+    await userEvent.type(entry.getByRole("textbox", { name: "Comment (optional)" }), comment)
+  await userEvent.click(entry.getByRole("button", { name: verdict }))
+}
 
 /**
  * The core workstream: its stage, brief and links, its sessions (one on this
@@ -167,7 +192,7 @@ Loaded.test(
     await expect(oldChoice).not.toHaveStyle({ color: getComputedStyle(currentChoice).color })
     await expect(superseded.getByText(/Superseded by/)).toBeVisible()
     // No review of a decision that is superseded for good.
-    await expect(superseded.queryByRole("button", { name: "Approve" })).toBeNull()
+    await expect(superseded.queryByRole("button", { name: "Review…" })).toBeNull()
     await userEvent.click(
       superseded.getByRole("button", { name: "Follow the Coordinator's change feed" })
     )
@@ -183,7 +208,7 @@ Loaded.test(
   noSnapshot,
   async ({ canvasElement, userEvent }) => {
     const declared = decision(canvasElement, 2)
-    await userEvent.click(declared.getByRole("button", { name: "Approve" }))
+    await review(canvasElement, userEvent, 2, "Approve")
     await waitFor(() => expect(declared.getByText("Approved")).toBeInTheDocument())
     await expect(declared.queryByText("Needs review")).toBeNull()
     // The review is in the log, by the engineer.
@@ -204,14 +229,17 @@ Loaded.test(
   }
 )
 
-/** Disputing a decision: the reason, before it is sent. */
+/**
+ * Reviewing a decision: the comment, which a dispute takes as its reason,
+ * and "Tell the agent", on, before it is sent.
+ */
 export const Disputing = meta.story({
   ...appStory,
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" }))
+    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Review…" }))
     await userEvent.type(
-      canvas.getByRole("textbox", { name: "Why (optional)" }),
+      canvas.getByRole("textbox", { name: "Comment (optional)" }),
       "Status belongs in a column."
     )
   }
@@ -222,13 +250,53 @@ Disputing.test(
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
     const declared = decision(canvasElement, 2)
-    await expect(canvas.getByRole("textbox", { name: "Why (optional)" })).toHaveAttribute(
+    await expect(canvas.getByRole("textbox", { name: "Comment (optional)" })).toHaveAttribute(
       "maxlength",
       "100000"
     )
+    await expect(declared.getByRole("checkbox", { name: "Tell the agent" })).toBeChecked()
     await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
     await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
     await canvas.findByText("Status belongs in a column.")
+    // Its session is told, once the dispute is confirmed.
+    await declared.findByText("The agent was told.")
+  }
+)
+
+Disputing.test(
+  "approving with a comment writes the comment in the approval",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Approve" }))
+    await waitFor(() => expect(declared.getByText("Approved")).toBeInTheDocument())
+    await canvas.findByText("Status belongs in a column.")
+    // An approval tells no agent.
+    await expect(declared.queryByText("The agent was told.")).toBeNull()
+  }
+)
+
+Disputing.test(
+  "unticking Tell the agent sends the dispute and no event",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("checkbox", { name: "Tell the agent" }))
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
+    await expect(loadedApp(loaded).client.coordinator.decisionEvents.getSnapshot()).toHaveLength(0)
+  }
+)
+
+Disputing.test(
+  "the comment empties once the review is confirmed, unless it changed meanwhile",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
+    await userEvent.click(declared.getByRole("button", { name: "Review…" }))
+    await expect(declared.getByRole("textbox", { name: "Comment (optional)" })).toHaveValue("")
   }
 )
 
@@ -238,12 +306,22 @@ export const Approving = meta.story({
   parameters: { app: at({ handlers: { WriteEntry: () => Effect.never } }) },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
-    await canvas.findByRole("button", { name: "Approving…" })
+    await review(canvasElement, userEvent, 2, "Approve")
+    await canvas.findByText("Approving…")
   }
 })
 
-/** The Coordinator refused the review: said as such, with no Retry. */
+Approving.test(
+  "no other review of the decision is sent meanwhile",
+  noSnapshot,
+  async ({ canvasElement }) => {
+    await expect(
+      decision(canvasElement, 2).getByRole("button", { name: "Review…" })
+    ).toHaveAttribute("aria-disabled", "true")
+  }
+)
+
+/** The Coordinator could not store the review: said as such, with Retry and Dismiss. */
 export const ReviewRefused = meta.story({
   ...appStory,
   parameters: {
@@ -253,22 +331,51 @@ export const ReviewRefused = meta.story({
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await review(canvasElement, userEvent, 2, "Approve")
     await canvas.findByRole("alert")
   }
 })
 
 ReviewRefused.test(
-  "offers no Retry, and the decision stays declared",
+  "the decision stays declared, and Dismiss clears the failure",
   noSnapshot,
-  async ({ canvas, canvasElement }) => {
+  async ({ canvas, canvasElement, userEvent }) => {
     await expect(canvas.getByRole("alert")).toHaveTextContent(
       "The Workstream Coordinator could not read or write its data."
     )
-    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+    await expect(canvas.getByRole("button", { name: "Retry" })).toBeInTheDocument()
     await expect(decision(canvasElement, 2).getByText("Declared")).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole("button", { name: "Dismiss" }))
+    await waitFor(() => expect(canvas.queryByRole("alert")).toBeNull())
+    await expect(
+      decision(canvasElement, 2).getByRole("button", { name: "Review…" })
+    ).not.toHaveAttribute("aria-disabled", "true")
   }
 )
+
+/** The Coordinator refused the review for good: said as such, with Dismiss and no Retry. */
+export const ReviewRejected = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: {
+        WriteEntry: ({ workstreamId: id }) =>
+          Effect.fail(new WorkstreamNotFound({ workstreamId: id }))
+      }
+    })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Approve")
+    await canvas.findByRole("alert")
+  }
+})
+
+ReviewRejected.test("offers no Retry", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.getByRole("alert")).toHaveTextContent("the workstream no longer exists")
+  await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+  await expect(canvas.getByRole("button", { name: "Dismiss" })).toBeInTheDocument()
+})
 
 /** The review was sent and its reply lost: it may have been written, so Retry is offered. */
 export const ReviewReplyLost = meta.story({
@@ -276,7 +383,7 @@ export const ReviewReplyLost = meta.story({
   parameters: { app: at({ intercept: loseReplies(["WriteEntry"]) }) },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await review(canvasElement, userEvent, 2, "Approve")
     await canvas.findByRole("button", { name: "Retry" })
   }
 })
@@ -1183,7 +1290,7 @@ CoordinatorUnavailable.test(
     await expect(canvas.getAllByText(/Workstream Coordinator is unavailable/)[0]).toBeVisible()
     await expect(stageControl(canvas)).toBeDisabled()
     await expect(
-      decision(canvasElement, 2).getByRole("button", { name: "Approve" })
+      decision(canvasElement, 2).getByRole("button", { name: "Review…" })
     ).toHaveAttribute("aria-disabled", "true")
     await expect(canvas.getByRole("button", { name: "Add note" })).toHaveAttribute(
       "aria-disabled",
@@ -1216,12 +1323,15 @@ export const NoSuchWorkstream = meta.story({
 })
 
 Disputing.test(
-  "Cancel returns the keyboard to Dispute…",
+  "Cancel returns the keyboard to Review…, and keeps the comment",
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: "Cancel" }))
-    await waitFor(() =>
-      expect(decision(canvasElement, 2).getByRole("button", { name: "Dispute…" })).toHaveFocus()
+    const button = decision(canvasElement, 2).getByRole("button", { name: "Review…" })
+    await waitFor(() => expect(button).toHaveFocus())
+    await userEvent.click(button)
+    await expect(canvas.getByRole("textbox", { name: "Comment (optional)" })).toHaveValue(
+      "Status belongs in a column."
     )
   }
 )
@@ -1430,7 +1540,7 @@ export const ReviewUnconfirmed = meta.story({
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
-    await userEvent.click(decision(canvasElement, 2).getByRole("button", { name: "Approve" }))
+    await review(canvasElement, userEvent, 2, "Approve")
     await canvas.findByText(
       "Review sent. The Workstream Coordinator's feed has not shown it yet.",
       {},
@@ -1504,5 +1614,292 @@ export const ProjectsWhileSessionsLoad = meta.story({
   async play({ canvas }) {
     await heading(canvas)
     await canvas.findByText(projectsWaitingForAgentManager)
+  }
+})
+
+/** The log with a check: its result for each decision and what no decision declares. */
+export const WithCheck = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at({ entries: checkedEntries }),
+      client: () => ({
+        ...at({ entries: checkedEntries }).client(),
+        sessions: [
+          ...sessions,
+          session(2, { title: "Spike retries", closedAt: now - 600_000 }),
+          session(20, checkerSession)
+        ]
+      })
+    }
+  },
+  async play({ canvas, canvasElement }) {
+    await heading(canvas)
+    await decision(canvasElement, 13).findByText("Unsupported")
+  }
+})
+
+WithCheck.test(
+  "each decision says why it needs review, and the check links to what it checked",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const check = decision(canvasElement, 13)
+    await expect(check.getByRole("heading", { name: "Check" })).toBeVisible()
+    await expect(check.getByText(/legacy_status/)).toBeVisible()
+    await expect(check.getByText("No test or query uses the index.")).toBeVisible()
+    const unsupported = decision(canvasElement, 10)
+    await expect(unsupported.getByText("The checker could not corroborate it.")).toBeVisible()
+    await expect(unsupported.getByText(/No test or query uses the index/)).toBeVisible()
+    const superseding = decision(canvasElement, 11)
+    await expect(
+      superseding.getByText(/An agent superseded a decision you had approved/)
+    ).toBeVisible()
+    // The agent's own flag.
+    await expect(decision(canvasElement, 2).getByText("The agent asked for review.")).toBeVisible()
+    await userEvent.click(unsupported.getByRole("button", { name: "See the check" }))
+    await expect(canvasElement.ownerDocument.getElementById(`entry-${entryId(13)}`)).toHaveFocus()
+  }
+)
+
+/** A decision of a session that is closed, being reviewed: no agent to tell, and it says so. */
+export const ReviewOfClosedSession = meta.story({
+  ...appStory,
+  parameters: WithCheck.input.parameters,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const flagged = decision(canvasElement, 14)
+    await userEvent.click(await flagged.findByRole("button", { name: "Review…" }))
+    await flagged.findByText("Its session is closed, so its agent cannot be told.")
+  }
+})
+
+/** The engineer's own decision, before anything is typed. */
+export const NewDecision = meta.story({
+  ...appStory,
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "New decision" }))
+    await canvas.findByRole("form", { name: "Write a decision" })
+  }
+})
+
+NewDecision.test(
+  "writes the decision, approved as the engineer's, and the form closes",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Cache reads for a minute")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads repeat.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Write a decision" })).toBeNull())
+    const log = within(canvas.getByRole("list", { name: "Log" }))
+    const written = log.getByText("Cache reads for a minute").closest("article")!
+    await expect(within(written).getByText("Approved")).toBeVisible()
+    await expect(within(written).getByText("Own call")).toBeVisible()
+  }
+)
+
+NewDecision.test(
+  "asks for the source's trust only when it is externally informed, and sends it then",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    await expect(form.queryByRole("textbox", { name: "Source trust (optional)" })).toBeNull()
+    await userEvent.click(form.getByRole("radio", { name: /Externally informed/ }))
+    await userEvent.type(
+      form.getByRole("textbox", { name: "Source trust (optional)" }),
+      "Vendor docs"
+    )
+    await userEvent.type(
+      form.getByRole("textbox", { name: "Choice" }),
+      "Use the vendor's retry policy"
+    )
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "It is documented.")
+    await userEvent.click(form.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      form.getByRole("textbox", { name: "Link 1: address or path" }),
+      "https://example.com/retries"
+    )
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Write a decision" })).toBeNull())
+    const entry = [...loadedApp(loaded).client.coordinator.entries.values()].find(
+      (row) => row.body.type === "decision" && row.body.choice === "Use the vendor's retry policy"
+    )
+    await expect(entry?.body).toMatchObject({
+      authority: "externally-informed",
+      sourceTrust: "Vendor docs",
+      links: [{ kind: "url", target: "https://example.com/retries" }]
+    })
+  }
+)
+
+/** Saved with fields missing or wrong: each says what to do, in words, and nothing was sent. */
+export const DecisionProblems = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "New decision" }))
+    const form = within(await canvas.findByRole("form", { name: "Write a decision" }))
+    await userEvent.click(form.getByRole("button", { name: "Add link" }))
+    await userEvent.type(
+      form.getByRole("textbox", { name: "Link 1: address or path" }),
+      "docs/a.md"
+    )
+    await userEvent.click(form.getByRole("combobox", { name: "Link 1: kind" }))
+    await userEvent.click(await findOption(canvasElement, "Web page"))
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await form.findByText("Write the choice: what was decided.")
+  }
+})
+
+DecisionProblems.test(
+  "says what each field needs, marks it, sends nothing, and clears once corrected",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    const choice = form.getByRole("textbox", { name: "Choice" })
+    await expect(choice).toHaveAttribute("aria-invalid", "true")
+    await expect(choice).toHaveAccessibleDescription(/Write the choice: what was decided./)
+    await expect(form.getByText("Write the rationale: why it was decided.")).toBeVisible()
+    await expect(form.getByText(/Link 1: the address does not fit the kind chosen/)).toBeVisible()
+    const app = loadedApp(loaded)
+    await expect(app.client.coordinator.decisionWrites.getSnapshot()).toHaveLength(0)
+    await userEvent.type(choice, "Link the docs")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "They explain it.")
+    await userEvent.click(form.getByRole("button", { name: "Remove link 1" }))
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Write a decision" })).toBeNull())
+  }
+)
+
+/** Supersede from a decision's menu: the form with that decision in it, and Tell the agent on. */
+export const Superseding = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(
+      decision(canvasElement, 2).getByRole("button", { name: /^More for the decision/ })
+    )
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("menuitem", {
+        name: "Supersede…"
+      })
+    )
+    await canvas.findByRole("form", { name: "Write a decision" })
+  }
+})
+
+Superseding.test(
+  "writes the supersede, the old decision is superseded and its agent is told",
+  noSnapshot,
+  async ({ canvas, canvasElement, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    await expect(
+      within(form.getByRole("list", { name: "Decisions it supersedes" })).getByText(
+        "Derive each decision's status from the log"
+      )
+    ).toBeVisible()
+    await expect(form.getByRole("checkbox", { name: "Tell the agent" })).toBeChecked()
+    await waitFor(() => expect(form.getByRole("textbox", { name: "Choice" })).toHaveFocus())
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Store the status")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads are hot.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await waitFor(() =>
+      expect(decision(canvasElement, 2).getByText("Superseded", { exact: true })).toBeVisible()
+    )
+    await canvas.findByText("The agent was told.")
+  }
+)
+
+/** A decision written while the engineer kept typing: written, and what they typed since stays. */
+const heldDecision = holdReplies(["WriteEntry"])
+
+export const DecisionChangedWhileWriting = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: heldDecision.intercept }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "New decision" }))
+    const form = within(await canvas.findByRole("form", { name: "Write a decision" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Cache reads")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads repeat.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await form.findByRole("button", { name: "Writing…" })
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), " Often.")
+    heldDecision.release()
+    await form.findByText(/The decision you sent was written/)
+  }
+})
+
+/** A decision whose request never reached the Coordinator: Retry sends it, once. */
+export const DecisionReplyLost = meta.story({
+  ...appStory,
+  parameters: { app: at({ intercept: loseRequests(["WriteEntry"]) }) },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "New decision" }))
+    const form = within(await canvas.findByRole("form", { name: "Write a decision" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Cache reads")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads repeat.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await form.findByRole("button", { name: "Retry" })
+  }
+})
+
+DecisionReplyLost.test(
+  "Save waits, and Retry writes the decision sent and closes the form",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const form = within(canvas.getByRole("form", { name: "Write a decision" }))
+    await expect(form.getByRole("button", { name: "Write decision" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await userEvent.click(form.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Write a decision" })).toBeNull())
+    const log = within(canvas.getByRole("list", { name: "Log" }))
+    await expect(log.getAllByText("Cache reads")).toHaveLength(1)
+  }
+)
+
+/** The Coordinator could not store the decision: said, with Retry and Dismiss, and the form kept. */
+export const DecisionRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      handlers: { WriteEntry: () => Effect.fail(new StoreError({ message: "disk full" })) }
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await heading(canvas)
+    await userEvent.click(canvas.getByRole("button", { name: "New decision" }))
+    const form = within(await canvas.findByRole("form", { name: "Write a decision" }))
+    await userEvent.type(form.getByRole("textbox", { name: "Choice" }), "Cache reads")
+    await userEvent.type(form.getByRole("textbox", { name: "Rationale" }), "Reads repeat.")
+    await userEvent.click(form.getByRole("button", { name: "Write decision" }))
+    await form.findByRole("alert")
+  }
+})
+
+/** A dispute confirmed and its agent not told: the decision says so, with a retry of its own. */
+export const AgentNotTold = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at().client(),
+        calls: {
+          sendEvent: async () => {
+            throw new StoreError({ message: "The Agent Manager's store is locked." })
+          }
+        }
+      })
+    }
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await decision(canvasElement, 2).findByText("The agent could not be told.")
   }
 })

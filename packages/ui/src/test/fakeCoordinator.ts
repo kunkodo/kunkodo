@@ -360,6 +360,35 @@ export const loseReplies =
   }
 
 /**
+ * An `intercept` whose first `times` calls never reach the Coordinator, as
+ * when the socket closes on the way out: the client cannot tell either, so
+ * it keeps them for Retry, and the log does not change meanwhile.
+ */
+export const loseRequests =
+  (calls: ReadonlyArray<Call>, times = 1) =>
+  (rpc: Coordinator): Partial<Coordinator> => {
+    let lost = 0
+    return Object.fromEntries(
+      calls.map((call) => [
+        call,
+        (input: never, options: never) =>
+          Effect.suspend(() =>
+            lost++ < times
+              ? Effect.fail(
+                  new RpcClientError.RpcClientError({
+                    reason: new Socket.SocketCloseError({ code: 1006 })
+                  })
+                )
+              : (rpc[call] as (input: never, options: never) => Effect.Effect<unknown, unknown>)(
+                  input,
+                  options
+                )
+          )
+      ])
+    ) as Partial<Coordinator>
+  }
+
+/**
  * An `intercept` whose calls reach the Coordinator, which commits them, and
  * whose replies wait until the story calls `release`, so that the engineer
  * can act while a write is answered. Each render holds afresh.

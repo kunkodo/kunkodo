@@ -23,7 +23,7 @@ import {
 import { fixed } from "./test/fakeClient.ts"
 import { held } from "./test/held.ts"
 import { type FakeCoordinatorOptions, loseReplies } from "./test/fakeCoordinator.ts"
-import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
+import { coreWorkstream, entryId, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
 import { findOption } from "./test/options.ts"
 
@@ -50,6 +50,10 @@ const meta = preview.meta({
     app: { path: "/", client: () => ({ projects, sessions }) } satisfies AppParameters
   }
 })
+
+/** The sidebar's Inbox entry, with its count. */
+const inboxLink = (canvas: ReturnType<typeof within>) =>
+  within(canvas.getByRole("navigation", { name: "Pages" })).getByRole("link", { name: /^Inbox/ })
 
 export const Home = meta.story({
   ...appStory,
@@ -89,6 +93,51 @@ Home.test(
         sessionId: sessionId(1)
       }
     ])
+  }
+)
+
+Home.test(
+  "counts what comes to the inbox in the badge, and announces it",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { client: () => ({ projects, sessions, coordinator: { workstreams } }) }
+    }
+  },
+  async ({ canvas, loaded }) => {
+    const { host, coordinator } = loadedApp(loaded)
+    await waitFor(() => expect(host.badges.at(-1)).toBe(1))
+    // Once the log is live, so that what it already held is not announced.
+    await waitFor(() => expect(inboxLink(canvas)).toHaveAccessibleName(/^Inbox\s*1 item$/))
+    coordinator.append({
+      type: "entry",
+      entry: {
+        id: entryId(50),
+        workstreamId: coreWorkstream.id,
+        author: { type: "agent", name: "Claude" },
+        session: { id: sessionId(1), turn: 2 },
+        createdAt: now,
+        body: {
+          type: "decision",
+          choice: "Cache the project list",
+          optionsRejected: "",
+          rationale: "It is read on every page.",
+          authority: "own-call",
+          needsReview: true,
+          supersedes: [],
+          links: []
+        }
+      }
+    })
+    await waitFor(() => expect(host.badges.at(-1)).toBe(2))
+    await expect(host.notices).toEqual([
+      {
+        title: "Decisions to review",
+        body: `1 decision to review, from Add the projects page in ${coreWorkstream.title}`
+      }
+    ])
+    await expect(inboxLink(canvas)).toHaveTextContent("2")
   }
 )
 

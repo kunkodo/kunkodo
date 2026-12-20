@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { now, projectId, session, sessionId } from "../test/fixtures.ts"
-import { NeedsInputAlerts } from "./needsInput.ts"
+import { type InboxAlerts, NeedsInputAlerts } from "./needsInput.ts"
 
 const names = (id: string) => (id === projectId(1) ? "kunkodo" : undefined)
 
@@ -11,6 +11,19 @@ const alerts = () => {
     update: (sessions: Parameters<NeedsInputAlerts["update"]>[0]) => watcher.update(sessions, names)
   }
 }
+
+const item = (id: string, decisions = 1) => ({
+  id,
+  sessionId: sessionId(1),
+  workstreamId: "workstream-1",
+  decisions: Array.from({ length: decisions }, () => ({}))
+})
+const inbox = (items: ReturnType<typeof item>[], live = true) =>
+  ({
+    items,
+    live,
+    from: () => "Session 1 in Core"
+  }) as unknown as InboxAlerts
 
 describe("NeedsInputAlerts", () => {
   it("sets the badge from the first list without announcing what already waits", () => {
@@ -77,5 +90,49 @@ describe("NeedsInputAlerts", () => {
     ]).notices
     expect(notice!.body).toHaveLength(1000)
     expect(notice!.body.endsWith("…")).toBe(true)
+  })
+
+  describe("with the inbox", () => {
+    it("counts decision items in the badge, from the cache too, and announces none of the first", () => {
+      const inboxAlerts = new NeedsInputAlerts()
+      expect(
+        inboxAlerts.update(
+          [session(1, { state: "requires_action" })],
+          names,
+          inbox([item("a")], false)
+        )
+      ).toEqual({
+        badge: 2,
+        notices: []
+      })
+      // The first live inbox only sets what is already known.
+      expect(inboxAlerts.update([], names, inbox([item("a"), item("b"), item("c")]))).toEqual({
+        badge: 3,
+        notices: []
+      })
+    })
+
+    it("announces an item that comes to the live inbox, once", () => {
+      const inboxAlerts = new NeedsInputAlerts()
+      inboxAlerts.update([], names, inbox([item("a")]))
+      expect(inboxAlerts.update([], names, inbox([item("a"), item("b", 2)]))).toEqual({
+        badge: 2,
+        notices: [
+          { title: "Decisions to review", body: "2 decisions to review, from Session 1 in Core" }
+        ]
+      })
+      expect(inboxAlerts.update([], names, inbox([item("a"), item("b", 2)]))).toEqual({
+        notices: []
+      })
+    })
+
+    it("announces nothing from the cache, and keeps what it knew for the log's return", () => {
+      const inboxAlerts = new NeedsInputAlerts()
+      inboxAlerts.update([], names, inbox([item("a")]))
+      expect(inboxAlerts.update([], names, inbox([item("a"), item("b")], false)).notices).toEqual(
+        []
+      )
+      expect(inboxAlerts.update([], names, inbox([item("a"), item("b")])).notices).toHaveLength(1)
+    })
   })
 })

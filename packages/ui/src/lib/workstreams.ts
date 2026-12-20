@@ -71,6 +71,8 @@ export const entryKindLabel = (body: Entry["body"]): string => {
         : body.verdict === "dispute"
           ? "Dispute"
           : "Review"
+    case "check":
+      return "Check"
     default:
       return "Entry"
   }

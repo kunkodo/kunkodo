@@ -108,6 +108,81 @@ export const coreEntries: ReadonlyArray<Entry> = [
   })
 ]
 
+const check = (
+  n: number,
+  report: number,
+  results: ReadonlyArray<{
+    readonly decision: number
+    readonly result: string
+    readonly reason: string
+  }>,
+  undeclared: string
+): Entry => ({
+  id: entryId(n),
+  workstreamId: coreWorkstream.id,
+  author: codex,
+  session: { id: sessionId(20), turn: 1 },
+  createdAt: now - 3_600_000 + n * 60_000,
+  body: {
+    type: "check",
+    reportId: entryId(report),
+    results: results.map(({ decision: id, result, reason }) => ({
+      decisionId: entryId(id),
+      result,
+      reason
+    })),
+    undeclared
+  }
+})
+
+/** The checker session that checked report 12: read-only, and closed once it wrote its check. */
+export const checkerSession = {
+  id: sessionId(20),
+  title: "Check of Step 4",
+  agent: "codex",
+  closedAt: now - 1_000_000,
+  checker: {
+    reportId: entryId(12),
+    reportingSessionId: sessionId(1),
+    workstreamId: workstreamId(1)
+  }
+} as const
+
+/**
+ * After the core log, another report of session 1 with its two decisions and
+ * a checker's check of it: one decision not corroborated, one that
+ * supersedes a decision the engineer approved, and a finding no decision
+ * declares. Then a decision flagged by session 2, which has not reported yet.
+ */
+export const checkedEntries: ReadonlyArray<Entry> = [
+  ...coreEntries,
+  decision(10, {
+    choice: "Index the log by cursor",
+    session: { id: sessionId(1), turn: 6 }
+  }),
+  decision(11, {
+    choice: "Keep second timestamps",
+    supersedes: [3],
+    session: { id: sessionId(1), turn: 6 }
+  }),
+  text(12, "report", "Step 4 is done: the read path.", codex, { id: sessionId(1), turn: 7 }),
+  check(
+    13,
+    12,
+    [
+      { decision: 10, result: "unsupported", reason: "No test or query uses the index." },
+      { decision: 11, result: "corroborated", reason: "The diff changes the timestamp unit." }
+    ],
+    "- The migration also drops the `legacy_status` column; no decision declares it."
+  ),
+  decision(14, {
+    choice: "Retry reads three times",
+    author: claude,
+    needsReview: true,
+    session: { id: sessionId(2), turn: 2 }
+  })
+]
+
 /** Session 1 is on this machine; session 9 is not. */
 export const coreAttachments: ReadonlyArray<Attachment> = [
   { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now - 3_000_000 },

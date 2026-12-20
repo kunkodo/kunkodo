@@ -1,6 +1,10 @@
 import type { AgentDefaults, AgentOptions, AgentStatus } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { useId } from "react"
+import { useEffect, useId } from "react"
+import {
+  CheckerSettingsSection,
+  type CheckerSettingsProps
+} from "../components/agents/CheckerSettings.tsx"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
@@ -12,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue
 } from "../components/ui/select.tsx"
-import { useApp } from "../AppContext.tsx"
+import { useApp, useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
@@ -41,6 +45,8 @@ export interface SettingsViewProps {
   readonly onRetry?: ((agent: KnownAgent) => void) | undefined
   /** Why nothing can be saved now, such as no connection to the Agent Manager. */
   readonly unavailable?: string | undefined
+  /** The checker's settings, and saving them. */
+  readonly checker?: Omit<CheckerSettingsProps, "agents" | "unavailable"> | undefined
 }
 
 const statusText = (status: AgentStatus): string =>
@@ -206,7 +212,7 @@ const retry = (onRetry: SettingsViewProps["onRetry"], agent: KnownAgent) =>
 
 /**
  * Settings: for each agent, whether its CLI is ready, and the mode that a new
- * session gets when none is chosen (client 0009). A loosening mode may be
+ * session gets when none is chosen (client 0009); and the checker's. A loosening mode may be
  * the default, with the warning shown. A choice not saved yet is marked, and
  * kept while the page is open.
  */
@@ -214,10 +220,14 @@ export function SettingsView({
   agents: settings,
   onSetDefaultMode,
   onRetry,
-  unavailable
+  unavailable,
+  checker
 }: SettingsViewProps) {
   return (
-    <Page title="Settings" description="Each agent's CLI, and the mode its new sessions start in.">
+    <Page
+      title="Settings"
+      description="Each agent's CLI, the mode its new sessions start in, and the checker."
+    >
       {agents.map((agent) => (
         <AgentSection
           key={agent}
@@ -228,6 +238,9 @@ export function SettingsView({
           unavailable={unavailable}
         />
       ))}
+      {checker === undefined ? null : (
+        <CheckerSettingsSection {...checker} agents={settings} unavailable={unavailable} />
+      )}
     </Page>
   )
 }
@@ -259,10 +272,26 @@ export function SettingsPage() {
       ]
     })
   ) as Record<KnownAgent, AgentSettings>
+  const checker = useStore(client.checkerSettings)
+  const loaded = checker.settings !== undefined
+  // Read once the page opens and the connection is there; a save under way
+  // or a read already done needs no other.
+  useEffect(() => {
+    if (loaded || unavailable !== undefined) return
+    const abort = new AbortController()
+    void client.getCheckerSettings(abort.signal)
+    return () => abort.abort()
+  }, [client, loaded, unavailable])
   return (
     <SettingsView
       agents={settings}
       unavailable={unavailable}
+      checker={{
+        state: checker,
+        onSave: client.setCheckerSettings,
+        onRetry: (key) => void client.retryCheckerSettings(key),
+        onReload: () => void client.getCheckerSettings()
+      }}
       onRetry={(agent) =>
         void queryClient.refetchQueries(
           {
