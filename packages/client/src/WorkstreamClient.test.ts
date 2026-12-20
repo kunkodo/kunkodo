@@ -821,6 +821,129 @@ describe("decision writes", () => {
     })
   )
 
+  it.effect("keeps a receipt-less write unconfirmed when its recovery meets a store error", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      let attempts = 0
+      const client = yield* fakeCoordinator(
+        log,
+        { WriteEntry: () => Effect.fail(new StoreError({ message: "database is locked" })) },
+        undefined,
+        (rpc) => ({
+          WriteEntry: (input, options) =>
+            ++attempts === 1
+              ? Effect.fail(
+                  new RpcClientError.RpcClientError({
+                    reason: new Socket.SocketCloseError({ code: 1006 })
+                  })
+                )
+              : rpc.WriteEntry(input, options)
+        })
+      )
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const result = yield* Effect.tryPromise(() =>
+        client.reviewDecisions({
+          workstreamId: workstream.id,
+          idempotencyKey: "locked",
+          verdict: "approve",
+          targets: [decision.id]
+        })
+      )
+      assert.strictEqual(result.confirmation, "sent-but-unconfirmed")
+      const retried = yield* Effect.tryPromise(() => client.retryDecisionWrite("locked")!)
+      assert.strictEqual(retried.confirmation, "sent-but-unconfirmed")
+      assert.strictEqual(attempts, 2)
+      const [state] = client.decisionWrites.getSnapshot()
+      assert.strictEqual(state?.status, "sent-but-unconfirmed")
+      // Not failed: the first attempt may have been written, so it cannot be dismissed.
+      client.dismissDecisionWrite("locked")
+      assert.strictEqual(client.decisionWrites.getSnapshot().length, 1)
+      assert.strictEqual(pendingDecisionReviews(client.decisionWrites.getSnapshot()).size, 1)
+    })
+  )
+
+  it.effect("keeps a write with a receipt unconfirmed when its retry is refused", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      const refusal = new WorkstreamNotFound({ workstreamId: workstream.id })
+      let attempts = 0
+      const client = yield* fakeCoordinator(log, {
+        WriteEntry: ({ entry: body }) =>
+          ++attempts === 1
+            ? // Answered with a row the feed has yet to show.
+              Effect.succeed({
+                entry: { ...decision, id: receiptId, author: person, body },
+                cursor: 9
+              })
+            : Effect.fail(refusal)
+      })
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const pending = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.reviewDecisions({
+            workstreamId: workstream.id,
+            idempotencyKey: "receipt",
+            verdict: "approve",
+            targets: [decision.id]
+          })
+        )
+      )
+      yield* awaitingConfirmation
+      yield* TestClock.adjust("15 seconds")
+      const first = yield* Fiber.join(pending)
+      assert.strictEqual(first.confirmation, "sent-but-unconfirmed")
+      assert.strictEqual(first.entry?.id, receiptId)
+      const retried = yield* Effect.tryPromise(() => client.retryDecisionWrite("receipt")!)
+      assert.strictEqual(attempts, 2)
+      assert.strictEqual(retried.confirmation, "sent-but-unconfirmed")
+      assert.strictEqual(retried.entry?.id, receiptId)
+      const [state] = client.decisionWrites.getSnapshot()
+      assert.strictEqual(state?.status, "sent-but-unconfirmed")
+      if (state?.status !== "sent-but-unconfirmed") return
+      assert.strictEqual(state.answer?.entry.id, receiptId)
+    })
+  )
+
+  it.effect("refuses a key reused for another workstream without sending it", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      const received: string[] = []
+      const client = yield* fakeCoordinator(log, {
+        WriteEntry: ({ idempotencyKey, entry: body }) =>
+          Effect.sync(() => {
+            received.push(idempotencyKey)
+            const entry = { ...decision, id: receiptId, author: person, body }
+            return { entry, cursor: log.append({ type: "entry", entry }) }
+          })
+      })
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const input = {
+        workstreamId: workstream.id,
+        idempotencyKey: "same-key",
+        verdict: "approve",
+        targets: [decision.id]
+      } as const
+      assert.strictEqual(
+        (yield* Effect.tryPromise(() => client.reviewDecisions(input))).confirmation,
+        "confirmed"
+      )
+      const { cause } = yield* Effect.flip(
+        Effect.tryPromise(() => client.reviewDecisions({ ...input, workstreamId: another.id }))
+      )
+      assert.deepInclude(cause, {
+        outcome: "rejected",
+        cause: new IdempotencyKeyReused({ operation: "WriteEntry" })
+      })
+      assert.deepStrictEqual(received, ["same-key"])
+    })
+  )
+
   it.effect("keeps overlapping batch and single reviews independent and guards each key", () =>
     Effect.gen(function* () {
       const log = coordinatorLog()

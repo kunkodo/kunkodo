@@ -93,6 +93,7 @@ const isRejection = Schema.is(
   ])
 )
 
+const isStoreError = Schema.is(StoreError)
 const sameWorkstream = Schema.toEquivalence(Workstream)
 const sameEntry = Schema.toEquivalence(Entry)
 const sameEntryInput = Schema.toEquivalence(PersonEntryInput)
@@ -324,8 +325,13 @@ export function workstreamClientFromRuntime(
           return answer
         },
         (cause: unknown) => {
-          const rejected = cause instanceof WorkstreamActionFailed && cause.outcome === "rejected"
-          if (previous.status === "sent-but-unconfirmed" && (previous.answer || !rejected)) {
+          // A recovery attempt that the store could not answer says nothing
+          // about the first attempt, which may still have been written.
+          const refused =
+            cause instanceof WorkstreamActionFailed &&
+            cause.outcome === "rejected" &&
+            !isStoreError(cause.cause)
+          if (previous.status === "sent-but-unconfirmed" && (previous.answer || !refused)) {
             write.state = { ...previous, cause }
           } else if (
             cause instanceof WorkstreamActionFailed &&
