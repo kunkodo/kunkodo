@@ -51,7 +51,7 @@ const check: Entry = {
   createdAt: now,
   body: {
     type: "check",
-    reportId: entryId(8),
+    checkedTurn: { id: sessionId(1), turn: 1 },
     results: [{ decisionId: entryId(1), result: "unsupported", reason: "No test uses it." }],
     undeclared: ""
   }

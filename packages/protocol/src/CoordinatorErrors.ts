@@ -33,14 +33,6 @@ export class InvalidDecisionReference extends Schema.TaggedError<
   ])
 }) {}
 
-export class InvalidReportReference extends Schema.TaggedError<
-  InvalidReportReference,
-  { readonly brand: unique symbol }
->()("InvalidReportReference", {
-  entryId: EntryId,
-  problem: Schema.Literals(["missing", "not_a_report", "other_workstream"])
-}) {}
-
 /** The Agent Manager has not declared this session a checker. */
 export class SessionNotChecker extends Schema.TaggedError<
   SessionNotChecker,

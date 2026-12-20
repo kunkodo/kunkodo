@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { EntryId, ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
+import { ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
 import { AgentDefaults, AgentOptions, Project, Session } from "./Session.ts"
 
 const project: Project = {
@@ -48,15 +48,15 @@ describe("Projects and sessions", () => {
     })
   )
 
-  it.effect("marks a checker session with the report it checks", () =>
+  it.effect("marks a checker session with the turn it checks", () =>
     Effect.gen(function* () {
       const checker = {
-        reportId: EntryId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0b"),
+        turn: 1,
         reportingSessionId: session.id,
         workstreamId: WorkstreamId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0c")
       }
       yield* assertRoundTrip(Session, { ...session, checker })
-      yield* assertRejected(Session, { ...session, checker: { ...checker, reportId: "report" } })
+      yield* assertRejected(Session, { ...session, checker: { ...checker, turn: 0 } })
       // An older client keeps the session, without the mark.
       const { checker: _checker, ...olderFields } = Session.fields
       const older = Schema.Struct(olderFields)

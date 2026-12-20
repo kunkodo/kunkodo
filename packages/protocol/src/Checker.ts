@@ -16,8 +16,8 @@ const CheckerRules = Schema.String.check(
 const CheckerModel = Schema.NonEmptyString.check(Schema.isPattern(/^[^\uD800-\uDFFF]*$/u))
 
 /**
- * Whether a checker runs at each report, on which agent and model, and the
- * engineer's rules for it in their own words. Without an agent, the checker
+ * Whether a checker runs after turns that wrote decisions, its agent and model,
+ * and the engineer's rules for it. Without an agent, the checker
  * runs on the reporting session's agent; without a model, on that session's
  * model when it is the same agent, and on the agent's own default otherwise.
  */

@@ -59,8 +59,7 @@ const everyMigration = [
   { migration_id: 8, name: "question_requests" },
   { migration_id: 9, name: "session_creation" },
   { migration_id: 10, name: "mcp_tokens" },
-  { migration_id: 11, name: "checker" },
-  { migration_id: 12, name: "turn_checks" }
+  { migration_id: 11, name: "checker" }
 ]
 
 describe("Agent Manager database", () => {

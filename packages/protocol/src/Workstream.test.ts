@@ -63,7 +63,7 @@ const entry: Entry = {
 
 const check = {
   type: "check",
-  reportId: entryId,
+  checkedTurn: { id: sessionId, turn: 3 },
   results: [{ decisionId: otherId, result: "unsupported", reason: "No test ran." }],
   undeclared: "A dependency was added."
 } as const
@@ -339,12 +339,10 @@ describe("Workstream schemas", () => {
     Effect.gen(function* () {
       yield* assertRoundTrip(Entry, { ...entry, body: check })
       yield* assertRoundTrip(CheckEntryInput, check)
-      const { reportId: _, ...rest } = check
-      const ofTurn = { ...rest, checkedTurn: { id: sessionId, turn: 3 } }
-      yield* assertRoundTrip(CheckEntryInput, ofTurn)
-      yield* assertRoundTrip(Entry, { ...entry, body: ofTurn })
-      yield* assertRejected(CheckEntryInput, rest)
-      yield* assertRejected(CheckEntryInput, { ...ofTurn, checkedTurn: { id: sessionId, turn: 0 } })
+      const { checkedTurn: _, ...rest } = check
+      const reportCheck = { ...rest, reportId: entryId }
+      yield* assertRejected(CheckEntryInput, reportCheck)
+      yield* assertRejected(Entry, { ...entry, body: reportCheck })
       yield* assertRoundTrip(CheckEntryInput, { ...check, results: [], undeclared: "" })
       yield* assertRejected(PersonEntryInput, check)
       yield* assertRejected(AgentEntryInput, check)
@@ -354,6 +352,12 @@ describe("Workstream schemas", () => {
       }
       yield* assertRoundTrip(Entry, { ...entry, body: fromLater })
       yield* assertRejected(CheckEntryInput, fromLater)
+      const futureEntry = {
+        ...entry,
+        body: { ...check, evidence: "A field added by a later Coordinator." }
+      }
+      const withExtra = yield* Schema.decodeEffect(Entry)(futureEntry)
+      assert.deepStrictEqual(withExtra.body, check)
 
       // Exercise the same fallback used by Coordinator 0.3 readers on a
       // check emitted by the new schema.
@@ -370,7 +374,7 @@ describe("Workstream schemas", () => {
   it.effect("bounds check text and requires distinct decision references", () =>
     Effect.gen(function* () {
       for (const body of [
-        { ...check, reportId: "not-an-entry-id" },
+        { ...check, checkedTurn: { id: sessionId, turn: 0 } },
         { ...check, results: [check.results[0], check.results[0]] },
         {
           ...check,

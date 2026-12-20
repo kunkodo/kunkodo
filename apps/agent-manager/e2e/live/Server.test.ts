@@ -439,7 +439,7 @@ describe.concurrent("the built server's checker, with the installed agents", () 
         const [check] = checks
         assert.isTrue(
           check?.body.type === "check" &&
-            check.body.checkedTurn?.id === sessionId &&
+            check.body.checkedTurn.id === sessionId &&
             check.body.checkedTurn.turn === 1 &&
             reported !== undefined &&
             check.body.results.length === 1 &&

@@ -186,7 +186,7 @@ const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
       sessions.map((session) => [session.id, sessionTitle(session)])
     )
     return {
-      // Announced once by the session's interval, which a report arriving keeps.
+      // Announced once by the session's interval, which keeps its key when a check closes it.
       items: decisions.map((item) => ({ ...item, id: item.key })),
       live,
       from: ({ sessionId, workstreamId }) => {

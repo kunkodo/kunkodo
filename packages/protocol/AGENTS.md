@@ -118,9 +118,8 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   sent without the agent carries the agent it was chosen for (`expectedAgent`);
   the Agent Manager refuses it with `CheckerAgentChanged` when the stored agent
   is another. Older clients omit it. A checker session has `Session.checker`:
-  the checked turn, its session and its workstream. Historical checker sessions
-  carry the report id. Clients predating checker sessions list them as ordinary
-  sessions.
+  the checked turn, its session and its workstream. Clients predating checker
+  sessions list them as ordinary sessions.
 - **Events** (`AgentEvent.ts`, decision-review 0006, 0014): `SendEvent` takes a
   closed `AgentEventInput`; the prompt's `user_message` carries it as an open
   `origin`. A client shows an event as a card; an older one drops `origin` and

@@ -393,9 +393,9 @@ export class SessionStore extends Context.Service<
       const columns = sql`
         id, project_id AS "projectId", agent, title, checkout, state, closed_at AS "closedAt", config,
         COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = sessions.id), 0) AS "headCursor",
-        (SELECT json_patch(
-           json_object('reportingSessionId', c.reporting_session_id, 'workstreamId', c.workstream_id),
-           json_object('reportId', c.report_id, 'turn', c.checked_turn)
+        (SELECT json_object(
+           'reportingSessionId', c.reporting_session_id, 'workstreamId', c.workstream_id,
+           'turn', c.checked_turn
          )
          FROM checker_runs c WHERE c.session_id = sessions.id) AS checker,
         created_at AS "createdAt", updated_at AS "updatedAt"
@@ -446,17 +446,14 @@ export class SessionStore extends Context.Service<
       const insertCheckerRun = SqlSchema.void({
         Request: Schema.Struct({
           sessionId: SessionId,
-          reportId: Schema.NullOr(EntryId),
-          turn: Schema.NullOr(Turn),
-          reportingSessionId: SessionId,
-          workstreamId: WorkstreamId,
+          ...SessionChecker.fields,
           decisionIds: Schema.fromJsonString(Schema.Array(EntryId))
         }),
-        execute: ({ sessionId, reportId, turn, reportingSessionId, workstreamId, decisionIds }) =>
+        execute: ({ sessionId, turn, reportingSessionId, workstreamId, decisionIds }) =>
           sql`
             INSERT INTO checker_runs
-              (session_id, report_id, checked_turn, reporting_session_id, workstream_id, decision_ids)
-            VALUES (${sessionId}, ${reportId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
+              (session_id, checked_turn, reporting_session_id, workstream_id, decision_ids)
+            VALUES (${sessionId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
           `
       })
 
@@ -700,22 +697,14 @@ export class SessionStore extends Context.Service<
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
           let created = inserted
           if (checker !== undefined) {
-            const { decisionIds, reportId, turn, reportingSessionId, workstreamId } = checker
+            const { decisionIds, ...subject } = checker
             created = {
               ...inserted,
-              checker: {
-                reportingSessionId,
-                workstreamId,
-                ...(reportId === undefined ? {} : { reportId }),
-                ...(turn === undefined ? {} : { turn })
-              }
+              checker: subject
             }
             yield* insertCheckerRun({
               sessionId: input.id,
-              reportId: reportId ?? null,
-              turn: turn ?? null,
-              reportingSessionId,
-              workstreamId,
+              ...subject,
               decisionIds
             })
           }

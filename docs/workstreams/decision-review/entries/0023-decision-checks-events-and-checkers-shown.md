@@ -26,8 +26,8 @@ links:
 
 A check is shown in the workstream log with its checked turn and a link to its
 session, each result with its decision and reason, and what no decision
-declares. The inbox shows the check within its interval. Legacy report checks
-link to their report in the log. Unknown results are shown by name.
+declares. The inbox shows the check within its interval. Unknown results are
+shown by name. Links to check entries use the checked turn as their name.
 
 A decision that needs review lists each open reason: the agent asked for review;
 the checker could not corroborate it, with the check's words and a way to the
@@ -41,8 +41,7 @@ kind this version does not know says so. A card waiting for its turn says that,
 as a prompt does.
 
 A checker session is marked as one in the sidebar, in a workstream's session
-list and on its page, which names the turn and links to its session. A legacy
-checker session links to the report it checked.
+list and on its page, which names the turn and links to its session.
 
 ## Options rejected
 

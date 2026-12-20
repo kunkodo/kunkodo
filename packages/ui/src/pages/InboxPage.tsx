@@ -187,11 +187,7 @@ function DecisionItem({
     unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined)
   const heading = `${id}-heading`
   const title =
-    item.type === "unchecked"
-      ? "Decisions awaiting a check"
-      : item.checks[0]?.body.checkedTurn === undefined
-        ? "Report check"
-        : `Checked turn ${item.turn}`
+    item.type === "unchecked" ? "Decisions awaiting a check" : `Checked turn ${item.turn}`
   return (
     <article aria-labelledby={heading} className="flex flex-col gap-3 rounded-lg border p-3">
       <header className="flex flex-col gap-0.5">

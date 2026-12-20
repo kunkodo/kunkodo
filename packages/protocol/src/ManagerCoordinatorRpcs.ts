@@ -5,7 +5,6 @@ import {
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
-  InvalidReportReference,
   NotSessionWorkstream,
   SessionAlreadyAttached,
   SessionNotAttached,
@@ -118,7 +117,6 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       SessionNotChecker,
       SessionNotAttached,
       NotSessionWorkstream,
-      InvalidReportReference,
       InvalidDecisionReference,
       IdempotencyKeyReused,
       StoreError

@@ -50,7 +50,7 @@ export class SessionClosed extends Schema.TaggedError<
   sessionId: SessionId
 }) {}
 
-/** A checker session takes no events: it checks one report, and is closed. */
+/** A checker session takes no events: it checks one turn and then closes. */
 export class SessionIsChecker extends Schema.TaggedError<
   SessionIsChecker,
   { readonly brand: unique symbol }

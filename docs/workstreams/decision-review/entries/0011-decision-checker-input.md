@@ -24,9 +24,10 @@ links:
 
 The checker gets everything it checks in its first prompt:
 
-- **The decisions,** whole, in workstream log order through the checked turn,
-  after the last successful turn check in that workstream. The prompt names at
-  most 100 decisions and says how many are left out.
+- **The decisions,** whole, in workstream log order. A decision is eligible if
+  this session wrote it in this workstream at or before the checked turn and no
+  check's results name it yet (0028). The prompt names at most 100 and says how
+  many are left out.
 - **Reports in the interval,** as the agent's untrusted account. The prompt
   holds up to 100 reports and 100,000 code units of report text and indicates
   omissions.

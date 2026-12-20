@@ -298,6 +298,7 @@ const checkResultFields = {
 }
 const checkFields = {
   type: Schema.Literal("check"),
+  checkedTurn: EntrySession,
   undeclared: Markdown
 }
 const distinctDecisions = Schema.makeFilter(
@@ -307,31 +308,19 @@ const distinctDecisions = Schema.makeFilter(
 )
 const Check = Schema.Struct({
   ...checkFields,
-  checkedTurn: Schema.optionalKey(EntrySession),
-  reportId: Schema.optionalKey(EntryId),
   results: Schema.Array(
     Schema.Struct({ ...checkResultFields, result: openEnum(KnownCheckResult.literals) })
   ).check(distinctDecisions, Schema.isMaxLength(maxListLength))
-}).check(
-  Schema.makeFilter(
-    ({ checkedTurn, reportId }) =>
-      checkedTurn !== undefined || reportId !== undefined || "Expected a checked turn or report"
-  )
-)
+})
 
 /** What a checker writes, through the Agent Manager's dedicated call. */
-const CheckWrite = Schema.Struct({
+export const CheckEntryInput = Schema.Struct({
   ...checkFields,
   results: Schema.Array(Schema.Struct({ ...checkResultFields, result: KnownCheckResult })).check(
     distinctDecisions,
     Schema.isMaxLength(maxListLength)
   )
 })
-// Old managers still write report checks. New managers name the turn instead.
-export const CheckEntryInput = Schema.Union([
-  CheckWrite.mapFields((fields) => ({ ...fields, checkedTurn: EntrySession })),
-  CheckWrite.mapFields((fields) => ({ ...fields, reportId: EntryId }))
-])
 export type CheckEntryInput = typeof CheckEntryInput.Type
 
 const KnownEntryBody = Schema.Union([Note, Report, Decision, Review, Check])

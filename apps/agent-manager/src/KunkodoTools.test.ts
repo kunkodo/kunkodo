@@ -213,7 +213,7 @@ describe("Kunkodo's MCP tools", () => {
       const check = entryOf(
         {
           type: "check",
-          reportId: report.id,
+          checkedTurn: { id: sessionId, turn: 2 },
           results: [{ decisionId: declared.id, result: "unsupported", reason: "No MCP call." }],
           undeclared: ""
         },
@@ -630,7 +630,7 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  const reportId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa")
+  const checkId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa")
   const first = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b1")
   const second = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b2")
   const decisionIds = [first, second]
@@ -664,7 +664,7 @@ describe("Kunkodo's MCP tools", () => {
       const check = yield* ordinary
         .callTool({
           name: "write_check",
-          arguments: { reportId, results, undeclared: "" }
+          arguments: { results, undeclared: "" }
         })
         .pipe(Effect.flip)
       assert.match(check.message, /not found/i)
@@ -703,7 +703,7 @@ describe("Kunkodo's MCP tools", () => {
             results,
             undeclared: "A new dependency."
           },
-          idempotencyKey: checkKey("6")
+          idempotencyKey: checkKey(6)
         }
       ])
       assert.strictEqual(checked.length, 1)
@@ -732,18 +732,17 @@ describe("Kunkodo's MCP tools", () => {
       const elsewhere = EntryId.make("01a28d6d-51b4-7691-9683-0000000000ab")
       yield* refused(
         {
-          reportId,
           results: [...results, { decisionId: elsewhere, result: "unsupported", reason: "?" }],
           undeclared: ""
         },
         `you were not given ${elsewhere}`
       )
       yield* refused(
-        { reportId, results: results.slice(0, 1), undeclared: "" },
+        { results: results.slice(0, 1), undeclared: "" },
         `there is no result for ${second}`
       )
       yield* refused(
-        { reportId, results: [results[0], results[0], results[1]], undeclared: "" },
+        { results: [results[0], results[0], results[1]], undeclared: "" },
         "Expected distinct decision ids"
       )
       assert.deepStrictEqual(writes, [])
@@ -776,10 +775,10 @@ describe("Kunkodo's MCP tools", () => {
       )
       const [one, two] = yield* Effect.all(
         [
-          mcp.callTool({ name: "write_check", arguments: { reportId, results, undeclared: "" } }),
+          mcp.callTool({ name: "write_check", arguments: { results, undeclared: "" } }),
           mcp.callTool({
             name: "write_check",
-            arguments: { reportId, results, undeclared: "Something else." }
+            arguments: { results, undeclared: "Something else." }
           })
         ],
         { concurrency: "unbounded" }
@@ -788,10 +787,10 @@ describe("Kunkodo's MCP tools", () => {
       assert.deepStrictEqual([one.isError, two.isError].toSorted(), [false, true])
       assert.include(textOf(one.isError ? one : two), "written your check already")
       // And once it is recorded, another is refused before it is sent.
-      const after = yield* client(undefined, { run: { ...run, checkId: reportId } })
+      const after = yield* client(undefined, { run: { ...run, checkId } })
       const refused = yield* after.callTool({
         name: "write_check",
-        arguments: { reportId, results, undeclared: "" }
+        arguments: { results, undeclared: "" }
       })
       assert.include(textOf(refused), "written your check already")
     })

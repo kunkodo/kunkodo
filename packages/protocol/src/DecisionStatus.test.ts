@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest"
 import { type DecisionState, deriveDecisionStates } from "./DecisionStatus.ts"
-import { type Entry, EntryId, type EntryBody, WorkstreamId } from "./index.ts"
+import { type Entry, EntryId, type EntryBody, SessionId, WorkstreamId } from "./index.ts"
 
 const workstreamId = WorkstreamId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
 const id = (n: number) => EntryId.make(`01a27717-87aa-7000-8000-${String(n).padStart(12, "0")}`)
+
+const sessionId = SessionId.make("01a27717-87aa-7000-8000-000000000001")
 
 const agent = { type: "agent", name: "claude" } as const
 const person = { type: "person", name: "James" } as const
@@ -43,7 +45,7 @@ const review = (author: Entry["author"], verdict: string, ...targets: Array<Entr
 const check = (target: Entry, result = "unsupported", author: Entry["author"] = agent) =>
   entry(author, {
     type: "check",
-    reportId: id(0),
+    checkedTurn: { id: sessionId, turn: 1 },
     results: [{ decisionId: target.id, result, reason: "Checked the diff." }],
     undeclared: ""
   })

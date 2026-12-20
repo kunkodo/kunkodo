@@ -1,17 +1,17 @@
 import { assert, layer } from "@effect/vitest"
 import { EntryId, WorkstreamId } from "@kunkodo/protocol"
 import { Effect, Option, Redacted } from "effect"
-import { CheckerStore, defaultCheckerSettings } from "./CheckerStore.ts"
+import { CheckerStore, defaultCheckerSettings, turnPoint } from "./CheckerStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { seedProject, seedSession, TestStores } from "./test/TestStores.ts"
 
-const reportId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa")
+const turn = 2
 const decisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b1")
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 
-/** A checker session of a report of `reporting`. */
+/** A checker for a turn of `reporting`. */
 const seedChecker = Effect.fn("seedChecker")(function* (reporting: ReturnType<typeof seedSession>) {
   const ids = yield* IdGenerator
   const sessions = yield* SessionStore
@@ -26,7 +26,7 @@ const seedChecker = Effect.fn("seedChecker")(function* (reporting: ReturnType<ty
       config: { mode: "read-only-never-ask" }
     },
     undefined,
-    { reportId, reportingSessionId, workstreamId, decisionIds: [decisionId] }
+    { turn, reportingSessionId, workstreamId, decisionIds: [decisionId] }
   )
 })
 
@@ -82,19 +82,20 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       const store = yield* CheckerStore
       const project = yield* seedProject()
       const session = yield* seedSession(project.id)
+      const point = turnPoint(turn)
       assert.isTrue(yield* store.recordSnapshot(session.id, "start", { tree: "a", logCursor: 0 }))
-      assert.isTrue(yield* store.recordSnapshot(session.id, reportId, { tree: null, logCursor: 7 }))
-      // A report written again keeps the first snapshot.
-      assert.isFalse(yield* store.recordSnapshot(session.id, reportId, { tree: "b", logCursor: 9 }))
+      assert.isTrue(yield* store.recordSnapshot(session.id, point, { tree: null, logCursor: 7 }))
+      // Capturing a turn again keeps its first snapshot.
+      assert.isFalse(yield* store.recordSnapshot(session.id, point, { tree: "b", logCursor: 9 }))
       assert.deepStrictEqual(
         yield* store.snapshot(session.id, "start"),
         Option.some({ tree: "a", logCursor: 0 })
       )
       assert.deepStrictEqual(
-        yield* store.snapshot(session.id, reportId),
+        yield* store.snapshot(session.id, point),
         Option.some({ tree: null, logCursor: 7 })
       )
-      assert.isTrue(Option.isNone(yield* store.snapshot(session.id, decisionId)))
+      assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(turn + 1))))
     })
   )
 
@@ -105,7 +106,7 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       const project = yield* seedProject()
       const reporting = yield* seedSession(project.id)
       const checker = yield* seedChecker(Effect.succeed(reporting))
-      const marked = { reportId, reportingSessionId: reporting.id, workstreamId }
+      const marked = { turn, reportingSessionId: reporting.id, workstreamId }
       assert.deepStrictEqual(checker.checker, marked)
       assert.deepStrictEqual((yield* sessions.get(checker.id)).checker, marked)
       assert.isUndefined((yield* sessions.get(reporting.id)).checker)

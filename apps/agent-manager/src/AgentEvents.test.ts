@@ -115,7 +115,7 @@ layer(TestManager, { buildPerTest: true })("SendEvent", (test) => {
         },
         undefined,
         {
-          reportId: EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa"),
+          turn: 1,
           reportingSessionId: reporting.id,
           workstreamId,
           decisionIds: []

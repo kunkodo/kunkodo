@@ -15,7 +15,6 @@ import {
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
-  InvalidReportReference,
   type KnownWorkstreamStage,
   Link,
   NotSessionWorkstream,
@@ -221,7 +220,6 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotChecker
       | SessionNotAttached
       | NotSessionWorkstream
-      | InvalidReportReference
       | InvalidDecisionReference
       | IdempotencyKeyReused
       | StoreError
@@ -588,24 +586,6 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const checkReport = Effect.fnUntraced(function* (
-        workstreamId: WorkstreamId,
-        entryId: EntryId
-      ) {
-        const [row] = yield* findReferences([entryId])
-        const problem =
-          row === undefined
-            ? "missing"
-            : row.kind !== "report"
-              ? "not_a_report"
-              : row.workstreamId !== workstreamId
-                ? "other_workstream"
-                : undefined
-        if (problem !== undefined) {
-          return yield* new InvalidReportReference({ entryId, problem })
-        }
-      })
-
       const appendEntry = Effect.fnUntraced(function* (entry: {
         readonly workstreamId: WorkstreamId
         readonly author: Author
@@ -624,7 +604,7 @@ export class WorkstreamStore extends Context.Service<
           yield* checkReferences(
             entry.workstreamId,
             body.results.map(({ decisionId }) => decisionId),
-            "checkedTurn" in body ? body.checkedTurn : undefined
+            body.checkedTurn
           )
         }
         const now = yield* Clock.currentTimeMillis
@@ -823,12 +803,11 @@ export class WorkstreamStore extends Context.Service<
           WrittenEntry,
           { scope: { session: entry.session.id }, key },
           Effect.gen(function* () {
-            const { session, workstreamId, body } = entry
+            const { session, workstreamId } = entry
             if (Option.isNone(yield* findChecker(session.id))) {
               return yield* new SessionNotChecker({ sessionId: session.id })
             }
             yield* requireSessionWorkstream(session.id, workstreamId)
-            if ("reportId" in body) yield* checkReport(workstreamId, body.reportId)
             return yield* appendEntry(authored(entry))
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))

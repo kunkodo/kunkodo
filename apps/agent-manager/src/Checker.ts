@@ -214,24 +214,9 @@ export class Checker extends Context.Service<
           if (body.type !== "check") continue
           for (const { decisionId } of body.results) covered.add(decisionId)
           const checked = body.checkedTurn
-          if (checked?.id === sessionId && checked.turn < turn)
+          if (checked.id === sessionId && checked.turn < turn)
             previousTurn = Math.max(previousTurn, checked.turn)
         }
-        // The first turn check can continue from the last historical report check.
-        const checkedReports = new Set(
-          entries.flatMap(({ body }) =>
-            body.type === "check" && body.checkedTurn === undefined && body.reportId !== undefined
-              ? [body.reportId]
-              : []
-          )
-        )
-        const previousReport =
-          previousTurn === 0
-            ? entries.findLastIndex(
-                ({ id, session }) =>
-                  checkedReports.has(id) && session?.id === sessionId && session.turn < turn
-              )
-            : -1
         const all = entries.filter(
           ({ id, body, session }) =>
             body.type === "decision" &&
@@ -242,18 +227,18 @@ export class Checker extends Context.Service<
         // A refused or replayed write may leave no uncovered decisions.
         if (all.length === 0) return
         const decisions = all.slice(0, maxListLength)
-        const reports = entries
-          .slice(previousReport + 1)
-          .filter(
-            ({ body, session }) =>
-              body.type === "report" &&
-              session?.id === sessionId &&
-              session.turn > previousTurn &&
-              session.turn <= turn
-          )
-        const previous = previousTurn > 0 ? turnPoint(previousTurn) : entries[previousReport]?.id
-        const sincePrevious = previous !== undefined
-        const from = yield* store.snapshot(sessionId, previous ?? "start")
+        const reports = entries.filter(
+          ({ body, session }) =>
+            body.type === "report" &&
+            session?.id === sessionId &&
+            session.turn > previousTurn &&
+            session.turn <= turn
+        )
+        const sincePrevious = previousTurn > 0
+        const from = yield* store.snapshot(
+          sessionId,
+          sincePrevious ? turnPoint(previousTurn) : "start"
+        )
         const to = yield* store.snapshot(sessionId, turnPoint(turn))
         const calls = yield* toolCallsBetween(
           sessionId,

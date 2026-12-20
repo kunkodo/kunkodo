@@ -1623,14 +1623,23 @@ export const ProjectsWhileSessionsLoad = meta.story({
   }
 })
 
-/** The log with a check: its result for each decision and what no decision declares. */
+const checkedApp = at({
+  entries: checkedEntries,
+  workstreams: workstreams.map((item) =>
+    item.id === coreWorkstream.id
+      ? { ...item, links: [...item.links, makeLink({ kind: "entry", target: entryId(13) })] }
+      : item
+  )
+})
+
+/** The log with a linked check, its results and what no decision declares. */
 export const WithCheck = meta.story({
   ...appStory,
   parameters: {
     app: {
-      ...at({ entries: checkedEntries }),
+      ...checkedApp,
       client: () => ({
-        ...at({ entries: checkedEntries }).client(),
+        ...checkedApp.client(),
         sessions: [
           ...sessions,
           session(2, { title: "Spike retries", closedAt: now - 600_000 }),
@@ -1642,7 +1651,16 @@ export const WithCheck = meta.story({
   async play({ canvas, canvasElement }) {
     await heading(canvas)
     await decision(canvasElement, 13).findByText("Unsupported")
+    await canvas.findByRole("link", { name: "A check of turn 7" })
   }
+})
+
+WithCheck.test("links to a check by its checked turn", noSnapshot, async ({ canvas }) => {
+  const link = canvas.getByRole("link", { name: "A check of turn 7" })
+  await expect(link).toHaveAttribute(
+    "href",
+    `/workstreams/${coreWorkstream.id}#entry-${entryId(13)}`
+  )
 })
 
 WithCheck.test(

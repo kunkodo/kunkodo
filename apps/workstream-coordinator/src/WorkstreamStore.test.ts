@@ -362,7 +362,7 @@ for (const [name, client] of dialects) {
             workstreamId,
             body: {
               type: "check",
-              reportId: report.entry.id,
+              checkedTurn: { id: reporter, turn: 1 },
               results: [],
               undeclared: "Found an undeclared dependency."
             }
@@ -438,25 +438,26 @@ for (const [name, client] of dialects) {
         const own = workstream.id
         const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
         yield* store.attachStartedSession("start", checker, own, "checker")
-        const writeReport = (key: string, workstreamId: WorkstreamId) =>
+        const decide = (key: string, workstreamId: WorkstreamId) =>
           store.writeSessionEntry(key, {
             session: { id: reporter, turn: 1 },
             agent: "Claude",
             workstreamId,
-            body: { type: "report", text: "Done." }
+            body: { ...decision(), needsReview: false }
           })
-        const reportId = (yield* writeReport("own-report", own)).entry.id
+        const { entry: notDecision } = yield* store.writeEntry(fresh(), {
+          workstreamId: own,
+          author: engineer,
+          body: note("Done.")
+        })
+        const ownDecision = (yield* decide("own-decision", own)).entry.id
         yield* store.attachSession(fresh(), reporter, other)
-        const otherReport = (yield* writeReport("other-report", other)).entry.id
-        const decide = (workstreamId: WorkstreamId) =>
-          store.writeEntry(fresh(), { workstreamId, author: engineer, body: decision() })
-        const ownDecision = (yield* decide(own)).entry.id
-        const otherDecision = (yield* decide(other)).entry.id
+        const otherDecision = (yield* decide("other-decision", other)).entry.id
         const missing = EntryId.make("01a27717-87aa-7011-8a18-a0168c7e899e")
-        const check = (report: EntryId, decisions: ReadonlyArray<EntryId>) => {
+        const check = (decisions: ReadonlyArray<EntryId>) => {
           const body: CheckEntryInput = {
             type: "check",
-            reportId: report,
+            checkedTurn: { id: reporter, turn: 2 },
             results: decisions.map((decisionId) => ({
               decisionId,
               result: "unsupported",
@@ -474,25 +475,17 @@ for (const [name, client] of dialects) {
         const head = (yield* allChanges).headCursor
         for (const [entryId, problem] of [
           [missing, "missing"],
-          [ownDecision, "not_a_report"],
-          [otherReport, "other_workstream"]
-        ] as const) {
-          const error = yield* check(entryId, [ownDecision]).pipe(Effect.flip)
-          assert.deepInclude(error, { _tag: "InvalidReportReference", entryId, problem })
-        }
-        for (const [entryId, problem] of [
-          [missing, "missing"],
-          [reportId, "not_a_decision"],
+          [notDecision.id, "not_a_decision"],
           [otherDecision, "other_workstream"]
         ] as const) {
-          const error = yield* check(reportId, [ownDecision, entryId]).pipe(Effect.flip)
+          const error = yield* check([ownDecision, entryId]).pipe(Effect.flip)
           assert.deepInclude(error, { _tag: "InvalidDecisionReference", entryId, problem })
         }
         assert.strictEqual((yield* allChanges).headCursor, head)
-        const written = yield* check(reportId, [ownDecision])
+        const written = yield* check([ownDecision])
         const states = deriveDecisionStates(yield* store.listEntries(own))
         assert.deepInclude(states.get(ownDecision), {
-          status: "approved",
+          status: "declared",
           needsReview: true,
           reviewReasons: [{ type: "check", checkId: written.entry.id }]
         })

@@ -6,7 +6,6 @@ import {
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   type InvalidDecisionSourceTrust,
-  type InvalidReportReference,
   type NotSessionWorkstream,
   type SessionAlreadyAttached,
   type SessionNotAttached,
@@ -306,9 +305,6 @@ const WriteCheck = Tool.make("write_check", {
   description:
     "Records your check of the turn you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
   parameters: Schema.Struct({
-    reportId: Schema.optionalKey(
-      EntryId.annotate({ description: "Used only by earlier report checkers." })
-    ),
     results: Schema.Array(
       Schema.Struct({
         decisionId: EntryId,
@@ -359,7 +355,7 @@ export const KunkodoToolVisibility = McpServer.visibility(({ target }) =>
 )
 
 /** The Coordinator's key for a checker's check, scoped to the checker session. */
-export const checkKey = (subject: string) => `check:${subject}`
+export const checkKey = (turn: number) => `check:${turn}`
 
 const alreadyChecked =
   "Nothing was written: you have written your check already, and a checker writes one."
@@ -402,7 +398,6 @@ type ToolFailure =
   | CoordinatorConnectionError
   | CheckerWriteForbidden
   | SessionNotChecker
-  | InvalidReportReference
   | WorkstreamNotFound
   | SessionNotAttached
   | NotSessionWorkstream
@@ -425,12 +420,6 @@ const referenceProblems = {
   not_a_decision: "is not a decision",
   other_workstream: "is in another workstream",
   outside_checked_turn: "is outside the checked session or turn"
-} as const
-
-const reportProblems = {
-  missing: "is not in the record",
-  not_a_report: "is not a report",
-  other_workstream: "is in another workstream"
 } as const
 
 /** What failed, in words for the model, which gets nothing else of it. */
@@ -469,10 +458,6 @@ const explain =
         return told("A checker session can only write checks.")
       case "SessionNotChecker":
         return told("Only a checker session writes checks.")
-      case "InvalidReportReference":
-        return told(
-          `The entry ${error.entryId} ${reportProblems[error.problem]}. A check is of a report in the session's workstream.`
-        )
       case "InvalidDecisionReference":
         return told(
           `The entry ${error.entryId} ${referenceProblems[error.problem]}. A decision supersedes only earlier decisions of the same workstream.`
@@ -651,10 +636,6 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             if (Option.isNone(found)) return yield* fail("Only a checker session writes checks.")
             const run = found.value
             if (run.checkId !== null) return yield* fail(alreadyChecked)
-            if (run.turn === undefined && input.reportId !== run.reportId)
-              return yield* fail(
-                `Nothing was written: you check the report ${run.reportId}, and no other.`
-              )
             const given = new Set(run.decisionIds)
             const named = input.results.map(({ decisionId }) => decisionId)
             const others = named.filter((id) => !given.has(id))
@@ -667,16 +648,9 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               return yield* fail(
                 `Nothing was written: there is no result for ${missing.join(", ")}. Give one for each decision you were given.`
               )
-            const subject =
-              run.turn !== undefined
-                ? { checkedTurn: { id: run.reportingSessionId, turn: run.turn } }
-                : run.reportId !== undefined
-                  ? { reportId: run.reportId }
-                  : undefined
-            if (subject === undefined) return yield* fail("This checker has no turn to check.")
             const entry = yield* checked(CheckEntryInput, {
               type: "check",
-              ...subject,
+              checkedTurn: { id: run.reportingSessionId, turn: run.turn },
               results: input.results.map(({ decisionId, result, reason }) => ({
                 decisionId,
                 result,
@@ -694,7 +668,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                   entry,
                   // One key for the run: a checker writes one check, and a
                   // second, different one is refused (decision-review 0013).
-                  idempotencyKey: checkKey(run.reportId ?? String(run.turn))
+                  idempotencyKey: checkKey(run.turn)
                 })
               )
               .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))

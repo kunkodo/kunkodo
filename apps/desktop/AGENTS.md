@@ -128,10 +128,11 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   beside its header and prompt box. Closing hides it, so the page keeps
   following the sessions and can notify; quitting ends that. A second start
   shows the window. Notifications and the badge come from the main process when
-  the page asks. The main process decides whether to show a notice, by its own
-  window's focus (`Notices.ts`); clicking one about a session shows the window
-  and sends the page that session's id (`openSession`, checked by the IPC on the
-  way in and by the preload on the way out).
+  the page asks. The dock badge counts inbox items. The main process decides
+  whether to show a notice by its own window's focus (`Notices.ts`). Clicking
+  one about a session shows the window and sends the page that session's id
+  (`openSession`, checked by the IPC on the way in and by the preload on the way
+  out).
 - **Data:** `KUNKODO_DATA_DIR` (made absolute once),
   `KUNKODO_AGENT_MANAGER_PORT` and `KUNKODO_COORDINATOR_PORT`, as the services
   read them (`DesktopConfig.ts`). Electron's own data, with the cached
@@ -215,11 +216,13 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   fails if one does not stop. The fake Codex
   (`apps/agent-manager/e2e/support/FakeCodex.ts`) plays the agent with no model:
   the workstream test has it write a note and decisions through the Agent
-  Manager's MCP server, and drives the workstream screens around them.
-  Chromium's sandbox stays on (`chromiumSandbox: true`: Playwright turns it off
-  on Linux otherwise), and a test checks the arguments that the app got. On
-  Linux they need a display (`xvfb-run`); as root, as in a container, where
-  Chromium refuses the sandbox, set `KUNKODO_E2E_NO_SANDBOX=1`.
+  Manager's MCP server, and drives the workstream screens around them. The
+  decision review test runs a decision-writing turn, checks it, disputes it from
+  the inbox and sees the event in the agent's transcript. Chromium's sandbox
+  stays on (`chromiumSandbox: true`: Playwright turns it off on Linux
+  otherwise), and a test checks the arguments that the app got. On Linux they
+  need a display (`xvfb-run`); as root, as in a container, where Chromium
+  refuses the sandbox, set `KUNKODO_E2E_NO_SANDBOX=1`.
 - **The packaged app's test** (`e2e/packaged/`, `pnpm test:e2e:packaged`, after
   `pnpm package`): what the archive holds, the fuses, and the app started from
   its own executable (or the one that `KUNKODO_PACKAGED_APP` names) on a data

@@ -3,7 +3,6 @@ import {
   type DecisionState,
   type Entry,
   type EntryBody,
-  type EntryId,
   type SessionId,
   type SessionSummary
 } from "@kunkodo/protocol"
@@ -56,7 +55,6 @@ export interface SessionInboxItem {
 export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxItem[] {
   const orderedRows = Array.from(rows).toSorted((a, b) => a.cursor - b.cursor)
   const states = deriveDecisionStates(orderedRows)
-  const legacy = new Map<EntryId, Row<"check">[]>()
   type Group = {
     readonly workstreamId: Entry["workstreamId"]
     readonly sessionId: SessionId
@@ -75,17 +73,11 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
 
   for (const entry of orderedRows) {
     if (hasBody(entry, "check")) {
-      const { checkedTurn, reportId } = entry.body
-      if (checkedTurn !== undefined) {
-        const { checks } = groupOf(entry.workstreamId, checkedTurn.id)
-        const at = checks.get(checkedTurn.turn)
-        if (at) at.push(entry)
-        else checks.set(checkedTurn.turn, [entry])
-      } else if (reportId !== undefined) {
-        const at = legacy.get(reportId)
-        if (at) at.push(entry)
-        else legacy.set(reportId, [entry])
-      }
+      const { id, turn } = entry.body.checkedTurn
+      const { checks } = groupOf(entry.workstreamId, id)
+      const at = checks.get(turn)
+      if (at) at.push(entry)
+      else checks.set(turn, [entry])
     } else if (
       entry.session !== undefined &&
       (entry.body.type === "decision" || entry.body.type === "report")
@@ -140,21 +132,9 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
     }
 
     const boundaries = [...turnChecks].toSorted(([a], [b]) => a - b)
-    const firstTurn = boundaries[0]?.[0] ?? Infinity
-    let start = 0
-    // Historical checks close on the report's cursor, including when the
-    // first turn check closes a later interval.
-    for (const [index, report] of sessionEntries.entries()) {
-      const checks = legacy.get(report.id)
-      if (checks === undefined || report.session.turn >= firstTurn) continue
-      add(sessionEntries.slice(start, index + 1), report.session.turn, checks)
-      after = report.id
-      start = index + 1
-    }
-
-    const entries = sessionEntries
-      .slice(start)
-      .toSorted((a, b) => a.session.turn - b.session.turn || a.cursor - b.cursor)
+    const entries = sessionEntries.toSorted(
+      (a, b) => a.session.turn - b.session.turn || a.cursor - b.cursor
+    )
     let cursor = 0
     for (const [turn, checks] of boundaries) {
       let end = cursor

@@ -34,17 +34,23 @@ the next boundary. It still names its actual turn in the Coordinator's log.
 
 A turn's checks run in order within each session and workstream. The last
 committed check still sets the starting point for the diff, tool calls and
-reports. For decisions, read through the current boundary and exclude the IDs
-that checks already cover. A late decision or one a checker left out stays
-eligible. An attempted write starts no checker when the log has no uncovered
-decision.
+reports. Read this session's decisions in the workstream through the current
+boundary and exclude the IDs that any check's results already name.
+`write_check` requires a result for every decision given to it. Decisions beyond
+the 100-decision cap and decisions from a run that wrote no check stay eligible,
+as do decisions that land after the checker reads the log. An attempted write
+starts no checker when the log has no uncovered decision.
 
 Keep due turn checks durable with their snapshots. An unavailable Coordinator or
 a store error leaves a turn due. The worker logs the error and retries after one
 second, doubling up to 30 seconds on consecutive failures. A definite refusal
 clears the interval and leaves a notice. A restart also resumes watching checker
-sessions that already exist. The upgrade keeps earlier report checks and their
-sessions readable and drops unscheduled report triggers.
+sessions that already exist.
+
+The first release with a checker uses turn checks throughout the wire and
+storage schemas. Agent Manager 0.5 and Coordinator 0.3 have no checker. The
+interim report forms only existed on this branch, so the Agent Manager's checker
+migration creates the final schema directly.
 
 Capture stays under the session lock. Until it finishes, a normally ending turn
 still appears running and prompt, close and cancel can wait for the in-flight
@@ -66,6 +72,8 @@ choice. Each decision keeps its checkbox selection wherever it lands.
   leave committed decisions that still need review.
 - **Check later turns in parallel within a workstream.** An earlier check
   determines which decisions the next checker still needs to cover.
+- **Keep compatibility with the interim report forms.** No released service
+  wrote them, and keeping them adds branches to the checker and inbox.
 
 ## Rationale
 

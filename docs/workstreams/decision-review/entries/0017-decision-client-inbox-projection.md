@@ -26,9 +26,8 @@ workstream, a check groups the decisions and reports its session wrote after the
 previous checked turn through the turn the check names. The inbox shows the
 decisions with open review reasons, the check and the interval's reports.
 Decisions beyond the last checked turn appear under their session in that
-workstream, through the latest turn with a decision or report. A legacy report
-check uses its report's cursor boundary when the session has no turn checks in
-that workstream. The latest decision or report in each group sets its order.
+workstream, through the latest turn with a decision. The latest decision or
+report in each group sets its order.
 
 The current session list provides one link per open session that the badge
 counts as needing input. Pending permission requests, pending questions and the

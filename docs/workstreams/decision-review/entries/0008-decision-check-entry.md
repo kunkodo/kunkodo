@@ -26,12 +26,11 @@ ordered list of `results` with one result per distinct `decisionId`, and
 `undeclared` as Markdown. Each result has a `result` of `corroborated` or
 `unsupported` and a reason of 1 to 500 UTF-16 code units. A list can have up to
 100 results. Undeclared findings can use up to 100,000 code units, and an empty
-string means there are none. Earlier report checks still read with `reportId`
-and can have no results.
+string means there are none.
 
-The checker write input accepts the two known results. Readers preserve a later
-result value as text. Clients predating checks read the entire body as an
-unknown entry kind.
+The checker write input accepts the two known results. Readers accept future
+fields and preserve a later result value as text. Clients predating checks read
+the entire body as an unknown entry kind.
 
 ## Options rejected
 

@@ -1273,7 +1273,7 @@ describe("decision writes", () => {
         const closedId = SessionId.make("01960000-1111-7111-8111-111111111115")
         const checkerId = SessionId.make("01960000-1111-7111-8111-111111111116")
         const checker = {
-          reportId: receiptId,
+          turn: 2,
           reportingSessionId: sessionId,
           workstreamId: workstream.id
         }

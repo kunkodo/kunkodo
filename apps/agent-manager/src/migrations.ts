@@ -209,20 +209,14 @@ export const migrations = Migrator.fromRecord({
     `
   }),
 
-  // The checker (decision-review 0003). `checker_settings` has one row at
-  // most: none means the defaults, off. `report_snapshots` holds a tree object
-  // of a session's folder, written through an index of its own, at a point of
-  // the session: `start`, or the id of a report it wrote. `tree` is NULL when
-  // the snapshot could not be taken; `log_cursor` is the head of the session's
-  // log at that point. `checker_runs` makes a session a checker, as it is
-  // created: the report it checks, and the decisions it may judge, as JSON.
-  // `attached` is set once the Coordinator has attached it as a checker:
-  // until then no prompt of its runs. `check_id` is the check it wrote, once
-  // it has. `pending_report` is the
-  // report, as JSON, from when the checker is due until its session exists:
-  // a start finds what a crash left (decision-review 0011). A prompt's key is
-  // scoped to the session and to where it came from (`key_scope`): an event's
-  // key never meets one of the engineer's prompts (0014).
+  // The checker (decision-review 0025, 0028). No settings row means it is off.
+  // A snapshot holds a tree object (NULL if unavailable) and the log cursor
+  // at session start or a turn boundary. A decision write records a candidate
+  // workstream in `decision_turns`. Capture makes those candidates pending so
+  // a restart can still check them. A run records the turn, workstream and
+  // decisions the checker was given. It can run a prompt after attachment,
+  // and `check_id` records what it wrote. Event and engineer prompt keys
+  // have separate scopes (0014).
   "0011_checker": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
@@ -236,12 +230,11 @@ export const migrations = Migrator.fromRecord({
       ) STRICT
     `
     yield* sql`
-      CREATE TABLE report_snapshots (
+      CREATE TABLE checker_snapshots (
         session_id TEXT NOT NULL REFERENCES sessions (id),
         point TEXT NOT NULL,
         tree TEXT,
         log_cursor INTEGER NOT NULL,
-        pending_report TEXT,
         created_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, point)
       ) STRICT, WITHOUT ROWID
@@ -249,12 +242,22 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE TABLE checker_runs (
         session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
-        report_id TEXT NOT NULL UNIQUE,
+        checked_turn INTEGER NOT NULL,
         reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
         workstream_id TEXT NOT NULL,
         decision_ids TEXT NOT NULL,
         attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1)),
-        check_id TEXT
+        check_id TEXT,
+        UNIQUE (reporting_session_id, workstream_id, checked_turn)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE decision_turns (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id)
       ) STRICT, WITHOUT ROWID
     `
     yield* sql`
@@ -266,46 +269,6 @@ export const migrations = Migrator.fromRecord({
       CREATE UNIQUE INDEX prompts_idempotency_key
         ON prompts (session_id, key_scope, idempotency_key)
         WHERE idempotency_key IS NOT NULL
-    `
-  }),
-
-  // Turn checks keep earlier checker sessions readable. A decision tool call
-  // records its workstream before writing. At turn end those candidates become
-  // pending with their snapshot; the checker confirms the decisions in the log.
-  "0012_turn_checks": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql`ALTER TABLE checker_runs RENAME TO report_checker_runs`
-    yield* sql`
-      CREATE TABLE checker_runs (
-        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
-        report_id TEXT UNIQUE,
-        checked_turn INTEGER,
-        reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
-        workstream_id TEXT NOT NULL,
-        decision_ids TEXT NOT NULL,
-        attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1)),
-        check_id TEXT,
-        CHECK ((report_id IS NULL) != (checked_turn IS NULL)),
-        UNIQUE (reporting_session_id, workstream_id, checked_turn)
-      ) STRICT, WITHOUT ROWID
-    `
-    yield* sql`
-      INSERT INTO checker_runs
-        (session_id, report_id, reporting_session_id, workstream_id, decision_ids, attached, check_id)
-      SELECT session_id, report_id, reporting_session_id, workstream_id, decision_ids, attached, check_id
-      FROM report_checker_runs
-    `
-    yield* sql`DROP TABLE report_checker_runs`
-    yield* sql`ALTER TABLE report_snapshots DROP COLUMN pending_report`
-    yield* sql`ALTER TABLE report_snapshots RENAME TO checker_snapshots`
-    yield* sql`
-      CREATE TABLE decision_turns (
-        session_id TEXT NOT NULL REFERENCES sessions (id),
-        turn INTEGER NOT NULL,
-        workstream_id TEXT NOT NULL,
-        pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
-        PRIMARY KEY (session_id, turn, workstream_id)
-      ) STRICT, WITHOUT ROWID
     `
   })
 })

@@ -116,11 +116,11 @@ it("counts one link per session needing input, including a state-only request", 
   ])
 })
 
-it("keeps historical report checks with their decisions and omits items with no review", () => {
+it("omits checked turns with no decisions to review", () => {
   const report = row(2, { type: "report", text: "Changes" })
   const check = row(3, {
     type: "check",
-    reportId: report.id,
+    checkedTurn: { id: sessionId, turn: 1 },
     results: [],
     undeclared: "New dependency"
   })
@@ -130,11 +130,16 @@ it("keeps historical report checks with their decisions and omits items with no 
   ])
 })
 
-it("keeps the open interval's draft key when the first turn check follows a legacy report check", () => {
+it("keeps the open interval's draft key when a later turn check closes it", () => {
   const report = row(2, { type: "report", text: "Research" })
-  const legacy = row(3, { type: "check", reportId: report.id, results: [], undeclared: "" })
+  const firstCheck = row(3, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 1 },
+    results: [],
+    undeclared: ""
+  })
   const decisionOfTurn = row(4, decision(true), { session: { id: sessionId, turn: 2 } })
-  const entries = [row(1, decision(true)), report, legacy, decisionOfTurn]
+  const entries = [row(1, decision(true)), report, firstCheck, decisionOfTurn]
   const check = row(5, {
     type: "check",
     checkedTurn: { id: sessionId, turn: 2 },

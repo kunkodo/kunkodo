@@ -23,6 +23,16 @@ both groups. An authenticated client can ask the process to stop with
   detached (`session_detachments`), which `FindSessionWorkstream` on the manager
   group answers as `detachedAt` for a session in none, so that its agent can be
   told why (0028).
+- **Checkers** (decision-review 0009, 0025). The Agent Manager declares the
+  `checker` role on `AttachStartedSession`. The store keeps it in
+  `checker_sessions` across moves and detaches. `WriteSessionCheck` requires
+  that role and an attachment to the workstream. Results name decisions from the
+  checked session in that workstream through the checked turn.
+  `CheckerWriteForbidden` refuses ordinary agent writes from that role.
+- **Decision writes and reviews.** A new externally informed decision requires
+  source trust (decision-review 0026). A review's optional `seenThrough` cursor
+  lets the store refuse with `ReviewConflict` if a person's review of one of its
+  targets committed after that cursor (0016).
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
 

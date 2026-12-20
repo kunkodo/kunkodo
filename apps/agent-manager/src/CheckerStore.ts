@@ -69,10 +69,7 @@ const toSettings = ({ enabled, agent, model, rules }: typeof SettingsRow.Type) =
   })
 
 const RunRow = Schema.Struct({
-  reportId: Schema.NullOr(EntryId),
-  turn: Schema.NullOr(Turn),
-  reportingSessionId: SessionId,
-  workstreamId: WorkstreamId,
+  ...SessionChecker.fields,
   decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
   attached: Schema.Literals([0, 1]),
   checkId: Schema.NullOr(EntryId)
@@ -259,7 +256,7 @@ export class CheckerStore extends Context.Service<
         Result: RunRow,
         execute: (sessionId) =>
           sql`
-            SELECT report_id AS "reportId", checked_turn AS turn, reporting_session_id AS "reportingSessionId",
+            SELECT checked_turn AS turn, reporting_session_id AS "reportingSessionId",
                    workstream_id AS "workstreamId", decision_ids AS "decisionIds",
                    attached, check_id AS "checkId"
             FROM checker_runs WHERE session_id = ${sessionId}
@@ -356,15 +353,10 @@ export class CheckerStore extends Context.Service<
 
       const run = Effect.fn("CheckerStore.run")(
         function* (sessionId: SessionId) {
-          return Option.map(
-            yield* findRun(sessionId),
-            ({ attached, reportId, turn, ...found }): CheckerRun => ({
-              ...found,
-              ...(reportId === null ? {} : { reportId }),
-              ...(turn === null ? {} : { turn }),
-              attached: attached === 1
-            })
-          )
+          return Option.map(yield* findRun(sessionId), ({ attached, ...found }): CheckerRun => ({
+            ...found,
+            attached: attached === 1
+          }))
         },
         Effect.catchTags(storeFailures("CheckerStore.run"))
       )

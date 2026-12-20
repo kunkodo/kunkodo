@@ -82,6 +82,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
   the view (even before its feed started), a failed or missing feed, a disposed
   runtime or an interrupted timer. Don't add cursor or fold bookkeeping back.
   Keep the key on a failed prompt so a lost reply can be retried safely.
+  Projection versions in `Client.ts` make older transcript checkpoints replay
+  and older session list checkpoints refresh, recovering event origins and
+  checker roles that the old projections left out.
 - **Transcript.ts** is deterministic and independent of Effect and TanStack.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep
@@ -92,6 +95,12 @@ backoff), so the package runs in browsers, Electron and Node alike.
   payloads with the Coordinator RPC schemas before dispatch. Retry a lost reply
   only with the same input and idempotency key. A live attachment feed without a
   row can leave the start unconfirmed while permitting an explicit attachment.
+- **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
+  keyed to the action. **DecisionEvents.ts** sends a keyed event after a dispute
+  or supersede is confirmed, with its own retry state. **Inbox.ts** derives
+  checked intervals and session requests from the existing feeds.
+  **CheckerSettingsClient.ts** saves changed fields in order and keeps the last
+  confirmed settings visible.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the

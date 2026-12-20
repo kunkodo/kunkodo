@@ -128,18 +128,34 @@ describe("Coordinator RPC handlers", () => {
         idempotencyKey: "start"
       })
       const workstreamId = workstream.id
-      const report = yield* manager.WriteSessionEntry({
+      const decision = yield* manager.WriteSessionEntry({
         session: { id: reporter, turn: 1 },
         agent: "Claude",
         workstreamId,
-        entry: { type: "report", text: "Done." },
-        idempotencyKey: "report"
+        entry: {
+          type: "decision",
+          choice: "Index the log by cursor.",
+          optionsRejected: "",
+          rationale: "The feed reads the log in cursor order.",
+          authority: "own-call",
+          needsReview: false,
+          supersedes: [],
+          links: []
+        },
+        idempotencyKey: "decision"
       })
       const input = {
         session: { id: reporter, turn: 2 },
         agent: "Claude",
         workstreamId,
-        entry: { type: "check", reportId: report.entry.id, results: [], undeclared: "" },
+        entry: {
+          type: "check",
+          checkedTurn: { id: reporter, turn: 1 },
+          results: [
+            { decisionId: decision.entry.id, result: "corroborated", reason: "Index added." }
+          ],
+          undeclared: ""
+        },
         idempotencyKey: "check"
       } as const
       const error = yield* manager.WriteSessionCheck(input).pipe(Effect.flip)
@@ -160,7 +176,7 @@ describe("Coordinator RPC handlers", () => {
         body: input.entry
       })
       const { entries } = yield* client.ListEntries({ workstreamId })
-      assert.deepStrictEqual(entries, [report.entry, check.entry])
+      assert.deepStrictEqual(entries, [decision.entry, check.entry])
       const page = yield* client.ReadChanges({ afterCursor: check.cursor - 1, limit: 10 })
       assert.deepStrictEqual(
         page.changes.map(({ change }) => change),

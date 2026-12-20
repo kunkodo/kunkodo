@@ -174,7 +174,7 @@ export interface CheckerInput {
   readonly reportingSessionId: SessionId
   readonly turn: number
   readonly reports: ReadonlyArray<Entry>
-  /** Since the last checked turn, in log order. */
+  /** Decisions of this session and workstream through this turn that no check names, in log order. */
   readonly decisions: ReadonlyArray<Entry>
   /** Decisions in the interval left out, past the most one check can judge. */
   readonly decisionsLeftOut: number

@@ -139,8 +139,8 @@ const SessionRpcs = RpcGroup.make(
     success: AgentDefaults,
     error: Schema.Union([AgentError, InvalidConfigOption, StoreError])
   }),
-  // The checker that runs at each report (decision-review 0003), off until
-  // the engineer turns it on.
+  // The checker runs after turns that wrote decisions (decision-review 0025).
+  // It is off until the engineer turns it on.
   Rpc.make("GetCheckerSettings", {
     payload: Schema.Struct({}),
     success: CheckerSettings,

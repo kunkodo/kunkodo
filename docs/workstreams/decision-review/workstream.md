@@ -155,6 +155,18 @@ Settled with the operator during the epic:
 - **Undeclared findings in the inbox.** Give them an inbox item of their own
   even when the interval has no decisions to review, with a way to dismiss it
   (0017).
+- **Source trust with Agent Manager 0.5.** Coordinator 0.4 refuses an externally
+  informed decision without source trust at payload decoding. Agent Manager 0.5
+  receives a decode refusal before the store can return
+  `InvalidDecisionSourceTrust` (0026).
+- **Checker attachment failures.** If attachment fails after the checker session
+  is created, the checker closes with the reason in its own transcript. The turn
+  gets no retry and the checked session gets no notice (0013).
+- **More than 100 uncovered decisions.** The excess waits for a later
+  decision-writing turn in the same session and workstream (0028).
+- **An agent superseding a disputed decision with the checker off.** An
+  unflagged replacement never reaches the inbox. The automatic review rule in
+  0004 covers approved decisions.
 
 ## Left to later epics
 

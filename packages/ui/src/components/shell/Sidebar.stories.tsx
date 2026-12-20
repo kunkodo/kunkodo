@@ -8,7 +8,7 @@ import { projectsAsLastRead, projectsWaitingForCoordinator } from "../../lib/wor
 import { now, project, projectId, session, sessionId } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
-import { entryId, workstreams } from "../../test/workstreamFixtures.ts"
+import { workstreams } from "../../test/workstreamFixtures.ts"
 import { ConnectionState } from "../connection/ConnectionState.tsx"
 import { Sidebar } from "./Sidebar.tsx"
 import { findOption } from "../../test/options.ts"
@@ -490,7 +490,7 @@ export const InboxCount = meta.story({
         title: "Check of Step 4",
         agent: "codex",
         checker: {
-          reportId: entryId(12),
+          turn: 7,
           reportingSessionId: sessionId(1),
           workstreamId: workstreams[0]!.id
         }

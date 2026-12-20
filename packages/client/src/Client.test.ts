@@ -233,7 +233,7 @@ describe("session feeds", () => {
         yield* until(() => state().status === "live")
         assert.strictEqual(list.size, 2)
         const checker = {
-          reportId: EntryId.make("01960000-1111-7111-8111-111111111115"),
+          turn: 2,
           reportingSessionId: other,
           workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111116")
         }
@@ -1378,7 +1378,7 @@ describe("resuming a collection", () => {
       const cursor = { storeId: "a", revision: 1 }
       const requests: Array<SessionListCursor | undefined> = []
       const checker = {
-        reportId: EntryId.make("01960000-1111-7111-8111-111111111115"),
+        turn: 2,
         reportingSessionId: SessionId.make("01960000-1111-7111-8111-111111111119"),
         workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111116")
       }

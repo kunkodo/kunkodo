@@ -92,7 +92,7 @@ export function CheckResults({
   entryRef,
   showSubject = true
 }: {
-  /** Whether to show the checked turn or the historical report. */
+  /** Whether to show the checked turn. */
   readonly showSubject?: boolean
   readonly body: CheckBody
   readonly find: (id: EntryId) => Entry | undefined
@@ -100,7 +100,7 @@ export function CheckResults({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      {showSubject && body.checkedTurn !== undefined ? (
+      {showSubject ? (
         <p className="text-xs text-muted-foreground">
           Checked turn {body.checkedTurn.turn} of{" "}
           <Link
@@ -111,10 +111,6 @@ export function CheckResults({
             the agent session
           </Link>
           .
-        </p>
-      ) : showSubject && body.reportId !== undefined ? (
-        <p className="text-xs text-muted-foreground">
-          Of the report {entryRef(body.reportId, reportName(find(body.reportId)))}
         </p>
       ) : null}
       {body.results.length === 0 ? (
@@ -140,10 +136,4 @@ export function CheckResults({
       )}
     </div>
   )
-}
-
-const reportName = (entry: Entry | undefined) => {
-  if (entry?.body.type !== "report") return "an earlier report"
-  const line = entry.body.text.split("\n", 1)[0]!.trim()
-  return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }

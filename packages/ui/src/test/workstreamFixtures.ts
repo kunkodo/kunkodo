@@ -149,10 +149,10 @@ export const checkerSession = {
 } as const
 
 /**
- * After the core log, another report of session 1 with its two decisions and
- * a checker's check of it: one decision not corroborated, one that
+ * After the core log, another checked interval of session 1 with a report
+ * and two decisions: one decision not corroborated, one that
  * supersedes a decision the engineer approved, and a finding no decision
- * declares. Then a decision flagged by session 2, which has not reported yet.
+ * declares. Then a decision flagged by session 2, which has no check yet.
  */
 export const checkedEntries: ReadonlyArray<Entry> = [
   ...coreEntries,

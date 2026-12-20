@@ -1,6 +1,6 @@
 import { Schema, SchemaGetter } from "effect"
 import { futureTag, openEnum } from "./Extensible.ts"
-import { EntryId, ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
+import { ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
 
 /** All protocol timestamps are Unix milliseconds. */
 export const Timestamp = Schema.Natural
@@ -152,10 +152,9 @@ export type Checkout = typeof Checkout.Type
 /** A session's turns are numbered from one, in dispatch order. */
 export const Turn = Schema.Int.check(Schema.isGreaterThan(0))
 
-/** The turn and workstream a checker reads, or the report for a historical checker. */
+/** The turn and workstream a checker reads. */
 export const SessionChecker = Schema.Struct({
-  reportId: Schema.optionalKey(EntryId),
-  turn: Schema.optionalKey(Turn),
+  turn: Turn,
   reportingSessionId: SessionId,
   workstreamId: WorkstreamId
 })

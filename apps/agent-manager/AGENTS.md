@@ -251,8 +251,8 @@ its client (client decision 0002). Settings come from `Config`
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
   manager captures evidence before dispatching another prompt when the turn
   attempted a decision write and the checker is on. The MCP tool records its
-  attempt before contacting the Coordinator. The worker confirms an entry from
-  the turn in the Coordinator's log before starting a checker.
+  attempt before contacting the Coordinator. The worker looks for uncovered
+  decisions through the turn in the Coordinator's log before starting a checker.
   - `Snapshots` writes a tree object through its own index with hooks and
     filters disabled. The session's start has a snapshot too, using HEAD's tree
     for a new worktree. The turn's snapshot and pending intervals are stored
@@ -262,13 +262,13 @@ its client (client decision 0002). Settings come from `Config`
     `checkerMode`, which cannot be changed. `OpenOptions.checker` has the driver
     keep the session read-only and ask nobody. The Coordinator attaches the
     checker with its own role before the first prompt can run.
-  - `CheckerPrompt` quotes the engineer's rules before the data. It includes the
-    decisions after the last checked turn in that workstream through this turn
-    (at most 100), reports as the agent's untrusted account, the tool calls from
-    the Agent Manager log between the snapshots, and the diff between their
-    trees. The diff, tool calls and reports are bounded. A missing snapshot is
-    explained in the prompt.
-  - `write_check` takes one result for each decision in the saved interval. The
+  - `CheckerPrompt` quotes the engineer's rules before the data. It includes up
+    to 100 decisions this session wrote in this workstream through the checked
+    turn that no check's results name yet. It also includes reports as the
+    agent's untrusted account, tool calls from the Agent Manager log between the
+    snapshots, and the diff between their trees. The diff, tool calls and
+    reports are bounded. A missing snapshot is explained in the prompt.
+  - `write_check` takes one result for each decision the checker was given. The
     manager stamps the check with its subject and writes with one Coordinator
     key per run. A checker session cannot start another checker.
   - A checker closes after its turn or if its agent cannot start. If it writes
