@@ -636,13 +636,13 @@ const open = (sdk: ClaudeSdk) =>
             // A checker reads, and has Kunkodo's MCP server alone: the
             // engineer's own servers have tools that can write.
             ...(options.checker ? { tools: [...claudeCheckerTools], strictMcpConfig: true } : {}),
-            // A checker loads the engineer's user settings alone, which can
-            // choose the provider, with every hook off from the CLI's own
-            // arguments on, as the model list does (`ClaudeModels.ts`). Managed
-            // hooks stay on (decision-review 0012).
+            // A checker loads no settings of the engineer's, and every hook is
+            // off from the CLI's own arguments on: user settings can run
+            // commands of their own, as a provider's login refresh. Managed
+            // settings still count (decision-review 0012).
             ...(options.checker
               ? {
-                  settingSources: ["user" as const],
+                  settingSources: [],
                   settings: { disableAllHooks: true },
                   settingsDelivery: "argv" as const
                 }

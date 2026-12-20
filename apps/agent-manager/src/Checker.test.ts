@@ -10,6 +10,7 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Option } from "effect"
+import { TestClock } from "effect/testing"
 import { Checker } from "./Checker.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { SessionManager } from "./SessionManager.ts"
@@ -94,6 +95,7 @@ describe("The checker", () => {
   const log: Array<Entry> = []
   const roles: Array<string> = []
   const attempts: Array<string> = []
+  const refusals: Array<string> = []
 
   it.effect("starts a read-only checker in the reporting session's folder, with the evidence", () =>
     Effect.gen(function* () {
@@ -297,6 +299,64 @@ describe("The checker", () => {
                 return next === "attached"
                   ? ({ type: "attached", workstreamId, cursor: 1 } as const)
                   : ({ type: "failed", reason: "unconfirmed" } as const)
+              }),
+            { ListEntries: () => Effect.sync(() => ({ entries: [...log] })) }
+          )
+        )
+      )
+    )
+  )
+
+  it.effect("keeps a report due when what prepares its checker is interrupted", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const store = yield* CheckerStore
+      yield* checker.setSettings({ enabled: true })
+      const session = yield* newSession({ title: "Interrupted" })
+      const report = entryOf(session.id, { type: "report", text: "Done." })
+      yield* checker.reported(session.id, report)
+      // Time enough for a notice and a cleared report, were it taken for a failure.
+      yield* TestClock.withLive(Effect.sleep("500 millis"))
+      assert.notInclude(yield* transcript(session.id), "error: The checker could not start")
+      assert.deepStrictEqual(
+        (yield* store.pendingReports).map(({ report: due }) => due.id),
+        [report.id]
+      )
+    }).pipe(
+      Effect.provide(
+        testChecker(fakeCoordinator(undefined, { ListEntries: () => Effect.interrupt }))
+      )
+    )
+  )
+
+  it.effect("does not start a checker that the Coordinator would not attach", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const manager = yield* SessionManager
+      const driver = yield* FakeDriver
+      const session = yield* reporting
+      const report = entryOf(session.id, { type: "report", text: "Done." })
+      log.push(report)
+      yield* checker.reported(session.id, report)
+      const created = yield* Effect.gen(function* () {
+        while (true) {
+          const found = (yield* manager.list()).find((one) => one.checker !== undefined)
+          if (found !== undefined) return found
+          yield* Effect.yieldNow
+        }
+      })
+      yield* logged(created.id, "closed")
+      assert.deepStrictEqual(refusals, ["unconfirmed", "unconfirmed"])
+      assert.include(yield* transcript(created.id), "error: Claude could not start")
+      assert.strictEqual(driver.opens.length, 0)
+    }).pipe(
+      Effect.provide(
+        testChecker(
+          fakeCoordinator(
+            () =>
+              Effect.sync(() => {
+                refusals.push("unconfirmed")
+                return { type: "failed", reason: "unconfirmed" } as const
               }),
             { ListEntries: () => Effect.sync(() => ({ entries: [...log] })) }
           )

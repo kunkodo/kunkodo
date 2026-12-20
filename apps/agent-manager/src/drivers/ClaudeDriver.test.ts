@@ -2152,9 +2152,9 @@ test("runs a checker with the tools that read and Kunkodo's alone, and asks nobo
     assert.strictEqual(sdk.options.permissionMode, "dontAsk")
     assert.deepStrictEqual(sdk.options.tools, ["Read", "Grep", "Glob"])
     assert.strictEqual(sdk.options.strictMcpConfig, true)
-    // No hook of the engineer's: only user settings, with every hook off from
-    // the CLI's own arguments on.
-    assert.deepStrictEqual(sdk.options.settingSources, ["user"])
+    // No settings of the engineer's, and every hook off from the CLI's own
+    // arguments on.
+    assert.deepStrictEqual(sdk.options.settingSources, [])
     assert.deepStrictEqual(sdk.options.settings, { disableAllHooks: true })
     assert.strictEqual(sdk.options.settingsDelivery, "argv")
     assert.deepStrictEqual(sdk.options.allowedTools, [

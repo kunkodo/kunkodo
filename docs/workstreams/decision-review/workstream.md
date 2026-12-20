@@ -56,16 +56,17 @@ Recorded as the epic goes, for the operator's review at the end:
 - **The checker's input.** Report, decisions, rules, tool calls and a diff
   between tree snapshots, all in its first prompt, the diff and tool calls
   bounded (0011).
-- **Read-only checkers.** Claude in `dontAsk` with only reading tools and
-  Kunkodo's MCP server; Codex in a new `read-only-never-ask` mode; nothing ever
-  asks the engineer (0012).
+- **Read-only checkers.** Claude in `dontAsk` with only reading tools, Kunkodo's
+  MCP server and no settings or hooks of the engineer's; Codex in a new
+  `read-only-never-ask` mode with hooks, plugins and other MCP servers off, and
+  none where it has execpolicy rules; nothing ever asks the engineer (0012).
 - **Checker sessions.** Settings on the client protocol, a session marked as a
-  checker, `write_check` held to the decisions it was given, closed after its
-  turn (0013).
+  checker, attached before it runs, `write_check` held to the decisions it was
+  given, closed after its turn or a failed start (0013).
 - **The event element.** `SendEvent`, one `<kunkodo-event>` per prompt, escaped
   and never cut, its origin on the `user_message` (0014).
-- **The trust rule.** In the MCP server's instructions; for Codex also as a
-  developer message before its first event (0015).
+- **The trust rule.** In the MCP server's instructions and Claude's appended
+  system prompt; for Codex as a developer message before its first event (0015).
 
 ## Steps
 
@@ -98,13 +99,13 @@ Recorded as the epic goes, for the operator's review at the end:
 
 ## Backlog
 
-- **A checker that cannot start** keeps its prompt waiting, with the notice that
-  says why, until the next restart or prompt, like any session; nothing closes
-  it by itself.
-- **A Codex checker on a machine with Codex execpolicy rules or plugins** does
-  not start (0012): Codex 0.177.4's app-server cannot leave them out of one
-  thread. A Codex setting for that, or the login without the engineer's home,
-  would let it run there.
+- **A Codex checker on a machine with Codex execpolicy rules** does not start
+  (0012): Codex 0.177.4's app-server cannot leave them out of one thread. A
+  Codex setting for that would let it run there.
+- **The Claude checker's provider:** it loads no settings of the engineer's
+  (0012), so a provider chosen only in their user settings is not there, and the
+  checker fails to start. Passing the provider choice to it explicitly would let
+  it run.
 - **Snapshots that git prunes** after two weeks leave a later report without a
   diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
   the engineer's repository.

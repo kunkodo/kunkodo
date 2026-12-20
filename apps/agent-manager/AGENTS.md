@@ -281,6 +281,9 @@ its client (client decision 0002). Settings come from `Config`
     given, each once and all of them (the Coordinator would take any decision in
     the workstream), writes with one Coordinator key per run, and records the
     check it wrote: a second one is refused.
+  - No prompt of a checker runs before the Coordinator has attached it
+    (`checker_runs.attached`); the session manager attaches it again before its
+    agent opens, if a crash came first, and does not start it when that fails.
   - The checker is closed once its first turn ends, or its agent could not
     start, with a notice when it wrote no check. When it cannot even be made,
     the reporting session gets a notice. The checkers that a restart finds open
@@ -495,13 +498,15 @@ its client (client decision 0002). Settings come from `Config`
       the earlier one comes after it, since text can only be added at the end.
   - A checker session (`OpenOptions.checker`): Claude runs in `dontAsk`, with
     only `Read`, `Grep` and `Glob` of its own tools (`tools`), Kunkodo's MCP
-    server alone (`strictMcpConfig`), the checker's tools allowed, and every
-    `canUseTool` refused at once. Codex runs in `read-only-never-ask`, with
-    `write_check` approved, questions turned off, and every request declined
-    unasked, and the engineer's MCP servers turned off for the thread. A Codex
-    checker does not start where Codex has execpolicy rules or plugins, which
-    its app-server cannot leave out of one thread. The engineer's own hooks
-    still run for both.
+    server alone (`strictMcpConfig`), the checker's tools allowed, every
+    `canUseTool` refused at once, and no settings of the engineer's, with every
+    hook off from its arguments on (`settingSources: []`, `disableAllHooks`,
+    `settingsDelivery: "argv"`). Codex runs in `read-only-never-ask`, with
+    `write_check` approved, questions, hooks and plugins off, the engineer's MCP
+    servers off for the thread, and every request declined unasked. A Codex
+    checker does not start where Codex has execpolicy rules beside any config
+    layer it reads, which its app-server cannot leave out of one thread. Managed
+    hooks still run for both.
   - Use `FakeDriver.layer` for session manager tests. Await `nextSession` and
     its `nextTurn`, then emit events or fail the process with `exit`. Set
     `failOpen` or `failStartTurn` for a single failure. Driver tests use

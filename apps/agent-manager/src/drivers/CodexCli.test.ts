@@ -51,10 +51,10 @@ it.effect("tells threads that are gone from ones that are out of reach", () =>
 it.effect("finds which folders have execpolicy rules", () =>
   Effect.gen(function* () {
     const root = mkdtempSync(join(tmpdir(), "rules-"))
+    const some = join(root, "some")
+    const none = join(root, "none")
+    const unreadable = join(root, "unreadable")
     try {
-      const some = join(root, "some")
-      const none = join(root, "none")
-      const unreadable = join(root, "unreadable")
       for (const folder of [some, none, unreadable]) mkdirSync(folder)
       writeFileSync(join(none, "notes.txt"), "")
       writeFileSync(join(some, "default.rules"), "")
@@ -64,8 +64,9 @@ it.effect("finds which folders have execpolicy rules", () =>
         some,
         unreadable
       ])
-      chmodSync(unreadable, 0o755)
     } finally {
+      // Readable again first, so that a failed assertion is not hidden by the clean-up.
+      chmodSync(unreadable, 0o755)
       rmSync(root, { recursive: true, force: true })
     }
   })

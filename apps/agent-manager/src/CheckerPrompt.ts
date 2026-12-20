@@ -21,6 +21,16 @@ export const maxToolCallsLength = 100_000
 const maxInputLength = 2_000
 const maxOutputLength = 1_000
 
+/**
+ * The first `length` characters of `text`, as a string of their own. V8 can
+ * make a slice that points into the whole of the string it came from, so a
+ * short prefix kept for later would keep a long title or output alive; this
+ * copies it. No test measures that: it needs `--expose-gc` to be reliable,
+ * which this vitest setup does not give.
+ */
+export const prefix = (text: string, length: number) =>
+  Buffer.from(text.slice(0, length), "utf16le").toString("utf16le")
+
 /** Text cut at a line break before `limit`, with how much was left out. */
 export const bounded = (text: string, limit: number) => {
   if (text.length <= limit) return { text, cut: 0 }
@@ -35,7 +45,7 @@ export const maxToolCalls = 500
 const maxLabelLength = 200
 
 const label = (text: string | null) =>
-  text === null || text.length <= maxLabelLength ? text : `${text.slice(0, maxLabelLength)}…`
+  text === null || text.length <= maxLabelLength ? text : `${prefix(text, maxLabelLength)}…`
 
 /** Text cut at `limit`, with how much was left out, from what was kept. */
 const short = (text: string, limit: number, more = 0) => {
@@ -82,7 +92,7 @@ export class ToolCalls {
     const room = maxOutputLength - call.output.length
     if (room >= text.length) call.output += text
     else {
-      call.output += text.slice(0, Math.max(room, 0))
+      call.output += prefix(text, Math.max(room, 0))
       call.outputCut += text.length - Math.max(room, 0)
     }
   }
@@ -99,7 +109,7 @@ export class ToolCalls {
         if (update.rawInput !== undefined) {
           const json = JSON.stringify(update.rawInput) ?? ""
           call.input = {
-            text: json.slice(0, maxInputLength),
+            text: prefix(json, maxInputLength),
             cut: Math.max(json.length - maxInputLength, 0)
           }
         }

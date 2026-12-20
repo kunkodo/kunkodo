@@ -30,13 +30,12 @@ A checker session is read-only and asks nobody, for each agent in its own way
   the session; with Kunkodo's MCP server alone (`strictMcpConfig`), since the
   engineer's own servers can have tools that write; with the reads and
   `write_check` allowed; and with every `canUseTool` refused at once, so a
-  request never reaches the engineer. It loads the engineer's user settings
-  alone (`settingSources: ["user"]`), and `disableAllHooks` comes with the CLI's
-  own arguments (`settingsDelivery: "argv"`), so no hook of theirs runs, from
-  the first: the same as the model list (`ClaudeModels.ts`). The user settings
-  stay because they can choose the provider (a cloud provider's variables, for
-  one), without which the checker could not log in or find its model; the login
-  itself does not depend on them.
+  request never reaches the engineer. It loads no settings of the engineer's
+  (`settingSources: []`), and `disableAllHooks` comes with the CLI's own
+  arguments (`settingsDelivery: "argv"`), so no hook of theirs runs, from the
+  first. The login does not depend on settings. An engineer whose provider is
+  chosen only in their user settings (a cloud provider's variables, for one)
+  gets a checker that fails to start, visibly, in its own session.
 - **Codex** runs in a new mode, `read-only-never-ask`: the read-only sandbox
   with the approval policy `never`. `write_check` is approved in the thread's
   config, questions (`default_mode_request_user_input`) are off, and any request
@@ -77,9 +76,10 @@ every session.
   engineer's own.
 - **Running a Codex checker with the engineer's rules,** as before: an `allow`
   rule could let it change the work it checks.
-- **Claude with no settings at all** (`settingSources: []`). Hooks are off
-  either way; it would leave a checker without the provider that the engineer's
-  user settings choose.
+- **Claude with the engineer's user settings** (`settingSources: ["user"]`), as
+  the model list has them, for the provider they choose. They can run commands
+  of their own outside the tool list, as a provider's login refresh
+  (`awsAuthRefresh`), which can write credentials.
 - **Refusing a Codex checker where plugins are on.** Codex turns them off for
   one thread.
 - **A mode for Codex that only the checker can have.** Every mode that the
