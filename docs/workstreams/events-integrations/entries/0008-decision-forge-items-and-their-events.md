@@ -28,11 +28,14 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   any address of it: the scheme, the host as it parses, `owner/repo`, and the
   item's own path, with no query, fragment or anything after the item.
   `ForgeItemRef` is `{ kind, url, forge }`. A link's `ForgeItem` has no host,
-  and a Gitea can be at any host, so the address is the key: a subscription
-  follows it, and its metadata is kept under it.
+  and a Gitea can be at any host, so the address is the key: its metadata is
+  kept under it, and a refresh records events for every live subscription to it.
 - **A session follows an item in its own workstream** by naming that workstream,
   as 0002 has it. The item need not be linked from the workstream: the engineer
-  points a session at a pull request before anyone links it.
+  points a session at a pull request before anyone links it. A subscription is
+  to the item from that workstream: a session moved to another one and following
+  the same item there has a second subscription, whose events name the new
+  workstream.
 - **What is known of an item** is
   `{ item, title?, state?, headSha?, checks?, fetchedAt }`, kept in
   `forge_items` and carried by a `forge_item` change. A reading that differs
@@ -41,12 +44,20 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
 - **The forge events:** `forge_state_changed` (`state`: open, closed, merged),
   `forge_comment_added` (`commentId`, `commentUrl?`, `body`),
   `forge_commits_pushed` (`headSha`) and `forge_checks_changed` (`headSha?`,
-  `checks`: pending, success, failure, error). Each has the item and the
-  workstream of the subscription that routed it. The author,
-  `{ provider, login, trust }`, is required on a comment and optional on the
-  others: a forge does not always say who closed an item or pushed, and checks
-  have no author. Recorded closed; read open in kind, trust, state and checks,
-  so an older Agent Manager's stream does not fail on a later value.
+  `checks`: pending, success, failure, error). Each has the item, the workstream
+  of the subscription that routed it, and its author,
+  `{ provider, login, trust }`, as 0005 asks of every outside event: whoever
+  merged or closed the item, pushed, or the check's app. `login` is null only
+  when the forge names no one, and then `trust` is `unvouched`. The poller's
+  changes are checked against the closed form before anything is written, and a
+  refresh of one item records only changes that name it. Read open in kind,
+  trust, state and checks, so an older Agent Manager's stream does not fail on a
+  later value.
+- **Each change once.** A comment is recorded once per item (`forge_comments`,
+  written with its events); a state, a head or checks are recorded when they
+  differ from the last reading kept. So a refresh repeated after a lost result
+  records nothing again, and a new comment on an unchanged item still records
+  its event.
 - **The stamp that flags a decision** is `unvouchedEvent: true` on the entry's
   `session` (`EntrySessionStamp`), beside the turn the Agent Manager already
   stamps. `deriveDecisionStates` raises `unvouched_event` for a decision by
@@ -60,8 +71,13 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
 - **Requiring the item to be linked from the workstream first.** "Tell this
   session when this pull request changes" would need an edit to the workstream
   before it.
-- **An author on every forge event.** The poller would have to invent one for a
-  check, or drop the event.
+- **An author only where the forge names one.** It would relax 0005, which the
+  operator approved: every outside event says who wrote it. An actor the forge
+  does not name is said so, as unvouched.
+- **Following an item once per session, whatever the workstream.** A session
+  moved to another workstream would be told of the item under the old one.
+- **Recording every change the poller hands over.** A refresh repeated after a
+  lost result would tell the agent twice.
 - **The stamp as a list of the turn's events.** The fold needs one fact, and the
   event ids are on the turn's prompts already.
 - **Appending every reading.** One poll a minute of a handful of items would

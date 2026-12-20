@@ -785,6 +785,8 @@ export class WorkstreamStore extends Context.Service<
             yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
             const written = yield* appendOrdinaryEntry(authored(entry))
             if (written.entry.body.type !== "decision") return written
+            // A closed session follows nothing again.
+            if (yield* events.isClosed(entry.session.id)) return written
             // The session follows its own decision's dispute and supersede (0002).
             const { cursor } = yield* events.subscribe(
               entry.session.id,
@@ -898,8 +900,13 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             const current = yield* requireWorkstream(workstreamId)
             yield* requireUnattached(sessionId)
-            if (role === "checker") yield* declareChecker(sessionId)
             const now = yield* Clock.currentTimeMillis
+            if (role === "checker") {
+              yield* declareChecker(sessionId)
+              // A checker is never a subscriber (events-integrations 0003): what
+              // it followed before it was one ends here.
+              yield* events.endAllOf(sessionId, "checker", now)
+            }
             const attached = yield* attach(sessionId, workstreamId, undefined, now)
             // From the backlog or from done (0013). A stage this build does
             // not know is left as it is.

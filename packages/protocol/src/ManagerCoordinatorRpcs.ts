@@ -18,7 +18,7 @@ import {
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
 import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
-import { StoreError } from "./ManagerErrors.ts"
+import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { Timestamp } from "./Session.ts"
 import {
   DeliveryOutcome,
@@ -182,7 +182,8 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   }),
   // Has the session follow a decision or a forge item in the workstream it is
   // in now, for its agent, named `agent`. A target it follows already answers
-  // with that subscription and the cursor that made it.
+  // with that subscription and the cursor that made it. A closed session
+  // follows nothing again (`SessionClosed`).
   Rpc.make("Subscribe", {
     payload: {
       sessionId: SessionId,
@@ -193,6 +194,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([
       CheckerSubscriptionForbidden,
+      SessionClosed,
       SessionNotAttached,
       NotSessionWorkstream,
       InvalidDecisionReference,
@@ -211,15 +213,18 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([SubscriptionNotFound, IdempotencyKeyReused, StoreError])
   }),
-  // The session's live subscriptions, oldest first.
+  // The session's live subscriptions, oldest first. A checker has none, and
+  // is refused.
   Rpc.make("ListSubscriptions", {
     payload: { sessionId: SessionId },
     success: Schema.Struct({ subscriptions: Schema.Array(Subscription) }),
-    error: StoreError
+    error: Schema.Union([CheckerSubscriptionForbidden, StoreError])
   }),
   // The session closed: ends every live subscription it has, as
   // `session_closed`, and answers with them and the cursor of the last
-  // change, or null when it had none.
+  // change, or null when it had none. The session follows nothing from then
+  // on. It may be one the Coordinator has never seen, as when the Agent
+  // Manager reports the sessions that closed while it was away.
   Rpc.make("EndSessionSubscriptions", {
     payload: { sessionId: SessionId, idempotencyKey: CoordinatorIdempotencyKey },
     success: Schema.Struct({
@@ -245,7 +250,8 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // The events still pending, for every session, each at the cursor of the
   // change that recorded it, after `afterCursor` (default 0): those in the
   // log, then each new one, live. Each comes as it is when it is read, and
-  // one delivered, undelivered or dismissed by then is passed over, so a
+  // one delivered, undelivered or dismissed by then, or for a session that
+  // has become a checker, is passed over, so a
   // reader that resumes from its own cursor gets each event once it still
   // needs handling. The Agent Manager keeps the cursor, and delivers those of
   // the sessions it has (0003). It does not end by itself.

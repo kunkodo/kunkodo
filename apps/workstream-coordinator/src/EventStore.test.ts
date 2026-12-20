@@ -10,7 +10,8 @@ import {
   SubscriptionId,
   type WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Fiber, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Stream } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
@@ -65,6 +66,49 @@ const types = (changes: ReadonlyArray<Change>) => changes.map(({ type }) => type
 
 const forge = (workstreamId: WorkstreamId, url: string) =>
   ({ type: "forge_item", workstreamId, url }) as const
+
+const comment = (commentId: string) =>
+  ({
+    type: "forge_comment_added",
+    item,
+    author: { provider: "github", login: "someone", trust: "unvouched" },
+    commentId,
+    body: "A comment."
+  }) as const
+
+/**
+ * Makes every insert into `table` fail once it holds `after` rows, on either
+ * dialect: to show that a write's other rows roll back with it.
+ */
+const refuseInserts = (table: "subscriptions" | "events", after: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.onDialectOrElse({
+      pg: () =>
+        Effect.gen(function* () {
+          yield* sql.unsafe(`
+            CREATE FUNCTION refuse_${table}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF (SELECT COUNT(*) FROM ${table}) >= ${after} THEN
+                RAISE EXCEPTION 'refused';
+              END IF;
+              RETURN NEW;
+            END
+            $$
+          `)
+          yield* sql.unsafe(`
+            CREATE TRIGGER refuse_${table} BEFORE INSERT ON ${table}
+            FOR EACH ROW EXECUTE FUNCTION refuse_${table}()
+          `)
+        }),
+      orElse: () =>
+        sql.unsafe(`
+          CREATE TRIGGER refuse_${table} BEFORE INSERT ON ${table}
+          WHEN (SELECT COUNT(*) FROM ${table}) >= ${after}
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `)
+    })
+  })
 
 const missingSubscription = SubscriptionId.make("01a27717-87aa-7000-8000-00000000ffff")
 const missingEvent = EventId.make("01a27717-87aa-7000-8000-00000000fffe")
@@ -534,9 +578,16 @@ for (const [name, client] of dialects) {
           eventId: recorded[0]!.id,
           outcome: { type: "delivered" }
         })
-        const fiber = yield* events
-          .pendingEvents(0)
-          .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild)
+        // The next is written only once the replayed one is read, so it can
+        // come only through the live part of the stream.
+        const replayed = yield* Deferred.make<void>()
+        const fiber = yield* events.pendingEvents(0).pipe(
+          Stream.tap(() => Deferred.succeed(replayed, undefined)),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild
+        )
+        yield* Deferred.await(replayed)
         const third = yield* dispute()
         const streamed = yield* Fiber.join(fiber)
         assert.deepStrictEqual(
@@ -552,6 +603,233 @@ for (const [name, client] of dialects) {
           [...later].map(({ cursor }) => cursor),
           [third.cursor]
         )
+      })
+    )
+
+    it.effect("follows nothing for a session once it is closed, seen closing or not", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId, decision } = yield* setup
+        const events = yield* EventStore
+        const close = key()
+        yield* events.endSessionSubscriptions(close, sessionId)
+        const refused = yield* events
+          .subscribe(fresh(), {
+            sessionId,
+            target: { type: "decision", workstreamId, decisionId: decision.id },
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "SessionClosed", sessionId })
+        // Its agent's later decision is written, and followed by nobody.
+        yield* store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 2 },
+          agent: "Claude",
+          workstreamId,
+          body: decisionBody()
+        })
+        assert.deepStrictEqual(yield* events.listSubscriptions(sessionId), [])
+        // Closing it again ends nothing: nothing was followed since.
+        assert.deepStrictEqual(
+          yield* events.endSessionSubscriptions(close, sessionId),
+          yield* events.endSessionSubscriptions(close, sessionId)
+        )
+        assert.strictEqual((yield* events.endSessionSubscriptions(key(), sessionId)).cursor, null)
+
+        // A session closed before the Coordinator knew of it, as the Agent
+        // Manager reports on connecting.
+        const unseen = newSessionId()
+        yield* events.endSessionSubscriptions(key(), unseen)
+        yield* store.attachSession(fresh(), unseen, workstreamId)
+        const late = yield* events
+          .subscribe(fresh(), {
+            sessionId: unseen,
+            target: forge(workstreamId, pullRequest),
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.strictEqual(late._tag, "SessionClosed")
+      })
+    )
+
+    it.effect("follows one item separately in each workstream a session is in", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const inA = yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        const other = (yield* store.createWorkstream(fresh(), { title: "B" })).workstream.id
+        yield* store.attachSession(fresh(), sessionId, other)
+        const inB = yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(other, pullRequest),
+          createdBy: engineer
+        })
+        assert.notStrictEqual(inB.subscription.id, inA.subscription.id)
+        assert.deepInclude(inB.subscription.target, { workstreamId: other })
+        const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
+        yield* events.refreshForgeItem({ item, title: "T", fetchedAt: 1 }, [comment("1")])
+        const named = (yield* changesAfter(head)).flatMap((change) =>
+          change.type === "event" && change.record.event.type === "forge_comment_added"
+            ? [change.record.event.workstreamId]
+            : []
+        )
+        assert.deepStrictEqual(named, [workstreamId, other])
+      })
+    )
+
+    it.effect(
+      "ends a session's subscriptions when it becomes a checker, and never streams it",
+      () =>
+        Effect.gen(function* () {
+          const { store, sessionId, workstreamId, decision } = yield* setup
+          const events = yield* EventStore
+          const dispute = () =>
+            store.writeEntry(fresh(), {
+              workstreamId,
+              author: engineer,
+              body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
+              tellAgent: true
+            })
+          yield* dispute()
+          yield* store.detachSession(fresh(), sessionId)
+          yield* store.attachStartedSession(key(), sessionId, workstreamId, "checker")
+          const refused = yield* events.listSubscriptions(sessionId).pipe(Effect.flip)
+          assert.deepInclude(refused, { _tag: "CheckerSubscriptionForbidden", sessionId })
+          const ended = (yield* changesAfter(0)).flatMap((change) =>
+            change.type === "subscription" && change.subscription.ended !== undefined
+              ? [change.subscription.ended.reason]
+              : []
+          )
+          assert.deepStrictEqual(ended, ["checker"])
+          // Told no more, and what was pending for it is not streamed.
+          const before = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
+          yield* dispute()
+          assert.deepStrictEqual(types(yield* changesAfter(before)), ["entry"])
+          const other = newSessionId()
+          yield* store.attachSession(fresh(), other, workstreamId)
+          yield* events.subscribe(fresh(), {
+            sessionId: other,
+            target: { type: "decision", workstreamId, decisionId: decision.id },
+            createdBy: engineer
+          })
+          yield* dispute()
+          const [first] = yield* events.pendingEvents(0).pipe(Stream.take(1), Stream.runCollect)
+          assert.strictEqual(first?.record.sessionId, other)
+        })
+    )
+
+    it.effect("records each forge change once, even when a refresh is repeated", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        const reading: ForgeItemMetadata = { item, title: "T", state: "open", fetchedAt: 1 }
+        const commentEvents = Effect.map(changesAfter(0), (changes) =>
+          changes.flatMap((change) =>
+            change.type === "event" && change.record.event.type === "forge_comment_added"
+              ? [change.record.event.commentId]
+              : []
+          )
+        )
+        yield* events.refreshForgeItem(reading, [comment("1")])
+        // The same refresh again, as after a lost result: nothing new.
+        const again = yield* events.refreshForgeItem(reading, [comment("1")])
+        assert.strictEqual(again.cursor, null)
+        assert.deepStrictEqual(yield* commentEvents, ["1"])
+        // The same reading with a new comment: that one only.
+        yield* events.refreshForgeItem({ ...reading, fetchedAt: 2 }, [comment("1"), comment("2")])
+        assert.deepStrictEqual(yield* commentEvents, ["1", "2"])
+        // A state change, once, even when it is reported again.
+        const merged = { ...reading, state: "merged", fetchedAt: 3 } as const
+        const change = {
+          type: "forge_state_changed",
+          item,
+          author: { provider: "github", login: "maintainer", trust: "vouched" },
+          state: "merged"
+        } as const
+        yield* events.refreshForgeItem(merged, [change])
+        const before = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
+        yield* events.refreshForgeItem(merged, [change])
+        assert.deepStrictEqual(yield* changesAfter(before), [])
+      })
+    )
+
+    it.effect("records only the item's own changes, as written forms", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, pullRequest),
+          createdBy: engineer
+        })
+        const reading: ForgeItemMetadata = { item, fetchedAt: 1 }
+        const elsewhere = { ...comment("1"), item: forgeItemRefOf(`${pullRequest}0`)! }
+        const exit = yield* Effect.exit(events.refreshForgeItem(reading, [elsewhere]))
+        assert.isTrue(Exit.isFailure(exit))
+        const unknownTrust = {
+          ...comment("2"),
+          author: { provider: "github", login: "x", trust: "bot" }
+        } as unknown as ReturnType<typeof comment>
+        const refused = yield* Effect.exit(events.refreshForgeItem(reading, [unknownTrust]))
+        assert.isTrue(Exit.isFailure(refused))
+        assert.deepStrictEqual(
+          types(yield* changesAfter(0)).filter((type) => type === "event" || type === "forge_item"),
+          []
+        )
+      })
+    )
+
+    it.effect("writes nothing of a decision whose subscription cannot be written", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        yield* refuseInserts("subscriptions", 0)
+        const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
+        const exit = yield* Effect.exit(
+          store.writeSessionEntry(key(), {
+            session: { id: sessionId, turn: 2 },
+            agent: "Claude",
+            workstreamId,
+            body: decisionBody()
+          })
+        )
+        assert.isTrue(Exit.isFailure(exit))
+        assert.strictEqual((yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor, head)
+        assert.strictEqual((yield* store.listEntries(workstreamId)).length, 1)
+      })
+    )
+
+    it.effect("writes nothing of a dispute whose second event cannot be written", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId, decision } = yield* setup
+        const events = yield* EventStore
+        const other = newSessionId()
+        yield* store.attachSession(fresh(), other, workstreamId)
+        yield* events.subscribe(fresh(), {
+          sessionId: other,
+          target: { type: "decision", workstreamId, decisionId: decision.id },
+          createdBy: engineer
+        })
+        yield* refuseInserts("events", 1)
+        const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
+        const exit = yield* Effect.exit(
+          store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
+            tellAgent: true
+          })
+        )
+        assert.isTrue(Exit.isFailure(exit))
+        assert.strictEqual((yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor, head)
+        assert.strictEqual((yield* store.listEntries(workstreamId)).length, 1)
       })
     )
   })

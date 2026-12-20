@@ -10,12 +10,14 @@ import {
   EventRecord,
   ForgeItemMetadata,
   type ForgeEvent,
+  ForgeChange,
   forgeItemRefOf,
   type IdempotencyKey,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   NotSessionWorkstream,
   SessionId,
+  SessionClosed,
   SessionNotAttached,
   type StoreError,
   Subscription,
@@ -28,13 +30,7 @@ import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
-import {
-  forgeTargetKey,
-  type KnownTarget,
-  makeEventRows,
-  subscribedSession,
-  SubscriptionRow
-} from "./EventRows.ts"
+import { type KnownTarget, makeEventRows, subscribedSession, SubscriptionRow } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
@@ -55,12 +51,9 @@ export const EndedSubscriptions = Schema.Struct({
 })
 export type EndedSubscriptions = typeof EndedSubscriptions.Type
 
-/** A forge event as the poller finds it: the workstream is each subscription's. */
-export type ForgeChange = ForgeEvent extends infer Event
-  ? Event extends ForgeEvent
-    ? Omit<Event, "workstreamId">
-    : never
-  : never
+// A refresh that disagrees with itself is the poller's bug: a defect.
+const inconsistent = (problem: string) =>
+  Effect.die(new Error(`A forge refresh's change ${problem}`))
 
 const KeptMetadata = Schema.Struct({
   metadata: ForgeItemMetadata,
@@ -81,7 +74,8 @@ export class EventStore extends Context.Service<
   {
     /**
      * Has the session follow the target, in the workstream it is in now. A
-     * checker session never. A target it follows already answers as it is.
+     * checker session never, nor one that closed. A target it follows already
+     * answers as it is.
      */
     subscribe(
       idempotency: Idempotency,
@@ -93,6 +87,7 @@ export class EventStore extends Context.Service<
     ): Effect.Effect<
       WrittenSubscription,
       | CheckerSubscriptionForbidden
+      | SessionClosed
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
@@ -109,7 +104,9 @@ export class EventStore extends Context.Service<
       sessionId?: SessionId
     ): Effect.Effect<WrittenSubscription, SubscriptionNotFound | IdempotencyKeyReused | StoreError>
     /** The session's live subscriptions, oldest first. */
-    listSubscriptions(sessionId: SessionId): Effect.Effect<ReadonlyArray<Subscription>, StoreError>
+    listSubscriptions(
+      sessionId: SessionId
+    ): Effect.Effect<ReadonlyArray<Subscription>, CheckerSubscriptionForbidden | StoreError>
     /** Ends every live subscription of a session that closed. */
     endSessionSubscriptions(
       key: IdempotencyKey,
@@ -172,22 +169,16 @@ export class EventStore extends Context.Service<
           `
       })
 
-      const findChecker = SqlSchema.findOneOption({
-        Request: SessionId,
-        Result: Schema.Struct({ sessionId: SessionId }),
-        execute: (sessionId) =>
-          sql`SELECT session_id AS "sessionId" FROM checker_sessions WHERE session_id = ${sessionId}`
-      })
-
       // What the session may follow (0002): a target in the workstream it is
-      // in now, and never for a checker.
+      // in now, and never for a checker or a closed session.
       const resolveTarget = Effect.fnUntraced(function* (
         sessionId: SessionId,
         target: SubscriptionTargetInput
       ) {
-        if (Option.isSome(yield* findChecker(sessionId))) {
+        if (yield* rows.isChecker(sessionId)) {
           return yield* new CheckerSubscriptionForbidden({ sessionId })
         }
+        if (yield* rows.isClosed(sessionId)) return yield* new SessionClosed({ sessionId })
         const current = yield* findAttachment(sessionId)
         if (Option.isNone(current)) return yield* new SessionNotAttached({ sessionId })
         if (current.value.workstreamId !== target.workstreamId) {
@@ -249,6 +240,9 @@ export class EventStore extends Context.Service<
 
       const listSubscriptions = Effect.fn("EventStore.listSubscriptions")(
         function* (sessionId: SessionId) {
+          if (yield* rows.isChecker(sessionId)) {
+            return yield* new CheckerSubscriptionForbidden({ sessionId })
+          }
           const found = yield* rows.findLiveOfSubscriber(sessionId)
           const read = yield* readableRows("Subscription", SubscriptionRow)(found)
           return read.map(({ subscription }) => subscription)
@@ -263,16 +257,10 @@ export class EventStore extends Context.Service<
           { scope: { session: sessionId }, key },
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
-            const live = yield* rows.findLiveOfSubscriber(sessionId)
-            const ended: Array<Subscription> = []
-            let cursor: number | null = null
-            for (const row of live) {
-              const decoded = yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
-              const done = yield* rows.end(decoded, "session_closed", now)
-              ended.push(done.subscription)
-              cursor = done.cursor
-            }
-            return { subscriptions: ended, cursor }
+            // Kept, so that it follows nothing again: the Agent Manager may
+            // report a session the Coordinator has never seen.
+            yield* rows.recordClosure(sessionId, now)
+            return yield* rows.endAllOf(sessionId, "session_closed", now)
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.EndSessionSubscriptions")))
 
@@ -343,24 +331,70 @@ export class EventStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.DismissEvent")))
 
-      const refreshForgeItem = (metadata: ForgeItemMetadata, changes: ReadonlyArray<ForgeChange>) =>
+      // Whether a change of the item is news: a comment not recorded before,
+      // or a state, head or checks that differ from the last reading. So a
+      // refresh repeated after a lost result records nothing again.
+      const isNews = Effect.fnUntraced(function* (
+        change: ForgeChange,
+        reading: ForgeItemMetadata,
+        before: ForgeItemMetadata | undefined
+      ) {
+        switch (change.type) {
+          case "forge_comment_added":
+            return yield* rows.firstSeenComment(reading.item.url, change.commentId)
+          case "forge_state_changed":
+            if (change.state !== reading.state)
+              return yield* inconsistent("is not its reading's state")
+            return before?.state !== change.state
+          case "forge_commits_pushed":
+            if (change.headSha !== reading.headSha) {
+              return yield* inconsistent("is not its reading's head")
+            }
+            return before?.headSha !== change.headSha
+          case "forge_checks_changed":
+            if (
+              change.checks !== reading.checks ||
+              (change.headSha ?? reading.headSha) !== reading.headSha
+            ) {
+              return yield* inconsistent("is not its reading's checks")
+            }
+            return before?.checks !== change.checks || before.headSha !== reading.headSha
+        }
+      })
+
+      const refreshForgeItem = (reading: ForgeItemMetadata, changes: ReadonlyArray<ForgeChange>) =>
         unkeyed(
           "refreshForgeItem",
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
-            const kept = yield* rows.keepMetadata(metadata, now)
-            let cursor = kept.cursor ?? null
-            const followed = forgeTargetKey(metadata.item.url)
+            const url = reading.item.url
+            // What the poller hands over is written closed (0005), and only of
+            // this item: anything else is its bug.
             for (const change of changes) {
-              const last = yield* rows.notify(
-                followed,
-                ({ target }) =>
-                  target.type === "forge_item"
-                    ? { ...change, workstreamId: target.workstreamId }
-                    : undefined,
-                now
-              )
-              if (last !== undefined) cursor = last
+              yield* Schema.decodeUnknownEffect(ForgeChange)(change).pipe(Effect.orDie)
+              if (change.item.url !== url) return yield* inconsistent("names another item")
+            }
+            const before = Option.getOrUndefined(
+              Option.map(yield* rows.findMetadata(url), ({ metadata }) => metadata)
+            )
+            const kept = yield* rows.keepMetadata(reading, now)
+            let cursor = kept.cursor ?? null
+            const followers = yield* rows.findLiveOfItem(url)
+            for (const change of changes) {
+              if (!(yield* isNews(change, reading, before))) continue
+              for (const { subscription } of followers) {
+                const sessionId = subscribedSession(subscription)
+                if (sessionId === undefined || subscription.target.type !== "forge_item") continue
+                const event: ForgeEvent = {
+                  ...change,
+                  workstreamId: subscription.target.workstreamId
+                }
+                const recorded = yield* rows.recordEvent(
+                  { sessionId, subscriptionId: subscription.id, event },
+                  now
+                )
+                cursor = recorded.cursor
+              }
             }
             return { metadata: kept.metadata, cursor }
           })
@@ -371,6 +405,8 @@ export class EventStore extends Context.Service<
         if (Option.isNone(found) || found.value.record.delivery.type !== "pending") {
           return Option.none<EventEnvelope>()
         }
+        // A session that became a checker is never told (0003).
+        if (yield* rows.isChecker(found.value.record.sessionId)) return Option.none<EventEnvelope>()
         return Option.some({ cursor, record: found.value.record })
       })
 

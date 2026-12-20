@@ -61,74 +61,90 @@ export type DecisionEvent = typeof DecisionEvent.Type
 export const AgentEventInput = DecisionEvent
 export type AgentEventInput = DecisionEvent
 
-const forgeEvents = <Trust extends Schema.Top, State extends Schema.Top, Checks extends Schema.Top>(
-  trust: Trust,
-  state: State,
-  checks: Checks
-) => {
-  /**
-   * Who did it at the forge (0005): their login on the provider and how far
-   * the forge vouches for them on that repository.
-   */
-  const author = Schema.Struct({ provider: ForgeProvider, login: ForgeLogin, trust })
-  // The item, by its address, and the workstream of the subscription that
-  // followed it. The author, where the forge names one.
-  const fields = { workstreamId: WorkstreamId, item: ForgeItemRef }
-  const byWhom = { author: Schema.optionalKey(author) }
-  return {
-    author,
-    events: [
-      /** A pull request or issue was opened, closed or merged. */
-      Schema.Struct({ type: Schema.Literal("forge_state_changed"), ...fields, ...byWhom, state }),
-      /** A comment was added, by `author`; `body` is theirs. */
-      Schema.Struct({
-        type: Schema.Literal("forge_comment_added"),
-        ...fields,
-        author,
-        commentId: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200)),
-        commentUrl: Schema.optionalKey(
-          Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength))
-        ),
-        body: Markdown
-      }),
-      /** New commits were pushed to a pull request: its head is now `headSha`. */
-      Schema.Struct({
-        type: Schema.Literal("forge_commits_pushed"),
-        ...fields,
-        ...byWhom,
-        headSha: CommitSha
-      }),
-      /** The combined state of the checks on a pull request's head or a commit changed. */
-      Schema.Struct({
-        type: Schema.Literal("forge_checks_changed"),
-        ...fields,
-        headSha: Schema.optionalKey(CommitSha),
-        checks
-      })
-    ]
-  } as const
-}
-
-const writtenForge = forgeEvents(KnownForgeTrust, KnownForgeItemState, KnownForgeCheckState)
-const readForge = forgeEvents(ForgeTrust, ForgeItemState, ForgeCheckState)
+/**
+ * Who did it at the forge (0005): their login on the provider and how far the
+ * forge vouches for them on that repository. Every outside event has one. A
+ * login is null only when the forge names no one, and then the author is
+ * `unvouched`.
+ */
+const forgeAuthor = <Trust extends Schema.Top>(trust: Trust) =>
+  Schema.Struct({ provider: ForgeProvider, login: Schema.NullOr(ForgeLogin), trust })
 
 /** The author of an outside event, as the Coordinator records it. */
-export const ForgeAuthor = writtenForge.author
+export const ForgeAuthor = forgeAuthor(KnownForgeTrust).check(
+  Schema.makeFilter(({ login, trust }) =>
+    login !== null || trust === "unvouched"
+      ? undefined
+      : { path: ["trust"], issue: "An author the forge does not name is unvouched" }
+  )
+)
 export type ForgeAuthor = typeof ForgeAuthor.Type
 
+const forgeEvents = <
+  Author extends Schema.Top,
+  State extends Schema.Top,
+  Checks extends Schema.Top,
+  Extra extends Schema.Struct.Fields
+>(
+  author: Author,
+  state: State,
+  checks: Checks,
+  extra: Extra
+) => {
+  // The item, by its address, and who did it.
+  const fields = { ...extra, item: ForgeItemRef, author }
+  return [
+    /** A pull request or issue was opened, closed or merged. */
+    Schema.Struct({ type: Schema.Literal("forge_state_changed"), ...fields, state }),
+    /** A comment was added; `body` is the author's. */
+    Schema.Struct({
+      type: Schema.Literal("forge_comment_added"),
+      ...fields,
+      commentId: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200)),
+      commentUrl: Schema.optionalKey(
+        Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength))
+      ),
+      body: Markdown
+    }),
+    /** New commits were pushed to a pull request: its head is now `headSha`. */
+    Schema.Struct({ type: Schema.Literal("forge_commits_pushed"), ...fields, headSha: CommitSha }),
+    /**
+     * The combined state of the checks on a pull request's head or a commit
+     * changed. The author is the check's app.
+     */
+    Schema.Struct({
+      type: Schema.Literal("forge_checks_changed"),
+      ...fields,
+      headSha: Schema.optionalKey(CommitSha),
+      checks
+    })
+  ] as const
+}
+
+// The workstream of the subscription that routed it.
+const routed = { workstreamId: WorkstreamId }
+
+const writtenForge = forgeEvents(ForgeAuthor, KnownForgeItemState, KnownForgeCheckState, routed)
+const readForge = forgeEvents(forgeAuthor(ForgeTrust), ForgeItemState, ForgeCheckState, routed)
+
 /** A change at a forge, as the Coordinator records it. */
-export const ForgeEvent = Schema.Union(writtenForge.events)
+export const ForgeEvent = Schema.Union(writtenForge)
 export type ForgeEvent = typeof ForgeEvent.Type
 
+/**
+ * A change at a forge as the poller finds it, before it is routed: the
+ * workstream is each subscription's.
+ */
+export const ForgeChange = Schema.Union(
+  forgeEvents(ForgeAuthor, KnownForgeItemState, KnownForgeCheckState, {})
+)
+export type ForgeChange = typeof ForgeChange.Type
+
 /** Every event the Coordinator records: closed. */
-export const KnownAgentEvent = Schema.Union([
-  DecisionDisputed,
-  DecisionSuperseded,
-  ...writtenForge.events
-])
+export const KnownAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...writtenForge])
 export type KnownAgentEvent = typeof KnownAgentEvent.Type
 
-const ReadAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...readForge.events])
+const ReadAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...readForge])
 
 /** An event as it is read. Open: one that a later version adds decodes to `unknown`. */
 export const AgentEvent = Schema.Union([

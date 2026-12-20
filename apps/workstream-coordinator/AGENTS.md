@@ -29,21 +29,26 @@ both groups. An authenticated client can ask the process to stop with
   that role and an attachment to the workstream. Results name decisions from the
   checked session in that workstream through the checked turn.
   `CheckerWriteForbidden` refuses ordinary agent writes from that role.
-- **Subscriptions and events** (events-integrations 0002–0004,
+- **Subscriptions and events** (events-integrations 0002–0004, 0007, 0008;
   `src/EventStore.ts`, `src/EventRows.ts`). A session follows a decision or a
-  forge item (by its address, `recogniseForgeItem`) in the workstream it is in
-  now; never a checker. Writing a decision for a session subscribes the session
-  to it, and a person's dispute or supersede written with `tellAgent` records an
-  event for each live subscriber of each decision it names, both in that write's
-  transaction. An event's delivery goes from `pending` to `delivered` or
-  `undelivered` (the Agent Manager's report), and an undelivered one to
-  `dismissed` (the engineer). A forge item's reading is kept in `forge_items`
-  and appended only when it differs from the last but for when it was read.
+  forge item (by its address, `recogniseForgeItem`) from the workstream it is in
+  now; never a checker, and never again once closed (`session_closures`, kept by
+  `EndSessionSubscriptions`, also for a session never seen). Declaring a checker
+  ends its subscriptions in that transaction. Writing a decision for a session
+  subscribes the session to it, and a person's dispute or supersede written with
+  `tellAgent` records an event for each live subscriber of each decision it
+  names, both in that write's transaction. Migration 0004 has agent sessions
+  follow the decisions they wrote before it. An event's delivery goes from
+  `pending` to `delivered` or `undelivered` (the Agent Manager's report), and an
+  undelivered one to `dismissed` (the engineer). A forge refresh takes only
+  changes of its item, in their closed written form; it records a comment once
+  (`forge_comments`) and a state, head or checks only when they differ from the
+  reading kept, which is appended only when it differs but for when it was read.
   These rows change, unlike entries: each change appends the row's new full
   state to the log in the same transaction. The manager group's `Events` reads
-  the log for the events still pending, as they are when read. Both groups have
-  calls of the same name (`Subscribe`, `Unsubscribe`): each server has its own
-  handlers, and so do the tests.
+  the log for the events still pending, as they are when read, but never a
+  checker's. Both groups have calls of the same name (`Subscribe`,
+  `Unsubscribe`): each server has its own handlers, and so do the tests.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its

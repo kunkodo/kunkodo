@@ -55,11 +55,13 @@ Recorded as the epic goes, for the operator's review at the end:
 
 - **Subscriptions and events on the wire.** Rows that change, each new state in
   the one change log; delivery pending, delivered, undelivered or dismissed; the
-  Agent Manager's stream of pending events from its cursor; `tellAgent` off
-  unless sent: 0007.
-- **Forge items and their events.** An item named by its address; its metadata
-  appended only when it changes; the four forge kinds, with the author optional
-  but on a comment; the `unvouchedEvent` stamp: 0008.
+  Agent Manager's stream of pending events from its cursor; a closed session and
+  a checker never subscribers; earlier decisions followed on upgrade;
+  `tellAgent` off unless sent: 0007.
+- **Forge items and their events.** An item named by its address and followed
+  from a workstream; its metadata appended only when it changes; the four forge
+  kinds, each with its author and trust; each change recorded once; the
+  `unvouchedEvent` stamp: 0008.
 
 ## Steps
 

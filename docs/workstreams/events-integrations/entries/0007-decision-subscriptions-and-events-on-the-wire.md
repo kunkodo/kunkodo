@@ -32,14 +32,25 @@ How subscriptions and events (0002, 0003) are kept and travel:
   client's feed needs no other call.
 - **A subscription** is
   `{ id, subscriber, target, createdBy, createdAt, ended? }`, `ended` being
-  `{ at, reason: removed | session_closed }`. A subscriber follows a target at
-  most once at a time (a partial unique index): subscribing again answers with
-  the live one. An ended one is kept and never live again; following the target
-  again makes a new one.
+  `{ at, reason: removed | session_closed | checker }`. A subscriber follows a
+  target at most once at a time (a partial unique index): subscribing again
+  answers with the live one. An ended one is kept and never live again;
+  following the target again makes a new one.
 - **Who may end one.** The engineer ends any; the manager group ends only the
-  named session's own, and a session's close ends all of its own
-  (`EndSessionSubscriptions`). Only `Subscribe` refuses a checker session
-  (`CheckerSubscriptionForbidden`); listing for one finds none.
+  named session's own.
+- **A closed session follows nothing again.** `EndSessionSubscriptions` ends all
+  of a session's subscriptions and keeps its closure (`session_closures`), in
+  one transaction. From then on `Subscribe` refuses it (`SessionClosed`), and a
+  decision its agent writes is followed by nobody. The session need not be one
+  the Coordinator has seen: the Agent Manager reports the sessions that closed
+  while it was away.
+- **A checker is never a subscriber.** `Subscribe` and `ListSubscriptions`
+  refuse one (`CheckerSubscriptionForbidden`). A session declared a checker
+  later, after a detach, has its subscriptions ended as `checker` in the
+  declaring transaction, and the event stream passes over its events.
+- **Decisions from before subscriptions.** Migration `0004_events` has each
+  agent session follow the decisions it had written, a row and a change with its
+  full state each, as if it had written them now.
 - **An event** is
   `{ id, sessionId, subscriptionId?, sourceEntryId?, event, createdAt, delivery }`.
   `sourceEntryId` is the review or decision whose write recorded it, so the form
@@ -55,7 +66,8 @@ How subscriptions and events (0002, 0003) are kept and travel:
 - **The Agent Manager's stream** (`Events`) reads the one change log from a
   cursor the Agent Manager keeps, and yields each event at the cursor that
   recorded it, as it is when read; one no longer pending is passed over. It
-  carries every session's events, and the Agent Manager delivers its own.
+  carries every session's events but a checker's, and the Agent Manager delivers
+  its own.
 - **The session's own decision.** The Coordinator subscribes a session to a
   decision it writes in that write's transaction, created by the agent that
   wrote it, so the Agent Manager makes no call for it.
@@ -76,6 +88,9 @@ How subscriptions and events (0002, 0003) are kept and travel:
   miss its dispute; one transaction cannot.
 - **`tellAgent` on by default.** An older desktop app would record the event and
   send it with `SendEvent` too, until step 5 removes that path.
+- **Ending a closed session's subscriptions with no record of the closure.** A
+  later `Subscribe`, or the session's next decision, would follow again, and a
+  retry of the close would answer as before without ending them.
 - **A dismissal of a pending event.** It may be delivered still; the engineer
   would put away what the agent is about to get.
 

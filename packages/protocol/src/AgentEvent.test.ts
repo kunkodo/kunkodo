@@ -85,9 +85,11 @@ describe("Events for an agent", () => {
     Effect.gen(function* () {
       const item = forgeItemRefOf("https://github.com/kunkodo/kunkodo/pull/8")!
       const someone = { provider: "github", login: "someone", trust: "unvouched" } as const
+      const nobody = { provider: "gitea", login: null, trust: "unvouched" } as const
+      const app = { provider: "github", login: "ci-app", trust: "unvouched" } as const
       const events: ReadonlyArray<ForgeEvent> = [
         { type: "forge_state_changed", workstreamId, item, state: "merged", author: someone },
-        { type: "forge_state_changed", workstreamId, item, state: "closed" },
+        { type: "forge_state_changed", workstreamId, item, state: "closed", author: nobody },
         {
           type: "forge_comment_added",
           workstreamId,
@@ -97,8 +99,15 @@ describe("Events for an agent", () => {
           commentUrl: "https://github.com/kunkodo/kunkodo/pull/8#issuecomment-1",
           body: "Looks good."
         },
-        { type: "forge_commits_pushed", workstreamId, item, headSha: "abc1234" },
-        { type: "forge_checks_changed", workstreamId, item, headSha: "abc1234", checks: "failure" }
+        { type: "forge_commits_pushed", workstreamId, item, headSha: "abc1234", author: someone },
+        {
+          type: "forge_checks_changed",
+          workstreamId,
+          item,
+          headSha: "abc1234",
+          checks: "failure",
+          author: app
+        }
       ]
       for (const event of events) {
         yield* assertRoundTrip(KnownAgentEvent, event)
@@ -111,7 +120,17 @@ describe("Events for an agent", () => {
         author: { ...someone, trust: "bot" }
       })
       yield* assertRejected(KnownAgentEvent, { ...events[0]!, state: "draft" })
-      yield* assertRejected(KnownAgentEvent, { ...comment, author: undefined })
+      // Every outside event has an author (0005); one the forge does not name
+      // is unvouched.
+      for (const event of events) {
+        const { author: _author, ...without } = event
+        yield* assertRejected(KnownAgentEvent, without)
+      }
+      yield* assertRejected(KnownAgentEvent, {
+        ...events[1]!,
+        author: { ...nobody, trust: "vouched" }
+      })
+      yield* assertRejected(KnownAgentEvent, { ...comment, author: { ...someone, login: "" } })
       // Read open: a later level is kept, for the reader to weigh as unvouched.
       const read = Schema.decodeUnknownEffect(AgentEvent)
       const bot = { ...comment, author: { ...someone, trust: "bot" } }

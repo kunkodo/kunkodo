@@ -69,15 +69,19 @@ export const SubscriptionTargetInput = Schema.Union([
 ])
 export type SubscriptionTargetInput = typeof SubscriptionTargetInput.Type
 
-/** Why a subscription ended. Open when read. */
-export const knownSubscriptionEndReasons = ["removed", "session_closed"] as const
+/**
+ * Why a subscription ended: removed, its session closed, or its session
+ * became a checker, which is never a subscriber. Open when read.
+ */
+export const knownSubscriptionEndReasons = ["removed", "session_closed", "checker"] as const
 export const SubscriptionEndReason = openEnum(knownSubscriptionEndReasons)
 
 /**
  * A subscription, as it is now. `createdBy` is who made it: the engineer, on
  * the session's behalf; the session's agent; or the agent whose decision it
- * follows, made with the decision. `ended` once it was removed or its session
- * closed: it is kept, and an ended one is never live again.
+ * follows, made with the decision. `ended` once it was removed, its session
+ * closed or became a checker: it is kept, and an ended one is never live
+ * again.
  */
 export const Subscription = Schema.Struct({
   id: SubscriptionId,

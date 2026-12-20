@@ -126,9 +126,10 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   an open `origin`. A client shows an event as a card; an older one drops
   `origin` and shows the element as a user message. A checker refuses an event
   with `SessionIsChecker`. Forge events (`ForgeEvent`) carry the item by its
-  address (`ForgeItemRef`, `Forge.ts`) and, where the forge names one, the
-  author with their trust (0005); written closed (`KnownAgentEvent`), read open
-  in kind, trust, state and checks.
+  address (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005),
+  whose login is null only when the forge names no one, and then unvouched;
+  written closed (`KnownAgentEvent`; `ForgeChange` before it is routed to a
+  workstream), read open in kind, trust, state and checks.
 - **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
   events-integrations 0002–0004): the Coordinator keeps them, and the change log
   carries each one's full state as it changes (`subscription`, `event`,

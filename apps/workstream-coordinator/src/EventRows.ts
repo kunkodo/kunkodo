@@ -25,12 +25,15 @@ export type KnownTarget = Extract<SubscriptionTarget, { readonly type: "decision
 export const subscriberKey = (sessionId: SessionId) => `session:${sessionId}`
 
 export const decisionTargetKey = (decisionId: EntryId) => `decision:${decisionId}`
-export const forgeTargetKey = (url: string) => `forge_item:${url}`
+// A forge item is followed from a workstream: following it from another one
+// is another subscription, whose events name that workstream.
+const forgeTargetKey = (workstreamId: WorkstreamId, url: string) =>
+  `forge_item:${workstreamId}:${url}`
 
 export const targetKey = (target: KnownTarget) =>
   target.type === "decision"
     ? decisionTargetKey(target.decisionId)
-    : forgeTargetKey(target.item.url)
+    : forgeTargetKey(target.workstreamId, target.item.url)
 
 /** The session a subscription tells, when its subscriber is one. */
 export const subscribedSession = (subscription: Subscription): SessionId | undefined =>
@@ -79,6 +82,53 @@ export const makeEventRows = (
       `
   })
 
+  const findLiveOfItem = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: SubscriptionRow,
+    execute: (url) =>
+      sql`
+        SELECT ${subscriptionColumns(sql)} FROM subscriptions
+        WHERE item_url = ${url} AND ended_at IS NULL
+        ORDER BY cursor
+      `
+  })
+
+  const findClosure = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ closedAt: Schema.Int }),
+    execute: (sessionId) =>
+      sql`SELECT closed_at AS "closedAt" FROM session_closures WHERE session_id = ${sessionId}`
+  })
+
+  const insertClosure = SqlSchema.void({
+    Request: Schema.Struct({ sessionId: Schema.String, closedAt: Schema.Int }),
+    execute: ({ sessionId, closedAt }) =>
+      sql`
+        INSERT INTO session_closures (session_id, closed_at) VALUES (${sessionId}, ${closedAt})
+        ON CONFLICT (session_id) DO NOTHING
+      `
+  })
+
+  const findChecker = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ sessionId: Schema.String }),
+    execute: (sessionId) =>
+      sql`SELECT session_id AS "sessionId" FROM checker_sessions WHERE session_id = ${sessionId}`
+  })
+
+  const findComment = SqlSchema.findOneOption({
+    Request: Schema.Struct({ url: Schema.String, commentId: Schema.String }),
+    Result: Schema.Struct({ url: Schema.String }),
+    execute: ({ url, commentId }) =>
+      sql`SELECT url FROM forge_comments WHERE url = ${url} AND comment_id = ${commentId}`
+  })
+
+  const insertComment = SqlSchema.void({
+    Request: Schema.Struct({ url: Schema.String, commentId: Schema.String }),
+    execute: ({ url, commentId }) =>
+      sql`INSERT INTO forge_comments (url, comment_id) VALUES (${url}, ${commentId})`
+  })
+
   const findLiveOfTarget = SqlSchema.findAll({
     Request: Schema.String,
     Result: SubscriptionRow,
@@ -113,13 +163,15 @@ export const makeEventRows = (
       id: Schema.String,
       subscriber: Schema.String,
       target: Schema.String,
+      itemUrl: Schema.NullOr(Schema.String),
       subscription: StoredSubscription,
       cursor: ChangeCursor
     }),
-    execute: ({ id, subscriber, target, subscription, cursor }) =>
+    execute: ({ id, subscriber, target, itemUrl, subscription, cursor }) =>
       sql`
-        INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
-        VALUES (${id}, ${subscriber}, ${target}, ${subscription}, ${cursor})
+        INSERT INTO subscriptions
+          (id, subscriber_key, target_key, item_url, subscription_json, cursor)
+        VALUES (${id}, ${subscriber}, ${target}, ${itemUrl}, ${subscription}, ${cursor})
       `
   })
 
@@ -258,14 +310,20 @@ export const makeEventRows = (
       },
       now
     )
-    yield* insertSubscription({ id: subscription.id, ...keys, subscription, cursor })
+    yield* insertSubscription({
+      id: subscription.id,
+      ...keys,
+      itemUrl: target.type === "forge_item" ? target.item.url : null,
+      subscription,
+      cursor
+    })
     return { subscription, cursor }
   })
 
   /** Ends a live subscription; one ended already is answered as it is. */
   const end = Effect.fnUntraced(function* (
     row: SubscriptionRow,
-    reason: "removed" | "session_closed",
+    reason: "removed" | "session_closed" | "checker",
     now: number
   ) {
     if (row.subscription.ended !== undefined) return row
@@ -275,6 +333,23 @@ export const makeEventRows = (
     )
     yield* updateSubscription({ id: subscription.id, endedAt: now, subscription, cursor })
     return { subscription, cursor }
+  })
+
+  /** Ends every live subscription of the session. */
+  const endAllOf = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    reason: "session_closed" | "checker",
+    now: number
+  ) {
+    const ended: Array<Subscription> = []
+    let cursor: number | null = null
+    for (const row of yield* findLiveOfSubscriber(subscriberKey(sessionId))) {
+      const live = yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
+      const done = yield* end(live, reason, now)
+      ended.push(done.subscription)
+      cursor = done.cursor
+    }
+    return { subscriptions: ended, cursor }
   })
 
   const recordEvent = Effect.fnUntraced(function* (
@@ -363,6 +438,7 @@ export const makeEventRows = (
     requireDecision,
     subscribe,
     end,
+    endAllOf,
     recordEvent,
     notify,
     setDelivery,
@@ -370,6 +446,17 @@ export const makeEventRows = (
     findSubscription: (id: SubscriptionId) => findSubscription(id),
     findEvent: (id: EventId) => findEvent(id),
     findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(subscriberKey(sessionId)),
-    findLiveOfTarget
+    findLiveOfItem,
+    findMetadata,
+    isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
+    recordClosure: (sessionId: SessionId, closedAt: number) =>
+      insertClosure({ sessionId, closedAt }),
+    isChecker: (sessionId: SessionId) => Effect.map(findChecker(sessionId), Option.isSome),
+    /** Whether the comment was recorded already; records it if not. */
+    firstSeenComment: Effect.fnUntraced(function* (url: string, commentId: string) {
+      if (Option.isSome(yield* findComment({ url, commentId }))) return false
+      yield* insertComment({ url, commentId })
+      return true
+    })
   }
 }

@@ -16,7 +16,7 @@ import {
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
 import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
-import { StoreError } from "./ManagerErrors.ts"
+import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
 import {
   Attachment,
@@ -164,7 +164,8 @@ const SessionRpcs = RpcGroup.make(
 const SubscriptionRpcs = RpcGroup.make(
   // Has the session follow a decision or a forge item in the workstream it is
   // in now. A target it follows already answers with that subscription and
-  // the cursor that made it. A checker session is never a subscriber.
+  // the cursor that made it. A checker session is never a subscriber, and a
+  // closed one never again (`SessionClosed`).
   Rpc.make("Subscribe", {
     payload: {
       sessionId: SessionId,
@@ -174,6 +175,7 @@ const SubscriptionRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([
       CheckerSubscriptionForbidden,
+      SessionClosed,
       SessionNotAttached,
       NotSessionWorkstream,
       InvalidDecisionReference,
