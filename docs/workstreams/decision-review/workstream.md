@@ -66,8 +66,8 @@ Recorded as the epic goes, for the operator's review at the end:
 - **The event element.** `SendEvent`, one `<kunkodo-event>` per prompt, escaped
   and never cut, its origin on the `user_message` (0014).
 - **The trust rule.** Part of Kunkodo's one guidance text with epic 3's
-  recording policy: for Claude only in the MCP server's instructions, for Codex
-  only in the developer message given when its driver starts a thread (0015).
+  recording policy, which each agent has from the start of its session; how it
+  gets there is in 0029 (0015).
 - **Client decision writes.** One pending action per review, field validation,
   and exact receipt recovery when the entry feed returns (0016).
 - **Inbox projection.** Checked turn intervals and session requests from the
@@ -104,6 +104,11 @@ Settled with the operator during the epic:
   and the grouping in 0005; approved in 0027: 0025.
 - **Source trust required** on a new externally informed decision, with
   "unverified" allowed; older records read as before: 0026.
+- **Kunkodo's guidance at the start of each session.** One text, the recording
+  policy with the trust rule, in each agent's own session instructions: Claude's
+  appended system prompt in every session, Codex's developer message when its
+  driver starts a thread; none in the MCP server's instructions. Supersedes
+  workstream-coordinator-core 0028, whose policy stands; approved in 0030: 0029.
 
 ## Steps
 
@@ -118,8 +123,8 @@ Settled with the operator during the epic:
    started when a turn that wrote decisions ends, the diff since the last
    checked turn and the session's tool calls, a read-only session in the same
    workstream, a `write_check` tool only checker sessions get); `SendEvent`, the
-   event's XML element, the trust rule in the MCP server's instructions, and the
-   event origin on prompts.
+   event's XML element, the trust rule in Kunkodo's guidance, and the event
+   origin on prompts.
 4. **Client layer:** reviewing several decisions in one action while each
    decision still knows a review of it is pending; writing and superseding a
    decision; the inbox; sending the event once a dispute or supersede is
@@ -168,9 +173,6 @@ Settled with the operator during the epic:
 - **An agent superseding a disputed decision with the checker off.** An
   unflagged replacement never reaches the inbox. The automatic review rule in
   0004 covers approved decisions.
-- **Claude without its MCP server.** If Kunkodo's MCP server fails to connect,
-  Claude receives events without the trust rule, which is only in the server's
-  instructions (0015). The connection notice already tells the engineer.
 
 ## Left to later epics
 

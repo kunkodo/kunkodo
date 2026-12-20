@@ -217,18 +217,22 @@ its client (client decision 0002). Settings come from `Config`
     `McpTokens.turnOf`; the Coordinator key is the agent's (`agent:`) or one
     made from the tool and the arguments (`writeKey`), so a repeat is written
     once in any turn (0028).
-  - The server's instructions are Kunkodo's one guidance text
-    (`kunkodoInstructions` in `src/AgentMcp.ts`): the recording policy (0028),
+  - The server has no instructions. Kunkodo's one guidance text
+    (`kunkodoInstructions` in `src/AgentMcp.ts`: the recording policy (0028),
     when to keep the record and not only how, what a checker does instead, and
-    the trust rule for events (`eventTrustRule`, decision-review 0015). Each
-    tool that writes repeats its trigger. Claude Code passes the instructions to
-    its model, and that is the only way Claude gets them: nothing is appended to
-    its system prompt. Codex 0.177.4 does not, so the Codex driver injects the
-    same text as a developer message before the first turn of a thread that its
-    process started, never on a resume, whose history keeps it; that is the only
-    way Codex gets them. `e2e/live/ServerInstructions.test.ts` checks which
-    agent passes them on: run it when an agent's CLI has a new version, and keep
-    the delivery in step with what it finds.
+    the trust rule for events, `eventTrustRule`, decision-review 0015) is in
+    each agent's own session instructions, the same way for both
+    (decision-review 0029). Each tool that writes repeats its trigger. The
+    Claude driver appends it to Claude Code's system prompt
+    (`systemPrompt.append`) in every process: a new session, a resumed one and a
+    checker, whose empty `settingSources` leave it, as it is an SDK option and
+    not a setting; Claude has it whether the server connects or not. The Codex
+    driver injects it as a developer message before the first turn of a thread
+    that its process started, never on a resume, whose history keeps it; a
+    checker's thread too. Neither gets it any other way. Codex 0.177.4 does not
+    pass a server's instructions on to its model, which is why they are not
+    used: `e2e/live/ServerInstructions.test.ts` checks which agent passes them
+    on; run it when an agent's CLI has a new version.
   - `get_session_workstream` says why a session is in none (`noWorkstream`):
     from its start outcome (`McpTokens.startOf`, 0016) and the Coordinator's
     `detachedAt`, a detach winning over the start.
@@ -279,7 +283,7 @@ its client (client decision 0002). Settings come from `Config`
     no check it leaves a notice. If it cannot be made, the checked session gets
     a notice. Later checks in the same session and workstream wait for the
     preceding checker to close. A restart watches open checkers again.
-- **Events** (`src/AgentEvents.ts`, decision-review 0006, 0014, 0015):
+- **Events** (`src/AgentEvents.ts`, decision-review 0006, 0014, 0015, 0029):
   `SendEvent` accepts the event as a prompt of its own, one `<kunkodo-event>`
   element, escaped and never cut, queued as prompts are. Its key counts among
   events only (`key_scope` in `prompts`). The `user_message` carries the event

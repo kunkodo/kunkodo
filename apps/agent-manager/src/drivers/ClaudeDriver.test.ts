@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
 import { ownId } from "./NativeIds.ts"
+import { eventTrustRule, kunkodoInstructions } from "../AgentMcp.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
 import { partialDeepStrictEqual } from "../test/PartialDeepStrictEqual.ts"
 
@@ -2134,9 +2135,29 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
     assert.strictEqual(sdk.options.strictMcpConfig, undefined)
     assert.strictEqual(sdk.options.settings, undefined)
     assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
-    // Kunkodo's guidance, the rule for events included, comes only from the
-    // MCP server's instructions: nothing is appended to the system prompt.
-    assert.deepStrictEqual(sdk.options.systemPrompt, { type: "preset", preset: "claude_code" })
+  }))
+
+// The system prompt Claude Code is given: its own, with Kunkodo's one guidance
+// text appended, which is the only way Claude gets it (decision-review 0029).
+const guided = { type: "preset", preset: "claude_code", append: kunkodoInstructions } as const
+
+test("gives every Claude session Kunkodo's guidance in its system prompt", (sdk, driver) =>
+  Effect.gen(function* () {
+    // The recording policy and the rule for events, in one text.
+    assert.include(kunkodoInstructions, eventTrustRule)
+    assert.include(kunkodoInstructions, "write_decision")
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
+    // A resumed one is given it again: the system prompt is not kept in the
+    // conversation.
+    yield* Effect.scoped(driver.open(resume))
+    assert.strictEqual(sdk.options.resume, "secret-id")
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
+    // A checker loads no settings, which leaves the system prompt: it is an
+    // option of the SDK's, not a setting.
+    yield* Effect.scoped(driver.open({ ...openOptions, checker: true }))
+    assert.deepStrictEqual(sdk.options.settingSources, [])
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
   }))
 
 test("runs a checker with the tools that read and Kunkodo's alone, and asks nobody", (sdk, driver) =>

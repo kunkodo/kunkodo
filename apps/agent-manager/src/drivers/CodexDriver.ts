@@ -880,12 +880,12 @@ const open = (cli: CodexCli) =>
       )
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
-    // Codex 0.177.4 does not pass the MCP server's instructions on to its
-    // model, so a thread that this process started gets them once, in its
-    // history, before its first turn (workstream-coordinator-core 0028). This
-    // is the only way Codex gets Kunkodo's guidance, the rule for events
-    // included: a resumed thread keeps it in its history (decision-review
-    // 0015). Decided by what was asked for: after a resume, whatever thread
+    // Codex 0.177.4 does not pass an MCP server's instructions on to its
+    // model, so a thread that this process started gets Kunkodo's guidance
+    // once, in its history, before its first turn (workstream-coordinator-core
+    // 0028). This is the only way Codex gets it, the rule for events included,
+    // as Claude gets it in its system prompt: a resumed thread keeps it in its
+    // history (decision-review 0029). Decided by what was asked for: after a resume, whatever thread
     // Codex answers with, nothing is added, also to a thread from before the
     // policy. The engineer's own developer instructions are left as they are.
     let instructed = Boolean(options.nativeSessionId)

@@ -426,7 +426,7 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
     yield* session.startTurn({ ...turn, context: "restarted" })
-    // The server's instructions, which Codex does not pass on, first; then
+    // Kunkodo's guidance, which Claude has in its system prompt, first; then
     // the notice. Both as the developer, never as the user.
     partialDeepStrictEqual(codex.sent("thread/inject_items"), [
       {

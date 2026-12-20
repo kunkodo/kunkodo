@@ -23,11 +23,12 @@ export const mcpPath = "/mcp"
  * Everything the agents are told about Kunkodo, in one text, the same for
  * both (decision-review 0015): when to keep the record, not only how
  * (workstream-coordinator-core 0028), what a checker session does instead,
- * and the trust rule for events. Claude gets it only as the MCP server's
- * instructions, which Claude Code passes on to its model. Codex 0.177.4 does
- * not, so its driver gives it only as a developer message in each thread that
- * it starts, which a resumed thread keeps in its history. The essential
- * trigger is in each tool that writes as well.
+ * and the trust rule for events. Each agent gets it in its session's own
+ * instructions, never in the MCP server's, which Codex 0.177.4 does not pass
+ * on (decision-review 0029): Claude in its appended system prompt, in every
+ * session it starts or resumes; Codex as a developer message in each thread
+ * that its driver starts, which a resumed thread keeps in its history. The
+ * essential trigger is in each tool that writes as well.
  */
 export const kunkodoInstructions = `Kunkodo keeps the shared record of how this work is built: workstreams, and the notes, reports and decisions in them. Read any workstream; write only to this session's.
 
