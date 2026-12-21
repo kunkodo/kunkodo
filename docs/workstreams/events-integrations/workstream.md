@@ -21,9 +21,11 @@ closes first; after this epic the Coordinator keeps subscriptions and records
 events, the Agent Manager delivers them itself from a cursor it keeps, and
 GitHub and Gitea changes to linked items arrive with their author's trust.
 
-Epic 5b, in its own workstream, follows on top of it, in a thread dispatched
-once 5a is finished: evidence on a decision, the stale status, pointer entries,
-Jira, and handoff entries if they stay.
+Epic 5b, in its own workstream
+([evidence-pointers-jira](../evidence-pointers-jira/workstream.md)), follows on
+top of it, in a thread dispatched once 5a is finished: evidence on a decision,
+the stale status, pointer entries and Jira. Its kickoff dropped handoff entries
+and the snapshot ref, and superseded 0001.
 
 The epic runs as the last ones did: the agent works through it without stopping
 for sign-off, records each decision as it makes it, and the operator reviews the
@@ -36,7 +38,8 @@ Settled at the start, and approved in 0006:
 
 - **Scope.** Subscriptions, events through the Coordinator, GitHub then Gitea,
   trust for outside authors, and the client's screens for them; 5b after, in its
-  own thread; finding dropped, handoff left to 5b's kickoff: 0001.
+  own thread; finding dropped, handoff left to 5b's kickoff: 0001, superseded by
+  evidence-pointers-jira 0001, which restates 5a's part.
 - **Subscriptions.** A session follows a decision or a forge item in its
   workstream; agents register through three MCP tools, the engineer on a
   session's behalf, the Agent Manager for each decision written; no notices for
@@ -179,13 +182,10 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 
 ## Left to later epics
 
-- **Epic 5b:** evidence on a decision (the commits, diff hunks and test runs of
-  the turn that wrote it, and a ref that keeps the checker's snapshots from
-  git's pruning); the stale status from that evidence; pointer entries for the
-  outside actions an agent took, from the tool log; Jira (0001). Its kickoff
-  records that handoff entries are dropped, as finding was: the design names
-  them without a purpose or a place in the app. The operator, on dropping them:
-  "Accepted."
+- **Epic 5b,** in
+  [evidence-pointers-jira](../evidence-pointers-jira/workstream.md): evidence on
+  a decision, the stale status, pointer entries and Jira. Its kickoff dropped
+  handoff entries and the snapshot ref (evidence-pointers-jira 0001).
 - **Epic 6:** a workflow run as a subscriber; what a workflow does with an
   event; writes to outside systems; gates satisfied by a vouched reply (0001,
   0002).

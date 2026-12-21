@@ -1,0 +1,107 @@
+---
+id: 01a29999-ba48-7d6c-ab4a-afb3e3ffed6e
+title: Evidence, stale, pointers and Jira
+stage: active
+epic: 5b # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../events-integrations/workstream.md
+  - ../decision-review/workstream.md
+  - ../workstream-coordinator-core/workstream.md
+  - ../client/workstream.md
+  - ../agent-manager-core/workstream.md
+sessions:
+  - id: 1ad5a161-9cf9-43e5-bae9-d39566d17e33
+    thread: "mcp:d71fdb1d-4b7b-41bb-b25a-56518c8cf884"
+---
+
+Epic 5b: a decision carries the evidence of the turn that wrote it, the engineer
+hears when approved work is upended, and an agent's outside actions are in the
+record (design doc, "Decisions and review" and "Integrations"), on epic 5a's
+events and integrations. Today a decision says what was chosen but not what the
+turn did; after this epic the Agent Manager records each such turn's commits,
+diff, test runs and transcript span, the checker judges whether a later turn
+upended an approved decision, the pull requests, pushes and comments an agent
+made are entries the session follows, and Jira issues join GitHub's and Gitea's.
+
+The epic runs as 5a did: the agent works through it without stopping for
+sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end. The work is pushed as it
+goes, in a draft pull request on top of 5a's, and the epic ends with the pull
+request ready for review, CI passing and the Chromatic build for the final
+commit finished with nothing broken. The records stay markdown in this folder.
+
+Settled at the start, and approved in 0006:
+
+- **Scope.** Evidence, then stale, pointer entries, Jira Cloud and the client;
+  no ref in the engineer's repository; the transcript span kept as evidence;
+  handoff entries dropped, as finding was; three leftovers from the backlogs.
+  Supersedes events-integrations 0001, restating 5a's part: 0001.
+- **Evidence.** A snapshot at the end of every turn with HEAD's commit; an
+  `evidence` entry per turn that wrote decisions, with its commits, capped diff,
+  test runs and transcript span, written by the Agent Manager: 0002.
+- **Stale.** The checker judges whether a turn that touched an approved
+  decision's files upended it; the status and a review reason from its verdict,
+  cleared by a person; a `decision_stale` event to followers; a notice to the
+  working agent in its next prompt: 0003.
+- **Pointer entries.** Pull requests and issues opened, pushes, comments and
+  merges, from shell calls and known MCP servers with one recogniser for both
+  agents; written by the Agent Manager; the item followed by the session: 0004.
+- **Jira.** Cloud, read only: a scoped API token and email per site through
+  Atlassian's gateway; `*.atlassian.net` and added sites recognised; one JQL
+  poll per site; trust by account id and Edit Issues: 0005.
+
+Recorded as the epic goes, for the operator's review at the end:
+
+## Steps
+
+1. **Records and housekeeping:** these records; decision-review's "Snapshots
+   that git prunes" closed and events-integrations' account of 5b pointed here;
+   the shared brief for the subagents; the draft pull request.
+2. **Protocol and store:** the `evidence` and `pointer` entry kinds and the
+   Agent Manager's calls to write them; the checker's stale verdicts in the
+   check entry; `stale` in `deriveDecisionStates`, `DecisionStatus` and the
+   review reasons, and the MCP tools' output; the `decision_stale` event routed
+   to followers; the items a decision or pointer links kept with its write and
+   followed from it; the Coordinator migration 0005.
+3. **Evidence in the Agent Manager,** for Claude and Codex: a snapshot at every
+   turn end with HEAD's commit, apart from the checker's setting; the commits,
+   capped diff, test runs and transcript span written as the turn's evidence;
+   the Agent Manager migration 0014; Codex's exit code in the checker's input.
+4. **Stale in the Agent Manager,** for Claude and Codex: the checker started for
+   a turn that touched an approved decision's files, given those decisions and
+   recording a verdict on each; the notice to the working agent in the session's
+   next prompt.
+5. **Pointer entries in the Agent Manager,** for Claude and Codex: the
+   recogniser over shell calls and known MCP servers, the entries written, and
+   the session following what it opened or commented on.
+6. **Jira in the Coordinator:** a provider that is not a forge (string account
+   ids, an email with the token, Basic auth, a cloudId); recognising Jira
+   addresses and added sites; the JQL poll and its events; trust from Edit
+   Issues; the response cache dropping items no longer polled; fakes and the
+   loopback origin for tests.
+7. **Client layer:** evidence, stale, pointer entries and Jira from the feeds;
+   the stale item in the inbox; adding a Jira site.
+8. **The UI:** the decision card's evidence; the stale status and what upended
+   it; the inbox's stale item; pointer entries in the log and the chat; Jira on
+   the Integrations page, in links and in event cards; a story for every state.
+9. **Finish:** live runs of evidence, a stale verdict, the notice and a pointer
+   entry for both agents; end-to-end tests against fake providers, Jira
+   included; a review of the whole branch; the pull request ready, CI passing
+   and the Chromatic build finished with nothing broken.
+
+Each service's version is raised once for the epic: the Agent Manager from 0.8.0
+to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
+
+## Backlog
+
+## Left to later epics
+
+- **Epic 6:** what a workflow does with an event; writes to outside systems,
+  Jira's included; gates an outside reply can satisfy (0001).
+- **Epic 7:** webhooks; routing events to another machine's Agent Manager; stale
+  found by another machine's sessions; a transcript span opened from another
+  machine (0001, 0002).
+- **Jira Data Center:** personal access tokens, `/rest/api/2`, sites under a
+  path (0005).
+- **An inline diff viewer** for a decision's evidence (0001).
+- **GitLab's merge requests,** recognised and read (events-integrations 0001).
