@@ -51,11 +51,13 @@ const review = (verdict: "approve" | "dispute", ...targets: [EntryId, ...Array<E
 const evidenceOf = (
   sessionId: SessionId,
   turn: number,
-  decisions: readonly [EntryId, ...Array<EntryId>]
+  decisions: ReadonlyArray<EntryId>,
+  lateDecisions: ReadonlyArray<EntryId> = []
 ): EvidenceEntryInput => ({
   type: "evidence",
   turn: { id: sessionId, turn },
   decisions,
+  lateDecisions,
   project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
   commits: [{ sha: "b".repeat(40), subject: "Store it" }],
   files: [
@@ -70,8 +72,7 @@ const evidenceOf = (
   diff: "diff --git a/src/Store.ts b/src/Store.ts\n",
   cut: false,
   tests: [{ command: "pnpm test", result: "passed", toolCallId: ToolCallId.make("call_1") }],
-  span: { fromCursor: 3, toCursor: 9 },
-  late: false
+  span: { fromCursor: 3, toCursor: 9 }
 })
 
 const upended = (decisionId: EntryId) =>
@@ -620,94 +621,121 @@ for (const [name, client] of dialects) {
       })
     )
 
-    it.effect("writes a session's evidence for its own decisions, through its own turn", () =>
-      Effect.gen(function* () {
-        const store = yield* WorkstreamStore
-        const sessionId = newSessionId()
-        const other = newSessionId()
-        const checker = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
-          title: "W"
-        })
-        const workstreamId = workstream.id
-        yield* store.attachSession(fresh(), other, workstreamId)
-        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
-        const decide = (session: SessionId, turn: number) =>
-          store.writeSessionEntry(newKey(), {
-            session: { id: session, turn },
-            agent: "Claude",
+    it.effect(
+      "writes a session's evidence for its turn's decisions, and late ones it says are",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const sessionId = newSessionId()
+          const other = newSessionId()
+          const checker = newSessionId()
+          const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
+            title: "W"
+          })
+          const workstreamId = workstream.id
+          yield* store.attachSession(fresh(), other, workstreamId)
+          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          const decide = (session: SessionId, turn: number) =>
+            store.writeSessionEntry(newKey(), {
+              session: { id: session, turn },
+              agent: "Claude",
+              workstreamId,
+              body: decision()
+            })
+          const { entry: own } = yield* decide(sessionId, 2)
+          // Written in turn 2 after its boundary was captured: turn 3's to cover.
+          const { entry: straggler } = yield* decide(sessionId, 2)
+          const { entry: next } = yield* decide(sessionId, 3)
+          const { entry: theirs } = yield* decide(other, 2)
+          const { entry: person } = yield* store.writeEntry(fresh(), {
             workstreamId,
+            author: engineer,
             body: decision()
           })
-        const { entry: own } = yield* decide(sessionId, 2)
-        const { entry: late } = yield* decide(sessionId, 3)
-        const { entry: theirs } = yield* decide(other, 2)
-        const { entry: person } = yield* store.writeEntry(fresh(), {
-          workstreamId,
-          author: engineer,
-          body: decision()
-        })
-        const write = (
-          body: EvidenceEntryInput,
-          session = { id: sessionId, turn: 2 },
-          into = workstreamId
-        ) =>
-          store.writeSessionEvidence(newKey(), {
-            session,
-            agent: "Claude",
-            workstreamId: into,
-            body
-          })
+          const write = (
+            body: EvidenceEntryInput,
+            session = { id: sessionId, turn: 3 },
+            into = workstreamId,
+            idempotencyKey = newKey()
+          ) =>
+            store.writeSessionEvidence(idempotencyKey, {
+              session,
+              agent: "Claude",
+              workstreamId: into,
+              body
+            })
+          const refused = (body: EvidenceEntryInput, entryId: EntryId) =>
+            Effect.gen(function* () {
+              assert.deepInclude(yield* Effect.flip(write(body)), {
+                _tag: "InvalidDecisionReference",
+                entryId,
+                problem: "outside_turn"
+              })
+            })
 
-        for (const { id: entryId } of [late, theirs, person]) {
+          // The turn's own decisions are of that turn only: an earlier one is
+          // late, and says so; a later one, another session's or a person's,
+          // never.
+          for (const { id: entryId } of [own, theirs, person]) {
+            yield* refused(evidenceOf(sessionId, 3, [next.id, entryId]), entryId)
+          }
+          yield* refused(evidenceOf(sessionId, 2, [own.id, next.id]), next.id)
+          // A late one is of an earlier turn.
+          for (const { id: entryId } of [next, theirs, person]) {
+            yield* refused(evidenceOf(sessionId, 3, [next.id], [entryId]), entryId)
+          }
+          // Another session's turn, or one after the turn it is written in.
+          for (const body of [
+            evidenceOf(other, 2, [theirs.id]),
+            evidenceOf(sessionId, 4, [], [own.id])
+          ]) {
+            assert.deepInclude(yield* Effect.flip(write(body)), {
+              _tag: "NotSessionTurn",
+              sessionId,
+              turn: body.turn
+            })
+          }
           assert.deepInclude(
-            yield* Effect.flip(write(evidenceOf(sessionId, 2, [own.id, entryId]))),
-            {
-              _tag: "InvalidDecisionReference",
-              entryId,
-              problem: "outside_turn"
-            }
+            yield* Effect.flip(write(evidenceOf(checker, 1, [own.id]), { id: checker, turn: 1 })),
+            { _tag: "CheckerWriteForbidden", sessionId: checker }
           )
-        }
-        // Another session's turn, or one after the turn it is written in.
-        for (const body of [
-          evidenceOf(other, 2, [theirs.id]),
-          evidenceOf(sessionId, 3, [own.id])
-        ]) {
-          assert.deepInclude(yield* Effect.flip(write(body)), {
-            _tag: "NotSessionTurn",
-            sessionId,
-            turn: body.turn
-          })
-        }
-        assert.deepInclude(
-          yield* Effect.flip(write(evidenceOf(checker, 1, [own.id]), { id: checker, turn: 1 })),
-          { _tag: "CheckerWriteForbidden", sessionId: checker }
-        )
-        const elsewhere = (yield* store.createWorkstream(fresh(), { title: "X" })).workstream.id
-        assert.deepInclude(
-          yield* Effect.flip(write(evidenceOf(sessionId, 2, [own.id]), undefined, elsewhere)),
-          { _tag: "NotSessionWorkstream", current: workstreamId }
-        )
-        const before = (yield* allChanges).headCursor
+          const elsewhere = (yield* store.createWorkstream(fresh(), { title: "X" })).workstream.id
+          assert.deepInclude(
+            yield* Effect.flip(write(evidenceOf(sessionId, 3, [next.id]), undefined, elsewhere)),
+            { _tag: "NotSessionWorkstream", current: workstreamId }
+          )
+          const before = (yield* allChanges).headCursor
 
-        const body = evidenceOf(sessionId, 2, [own.id])
-        const written = yield* write(body)
-        assert.strictEqual(written.cursor, before + 1)
-        assert.deepStrictEqual(written.entry.author, { type: "agent", name: "Claude" })
-        assert.deepStrictEqual(written.entry.session, { id: sessionId, turn: 2 })
-        assert.deepStrictEqual(written.entry.body, body)
-        // Late: the next boundary's evidence covers a decision of the turn before.
-        const next = yield* write(
-          { ...evidenceOf(sessionId, 3, [late.id, own.id]), late: true },
-          { id: sessionId, turn: 3 }
-        )
-        assert.deepInclude(next.entry.body, { type: "evidence", late: true })
-        const entries = yield* store.listEntries(workstreamId)
-        assert.deepStrictEqual(entries.slice(-2), [written.entry, next.entry])
-        // Evidence changes no decision's state.
-        assert.strictEqual(deriveDecisionStates(entries).get(own.id)?.status, "declared")
-      })
+          const body = evidenceOf(sessionId, 2, [own.id])
+          const written = yield* write(body, { id: sessionId, turn: 2 })
+          assert.strictEqual(written.cursor, before + 1)
+          assert.deepStrictEqual(written.entry.author, { type: "agent", name: "Claude" })
+          assert.deepStrictEqual(written.entry.session, { id: sessionId, turn: 2 })
+          assert.deepStrictEqual(written.entry.body, body)
+          // The next boundary covers its own decision and, apart, the late one.
+          const late = yield* write(evidenceOf(sessionId, 3, [next.id], [straggler.id]))
+          assert.deepInclude(late.entry.body, {
+            decisions: [next.id],
+            lateDecisions: [straggler.id]
+          })
+          // A boundary with more decisions than one entry holds is written in
+          // parts, each with its own key; a repeat of a part's key is that part.
+          const partKey = newKey()
+          const part = yield* write(
+            evidenceOf(sessionId, 3, [], [own.id]),
+            undefined,
+            undefined,
+            partKey
+          )
+          assert.deepStrictEqual(
+            yield* write(evidenceOf(sessionId, 3, [], [own.id]), undefined, undefined, partKey),
+            part
+          )
+          const entries = yield* store.listEntries(workstreamId)
+          assert.deepStrictEqual(entries.slice(-3), [written.entry, late.entry, part.entry])
+          // Evidence changes no decision's state.
+          assert.strictEqual(deriveDecisionStates(entries).get(own.id)?.status, "declared")
+        })
     )
 
     it.effect("takes stale verdicts only on approved decisions that are not stale yet", () =>
@@ -801,6 +829,72 @@ for (const [name, client] of dialects) {
           body: review("approve", approved.id)
         })
         yield* check(4, [upended(approved.id)])
+
+        // A turn upends only what came before it: never a decision its own
+        // session wrote in that turn or a later one, approved or not.
+        const ownLater = (yield* store.writeSessionEntry(newKey(), {
+          session: { id: reporter, turn: 5 },
+          agent: "Codex",
+          workstreamId,
+          body: decision()
+        })).entry
+        yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: review("approve", ownLater.id)
+        })
+        for (const turn of [5, 4]) {
+          assert.deepInclude(yield* Effect.flip(check(turn, [upended(ownLater.id)])), {
+            _tag: "InvalidDecisionReference",
+            entryId: ownLater.id,
+            problem: "not_before_checked_turn"
+          })
+        }
+        yield* check(6, [upended(ownLater.id)])
+      })
+    )
+
+    it.effect("refuses a verdict when an entry a status rests on cannot be read", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sql = yield* SqlClient.SqlClient
+        const reporter = newSessionId()
+        const checker = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          title: "W"
+        })
+        const workstreamId = workstream.id
+        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+        const approved = (yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: decision()
+        })).entry
+        // A review row that no longer reads, as a dispute might have been.
+        const cursor = (yield* allChanges).headCursor + 1
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${cursor}, 1, '{}')`
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES ('01a27717-87aa-7000-8000-0000000000ff', ${workstreamId}, 'review', ${cursor},
+                  '{"not":"an entry"}')
+        `
+        const before = (yield* store.listEntries(workstreamId)).length
+        const error = yield* Effect.flip(
+          store.writeSessionCheck(newKey(), {
+            session: { id: checker, turn: 1 },
+            workstreamId,
+            agent: "Claude",
+            body: {
+              type: "check",
+              checkedTurn: { id: reporter, turn: 2 },
+              results: [],
+              stale: [upended(approved.id)],
+              undeclared: ""
+            }
+          })
+        )
+        assert.strictEqual(error._tag, "StoreError")
+        assert.strictEqual((yield* store.listEntries(workstreamId)).length, before)
       })
     )
 

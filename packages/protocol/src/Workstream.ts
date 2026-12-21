@@ -463,6 +463,27 @@ const totalHunks = Schema.makeFilter(
     }
 )
 
+// At least one decision, each once, and at most `maxListLength` in all: a
+// boundary with more is written as several entries, each complete but for
+// its decisions (0007).
+const evidenceDecisions = Schema.makeFilter(
+  ({
+    decisions,
+    lateDecisions
+  }: {
+    readonly decisions: ReadonlyArray<EntryId>
+    readonly lateDecisions: ReadonlyArray<EntryId>
+  }) => {
+    const all = [...decisions, ...lateDecisions]
+    if (all.length === 0) return { path: ["decisions"], issue: "Expected at least one decision" }
+    if (all.length > maxListLength)
+      return { path: ["decisions"], issue: `Expected at most ${maxListLength} decisions in all` }
+    return new Set(all).size === all.length
+      ? undefined
+      : { path: ["lateDecisions"], issue: "Expected a decision in only one list" }
+  }
+)
+
 const evidence = <Status extends Schema.Top, Result extends Schema.Top>(
   status: Status,
   result: Result
@@ -471,8 +492,14 @@ const evidence = <Status extends Schema.Top, Result extends Schema.Top>(
     type: Schema.Literal("evidence"),
     /** The turn it covers: the session's, as the entry's `session` names it. */
     turn: EntrySession,
-    /** The decisions it is evidence for: the session's, written by that turn. */
-    decisions: Schema.NonEmptyArray(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
+    /** The decisions the session wrote in that turn that it is evidence for. */
+    decisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
+    /**
+     * Decisions the session wrote in an earlier turn, after that turn's
+     * boundary was captured (decision-review 0028): this boundary is their
+     * evidence, and says so.
+     */
+    lateDecisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
     /**
      * The Agent Manager's project the session works in, so that the files of
      * two entries are compared only within one repository.
@@ -486,19 +513,20 @@ const evidence = <Status extends Schema.Top, Result extends Schema.Top>(
     /** Whether the patch, the files, their hunks or the commits were cut to their bounds. */
     cut: Schema.Boolean,
     tests: Schema.Array(testRun(result)).check(Schema.isMaxLength(maxEvidenceTests)),
-    span: TranscriptSpan,
-    /** Evidence of a later boundary than the turn its decisions were written in (0028). */
-    late: Schema.Boolean
+    span: TranscriptSpan
   })
 
 /** Evidence as it is read: a file's change and a test's result are open. */
-const Evidence = evidence(openEnum(knownFileChanges), openEnum(knownTestResults)).check(totalHunks)
+const Evidence = evidence(openEnum(knownFileChanges), openEnum(knownTestResults)).check(
+  totalHunks,
+  evidenceDecisions
+)
 
 /** Evidence as the Agent Manager writes it, through its dedicated call. Closed. */
 export const EvidenceEntryInput = evidence(
   Schema.Literals(knownFileChanges),
   Schema.Literals(knownTestResults)
-).check(totalHunks)
+).check(totalHunks, evidenceDecisions)
 export type EvidenceEntryInput = typeof EvidenceEntryInput.Type
 
 // Pointer entries (evidence-pointers-jira 0004): an outside action the

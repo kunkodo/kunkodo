@@ -1118,10 +1118,36 @@ for (const [name, client] of dialects) {
           _tag: "CheckerWriteForbidden"
         })
 
+        // A caller that leaves the item out, as the RPC's decoding would
+        // fill it: the store reads it from the target all the same.
+        const direct = newSessionId()
+        yield* store.attachSession(fresh(), direct, workstreamId)
+        const bare = yield* store.writeSessionPointer(key(), {
+          session: { id: direct, turn: 2 },
+          agent: "Claude",
+          workstreamId,
+          body: {
+            type: "pointer",
+            turn: { id: direct, turn: 2 },
+            action: "issue_opened",
+            link: { kind: "issue", target: `${issueAt(9)}#top` },
+            toolCallId: ToolCallId.make("call_4")
+          }
+        })
+        assert.deepInclude(bare.entry.body, {
+          link: {
+            kind: "issue",
+            target: `${issueAt(9)}#top`,
+            forge: { provider: "github", repo: "kunkodo/kunkodo", number: 9 }
+          }
+        })
+        yield* events.endSessionSubscriptions(key(), direct)
+
         // Each pointer's item is polled, followed or not.
         yield* events.unsubscribe(fresh(), following!.id)
         assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
           issueAt(7),
+          issueAt(9),
           pullRequest
         ])
       })

@@ -80,6 +80,7 @@ const evidence = {
   type: "evidence",
   turn: { id: sessionId, turn: 3 },
   decisions: [otherId],
+  lateDecisions: [entryId],
   project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
   commits: [{ sha: "a".repeat(40), subject: "Add the store" }],
   files: [
@@ -106,8 +107,7 @@ const evidence = {
     { command: "pnpm test", result: "passed", toolCallId: ToolCallId.make("call_1") },
     { command: "pytest -x", result: "unknown", toolCallId: ToolCallId.make("toolu_2") }
   ],
-  span: { fromCursor: 10, toCursor: 42 },
-  late: false
+  span: { fromCursor: 10, toCursor: 42 }
 } as const
 
 const pointer = {
@@ -128,6 +128,11 @@ const writePointer = (action: string, kind: string | undefined, target: string) 
     action,
     link: { ...(kind === undefined ? {} : { kind }), target }
   })
+
+const entryIds = (from: number, count: number) =>
+  Array.from({ length: count }, (_, n) =>
+    EntryId.make(`01a27717-87aa-7000-8000-${String(from + n).padStart(12, "0")}`)
+  )
 
 const many = <T>(count: number, item: T) => Array.from({ length: count }, () => item)
 
@@ -540,9 +545,20 @@ describe("Workstream schemas", () => {
         diff: "x".repeat(maxEvidenceDiffLength),
         cut: true
       })
+      // The turn's own decisions or late ones, as long as there is one.
+      yield* assertRoundTrip(EvidenceEntryInput, { ...evidence, lateDecisions: [] })
+      yield* assertRoundTrip(EvidenceEntryInput, { ...evidence, decisions: [] })
+      yield* assertRoundTrip(EvidenceEntryInput, {
+        ...evidence,
+        decisions: entryIds(0, 60),
+        lateDecisions: entryIds(60, 40)
+      })
       for (const body of [
-        { ...evidence, decisions: [] },
+        { ...evidence, decisions: [], lateDecisions: [] },
         { ...evidence, decisions: [otherId, otherId] },
+        { ...evidence, lateDecisions: [otherId] },
+        // At most 100 in all: a boundary with more is written in parts.
+        { ...evidence, decisions: entryIds(0, 60), lateDecisions: entryIds(60, 41) },
         { ...evidence, turn: { id: sessionId, turn: 0 } },
         { ...evidence, project: "not-a-project" },
         { ...evidence, commits: [{ sha: "abc1234", subject: "Short sha" }] },

@@ -20,9 +20,12 @@ export class InvalidDecisionSourceTrust extends Schema.TaggedError<
 /**
  * A reference in a review, supersede, check or evidence is not a decision of
  * the same workstream that is already in the log, or not one it may name:
- * a check's result names one outside the checked session or turn, evidence
- * one outside its session or turn (`outside_turn`), and a stale verdict one
- * that is not approved (`not_approved`) or already stale (`stale`).
+ * a check's result names one outside the checked session or turn; evidence
+ * one that is not the session's, or not of its turn, or for a late one not
+ * of an earlier turn (`outside_turn`); and a stale verdict one that is not
+ * approved (`not_approved`), already stale (`stale`), or written by the
+ * checked session in the checked turn or after it, which cannot have upended
+ * it (`not_before_checked_turn`).
  */
 export class InvalidDecisionReference extends Schema.TaggedError<
   InvalidDecisionReference,
@@ -34,6 +37,7 @@ export class InvalidDecisionReference extends Schema.TaggedError<
     "not_a_decision",
     "other_workstream",
     "outside_checked_turn",
+    "not_before_checked_turn",
     "outside_turn",
     "not_approved",
     "stale"

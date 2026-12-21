@@ -25,7 +25,7 @@ import {
   NotSessionTurn,
   NotSessionWorkstream,
   type PersonEntryInput,
-  type PointerEntryInput,
+  PointerEntryInput,
   ReviewConflict,
   SessionAlreadyAttached,
   SessionId,
@@ -375,6 +375,19 @@ export class WorkstreamStore extends Context.Service<
           `
       })
 
+      // What a decision's status rests on (`deriveDecisionStates`), in log
+      // order; unread, so that the caller decides what a bad row means.
+      const findStatusEntries = SqlSchema.findAll({
+        Request: WorkstreamId,
+        Result: Schema.Unknown,
+        execute: (workstreamId) =>
+          sql`
+            SELECT id, entry_json AS entry FROM entries
+            WHERE workstream_id = ${workstreamId} AND kind IN ('decision', 'review', 'check')
+            ORDER BY cursor
+          `
+      })
+
       const findReviewsAfter = SqlSchema.findAll({
         Request: Schema.Struct({ workstreamId: WorkstreamId, after: Schema.Number }),
         Result: Schema.Unknown,
@@ -550,12 +563,14 @@ export class WorkstreamStore extends Context.Service<
       })
 
       // A decision of this workstream, already in the log, for each id; with
-      // `within`, one its session wrote by that turn, or the problem given.
+      // `within`, one that session wrote in a turn it takes, or the problem
+      // given.
       const checkReferences = Effect.fnUntraced(function* (
         workstreamId: WorkstreamId,
         entryIds: ReadonlyArray<EntryId>,
         within?: {
-          readonly turn: EntrySession
+          readonly sessionId: SessionId
+          readonly takes: (turn: number) => boolean
           readonly problem: "outside_checked_turn" | "outside_turn"
         }
       ) {
@@ -572,8 +587,8 @@ export class WorkstreamStore extends Context.Service<
                 : row.workstreamId !== workstreamId
                   ? "other_workstream"
                   : within !== undefined &&
-                      (row.entry.session?.id !== within.turn.id ||
-                        row.entry.session.turn > within.turn.turn)
+                      (row.entry.session?.id !== within.sessionId ||
+                        !within.takes(row.entry.session.turn))
                     ? within.problem
                     : undefined
           if (problem !== undefined) {
@@ -582,10 +597,12 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      // A stale verdict names an approved decision that is not stale yet,
-      // as the log has it now, in this write's transaction (0003).
+      // A stale verdict names a decision that the checked turn could have
+      // upended, written before it, and that is approved and not stale yet,
+      // as the log has it now, in this write's transaction (0003, 0008).
       const checkVerdicts = Effect.fnUntraced(function* (
         workstreamId: WorkstreamId,
+        checkedTurn: EntrySession,
         verdicts: ReadonlyArray<{ readonly decisionId: EntryId }>
       ) {
         if (verdicts.length === 0) return
@@ -593,10 +610,24 @@ export class WorkstreamStore extends Context.Service<
           workstreamId,
           verdicts.map(({ decisionId }) => decisionId)
         )
-        const rows = yield* findEntries(workstreamId)
-        const entries = (yield* readableRows("Entry", EntryRow)(rows)).map(({ entry }) => entry)
+        // Every entry a status rests on, read whole: one that cannot be read
+        // fails the write rather than being passed over, which could hide a
+        // dispute. Evidence and the other kinds are not read.
+        const rows = yield* findStatusEntries(workstreamId)
+        const entries = (yield* Schema.decodeUnknownEffect(Schema.Array(EntryRow))(rows)).map(
+          ({ entry }) => entry
+        )
         const states = deriveDecisionStates(entries)
+        const written = new Map(entries.map((entry) => [entry.id, entry.session]))
         for (const { decisionId: entryId } of verdicts) {
+          const session = written.get(entryId)
+          // A turn upends only what came before it.
+          if (session?.id === checkedTurn.id && session.turn >= checkedTurn.turn) {
+            return yield* new InvalidDecisionReference({
+              entryId,
+              problem: "not_before_checked_turn"
+            })
+          }
           const status = states.get(entryId)?.status
           if (status === "approved") continue
           return yield* new InvalidDecisionReference({
@@ -621,16 +652,29 @@ export class WorkstreamStore extends Context.Service<
         }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
         if (body.type === "check") {
+          const { checkedTurn } = body
           yield* checkReferences(
             entry.workstreamId,
             body.results.map(({ decisionId }) => decisionId),
-            { turn: body.checkedTurn, problem: "outside_checked_turn" }
+            {
+              sessionId: checkedTurn.id,
+              takes: (turn) => turn <= checkedTurn.turn,
+              problem: "outside_checked_turn"
+            }
           )
-          yield* checkVerdicts(entry.workstreamId, body.stale ?? [])
+          yield* checkVerdicts(entry.workstreamId, checkedTurn, body.stale ?? [])
         }
         if (body.type === "evidence") {
+          const { turn: covered } = body
+          // The turn's own decisions, and late ones of an earlier turn (0007).
           yield* checkReferences(entry.workstreamId, body.decisions, {
-            turn: body.turn,
+            sessionId: covered.id,
+            takes: (turn) => turn === covered.turn,
+            problem: "outside_turn"
+          })
+          yield* checkReferences(entry.workstreamId, body.lateDecisions, {
+            sessionId: covered.id,
+            takes: (turn) => turn < covered.turn,
             problem: "outside_turn"
           })
         }
@@ -970,12 +1014,19 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEvidence")))
 
-      const writeSessionPointer = (key: IdempotencyKey, entry: SessionEntry<PointerEntryInput>) =>
+      const writeSessionPointer = (key: IdempotencyKey, input: SessionEntry<PointerEntryInput>) =>
         keyed(
           "WriteSessionPointer",
           WrittenEntry,
-          { scope: { session: entry.session.id }, key },
+          { scope: { session: input.session.id }, key },
           Effect.gen(function* () {
+            // Through the input's schema, as the RPC decodes it, whoever
+            // calls: its forge item is read from the target here, never
+            // taken from the caller, and everything after uses this body.
+            const body = yield* Schema.decodeEffect(PointerEntryInput)(
+              yield* Schema.encodeEffect(PointerEntryInput)(input.body)
+            )
+            const entry = { ...input, body }
             yield* requireManagerWrite(entry)
             // A pointer names no decision.
             const written = yield* appendEntry(authored(entry)).pipe(
@@ -983,7 +1034,7 @@ export class WorkstreamStore extends Context.Service<
             )
             // A closed session follows nothing again (events-integrations 0007).
             if (yield* events.isClosed(entry.session.id)) return written
-            const item = forgeItemRefOf(entry.body.link.target)
+            const item = forgeItemRefOf(body.link.target)
             // The input's schema takes only a forge item's address.
             if (item === undefined)
               return yield* Effect.die(new Error("Not a forge item's address"))

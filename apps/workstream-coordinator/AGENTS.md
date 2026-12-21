@@ -85,13 +85,17 @@ both groups. An authenticated client can ask the process to stop with
 - **Evidence, stale and pointers** (evidence-pointers-jira 0002–0004).
   `WriteSessionEvidence` and `WriteSessionPointer` take what the Agent Manager
   records of an ordinary session's turn, never a checker's: its turn must be the
-  session's own and not after the stamp's (`NotSessionTurn`), and evidence names
-  the session's decisions in that workstream through that turn (`outside_turn`).
-  A pointer has the session follow its item in the same transaction, unless the
-  session closed. A check's stale verdicts name approved decisions that are not
-  stale (`not_approved`, `stale`), read from the workstream's entries in the
-  write's transaction; each `upended` one records a `decision_stale` event for
-  every live follower of the decision.
+  session's own and not after the stamp's (`NotSessionTurn`); evidence's
+  `decisions` are the session's of exactly that turn and its `lateDecisions` the
+  session's of an earlier one (`outside_turn`). A pointer goes through
+  `PointerEntryInput` in the store, so its item is read from the target whoever
+  calls, and the session follows it in the same transaction, unless the session
+  closed. A check's stale verdicts name approved decisions that are not stale
+  (`not_approved`, `stale`) and that the checked session did not write in the
+  checked turn or after it (`not_before_checked_turn`), read from the
+  workstream's decisions, reviews and checks, decoded strictly, in the write's
+  transaction; each `upended` one records a `decision_stale` event for every
+  live follower of the decision.
 - **What is polled is kept with the write** (migration `0005_linked_items`). The
   forge items a decision or a pointer links go into `linked_items`, and the
   decisions a later one supersedes into `superseded_decisions`, in the entry's

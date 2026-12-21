@@ -253,14 +253,14 @@ describe("Coordinator RPC handlers", () => {
         type: "evidence",
         turn: session,
         decisions: [decision.entry.id],
+        lateDecisions: [],
         project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
         commits: [],
         files: [],
         diff: "",
         cut: false,
         tests: [{ command: "pnpm test", result: "failed", toolCallId: ToolCallId.make("c1") }],
-        span: { fromCursor: 1, toCursor: 4 },
-        late: false
+        span: { fromCursor: 1, toCursor: 4 }
       } as const
       const evidence = yield* manager.WriteSessionEvidence({
         session,
