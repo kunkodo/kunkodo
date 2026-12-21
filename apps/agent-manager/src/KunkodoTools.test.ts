@@ -109,6 +109,11 @@ const client = (
           decisionWrites.push(interval)
         }),
       recordTurn: () => Effect.die("not used"),
+      duePointers: Effect.die("not used"),
+      pointersChanged: Latch.makeUnsafe(),
+      bindPointers: () => Effect.die("not used"),
+      advancePointers: () => Effect.die("not used"),
+      clearPointers: () => Effect.die("not used"),
       nextPending: Effect.die("not used"),
       duePending: Effect.die("not used"),
       dueEvidence: Effect.die("not used"),

@@ -81,6 +81,11 @@ Recorded as the epic goes, for the operator's review at the end:
   answer; one `kunkodo-touched-decision` element per decision; dropped once the
   agent has the prompt; no event and no trust: 0011.
 
+- **Capture and delivery of pointers.** Recognised shell actions and GitHub MCP
+  writes, with shared parsing for both agents. The actions and their order are
+  kept at the boundary; delivery checks the attachment and retries each session
+  alone (migration 0016): 0012.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; decision-review's "Snapshots
@@ -163,3 +168,11 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   path (0005).
 - **An inline diff viewer** for a decision's evidence (0001).
 - **GitLab's merge requests,** recognised and read (events-integrations 0001).
+
+- **Atlassian MCP pointer actions.** Recognise `createJiraIssue` and
+  `addCommentToJiraIssue` once step 6 can store Jira links (0012).
+- **More pointer sources.** Attribute individual shell actions in command lists,
+  pipelines and background tasks. Resolve silent actions that name only a
+  number, and pushes whose output has no commit range, such as new branches and
+  porcelain output. Cover other MCP aliases and GraphQL mutations when their
+  result shapes can identify the item (0012).

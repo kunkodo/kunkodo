@@ -14,6 +14,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Latch, Layer, Option, RcMap, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { PointerAction } from "./PointerActions.ts"
 import { ownTransaction } from "./SessionLog.ts"
 import { type StaleTouch, TouchKey } from "./StaleOverlap.ts"
 import { storeFailures } from "./StoreFailure.ts"
@@ -56,6 +57,15 @@ export type PendingEvidence = typeof PendingEvidence.Type
 /** A session's turn boundary. */
 export const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
 export type SessionTurn = typeof SessionTurn.Type
+
+const PendingPointers = Schema.Struct({
+  ...SessionTurn.fields,
+  capturedAt: Timestamp,
+  workstreamId: Schema.NullOr(WorkstreamId),
+  actions: Schema.fromJsonString(Schema.NonEmptyArray(PointerAction)),
+  next: Schema.Natural
+})
+export type PendingPointers = typeof PendingPointers.Type
 
 /**
  * A turn due for a check, and whether it has decision writes of its own, or
@@ -156,7 +166,8 @@ export class CheckerStore extends Context.Service<
       turn: number,
       snapshot: Snapshot,
       check?: boolean,
-      changed?: ReadonlySet<string>
+      changed?: ReadonlySet<string>,
+      pointers?: readonly PointerAction[]
     ): Effect.Effect<void, StoreError>
     /**
      * The checks due now, each session's first, oldest turn first: a turn
@@ -172,6 +183,11 @@ export class CheckerStore extends Context.Service<
     /** The first of it, if there is any. */
     readonly nextEvidence: Effect.Effect<Option.Option<PendingEvidence>, StoreError>
     readonly evidenceChanged: Latch.Latch
+    readonly duePointers: Effect.Effect<ReadonlyArray<PendingPointers>, StoreError>
+    readonly pointersChanged: Latch.Latch
+    bindPointers(turn: SessionTurn, workstreamId: WorkstreamId): Effect.Effect<void, StoreError>
+    advancePointers(turn: SessionTurn): Effect.Effect<void, StoreError>
+    clearPointers(turn: SessionTurn): Effect.Effect<void, StoreError>
     /** A null payload reserves the one rebuild after a definite refusal. */
     saveEvidence(
       interval: CheckedInterval,
@@ -215,6 +231,7 @@ export class CheckerStore extends Context.Service<
       const committed = ownTransaction(sql)
       const pendingChanged = yield* Latch.make()
       const evidenceChanged = yield* Latch.make()
+      const pointersChanged = yield* Latch.make()
       const writes = yield* RcMap.make({ lookup: (_id: SessionId) => Semaphore.make(1) })
       const withDecisionWrites = <A, E, R>(sessionId: SessionId, effect: Effect.Effect<A, E, R>) =>
         Effect.gen(function* () {
@@ -298,6 +315,51 @@ export class CheckerStore extends Context.Service<
             ON CONFLICT (session_id, turn, workstream_id)
             DO UPDATE SET late = MAX(late, excluded.late)
           `
+      })
+
+      const insertPointers = SqlSchema.void({
+        Request: Schema.Struct({
+          ...SessionTurn.fields,
+          capturedAt: PendingPointers.fields.capturedAt,
+          actions: PendingPointers.fields.actions
+        }),
+        execute: ({ sessionId, turn, capturedAt, actions }) => sql`
+          INSERT INTO pointer_pending (session_id, turn, captured_at, actions)
+          VALUES (${sessionId}, ${turn}, ${capturedAt}, ${actions})
+        `
+      })
+      const findPointers = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: PendingPointers,
+        execute: () => sql`
+          SELECT p.session_id AS "sessionId", p.turn, p.captured_at AS "capturedAt",
+                 p.workstream_id AS "workstreamId", p.actions, p.next
+          FROM pointer_pending p
+          WHERE p.turn = (
+            SELECT MIN(turn) FROM pointer_pending WHERE session_id = p.session_id
+          )
+          ORDER BY p.captured_at, p.session_id
+        `
+      })
+      const bindPointers = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          UPDATE pointer_pending SET workstream_id = ${workstreamId}
+          WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const advancePointers = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          UPDATE pointer_pending SET next = next + 1
+          WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const deletePointers = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          DELETE FROM pointer_pending WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
       })
 
       const findEvidence = SqlSchema.findAll({
@@ -700,9 +762,18 @@ export class CheckerStore extends Context.Service<
           turn: number,
           atEnd: Snapshot,
           check = true,
-          changed: ReadonlySet<string> = new Set()
+          changed: ReadonlySet<string> = new Set(),
+          pointers: readonly PointerAction[] = []
         ) {
           if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd))) return
+          const [first, ...remaining] = pointers
+          if (first !== undefined)
+            yield* insertPointers({
+              sessionId,
+              turn,
+              capturedAt: yield* Clock.currentTimeMillis,
+              actions: [first, ...remaining]
+            })
           if (check) yield* markPending({ sessionId, turn })
           yield* deleteTurn({ sessionId, turn })
           if (check) yield* insertDueOfJudging({ sessionId, turn })
@@ -718,6 +789,7 @@ export class CheckerStore extends Context.Service<
         committed,
         Effect.andThen(pendingChanged.open),
         Effect.andThen(evidenceChanged.open),
+        Effect.andThen(Effect.asVoid(pointersChanged.open)),
         Effect.catchTags(storeFailures("CheckerStore.recordTurn"))
       )
 
@@ -812,6 +884,20 @@ export class CheckerStore extends Context.Service<
         dueEvidence,
         nextEvidence: dueEvidence.pipe(Effect.map((due) => Option.fromNullishOr(due[0]))),
         evidenceChanged,
+        duePointers: findPointers(undefined).pipe(
+          Effect.catchTags(storeFailures("CheckerStore.duePointers"))
+        ),
+        pointersChanged,
+        bindPointers: (turn, workstreamId) =>
+          bindPointers({ ...turn, workstreamId }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.bindPointers"))
+          ),
+        advancePointers: (turn) =>
+          advancePointers(turn).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.advancePointers"))
+          ),
+        clearPointers: (turn) =>
+          deletePointers(turn).pipe(Effect.catchTags(storeFailures("CheckerStore.clearPointers"))),
         saveEvidence: (interval, payload) =>
           updateEvidence({ ...interval, payload }).pipe(
             Effect.catchTags(storeFailures("CheckerStore.saveEvidence"))

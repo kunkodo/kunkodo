@@ -68,6 +68,7 @@ import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { pointersBetween } from "./Pointers.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -452,6 +453,7 @@ export class SessionManager extends Context.Service<
                   : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
               // The checker's setting at this boundary decides its check.
               const { enabled } = yield* checkerStore.settings
+              const pointers = yield* pointersBetween(log, sessionId, turn, logCursor)
               yield* checkerStore.recordTurn(
                 sessionId,
                 turn,
@@ -461,7 +463,8 @@ export class SessionManager extends Context.Service<
                   logCursor
                 },
                 enabled,
-                changed
+                changed,
+                pointers
               )
             })
           )

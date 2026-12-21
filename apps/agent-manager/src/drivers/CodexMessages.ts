@@ -41,7 +41,13 @@ const Item = Schema.Union([
     tool: Schema.String,
     status: Schema.String,
     arguments: Schema.Json,
-    result: maybe(Schema.Struct({ content: Schema.Array(Schema.Json) })),
+    result: maybe(
+      Schema.Struct({
+        content: Schema.Array(Schema.Json),
+        isError: maybe(Schema.Boolean),
+        structuredContent: maybe(Schema.JsonObject)
+      })
+    ),
     error: maybe(Schema.Struct({ message: Schema.String }))
   }),
   item("webSearch", {
@@ -563,7 +569,10 @@ export class CodexMessages {
     const declined =
       ("status" in source && source.status === "declined") ||
       (source.type === "mcpToolCall" && mcpDeclined(source.error?.message))
-    const done = source.type === "webSearch" || source.status === "completed"
+    const done =
+      source.type === "webSearch" ||
+      (source.status === "completed" &&
+        (source.type !== "mcpToolCall" || (!source.error && source.result?.isError !== true)))
     const end = (how: Pick<ToolCallUpdate, "rawOutput" | "content"> = {}) =>
       this.update({
         sessionUpdate: "tool_call_update",
@@ -605,7 +614,10 @@ export class CodexMessages {
           ? "This call was not allowed."
           : source.error
             ? "Codex could not complete this call."
-            : parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n")
+            : parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n") ||
+              (source.result?.structuredContent == null
+                ? ""
+                : JSON.stringify(source.result.structuredContent))
         end({ rawOutput: output })
         return this.text("output", id, output)
       }

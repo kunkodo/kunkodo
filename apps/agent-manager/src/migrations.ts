@@ -359,5 +359,20 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       ALTER TABLE decision_turns ADD COLUMN own INTEGER NOT NULL DEFAULT 1 CHECK (own IN (0, 1))
     `
+  }),
+
+  "0016_pointer_pending": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE pointer_pending (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        captured_at INTEGER NOT NULL,
+        workstream_id TEXT,
+        actions TEXT NOT NULL,
+        next INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, turn)
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

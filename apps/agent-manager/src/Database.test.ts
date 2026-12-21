@@ -63,7 +63,8 @@ const everyMigration = [
   { migration_id: 12, name: "coordinator_events" },
   { migration_id: 13, name: "coordinator_closures" },
   { migration_id: 14, name: "turn_evidence" },
-  { migration_id: 15, name: "stale" }
+  { migration_id: 15, name: "stale" },
+  { migration_id: 16, name: "pointer_pending" }
 ]
 
 describe("Agent Manager database", () => {
@@ -90,6 +91,7 @@ describe("Agent Manager database", () => {
         "evidence_pending",
         "mcp_tokens",
         "permission_requests",
+        "pointer_pending",
         "projects",
         "prompts",
         "question_requests",
