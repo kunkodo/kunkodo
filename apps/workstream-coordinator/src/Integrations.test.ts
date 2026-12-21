@@ -718,7 +718,9 @@ describe("Integrations", () => {
                 body: "Elsewhere.",
                 createdAt: 1000,
                 htmlUrl: "https://github.com/other/repo/pull/1#issuecomment-5"
-              }
+              },
+              // A deleted account: nobody, never an invented login.
+              { id: 6, login: null, body: "Gone.", createdAt: 1000, association: "OWNER" }
             ]
           })
         )
@@ -733,7 +735,8 @@ describe("Integrations", () => {
           ["2", "stranger", "unvouched", `${url}#issuecomment-2`],
           ["3", "ada-renamed", "engineer", `${url}#issuecomment-3`],
           ["4", "ada", "unvouched", `${url}#issuecomment-4`],
-          ["5", "stranger", "unvouched", `${url}#issuecomment-5`]
+          ["5", "stranger", "unvouched", `${url}#issuecomment-5`],
+          ["6", null, "unvouched", `${url}#issuecomment-6`]
         ])
       })
     )
@@ -851,7 +854,8 @@ describe("Integrations", () => {
             { id: 10, login: "friend", body: "Done.", createdAt: 1000 },
             { id: 11, login: "passerby", body: "Also this.", createdAt: 1000 },
             { id: 12, login: "friend", body: "And this.", createdAt: 1000 },
-            { id: 13, login: "ada", userId: 1, body: "Thanks.", createdAt: 1000 }
+            { id: 13, login: "ada", userId: 1, body: "Thanks.", createdAt: 1000 },
+            { id: 14, login: null, body: "Gone.", createdAt: 1000 }
           ]
         })
         const from = h.forge.asked.length
@@ -870,10 +874,19 @@ describe("Integrations", () => {
             ["11", "unvouched", `${url}#issuecomment-11`],
             ["12", "vouched", `${url}#issuecomment-12`],
             ["13", "engineer", `${url}#issuecomment-13`],
+            ["14", "unvouched", `${url}#issuecomment-14`],
             // A collaborator, by Gitea's word.
             ["forge_state_changed", "keeper", "vouched"]
           ]
         )
+        const deleted = events.find(
+          (event) => event.type === "forge_comment_added" && event.commentId === "14"
+        )
+        assert.deepStrictEqual(deleted?.type === "forge_comment_added" && deleted.author, {
+          provider: "gitea",
+          login: null,
+          trust: "unvouched"
+        })
         const checks = asked(h.forge, from).filter((request) =>
           request.url.includes("/collaborators/")
         )

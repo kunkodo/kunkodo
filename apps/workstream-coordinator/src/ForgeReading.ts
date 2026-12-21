@@ -34,13 +34,16 @@ const address = Schema.NonEmptyString.check(
   )
 )
 
-/** A comment on the item, as the forge has it. */
+/**
+ * A comment on the item, as the forge has it. No author when the forge names
+ * nobody, as for a deleted account: the store records no login (0008).
+ */
 export const ForgeComment = Schema.Struct({
   id: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(200)),
   url: Schema.optionalKey(
     Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(maxLinkTargetLength))
   ),
-  author: ForgeActor,
+  author: Schema.optionalKey(ForgeActor),
   body: Markdown,
   createdAt: Timestamp
 })

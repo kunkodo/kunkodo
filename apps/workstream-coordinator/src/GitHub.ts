@@ -155,11 +155,11 @@ export const connectGitHub = (
         id: String(comment.id),
         // Made from the item, never taken from the answer.
         url: address(comment.id),
-        author:
-          author === undefined
-            ? { login: "ghost", trust: "unvouched" }
-            : // A comment's association is GitHub's whole answer.
-              yield* trust.actor(repo, author, comment.author_association ?? "NONE"),
+        // Nobody named, as for a deleted account: no author (0008). A
+        // comment's association is GitHub's whole answer.
+        ...(author === undefined
+          ? {}
+          : { author: yield* trust.actor(repo, author, comment.author_association ?? "NONE") }),
         body: fitText(comment.body ?? ""),
         createdAt: Date.parse(comment.created_at)
       })

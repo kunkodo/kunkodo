@@ -132,10 +132,8 @@ export const connectGitea = (
         id: String(comment.id),
         // Made from the item, never taken from the answer.
         url: `${item.url}#issuecomment-${comment.id}`,
-        author:
-          author === undefined
-            ? { login: "Ghost", trust: "unvouched" }
-            : yield* trust.actor(repo, author),
+        // Nobody named, as for a deleted account: no author (0008).
+        ...(author === undefined ? {} : { author: yield* trust.actor(repo, author) }),
         body: fitText(comment.body),
         createdAt: Date.parse(comment.created_at)
       })

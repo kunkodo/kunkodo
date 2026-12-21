@@ -206,7 +206,8 @@ export const setPages = <Item>(
 /** A comment, as a test describes it. */
 export interface CommentSpec {
   readonly id: number
-  readonly login: string
+  /** Null for a deleted account: the forge names nobody. */
+  readonly login: string | null
   readonly userId?: number
   readonly body: string
   readonly createdAt: number
@@ -334,7 +335,8 @@ export const setGitHubPull = (forge: FakeForge, pull: GitHubPull) => {
     (pull.comments ?? []).map((comment) => ({
       id: comment.id,
       node_id: `C_${comment.id}`,
-      user: account(comment.login, comment.userId ?? 1000 + comment.id),
+      user:
+        comment.login === null ? null : account(comment.login, comment.userId ?? 1000 + comment.id),
       body: comment.body,
       created_at: iso(comment.createdAt),
       updated_at: iso(comment.createdAt),
@@ -441,7 +443,8 @@ export const setGiteaItem = (forge: FakeForge, item: GiteaItem) => {
   forge.answers.set(`${repo}/issues/${item.number}/comments`, {
     body: (item.comments ?? []).map((comment) => ({
       id: comment.id,
-      user: account(comment.login, comment.userId ?? 1000 + comment.id),
+      user:
+        comment.login === null ? null : account(comment.login, comment.userId ?? 1000 + comment.id),
       body: comment.body,
       created_at: iso(comment.createdAt),
       updated_at: iso(comment.createdAt),
