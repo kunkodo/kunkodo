@@ -98,8 +98,9 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `type: "unknown"`, which a client skips while advancing its cursor), and what
   is written is closed (`PersonEntryInput`, `AgentEntryInput`). The change log
   carries full states, so a client that reads it from 0 needs no other call.
-  Every write takes an idempotency key and answers with the cursor of its last
-  change. A review may carry `seenThrough`, the log cursor the engineer had
+  Every logged write, one that appends to the change log, takes an idempotency
+  key and answers with the cursor of its last change. The token calls
+  (`SetForgeToken`, `RemoveForgeToken`) log nothing and have neither. A review may carry `seenThrough`, the log cursor the engineer had
   read: after the key check, and in the write's transaction, the Coordinator
   refuses it with `ReviewConflict` once a person's review of one of its targets
   is committed after that cursor, so a retry never puts an older verdict over a

@@ -204,8 +204,9 @@ const SessionRpcs = RpcGroup.make(
     // notice in the log says why.
     error: Schema.Union([ReadSessionError, SessionClosed])
   }),
-  // Stop the running turn and drop every held prompt. Log a notice with
-  // the number of prompts dropped.
+  // Stop the running turn and drop the engineer's waiting prompts. Events
+  // already accepted from the Coordinator stay queued and run after it. Log a
+  // notice naming the prompts dropped.
   Rpc.make("CancelSession", {
     payload: { sessionId: SessionId },
     success: Schema.Void,
