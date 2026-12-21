@@ -1,4 +1,5 @@
 import { Schema, SchemaGetter } from "effect"
+import { PromptOrigin } from "./AgentEvent.ts"
 import { ContentBlock, ToolCallContent, ToolCallUpdate } from "./Content.ts"
 import { futureTag, openEnum, unknownType } from "./Extensible.ts"
 import {
@@ -106,7 +107,10 @@ const KnownUpdate = Schema.Union([
   Schema.Struct({
     sessionUpdate: Schema.Literal("user_message"),
     messageId: UserMessageId,
-    content: Schema.optionalKey(Schema.NullOr(Schema.Array(ContentBlock)))
+    content: Schema.optionalKey(Schema.NullOr(Schema.Array(ContentBlock))),
+    // Absent for the engineer's own words. An older client shows the content
+    // as theirs (decision-review 0014).
+    origin: Schema.optionalKey(PromptOrigin)
   }),
   Schema.Struct({
     sessionUpdate: Schema.Literal("agent_message_chunk"),

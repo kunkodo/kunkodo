@@ -3,6 +3,7 @@ import {
   type AgentDefaults,
   type AgentStatus,
   type CreatedSession as StartedSession,
+  type Entry,
   type Session as CreatedSession
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -23,7 +24,7 @@ import {
 import { fixed } from "./test/fakeClient.ts"
 import { held } from "./test/held.ts"
 import { type FakeCoordinatorOptions, loseReplies } from "./test/fakeCoordinator.ts"
-import { coreWorkstream, workstream, workstreams } from "./test/workstreamFixtures.ts"
+import { coreWorkstream, entryId, workstream, workstreams } from "./test/workstreamFixtures.ts"
 import { noSnapshot } from "./test/storyTest.ts"
 import { findOption } from "./test/options.ts"
 
@@ -50,6 +51,29 @@ const meta = preview.meta({
     app: { path: "/", client: () => ({ projects, sessions }) } satisfies AppParameters
   }
 })
+
+/** A decision an agent flagged for review, before any report of its session. */
+const flagged: Entry = {
+  id: entryId(50),
+  workstreamId: coreWorkstream.id,
+  author: { type: "agent", name: "Claude" },
+  session: { id: sessionId(1), turn: 2 },
+  createdAt: now,
+  body: {
+    type: "decision",
+    choice: "Cache the project list",
+    optionsRejected: "",
+    rationale: "It is read on every page.",
+    authority: "own-call",
+    needsReview: true,
+    supersedes: [],
+    links: []
+  }
+}
+
+/** The sidebar's Inbox entry, with its count. */
+const inboxLink = (canvas: ReturnType<typeof within>) =>
+  within(canvas.getByRole("navigation", { name: "Pages" })).getByRole("link", { name: /^Inbox/ })
 
 export const Home = meta.story({
   ...appStory,
@@ -89,6 +113,77 @@ Home.test(
         sessionId: sessionId(1)
       }
     ])
+  }
+)
+
+Home.test(
+  "counts what comes to the inbox in the badge, and announces it",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { client: () => ({ projects, sessions, coordinator: { workstreams } }) }
+    }
+  },
+  async ({ canvas, loaded }) => {
+    const { host, coordinator } = loadedApp(loaded)
+    await waitFor(() => expect(host.badges.at(-1)).toBe(1))
+    // Once the log is live, so that what it already held is not announced.
+    await waitFor(() => expect(inboxLink(canvas)).toHaveAccessibleName(/^Inbox\s*1 item$/))
+    coordinator.append({
+      type: "entry",
+      entry: flagged
+    })
+    await waitFor(() => expect(host.badges.at(-1)).toBe(2))
+    await expect(host.notices).toEqual([
+      {
+        title: "Decisions to review",
+        body: `1 decision to review, from Add the projects page in ${coreWorkstream.title}`
+      }
+    ])
+    await expect(inboxLink(canvas)).toHaveTextContent("2")
+  }
+)
+
+Home.test(
+  "announces decisions once when a check closes their interval",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: { client: () => ({ projects, sessions, coordinator: { workstreams } }) }
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    const { host, coordinator } = loadedApp(loaded)
+    await waitFor(() => expect(inboxLink(canvas)).toHaveAccessibleName(/^Inbox\s*1 item$/))
+    coordinator.append({ type: "entry", entry: flagged })
+    await waitFor(() => expect(host.notices).toHaveLength(1))
+    coordinator.append({
+      type: "entry",
+      entry: {
+        id: entryId(51),
+        workstreamId: coreWorkstream.id,
+        author: { type: "agent", name: "Claude" },
+        createdAt: now,
+        body: {
+          type: "check",
+          checkedTurn: { id: sessionId(1), turn: 3 },
+          results: [
+            {
+              decisionId: flagged.id,
+              result: "corroborated",
+              reason: "The project list is cached."
+            }
+          ],
+          undeclared: ""
+        }
+      }
+    })
+    // Once the inbox shows the check, the shell has seen the regrouped item.
+    await userEvent.click(inboxLink(canvas))
+    await canvas.findByText("The project list is cached.", {}, { timeout: 5000 })
+    await expect(host.notices).toHaveLength(1)
   }
 )
 

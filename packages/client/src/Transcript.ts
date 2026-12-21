@@ -39,6 +39,7 @@
  */
 import { isDroppedPromptsNotice, isUnreadablePromptNotice } from "@kunkodo/protocol"
 import type {
+  AgentEvent,
   Checkout,
   ContentBlock,
   IdempotencyKey,
@@ -98,6 +99,12 @@ export interface UserMessageEntry extends Stamp {
   readonly messageId: UserMessageId
   /** Null when the log has the message without what it said. */
   readonly content: ReadonlyArray<ContentBlock> | null
+}
+
+export interface EventEntry extends Stamp {
+  readonly type: "event"
+  readonly messageId: UserMessageId
+  readonly event: AgentEvent
 }
 
 /**
@@ -194,6 +201,7 @@ export interface TurnEndEntry extends Stamp {
 
 export type TranscriptEntry =
   | UserMessageEntry
+  | EventEntry
   | PendingPromptEntry
   | AgentMessageEntry
   | AgentThoughtEntry
@@ -466,6 +474,22 @@ export class Transcript {
         if (before !== undefined && before.through >= cursor) break
         if (!replayed && before === undefined) {
           this.say({ waitingPrompts: [...(this.current.waitingPrompts ?? []), update.messageId] })
+        }
+        const event =
+          update.origin?.type === "event"
+            ? update.origin.event
+            : before?.type === "event"
+              ? before.event
+              : undefined
+        if (event !== undefined) {
+          this.keep({
+            id,
+            type: "event",
+            messageId: update.messageId,
+            event,
+            ...this.stamp(before, at)
+          })
+          break
         }
         this.keep({
           id,

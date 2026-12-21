@@ -63,6 +63,8 @@ export const entryName = (entry: Entry): string | undefined => {
       return firstLine(body.text)
     case "review":
       return `A review (${body.verdict})`
+    case "check":
+      return `A check of turn ${body.checkedTurn.turn}`
     case "unknown":
       return undefined
   }

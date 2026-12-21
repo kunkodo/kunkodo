@@ -181,6 +181,12 @@ export const migrationSteps = {
         SET detached_at = excluded.detached_at, cursor = excluded.cursor
       `
     }
+  }),
+
+  "0003_checker_sessions": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // A session keeps its role even when an engineer detaches it.
+    yield* sql`CREATE TABLE checker_sessions (session_id TEXT PRIMARY KEY NOT NULL)`
   })
 }
 

@@ -10,12 +10,14 @@ import { agentStatusQuery } from "../../hooks/queries.ts"
 import { recheckAgents, useRecheckOnFocus } from "../../hooks/useAgentStatus.ts"
 import { useAgentManagerStatus, useConnectionProblem } from "../../hooks/useConnection.ts"
 import { useProjects, useSessionSummaries } from "../../hooks/useLists.ts"
+import { useInbox } from "../../hooks/useInbox.ts"
 import { useNeedsInputAlerts } from "../../hooks/useNeedsInputAlerts.ts"
 import { agentName, agentProblem, agents, describeProblem } from "../../lib/agents.ts"
 import { describeError } from "../../lib/errors.ts"
 import { connectionProblem, notConnected } from "../../lib/connection.ts"
 import { cleanMemory } from "../../lib/memory.ts"
-import { groupSessions } from "../../lib/sessions.ts"
+import type { InboxAlerts } from "../../lib/needsInput.ts"
+import { groupSessions, sessionTitle } from "../../lib/sessions.ts"
 import {
   useCoordinatorUnavailable,
   useWorkstreamProjects,
@@ -167,10 +169,44 @@ const useSidebarWorkstreams = (projects: ReadonlyArray<Project>): SidebarWorkstr
   }
 }
 
+/** Why the inbox's count may be out of date. */
+const inboxStale = "The Workstream Coordinator's log is not live: the count is as last read."
+
+/**
+ * The inbox's count for the sidebar, and its items for the badge and the
+ * notices, which name the session and workstream an item is from.
+ */
+const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
+  const { decisions, count, entryStatus } = useInbox()
+  const { workstreams } = useWorkstreams()
+  const live = entryStatus === "live"
+  const alerts = useMemo((): InboxAlerts => {
+    const titles = new Map<string, string>(workstreams.map((row) => [row.id, row.title]))
+    const names = new Map<string, string>(
+      sessions.map((session) => [session.id, sessionTitle(session)])
+    )
+    return {
+      // Announced once by the session's interval, which keeps its key when a check closes it.
+      items: decisions.map((item) => ({ ...item, id: item.key })),
+      live,
+      from: ({ sessionId, workstreamId }) => {
+        const session = names.get(sessionId)
+        const workstream = titles.get(workstreamId)
+        return session === undefined
+          ? workstream
+          : workstream === undefined
+            ? session
+            : `${session} in ${workstream}`
+      }
+    }
+  }, [decisions, live, sessions, workstreams])
+  return { alerts, sidebar: { count, stale: live ? undefined : inboxStale } }
+}
+
 /**
  * The root route: the sidebar, fed from the client's live lists, beside the
  * page. It also keeps the desktop's badge and notifications in step with the
- * session list, whatever page is open.
+ * session list and the inbox, whatever page is open.
  */
 export function AppShell() {
   const { client, config } = useApp()
@@ -184,7 +220,8 @@ export function AppShell() {
   const groups = useMemo(() => groupSessions(projects, sessions), [projects, sessions])
   const agentStatus = useAgentWarnings(connection.status === "live")
   const workstreams = useSidebarWorkstreams(projects)
-  useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects)
+  const inbox = useInboxAlerts(sessions)
+  useNeedsInputAlerts(config.desktop, sessions, sessionsReady, projects, inbox.alerts)
   useMemoryCleanup(sessions)
   useOpenSessionFromNotices()
   useFocusOnNavigation()
@@ -203,6 +240,7 @@ export function AppShell() {
       sidebar={
         <Sidebar
           workstreams={workstreams}
+          inbox={inbox.sidebar}
           groups={groups}
           ready={sessionsReady && projectsReady}
           showClosed={showClosed}

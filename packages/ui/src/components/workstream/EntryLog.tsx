@@ -1,29 +1,42 @@
 import type { EntryRow } from "@kunkodo/client"
-import {
-  type DecisionState,
-  type Entry,
-  type EntryId,
-  maxTextLength,
-  type SessionSummary
-} from "@kunkodo/protocol"
+import type { DecisionState, Entry, EntryId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react"
-import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
+import { MoreHorizontal } from "lucide-react"
+import { type ReactNode, useRef, useState } from "react"
+import { useDecisionWrites, useReviewDraft } from "../../hooks/useDecisions.ts"
+import {
+  decisionName,
+  latestReview,
+  reviewPending,
+  tellAgentBlocks,
+  tellAgentOffer
+} from "../../lib/decisionReview.ts"
 import { sessionTitle } from "../../lib/sessions.ts"
-import { authorityLabel, entryKindLabel, statusLabel } from "../../lib/workstreams.ts"
+import { authorityLabel, entryKindLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
-import { Button } from "../ui/button.tsx"
-import { ActionFeedback } from "./ActionFeedback.tsx"
+import { Button, buttonVariants } from "../ui/button.tsx"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from "../ui/dropdown-menu.tsx"
+import {
+  Badge,
+  CheckResults,
+  type EntryRefRender,
+  needsReviewStyle,
+  ReviewReasons,
+  StatusBadge
+} from "./DecisionParts.tsx"
 import { LinkList } from "./LinkList.tsx"
-import type { WrittenEntry } from "./NoteComposer.tsx"
+import { ReviewForm } from "./ReviewForm.tsx"
+import { DecisionEventStatus, WriteStatus } from "./WriteStatus.tsx"
 
-/** A review the engineer writes of one decision. */
-export interface ReviewInput {
-  readonly decisionId: EntryId
-  readonly verdict: "approve" | "dispute"
-  readonly text: string
-  readonly idempotencyKey: string
+const firstLine = (text: string, limit = 80) => {
+  const line = text.split("\n", 1)[0]!.trim()
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
 }
 
 export interface EntryLogProps {
@@ -32,13 +45,9 @@ export interface EntryLogProps {
   readonly decisions: ReadonlyMap<EntryId, DecisionState>
   /** The Agent Manager's sessions, to name the session an entry was written in. */
   readonly sessions: ReadonlyArray<SessionSummary>
-  /**
-   * Writes the review; resolves as the workstream client's actions do, with
-   * whether the feed confirmed it, and rejects with why it failed.
-   */
-  readonly onReview: (
-    input: ReviewInput
-  ) => Promise<WrittenEntry & { readonly confirmation: string }>
+  readonly workstreamId: WorkstreamId
+  /** Opens the decision form to supersede the decision. */
+  readonly onSupersede: (decisionId: EntryId) => void
   /** Why no review can be written now, such as the Coordinator being unavailable. */
   readonly unavailable?: string | undefined
 }
@@ -65,37 +74,7 @@ function EntryRef({ id, children }: { readonly id: string; readonly children: Re
   )
 }
 
-const firstLine = (text: string, limit = 80) => {
-  const line = text.split("\n", 1)[0]!.trim()
-  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
-}
-
-/** How a decision is named where another entry points at it. */
-const decisionName = (entries: ReadonlyMap<string, Entry>, id: string) => {
-  const body = entries.get(id)?.body
-  return body?.type === "decision" ? firstLine(body.choice) : "an earlier decision"
-}
-
-const statusStyle: Record<DecisionState["status"], string> = {
-  declared: "border-border text-muted-foreground",
-  approved: "border-emerald-600/40 text-emerald-800 dark:text-emerald-400",
-  disputed: "border-destructive/50 text-destructive",
-  superseded: "border-border text-muted-foreground"
-}
-
-function Badge({
-  className,
-  children
-}: {
-  readonly className?: string
-  readonly children: ReactNode
-}) {
-  return (
-    <span className={cn("rounded-sm border px-1.5 py-px text-xs font-medium", className)}>
-      {children}
-    </span>
-  )
-}
+const entryRef: EntryRefRender = (id, children) => <EntryRef id={id}>{children}</EntryRef>
 
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
@@ -106,128 +85,120 @@ function Section({ title, children }: { readonly title: string; readonly childre
   )
 }
 
+/**
+ * A decision's review: Review… opens a comment with Approve and Dispute, and
+ * "Tell the agent" for a dispute; the menu supersedes it. Where its latest
+ * review stands is the client's, shared with the inbox (0016): while one is
+ * under way, no other is sent.
+ */
 function ReviewControls({
-  decisionId,
-  onReview,
-  shows,
-  unavailable
+  decision,
+  workstreamId,
+  sessions,
+  unavailable,
+  onSupersede
 }: {
-  readonly decisionId: EntryId
-  readonly onReview: EntryLogProps["onReview"]
-  readonly shows: (answer: WrittenEntry) => boolean
+  readonly decision: Entry
+  readonly workstreamId: WorkstreamId
+  readonly sessions: ReadonlyArray<SessionSummary>
   readonly unavailable: string | undefined
+  readonly onSupersede: (decisionId: EntryId) => void
 }) {
-  const id = useId()
-  // Kept in the page's memory by decision, so leaving the page keeps it.
-  const { state, run, retry } = useWorkstreamAction(`review:${decisionId}`, onReview, { shows })
-  const [disputing, setDisputing] = useState(false)
-  const disputeButton = useRef<HTMLButtonElement>(null)
+  const writes = useDecisionWrites()
+  const latest = latestReview(writes, decision.id)
+  const draft = useReviewDraft(`decision:${decision.id}`)
+  const [open, setOpen] = useState(false)
+  const reviewButton = useRef<HTMLButtonElement>(null)
   // Back to the button that opened the form, as a dialog returns focus.
-  const closeDispute = () => {
-    setDisputing(false)
-    requestAnimationFrame(() => disputeButton.current?.focus())
+  const close = () => {
+    setOpen(false)
+    requestAnimationFrame(() => reviewButton.current?.focus())
   }
-  const [reason, setReason] = useState("")
-  const sending = state?.status === "sending" ? state.input.verdict : undefined
-  const blocked = sending !== undefined || unavailable !== undefined
-  const send = (verdict: ReviewInput["verdict"], text: string) => {
-    // The same review again after a failure goes under the same key.
-    const earlier = state?.input
-    const same = earlier !== undefined && earlier.verdict === verdict && earlier.text === text
-    void run({
-      decisionId,
-      verdict,
-      text,
-      idempotencyKey: same ? earlier.idempotencyKey : crypto.randomUUID()
-    })
-  }
-  const dispute = (event: FormEvent) => {
-    event.preventDefault()
-    if (blocked) return
-    send("dispute", reason.trim())
-    closeDispute()
-    setReason("")
+  const blocked =
+    unavailable ??
+    (reviewPending(writes, decision.id)
+      ? "A review of this decision is waiting for its answer."
+      : undefined)
+  const offer = tellAgentOffer(tellAgentBlocks([decision], sessions))
+  const send = (verdict: "approve" | "dispute") => {
+    if (blocked !== undefined) return
+    close()
+    void draft
+      .submit({
+        workstreamId,
+        verdict,
+        targets: [decision.id],
+        tellAgent: offer.offered && draft.tell
+      })
+      .then((sent) => {
+        if (!sent) setOpen(true)
+      })
   }
   return (
     <div className="flex flex-col gap-2">
-      {disputing ? (
-        <form
-          onSubmit={dispute}
-          aria-label="Dispute the decision"
-          className="flex flex-col gap-1.5"
-        >
-          <label htmlFor={`${id}-reason`} className="text-xs font-medium">
-            Why (optional)
-          </label>
-          <textarea
-            maxLength={maxTextLength}
-            id={`${id}-reason`}
-            value={reason}
-            rows={2}
-            // Opened by the engineer: the keyboard goes to the reason.
-            autoFocus
-            onChange={(event) => setReason(event.target.value)}
-            className="w-full resize-y rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-          />
-          <div className="flex gap-2">
-            <Button
-              type="submit"
-              size="xs"
-              variant="destructive"
-              disabled={blocked}
-              focusableWhenDisabled
-              title={unavailable}
-            >
-              Dispute
-            </Button>
-            <Button type="button" size="xs" variant="ghost" onClick={closeDispute}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+      {open ? (
+        <ReviewForm
+          label={`Review the decision ${firstLine(decisionChoice(decision), 40)}`}
+          comment={draft.comment}
+          onComment={draft.setComment}
+          offer={offer}
+          tell={draft.tell}
+          onTell={draft.setTell}
+          onSubmit={send}
+          onCancel={close}
+          blocked={blocked}
+          problems={draft.problems}
+          autoFocus
+        />
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            ref={reviewButton}
             type="button"
             size="xs"
             variant="outline"
-            disabled={blocked}
+            disabled={blocked !== undefined}
             focusableWhenDisabled
-            title={unavailable}
-            onClick={() => send("approve", "")}
+            title={blocked}
+            onClick={() => setOpen(true)}
           >
-            {sending === "approve" ? "Approving…" : "Approve"}
+            Review…
           </Button>
-          <Button
-            ref={disputeButton}
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={blocked}
-            focusableWhenDisabled
-            title={unavailable}
-            onClick={() => setDisputing(true)}
-          >
-            {sending === "dispute" ? "Disputing…" : "Dispute…"}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={`More for the decision ${firstLine(decisionChoice(decision), 40)}`}
+              className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
+            >
+              <MoreHorizontal />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem
+                disabled={unavailable !== undefined}
+                onClick={() => onSupersede(decision.id)}
+              >
+                Supersede…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
-      <ActionFeedback
-        state={state}
-        unavailable={unavailable}
-        onRetry={retry === undefined ? undefined : () => void retry()}
-        unconfirmed="Review sent. The Workstream Coordinator's feed has not shown it yet."
-      />
+      <WriteStatus write={latest} unavailable={unavailable} />
     </div>
   )
 }
 
+const decisionChoice = (entry: Entry) => (entry.body.type === "decision" ? entry.body.choice : "")
+
 function DecisionBody({
+  entry,
   body,
   state,
   byId,
-  controls
+  controls,
+  unavailable
 }: {
+  readonly unavailable: string | undefined
+  readonly entry: Entry
   readonly body: Extract<Entry["body"], { type: "decision" }>
   readonly state: DecisionState | undefined
   readonly byId: ReadonlyMap<string, Entry>
@@ -241,26 +212,28 @@ function DecisionBody({
       )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
-        {state === undefined ? null : (
-          <Badge className={statusStyle[state.status]}>{statusLabel[state.status]}</Badge>
-        )}
-        {state?.needsReview ? (
-          <Badge className="border-amber-500/50 text-amber-800 dark:text-amber-400">
-            Needs review
-          </Badge>
-        ) : null}
+        {state === undefined ? null : <StatusBadge status={state.status} />}
+        {state?.needsReview ? <Badge className={needsReviewStyle}>Needs review</Badge> : null}
         <span className="text-xs text-muted-foreground">
           {authorityLabel(body.authority)}
           {body.sourceTrust === undefined ? "" : ` · ${body.sourceTrust}`}
         </span>
       </div>
+      {state?.needsReview ? (
+        <ReviewReasons
+          decisionId={entry.id}
+          state={state}
+          find={(id) => byId.get(id)}
+          entryRef={entryRef}
+        />
+      ) : null}
       {state !== undefined && state.supersededBy.length > 0 ? (
         <p className="text-xs text-muted-foreground">
           Superseded by{" "}
           {state.supersededBy.map((id, index) => (
             <span key={id}>
               {index === 0 ? "" : ", "}
-              <EntryRef id={id}>{decisionName(byId, id)}</EntryRef>
+              <EntryRef id={id}>{decisionName(byId.get(id))}</EntryRef>
             </span>
           ))}
         </p>
@@ -280,13 +253,15 @@ function DecisionBody({
           {body.supersedes.map((id, index) => (
             <span key={id}>
               {index === 0 ? "" : ", "}
-              <EntryRef id={id}>{decisionName(byId, id)}</EntryRef>
+              <EntryRef id={id}>{decisionName(byId.get(id))}</EntryRef>
             </span>
           ))}
         </p>
       )}
       <LinkList links={body.links} label={`Links of the decision ${firstLine(body.choice, 40)}`} />
       {state === undefined || state.status === "superseded" ? null : controls}
+      {/* Whether its agent was told stays, whether or not it can be reviewed now. */}
+      <DecisionEventStatus decisionId={entry.id} unavailable={unavailable} />
     </div>
   )
 }
@@ -311,13 +286,15 @@ function EntryBody({
             {body.targets.map((id, index) => (
               <span key={id}>
                 {index === 0 ? "" : ", "}
-                <EntryRef id={id}>{decisionName(byId, id)}</EntryRef>
+                <EntryRef id={id}>{decisionName(byId.get(id))}</EntryRef>
               </span>
             ))}
           </p>
           {body.text.trim() === "" ? null : <Markdown text={body.text} />}
         </div>
       )
+    case "check":
+      return <CheckResults body={body} find={(id) => byId.get(id)} entryRef={entryRef} />
     default:
       return (
         <p className="text-sm text-muted-foreground">
@@ -371,10 +348,18 @@ function Written({
  * A workstream's log, oldest first: each entry with its kind, author, when,
  * and the session and turn it was written in, a link to that session where
  * the Agent Manager has it. Each decision shows its derived status (decision
- * 0011), what supersedes it, whether it still needs review, and Approve and
- * Dispute, which write a review by the engineer.
+ * 0011), what supersedes it, whether and why it still needs review (0010),
+ * its review, and Supersede in its menu. A check shows its result for each
+ * decision and what no decision declares.
  */
-export function EntryLog({ entries, decisions, sessions, onReview, unavailable }: EntryLogProps) {
+export function EntryLog({
+  entries,
+  decisions,
+  sessions,
+  workstreamId,
+  onSupersede,
+  unavailable
+}: EntryLogProps) {
   const byId = new Map<string, Entry>(entries.map((entry) => [entry.id, entry]))
   if (entries.length === 0)
     return <p className="text-sm text-muted-foreground">Nothing in the log yet.</p>
@@ -399,15 +384,18 @@ export function EntryLog({ entries, decisions, sessions, onReview, unavailable }
               </header>
               {entry.body.type === "decision" ? (
                 <DecisionBody
+                  entry={entry}
                   body={entry.body}
                   state={state}
                   byId={byId}
+                  unavailable={unavailable}
                   controls={
                     <ReviewControls
-                      decisionId={entry.id}
-                      onReview={onReview}
-                      shows={(answer) => byId.has(answer.entry.id)}
+                      decision={entry}
+                      workstreamId={workstreamId}
+                      sessions={sessions}
                       unavailable={unavailable}
+                      onSupersede={onSupersede}
                     />
                   }
                 />

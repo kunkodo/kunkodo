@@ -2,6 +2,12 @@ import type { WorkstreamRow } from "@kunkodo/client"
 import type { WorkstreamId } from "@kunkodo/protocol"
 import { useParams } from "@tanstack/react-router"
 import type { AppClient } from "../AppContext.tsx"
+import { useDraft } from "../AppMemory.tsx"
+import {
+  DecisionSection,
+  decisionDraftKey,
+  decisionFormId
+} from "../components/workstream/DecisionForm.tsx"
 import { EntryLog } from "../components/workstream/EntryLog.tsx"
 import { NoteComposer } from "../components/workstream/NoteComposer.tsx"
 import { WorkstreamDetails } from "../components/workstream/WorkstreamDetails.tsx"
@@ -17,6 +23,7 @@ import {
   useWorkstreams,
   useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
+import { type DecisionDraft, withSupersede } from "../lib/decisionForm.ts"
 import { noProjects } from "../lib/workstreamProjects.ts"
 import { Page } from "./Page.tsx"
 
@@ -37,6 +44,10 @@ function WorkstreamContent({
   const { sessions } = useSessionSummaries()
   const blocked = useWorkstreamsBlocked()
   const touched = useWorkstreamProjects()
+  const [, setDecisionDraft] = useDraft<DecisionDraft | undefined>(
+    decisionDraftKey(workstreamId),
+    undefined
+  )
   return (
     <Page title={workstream.title} className="max-w-3xl">
       {unavailable === undefined ? null : (
@@ -73,10 +84,26 @@ function WorkstreamContent({
             entries={entries}
             decisions={decisions}
             sessions={sessions}
+            workstreamId={workstreamId}
             unavailable={blocked}
-            onReview={(input) => coordinator.reviewDecision({ ...input, workstreamId })}
+            onSupersede={(decisionId) => {
+              setDecisionDraft((before) => withSupersede(before, decisionId))
+              // Into view once it renders, and the keyboard to its choice.
+              requestAnimationFrame(() => {
+                const form = document.getElementById(decisionFormId)
+                form?.scrollIntoView({ block: "start" })
+                form?.querySelector("textarea")?.focus()
+              })
+            }}
           />
         )}
+        <DecisionSection
+          workstreamId={workstreamId}
+          entries={entries}
+          decisions={decisions}
+          sessions={sessions}
+          unavailable={blocked}
+        />
         <NoteComposer
           draftKey={workstreamId}
           unavailable={blocked}
@@ -93,7 +120,8 @@ function WorkstreamContent({
 /**
  * A workstream's page: its title, stage, brief and links, which the engineer
  * edits; the projects its sessions are in; its sessions; and its log, where
- * decisions are approved or disputed and the engineer writes notes. Read from the Coordinator's feeds, and from
+ * decisions are reviewed and superseded, and the engineer writes decisions
+ * and notes. Read from the Coordinator's feeds, and from
  * the cache while the Coordinator is unavailable, which the page says.
  */
 export function WorkstreamPage() {

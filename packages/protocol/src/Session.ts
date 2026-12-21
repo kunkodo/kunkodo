@@ -1,6 +1,6 @@
 import { Schema, SchemaGetter } from "effect"
 import { futureTag, openEnum } from "./Extensible.ts"
-import { ProjectId, SessionId } from "./Ids.ts"
+import { ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
 
 /** All protocol timestamps are Unix milliseconds. */
 export const Timestamp = Schema.Natural
@@ -149,6 +149,17 @@ export const Checkout = Schema.Union([
 ])
 export type Checkout = typeof Checkout.Type
 
+/** A session's turns are numbered from one, in dispatch order. */
+export const Turn = Schema.Int.check(Schema.isGreaterThan(0))
+
+/** The turn and workstream a checker reads. */
+export const SessionChecker = Schema.Struct({
+  turn: Turn,
+  reportingSessionId: SessionId,
+  workstreamId: WorkstreamId
+})
+export type SessionChecker = typeof SessionChecker.Type
+
 /** Public session metadata. Driver-specific resume ids stay in the Agent Manager. */
 export const Session = Schema.Struct({
   id: SessionId,
@@ -162,6 +173,8 @@ export const Session = Schema.Struct({
   // Last committed update at the time of this snapshot, or zero for an empty log.
   headCursor: Schema.Natural,
   config: SessionConfig,
+  // Only on a checker session, which an older client lists as any other.
+  checker: Schema.optionalKey(SessionChecker),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

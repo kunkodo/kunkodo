@@ -12,9 +12,12 @@ import { Duration, Effect, Layer, Stream } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { AgentDrivers } from "../AgentDrivers.ts"
+import { Checker } from "../Checker.ts"
+import { CheckerStore } from "../CheckerStore.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
+import { FakeSnapshots } from "./FakeSnapshots.ts"
 import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
@@ -40,6 +43,7 @@ const Fakes = Layer.mergeAll(
   Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
   Layer.effect(SessionCheckouts, FakeCheckouts),
   Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
+  FakeSnapshots,
   Settings
 ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layer, FakeCheckouts.layer)))
 
@@ -51,6 +55,35 @@ export const TestManager = Manager.pipe(
   Layer.provideMerge(Fakes),
   Layer.provideMerge(TestStores)
 )
+
+/**
+ * A manager with the checker beside it, on a new data directory, with the
+ * Coordinator given: by default as when there is none.
+ */
+export const testChecker = (
+  coordinator = fakeCoordinator(),
+  updateStore: (store: typeof CheckerStore.Service) => typeof CheckerStore.Service = (store) =>
+    store
+) =>
+  Checker.layer.pipe(
+    Layer.updateService(CheckerStore, updateStore),
+    Layer.provideMerge(Manager),
+    Layer.provideMerge(coordinator),
+    Layer.provideMerge(Fakes),
+    Layer.provideMerge(TestStores)
+  )
+
+/**
+ * The same, on a data directory the test names: providing it twice in a row
+ * stops the Agent Manager and starts it again.
+ */
+export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
+  Checker.layer.pipe(
+    Layer.provideMerge(Manager),
+    Layer.provideMerge(coordinator),
+    Layer.provideMerge(Fakes),
+    Layer.provideMerge(storesAt(dataDir))
+  )
 
 /**
  * The same on a data directory the test names. Providing it twice in a row

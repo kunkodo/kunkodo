@@ -1,4 +1,6 @@
+export * from "./AgentEvent.ts"
 export * from "./ClientAccess.ts"
+export * from "./Checker.ts"
 export { ClientCoordinatorRpcs } from "./ClientCoordinatorRpcs.ts"
 export { ClientManagerRpcs } from "./ClientManagerRpcs.ts"
 export * from "./Content.ts"

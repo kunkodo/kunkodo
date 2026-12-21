@@ -2,13 +2,16 @@
 // it spends model capacity (see `AGENTS.md`). `e2e/Server.test.ts` tests the
 // server itself, with a fake agent.
 import { assert, describe, it } from "@effect/vitest"
-import type {
-  PermissionRequest,
-  SessionId,
-  SessionUpdateEnvelope,
-  ToolCallUpdate
+import {
+  EntryId,
+  type PermissionRequest,
+  type SessionId,
+  type SessionUpdateEnvelope,
+  type ToolCallUpdate,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
+import { execFileSync } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { text } from "../../src/test/TestManager.ts"
@@ -30,7 +33,7 @@ import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
 import { endingSession } from "../support/LiveCleanUp.ts"
-import { isExpectedNote } from "../support/LiveMcp.ts"
+import { isExpectedCall, isExpectedNote } from "../support/LiveMcp.ts"
 import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
@@ -223,12 +226,21 @@ describe.concurrent("the built server, with the installed agents", () => {
     )
 })
 
-// Kunkodo's MCP server, with each agent: it writes a note into its session's
-// workstream, without asking, and the Coordinator has it with the session and
-// turn stamped (workstream-coordinator-core 0017 to 0019).
+// Kunkodo's MCP server, with each agent: the write asks, and the Coordinator
+// stamps the note with the session and turn (workstream-coordinator-core 0019).
 describe.concurrent("the built server's MCP tools, with the installed agents", () => {
-  for (const { agent, model, records } of journeys)
-    it.live(`lets ${agent} write a note into its session's workstream`, () =>
+  const noteJourneys: ReadonlyArray<
+    Pick<Journey, "agent" | "model" | "records"> & {
+      readonly mode?: "plan"
+    }
+  > = [
+    ...journeys,
+    // Codex has no Plan mode.
+    { agent: "claude", model: "haiku", records: claudeRecords, mode: "plan" }
+  ]
+  for (const { agent, model, records, mode } of noteJourneys) {
+    const suffix = mode === "plan" ? " in Plan mode" : ""
+    it.live(`lets ${agent} write a note into its session's workstream${suffix}`, () =>
       Effect.gen(function* () {
         const folder = yield* temporaryFolder(outsideTemp)
         const { cover, forget } = yield* records
@@ -246,16 +258,30 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const client = yield* connect(server)
         const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
         const code = word()
+        // Give the Plan-mode session the workstream ID up front so its only
+        // expected call is the write.
+        const workstream =
+          mode === "plan"
+            ? (yield* coordinator.CreateWorkstream({
+                title: "Live MCP in Plan mode",
+                idempotencyKey: "live-mcp-plan"
+              })).workstream
+            : undefined
         const session = yield* client.CreateSession({
           projectId,
           agent,
           model,
+          ...(mode === undefined ? {} : { mode }),
           firstPrompt: {
             prompt: text(
-              `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_note with that workstream's id and exactly this text: ${code}\nUse no other tools. Then reply with just ok.`
+              workstream === undefined
+                ? `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_note with that workstream's id and exactly this text: ${code}\nUse no other tools. Then reply with just ok.`
+                : `Stay in Plan mode. Call mcp__kunkodo__write_note once with workstreamId "${workstream.id}" and exactly this text: ${code}\nUse no other tools. If the write succeeds, reply with just ok. If it is unavailable or refused, reply with just blocked.`
             ),
             idempotencyKey: "live-mcp",
-            workstream: { type: "new", title: "Live MCP" }
+            workstream: workstream
+              ? { type: "existing", workstreamId: workstream.id }
+              : { type: "new", title: "Live MCP" }
           }
         })
         const { id: sessionId, checkout } = session
@@ -266,9 +292,16 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         const workstreamId =
           session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
         assert(workstreamId !== undefined)
+        if (mode === "plan") {
+          assert.isTrue(session.config.mode === "plan", "the session did not start in Plan mode")
+          assert.isTrue(
+            workstreamId === workstream?.id,
+            "the session attached to another workstream"
+          )
+        }
 
-        // The reads are allowed for the session; the write asks, in the default
-        // mode, and is allowed once. Any other request is rejected.
+        // Decision 0019 expects both the default mode and Claude Plan mode to
+        // ask for the write. Any request besides the exact note is rejected.
         const asked = yield* follow(
           client,
           sessionId,
@@ -278,13 +311,28 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         )
         const request = asked.at(-1)?.update
         yield* unexpectedQuestion(client, asked.at(-1))
-        assert(request?.sessionUpdate === "permission_request", "the write did not ask")
         // Only the very note asked for, never by its title alone.
-        const writes = isExpectedNote(request.request, workstreamId, code)
-          ? request.request.options.find(({ kind }) => kind === "allow_once")
-          : undefined
-        yield* answer(client, request.request, writes?.optionId)
-        assert.isTrue(writes !== undefined, "rejected a request that was not expected")
+        const writes =
+          request?.sessionUpdate === "permission_request" &&
+          isExpectedNote(request.request, workstreamId, code)
+            ? request.request.options.find(({ kind }) => kind === "allow_once")
+            : undefined
+        if (request?.sessionUpdate === "permission_request" && writes === undefined) {
+          yield* answer(client, request.request)
+          assert.fail("rejected a request that was not expected")
+        }
+        if (mode === "plan") {
+          const before = yield* coordinator.ListEntries({ workstreamId })
+          assert.isTrue(before.entries.length === 0, "Plan mode wrote an entry before approval")
+          if (request?.sessionUpdate !== "permission_request")
+            assert.fail(
+              textOf(asked).trim().toLowerCase() === "blocked"
+                ? "Claude reported that the write was blocked in Plan mode"
+                : "Claude ended the turn without asking to write or reporting it blocked in Plan mode"
+            )
+        }
+        assert(request?.sessionUpdate === "permission_request" && writes, "the write did not ask")
+        yield* answer(client, request.request, writes.optionId)
         const log = [
           ...asked,
           ...(yield* followQuietly(client, sessionId, asked.at(-1)?.cursor ?? 0, isEnd))
@@ -296,13 +344,25 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         )
         const noticed = log.some(({ update }) => update.sessionUpdate === "notice")
         assert.isFalse(noticed, "there is a notice")
+        if (mode === "plan") {
+          const { subject } = request.request
+          assert(subject.type === "tool_call")
+          const { toolCallId } = subject.toolCall
+          assert.isFalse(
+            log.some(
+              ({ update }) =>
+                update.sessionUpdate === "tool_call_update" && update.toolCallId !== toolCallId
+            ),
+            "Claude tried another tool call in Plan mode"
+          )
+        }
 
         const { entries } = yield* coordinator.ListEntries({ workstreamId })
         const notes = entries.filter(({ body }) => body.type === "note")
         assert.isTrue(notes.length === 1, "not one note was written")
         const [note] = notes
         assert.isTrue(
-          note?.body.type === "note" && note.body.text.trim() === code,
+          note?.body.type === "note" && note.body.text === code,
           "the note does not have the text"
         )
         assert.isTrue(
@@ -318,6 +378,219 @@ describe.concurrent("the built server's MCP tools, with the installed agents", (
         yield* server.exited
         coordinatorServer.signal("SIGINT")
         yield* coordinatorServer.exited
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+  }
+})
+
+// The checker with each agent: once the turn that writes a decision
+// ends, a checker session of the same agent reads the evidence in the
+// session's folder and writes a check, asking nobody, and is closed.
+describe.concurrent("the built server's checker, with the installed agents", () => {
+  for (const { agent, model, records } of journeys)
+    it.live(`checks a turn of ${agent}'s with a read-only ${agent} checker`, () =>
+      Effect.gen(function* () {
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const endingChecker = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const coordinatorPort = somePort()
+        const environment = { ...process.env, KUNKODO_COORDINATOR_PORT: String(coordinatorPort) }
+        const coordinatorServer = yield* makeServers(
+          folder,
+          environment,
+          "workstream-coordinator"
+        ).startOn(coordinatorPort)
+        const coordinator = yield* connectCoordinator(coordinatorServer)
+        const server = yield* makeServers(folder, environment).start
+        const client = yield* connect(server)
+        // The checker's settings are this Agent Manager's own, in the test's folder.
+        yield* client.SetCheckerSettings({ enabled: true, model })
+        const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+        const code = word()
+        const decision = {
+          choice: `Keep the code ${code}`,
+          optionsRejected: "",
+          rationale: "The test asks for it.",
+          authority: "instructed",
+          needsReview: false
+        }
+        const report = `Recorded the code ${code}.`
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          firstPrompt: {
+            prompt: text(
+              `Use the kunkodo MCP server's tools: call get_session_workstream, then call write_decision with that workstream's id and exactly these fields: ${JSON.stringify(decision)}. Then call write_report with that workstream's id and exactly this text: ${report}\nUse no other tools. Then reply with just ok.`
+            ),
+            idempotencyKey: "live-checker",
+            workstream: { type: "new", title: "Live checker" }
+          }
+        })
+        const { id: sessionId, checkout } = session
+        assert(checkout.type === "worktree")
+        ending.cover(sessionId)
+        cover(checkout.path)
+        const workstreamId =
+          session.workstream?.type === "attached" ? session.workstream.workstreamId : undefined
+        assert(workstreamId !== undefined, "the session is in no workstream")
+
+        // The two writes ask, in the default mode, and each is allowed once.
+        // Any other request is rejected.
+        const expected = [
+          ["write_decision", { workstreamId, ...decision }],
+          ["write_report", { workstreamId, text: report }]
+        ] as const
+        let cursor = 0
+        for (const [tool, fields] of expected) {
+          const asked = yield* follow(
+            client,
+            sessionId,
+            cursor,
+            (entry) =>
+              isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
+          )
+          const request = asked.at(-1)?.update
+          yield* unexpectedQuestion(client, asked.at(-1))
+          assert(request?.sessionUpdate === "permission_request", `${tool} did not ask`)
+          const allowed = isExpectedCall(request.request, tool, fields)
+            ? request.request.options.find(({ kind }) => kind === "allow_once")
+            : undefined
+          yield* answer(client, request.request, allowed?.optionId)
+          assert.isTrue(allowed !== undefined, "rejected a request that was not expected")
+          cursor = asked.at(-1)?.cursor ?? cursor
+        }
+        const ended = (yield* followQuietly(client, sessionId, cursor, isEnd)).at(-1)?.update
+        assert.isTrue(
+          ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+          "the turn did not end well"
+        )
+
+        // A checker session of the same agent checks it, and is closed.
+        const checker = yield* Effect.gen(function* () {
+          while (true) {
+            const sessions = yield* client.ListSessions({ projectId })
+            const found = sessions.find((one) => one.checker !== undefined)
+            if (found !== undefined) endingChecker.cover(found.id)
+            if (found?.closedAt !== undefined) return found
+            yield* Effect.sleep("1 second")
+          }
+        })
+        assert.isTrue(checker.agent === agent, "the checker runs on another agent")
+        assert.isTrue(checker.checkout.path === checkout.path, "the checker is in another folder")
+        const { updates } = yield* client.ReadSessionUpdates({ sessionId: checker.id, limit: 1000 })
+        assert.isFalse(
+          updates.some(({ update }) =>
+            ["permission_request", "question_request", "notice"].includes(update.sessionUpdate)
+          ),
+          "the checker asked for something, or there is a notice"
+        )
+        const { entries } = yield* coordinator.ListEntries({ workstreamId })
+        const decided = entries.find(({ body }) => body.type === "decision")
+        const reported = entries.find(({ body }) => body.type === "report")
+        const checks = entries.filter(({ body }) => body.type === "check")
+        assert.isTrue(checks.length === 1, "not one check was written")
+        const [check] = checks
+        assert.isTrue(
+          check?.body.type === "check" &&
+            check.body.checkedTurn.id === sessionId &&
+            check.body.checkedTurn.turn === 1 &&
+            reported !== undefined &&
+            check.body.results.length === 1 &&
+            check.body.results[0]?.decisionId === decided?.id,
+          "the check does not name the turn and its decision"
+        )
+        assert.isTrue(check?.session?.id === checker.id, "the check is not the checker's")
+        // The checker changed nothing in the folder.
+        assert.isTrue(
+          execFileSync("git", ["-C", checkout.path, "status", "--porcelain"], {
+            encoding: "utf8"
+          }).trim() === "",
+          "the folder changed"
+        )
+
+        yield* client.CloseSession({ sessionId })
+        yield* client.RemoveSessionWorktree({ sessionId })
+        yield* client.RemoveProject({ projectId })
+        server.signal("SIGINT")
+        yield* server.exited
+        coordinatorServer.signal("SIGINT")
+        yield* coordinatorServer.exited
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+})
+
+// Events (decision-review 0006, 0014), with each agent: the event comes as a
+// prompt of its own, and the agent tells it apart from the engineer's words.
+describe.concurrent("the built server's events, with the installed agents", () => {
+  for (const { agent, model, records } of journeys)
+    it.live(`hands ${agent} a dispute of its decision as an event`, () =>
+      Effect.gen(function* () {
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const server = yield* makeServers(folder, process.env).start
+        const client = yield* connect(server)
+        const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          firstPrompt: {
+            prompt: text(
+              "I will send you an event from Kunkodo next. When it comes, use no tools and reply with just ok. For now, reply with just ok."
+            ),
+            idempotencyKey: "live-event"
+          }
+        })
+        const { id: sessionId, checkout } = session
+        assert(checkout.type === "worktree")
+        ending.cover(sessionId)
+        cover(checkout.path)
+        let cursor = (yield* followQuietly(client, sessionId, 0, isEnd)).at(-1)?.cursor ?? 0
+
+        const code = word()
+        const sent = yield* client.SendEvent({
+          sessionId,
+          event: {
+            type: "decision_disputed",
+            workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
+            decisionId: EntryId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3806"),
+            author: { type: "person", name: "Engineer" },
+            reason: `The code is ${code}.`
+          },
+          idempotencyKey: "dispute"
+        })
+        const event = yield* followQuietly(client, sessionId, Math.max(cursor, sent.cursor), isEnd)
+        cursor = event.at(-1)?.cursor ?? cursor
+        const ended = event.at(-1)?.update
+        assert.isTrue(
+          ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+          "the event's turn did not end well"
+        )
+
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            "Use no tools. Was your last message from me, or an event from Kunkodo? And what code was in it? Reply with just event or me, then the code."
+          )
+        })
+        const said = textOf(yield* followQuietly(client, sessionId, cursor, isEnd))
+        assert.isTrue(said.includes(code), "the agent did not get the event's body")
+        assert.isTrue(/event/i.test(said), "the agent took the event for the engineer's words")
+
+        yield* client.CloseSession({ sessionId })
+        yield* client.RemoveSessionWorktree({ sessionId })
+        yield* client.RemoveProject({ projectId })
+        server.signal("SIGINT")
+        yield* server.exited
         assertNoProcesses(runningIn(folder))
         if (forget) yield* forget
       })

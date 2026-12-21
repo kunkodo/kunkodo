@@ -1,8 +1,11 @@
-import { assert, describe, it } from "vitest"
+import { assert, describe, expect, it } from "vitest"
 import {
   droppedPromptsNotice,
   unreadablePromptNotice,
+  EntryId,
   MessageId,
+  WorkstreamId,
+  type AgentEvent,
   PlanId,
   ToolCallId,
   type SessionUpdate,
@@ -342,6 +345,31 @@ describe("Transcript", () => {
 })
 
 describe("waiting prompts", () => {
+  it("keeps the event origin as a structured transcript row live and from a checkpoint", () => {
+    const dispute: AgentEvent = {
+      type: "decision_disputed",
+      decisionId: EntryId.make("01a28002-0000-7000-8000-000000000001"),
+      workstreamId: WorkstreamId.make("01a28002-0000-7000-8000-000000000002"),
+      author: { type: "person", name: "Engineer" },
+      reason: "Reconsider"
+    }
+    const update = { ...user, origin: { type: "event", event: dispute } } as const
+    const log = fold(update)
+    expect(log.entries()[0]).toMatchObject({ type: "event", event: dispute, messageId: userId })
+    expect(log.entries()[0]).not.toHaveProperty("content")
+    expect(log.status.waitingPrompts).toEqual([userId])
+    const restored = Transcript.from(log.checkpoint(), log.entries())
+    restored.apply(event(2, user))
+    expect(restored.entries()[0]).toMatchObject({
+      type: "event",
+      event: dispute,
+      cursor: 1,
+      through: 2
+    })
+    restored.apply(event(3, { sessionUpdate: "state_update", state: "running" }))
+    expect(restored.status.waitingPrompts).toEqual([])
+  })
+
   it("rebuilds the queue across a checkpoint and does not dequeue when a turn resumes", () => {
     const running = { sessionUpdate: "state_update", state: "running" } as const
     const waiting = { sessionUpdate: "state_update", state: "requires_action" } as const

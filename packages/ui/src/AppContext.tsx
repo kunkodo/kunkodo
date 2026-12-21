@@ -26,6 +26,11 @@ export type AppClient = Pick<
   | "getAgentOptions"
   | "getAgentDefaults"
   | "setAgentDefaultMode"
+  | "checkerSettings"
+  | "getCheckerSettings"
+  | "setCheckerSettings"
+  | "retryCheckerSettings"
+  | "sendEvent"
 > & { readonly coordinator: NonNullable<Client["coordinator"]> }
 
 export interface AppContextValue {

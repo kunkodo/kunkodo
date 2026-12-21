@@ -21,7 +21,11 @@ export const loadPatch = async (): Promise<void> => {
   await Promise.all([import("../components/session/Patch.tsx"), highlighterFor("typescript")])
 }
 
-/** The pages the router loads lazily: a session's and a workstream's. */
+/** The pages the router loads lazily: a session's, a workstream's and the inbox. */
 export const loadLazyRoutes = async (): Promise<void> => {
-  await Promise.all([import("../pages/SessionPage.tsx"), import("../pages/WorkstreamPage.tsx")])
+  await Promise.all([
+    import("../pages/SessionPage.tsx"),
+    import("../pages/WorkstreamPage.tsx"),
+    import("../pages/InboxPage.tsx")
+  ])
 }

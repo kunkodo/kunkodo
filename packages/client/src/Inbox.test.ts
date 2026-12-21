@@ -1,0 +1,156 @@
+import { EntryId, SessionId, WorkstreamId } from "@kunkodo/protocol"
+import { expect, it } from "vitest"
+import { inbox, inboxItemKey } from "./Inbox.ts"
+import { summary } from "./test/FakeManager.ts"
+import { sessionId } from "./test/Updates.ts"
+import type { EntryRow } from "./WorkstreamCollections.ts"
+
+const workstreamId = WorkstreamId.make("01a28002-0000-7000-8000-000000000001")
+const otherWorkstream = WorkstreamId.make("01a28002-0000-7000-8000-000000000002")
+const otherSession = SessionId.make("01a28001-0000-7000-8000-000000000002")
+const entryId = (cursor: number) =>
+  EntryId.make(`01a28003-0000-7000-8000-${String(cursor).padStart(12, "0")}`)
+
+function row(cursor: number, body: EntryRow["body"], fields: Partial<EntryRow> = {}): EntryRow {
+  return {
+    id: entryId(cursor),
+    cursor,
+    body,
+    workstreamId,
+    session: { id: sessionId, turn: 1 },
+    author: { type: "agent", name: "Codex" },
+    createdAt: 999 - cursor,
+    ...fields
+  }
+}
+
+const decision = (needsReview: boolean) =>
+  ({
+    type: "decision",
+    choice: "Choose",
+    rationale: "Because",
+    optionsRejected: "",
+    authority: "own-call",
+    needsReview,
+    supersedes: [],
+    links: []
+  }) as const
+
+it("groups checks by session and turn, even when a later turn wrote before the check arrived", () => {
+  const first = row(1, decision(true))
+  const second = row(2, decision(false), { session: { id: sessionId, turn: 2 } })
+  const report = row(3, { type: "report", text: "First" }, { session: { id: sessionId, turn: 2 } })
+  const next = row(4, decision(true), { session: { id: sessionId, turn: 3 } })
+  const elsewhere = row(5, decision(true), { session: { id: otherSession, turn: 1 } })
+  const moved = row(6, decision(true), { workstreamId: otherWorkstream })
+  const check = row(7, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 2 },
+    undeclared: "",
+    results: [{ decisionId: second.id, result: "unsupported", reason: "No evidence" }]
+  })
+  const entries = [first, second, report, next, elsewhere, moved]
+  const waiting = inbox(entries, []).decisions.find((item) => item.decisions.length === 2)!
+  expect(waiting).toMatchObject({ type: "unchecked", turn: 3 })
+  const projection = inbox([check, ...entries.toReversed()], [])
+  expect(
+    projection.decisions.map((item) => [
+      item.type,
+      item.cursor,
+      item.decisions.map(({ entry }) => entry.cursor)
+    ])
+  ).toEqual([
+    ["unchecked", 6, [6]],
+    ["unchecked", 5, [5]],
+    ["unchecked", 4, [4]],
+    ["checked", 3, [1, 2]]
+  ])
+  const checked = projection.decisions.at(-1)!
+  expect(inboxItemKey(checked)).toBe(inboxItemKey(waiting))
+  expect(inboxItemKey(projection.decisions[2]!)).not.toBe(inboxItemKey(waiting))
+  expect(checked).toMatchObject({
+    checks: [check],
+    reports: [report],
+    decisions: [
+      { state: { reviewReasons: [{ type: "agent_flag" }] } },
+      { state: { reviewReasons: [{ type: "check", checkId: check.id }] } }
+    ]
+  })
+
+  const review = row(
+    8,
+    { type: "review", verdict: "approve", targets: [first.id], text: "" },
+    { author: { type: "person", name: "Engineer" } }
+  )
+  const remaining = inbox([...entries, check, review], []).decisions.at(-1)!
+  expect(remaining.decisions.map(({ entry }) => entry.id)).toEqual([second.id])
+  expect(inboxItemKey(remaining)).toBe(inboxItemKey(checked))
+  const supersede = row(
+    9,
+    { ...decision(false), supersedes: [second.id] },
+    { author: { type: "person", name: "Engineer" } }
+  )
+  expect(
+    inbox([...entries, check, review, supersede], []).decisions.map(({ cursor }) => cursor)
+  ).toEqual([6, 5, 4])
+})
+
+it("counts one link per session needing input, including a state-only request", () => {
+  const closed = SessionId.make("01a28001-0000-7000-8000-000000000003")
+  const projection = inbox(
+    [row(1, decision(true))],
+    [
+      { ...summary, pendingPermissions: 2, pendingQuestions: 1 },
+      { ...summary, id: otherSession, state: "requires_action" },
+      { ...summary, id: closed, state: "requires_action", pendingQuestions: 4, closedAt: 2 }
+    ]
+  )
+  expect(projection).toMatchObject({ count: 3, decisionCount: 1 })
+  expect(projection.requests).toMatchObject([
+    { type: "session-input", sessionId, session: { pendingPermissions: 2, pendingQuestions: 1 } },
+    {
+      type: "session-input",
+      sessionId: otherSession,
+      session: { pendingPermissions: 0, pendingQuestions: 0 }
+    }
+  ])
+})
+
+it("omits checked turns with no decisions to review", () => {
+  const report = row(2, { type: "report", text: "Changes" })
+  const check = row(3, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 1 },
+    results: [],
+    undeclared: "New dependency"
+  })
+  expect(inbox([row(1, decision(false)), report, check], []).decisions).toEqual([])
+  expect(inbox([row(1, decision(true)), report, check], []).decisions).toMatchObject([
+    { reports: [report], checks: [check] }
+  ])
+})
+
+it("keeps the open interval's draft key when a later turn check closes it", () => {
+  const report = row(2, { type: "report", text: "Research" })
+  const firstCheck = row(3, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 1 },
+    results: [],
+    undeclared: ""
+  })
+  const decisionOfTurn = row(4, decision(true), { session: { id: sessionId, turn: 2 } })
+  const entries = [row(1, decision(true)), report, firstCheck, decisionOfTurn]
+  const check = row(5, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 2 },
+    results: [],
+    undeclared: ""
+  })
+  const before = inbox(entries, []).decisions
+  const after = inbox([...entries, check], []).decisions
+  expect(after.map((item) => item.decisions.map(({ entry }) => entry.id))).toEqual([
+    [decisionOfTurn.id],
+    [entryId(1)]
+  ])
+  expect(after.map(inboxItemKey)).toEqual(before.map(inboxItemKey))
+})

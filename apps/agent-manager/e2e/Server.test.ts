@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest"
 import { AgentManagerClient } from "@kunkodo/client"
 import { clientTokenPath } from "@kunkodo/data-directory"
 import {
+  EntryId,
   type FirstPrompt,
   type PermissionRequest,
   type SessionId,
@@ -496,7 +497,137 @@ e2e(
     })
 )
 
+e2e(
+  "checks a turn that writes a decision with a read-only checker session, which writes its check",
+  (place) =>
+    Effect.gen(function* () {
+      const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
+      const client = yield* connect(yield* place.start)
+      assert.deepStrictEqual(yield* client.GetCheckerSettings({}), { enabled: false, rules: "" })
+      yield* client.SetCheckerSettings({ enabled: true, rules: "Show me new dependencies." })
+      const project = yield* client.RegisterProject({
+        name: "project",
+        path: place.repository.path
+      })
+      const session = yield* client.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        // Its writes are not asked about, so that the test needs no answers.
+        mode: "full-access",
+        firstPrompt: {
+          prompt: text("say ready"),
+          idempotencyKey: "checked",
+          workstream: { type: "new", title: "Checked" }
+        }
+      })
+      assert(session.workstream?.type === "attached")
+      assert(session.checkout.type === "worktree")
+      const own = session.workstream.workstreamId
+      let cursor = (yield* follow(client, session.id, 0, isEnd)).at(-1)?.cursor ?? 0
+      const mcp = Effect.fnUntraced(function* (tool: string, input: object) {
+        const { cursor: sent } = yield* prompt(
+          client,
+          session.id,
+          `mcp ${tool} ${JSON.stringify(input)}`
+        )
+        const log = yield* follow(client, session.id, Math.max(cursor, sent), isEnd)
+        cursor = log.at(-1)?.cursor ?? cursor
+        return textOf(log)
+      })
+      assert.notMatch(
+        yield* mcp("write_report", { workstreamId: own, text: "Prior research." }),
+        /^error:/
+      )
+      assert.isFalse((yield* listed(client)).sessions.some((one) => one.checker !== undefined))
+      const decided = yield* mcp("write_decision", {
+        workstreamId: own,
+        choice: "Keep it",
+        optionsRejected: "",
+        rationale: "It works",
+        authority: "own-call",
+        needsReview: false
+      })
+      assert.notMatch(decided, /^error:/)
+
+      // A checker session starts, checks, and is closed.
+      const checker = yield* Effect.gen(function* () {
+        while (true) {
+          const { sessions } = yield* listed(client)
+          const found = sessions.find((one) => one.checker !== undefined)
+          if (found?.closedAt !== undefined) return found
+          yield* Effect.sleep("50 millis")
+        }
+      })
+      const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
+      const [, decision, check] = entries
+      assert.deepStrictEqual(checker.checker, {
+        turn: 3,
+        reportingSessionId: session.id,
+        workstreamId: own
+      })
+      // In the reporting session's folder, read-only, never asking.
+      assert.strictEqual(checker.checkout.path, session.checkout.path)
+      assert.strictEqual(checker.config.mode, "read-only-never-ask")
+      assert.deepStrictEqual(
+        check && { author: check.author, session: check.session?.id, body: check.body },
+        {
+          author: { type: "agent", name: "Codex" },
+          session: checker.id,
+          body: {
+            type: "check",
+            checkedTurn: { id: session.id, turn: 3 },
+            results: [
+              {
+                decisionId: decision?.id ?? "",
+                result: "corroborated",
+                reason: "The fake Codex corroborates it."
+              }
+            ],
+            undeclared: ""
+          }
+        } as never
+      )
+      // Its transcript says nothing went wrong, and the reporting session's too.
+      const checked = yield* client.ReadSessionUpdates({ sessionId: checker.id, limit: 1000 })
+      assert.deepStrictEqual(notices(checked.updates), [])
+      const reported = yield* client.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
+      assert.deepStrictEqual(notices(reported.updates), [])
+    })
+)
+
+e2e("sends an event to the fake Codex as a prompt of its own, once per key", (place) =>
+  Effect.gen(function* () {
+    const client = yield* connect(yield* place.start)
+    const { sessionId } = yield* newSession(client, place)
+    const event = {
+      type: "decision_disputed",
+      workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
+      decisionId: EntryId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3806"),
+      author: { type: "person", name: "Engineer" },
+      reason: "Not <this>."
+    } as const
+    const sent = yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" })
+    assert.deepStrictEqual(
+      yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" }),
+      sent
+    )
+    const log = yield* follow(client, sessionId, 0, isEnd)
+    assert.strictEqual(textOf(log), "event decision_disputed")
+    const message = log.find(({ cursor }) => cursor === sent.cursor)?.update
+    assert(message?.sessionUpdate === "user_message")
+    assert.deepStrictEqual(message.origin, { type: "event", event })
+    assert.include(
+      message.content?.[0]?.type === "text" ? message.content[0].text : "",
+      "Not &lt;this&gt;."
+    )
+  })
+)
+
 const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)
+
+/** The titles of the notices in a log. */
+const notices = (log: ReadonlyArray<SessionUpdateEnvelope>) =>
+  log.flatMap(({ update }) => (update.sessionUpdate === "notice" ? [update.title] : []))
 
 /** Allows the call once, and returns the cursor of that answer. */
 const allow = (client: Client, { id, options }: PermissionRequest) => {

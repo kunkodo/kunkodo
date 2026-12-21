@@ -32,6 +32,7 @@ import {
   type WrapCollection
 } from "./Feed.ts"
 import { CoordinatorClient, type CoordinatorOptions } from "./CoordinatorClient.ts"
+import { checkerSettingsClient } from "./CheckerSettingsClient.ts"
 import { workstreamClientFromRuntime } from "./WorkstreamClient.ts"
 import { notifySafely } from "./notifySafely.ts"
 import { RetryNow } from "./RetryNow.ts"
@@ -99,12 +100,17 @@ interface Position {
   readonly inFlight: readonly TranscriptEntry[]
 }
 
-/** How long an accepted action waits for its own update to show. */
-const confirmationTimeout = "15 seconds"
+/** The transcript confirmation wait and the checker settings save limit. */
+const actionTimeout = "15 seconds"
 
 // The cache holds decoded values, including the protocol's open unions.
+// Version 2 folds event-origin prompts into event rows. Replay earlier
+// checkpoints to recover the origin the old fold did not keep.
+const transcriptProjection = 2
+const sessionListProjection = 2
 const isCheckpoint = Schema.is(
   Schema.Struct({
+    projection: Schema.Literal(transcriptProjection),
     storeId: Schema.NonEmptyString,
     cursor: Schema.Natural,
     head: Schema.Natural,
@@ -184,7 +190,11 @@ function transcript(
           snapshot = !resume
         }
         const active = log
-        const checkpoint = () => ({ ...active.checkpoint(), storeId })
+        const checkpoint = () => ({
+          ...active.checkpoint(),
+          storeId,
+          projection: transcriptProjection
+        })
         const position = () => ({
           cursor: active.cursor,
           status: active.status,
@@ -258,7 +268,8 @@ function summaries(rpc: Manager, after: SessionListCursor | undefined) {
                 snapshot: event.snapshot,
                 position: event.cursor,
                 ready: true,
-                savePosition: true
+                savePosition: true,
+                checkpoint: { projection: sessionListProjection, cursor: event.cursor }
               }
             ]
           ]
@@ -269,11 +280,29 @@ function summaries(rpc: Manager, after: SessionListCursor | undefined) {
         }
         if (event.revision <= position.revision) return [position, []]
         const next = { storeId: position.storeId, revision: event.revision }
-        return [next, [{ rows: [event.session], position: next, ready: true }]]
+        return [
+          next,
+          [
+            {
+              rows: [event.session],
+              position: next,
+              ready: true,
+              checkpoint: { projection: sessionListProjection, cursor: next }
+            }
+          ]
+        ]
       }
     )
   )
 }
+
+// Refresh summaries cached by clients that did not keep the checker role.
+const isSessionListCheckpoint = Schema.is(
+  Schema.Struct({
+    projection: Schema.Literal(sessionListProjection),
+    cursor: SessionListCursor
+  })
+)
 
 function sessionList(runtime: Runtime, wrap?: WrapCollection, reconnect?: Store<number>) {
   return feed<SessionSummary, SessionListCursor | undefined, Manager, AgentManagerClient>({
@@ -284,7 +313,7 @@ function sessionList(runtime: Runtime, wrap?: WrapCollection, reconnect?: Store<
     getKey: (row) => row.id,
     initial: undefined,
     makeSource: (seed) => (rpc, after) =>
-      summaries(rpc, after ?? (Schema.is(SessionListCursor)(seed) ? seed : undefined)),
+      summaries(rpc, after ?? (isSessionListCheckpoint(seed) ? seed.cursor : undefined)),
     reloadOnCommitFailure: true,
     reconnect
   })
@@ -385,7 +414,7 @@ function sessionView(
       // or the timer interrupted.
       const unconfirmed = () => confirmation.resolve("sent-but-unconfirmed")
       runtime
-        .runPromise(Effect.sleep(confirmationTimeout), { signal: timer.signal })
+        .runPromise(Effect.sleep(actionTimeout), { signal: timer.signal })
         .then(unconfirmed, unconfirmed)
       return { ...answer, confirmation: await confirmation.promise }
     } catch (cause) {
@@ -510,6 +539,11 @@ export function clientFromRuntime(
     )
   }
   return {
+    ...checkerSettingsClient(
+      (signal) => call((rpc) => rpc.GetCheckerSettings({}), signal),
+      (change) => call((rpc) => rpc.SetCheckerSettings(change).pipe(Effect.timeout(actionTimeout)))
+    ),
+    sendEvent: (input: Input<"SendEvent">) => call((rpc) => rpc.SendEvent(input)),
     projects: projects.collection,
     projectState: projects.state,
     refreshProjects,
@@ -639,7 +673,7 @@ export function createClient<E, CoError = never>(
   const link = watchConnection(coordinatorOptions)
   const runtime = ManagedRuntime.make(Layer.merge(managerLayer, coordinatorLayer(link.options)))
   const client = makeManager(runtime)
-  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch)
+  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch, client)
   return {
     ...client,
     coordinator: {

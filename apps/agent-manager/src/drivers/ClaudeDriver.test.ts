@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
 import { ownId } from "./NativeIds.ts"
+import { eventTrustRule, kunkodoInstructions } from "../AgentMcp.ts"
 import { ClaudeDriver, type ClaudeSdk } from "./ClaudeDriver.ts"
 import { partialDeepStrictEqual } from "../test/PartialDeepStrictEqual.ts"
 
@@ -2134,6 +2135,66 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
     assert.strictEqual(sdk.options.strictMcpConfig, undefined)
     assert.strictEqual(sdk.options.settings, undefined)
     assert.deepStrictEqual(sdk.options.settingSources, ["user", "project", "local"])
+  }))
+
+// The system prompt Claude Code is given: its own, with Kunkodo's one guidance
+// text appended, which is the only way Claude gets it (decision-review 0029).
+const guided = { type: "preset", preset: "claude_code", append: kunkodoInstructions } as const
+
+test("gives every Claude session Kunkodo's guidance in its system prompt", (sdk, driver) =>
+  Effect.gen(function* () {
+    // The recording policy and the rule for events, in one text.
+    assert.include(kunkodoInstructions, eventTrustRule)
+    assert.include(kunkodoInstructions, "write_decision")
+    yield* Effect.scoped(driver.open(openOptions))
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
+    // A resumed one is given it again: the system prompt is not kept in the
+    // conversation.
+    yield* Effect.scoped(driver.open(resume))
+    assert.strictEqual(sdk.options.resume, "secret-id")
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
+    // A checker loads no settings, which leaves the system prompt: it is an
+    // option of the SDK's, not a setting.
+    yield* Effect.scoped(driver.open({ ...openOptions, checker: true }))
+    assert.deepStrictEqual(sdk.options.settingSources, [])
+    assert.deepStrictEqual(sdk.options.systemPrompt, guided)
+  }))
+
+test("runs a checker with the tools that read and Kunkodo's alone, and asks nobody", (sdk, driver) =>
+  Effect.gen(function* () {
+    // Whatever mode its session names, a checker does not ask.
+    const session = yield* driver.open({ ...openOptions, checker: true })
+    assert.strictEqual(driver.checkerMode, "dontAsk")
+    assert.strictEqual(sdk.options.permissionMode, "dontAsk")
+    assert.deepStrictEqual(sdk.options.tools, ["Read", "Grep", "Glob"])
+    assert.strictEqual(sdk.options.strictMcpConfig, true)
+    // No settings of the engineer's, and every hook off from the CLI's own
+    // arguments on.
+    assert.deepStrictEqual(sdk.options.settingSources, [])
+    assert.deepStrictEqual(sdk.options.settings, { disableAllHooks: true })
+    assert.strictEqual(sdk.options.settingsDelivery, "argv")
+    assert.deepStrictEqual(sdk.options.allowedTools, [
+      "mcp__kunkodo__list_workstreams",
+      "mcp__kunkodo__get_workstream",
+      "mcp__kunkodo__get_session_workstream",
+      "mcp__kunkodo__write_check",
+      "Read",
+      "Grep",
+      "Glob"
+    ])
+    yield* session.startTurn(turn)
+    // Should Claude Code ask, nobody is: the request is refused at once.
+    const answer = yield* Effect.tryPromise({ try: () => sdk.ask(), catch: sdkFailure })
+    assert.strictEqual(answer?.behavior, "deny")
+    const write = yield* Effect.tryPromise({
+      try: () => sdk.ask({}, "Write", { file_path: "/repo/a", content: "" }),
+      catch: sdkFailure
+    })
+    assert.strictEqual(write?.behavior, "deny")
+    sdk.output.enqueue(ok)
+    assert.deepStrictEqual(yield* untilEnd(session), [
+      { type: "turn_ended", stopReason: "end_turn" }
+    ])
   }))
 
 for (const [said, shown] of [

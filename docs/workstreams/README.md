@@ -6,8 +6,10 @@ markdown. The format follows the workstream and entry model in
 a Workstream Coordinator rather than translated.
 
 The authoritative rules are the record-format decision entries in
-[repo-scaffolding](repo-scaffolding/) (0001–0005). This page is a reader's
-summary and gives way to them where the two differ.
+[repo-scaffolding](repo-scaffolding/) (0001–0005; 0004 is superseded by
+workstream-coordinator-core 0002), with derived status as
+workstream-coordinator-core 0011 settles it. This page is a reader's summary and
+gives way to them where the two differ.
 
 ## Layout
 
@@ -31,8 +33,14 @@ kind: decision | review | report | note
 workstream: <workstream id>
 created: <ISO 8601 UTC>
 author: { type: person | agent, name: <name> }
+recorded_by: { type: agent, name: <name> } # only when an agent transcribes
 session: { id: <agent session id>, thread: <T3 thread id>, turn: <n> }
 ```
+
+`recorded_by` marks a person's verdict given in chat and written down by an
+agent (repo-scaffolding 0005). It belongs to these markdown records only: in the
+Workstream Coordinator the engineer reviews in the app, an agent never writes a
+review (workstream-coordinator-core 0003), and new writes never set it.
 
 ## Kinds
 
@@ -48,10 +56,23 @@ session: { id: <agent session id>, thread: <T3 thread id>, turn: <n> }
 
 ## Derived state
 
-Nothing below is written down. It is computed from the entries:
+Nothing below is written down. It is computed from the entries, in log order, by
+the rules of workstream-coordinator-core 0011 (`deriveDecisionStates` in
+`packages/protocol`), which this summarises:
 
-- A decision's **status** is `declared` until a review targets it. `approve`
-  makes it `approved` and `dispute` makes it `disputed`. A later decision that
-  lists it in `supersedes` makes it `superseded`.
+- A decision's **status** starts `approved` when a person wrote it and
+  `declared` when an agent did.
+- The **latest review by a person** wins: `approve` makes it `approved`,
+  `dispute` makes it `disputed`; a verdict this build does not know leaves the
+  status as it is. Reviews by anyone else count for nothing.
+- A later decision that lists it in `supersedes` makes it `superseded`, for
+  good: no review changes that, whoever wrote the later decision.
 - **superseded_by** is the reverse of `supersedes`.
-- **needs_review** clears when a person's review targets the decision.
+- **needs_review** is open while the decision has a reason for review that no
+  person has acted on since (written it, reviewed it with any verdict, or
+  superseded it). The reasons are the agent's own flag, an agent's decision
+  superseding one that was approved, and a check that does not corroborate the
+  decision (decision-review 0004 and 0010). A check after a person's review
+  opens it again.
+- References to entries that are not earlier decisions, and entries of a kind
+  this build does not know, are skipped.

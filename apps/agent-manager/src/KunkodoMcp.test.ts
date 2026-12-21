@@ -3,13 +3,16 @@ import { assert, describe, it } from "@effect/vitest"
 import { agentTokenHeader } from "@kunkodo/local-server"
 import { desktopOrigin, type SessionId } from "@kunkodo/protocol"
 import { Effect, Redacted } from "effect"
-import { kunkodoInstructions, kunkodoToolNames } from "./AgentMcp.ts"
+import { kunkodoToolNames } from "./AgentMcp.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { initializeLegacy, postMcp, statelessRequest, statusOfMcp } from "./test/McpHttp.ts"
 import { seedRepository } from "./test/TestGit.ts"
 import { text } from "./test/TestManager.ts"
 import { connect, serverAddress, serverAt } from "./test/TestServer.ts"
 import { tempDataDir } from "./test/TestStores.ts"
+
+/** What an ordinary session sees: every tool but the checker's own. */
+const ordinaryTools = kunkodoToolNames.filter((name) => name !== "write_check")
 
 /**
  * A server with a session whose agent has started, and the MCP endpoint and
@@ -65,8 +68,20 @@ describe("Kunkodo's MCP server", () => {
         const { answer } = yield* initializeLegacy(port, { [agentTokenHeader]: token })
         assert.strictEqual(answer.status, 200)
         assert.strictEqual(answer.message?.result?.serverInfo?.name, "kunkodo")
-        // The recording policy, which the Codex driver also gives Codex.
-        assert.strictEqual(answer.message?.result?.instructions, kunkodoInstructions)
+        // No instructions, in the protocol of either agent: Kunkodo's guidance
+        // is in each agent's own session instructions (decision-review 0029).
+        assert.notProperty(answer.message?.result, "instructions")
+        const discovered = yield* statelessRequest(
+          port,
+          "server/discover",
+          {},
+          {
+            [agentTokenHeader]: token
+          }
+        )
+        assert.strictEqual(discovered.status, 200)
+        assert.isArray(discovered.message?.result?.supportedVersions)
+        assert.notProperty(discovered.message?.result, "instructions")
 
         // Without it, with another, or with an empty one, the answer is 403,
         // never the 401 that would start an MCP client's OAuth login.
@@ -110,11 +125,11 @@ describe("Kunkodo's MCP server", () => {
         )
         const names = (answer: typeof legacy) =>
           (answer.message?.result?.tools ?? []).map(({ name }: { name: string }) => name)
-        assert.deepStrictEqual(names(legacy), [...kunkodoToolNames])
+        assert.deepStrictEqual(names(legacy), ordinaryTools)
 
         const stateless = yield* statelessRequest(port, "tools/list", {}, ours)
         assert.strictEqual(stateless.status, 200)
-        assert.deepStrictEqual(names(stateless), [...kunkodoToolNames])
+        assert.deepStrictEqual(names(stateless), ordinaryTools)
         // The session is known by the token, not by an MCP session.
         assert.isUndefined(stateless.headers["mcp-session-id"])
       })

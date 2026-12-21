@@ -2,6 +2,7 @@ import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientManagerRpcs, GitError } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import packageJson from "../package.json" with { type: "json" }
+import { Checker } from "./Checker.ts"
 import { explainGitError } from "./GitFailure.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -25,6 +26,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
     const projects = yield* ProjectStore
     const repositories = yield* Repositories
     const shutdown = yield* Shutdown
+    const checker = yield* Checker
 
     const registerProject = Effect.fn("RegisterProject")(function* (name: string, given: string) {
       const gitFailed = (error: Parameters<typeof explainGitError>[0]) =>
@@ -53,11 +55,15 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       GetAgentOptions: ({ agent }) => manager.agentOptions(agent),
       GetAgentDefaults: ({ agent }) => manager.agentDefaults(agent),
       SetAgentDefaultMode: ({ agent, mode }) => manager.setAgentDefaultMode(agent, mode),
+      GetCheckerSettings: () => checker.settings,
+      SetCheckerSettings: (change) => checker.setSettings(change),
       CreateSession: (options) => manager.create(options),
       ListSessions: (options) => manager.list(options),
       GetSession: ({ sessionId }) => manager.get(sessionId),
       PromptSession: ({ sessionId, prompt, idempotencyKey }) =>
         manager.prompt(sessionId, prompt, idempotencyKey),
+      SendEvent: ({ sessionId, event, idempotencyKey }) =>
+        manager.sendEvent(sessionId, event, idempotencyKey),
       CancelSession: ({ sessionId }) => manager.cancel(sessionId),
       CloseSession: ({ sessionId }) => manager.close(sessionId),
       RenameSession: ({ sessionId, title }) => manager.rename(sessionId, title),

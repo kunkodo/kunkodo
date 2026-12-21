@@ -8,6 +8,7 @@ import {
   type QuestionOutcome,
   QuestionRequestId,
   Prompt,
+  type PromptOrigin,
   SessionId,
   SessionNotFound,
   SessionState,
@@ -35,6 +36,15 @@ export const internalError = -32603
  * A fiber forked inside a transaction keeps that context after the commit, so
  * its writes die too. Fork such a worker outside the transaction.
  */
+/**
+ * Where a prompt's key counts: the engineer's prompts, or events. The same key
+ * in both is two prompts (decision-review 0014).
+ */
+export const KeyScope = Schema.Literals(["prompt", "event"])
+export type KeyScope = typeof KeyScope.Type
+export const keyScopeOf = (origin: PromptOrigin | undefined): KeyScope =>
+  origin === undefined ? "prompt" : "event"
+
 export const ownTransaction =
   (sql: SqlClient.SqlClient) =>
   <A, E, R>(self: Effect.Effect<A, E, R>) =>
@@ -168,12 +178,13 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       sessionId: SessionId,
       cursor: SessionUpdateEnvelope.fields.cursor,
       messageId: UserMessageId,
-      key: Schema.NullOr(IdempotencyKey)
+      key: Schema.NullOr(IdempotencyKey),
+      scope: KeyScope
     }),
-    execute: ({ sessionId, cursor, messageId, key }) =>
+    execute: ({ sessionId, cursor, messageId, key, scope }) =>
       sql`
-        INSERT INTO prompts (session_id, cursor, message_id, idempotency_key)
-        VALUES (${sessionId}, ${cursor}, ${messageId}, ${key})
+        INSERT INTO prompts (session_id, cursor, message_id, idempotency_key, key_scope)
+        VALUES (${sessionId}, ${cursor}, ${messageId}, ${key}, ${scope})
       `
   })
 
@@ -183,7 +194,8 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     messageId: UserMessageId,
     prompt: Prompt,
     key: IdempotencyKey | undefined,
-    now: number
+    now: number,
+    origin?: PromptOrigin
   ) {
     // A user_message update may have no content, but a prompt may not.
     const content = yield* Schema.encodeEffect(Prompt)(prompt).pipe(
@@ -191,10 +203,21 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     )
     const envelope = yield* append(
       sessionId,
-      { sessionUpdate: "user_message", messageId, content },
+      {
+        sessionUpdate: "user_message",
+        messageId,
+        content,
+        ...(origin === undefined ? {} : { origin })
+      },
       now
     )
-    yield* insertPrompt({ sessionId, cursor: envelope.cursor, messageId, key: key ?? null })
+    yield* insertPrompt({
+      sessionId,
+      cursor: envelope.cursor,
+      messageId,
+      key: key ?? null,
+      scope: keyScopeOf(origin)
+    })
     return envelope
   })
 

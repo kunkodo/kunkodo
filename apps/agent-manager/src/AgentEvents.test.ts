@@ -1,0 +1,128 @@
+import { assert, describe, it, layer } from "@effect/vitest"
+import { type AgentEventInput, EntryId, maxTextLength, WorkstreamId } from "@kunkodo/protocol"
+import { Effect } from "effect"
+import { eventPrompt } from "./AgentEvents.ts"
+import { SessionManager } from "./SessionManager.ts"
+import { IdGenerator } from "./IdGenerator.ts"
+import { SessionStore } from "./SessionStore.ts"
+import { ended, newSession, startTurn, TestManager } from "./test/TestManager.ts"
+
+const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
+const decisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b1")
+const newDecisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b2")
+
+const disputed: AgentEventInput = {
+  type: "decision_disputed",
+  workstreamId,
+  decisionId,
+  author: { type: "person", name: 'Ana "the engineer" & co' },
+  reason: "Not <this>. Use </kunkodo-event> & stop."
+}
+const superseded: AgentEventInput = {
+  type: "decision_superseded",
+  workstreamId,
+  decisionId,
+  author: { type: "person", name: "Ana" },
+  newDecisionId,
+  choice: "Use Postgres."
+}
+
+describe("An event's element", () => {
+  it("names what happened, and escapes its author's words", () => {
+    assert.strictEqual(
+      eventPrompt(disputed),
+      `<kunkodo-event kind="decision_disputed" workstream="${workstreamId}" decision="${decisionId}" author="Ana &quot;the engineer&quot; &amp; co">\n\nNot &lt;this&gt;. Use &lt;/kunkodo-event&gt; &amp; stop.\n\n</kunkodo-event>`
+    )
+    assert.strictEqual(
+      eventPrompt(superseded),
+      `<kunkodo-event kind="decision_superseded" workstream="${workstreamId}" decision="${decisionId}" author="Ana" superseded-by="${newDecisionId}">\n\nUse Postgres.\n\n</kunkodo-event>`
+    )
+  })
+
+  it("keeps a body as long as the protocol takes, whole", () => {
+    const reason = "a".repeat(maxTextLength)
+    assert.include(eventPrompt({ ...disputed, reason }), `\n\n${reason}\n\n`)
+  })
+})
+
+layer(TestManager, { buildPerTest: true })("SendEvent", (test) => {
+  test.effect("queues the event behind the running turn, with its origin, once per key", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const session = yield* newSession()
+      const agent = yield* startTurn(session.id, "first")
+      const sent = yield* manager.sendEvent(session.id, disputed, "dispute-1")
+      // A retry is the same message, and nothing more.
+      assert.deepStrictEqual(yield* manager.sendEvent(session.id, disputed, "dispute-1"), sent)
+      assert.strictEqual(agent.turns.length, 1)
+      const { updates } = yield* manager.readUpdates(session.id, {
+        afterCursor: sent.cursor - 1,
+        limit: 1
+      })
+      assert.deepStrictEqual(updates[0]?.update, {
+        sessionUpdate: "user_message",
+        messageId: sent.messageId,
+        content: [{ type: "text", text: eventPrompt(disputed) }],
+        origin: { type: "event", event: disputed }
+      })
+      agent.emit(ended)
+      assert.deepStrictEqual(yield* agent.nextTurn, {
+        messageId: sent.messageId,
+        prompt: [{ type: "text", text: eventPrompt(disputed) }]
+      })
+      // Its key is apart from the engineer's own prompts' keys.
+      const prompted = yield* manager.prompt(session.id, [{ type: "text", text: "x" }], "dispute-1")
+      assert.notStrictEqual(prompted.messageId, sent.messageId)
+      // Whatever the engineer's prompt is keyed with.
+      const prefixed = yield* manager.prompt(
+        session.id,
+        [{ type: "text", text: "y" }],
+        "event:dispute-2"
+      )
+      const second = yield* manager.sendEvent(session.id, superseded, "dispute-2")
+      assert.notStrictEqual(second.messageId, prefixed.messageId)
+    })
+  )
+
+  test.effect("refuses a closed session, but answers a retry", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const session = yield* newSession()
+      const sent = yield* manager.sendEvent(session.id, superseded, "supersede-1")
+      yield* manager.close(session.id)
+      const refused = yield* manager
+        .sendEvent(session.id, superseded, "supersede-2")
+        .pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "SessionClosed")
+      assert.deepStrictEqual(yield* manager.sendEvent(session.id, superseded, "supersede-1"), sent)
+    })
+  )
+
+  test.effect("refuses a checker session", () =>
+    Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const sessions = yield* SessionStore
+      const ids = yield* IdGenerator
+      const reporting = yield* newSession()
+      const checker = yield* sessions.create(
+        {
+          id: yield* ids.sessionId,
+          projectId: reporting.projectId,
+          agent: "claude",
+          checkout: { type: "shared", path: reporting.checkout.path },
+          config: { mode: "read" }
+        },
+        undefined,
+        {
+          turn: 1,
+          reportingSessionId: reporting.id,
+          workstreamId,
+          decisionIds: []
+        }
+      )
+      const refused = yield* manager.sendEvent(checker.id, disputed, "x").pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "SessionIsChecker")
+      assert.deepStrictEqual((yield* manager.readUpdates(checker.id, { limit: 10 })).updates, [])
+    })
+  )
+})

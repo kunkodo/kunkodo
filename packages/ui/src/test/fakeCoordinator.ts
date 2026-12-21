@@ -4,6 +4,7 @@
 // client RPC group as the Coordinator does.
 import {
   type Connection,
+  type DecisionEventManager,
   CoordinatorClient,
   type Store,
   workstreamClientFromRuntime
@@ -16,6 +17,7 @@ import {
   type Entry,
   EntryId,
   IdempotencyKeyReused,
+  ReviewConflict,
   SessionNotAttached,
   StoreError,
   type Workstream,
@@ -171,9 +173,24 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
           return { workstream: row, cursor: append({ type: "workstream", workstream: row }) }
         })
       ),
-    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body }) =>
+    WriteEntry: ({ idempotencyKey, workstreamId: id, entry: body, seenThrough }) =>
       once("WriteEntry", idempotencyKey, () =>
-        Effect.map(found(id), () => {
+        Effect.flatMap(found(id), () => {
+          // As the store: a review that a person's later review overtook.
+          if (body.type === "review" && seenThrough !== undefined) {
+            const overtaken = body.targets.filter((target) =>
+              log.some(
+                ({ cursor, change }) =>
+                  cursor > seenThrough &&
+                  change.type === "entry" &&
+                  change.entry.author.type === "person" &&
+                  change.entry.body.type === "review" &&
+                  change.entry.body.targets.includes(target)
+              )
+            )
+            if (overtaken.length > 0)
+              return Effect.fail(new ReviewConflict({ decisionIds: overtaken }))
+          }
           const entry: Entry = {
             id: entryId(++ids),
             workstreamId: id,
@@ -181,7 +198,7 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
             createdAt: at(),
             body
           }
-          return { entry, cursor: append({ type: "entry", entry }) }
+          return Effect.succeed({ entry, cursor: append({ type: "entry", entry }) })
         })
       ),
     AttachSession: ({ idempotencyKey, sessionId, workstreamId: id }) =>
@@ -279,7 +296,10 @@ export const coordinatorStore = (options: FakeCoordinatorOptions = {}) => {
  * each render. Nothing disposes it: a docs page renders several stories at
  * once, and each keeps its own until the page goes.
  */
-export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
+export const fakeCoordinator = (
+  options: FakeCoordinatorOptions = {},
+  manager?: DecisionEventManager
+) => {
   const server = coordinatorStore(options)
   const runtime = ManagedRuntime.make(
     Layer.effect(
@@ -291,7 +311,7 @@ export const fakeCoordinator = (options: FakeCoordinatorOptions = {}) => {
     ).pipe(Layer.provide(ClientCoordinatorRpcs.toLayer(server.handlers)))
   )
   const connection = settable<Connection>(options.connection ?? { status: "live" })
-  const client = workstreamClientFromRuntime(runtime)
+  const client = workstreamClientFromRuntime(runtime, undefined, undefined, manager)
   client.start()
   return {
     coordinator: {
@@ -350,6 +370,35 @@ export const loseReplies =
                     })
                   )
                 : Effect.succeed(answer)
+          )
+      ])
+    ) as Partial<Coordinator>
+  }
+
+/**
+ * An `intercept` whose first `times` calls never reach the Coordinator, as
+ * when the socket closes on the way out: the client cannot tell either, so
+ * it keeps them for Retry, and the log does not change meanwhile.
+ */
+export const loseRequests =
+  (calls: ReadonlyArray<Call>, times = 1) =>
+  (rpc: Coordinator): Partial<Coordinator> => {
+    let lost = 0
+    return Object.fromEntries(
+      calls.map((call) => [
+        call,
+        (input: never, options: never) =>
+          Effect.suspend(() =>
+            lost++ < times
+              ? Effect.fail(
+                  new RpcClientError.RpcClientError({
+                    reason: new Socket.SocketCloseError({ code: 1006 })
+                  })
+                )
+              : (rpc[call] as (input: never, options: never) => Effect.Effect<unknown, unknown>)(
+                  input,
+                  options
+                )
           )
       ])
     ) as Partial<Coordinator>

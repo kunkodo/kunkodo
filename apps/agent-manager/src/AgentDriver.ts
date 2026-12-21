@@ -35,6 +35,12 @@ export interface OpenOptions {
    * (`AgentMcp.ts`, workstream-coordinator-core 0019).
    */
   readonly kunkodo: KunkodoEndpoint
+  /**
+   * A checker session (decision-review 0003): read-only whatever its mode,
+   * with the checker's MCP tools, and nothing ever asks the engineer. The
+   * driver refuses a request rather than show it.
+   */
+  readonly checker?: boolean
 }
 
 export interface DriverTurn {
@@ -144,6 +150,11 @@ export type OpenError =
 export interface AgentDriver {
   readonly kind: AgentKind
   readonly defaultConfig: SessionConfig
+  /**
+   * The mode of a checker session: one of `modes` that never asks the
+   * engineer. With `OpenOptions.checker` the driver makes it read-only too.
+   */
+  readonly checkerMode: string
   readonly validateConfig: (config: SessionConfig) => Effect.Effect<void, InvalidConfigOption>
   /**
    * Every mode that `validateConfig` takes, for a client to offer. `loosens`

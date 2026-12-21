@@ -2,8 +2,9 @@ import { assert, layer } from "@effect/vitest"
 import {
   type AgentEntryInput,
   type Change,
+  type CheckEntryInput,
   deriveDecisionStates,
-  type EntryId,
+  EntryId,
   type PersonEntryInput,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -242,6 +243,57 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect(
+      "refuses a review that a person's later review of its targets overtook, after its key",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const workstreamId = (yield* store.createWorkstream(fresh(), { title: "A" })).workstream
+            .id
+          const write = (idempotency: Idempotency, body: PersonEntryInput, seenThrough?: number) =>
+            store.writeEntry(idempotency, {
+              workstreamId,
+              author: engineer,
+              body,
+              ...(seenThrough === undefined ? {} : { seenThrough })
+            })
+          const first = (yield* write(fresh(), decision())).entry.id
+          const second = (yield* write(fresh(), decision())).entry.id
+          const seen = (yield* allChanges).headCursor
+          // An approval from another client, identical to the engineer's, then a dispute.
+          yield* write(fresh(), review("approve", first))
+          const { cursor: head } = yield* write(fresh(), review("dispute", first))
+          const conflict = yield* write(fresh(), review("approve", first, second), seen).pipe(
+            Effect.flip
+          )
+          assert.deepInclude(conflict, { _tag: "ReviewConflict", decisionIds: [first] })
+          assert.strictEqual((yield* allChanges).headCursor, head)
+          // A review at the supplied cursor is already visible to the client.
+          const atBoundary = yield* write(fresh(), review("approve", first), head)
+          assert.isAbove(atBoundary.cursor, head)
+          yield* write(fresh(), review("approve", second), head)
+          const beforeAgent = (yield* allChanges).headCursor
+          const agentWrote = yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: { type: "agent", name: "Codex" },
+            body: review("dispute", second)
+          })
+          const afterAgent = yield* write(fresh(), review("approve", second), beforeAgent)
+          assert.isAbove(afterAgent.cursor, agentWrote.cursor)
+          yield* write(fresh(), review("approve", first))
+          // A write already made answers with its receipt, whatever came since.
+          const key = fresh()
+          const landed = yield* write(
+            key,
+            review("approve", second),
+            (yield* allChanges).headCursor
+          )
+          yield* write(fresh(), review("dispute", second))
+          const retried = yield* write(key, review("approve", second), 1)
+          assert.deepStrictEqual(retried, landed)
+        })
+    )
+
     it.effect("derives each decision's status from the entries it lists", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore
@@ -272,14 +324,264 @@ for (const [name, client] of dialects) {
           status: "superseded",
           supersededBy: [replacement],
           reviewedBy: [disputed.entry.id],
-          needsReview: false
+          needsReview: false,
+          reviewReasons: []
         })
         assert.strictEqual(states.get(second)?.status, "approved")
         assert.deepStrictEqual(states.get(replacement), {
           status: "declared",
           supersededBy: [],
           reviewedBy: [],
-          needsReview: true
+          needsReview: true,
+          reviewReasons: [{ type: "agent_flag" }]
+        })
+      })
+    )
+
+    it.effect(
+      "writes one check for its key and keeps the checker role across attachment changes",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const reporter = newSessionId()
+          const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+            title: "W"
+          })
+          const workstreamId = workstream.id
+          const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
+          const report = yield* store.writeSessionEntry("report", {
+            session: { id: reporter, turn: 1 },
+            agent: "Claude",
+            workstreamId,
+            body: { type: "report", text: "Done." }
+          })
+          const checker = newSessionId()
+          const entry = {
+            session: { id: checker, turn: 1 },
+            agent: "Codex",
+            workstreamId,
+            body: {
+              type: "check",
+              checkedTurn: { id: reporter, turn: 1 },
+              results: [],
+              undeclared: "Found an undeclared dependency."
+            }
+          } as const
+
+          const ordinary = yield* store
+            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .pipe(Effect.flip)
+          assert.deepInclude(ordinary, { _tag: "SessionNotChecker", sessionId: reporter })
+          const failedDeclaration = yield* store
+            .attachStartedSession("declare", reporter, workstreamId, "checker")
+            .pipe(Effect.flip)
+          assert.strictEqual(failedDeclaration._tag, "SessionAlreadyAttached")
+          const stillOrdinary = yield* store
+            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .pipe(Effect.flip)
+          assert.strictEqual(stillOrdinary._tag, "SessionNotChecker")
+
+          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          const forbidden = yield* store
+            .writeSessionEntry("note", { ...entry, body: note("No.") })
+            .pipe(Effect.flip)
+          assert.deepInclude(forbidden, { _tag: "CheckerWriteForbidden", sessionId: checker })
+          const head = (yield* allChanges).headCursor
+          const written = yield* store.writeSessionCheck("check", entry)
+          assert.strictEqual(written.cursor, head + 1)
+          assert.deepInclude(written.entry, {
+            author: { type: "agent", name: entry.agent },
+            session: entry.session,
+            body: entry.body
+          })
+          assert.deepStrictEqual(yield* store.listEntries(workstreamId), [
+            report.entry,
+            written.entry
+          ])
+          const changes = (yield* allChanges).changes.slice(head)
+          assert.deepStrictEqual(
+            changes.map(({ change }) => change),
+            [{ type: "entry", entry: written.entry }]
+          )
+
+          const reused = yield* store
+            .writeSessionEntry("check", { ...entry, body: note("No.") })
+            .pipe(Effect.flip)
+          assert.deepInclude(reused, {
+            _tag: "IdempotencyKeyReused",
+            operation: "WriteSessionCheck"
+          })
+          yield* store.attachSession(fresh(), checker, other)
+          const moved = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          assert.deepInclude(moved, { _tag: "NotSessionWorkstream", current: other })
+          yield* store.detachSession(fresh(), checker)
+          const unattached = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          assert.deepInclude(unattached, { _tag: "SessionNotAttached", sessionId: checker })
+          const create = yield* store
+            .createSessionWorkstream("new", checker, { title: "No" })
+            .pipe(Effect.flip)
+          assert.deepInclude(create, { _tag: "CheckerWriteForbidden", sessionId: checker })
+          const finalHead = (yield* allChanges).headCursor
+          assert.deepStrictEqual(yield* store.writeSessionCheck("check", entry), written)
+          assert.strictEqual((yield* allChanges).headCursor, finalHead)
+        })
+    )
+
+    it.effect("checks every reference before writing and lets the same key retry a refusal", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const reporter = newSessionId()
+        const checker = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          title: "W"
+        })
+        const own = workstream.id
+        const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
+        yield* store.attachStartedSession("start", checker, own, "checker")
+        const decide = (key: string, workstreamId: WorkstreamId) =>
+          store.writeSessionEntry(key, {
+            session: { id: reporter, turn: 1 },
+            agent: "Claude",
+            workstreamId,
+            body: { ...decision(), needsReview: false }
+          })
+        const { entry: notDecision } = yield* store.writeEntry(fresh(), {
+          workstreamId: own,
+          author: engineer,
+          body: note("Done.")
+        })
+        const ownDecision = (yield* decide("own-decision", own)).entry.id
+        yield* store.attachSession(fresh(), reporter, other)
+        const otherDecision = (yield* decide("other-decision", other)).entry.id
+        const missing = EntryId.make("01a27717-87aa-7011-8a18-a0168c7e899e")
+        const check = (decisions: ReadonlyArray<EntryId>) => {
+          const body: CheckEntryInput = {
+            type: "check",
+            checkedTurn: { id: reporter, turn: 2 },
+            results: decisions.map((decisionId) => ({
+              decisionId,
+              result: "unsupported",
+              reason: "Test did not run."
+            })),
+            undeclared: ""
+          }
+          return store.writeSessionCheck("check", {
+            session: { id: checker, turn: 1 },
+            agent: "Codex",
+            workstreamId: own,
+            body
+          })
+        }
+        const head = (yield* allChanges).headCursor
+        for (const [entryId, problem] of [
+          [missing, "missing"],
+          [notDecision.id, "not_a_decision"],
+          [otherDecision, "other_workstream"]
+        ] as const) {
+          const error = yield* check([ownDecision, entryId]).pipe(Effect.flip)
+          assert.deepInclude(error, { _tag: "InvalidDecisionReference", entryId, problem })
+        }
+        assert.strictEqual((yield* allChanges).headCursor, head)
+        const written = yield* check([ownDecision])
+        const states = deriveDecisionStates(yield* store.listEntries(own))
+        assert.deepInclude(states.get(ownDecision), {
+          status: "declared",
+          needsReview: true,
+          reviewReasons: [{ type: "check", checkId: written.entry.id }]
+        })
+      })
+    )
+
+    it.effect("refuses new externally informed decisions without a source trust", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const sessionId = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
+          title: "W"
+        })
+        const body = { ...decision(), authority: "externally-informed" } as const
+        const writePerson = (input: PersonEntryInput) =>
+          store.writeEntry(fresh(), { workstreamId: workstream.id, body: input, author: engineer })
+        const writeAgent = (input: AgentEntryInput) =>
+          store.writeSessionEntry("decision", {
+            workstreamId: workstream.id,
+            body: input,
+            session: { id: sessionId, turn: 1 },
+            agent: "Claude"
+          })
+        const head = (yield* allChanges).headCursor
+        for (const missing of [
+          yield* Effect.flip(writePerson(body)),
+          yield* Effect.flip(writeAgent(body))
+        ]) {
+          assert.deepInclude(missing, {
+            _tag: "InvalidDecisionSourceTrust",
+            message: "Say how far the source is trusted. “Unverified” is acceptable."
+          })
+        }
+        const withTrust = { ...decision(), sourceTrust: "Vendor" }
+        for (const unexpected of [
+          yield* Effect.flip(writePerson(withTrust)),
+          yield* Effect.flip(writeAgent(withTrust))
+        ]) {
+          assert.deepInclude(unexpected, {
+            _tag: "InvalidDecisionSourceTrust",
+            message: "Only an externally informed decision has a source trust"
+          })
+        }
+        assert.strictEqual((yield* allChanges).headCursor, head)
+        const unverified = { ...body, sourceTrust: "Unverified" }
+        assert.deepStrictEqual((yield* writePerson(unverified)).entry.body, unverified)
+        assert.deepStrictEqual((yield* writeAgent(unverified)).entry.body, unverified)
+      })
+    )
+
+    it.effect("checks a turn without a report and refuses references outside it", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const reporter = newSessionId()
+        const checker = newSessionId()
+        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          title: "W"
+        })
+        const { id: workstreamId } = workstream
+        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+        const write = (turn: number) =>
+          store.writeSessionEntry(String(turn), {
+            session: { id: reporter, turn },
+            agent: "Codex",
+            workstreamId,
+            body: decision()
+          })
+        const { entry: own } = yield* write(2)
+        const { entry: later } = yield* write(3)
+        const { entry: person } = yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: decision()
+        })
+        const check = (decisionId: EntryId) =>
+          store.writeSessionCheck("check", {
+            session: { id: checker, turn: 1 },
+            workstreamId,
+            agent: "Claude",
+            body: {
+              type: "check",
+              checkedTurn: { id: reporter, turn: 2 },
+              results: [{ decisionId, result: "unsupported", reason: "No evidence." }],
+              undeclared: ""
+            }
+          })
+        for (const { id: entryId } of [later, person]) {
+          assert.deepInclude(yield* Effect.flip(check(entryId)), {
+            _tag: "InvalidDecisionReference",
+            entryId,
+            problem: "outside_checked_turn"
+          })
+        }
+        assert.deepInclude((yield* check(own.id)).entry.body, {
+          type: "check",
+          checkedTurn: { id: reporter, turn: 2 }
         })
       })
     )

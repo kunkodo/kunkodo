@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { atLeast, candidates } from "./AgentCli.ts"
-import { codexCli, requiredVersion, threadsReadable } from "./CodexCli.ts"
+import { codexCli, requiredVersion, rulesFolders, threadsReadable } from "./CodexCli.ts"
 
 it("searches for codex where Claude Code's own folder is not", () => {
   const found = candidates(codexCli, "", "/first:relative", "/home/me")
@@ -44,6 +44,30 @@ it.effect("tells threads that are gone from ones that are out of reach", () =>
       chmodSync(path, 0)
       assert.isFalse(yield* readable)
       chmodSync(path, 0o700)
+    }
+  })
+)
+
+it.effect("finds which folders have execpolicy rules", () =>
+  Effect.gen(function* () {
+    const root = mkdtempSync(join(tmpdir(), "rules-"))
+    const some = join(root, "some")
+    const none = join(root, "none")
+    const unreadable = join(root, "unreadable")
+    try {
+      for (const folder of [some, none, unreadable]) mkdirSync(folder)
+      writeFileSync(join(none, "notes.txt"), "")
+      writeFileSync(join(some, "default.rules"), "")
+      chmodSync(unreadable, 0o000)
+      // One that is missing has none; one that cannot be read counts.
+      assert.deepStrictEqual(yield* rulesFolders([some, none, join(root, "missing"), unreadable]), [
+        some,
+        unreadable
+      ])
+    } finally {
+      // Readable again first, so that a failed assertion is not hidden by the clean-up.
+      chmodSync(unreadable, 0o755)
+      rmSync(root, { recursive: true, force: true })
     }
   })
 )

@@ -202,6 +202,11 @@ export function SessionHeader({
           >
             {title}
           </h1>
+          {session.checker === undefined ? null : (
+            <span className="rounded-sm border px-1.5 py-px text-xs font-medium text-muted-foreground">
+              Checker
+            </span>
+          )}
           <span className="text-xs text-muted-foreground">
             {agentName(session.agent)}
             {project ? ` · ${project.name}` : ""} · {stateLabel}

@@ -41,7 +41,29 @@ export interface CodexCli {
    * folder that is not mounted yet. Such a thread is not lost.
    */
   readonly threadsReadable: (codexHome: string) => Effect.Effect<boolean>
+  /**
+   * Of the folders given, those with execpolicy rules (a `.rules` file). A
+   * folder that cannot be read counts as one with rules.
+   */
+  readonly rulesFolders: (folders: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>
 }
+
+const hasRules = async (folder: string): Promise<boolean> => {
+  try {
+    return (await readdir(folder)).some((name) => name.endsWith(".rules"))
+  } catch (error) {
+    const code = (error as { readonly code?: unknown }).code
+    // None there. Anything else is not proof that there are none.
+    return code !== "ENOENT" && code !== "ENOTDIR"
+  }
+}
+
+export const rulesFolders: CodexCli["rulesFolders"] = (folders) =>
+  Effect.promise(async () => {
+    const found: Array<string> = []
+    for (const folder of folders) if (await hasRules(folder)) found.push(folder)
+    return found
+  })
 
 const folderReadable = async (folder: string): Promise<void> => {
   for (const entry of await readdir(folder, { withFileTypes: true })) {
@@ -60,6 +82,7 @@ export const threadsReadable: CodexCli["threadsReadable"] = (codexHome) =>
 export const installedCodex: CodexCli = {
   find: findCli(codexCli),
   threadsReadable,
+  rulesFolders,
   endLeftovers: endLeftoversOf(codexCli),
   start: (path, cwd, sessionId) => {
     const { child, end, marks } = startAgentProcess(

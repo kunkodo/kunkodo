@@ -13,7 +13,14 @@
 //   tool answered (`error: ` before it when the tool failed). As Codex does
 //   with the approval modes it is given, a tool that writes is first asked
 //   about; under the approval policy `never` it is refused in a sandbox and
-//   runs unasked with full access.
+//   runs unasked with full access. One that the thread config approves runs
+//   unasked.
+// - An event (decision-review 0014): it answers with the event's kind. It
+//   refuses one in a thread whose history lacks the rule for events, which
+//   only a developer message gives it (decision-review 0015).
+// - A checker's prompt: it writes a result for each named decision. It refuses a
+//   checker's thread that is not read-only, never asking, with no questions,
+//   hooks or plugins.
 //
 // Any other prompt or argument fails. It keeps its threads in CODEX_HOME, as
 // Codex does, so that a new process can resume one, and a journal of its own
@@ -134,6 +141,8 @@ const sandboxTypes: Record<string, string> = {
 }
 /** What Codex runs without asking, with the approval mode `writes` (0019). */
 const kunkodoReads = new Set(["list_workstreams", "get_workstream", "get_session_workstream"])
+/** The tools that the thread config approves, which run unasked. */
+let approvedTools = new Set<string>()
 
 const notify = (method: string, params: object) =>
   print({ method, params: { threadId: thread, ...params } })
@@ -367,7 +376,7 @@ async function approved(current: Turn, tool: string, input: unknown) {
     })
 }
 
-async function callTool(current: Turn, tool: string, args: string) {
+async function toolResult(current: Turn, tool: string, args: unknown): Promise<string> {
   let text: string
   try {
     if (!mcp) throw new Error("There is no Kunkodo MCP server")
@@ -376,12 +385,12 @@ async function callTool(current: Turn, tool: string, args: string) {
     // unasked (codex-mcp `mcp_permission_prompt_is_auto_approved`); under
     // `never` in a sandbox, one that needs approval is refused.
     if (
-      !kunkodoReads.has(tool) &&
+      !approvedTools.has(tool) &&
       !(approvalPolicy === "never" && sandbox === "dangerFullAccess")
     ) {
       if (approvalPolicy === "never")
         throw new Error("MCP tool call requires approval, but approval policy is never")
-      complete = await approved(current, tool, JSON.parse(args))
+      complete = await approved(current, tool, args)
       if (!complete) throw new Error("user rejected MCP tool call")
     }
     const session = await startMcp(mcp)
@@ -391,7 +400,7 @@ async function callTool(current: Turn, tool: string, args: string) {
         jsonrpc: "2.0",
         id: randomUUID(),
         method: "tools/call",
-        params: { name: tool, arguments: JSON.parse(args) }
+        params: { name: tool, arguments: args }
       },
       session
     )
@@ -408,12 +417,43 @@ async function callTool(current: Turn, tool: string, args: string) {
   } catch (error) {
     text = `error: ${error instanceof Error ? error.message : String(error)}`
   }
-  if (turn !== current) return
-  answer(current, text)
+  return text
+}
+
+/** Runs a sequence of MCP calls in a single turn. */
+async function callTools(current: Turn, calls: ReadonlyArray<{ tool: string; args: unknown }>) {
+  const replies = []
+  for (const { tool, args } of calls) {
+    replies.push(await toolResult(current, tool, args))
+    if (turn !== current) return
+  }
+  answer(current, replies.join("\n"))
   endTurn("completed")
 }
 
+/** The decisions a checker's prompt names. */
+function checkOf(prompt: string) {
+  const results = [
+    ...prompt.matchAll(/<kunkodo-decision id="([0-9a-f-]{36})"[^>]*>\s*Choice: ([^\n]+)/g)
+  ].map(([, decisionId, choice]) =>
+    choice === "Replace the index"
+      ? { decisionId, result: "unsupported", reason: "No query uses the replacement index." }
+      : { decisionId, result: "corroborated", reason: "The fake Codex corroborates it." }
+  )
+  return { results, undeclared: "" }
+}
+
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
+  if (prompt.startsWith("<kunkodo-event ")) {
+    const told = earlier.some(
+      ({ kind, text }) => kind === "notice" && text.includes("<kunkodo-event>")
+    )
+    if (!told) throw forbid("an event in a thread never given the rule for events")
+    answer(current, `event ${/ kind="([^"]+)"/.exec(prompt)?.[1] ?? "of no kind"}`)
+    return endTurn("completed")
+  }
+  if (prompt.startsWith("You are Kunkodo's checker"))
+    return void callTools(current, [{ tool: "write_check", args: checkOf(prompt) }])
   const [, verb, rest = ""] = /^(\w+)(?: (.+))?$/s.exec(prompt) ?? []
   if (verb === "ask" && !rest) {
     if (!questionsEnabled) throw forbid("questions are not enabled")
@@ -465,7 +505,9 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
   const [, tool, args] = /^(\w+) (.+)$/s.exec(rest) ?? []
-  if (verb === "mcp" && tool && args) return void callTool(current, tool, args)
+  if (verb === "mcp" && tool && args)
+    return void callTools(current, [{ tool, args: JSON.parse(args) }])
+  if (verb === "mcp_batch" && rest) return void callTools(current, JSON.parse(rest))
   if (verb === "say" && rest) answer(current, rest)
   else if (verb === "recall" && !rest)
     answer(current, earlier.map(({ kind, text }) => `${kind}: ${text}`).join("\n"))
@@ -497,6 +539,22 @@ function open(id: string, resumed: boolean, params: Params) {
       throw forbid(`Kunkodo's ${tool} left to ask for approval`)
   approvalPolicy = params.approvalPolicy
   sandbox = sandboxTypes[params.sandbox ?? ""] ?? "workspaceWrite"
+  approvedTools = new Set(
+    Object.entries(params.config ?? {}).flatMap(([key, value]) => {
+      const [, tool] = /^mcp_servers\.kunkodo\.tools\.(\w+)\.approval_mode$/.exec(key) ?? []
+      return tool && value === "approve" ? [tool] : []
+    })
+  )
+  // A checker changes nothing, and asks nobody (decision-review 0003).
+  if (
+    approvedTools.has("write_check") &&
+    (sandbox !== "readOnly" ||
+      approvalPolicy !== "never" ||
+      params.config?.["features.default_mode_request_user_input"] !== false ||
+      params.config?.["features.hooks"] !== false ||
+      params.config?.["features.plugins"] !== false)
+  )
+    throw forbid("a checker that can change something or ask")
   mcp = { url, headers: headers as Record<string, string> }
   const server = mcp
   // As Codex reports the start of each server, after the thread has opened.
@@ -575,7 +633,8 @@ function handle(method: string, params: Params): { result: object; afterwards?: 
       for (const { type, role, content } of params.items ?? []) {
         // From anyone else, it would read as the user's words.
         if (type !== "message" || role !== "developer") throw forbid(`a ${type} of the ${role}`)
-        keep(ours(), { kind: "notice", text: textOf(content, "input_text") })
+        const text = textOf(content, "input_text")
+        keep(ours(), { kind: "notice", text })
       }
       return { result: {} }
     case "turn/start": {

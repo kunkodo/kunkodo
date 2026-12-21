@@ -123,13 +123,15 @@ Each item was confirmed by the project's author; quotes are theirs.
 - **The purpose of review** is to decide which decisions ask for a person's
   attention and which are only recorded. "Purpose is accurate".
 - **Needs review is a flag beside the status.** The agent, the checker or a
-  person sets it; flags surface as one inbox item per report; the flag clears
-  when a person acts. "Yes".
-- **An independent checker runs at each report.** It is a separate headless
-  session on the run owner's login with read-only tools. It reads the diff and
-  the tool log, not the agent's prose, and writes findings as corroborated,
-  declared but unsupported, or undeclared but detected. "the model/runtime can
-  be configured".
+  person sets it. Flags surface as one inbox item per checked turn, and the flag
+  clears when a person acts. "Yes".
+  [Decision-review 0025](../workstreams/decision-review/entries/0025-decision-checks-follow-turns.md)
+- **An independent checker runs at the end of each agent turn that wrote
+  decisions.** It is a separate headless session on the run owner's login with
+  read-only tools. It uses the diff and the tool log as evidence and writes
+  findings as corroborated, declared but unsupported, or undeclared but
+  detected. "the model/runtime can be configured".
+  [Decision-review 0025](../workstreams/decision-review/entries/0025-decision-checks-follow-turns.md)
 - **Rules such as "always show me new dependencies" are checker configuration.**
 - **The run owner pays for the check.** A reviewer's own agent checking
   independently runs on the reviewer's login.

@@ -117,6 +117,8 @@ export interface GitOptions {
   readonly gitDir?: string | undefined
   /** The index to use, instead of the checkout's own. */
   readonly indexFile?: string | undefined
+  /** Config for this command alone (`-c name=value`), over the repository's. */
+  readonly config?: Readonly<Record<string, string>> | undefined
 }
 
 /** How much of the end of stderr is kept. A hook can write any amount. */
@@ -156,6 +158,16 @@ export class Git extends Context.Service<
       args: ReadonlyArray<string>,
       options?: GitOptions
     ): Effect.Effect<string, GitError>
+    /**
+     * The same, keeping at most `limit` characters of stdout, and counting the
+     * rest, which is read and dropped: never more than that in memory.
+     */
+    runLimited(
+      directory: string,
+      args: ReadonlyArray<string>,
+      limit: number,
+      options?: GitOptions
+    ): Effect.Effect<{ readonly output: string; readonly dropped: number }, GitError>
   }
 >()("kunkodo/agent-manager/Git") {
   /** With more environment variables, as if the Agent Manager had them. */
@@ -165,9 +177,10 @@ export class Git extends Context.Service<
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-        const run = Effect.fn("Git.run")(function* (
+        const runLimited = Effect.fn("Git.run")(function* (
           directory: string,
           args: ReadonlyArray<string>,
+          limit: number,
           options?: GitOptions
         ) {
           const operation = operationOf(args)
@@ -177,19 +190,32 @@ export class Git extends Context.Service<
               .spawn(
                 // `-C` rather than the process's own cwd: a missing directory is
                 // then git's error, and NotFound only ever means a missing git.
-                ChildProcess.make("git", [...globalArgs, "-C", directory, ...args], {
-                  env: {
-                    ...env,
-                    ...gitEnvironment,
-                    GIT_DIR: options?.gitDir,
-                    GIT_INDEX_FILE: options?.indexFile
-                  },
-                  extendEnv: true,
-                  stdin: "ignore",
-                  // Time for git to remove what it was halfway through making,
-                  // before anything that is still there is killed.
-                  forceKillAfter: "5 seconds"
-                })
+                ChildProcess.make(
+                  "git",
+                  [
+                    ...globalArgs,
+                    ...Object.entries(options?.config ?? {}).flatMap(([name, value]) => [
+                      "-c",
+                      `${name}=${value}`
+                    ]),
+                    "-C",
+                    directory,
+                    ...args
+                  ],
+                  {
+                    env: {
+                      ...env,
+                      ...gitEnvironment,
+                      GIT_DIR: options?.gitDir,
+                      GIT_INDEX_FILE: options?.indexFile
+                    },
+                    extendEnv: true,
+                    stdin: "ignore",
+                    // Time for git to remove what it was halfway through making,
+                    // before anything that is still there is killed.
+                    forceKillAfter: "5 seconds"
+                  }
+                )
               )
               .pipe(
                 // Node throws away the output of a process that exits before
@@ -209,9 +235,23 @@ export class Git extends Context.Service<
               ),
               Effect.forkScoped
             )
-            const stdout = yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString)
+            let output = ""
+            let dropped = 0
+            yield* handle.stdout.pipe(
+              Stream.decodeText(),
+              Stream.runForEach((text) =>
+                Effect.sync(() => {
+                  const room = limit - output.length
+                  if (room >= text.length) output += text
+                  else {
+                    output += text.slice(0, Math.max(room, 0))
+                    dropped += text.length - Math.max(room, 0)
+                  }
+                })
+              )
+            )
             const status = yield* handle.exitStatus
-            if (status._tag === "Exited" && status.code === 0) return stdout
+            if (status._tag === "Exited" && status.code === 0) return { output, dropped }
             // A process that a hook left running can hold stderr open after git
             // has exited, so don't wait for its end for long.
             yield* Fiber.join(readingStderr).pipe(Effect.timeoutOption("1 second"))
@@ -226,7 +266,12 @@ export class Git extends Context.Service<
           )
         })
 
-        return Git.of({ run })
+        const run = (directory: string, args: ReadonlyArray<string>, options?: GitOptions) =>
+          runLimited(directory, args, Number.POSITIVE_INFINITY, options).pipe(
+            Effect.map(({ output }) => output)
+          )
+
+        return Git.of({ run, runLimited })
       })
     )
 

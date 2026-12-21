@@ -83,6 +83,13 @@ const workstreamRoute = createRoute({
   component: lazyRouteComponent(() => import("./pages/WorkstreamPage.tsx"), "WorkstreamPage")
 })
 
+// Its reports render Markdown, loaded with the page as the chat is.
+const inboxRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inbox",
+  component: lazyRouteComponent(() => import("./pages/InboxPage.tsx"), "InboxPage")
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -97,6 +104,7 @@ const routeTree = rootRoute.addChildren([
   sessionRoute,
   newWorkstreamRoute,
   workstreamRoute,
+  inboxRoute,
   settingsRoute
 ])
 

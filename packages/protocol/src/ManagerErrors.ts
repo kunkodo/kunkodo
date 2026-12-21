@@ -50,6 +50,14 @@ export class SessionClosed extends Schema.TaggedError<
   sessionId: SessionId
 }) {}
 
+/** A checker session takes no events: it checks one turn and then closes. */
+export class SessionIsChecker extends Schema.TaggedError<
+  SessionIsChecker,
+  { readonly brand: unique symbol }
+>()("SessionIsChecker", {
+  sessionId: SessionId
+}) {}
+
 export class PermissionRequestNotFound extends Schema.TaggedError<
   PermissionRequestNotFound,
   { readonly brand: unique symbol }
@@ -106,6 +114,16 @@ export class GitError extends Schema.TaggedError<GitError, { readonly brand: uni
   "GitError",
   { message: Schema.String }
 ) {}
+
+/**
+ * A checker model was chosen for an agent that is no longer the checker's:
+ * another client changed it. `agent` is the checker's agent now, absent for
+ * the reporting session's.
+ */
+export class CheckerAgentChanged extends Schema.TaggedError<
+  CheckerAgentChanged,
+  { readonly brand: unique symbol }
+>()("CheckerAgentChanged", { agent: Schema.optionalKey(AgentKind) }) {}
 
 export class InvalidConfigOption extends Schema.TaggedError<
   InvalidConfigOption,

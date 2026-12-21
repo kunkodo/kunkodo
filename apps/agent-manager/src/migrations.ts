@@ -207,5 +207,68 @@ export const migrations = Migrator.fromRecord({
         issued_at INTEGER NOT NULL
       ) STRICT, WITHOUT ROWID
     `
+  }),
+
+  // The checker (decision-review 0025, 0028). No settings row means it is off.
+  // A snapshot holds a tree object (NULL if unavailable) and the log cursor
+  // at session start or a turn boundary. A decision write records a candidate
+  // workstream in `decision_turns`. Capture makes those candidates pending so
+  // a restart can still check them. A run records the turn, workstream and
+  // decisions the checker was given. It can run a prompt after attachment,
+  // and `check_id` records what it wrote. Event and engineer prompt keys
+  // have separate scopes (0014).
+  "0011_checker": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE checker_settings (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        agent TEXT,
+        model TEXT,
+        rules TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE checker_snapshots (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        point TEXT NOT NULL,
+        tree TEXT,
+        log_cursor INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, point)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE checker_runs (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        checked_turn INTEGER NOT NULL,
+        reporting_session_id TEXT NOT NULL REFERENCES sessions (id),
+        workstream_id TEXT NOT NULL,
+        decision_ids TEXT NOT NULL,
+        attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1)),
+        check_id TEXT,
+        UNIQUE (reporting_session_id, workstream_id, checked_turn)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE decision_turns (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      ALTER TABLE prompts ADD COLUMN key_scope TEXT NOT NULL DEFAULT 'prompt'
+        CHECK (key_scope IN ('prompt', 'event'))
+    `
+    yield* sql`DROP INDEX prompts_idempotency_key`
+    yield* sql`
+      CREATE UNIQUE INDEX prompts_idempotency_key
+        ON prompts (session_id, key_scope, idempotency_key)
+        WHERE idempotency_key IS NOT NULL
+    `
   })
 })

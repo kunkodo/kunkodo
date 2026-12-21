@@ -10,22 +10,35 @@ const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.
 // The same migrations, on both of the Coordinator's dialects.
 for (const [name, client] of dialects) {
   layer(client, { buildPerTest: true })(name, (it) => {
-    it.effect("applies every migration once", () =>
+    it.effect("upgrades a Coordinator on migration 0001 and applies each migration once", () =>
       Effect.gen(function* () {
-        assert.deepStrictEqual(yield* runMigrations, [
-          [1, "workstreams"],
-          [2, "session_detachments"]
-        ])
+        const runV1 = Migrator.make({})({
+          loader: Migrator.fromRecord({ "0001_workstreams": migrationSteps["0001_workstreams"] })
+        })
+        assert.deepStrictEqual(yield* runV1, [[1, "workstreams"]])
         const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
+        assert.deepStrictEqual(yield* runMigrations, [
+          [2, "session_detachments"],
+          [3, "checker_sessions"]
+        ])
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
           Result: AppliedMigration,
-          execute: () => sql`SELECT migration_id, name FROM effect_sql_migrations`
+          execute: () =>
+            sql`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`
         })
         assert.deepStrictEqual(yield* applied(undefined), [
           { migration_id: 1, name: "workstreams" },
-          { migration_id: 2, name: "session_detachments" }
+          { migration_id: 2, name: "session_detachments" },
+          { migration_id: 3, name: "checker_sessions" }
         ])
+        const cursors = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ cursor: Schema.Int }),
+          execute: () => sql`SELECT cursor FROM changes`
+        })(undefined)
+        assert.deepStrictEqual(cursors, [{ cursor: 1 }])
         // Running again is a no-op.
         assert.deepStrictEqual(yield* runMigrations, [])
       })
@@ -50,7 +63,10 @@ for (const [name, client] of dialects) {
         yield* change(3, { type: "session_detached", sessionId: a, workstreamId: w })
         yield* change(4, { type: "session_detached", sessionId: b, workstreamId: w })
         yield* change(5, { type: "session_detached", sessionId: "not an id" })
-        assert.deepStrictEqual(yield* runMigrations, [[2, "session_detachments"]])
+        assert.deepStrictEqual(yield* runMigrations, [
+          [2, "session_detachments"],
+          [3, "checker_sessions"]
+        ])
         const rows = yield* SqlSchema.findAll({
           Request: Schema.Void,
           Result: Schema.Struct({ id: Schema.String, at: Schema.Number, cursor: Schema.Number }),

@@ -9,7 +9,7 @@ import {
   recogniseLink
 } from "./LinkRecognition.ts"
 import { EntryId, IdempotencyKey, SessionId, WorkstreamId } from "./Ids.ts"
-import { DisplayName, Timestamp } from "./Session.ts"
+import { DisplayName, Timestamp, Turn } from "./Session.ts"
 
 // Workstreams, their entries and the sessions in them, as the Workstream
 // Coordinator keeps them (workstream-coordinator-core 0001, 0010).
@@ -214,8 +214,6 @@ export const Author = Schema.Struct({
 })
 export type Author = typeof Author.Type
 
-export const Turn = Schema.Int.check(Schema.isGreaterThan(0))
-
 /** The session, and its turn, that an entry was written in. */
 export const EntrySession = Schema.Struct({ id: SessionId, turn: Turn })
 export type EntrySession = typeof EntrySession.Type
@@ -241,25 +239,47 @@ const decisionFields = {
   supersedes: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength))
 }
 
-const trustedSource = Schema.makeFilter(
-  ({ authority, sourceTrust }: { readonly authority: string; readonly sourceTrust?: string }) =>
-    sourceTrust === undefined ||
-    // An authority from a later version may carry what that version allows.
-    !knownAuthorities.has(authority) ||
-    authority === "externally-informed" ||
-    "Only an externally informed decision has a source trust"
-)
+const unexpectedSourceTrust = ({
+  authority,
+  sourceTrust
+}: {
+  readonly authority: string
+  readonly sourceTrust?: string
+}) =>
+  sourceTrust !== undefined &&
+  // An authority from a later version may carry what that version allows.
+  knownAuthorities.has(authority) &&
+  authority !== "externally-informed"
+    ? "Only an externally informed decision has a source trust"
+    : undefined
 
 const Decision = Schema.Struct({
   ...decisionFields,
   authority: openEnum(KnownAuthority.literals),
   links: Links
-}).check(trustedSource)
+}).check(Schema.makeFilter(unexpectedSourceTrust))
+export const sourceTrustRequired = "Say how far the source is trusted. “Unverified” is acceptable."
+
+export const decisionSourceTrustProblem = (decision: {
+  readonly authority: string
+  readonly sourceTrust?: string
+}) =>
+  decision.authority === "externally-informed" && !decision.sourceTrust?.trim()
+    ? sourceTrustRequired
+    : unexpectedSourceTrust(decision)
+
 const NewDecision = Schema.Struct({
   ...decisionFields,
   authority: KnownAuthority,
+  // Allow the conditional rule to give the same message for a missing or blank value.
+  sourceTrust: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(200))),
   links: LinkInputs
-}).check(trustedSource)
+}).check(
+  Schema.makeFilter((decision) => {
+    const issue = decisionSourceTrustProblem(decision)
+    return issue === undefined ? undefined : { path: ["sourceTrust"], issue }
+  })
+)
 
 const KnownVerdict = Schema.Literals(["approve", "dispute"])
 
@@ -271,12 +291,44 @@ const reviewFields = {
 const Review = Schema.Struct({ ...reviewFields, verdict: openEnum(KnownVerdict.literals) })
 const NewReview = Schema.Struct({ ...reviewFields, verdict: KnownVerdict })
 
-const KnownEntryBody = Schema.Union([Note, Report, Decision, Review])
+const KnownCheckResult = Schema.Literals(["corroborated", "unsupported"])
+const checkResultFields = {
+  decisionId: EntryId,
+  reason: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(500))
+}
+const checkFields = {
+  type: Schema.Literal("check"),
+  checkedTurn: EntrySession,
+  undeclared: Markdown
+}
+const distinctDecisions = Schema.makeFilter(
+  (results: ReadonlyArray<{ readonly decisionId: EntryId }>) =>
+    new Set(results.map(({ decisionId }) => decisionId)).size === results.length ||
+    "Expected distinct decision ids"
+)
+const Check = Schema.Struct({
+  ...checkFields,
+  results: Schema.Array(
+    Schema.Struct({ ...checkResultFields, result: openEnum(KnownCheckResult.literals) })
+  ).check(distinctDecisions, Schema.isMaxLength(maxListLength))
+})
+
+/** What a checker writes, through the Agent Manager's dedicated call. */
+export const CheckEntryInput = Schema.Struct({
+  ...checkFields,
+  results: Schema.Array(Schema.Struct({ ...checkResultFields, result: KnownCheckResult })).check(
+    distinctDecisions,
+    Schema.isMaxLength(maxListLength)
+  )
+})
+export type CheckEntryInput = typeof CheckEntryInput.Type
+
+const KnownEntryBody = Schema.Union([Note, Report, Decision, Review, Check])
 
 /**
  * What an entry says, by kind. Open (agent-manager-core 0011): a kind that a
  * later Coordinator adds decodes to `unknown`, which a client skips. Within a
- * known kind, the authority and the verdict are open too.
+ * known kind, the authority, review verdict and check result are open too.
  */
 export const EntryBody = Schema.Union([
   KnownEntryBody,
@@ -288,12 +340,14 @@ export type EntryBody = typeof EntryBody.Type
 export type DecisionBody = Extract<EntryBody, { readonly type: "decision" }>
 /** A review as it is read. */
 export type ReviewBody = Extract<EntryBody, { readonly type: "review" }>
+/** A check as it is read. */
+export type CheckBody = Extract<EntryBody, { readonly type: "check" }>
 
 /** What the engineer writes: a note, a decision, or a review of decisions. */
 export const PersonEntryInput = Schema.Union([Note, NewDecision, NewReview])
 export type PersonEntryInput = typeof PersonEntryInput.Type
 
-/** What an agent writes, through the Agent Manager (0003): never a review. */
+/** What an ordinary agent writes, through the Agent Manager. */
 export const AgentEntryInput = Schema.Union([Note, Report, NewDecision])
 export type AgentEntryInput = typeof AgentEntryInput.Type
 

@@ -11,6 +11,7 @@ import { cn } from "cn"
 import {
   ChevronRight,
   FolderGit2,
+  Inbox,
   Layers,
   Plus,
   RefreshCw,
@@ -56,8 +57,17 @@ export interface SidebarProjectFilter {
   readonly waiting?: string | undefined
 }
 
+/** The inbox's count beside its entry (0017). */
+export interface SidebarInbox {
+  readonly count: number
+  /** Why the count may be out of date: the Coordinator's log not live. */
+  readonly stale?: string | undefined
+}
+
 export interface SidebarProps {
   readonly workstreams: SidebarWorkstreams
+  /** Absent until the app knows it. */
+  readonly inbox?: SidebarInbox | undefined
   readonly groups: ReadonlyArray<ProjectGroup>
   /** Whether the lists have been read once; until then an empty list means nothing. */
   readonly ready: boolean
@@ -78,6 +88,34 @@ export interface SidebarProps {
 const rowClass =
   "flex h-7 items-center gap-2 rounded-md px-2 text-sm text-sidebar-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium"
 
+function InboxLink({ inbox }: { readonly inbox: SidebarInbox | undefined }) {
+  const count = inbox?.count ?? 0
+  return (
+    <Link to="/inbox" activeOptions={{ exact: true }} className={rowClass}>
+      <Inbox aria-hidden className="size-3.5 text-muted-foreground" />
+      <span className="flex-1">Inbox</span>
+      {inbox === undefined || (count === 0 && inbox.stale === undefined) ? null : (
+        <span
+          className={cn(
+            "ml-auto min-w-5 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
+            inbox.stale === undefined
+              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              : "bg-muted text-muted-foreground"
+          )}
+          title={inbox.stale}
+        >
+          {count}
+          {inbox.stale === undefined ? null : "?"}
+          <span className="sr-only">
+            {` ${count === 1 ? "item" : "items"}`}
+            {inbox.stale === undefined ? "" : `, may be out of date. ${inbox.stale}`}
+          </span>
+        </span>
+      )}
+    </Link>
+  )
+}
+
 function SessionRow({ session }: { readonly session: SessionSummary }) {
   const activity = activityOf(session)
   return (
@@ -97,6 +135,11 @@ function SessionRow({ session }: { readonly session: SessionSummary }) {
         >
           {sessionTitle(session)}
         </span>
+        {session.checker === undefined ? null : (
+          <span className="shrink-0 rounded-sm border px-1 text-[0.65rem] leading-4 text-muted-foreground">
+            Checker
+          </span>
+        )}
         <span className="shrink-0 text-xs text-muted-foreground">{agentName(session.agent)}</span>
       </Link>
     </li>
@@ -347,6 +390,7 @@ function WorkstreamsSection({ groups, ready, unavailable, byProject }: SidebarWo
  */
 export function Sidebar({
   workstreams,
+  inbox,
   groups,
   ready,
   showClosed,
@@ -377,6 +421,7 @@ export function Sidebar({
         >
           Kunkodo
         </Link>
+        <InboxLink inbox={inbox} />
         <Link to="/projects" activeOptions={{ exact: true }} className={rowClass}>
           <FolderGit2 aria-hidden className="size-3.5 text-muted-foreground" />
           Projects

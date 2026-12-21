@@ -5,7 +5,7 @@ import { coordinatorUnavailable } from "../../lib/connection.ts"
 import { groupSessions } from "../../lib/sessions.ts"
 import { groupWorkstreams } from "../../lib/workstreams.ts"
 import { projectsAsLastRead, projectsWaitingForCoordinator } from "../../lib/workstreamProjects.ts"
-import { now, project, projectId, session } from "../../test/fixtures.ts"
+import { now, project, projectId, session, sessionId } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { workstreams } from "../../test/workstreamFixtures.ts"
@@ -479,3 +479,57 @@ WorkstreamsUnavailable.test(
     await expect(canvas.queryByText("No workstreams in website")).toBeNull()
   }
 )
+
+/** The inbox's count beside its entry, with a checker session marked in its project. */
+export const InboxCount = meta.story({
+  args: {
+    inbox: { count: 3 },
+    groups: groupSessions(projects, [
+      ...sessions,
+      session(20, {
+        title: "Check of Step 4",
+        agent: "codex",
+        checker: {
+          turn: 7,
+          reportingSessionId: sessionId(1),
+          workstreamId: workstreams[0]!.id
+        }
+      })
+    ])
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("link", { name: /^Inbox/ })).toHaveTextContent("3")
+  }
+})
+
+InboxCount.test(
+  "the inbox leads to its page, and the checker is marked",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: /^Inbox/ })).toHaveAttribute("href", "/inbox")
+    await expect(canvas.getByRole("link", { name: /Check of Step 4/ })).toHaveTextContent("Checker")
+  }
+)
+
+/** The count read from the cache while the Coordinator's log is not live: marked so. */
+export const InboxCountStale = meta.story({
+  args: {
+    inbox: {
+      count: 2,
+      stale: "The Workstream Coordinator's log is not live: the count is as last read."
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName(
+      /may be out of date/
+    )
+  }
+})
+
+/** Nothing in the inbox: the entry, with no count. */
+export const InboxEmpty = meta.story({
+  args: { inbox: { count: 0 } },
+  async play({ canvas }) {
+    await expect(canvas.getByRole("link", { name: "Inbox" })).toBeInTheDocument()
+  }
+})

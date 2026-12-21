@@ -1,6 +1,7 @@
 import {
   IdempotencyKey,
   Prompt,
+  PromptOrigin,
   SessionClosed,
   SessionId,
   SessionNotFound,
@@ -15,7 +16,14 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { type DroppedPrompts, makeSessionLog, ownTransaction, StoredUpdate } from "./SessionLog.ts"
+import {
+  type DroppedPrompts,
+  KeyScope,
+  keyScopeOf,
+  makeSessionLog,
+  ownTransaction,
+  StoredUpdate
+} from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /**
@@ -43,7 +51,9 @@ export const NewUserMessage = Schema.Struct({
   sessionId: SessionId,
   messageId: UserMessageId,
   content: Prompt,
-  idempotencyKey: Schema.optionalKey(IdempotencyKey)
+  idempotencyKey: Schema.optionalKey(IdempotencyKey),
+  /** Where it came from, when it is not the engineer's own words. */
+  origin: Schema.optionalKey(PromptOrigin)
 })
 export type NewUserMessage = typeof NewUserMessage.Type
 
@@ -80,7 +90,8 @@ const PromptRow = Schema.Struct({
     Schema.Struct({
       sessionUpdate: Schema.Literal("user_message"),
       messageId: UserMessageId,
-      content: Prompt
+      content: Prompt,
+      origin: Schema.optionalKey(PromptOrigin)
     })
   )
 }).check(
@@ -297,15 +308,15 @@ export class UpdateLog extends Context.Service<
       })
 
       const findByKey = SqlSchema.findOneOption({
-        Request: Schema.Struct({ sessionId: SessionId, key: IdempotencyKey }),
+        Request: Schema.Struct({ sessionId: SessionId, key: IdempotencyKey, scope: KeyScope }),
         Result: Schema.Struct({
           messageId: UserMessageId,
           cursor: SessionUpdateEnvelope.fields.cursor
         }),
-        execute: ({ sessionId, key }) =>
+        execute: ({ sessionId, key, scope }) =>
           sql`
             SELECT message_id AS "messageId", cursor FROM prompts
-            WHERE session_id = ${sessionId} AND idempotency_key = ${key}
+            WHERE session_id = ${sessionId} AND key_scope = ${scope} AND idempotency_key = ${key}
           `
       })
 
@@ -388,7 +399,11 @@ export class UpdateLog extends Context.Service<
         function* (message: NewUserMessage, options?: { readonly closing?: boolean }) {
           const { sessionId, messageId, idempotencyKey: key } = message
           if (key !== undefined) {
-            const existing = yield* findByKey({ sessionId, key })
+            const existing = yield* findByKey({
+              sessionId,
+              key,
+              scope: keyScopeOf(message.origin)
+            })
             if (Option.isSome(existing)) {
               const repeated: AppendedUserMessage = { duplicate: true, ...existing.value }
               return repeated
@@ -403,7 +418,8 @@ export class UpdateLog extends Context.Service<
             messageId,
             message.content,
             key,
-            yield* Clock.currentTimeMillis
+            yield* Clock.currentTimeMillis,
+            message.origin
           )
           const appended: AppendedUserMessage = {
             duplicate: false,

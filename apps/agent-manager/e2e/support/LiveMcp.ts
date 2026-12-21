@@ -58,3 +58,27 @@ export const isExpectedNote = (
     (input.idempotencyKey === undefined || typeof input.idempotencyKey === "string")
   )
 }
+
+/**
+ * Whether a permission request is for exactly the call a live test asked for:
+ * Kunkodo's `tool`, with these fields and these values, an idempotency key at
+ * most besides, and nothing else.
+ */
+export const isExpectedCall = (
+  { subject }: Pick<PermissionRequest, "subject">,
+  tool: string,
+  expected: Readonly<Record<string, unknown>>
+) => {
+  if (subject.type !== "tool_call") return false
+  const { name, rawInput } = subject.toolCall
+  if (name !== `mcp__kunkodo__${tool}`) return false
+  if (typeof rawInput !== "object" || rawInput === null || Array.isArray(rawInput)) return false
+  const { idempotencyKey, ...input } = rawInput as Record<string, unknown>
+  return (
+    (idempotencyKey === undefined || typeof idempotencyKey === "string") &&
+    Object.keys(input).length === Object.keys(expected).length &&
+    Object.entries(expected).every(
+      ([key, value]) => JSON.stringify(input[key]) === JSON.stringify(value)
+    )
+  )
+}

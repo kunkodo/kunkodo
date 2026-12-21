@@ -1,6 +1,7 @@
-import type { PendingAction, TranscriptEntry } from "@kunkodo/client"
+import type { EntryRow, PendingAction, TranscriptEntry } from "@kunkodo/client"
 import type {
   CreatedSession,
+  EntryId,
   PermissionOutcome,
   Project,
   QuestionOutcome,
@@ -10,7 +11,7 @@ import type {
 } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery } from "@tanstack/react-query"
-import { useParams } from "@tanstack/react-router"
+import { Link, useParams } from "@tanstack/react-router"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { type AppClient, useApp, useStore } from "../AppContext.tsx"
 import { useAppMemory, useKeyed } from "../AppMemory.tsx"
@@ -32,6 +33,7 @@ import {
   useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
+import { entryName } from "../lib/links.ts"
 import { forgetResolvedQuestions } from "../lib/memory.ts"
 import { activityOf, sessionTitle } from "../lib/sessions.ts"
 import { transcriptItems, type AnswerFeedback } from "../lib/transcript.ts"
@@ -176,6 +178,7 @@ function SessionChat({
     for (const entry of data ?? empty) ids.delete(entry.id)
     return ids
   }, [data, position.inFlight])
+  const decisionName = useDecisionNames()
   const transcriptUnavailable = status === "failed" || status === "missing" || status === "stopped"
   const closed = header.closedAt !== undefined
   const activity = activityOf(header)
@@ -276,6 +279,7 @@ function SessionChat({
             onClose={async () => setResponse(await client.closeSession({ sessionId: session.id }))}
             onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
           />
+          {header.checker === undefined ? null : <CheckerBar checker={header.checker} />}
           <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
         </>
       }
@@ -322,6 +326,7 @@ function SessionChat({
           feedback={feedback}
           options={options.data}
           agent={session.agent}
+          decisionName={decisionName}
           disabled={closed}
           blocked={status !== "live" || unavailable !== undefined}
           onPermission={(entry, outcome) => void permission(entry, outcome)}
@@ -378,6 +383,41 @@ function SessionChat({
         </>
       }
     />
+  )
+}
+
+/** A decision's name from the Coordinator's entries, for an event's card. */
+const useDecisionNames = () => {
+  const { client } = useApp()
+  const { data } = useLiveQuery(() => client.coordinator.entries)
+  return useMemo(() => {
+    const byId = new Map(
+      ((data as ReadonlyArray<EntryRow> | undefined) ?? []).map((entry) => [entry.id, entry])
+    )
+    return (id: EntryId) => {
+      const entry = byId.get(id)
+      return entry === undefined ? undefined : entryName(entry)
+    }
+  }, [data])
+}
+
+/**
+ * What a checker session is (decision-review 0013): read-only, started by
+ * Kunkodo to check an agent turn.
+ */
+function CheckerBar({ checker }: { readonly checker: NonNullable<SessionSummary["checker"]> }) {
+  return (
+    <p className="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground">
+      A checker: Kunkodo started it, read-only, to check{" "}
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId: checker.reportingSessionId }}
+        className="underline underline-offset-2 hover:text-foreground"
+      >
+        turn {checker.turn} of the agent session
+      </Link>{" "}
+      against what its session did. It ends once it has written its check.
+    </p>
   )
 }
 

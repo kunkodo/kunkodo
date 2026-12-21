@@ -1,11 +1,13 @@
 import type { TranscriptEntry } from "@kunkodo/client"
 import { pendingPrompt } from "@kunkodo/client"
-import type { MessageId, PlanId, UserMessageId } from "@kunkodo/protocol"
+import type { AgentEvent, EntryId, MessageId, PlanId, UserMessageId } from "@kunkodo/protocol"
 import { useState } from "react"
-import { expect, fn, waitFor } from "storybook/test"
+import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { permission, question, stamp } from "../../test/chatFixtures.ts"
+import { entryId, workstreamId } from "../../test/fakeCoordinator.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
+import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { TranscriptView } from "./TranscriptView.tsx"
 
 const meta = preview.meta({
@@ -210,5 +212,84 @@ RequestsAndNotices.test(
     await userEvent.click(apply)
     await waitFor(() => expect(region).toHaveTextContent("Notice. Agent restarted"))
     await expect(region).not.toHaveTextContent("Existing history")
+  }
+)
+
+const engineer = { type: "person", name: "Engineer" } as const
+const decisionEvent = (n: number, event: AgentEvent, cursor: number): TranscriptEntry => ({
+  ...stamp(`event:${n}`, cursor),
+  type: "event",
+  messageId: `event-${n}` as UserMessageId,
+  event
+})
+
+/**
+ * Events the agent was handed, each as a card rather than the engineer's
+ * message: a dispute with its reason, one with none waiting for its turn, a
+ * supersede with the new choice, and one this version does not know.
+ */
+export const EventCards = meta.story({
+  loaders: [loadRouter],
+  decorators: [withRouter],
+  args: {
+    items: [
+      decisionEvent(
+        1,
+        {
+          type: "decision_disputed",
+          workstreamId: workstreamId(1),
+          decisionId: entryId(2),
+          author: engineer,
+          reason: "Status belongs in the log, **not** a column."
+        },
+        1
+      ),
+      decisionEvent(
+        2,
+        {
+          type: "decision_superseded",
+          workstreamId: workstreamId(1),
+          decisionId: entryId(7),
+          author: engineer,
+          newDecisionId: entryId(8),
+          choice: "Follow the Coordinator's change feed"
+        },
+        2
+      ),
+      decisionEvent(
+        3,
+        {
+          type: "decision_disputed",
+          workstreamId: workstreamId(1),
+          decisionId: entryId(5),
+          author: engineer,
+          reason: ""
+        },
+        3
+      ),
+      decisionEvent(4, { type: "unknown", raw: { type: "decision_flagged" } }, 4)
+    ],
+    transcript: { plans: {}, waitingPrompts: ["event-3" as UserMessageId] },
+    decisionName: (id: EntryId) =>
+      id === entryId(2) ? "Derive each decision's status from the log" : undefined
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("article", { name: "Decision superseded" })
+  }
+})
+
+EventCards.test(
+  "names who acted and links to the decision in its workstream's log",
+  noSnapshot,
+  async ({ canvas }) => {
+    const [disputed] = canvas.getAllByRole("article", { name: "Decision disputed" })
+    const card = within(disputed!)
+    await expect(card.getByText("Engineer")).toBeVisible()
+    await expect(
+      card.getByRole("link", { name: "Derive each decision's status from the log" })
+    ).toHaveAttribute("href", `/workstreams/${workstreamId(1)}#entry-${entryId(2)}`)
+    await expect(canvas.queryByText(/^You/)).toBeNull()
+    await expect(canvas.getByText(/Waiting for its turn/)).toBeVisible()
+    await expect(canvas.getByText("No reason given.")).toBeVisible()
   }
 )

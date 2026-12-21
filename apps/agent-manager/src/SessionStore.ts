@@ -3,12 +3,14 @@ import {
   Checkout,
   type CreatedSession,
   DisplayName,
+  EntryId,
   IdempotencyKey,
   ProjectId,
   ProjectNotFound,
   type Prompt,
   type Session,
   SessionClosed,
+  SessionChecker,
   SessionConfig,
   SessionHasNoWorktree,
   SessionId,
@@ -21,6 +23,8 @@ import {
   SessionWorkstreamStart,
   type StoreError,
   Timestamp,
+  Turn,
+  WorkstreamId,
   type UserMessageId
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -50,6 +54,11 @@ interface InitialMessage {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
   readonly workstream: SessionWorkstreamStart | null
+}
+
+/** What makes a new session a checker (`CheckerStore.run` reads it back). */
+export interface NewCheckerRun extends SessionChecker {
+  readonly decisionIds: ReadonlyArray<EntryId>
 }
 
 const CreationRow = Schema.Struct({
@@ -99,21 +108,24 @@ const SessionRow = Schema.Struct({
   closedAt: Schema.NullOr(Timestamp),
   headCursor: Schema.Natural,
   config: Schema.fromJsonString(SessionConfig),
+  checker: Schema.NullOr(Schema.fromJsonString(SessionChecker)),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
 type SessionRow = typeof SessionRow.Type
 
-const toSession = ({ title, closedAt, ...row }: SessionRow): Session => ({
+const toSession = ({ title, closedAt, checker, ...row }: SessionRow): Session => ({
   ...row,
   ...(title === null ? {} : { title }),
-  ...(closedAt === null ? {} : { closedAt })
+  ...(closedAt === null ? {} : { closedAt }),
+  ...(checker === null ? {} : { checker })
 })
 
 const toRow = (session: Session): SessionRow => ({
   ...session,
   title: session.title ?? null,
-  closedAt: session.closedAt ?? null
+  closedAt: session.closedAt ?? null,
+  checker: session.checker ?? null
 })
 
 const unchanged = (session: Session): SessionChange => ({ session, envelopes: [] })
@@ -213,10 +225,17 @@ export class SessionStore extends Context.Service<
      */
     create(
       session: NewSession,
-      first?: InitialMessage
+      first?: InitialMessage,
+      checker?: NewCheckerRun
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
     findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
+    /** The checker session of an interval, if one was created. */
+    findChecker(
+      reportingSessionId: SessionId,
+      workstreamId: WorkstreamId,
+      turn: number
+    ): Effect.Effect<Option.Option<Session>, StoreError>
     setWorkstreamStart(
       sessionId: SessionId,
       workstream: SessionWorkstreamStart
@@ -374,6 +393,11 @@ export class SessionStore extends Context.Service<
       const columns = sql`
         id, project_id AS "projectId", agent, title, checkout, state, closed_at AS "closedAt", config,
         COALESCE((SELECT MAX(u.cursor) FROM session_updates u WHERE u.session_id = sessions.id), 0) AS "headCursor",
+        (SELECT json_object(
+           'reportingSessionId', c.reporting_session_id, 'workstreamId', c.workstream_id,
+           'turn', c.checked_turn
+         )
+         FROM checker_runs c WHERE c.session_id = sessions.id) AS checker,
         created_at AS "createdAt", updated_at AS "updatedAt"
       `
 
@@ -417,6 +441,20 @@ export class SessionStore extends Context.Service<
         Request: SessionId,
         Result: SessionRow,
         execute: (id) => sql`SELECT ${columns} FROM sessions WHERE id = ${id}`
+      })
+
+      const insertCheckerRun = SqlSchema.void({
+        Request: Schema.Struct({
+          sessionId: SessionId,
+          ...SessionChecker.fields,
+          decisionIds: Schema.fromJsonString(Schema.Array(EntryId))
+        }),
+        execute: ({ sessionId, turn, reportingSessionId, workstreamId, decisionIds }) =>
+          sql`
+            INSERT INTO checker_runs
+              (session_id, checked_turn, reporting_session_id, workstream_id, decision_ids)
+            VALUES (${sessionId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
+          `
       })
 
       const insertCreation = SqlSchema.void({
@@ -636,7 +674,7 @@ export class SessionStore extends Context.Service<
       })
 
       const create = Effect.fn("SessionStore.create")(
-        function* (input: NewSession, first?: InitialMessage) {
+        function* (input: NewSession, first?: InitialMessage, checker?: NewCheckerRun) {
           // Read once, so that the project checked is the one inserted.
           const { projectId } = input
           const project = yield* findLiveProject(projectId)
@@ -652,20 +690,37 @@ export class SessionStore extends Context.Service<
             closedAt: null,
             headCursor: 0,
             config: input.config,
+            checker: null,
             createdAt: now,
             updatedAt: now
             // An insert that succeeds returns its row.
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
-          if (first === undefined) return toSession(inserted)
+          let created = inserted
+          if (checker !== undefined) {
+            const { decisionIds, ...subject } = checker
+            created = {
+              ...inserted,
+              checker: subject
+            }
+            yield* insertCheckerRun({
+              sessionId: input.id,
+              ...subject,
+              decisionIds
+            })
+          }
+          if (first === undefined) return toSession(created)
           const envelope = yield* log
             .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
-          yield* insertCreation({
-            key: first.idempotencyKey,
-            sessionId: input.id,
-            workstream: first.workstream
-          })
-          return toSession({ ...inserted, headCursor: envelope.cursor })
+          // A checker is found by its checked interval, never by a key that a client
+          // could also send (`findChecker`).
+          if (checker === undefined)
+            yield* insertCreation({
+              key: first.idempotencyKey,
+              sessionId: input.id,
+              workstream: first.workstream
+            })
+          return toSession({ ...created, headCursor: envelope.cursor })
         },
         committed,
         Effect.catchTags(storeFailures("SessionStore.create"))
@@ -682,6 +737,32 @@ export class SessionStore extends Context.Service<
           return Option.some(workstream === null ? session : { ...session, workstream })
         },
         Effect.catchTags(storeFailures("SessionStore.findCreation"))
+      )
+
+      const findCheckerRow = SqlSchema.findOneOption({
+        Request: Schema.Struct({
+          reportingSessionId: SessionId,
+          workstreamId: WorkstreamId,
+          turn: Turn
+        }),
+        Result: IdRow,
+        execute: ({ reportingSessionId, workstreamId, turn }) =>
+          sql`
+            SELECT session_id AS id FROM checker_runs
+            WHERE reporting_session_id = ${reportingSessionId}
+              AND workstream_id = ${workstreamId} AND checked_turn = ${turn}
+          `
+      })
+
+      const findChecker = Effect.fn("SessionStore.findChecker")(
+        function* (reportingSessionId: SessionId, workstreamId: WorkstreamId, turn: number) {
+          const row = yield* findCheckerRow({ reportingSessionId, workstreamId, turn })
+          if (Option.isNone(row)) return Option.none<Session>()
+          return Option.some(
+            yield* load(row.value.id).pipe(Effect.catchTag("SessionNotFound", Effect.die))
+          )
+        },
+        Effect.catchTags(storeFailures("SessionStore.findChecker"))
       )
 
       const setWorkstreamStart = Effect.fn("SessionStore.setWorkstreamStart")(
@@ -912,6 +993,7 @@ export class SessionStore extends Context.Service<
       return SessionStore.of({
         create,
         findCreation,
+        findChecker,
         setWorkstreamStart,
         get,
         list,

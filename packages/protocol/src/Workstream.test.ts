@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
+import { unknownType } from "./Extensible.ts"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   AgentEntryInput,
@@ -7,6 +8,7 @@ import {
   LinkInput,
   makeLink,
   ChangeEnvelope,
+  CheckEntryInput,
   CoordinatorIdempotencyKey,
   Entry,
   EntryId,
@@ -58,6 +60,13 @@ const entry: Entry = {
   createdAt: 5,
   body: decision
 }
+
+const check = {
+  type: "check",
+  checkedTurn: { id: sessionId, turn: 3 },
+  results: [{ decisionId: otherId, result: "unsupported", reason: "No test ran." }],
+  undeclared: "A dependency was added."
+} as const
 
 describe("Workstream schemas", () => {
   it.effect("round-trip workstreams, every kind of entry, and changes", () =>
@@ -152,6 +161,26 @@ describe("Workstream schemas", () => {
       yield* assertRejected(CoordinatorIdempotencyKey, "key\u0000")
       yield* assertRoundTrip(CoordinatorIdempotencyKey, "key-1")
     })
+  )
+
+  it.effect(
+    "requires source trust on new externally informed decisions and reads historical omissions",
+    () =>
+      Effect.gen(function* () {
+        const external = { ...decision, authority: "externally-informed" } as const
+        yield* assertRoundTrip(Entry, { ...entry, body: external })
+        for (const input of [PersonEntryInput, AgentEntryInput]) {
+          for (const value of [
+            external,
+            { ...external, sourceTrust: "" },
+            { ...external, sourceTrust: "   " }
+          ]) {
+            const error = yield* Schema.decodeEffect(input)(value).pipe(Effect.flip)
+            assert.match(error.message, /Say how far the source is trusted.*Unverified/)
+          }
+          yield* assertRoundTrip(input, { ...external, sourceTrust: "Unverified" })
+        }
+      })
   )
 
   it.effect("lets nobody write a value it does not know, and no agent write a review", () =>
@@ -305,4 +334,64 @@ describe("Workstream schemas", () => {
       })
     })
   })
+
+  it.effect("reads checks openly and takes writes only in the checker input", () =>
+    Effect.gen(function* () {
+      yield* assertRoundTrip(Entry, { ...entry, body: check })
+      yield* assertRoundTrip(CheckEntryInput, check)
+      const { checkedTurn: _, ...rest } = check
+      const reportCheck = { ...rest, reportId: entryId }
+      yield* assertRejected(CheckEntryInput, reportCheck)
+      yield* assertRejected(Entry, { ...entry, body: reportCheck })
+      yield* assertRoundTrip(CheckEntryInput, { ...check, results: [], undeclared: "" })
+      yield* assertRejected(PersonEntryInput, check)
+      yield* assertRejected(AgentEntryInput, check)
+      const fromLater = {
+        ...check,
+        results: [{ ...check.results[0], result: "inconclusive" }]
+      }
+      yield* assertRoundTrip(Entry, { ...entry, body: fromLater })
+      yield* assertRejected(CheckEntryInput, fromLater)
+      const futureEntry = {
+        ...entry,
+        body: { ...check, evidence: "A field added by a later Coordinator." }
+      }
+      const withExtra = yield* Schema.decodeEffect(Entry)(futureEntry)
+      assert.deepStrictEqual(withExtra.body, check)
+
+      // Exercise the same fallback used by Coordinator 0.3 readers on a
+      // check emitted by the new schema.
+      const OlderEntry = Schema.Struct({
+        ...Entry.fields,
+        body: unknownType(["note", "report", "decision", "review"])
+      })
+      const encoded = yield* Schema.encodeEffect(Entry)({ ...entry, body: check })
+      const older = yield* Schema.decodeEffect(OlderEntry)(encoded)
+      assert.deepStrictEqual(older.body, { type: "unknown", raw: check })
+    })
+  )
+
+  it.effect("bounds check text and requires distinct decision references", () =>
+    Effect.gen(function* () {
+      for (const body of [
+        { ...check, checkedTurn: { id: sessionId, turn: 0 } },
+        { ...check, results: [check.results[0], check.results[0]] },
+        {
+          ...check,
+          results: Array.from({ length: 101 }, (_, n) => ({
+            ...check.results[0],
+            decisionId: EntryId.make(`01a27717-87aa-7000-8000-${String(n).padStart(12, "0")}`)
+          }))
+        },
+        ...["", "x".repeat(501), "\u0000", "\uD83D"].map((reason) => ({
+          ...check,
+          results: [{ ...check.results[0], reason }]
+        })),
+        { ...check, undeclared: "x".repeat(100_001) }
+      ]) {
+        yield* assertRejected(CheckEntryInput, body)
+        yield* assertRejected(Entry, { ...entry, body })
+      }
+    })
+  )
 })

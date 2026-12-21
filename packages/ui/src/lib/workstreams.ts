@@ -1,4 +1,5 @@
 import type { WorkstreamRow } from "@kunkodo/client"
+import { sourceTrustRequired } from "@kunkodo/protocol"
 import type {
   DecisionStatus,
   Entry,
@@ -71,6 +72,8 @@ export const entryKindLabel = (body: Entry["body"]): string => {
         : body.verdict === "dispute"
           ? "Dispute"
           : "Review"
+    case "check":
+      return "Check"
     default:
       return "Entry"
   }
@@ -108,8 +111,12 @@ const rejection = (cause: unknown): string => {
       return "The Workstream Coordinator refused it: the workstream no longer exists."
     case "InvalidDecisionReference":
       return "The Workstream Coordinator refused it: the decision is not in this workstream."
+    case "InvalidDecisionSourceTrust":
+      return typeof cause["message"] === "string" ? cause["message"] : sourceTrustRequired
     case "SessionNotAttached":
       return "The Workstream Coordinator refused it: the session is in no workstream."
+    case "ReviewConflict":
+      return "Not saved: you or another client reviewed some of these decisions since you opened them. Dismiss this one and review them anew."
     case "IdempotencyKeyReused":
       return "The Workstream Coordinator refused it: its key was used for another change."
     case "StoreError":

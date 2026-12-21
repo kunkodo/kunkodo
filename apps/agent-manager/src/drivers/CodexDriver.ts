@@ -46,6 +46,7 @@ import {
   type RpcId
 } from "./CodexRpc.ts"
 import { NativeIds } from "./NativeIds.ts"
+import { dirname, join, resolve } from "node:path"
 import { codexMcpConfig, kunkodoInstructions, kunkodoServer } from "../AgentMcp.ts"
 
 // Only the sandbox, whether Codex may ask and who answers differ. The engineer's
@@ -56,6 +57,16 @@ const modes = {
   /** Reads anything, and asks before it changes anything. */
   "read-only": {
     approvalPolicy: "on-request",
+    reviewer: "user",
+    sandbox: "read-only",
+    type: "readOnly"
+  },
+  /**
+   * Reads anything, and never asks: what the sandbox stops fails. A checker
+   * session's mode (decision-review 0003).
+   */
+  "read-only-never-ask": {
+    approvalPolicy: "never",
     reviewer: "user",
     sandbox: "read-only",
     type: "readOnly"
@@ -99,12 +110,21 @@ const isMode = (value: string): value is Mode => Object.hasOwn(modes, value)
  * `full-access`: whoever chose that has not chosen the reviewer.
  */
 const within: Record<Mode, ReadonlyArray<Mode>> = {
-  "read-only": ["read-only"],
-  "workspace-never-ask": ["workspace-never-ask"],
-  workspace: ["workspace", "read-only", "workspace-never-ask"],
-  auto: ["auto", "workspace", "read-only", "workspace-never-ask"],
-  "full-access": ["full-access", "workspace", "read-only", "workspace-never-ask"]
+  "read-only": ["read-only", "read-only-never-ask"],
+  "read-only-never-ask": ["read-only-never-ask"],
+  "workspace-never-ask": ["workspace-never-ask", "read-only-never-ask"],
+  workspace: ["workspace", "read-only", "workspace-never-ask", "read-only-never-ask"],
+  auto: ["auto", "workspace", "read-only", "workspace-never-ask", "read-only-never-ask"],
+  "full-access": [
+    "full-access",
+    "workspace",
+    "read-only",
+    "workspace-never-ask",
+    "read-only-never-ask"
+  ]
 }
+/** A checker session's mode, which never asks and changes nothing. */
+const checkerMode: Mode = "read-only-never-ask"
 const standardMode: Mode = "workspace"
 // No description promises that the engineer is asked, or that the sandbox is
 // only the session's folder: in every mode their own Codex rules, hooks, MCP
@@ -115,6 +135,11 @@ const shown: Record<Mode, Pick<AgentMode, "name" | "description">> = {
     name: "Read only",
     description:
       "Reads, and asks you before it changes anything. Your own Codex rules, hooks and trusted projects can still allow a change without asking."
+  },
+  "read-only-never-ask": {
+    name: "Read only, never ask",
+    description:
+      "Reads without permission prompts. What the sandbox stops fails. What your own Codex settings allow still runs."
   },
   workspace: {
     name: "Workspace",
@@ -189,6 +214,60 @@ const WorkspaceWrite = Schema.Struct({
 const ConfigRead = Schema.Struct({
   config: Schema.Struct({ sandbox_workspace_write: maybe(WorkspaceWrite) })
 })
+/** What could let a checker's thread change something, as Codex reports it. */
+const OwnExtensions = Schema.Struct({
+  config: Schema.Struct({ mcp_servers: maybe(Schema.Record(Schema.String, Schema.Json)) }),
+  // Each config layer that Codex reads, which can have rules beside it.
+  layers: maybe(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.Struct({
+          type: Schema.String,
+          file: Schema.optionalKey(Schema.String),
+          dotCodexFolder: Schema.optionalKey(Schema.String)
+        }),
+        disabledReason: maybe(Schema.String)
+      })
+    )
+  )
+})
+
+/** Where Codex keeps the system's rules, whether or not it reports that layer. */
+const systemRules = "/etc/codex/rules"
+
+/**
+ * Every folder that Codex 0.177.4 can load execpolicy rules from for a thread
+ * in `cwd`: beside each config layer it reads (the system's, the user's in its
+ * home, a managed file's, its packaged defaults', each project's `.codex`),
+ * and, whether reported or not, its home's, the system's and `.codex/rules`
+ * in the folder and above it.
+ */
+const rulesCandidates = (
+  codexHome: string,
+  cwd: string,
+  layers: (typeof OwnExtensions.Type)["layers"]
+): ReadonlyArray<string> => {
+  const found = new Set([join(codexHome, "rules"), systemRules])
+  for (let at = resolve(cwd); ; at = dirname(at)) {
+    found.add(join(at, ".codex", "rules"))
+    if (dirname(at) === at) break
+  }
+  for (const { name, disabledReason } of layers ?? []) {
+    if (disabledReason) continue
+    if (name.dotCodexFolder !== undefined) found.add(join(name.dotCodexFolder, "rules"))
+    else if (name.file !== undefined) found.add(join(dirname(name.file), "rules"))
+  }
+  return [...found]
+}
+
+/**
+ * Codex's own way for a checker's thread to change something, which Kunkodo
+ * cannot turn off for one thread (decision-review 0012): it does not start.
+ */
+const notIsolated = (what: string) =>
+  codexError(
+    `${what}, and Kunkodo cannot turn them off for one thread, so a Codex checker could change something. Choose Claude for the checker in Settings, or remove them.`
+  )
 const Requirements = Schema.Struct({
   requirements: maybe(
     Schema.Struct({
@@ -430,7 +509,7 @@ const open = (cli: CodexCli) =>
     if (!found) return yield* new AgentCliMissing({ agent, requiredVersion })
     if (!atLeast(found.version, requiredVersion))
       return yield* new AgentCliTooOld({ agent, foundVersion: found.version, requiredVersion })
-    const initialMode = options.config.mode
+    const initialMode = options.checker ? checkerMode : options.config.mode
     if (!isMode(initialMode)) return yield* codexError("Invalid Codex mode.")
 
     const scope = yield* Effect.scope
@@ -447,7 +526,7 @@ const open = (cli: CodexCli) =>
       () => turn?.config.mode === "auto"
     )
     /** The config for the next turn. */
-    let config: SessionConfig = options.config
+    let config: SessionConfig = { ...options.config, mode: initialMode }
     /** The one Codex has. Undefined when it may have taken part of a change. */
     let applied: SessionConfig | undefined
     /** The loosest mode that Codex can be in, from what it was told and has said. */
@@ -657,7 +736,8 @@ const open = (cli: CodexCli) =>
           return Effect.sync(() => turn?.early.push(request(id, method, params)))
         const running = ours && turn && !turn.cancelled && !turn.result
         const answer = approvals.receive(id, method, params, {
-          ask: Boolean(running && named === turn?.id),
+          // Nothing of a checker's ever reaches the engineer.
+          ask: Boolean(running && named === turn?.id && !options.checker),
           tell: Boolean(running && (named === undefined || named === turn?.id))
         })
         return inBackground(answer || (client?.refuse(id) ?? Effect.void))
@@ -681,6 +761,32 @@ const open = (cli: CodexCli) =>
       const { loggedIn } = yield* readLogin(rpc)
       if (!loggedIn) return yield* new AgentNotLoggedIn({ agent })
       const { approvalPolicy, reviewer: approvalsReviewer, sandbox } = modes[initialMode]
+      // A checker has Kunkodo's MCP server alone, and no rules or plugins of
+      // the engineer's that could let it change something (decision-review 0012).
+      const isolation: Record<string, unknown> = {}
+      if (options.checker) {
+        const { config: own, layers } = yield* rpc.request(
+          "config/read",
+          { cwd: options.cwd, includeLayers: true },
+          OwnExtensions
+        )
+        const rules = yield* cli.rulesFolders(
+          rulesCandidates(connection.codexHome, options.cwd, layers)
+        )
+        if (rules.length > 0)
+          return yield* notIsolated(`Codex has execpolicy rules in ${rules.join(", ")}`)
+        // Hooks, and plugins with the MCP servers and hooks they bring, are off
+        // for the thread; Codex honours both, on resume too.
+        isolation["features.hooks"] = false
+        isolation["features.plugins"] = false
+        for (const name of Object.keys(own.mcp_servers ?? {})) {
+          if (name === kunkodoServer) continue
+          // A name that a dotted key cannot spell cannot be turned off.
+          if (!/^[A-Za-z0-9_-]+$/.test(name))
+            return yield* notIsolated(`Codex has an MCP server named "${name}"`)
+          isolation[`mcp_servers.${name}.enabled`] = false
+        }
+      }
       const shared = {
         approvalPolicy,
         approvalsReviewer,
@@ -693,9 +799,11 @@ const open = (cli: CodexCli) =>
           // is on by default; an engineer who turned it off keeps it off. The
           // feature is still under development in Codex 0.177.4: check it,
           // with the live question test, when Codex has a new version.
-          "features.default_mode_request_user_input": true,
+          // A checker asks the engineer nothing.
+          "features.default_mode_request_user_input": !options.checker,
           // Kunkodo's MCP server for this thread, beside the engineer's own.
-          ...codexMcpConfig(options.kunkodo),
+          ...codexMcpConfig(options.kunkodo, options.checker),
+          ...isolation,
           // The engineer can have commands start without Codex's environment.
           ...Object.fromEntries(
             Object.entries(connection.mark).map(([name, value]) => [
@@ -772,12 +880,14 @@ const open = (cli: CodexCli) =>
       )
     // Before its first turn, Codex keeps nothing that could be resumed.
     let announced = options.nativeSessionId === thread
-    // Codex 0.177.4 does not pass the MCP server's instructions on to its
-    // model, so a thread that this process started gets them once, in its
-    // history, before its first turn (workstream-coordinator-core 0028).
-    // Decided by what was asked for: after a resume, whatever thread Codex
-    // answers with, nothing is added, also to a thread from before the policy.
-    // The engineer's own developer instructions are left as they are.
+    // Codex 0.177.4 does not pass an MCP server's instructions on to its
+    // model, so a thread that this process started gets Kunkodo's guidance
+    // once, in its history, before its first turn (workstream-coordinator-core
+    // 0028). This is the only way Codex gets it, the rule for events included,
+    // as Claude gets it in its system prompt: a resumed thread keeps it in its
+    // history (decision-review 0029). Decided by what was asked for: after a resume, whatever thread
+    // Codex answers with, nothing is added, also to a thread from before the
+    // policy. The engineer's own developer instructions are left as they are.
     let instructed = Boolean(options.nativeSessionId)
 
     const sandboxPolicy = (type: (typeof modes)[Mode]["type"]) => {
@@ -1015,6 +1125,7 @@ export class CodexDriver extends Context.Service<CodexDriver, AgentDriver>()(
       CodexDriver.of({
         kind: "codex",
         defaultConfig: { mode: standardMode },
+        checkerMode,
         validateConfig: (config) => Effect.asVoid(validateConfig(config)),
         modes: offeredModes,
         listModels: listModels(cli),

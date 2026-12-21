@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing"
 import { setImmediate } from "node:timers/promises"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import type { AgentDriver, DriverEvent, DriverSession, DriverTurn } from "../AgentDriver.ts"
-import { kunkodoInstructions } from "../AgentMcp.ts"
+import { eventTrustRule, kunkodoInstructions } from "../AgentMcp.ts"
 import { maxDescription } from "./AgentModels.ts"
 import type { CodexCli } from "./CodexCli.ts"
 import { CodexDriver } from "./CodexDriver.ts"
@@ -68,6 +68,15 @@ class TestCodex implements CodexCli {
   find = Effect.sync(() => this.found)
   readable = true
   threadsReadable = () => Effect.succeed(this.readable)
+  /** The folders with execpolicy rules that Codex would load. */
+  rules: Array<string> = []
+  /** Every folder the driver looked in for rules. */
+  rulesAsked: Array<string> = []
+  rulesFolders = (folders: ReadonlyArray<string>) =>
+    Effect.sync(() => {
+      this.rulesAsked.push(...folders)
+      return folders.filter((folder) => this.rules.includes(folder))
+    })
   endLeftovers = () => Effect.void
   /** The session each process was started for. */
   sessions: Array<SessionId | undefined> = []
@@ -417,7 +426,7 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
     yield* session.startTurn({ ...turn, context: "restarted" })
-    // The server's instructions, which Codex does not pass on, first; then
+    // Kunkodo's guidance, which Claude has in its system prompt, first; then
     // the notice. Both as the developer, never as the user.
     partialDeepStrictEqual(codex.sent("thread/inject_items"), [
       {
@@ -444,6 +453,26 @@ test("a thread it starts is told the recording policy once, and a resumed one ne
     const moved = yield* driver.open({ ...resume, nativeSessionId: "another-thread" })
     yield* moved.startTurn(turn)
     assert.strictEqual(codex.sent("thread/inject_items").length, 1, "told on a moved resume")
+  }))
+
+test("gives a resumed thread nothing when an event comes: it was told at its start", (codex, driver) =>
+  Effect.gen(function* () {
+    // What a new thread is told is the one guidance text, the rule for events
+    // included (decision-review 0015).
+    assert.include(kunkodoInstructions, eventTrustRule)
+    const session = yield* driver.open(resume)
+    yield* session.startTurn({
+      ...turn,
+      prompt: [
+        {
+          type: "text",
+          text: '<kunkodo-event kind="decision_disputed">\n\nNo.\n\n</kunkodo-event>'
+        }
+      ]
+    })
+    codex.complete()
+    yield* untilEnd(session)
+    assert.deepStrictEqual(codex.sent("thread/inject_items"), [])
   }))
 
 test("config changes apply to the next turn, and what is kept is returned", (codex, driver) =>
@@ -496,6 +525,8 @@ test("lists the modes it takes, and says which of them loosen permissions", (_, 
       driver.modes.map(({ id, loosens }) => [id, loosens]),
       [
         ["read-only", false],
+        // A checker's: it allows nothing that `read-only` does not.
+        ["read-only-never-ask", false],
         ["workspace", false],
         // What the sandbox stops fails: it allows nothing that `workspace` does not.
         ["workspace-never-ask", false],
@@ -507,11 +538,12 @@ test("lists the modes it takes, and says which of them loosen permissions", (_, 
     for (const { id, name, description } of driver.modes) assert.ok(name && description, id)
     // No promise that the engineer is asked, or of what the sandbox covers:
     // their own Codex settings count in every mode (decision 0018).
-    for (const id of ["read-only", "workspace", "workspace-never-ask"]) {
+    for (const id of ["read-only", "read-only-never-ask", "workspace", "workspace-never-ask"]) {
       const mode = driver.modes.find((offered) => offered.id === id)
       assert.match(mode?.description ?? "", /[Yy]our own Codex (rules|settings)/, id)
     }
     assert.strictEqual(driver.defaultConfig.mode, "workspace")
+    assert.strictEqual(driver.checkerMode, "read-only-never-ask")
     // Codex has no names that every version takes.
     assert.deepStrictEqual(driver.fallbackModels, [])
   }))
@@ -658,6 +690,7 @@ test("fails when Codex cannot be asked for its models, and ends what it started"
 /** What Codex is told in each mode, at its start and with a turn. */
 const settingsOf = {
   "read-only": ["on-request", "user", "read-only", { type: "readOnly", networkAccess: false }],
+  "read-only-never-ask": ["never", "user", "read-only", { type: "readOnly", networkAccess: false }],
   workspace: ["on-request", "user", "workspace-write", { type: "workspaceWrite" }],
   "workspace-never-ask": ["never", "user", "workspace-write", { type: "workspaceWrite" }],
   auto: ["on-request", "auto_review", "workspace-write", { type: "workspaceWrite" }],
@@ -709,12 +742,13 @@ test("a mode sets the policy, the reviewer and the sandbox, and nothing else", (
 
 // From the strictest on. Two that stand side by side allow different things.
 const stricterThan: Record<Mode, ReadonlyArray<Mode>> = {
-  "read-only": [],
-  "workspace-never-ask": [],
-  workspace: ["read-only", "workspace-never-ask"],
-  auto: ["workspace", "read-only", "workspace-never-ask"],
+  "read-only-never-ask": [],
+  "read-only": ["read-only-never-ask"],
+  "workspace-never-ask": ["read-only-never-ask"],
+  workspace: ["read-only", "workspace-never-ask", "read-only-never-ask"],
+  auto: ["workspace", "read-only", "workspace-never-ask", "read-only-never-ask"],
   // Not `auto`: whoever chose full access has not chosen that reviewer.
-  "full-access": ["workspace", "read-only", "workspace-never-ask"]
+  "full-access": ["workspace", "read-only", "workspace-never-ask", "read-only-never-ask"]
 }
 const retiring = (from: Mode, to: Mode) => from !== to && !stricterThan[to].includes(from)
 
@@ -2039,6 +2073,36 @@ const tool = {
   status: "inProgress",
   arguments: { path: "a" }
 }
+running(
+  "explains that a decision approval with missing source trust will be refused",
+  (codex, session) =>
+    Effect.gen(function* () {
+      const input = {
+        choice: "Follow the vendor",
+        authority: "externally-informed",
+        sourceTrust: " "
+      }
+      codex.item("started", {
+        ...tool,
+        server: "kunkodo",
+        tool: "write_decision",
+        arguments: input
+      })
+      codex.ask(51, "mcpServer/elicitation/request", {
+        ...approval,
+        serverName: "kunkodo",
+        _meta: { ...approval._meta, tool_name: "write_decision", tool_params: input }
+      })
+      codex.complete()
+      const [event] = asked(yield* untilEnd(session))
+      assert.strictEqual(event?.title, "Record a decision in this session's workstream?")
+      assert.include(
+        event?.description ?? "",
+        "The agent gave no source trust. The write will be refused."
+      )
+    })
+)
+
 test("an MCP tool is approved like any other call", (codex, driver) =>
   Effect.gen(function* () {
     const session = yield* driver.open(openOptions)
@@ -2418,6 +2482,111 @@ test("turns off what outlives a turn or cannot be shown", (codex, driver) =>
       ...kunkodoConfig
     })
     partialDeepStrictEqual(codex.sent("initialize"), [{ capabilities: { experimentalApi: true } }])
+  }))
+
+test("runs a checker read-only, never asking, with its check approved", (codex, driver) =>
+  Effect.gen(function* () {
+    // Whatever mode its session names.
+    const session = yield* driver.open({ ...openOptions, checker: true })
+    assert.strictEqual(driver.checkerMode, "read-only-never-ask")
+    const [params] = codex.sent("thread/start")
+    partialDeepStrictEqual(params, {
+      approvalPolicy: "never",
+      approvalsReviewer: "user",
+      sandbox: "read-only"
+    })
+    partialDeepStrictEqual(params?.config, {
+      ...kunkodoConfig,
+      "mcp_servers.kunkodo.tools.write_check.approval_mode": "approve",
+      "features.default_mode_request_user_input": false
+    })
+    // Should Codex ask anyway, nobody is asked: the request is declined.
+    yield* session.startTurn(turn)
+    // Its new thread is told the same guidance as any other, which says what a
+    // checker does instead of keeping the record.
+    partialDeepStrictEqual(codex.sent("thread/inject_items"), [
+      { items: [{ role: "developer", content: [{ text: kunkodoInstructions }] }] }
+    ])
+    codex.ask(1, "item/commandExecution/requestApproval", { itemId: "call", command: "ls" })
+    partialDeepStrictEqual(yield* codex.answer(1), [{ result: { decision: "decline" } }])
+    codex.complete()
+    const events = yield* untilEnd(session)
+    assert.ok(!events.some((event) => event.type === "permission_requested"))
+  }))
+
+test("turns off the engineer's MCP servers, hooks and plugins for a checker", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["config/read"] = () => ({
+      result: {
+        config: {
+          mcp_servers: { github: { url: "https://example.com" }, kunkodo: {} },
+          plugins: { helper: { enabled: true } }
+        },
+        layers: null
+      }
+    })
+    yield* driver.open({ ...openOptions, checker: true })
+    partialDeepStrictEqual(codex.sent("thread/start")[0]?.config, {
+      "mcp_servers.github.enabled": false,
+      "mcp_servers.kunkodo.enabled": true,
+      "features.hooks": false,
+      "features.plugins": false
+    })
+    // A session that is no checker keeps them.
+    yield* driver.open(openOptions)
+    const ordinary = JSON.stringify(codex.sent("thread/start")[1]?.config)
+    assert.notInclude(ordinary, "github")
+    assert.notInclude(ordinary, "features.hooks")
+    assert.notInclude(ordinary, "features.plugins")
+    // And so does a resumed checker.
+    yield* driver.open({ ...resume, checker: true })
+    partialDeepStrictEqual(codex.sent("thread/resume")[0]?.config, {
+      "features.hooks": false,
+      "features.plugins": false
+    })
+    codex.replies["config/read"] = () => ({
+      result: { config: { mcp_servers: { "a.b": {} } } }
+    })
+    const starts = codex.sent("thread/start").length
+    const named = yield* Effect.flip(driver.open({ ...openOptions, checker: true }))
+    assert.match(named.message, /MCP server named "a\.b"/)
+    assert.strictEqual(codex.sent("thread/start").length, starts)
+  }))
+
+test("runs no checker where Codex has execpolicy rules, in any layer it reads", (codex, driver) =>
+  Effect.gen(function* () {
+    codex.replies["config/read"] = () => ({
+      result: {
+        config: {},
+        layers: [
+          { name: { type: "system", file: "/opt/codex/config.toml" }, disabledReason: null },
+          {
+            name: { type: "project", dotCodexFolder: "/elsewhere/.codex" },
+            disabledReason: "untrusted"
+          },
+          { name: { type: "user", file: "/home/.codex/config.toml" }, disabledReason: null }
+        ]
+      }
+    })
+    yield* driver.open({ ...openOptions, checker: true })
+    for (const folder of [
+      "/home/.codex/rules",
+      "/etc/codex/rules",
+      "/opt/codex/rules",
+      "/repo/.codex/rules",
+      "/.codex/rules"
+    ])
+      assert.include(codex.rulesAsked, folder)
+    // A layer that Codex does not use counts for nothing.
+    assert.notInclude(codex.rulesAsked, "/elsewhere/.codex/rules")
+    assert.ok(codex.sent("config/read").some((params) => params?.includeLayers === true))
+    const starts = codex.sent("thread/start").length
+    for (const folder of ["/opt/codex/rules", "/home/.codex/rules", "/repo/.codex/rules"]) {
+      codex.rules = [folder]
+      const refused = yield* Effect.flip(driver.open({ ...openOptions, checker: true }))
+      assert.include(refused.message, `execpolicy rules in ${folder}`)
+    }
+    assert.strictEqual(codex.sent("thread/start").length, starts)
   }))
 
 test("gives a resumed thread Kunkodo's MCP server too, as overrides of the thread alone", (codex, driver) =>

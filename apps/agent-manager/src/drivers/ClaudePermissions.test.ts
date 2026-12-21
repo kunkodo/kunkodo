@@ -18,24 +18,21 @@ const noPlans = { modes: () => [], approve: () => assert.fail("no plan was appro
 const request = Effect.fn("request")(function* (
   suggestions: PermissionUpdate[],
   name = "Bash",
-  more: object = {}
+  more: object = {},
+  input: Record<string, unknown> = { command: "touch a" }
 ) {
   const events: DriverEvent[] = []
   const permissions = new ClaudePermissions(ids, (e) => events.push(e), noPlans)
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
     Effect.tryPromise(() =>
-      permissions.ask(
-        name,
-        { command: "touch a" },
-        {
-          toolUseID: "tool",
-          requestId: "req",
-          signal: abort.signal,
-          suggestions,
-          ...more
-        }
-      )
+      permissions.ask(name, input, {
+        toolUseID: "tool",
+        requestId: "req",
+        signal: abort.signal,
+        suggestions,
+        ...more
+      })
     ),
     { startImmediately: true }
   )
@@ -50,6 +47,29 @@ const request = Effect.fn("request")(function* (
     options: event?.type === "permission_requested" ? event.options.map((o) => o.kind) : []
   }
 })
+it.effect("explains that a decision approval with missing source trust will be refused", () =>
+  Effect.gen(function* () {
+    const r = yield* request(
+      [],
+      "mcp__kunkodo__write_decision",
+      {},
+      {
+        choice: "Follow the vendor",
+        authority: "externally-informed"
+      }
+    )
+    const event = r.events[0]
+    if (event?.type !== "permission_requested") return assert.fail("not asked")
+    assert.strictEqual(event.title, "Record a decision in this session's workstream?")
+    assert.include(
+      event.description ?? "",
+      "The agent gave no source trust. The write will be refused."
+    )
+    yield* r.respond({ outcome: "selected", optionId: "reject_once" })
+    yield* r.result
+  })
+)
+
 const selected = (optionId: string): Outcome => ({ outcome: "selected", optionId })
 
 it.effect("rewrites matching allow rules only and resolves once", () =>

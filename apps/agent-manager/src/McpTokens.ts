@@ -15,6 +15,8 @@ import { storeFailures } from "./StoreFailure.ts"
 export interface McpCallerSession {
   readonly sessionId: SessionId
   readonly agent: AgentKind
+  /** Whether the session is a checker (decision-review 0003), which has tools of its own. */
+  readonly checker: boolean
 }
 
 /** A token is 32 random bytes, written as 43 characters of base64url. */
@@ -76,10 +78,15 @@ export class McpTokens extends Context.Service<
 
       const find = SqlSchema.findOneOption({
         Request: Schema.String,
-        Result: Schema.Struct({ sessionId: SessionId, agent: AgentKind }),
+        Result: Schema.Struct({
+          sessionId: SessionId,
+          agent: AgentKind,
+          checker: Schema.Literals([0, 1])
+        }),
         execute: (hash) =>
           sql`
-            SELECT t.session_id AS "sessionId", s.agent AS agent
+            SELECT t.session_id AS "sessionId", s.agent AS agent,
+              EXISTS (SELECT 1 FROM checker_runs c WHERE c.session_id = s.id) AS checker
             FROM mcp_tokens t JOIN sessions s ON s.id = t.session_id
             WHERE t.token_hash = ${hash} AND s.closed_at IS NULL
           `
@@ -115,7 +122,10 @@ export class McpTokens extends Context.Service<
 
       const callerOf = Effect.fn("McpTokens.callerOf")(
         function* (token: string) {
-          return yield* find(hashOf(token))
+          return Option.map(
+            yield* find(hashOf(token)),
+            ({ checker, ...caller }): McpCallerSession => ({ ...caller, checker: checker === 1 })
+          )
         },
         Effect.catchTags(storeFailures("McpTokens.callerOf"))
       )

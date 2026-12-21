@@ -5,7 +5,10 @@ import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/Sc
 import {
   AgentDefaults,
   AgentOptions,
+  CheckerAgentChanged,
+  CheckerSettings,
   ClientManagerRpcs,
+  maxCheckerRulesLength,
   PermissionRequestId,
   ProjectId,
   Session,
@@ -48,6 +51,8 @@ const expectedErrors = {
   GetAgentOptions: ["AgentError"],
   GetAgentDefaults: ["AgentError", "StoreError"],
   SetAgentDefaultMode: ["AgentError", "InvalidConfigOption", "StoreError"],
+  GetCheckerSettings: ["StoreError"],
+  SetCheckerSettings: ["AgentError", "CheckerAgentChanged", "InvalidConfigOption", "StoreError"],
   RegisterProject: ["ProjectAlreadyRegistered", "NotGitRepository", "GitError", "StoreError"],
   ListProjects: ["StoreError"],
   RemoveProject: ["ProjectNotFound", "ProjectHasOpenSessions", "StoreError"],
@@ -62,6 +67,7 @@ const expectedErrors = {
   ListSessions: ["ProjectNotFound", "StoreError"],
   GetSession: read,
   PromptSession: [...read, "SessionClosed"],
+  SendEvent: [...read, "SessionClosed", "SessionIsChecker"],
   CancelSession: [...read, "SessionClosed"],
   CloseSession: read,
   RenameSession: read,
@@ -232,6 +238,33 @@ describe("ClientManagerRpcs", () => {
       yield* assertRoundTrip(set.payloadSchema, { agent: "codex", mode: "full-access" })
       yield* assertRejected(set.payloadSchema, { agent: "codex", mode: "" })
       yield* assertRejected(set.payloadSchema, { agent: "codex" })
+    })
+  )
+
+  it.effect("reads the checker's settings and changes only what is given", () =>
+    Effect.gen(function* () {
+      const get = rpcNamed("GetCheckerSettings")
+      const set = rpcNamed("SetCheckerSettings")
+      assert.strictEqual(get.successSchema, CheckerSettings)
+      assert.strictEqual(set.successSchema, CheckerSettings)
+      yield* assertRoundTrip(get.payloadSchema, {})
+      yield* assertRoundTrip(set.payloadSchema, { enabled: true })
+      yield* assertRoundTrip(set.payloadSchema, { agent: null, model: null, rules: "" })
+      yield* assertRoundTrip(set.payloadSchema, { agent: "codex", model: "gpt" })
+      // A model with the agent it was chosen for; an older client omits it.
+      yield* assertRoundTrip(set.payloadSchema, { model: "opus", expectedAgent: "claude" })
+      yield* assertRoundTrip(CheckerAgentChanged, new CheckerAgentChanged({ agent: "codex" }))
+      yield* assertRoundTrip(CheckerAgentChanged, new CheckerAgentChanged({}))
+      yield* assertRejected(set.payloadSchema, { model: "" })
+      yield* assertRejected(set.payloadSchema, { rules: "x".repeat(maxCheckerRulesLength + 1) })
+      yield* assertRejected(set.payloadSchema, { rules: "half \uD800" })
+      yield* assertRoundTrip(CheckerSettings, { enabled: false, rules: "" })
+      yield* assertRoundTrip(CheckerSettings, {
+        enabled: true,
+        agent: "claude",
+        model: "opus",
+        rules: "Always show me new dependencies."
+      })
     })
   )
 
