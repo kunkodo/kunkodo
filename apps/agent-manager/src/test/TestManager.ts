@@ -40,12 +40,16 @@ const Settings = Layer.succeed(
 export const testMcpUrl = "http://127.0.0.1:9/mcp"
 
 // Claude alone, so that Codex is a kind without a driver.
-const fakesFor = (kind: AgentKind, changed: ReadonlyArray<string> = []) =>
+const fakesFor = (
+  kind: AgentKind,
+  changed: ReadonlyArray<string> = [],
+  hooks: Parameters<typeof fakeSnapshots>[1] = {}
+) =>
   Layer.mergeAll(
     Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
     Layer.effect(SessionCheckouts, FakeCheckouts),
     Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
-    fakeSnapshots(changed),
+    fakeSnapshots(changed, hooks),
     Settings
   ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layerTest(kind), FakeCheckouts.layer)))
 
@@ -69,13 +73,14 @@ export const testChecker = (
   coordinator = fakeCoordinator(),
   updateStore: (store: typeof CheckerStore.Service) => typeof CheckerStore.Service = (store) =>
     store,
-  changed: ReadonlyArray<string> = []
+  changed: ReadonlyArray<string> = [],
+  hooks: Parameters<typeof fakeSnapshots>[1] = {}
 ) =>
   Checker.layer.pipe(
     Layer.updateService(CheckerStore, updateStore),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
-    Layer.provideMerge(fakesFor("claude", changed)),
+    Layer.provideMerge(fakesFor("claude", changed, hooks)),
     Layer.provideMerge(TestStores)
   )
 

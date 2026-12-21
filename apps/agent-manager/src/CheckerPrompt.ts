@@ -189,7 +189,7 @@ export interface CheckerInput {
   readonly decisionsLeftOut: number
   /**
    * Approved decisions the checked turns touched, each with its evidence
-   * when written and the files touched, for a stale verdict each
+   * and the files touched, for a stale verdict each
    * (evidence-pointers-jira 0003, 0010).
    */
   readonly stale: ReadonlyArray<Touched>
@@ -223,34 +223,27 @@ export const decisionIdsOf = (input: Pick<CheckerInput, "decisions">): ReadonlyA
 /** One approved decision, its evidence's files, and as much of its patch as its share allows. */
 const approvedElement = ({ decision, evidence, files }: Touched, room: number) => {
   if (decision.body.type !== "decision") return []
-  const evidenceText =
-    evidence === undefined
-      ? "Its evidence is not in the record yet: read the files touched in the folder."
-      : (() => {
-          const { body } = evidence
-          const named = body.files.slice(0, maxStaleFiles)
-          const patch = bounded(body.diff, room)
-          return [
-            `The files of its evidence, from turn ${body.turn.turn} of session ${body.turn.id}:`,
-            ...named.map(
-              ({ path, previousPath, status, added, removed }) =>
-                `- ${path} (${status}${previousPath === undefined ? "" : ` from ${previousPath}`}, +${added} -${removed})`
-            ),
-            ...(body.files.length === named.length
-              ? []
-              : [`and ${body.files.length - named.length} more files.`]),
-            ...(body.cut ? ["Its evidence was cut to fit its bounds."] : []),
-            body.diff.trim() === ""
-              ? "Its evidence has no patch."
-              : [
-                  "The patch of that turn:",
-                  patch.text,
-                  ...(patch.cut === 0
-                    ? []
-                    : [`The patch is cut there: ${patch.cut} more characters.`])
-                ].join("\n")
-          ].join("\n")
-        })()
+  const { body } = evidence
+  const named = body.files.slice(0, maxStaleFiles)
+  const patch = bounded(body.diff, room)
+  const evidenceText = [
+    `The files of its evidence, from turn ${body.turn.turn} of session ${body.turn.id}:`,
+    ...named.map(
+      ({ path, previousPath, status, added, removed }) =>
+        `- ${path} (${status}${previousPath === undefined ? "" : ` from ${previousPath}`}, +${added} -${removed})`
+    ),
+    ...(body.files.length === named.length
+      ? []
+      : [`and ${body.files.length - named.length} more files.`]),
+    ...(body.cut ? ["Its evidence was cut to fit its bounds."] : []),
+    body.diff.trim() === ""
+      ? "Its evidence has no patch."
+      : [
+          "The patch of that turn:",
+          patch.text,
+          ...(patch.cut === 0 ? [] : [`The patch is cut there: ${patch.cut} more characters.`])
+        ].join("\n")
+  ].join("\n")
   return [
     element(
       "kunkodo-approved-decision",

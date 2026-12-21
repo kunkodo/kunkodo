@@ -14,7 +14,8 @@ import {
   SessionNotAttached,
   type Workstream,
   WorkstreamId,
-  InvalidDecisionReference
+  InvalidDecisionReference,
+  StoreError
 } from "@kunkodo/protocol"
 import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
@@ -109,13 +110,13 @@ const client = (
         }),
       recordTurn: () => Effect.die("not used"),
       nextPending: Effect.die("not used"),
-      nextPendingExcept: () => Effect.die("not used"),
+      duePending: Effect.die("not used"),
+      dueEvidence: Effect.die("not used"),
       nextEvidence: Effect.die("not used"),
       evidenceChanged: Latch.makeUnsafe(),
       saveEvidence: () => Effect.die("not used"),
       clearEvidence: () => Effect.die("not used"),
       pendingChanged: Latch.makeUnsafe(),
-      needsChanges: () => Effect.die("not used"),
       touches: () => Effect.die("not used"),
       notices: () => Effect.die("not used"),
       clearNotices: () => Effect.die("not used"),
@@ -998,6 +999,53 @@ describe("Kunkodo's MCP tools", () => {
         assert.deepStrictEqual(sent[1]?.entry.results, results)
         assert.strictEqual(checked.length, 1)
       })
+  )
+
+  it.effect("accepts on a repeat the check written with a refused verdict left out", () =>
+    Effect.gen(function* () {
+      const reviewed = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b5")
+      // As the Coordinator keeps keys: a key it has answers as the first
+      // write did, before anything is checked. The answer to the reduced
+      // write is lost.
+      const kept = new Map<string, { readonly entry: Entry; readonly cursor: number }>()
+      const checked: Array<string> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.gen(function* () {
+              const before = kept.get(payload.idempotencyKey)
+              if (before !== undefined) return before
+              if (payload.entry.stale?.some(({ decisionId }) => decisionId === reviewed))
+                return yield* new InvalidDecisionReference({ entryId: reviewed, problem: "stale" })
+              const { body: _, ...rest } = entryOf(payload.entry, agent)
+              kept.set(payload.idempotencyKey, {
+                entry: { ...rest, body: payload.entry, session: payload.session },
+                cursor: 1
+              })
+              return yield* new StoreError({ message: "The answer was lost" })
+            })
+        },
+        { run: { ...staleRun, decisionIds, staleIds: [approved, reviewed] }, checked }
+      )
+      const asked = {
+        results,
+        stale: [...verdicts, { decisionId: reviewed, verdict: "holds", reason: "Still holds." }],
+        undeclared: ""
+      }
+      const lost = yield* mcp.callTool({ name: "write_check", arguments: asked })
+      assert.isTrue(lost.isError)
+      assert.strictEqual(checked.length, 0)
+      const repeated = yield* mcp.callTool({ name: "write_check", arguments: asked })
+      assert.isFalse(repeated.isError)
+      assert.strictEqual(checked.length, 1)
+      assert.deepStrictEqual([...kept.values()][0]?.entry.body, {
+        type: "check",
+        checkedTurn: { id: run.reportingSessionId, turn: 6 },
+        results,
+        stale: verdicts,
+        undeclared: ""
+      })
+    })
   )
 
   it.effect("keeps a refusal that is not about a verdict's decision", () =>

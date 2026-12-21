@@ -96,16 +96,18 @@ export const reviewOf = (
 /**
  * A boundary of `sessionId` that evidenced decisions in `workstreamId`, as
  * the Agent Manager keeps it: a decision write in `turn`, then the turn's
- * end, whose turn changed `changed`.
+ * end, whose turn changed `changed`; and, unless `delivered` is false, its
+ * evidence written, as the evidence worker would.
  */
 export const decisionBoundary = (
   sessionId: SessionId,
   workstreamId: WorkstreamId,
   changed: ReadonlyArray<string>,
-  turn = 1
+  options: { readonly turn?: number; readonly delivered?: boolean } = {}
 ) =>
   Effect.gen(function* () {
     const store = yield* CheckerStore
+    const { turn = 1, delivered = true } = options
     yield* store.recordDecisionWrite({ sessionId, turn, workstreamId })
     yield* store.recordTurn(
       sessionId,
@@ -114,4 +116,5 @@ export const decisionBoundary = (
       false,
       new Set(changed)
     )
+    if (delivered) yield* store.clearEvidence({ sessionId, turn, workstreamId })
   })

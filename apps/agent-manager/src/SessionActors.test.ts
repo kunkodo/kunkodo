@@ -33,6 +33,7 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { type DriverEvent, AgentSessionLost } from "./AgentDriver.ts"
 import { CheckerStore } from "./CheckerStore.ts"
+import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { approvedDecision, decisionBoundary, reviewOf, workstreamOf } from "./test/StaleEntries.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
@@ -2759,23 +2760,36 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
 
 const noticeOf = (decision: Entry) => `<kunkodo-touched-decision id="${decision.id}"`
 
+const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005ab")
+const changed = ["src/db.ts"]
+
+/**
+ * A Coordinator with every session in the workstream, whose log is `log`.
+ * While `held` is set, it does not answer where the session is.
+ */
+const coordinatorOf = (log: Array<Entry>, held: { hold: boolean } = { hold: false }) =>
+  fakeCoordinator(undefined, {
+    // Where the session is now does not matter: each touch is told in its
+    // own workstream.
+    FindSessionWorkstream: () =>
+      Effect.succeed({
+        workstream: workstreamOf(WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005af"))
+      }),
+    ListEntries: () =>
+      Effect.suspend(() => (held.hold ? Effect.never : Effect.succeed({ entries: [...log] })))
+  })
+
+/** A Coordinator that is not set up on this machine. */
+const noCoordinator = Layer.succeed(
+  CoordinatorConnection,
+  CoordinatorConnection.of({
+    start: () => Effect.die("not used"),
+    events: () => Stream.never,
+    manager: () => Effect.fail(new CoordinatorConnectionError({ step: "token" }))
+  })
+)
+
 layer(NodeServices.layer)("SessionActors: stale notices", (it) => {
-  const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005ab")
-  const changed = ["src/db.ts"]
-
-  /**
-   * A Coordinator with every session in the workstream, whose log is `log`.
-   * While `held` is set, it does not answer where the session is.
-   */
-  const coordinatorOf = (log: Array<Entry>, held: { hold: boolean } = { hold: false }) =>
-    fakeCoordinator(undefined, {
-      FindSessionWorkstream: () =>
-        Effect.suspend(() =>
-          held.hold ? Effect.never : Effect.succeed({ workstream: workstreamOf(workstreamId) })
-        ),
-      ListEntries: () => Effect.sync(() => ({ entries: [...log] }))
-    })
-
   /**
    * A session, and another of its project whose turn 1 evidenced an approved
    * decision on the file the session's turns change.
@@ -2922,6 +2936,65 @@ layer(NodeServices.layer)("SessionActors: stale notices", (it) => {
         yield* manager.prompt(session.id, text("two"))
         assert.isUndefined((yield* agent.nextTurn).context)
         assert.deepStrictEqual(yield* store.notices(session.id), [])
+      }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), "claude")))
+    })
+  )
+
+  it.effect("keeps the touch and sends nothing when the turn is cancelled during the wait", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
+      const held = { hold: false }
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const { session, decision } = yield* touchable("claude", log)
+        const agent = yield* startTurn(session.id, "one")
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        held.hold = true
+        yield* manager.prompt(session.id, text("two"))
+        yield* quiet
+        yield* manager.cancel(session.id)
+        yield* logged(session.id, "idle: cancelled")
+        yield* TestClock.adjust(noticeWait)
+        yield* quiet
+        // The agent never got it, and the touch waits for the next prompt,
+        // beside the one of the cancelled turn's own boundary.
+        assert.strictEqual(agent.turns.length, 1)
+        assert.deepStrictEqual(
+          (yield* store.notices(session.id)).map(({ turn }) => turn),
+          [1, 2]
+        )
+        held.hold = false
+        yield* manager.prompt(session.id, text("three"))
+        const next = yield* agent.nextTurn
+        assert.deepStrictEqual(next.prompt, text("three"))
+        assert.include(next.context ?? "", noticeOf(decision))
+      }).pipe(
+        Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log, held), "claude", changed))
+      )
+    })
+  )
+
+  it.effect("keeps the notice when the Coordinator is not set up", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
+      const id = yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const { session } = yield* touchable("claude", log)
+        const agent = yield* startTurn(session.id, "one")
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        yield* manager.prompt(session.id, text("two"))
+        assert.isUndefined((yield* agent.nextTurn).context)
+        assert.strictEqual((yield* store.notices(session.id)).length, 1)
+        return session.id
+      }).pipe(Effect.provide(managerAt(dataDir, Effect.void, noCoordinator, "claude", changed)))
+      yield* Effect.gen(function* () {
+        assert.include((yield* startTurn(id, "three")).turns[0]?.context ?? "", "kunkodo-touched")
       }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), "claude")))
     })
   )

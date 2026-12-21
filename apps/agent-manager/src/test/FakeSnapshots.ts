@@ -6,9 +6,13 @@ import { Snapshots } from "../Snapshots.ts"
 /**
  * Each snapshot is a new tree, named by its folder and its number, and a
  * diff names the two trees it compares. Between two trees, the `changed`
- * paths changed.
+ * paths changed; `hooks.beforeChanged`, when a test sets it, runs before
+ * they are given, to put something between the two.
  */
-export const fakeSnapshots = (changed: ReadonlyArray<string> = []) =>
+export const fakeSnapshots = (
+  changed: ReadonlyArray<string> = [],
+  hooks: { beforeChanged?: Effect.Effect<void> } = {}
+) =>
   Layer.sync(Snapshots, () => {
     let taken = 0
     return Snapshots.of({
@@ -18,7 +22,9 @@ export const fakeSnapshots = (changed: ReadonlyArray<string> = []) =>
       evidenceDiff: () => Effect.succeed({ files: [], diff: "", cut: false }),
       commits: () => Effect.succeed({ commits: [], cut: false }),
       changedPaths: (_folder, from, to) =>
-        Effect.succeed({ paths: new Set(from === to ? [] : changed), cut: false })
+        (hooks.beforeChanged ?? Effect.void).pipe(
+          Effect.as({ paths: new Set(from === to ? [] : changed), cut: false })
+        )
     })
   })
 

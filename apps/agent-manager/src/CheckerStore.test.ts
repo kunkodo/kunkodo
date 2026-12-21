@@ -169,17 +169,13 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       const toucher = yield* seedSession(project.id)
       const stranger = yield* seedSession(elsewhere.id)
       const other = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cd")
-      assert.isFalse(yield* store.needsChanges(toucher.id, 1))
 
       // A boundary that evidenced decisions in two workstreams, and its files.
       yield* store.recordDecisionWrite({ sessionId: writer.id, turn: 1, workstreamId })
-      assert.isTrue(yield* store.needsChanges(writer.id, 1))
       yield* store.recordDecisionWrite({ sessionId: writer.id, turn: 1, workstreamId: other })
       yield* store.recordTurn(writer.id, 1, snapshot("w1"), false, new Set(["a.ts", "b.ts"]))
       // Its own next turn: its decisions of turn 1 are earlier ones.
       yield* store.recordTurn(writer.id, 2, snapshot("w2"), true, new Set(["b.ts"]))
-      assert.isTrue(yield* store.needsChanges(toucher.id, 1))
-      assert.isFalse(yield* store.needsChanges(stranger.id, 1))
 
       // The checker's setting at the boundary decides the check.
       yield* store.recordTurn(toucher.id, 1, snapshot("t1"), false, new Set(["a.ts", "c.ts"]))
@@ -187,67 +183,89 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       yield* store.recordTurn(toucher.id, 3, snapshot("t3"), true, new Set(["c.ts"]))
       yield* store.recordTurn(stranger.id, 1, snapshot("s1"), true, new Set(["a.ts"]))
 
-      const from = { sourceSessionId: writer.id, sourceTurn: 1, late: false }
+      // The evidence of the touched boundary is not written yet.
+      const from = { sourceSessionId: writer.id, sourceTurn: 1, pending: true }
       assert.deepStrictEqual(yield* store.notices(toucher.id), [
         { turn: 1, workstreamId, ...from, files: ["a.ts"] },
         { turn: 1, workstreamId: other, ...from, files: ["a.ts"] },
         { turn: 2, workstreamId, ...from, files: ["b.ts"] },
         { turn: 2, workstreamId: other, ...from, files: ["b.ts"] }
       ])
+      assert.deepStrictEqual(yield* store.notices(stranger.id), [])
+      // Its checks wait for that evidence.
+      assert.deepStrictEqual(yield* store.duePending, [])
+
+      yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId })
+      yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId: other })
+      const written = { ...from, pending: false }
       assert.deepStrictEqual(
         yield* store.touches({ sessionId: toucher.id, turn: 2, workstreamId }, 1),
-        [{ turn: 2, workstreamId, ...from, files: ["b.ts"] }]
+        [{ turn: 2, workstreamId, ...written, files: ["b.ts"] }]
       )
-      assert.deepStrictEqual(yield* store.notices(writer.id), [
-        { turn: 2, workstreamId, ...from, files: ["b.ts"] },
-        { turn: 2, workstreamId: other, ...from, files: ["b.ts"] }
-      ])
-      assert.deepStrictEqual(yield* store.notices(stranger.id), [])
-      const due = []
-      for (const waiting of [[], [writer.id]]) {
-        const next = yield* store.nextPendingExcept(waiting)
-        due.push(Option.getOrUndefined(next))
-      }
-      // Turn 2 of each, with the checker on, and none for turn 1, with it
-      // off; a session waiting for a retry is passed over.
+      // Turn 2 of each, with the checker on, one per session, and only of
+      // touches; none for turn 1, with it off.
       assert.deepStrictEqual(
-        due.map((interval) => interval?.sessionId).toSorted(),
-        [writer.id, toucher.id].toSorted()
-      )
-      assert.deepStrictEqual(
-        due.map((interval) => interval?.turn),
-        [2, 2]
+        (yield* store.duePending).toSorted((a, b) => (a.sessionId < b.sessionId ? -1 : 1)),
+        [
+          { sessionId: writer.id, turn: 2, workstreamId, own: false },
+          { sessionId: toucher.id, turn: 2, workstreamId, own: false }
+        ]
       )
 
       // Told once.
       yield* store.clearNotices(toucher.id, (yield* store.notices(toucher.id)).slice(0, 3))
       assert.deepStrictEqual(yield* store.notices(toucher.id), [
-        { turn: 2, workstreamId: other, ...from, files: ["b.ts"] }
+        { turn: 2, workstreamId: other, ...written, files: ["b.ts"] }
       ])
     })
   )
 
-  it.effect("keeps a late boundary as late", () =>
+  it.effect("marks a check due for the turn's own decisions as its own", () =>
     Effect.gen(function* () {
       const store = yield* CheckerStore
-      const project = yield* seedProject("/repos/late")
+      const project = yield* seedProject("/repos/own")
+      const writer = yield* seedSession(project.id)
+      yield* store.recordDecisionWrite({ sessionId: writer.id, turn: 1, workstreamId })
+      yield* store.recordTurn(writer.id, 1, snapshot("w1"), true, new Set(["a.ts"]))
+      yield* store.recordDecisionWrite({ sessionId: writer.id, turn: 2, workstreamId })
+      // Its own decision of turn 2, and a touch of turn 1's boundary.
+      yield* store.recordTurn(writer.id, 2, snapshot("w2"), true, new Set(["a.ts"]))
+      yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId })
+      yield* store.clearPending({ sessionId: writer.id, turn: 1, workstreamId })
+      assert.deepStrictEqual(yield* store.duePending, [
+        { sessionId: writer.id, turn: 2, workstreamId, own: true }
+      ])
+    })
+  )
+
+  it.effect("drives the overlap from the changed paths, however many boundaries", () =>
+    Effect.gen(function* () {
+      const store = yield* CheckerStore
+      const project = yield* seedProject("/repos/large")
       const writer = yield* seedSession(project.id)
       const toucher = yield* seedSession(project.id)
-      yield* store.recordTurn(writer.id, 1, snapshot("w1"), false, new Set(["a.ts"]))
-      // A write of turn 1 after its capture is due at turn 2.
-      yield* store.recordDecisionWrite({ sessionId: writer.id, turn: 1, workstreamId })
-      yield* store.recordTurn(writer.id, 2, snapshot("w2"), false, new Set(["b.ts"]))
-      yield* store.recordTurn(toucher.id, 1, snapshot("t1"), false, new Set(["a.ts", "b.ts"]))
-      assert.deepStrictEqual(yield* store.notices(toucher.id), [
-        {
-          turn: 1,
-          workstreamId,
-          sourceSessionId: writer.id,
-          sourceTurn: 2,
-          late: true,
-          files: ["b.ts"]
-        }
-      ])
+      // 500 boundaries of 20 files each.
+      for (let at = 1; at <= 500; at++) {
+        yield* store.recordDecisionWrite({ sessionId: writer.id, turn: at, workstreamId })
+        const files = Array.from({ length: 20 }, (_, index) => `src/${at}/${index}.ts`)
+        yield* store.recordTurn(writer.id, at, snapshot(`w${at}`), false, new Set(files))
+      }
+      // 5,000 changed paths, two of them a boundary's.
+      const changed = new Set(Array.from({ length: 4998 }, (_, index) => `other/${index}.ts`))
+      changed.add("src/7/3.ts").add("src/250/0.ts")
+      const started = performance.now()
+      yield* store.recordTurn(toucher.id, 1, snapshot("t1"), false, changed)
+      const took = performance.now() - started
+      assert.deepStrictEqual(
+        (yield* store.notices(toucher.id)).map(({ sourceTurn, files }) => ({ sourceTurn, files })),
+        [
+          { sourceTurn: 7, files: ["src/7/3.ts"] },
+          { sourceTurn: 250, files: ["src/250/0.ts"] }
+        ]
+      )
+      // Through the path index this takes milliseconds; scanning every
+      // boundary's files for each changed path took seconds.
+      assert.isBelow(took, 1000)
     })
   )
 })

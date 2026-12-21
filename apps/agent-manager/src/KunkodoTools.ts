@@ -425,6 +425,21 @@ const alreadyChecked =
   "Nothing was written: you have written your check already, and a checker writes one."
 
 /** JSON with its keys sorted, so that equal values give one text. */
+/**
+ * Whether a written check is the one submitted, but for verdicts left out:
+ * its results and the rest the same, and its verdicts among those submitted.
+ */
+const sameCheck = (written: Entry["body"], submitted: CheckEntryInput) => {
+  if (written.type !== "check") return false
+  const { stale: writtenStale, ...rest } = written
+  const { stale: submittedStale, ...wanted } = submitted
+  const offered = new Set((submittedStale ?? []).map(canonical))
+  return (
+    canonical(rest) === canonical(wanted) &&
+    (writtenStale ?? []).every((verdict) => offered.has(canonical(verdict)))
+  )
+}
+
 const canonical = (value: unknown): string =>
   Array.isArray(value)
     ? `[${value.map(canonical).join(",")}]`
@@ -853,11 +868,12 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                   return sendKept(kept.length === 0 ? rest : { ...rest, stale: kept })
                 })
               )
-            const { written, sent } = yield* sendKept(entry)
+            const { written } = yield* sendKept(entry)
             // The Coordinator answers a repeat of the key with the first
-            // check, whatever this one said: another one is not written.
-            if (canonical(written.entry.body) !== canonical(sent))
-              return yield* fail(alreadyChecked)
+            // check, whatever this one said: another one is not written. That
+            // first may be this one with refused verdicts left out, when an
+            // answer was lost: the same check still.
+            if (!sameCheck(written.entry.body, entry)) return yield* fail(alreadyChecked)
             // The check is written: what fails here only keeps the session
             // from knowing, and it then says that it wrote none.
             yield* checkerStore

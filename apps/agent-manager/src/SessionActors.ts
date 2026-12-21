@@ -742,7 +742,19 @@ export const makeSessionActors = (
       // The stale notice: given with this prompt, and then never again
       // (0003). It does not change the prompt's origin, so it counts for
       // nothing in trust and flags no decision.
-      const notice = yield* notices(actor.id)
+      // A cancel before the agent has the prompt does not wait for it: the
+      // turn settles unsent, and the notice stays for the next prompt.
+      const looked = yield* Effect.raceFirst(
+        notices(actor.id).pipe(Effect.map(Option.some)),
+        Deferred.await(turn.stop).pipe(Effect.as(Option.none<Notice | undefined>()))
+      )
+      if (Option.isNone(looked)) {
+        yield* agent.starting.release(1)
+        return yield* locked(actor)(
+          endTurn(actor, turn, { type: "turn_ended", stopReason: "cancelled" })
+        )
+      }
+      const notice = looked.value
       // Older Codex threads kept the guidance from when they started. Give
       // forge events the current rule in the manager's own context as well.
       const context = [

@@ -274,19 +274,22 @@ its client (client decision 0002). Settings come from `Config`
   decided at the boundary, from the Agent Manager's own records, with no
   Coordinator call. The boundary's transaction keeps each workstream whose
   decisions it evidences, with the files its turn changed (two trees compared
-  under the lock, only when needed), and the touches: earlier such boundaries of
-  the project whose files this turn changed too. With the checker on at that
-  boundary, each workstream touched has the turn due for a check. The
-  Coordinator's log only filters a touch when it is used: the decisions the
-  touched boundary evidenced (`decisionsOfBoundary`), still approved
-  (`deriveDecisionStates`), in the session's current workstream, never the
-  session's own of the touching turn or later.
+  under the lock at every boundary), and the touches: earlier such boundaries of
+  the project whose files this turn changed too, the changed paths driving the
+  query through the path index. With the checker on at that boundary, each
+  workstream touched has the turn due for a check, marked as due for touches
+  alone unless the turn wrote decisions there. A touch is resolved by the
+  touched boundary's evidence entry, in its own workstream: the decisions it
+  lists, still approved (`deriveDecisionStates`), never the session's own of the
+  touching turn or later. Until that entry is written the touch waits, and so
+  does the check of it. Never infer a boundary's decisions.
   - The notice goes in the manager's context of the next prompt dispatched,
     queued ones included (`notices` in `makeSessionActors`), the same path for
     both agents. The prompt waits up to `noticeWait` (3 s) for the filter,
-    outside the lock; without an answer the touches wait for the prompt after.
-    They are marked told once the agent confirms the prompt. It never queues or
-    resumes anything, and leaves the prompt's origin, so trust, as it was.
+    outside the lock; a touch without an answer waits for the prompt after, and
+    a cancel meanwhile settles the turn unsent. Touches are marked told once the
+    agent confirms the prompt. It never queues or resumes anything, and leaves
+    the prompt's origin, so trust, as it was.
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
   manager captures the boundary before dispatching another prompt. The MCP tool
   records its decision attempt before contacting the Coordinator. With the
@@ -315,11 +318,13 @@ its client (client decision 0002). Settings come from `Config`
     a stale verdict for each approved decision it was given. The manager stamps
     the check with its subject and writes with one Coordinator key per run. A
     verdict the Coordinator refuses as no longer approved is left out, and the
-    rest written under the same key. A checker session cannot start another
-    checker.
-  - A check that fails for the store or the connection is retried after one
-    second, doubling up to 30, for its session alone: other sessions' checks go
-    on.
+    rest written under the same key; a check answered under that key whose
+    verdicts are among those submitted counts as written. A checker session
+    cannot start another checker.
+  - The checker's and the evidence worker take each session's first due item,
+    sessions without a failure first, then the earliest due retry
+    (`FairRetries.ts`): a failing session waits one second, doubling up to 30,
+    counted until it succeeds, while other sessions' work goes on.
   - A checker closes after its turn or if its agent cannot start. If it writes
     no check it leaves a notice. If it cannot be made, the checked session gets
     a notice. Later checks in the same session and workstream wait for the

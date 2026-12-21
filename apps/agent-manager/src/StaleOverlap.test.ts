@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import { type Entry, EntryId, ProjectId, SessionId, WorkstreamId } from "@kunkodo/protocol"
 import {
   changedPathsOf,
-  decisionsOfBoundary,
   judgeTouches,
   longestUnjudged,
   maxNoticeDecisions,
@@ -90,12 +89,12 @@ const touch = (overrides: Partial<StaleTouch> = {}): StaleTouch => ({
   workstreamId,
   sourceSessionId: other,
   sourceTurn: 1,
-  late: false,
+  pending: false,
   files: ["a.ts"],
   ...overrides
 })
 
-const ids = (touched: ReturnType<typeof judgeTouches>) =>
+const ids = ({ touched }: ReturnType<typeof judgeTouches>) =>
   touched.map(({ decision: found, turns, files }) => ({ id: found.id, turns, files }))
 
 describe("changedPathsOf", () => {
@@ -120,38 +119,17 @@ describe("changedPathsOf", () => {
   })
 })
 
-describe("decisionsOfBoundary", () => {
-  it("takes what the boundary's evidence lists, once it is written", () => {
-    const own = decision("Own", { id: other, turn: 2 })
-    const late = decision("Late", { id: other, turn: 1 })
-    const entries = [own, late, evidence({ id: other, turn: 2 }, [own], [late])]
-    expect(decisionsOfBoundary(entries, other, 2, true)).toEqual([own.id, late.id])
-  })
-
-  it("before that, the turn's decisions, and a late boundary's uncovered ones before it", () => {
-    const earlier = decision("Earlier", { id: other, turn: 1 })
-    const covered = decision("Covered", { id: other, turn: 2 })
-    const late = decision("Late", { id: other, turn: 2 })
-    const own = decision("Own", { id: other, turn: 3 })
-    const elsewhere = decision("Another session's", { id: session, turn: 3 })
-    const entries = [
-      earlier,
-      covered,
-      late,
-      own,
-      elsewhere,
-      evidence({ id: other, turn: 2 }, [covered])
-    ]
-    expect(decisionsOfBoundary(entries, other, 3, false)).toEqual([own.id])
-    expect(decisionsOfBoundary(entries, other, 3, true)).toEqual([late.id, own.id])
-  })
-})
-
 describe("judgeTouches", () => {
-  it("names each approved decision once, with every turn and file that touched it", () => {
+  it("names each approved decision of the touched evidence once, with every turn and file", () => {
     const [first, firstApproval] = approved("Use SQLite")
     const [second, secondApproval] = approved("Keep one index")
-    const entries = [first, second, firstApproval, secondApproval]
+    const entries = [
+      first,
+      second,
+      evidence({ id: other, turn: 1 }, [first, second]),
+      firstApproval,
+      secondApproval
+    ]
     const touches = [
       touch({ turn: 3, files: ["b.ts"] }),
       touch({ turn: 5, files: ["a.ts", "b.ts"] })
@@ -162,11 +140,33 @@ describe("judgeTouches", () => {
     ])
   })
 
-  it("takes a decision whose evidence is not written yet", () => {
-    const [made, approval] = approved("Not evidenced yet", { id: other, turn: 4 })
-    const [found] = judgeTouches([made, approval], session, [touch({ sourceTurn: 4 })])
-    expect(found?.decision.id).toBe(made.id)
-    expect(found?.evidence).toBeUndefined()
+  it("reads a boundary's decisions from its evidence, a late one's included, never infers them", () => {
+    // Turn 1 wrote one on time and one late; both committed before turn 1's
+    // evidence was written, which lists both (0007). Turn 2's lists none.
+    const onTime = decision("On time", { id: other, turn: 1 })
+    const late = decision("Late", { id: other, turn: 1 })
+    const entries = [
+      onTime,
+      late,
+      evidence({ id: other, turn: 1 }, [onTime, late]),
+      review(onTime, "approve"),
+      review(late, "approve")
+    ]
+    const ofTurn2 = touch({ sourceTurn: 2, files: ["b.ts"] })
+    expect(judgeTouches(entries, session, [ofTurn2])).toEqual({ touched: [], resolved: [ofTurn2] })
+    expect(ids(judgeTouches(entries, session, [touch()])).map(({ id }) => id)).toEqual([
+      onTime.id,
+      late.id
+    ])
+  })
+
+  it("leaves a touch whose evidence is not written yet for later", () => {
+    const [made, approval] = approved("Not evidenced yet")
+    const waiting = touch({ pending: true })
+    expect(judgeTouches([made, approval], session, [waiting])).toEqual({
+      touched: [],
+      resolved: []
+    })
   })
 
   it("takes only approved decisions: not declared, disputed, superseded or stale ones", () => {
@@ -202,24 +202,47 @@ describe("judgeTouches", () => {
       disputed,
       superseded,
       stale,
+      evidence({ id: other, turn: 1 }, [declared, disputed, superseded, stale]),
       review(disputed, "dispute"),
       review(superseded, "approve"),
       review(stale, "approve"),
       replacing,
       upended
     ]
-    expect(judgeTouches(entries, session, [touch()])).toEqual([])
+    expect(judgeTouches(entries, session, [touch()]).touched).toEqual([])
   })
 
   it("leaves out the session's own decisions of the touching turn or later", () => {
     const [earlier, earlierApproval] = approved("Earlier", { id: session, turn: 4 })
     const [same, sameApproval] = approved("Same turn", { id: session, turn: 5 })
-    const entries = [earlier, same, earlierApproval, sameApproval]
+    const entries = [
+      earlier,
+      same,
+      evidence({ id: session, turn: 4 }, [earlier]),
+      evidence({ id: session, turn: 5 }, [same]),
+      earlierApproval,
+      sameApproval
+    ]
     const touches = [
       touch({ sourceSessionId: session, sourceTurn: 4 }),
       touch({ sourceSessionId: session, sourceTurn: 5 })
     ]
     expect(ids(judgeTouches(entries, session, touches)).map(({ id }) => id)).toEqual([earlier.id])
+  })
+
+  it("reads a long log once, however many touches", () => {
+    const entries: Array<Entry> = []
+    const touches: Array<StaleTouch> = []
+    for (let turn = 1; turn <= 7000; turn++) {
+      const [made, approval] = approved(`Decision ${turn}`, { id: other, turn })
+      entries.push(made, evidence({ id: other, turn }, [made]), approval)
+      touches.push(touch({ sourceTurn: turn, turn: 8000 }))
+    }
+    const started = performance.now()
+    const { touched } = judgeTouches(entries, session, touches)
+    expect(touched).toHaveLength(7000)
+    // Indexed once: a scan of the log for each touch took seconds.
+    expect(performance.now() - started).toBeLessThan(1000)
   })
 })
 
@@ -275,7 +298,8 @@ describe("the notice", () => {
     const touches = Array.from({ length: maxNoticeDecisions + 5 }, (_, index) =>
       touch({ turn: index + 1 })
     )
-    const text = staleNoticeText(judgeTouches([made, approval], session, touches)) ?? ""
+    const entries = [made, evidence({ id: other, turn: 1 }, [made]), approval]
+    const text = staleNoticeText(judgeTouches(entries, session, touches).touched) ?? ""
     expect(text.match(/<kunkodo-touched-decision /g)).toHaveLength(1)
     expect(text).not.toContain("more approved decisions")
   })

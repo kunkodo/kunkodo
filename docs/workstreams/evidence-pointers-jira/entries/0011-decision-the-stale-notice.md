@@ -36,13 +36,18 @@ with or without the checker:
   not. The touches are kept at the boundary itself (0010), so they are there for
   it. Nothing is queued and nothing resumes the session for them.
 - **What is named** is read from the Coordinator as that prompt is handed to the
-  agent, outside the session lock: the session's workstream and its log, for the
-  touched decisions still approved there (0010), waiting at most 3 seconds.
-  **Without an answer in time, the notice waits** for the prompt after, and so
-  on: without the log no decision can be named, and a notice that named none, or
-  named some no longer in force, would ask the agent to supersede what it cannot
-  see or should not. A session in no workstream, or touches of decisions no
-  longer approved, have nothing to tell: they are marked told.
+  agent, outside the session lock: for each workstream the touches belong to
+  (the touched boundary's, wherever the session is now), its log, for the
+  touched decisions still approved there (0010), waiting at most 3 seconds for
+  all of them. A touch whose evidence is not written yet, or whose workstream
+  does not answer in time or fails, for any reason, a missing Coordinator token
+  included, **waits** for the prompt after, and so on: without the log no
+  decision can be named, and a notice that named none, or named some no longer
+  in force, would ask the agent to supersede what it cannot see or should not. A
+  touch of decisions no longer approved, or of a workstream that is gone, has
+  nothing to tell: it is marked told.
+- **A cancel during that wait** settles the turn without handing the prompt to
+  the agent, and keeps the touches for the next prompt.
 - **Given once.** The touches are marked told once the agent has confirmed that
   it got the prompt, as the restart notice is. A prompt the agent refused, or
   did not confirm in time, leaves them for the next one. They survive restarts

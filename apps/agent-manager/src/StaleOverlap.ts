@@ -45,54 +45,29 @@ export function changedPathsOf(output: string, dropped: number) {
 /**
  * A touch, as the boundary kept it: the session's turn `turn` changed `files`
  * that the boundary of `sourceTurn` of `sourceSessionId` changed while it
- * evidenced decisions in `workstreamId`, its own turn's and, when `late`,
- * the previous turn's that came after that turn's capture (0009).
+ * evidenced decisions in `workstreamId`. `pending` while that boundary's
+ * evidence is not written yet: which decisions it evidences is known only
+ * then (0007 puts a late decision in its own turn's entry if it is committed
+ * before that entry is written).
  */
 export const StaleTouch = Schema.Struct({
   turn: Turn,
   workstreamId: WorkstreamId,
   sourceSessionId: SessionId,
   sourceTurn: Turn,
-  late: Schema.Boolean,
-  files: Schema.Array(Schema.String)
+  files: Schema.Array(Schema.String),
+  pending: Schema.Boolean
 })
 export type StaleTouch = typeof StaleTouch.Type
 
 type EvidenceEntry = Entry & { readonly body: Extract<Entry["body"], { type: "evidence" }> }
 
-/**
- * The decisions a boundary evidenced: those its evidence entry lists, once
- * written. Before that, as the evidence worker will list them: the session's
- * decisions of that turn and, for a late boundary, those of the turn before
- * that no evidence lists yet.
- */
-export const decisionsOfBoundary = (
-  entries: ReadonlyArray<Entry>,
-  sessionId: SessionId,
-  turn: number,
-  late: boolean
-): ReadonlyArray<EntryId> => {
-  const listed = new Set<EntryId>()
-  for (const { body } of entries) {
-    if (body.type !== "evidence" || body.turn.id !== sessionId) continue
-    if (body.turn.turn === turn) return [...body.decisions, ...body.lateDecisions]
-    for (const id of [...body.decisions, ...body.lateDecisions]) listed.add(id)
-  }
-  return entries.flatMap(({ id, body, session }) =>
-    body.type === "decision" &&
-    session?.id === sessionId &&
-    (session.turn === turn || (late && session.turn === turn - 1 && !listed.has(id)))
-      ? [id]
-      : []
-  )
-}
-
 /** An approved decision a turn touched, with what the record has of it. */
 export interface Touched {
   readonly workstreamId: WorkstreamId
   readonly decision: Entry
-  /** Its evidence entry, unless it is not written yet. */
-  readonly evidence: EvidenceEntry | undefined
+  /** Its evidence entry. */
+  readonly evidence: EvidenceEntry
   /** The session's turns that touched it. */
   readonly turns: ReadonlyArray<number>
   /** The files touched, sorted. */
@@ -100,51 +75,53 @@ export interface Touched {
 }
 
 /**
- * The decisions among the touches that are `approved` now, by the
- * workstream's entries (in log order), each once with every turn and file
- * that touched it, in log order. A decision the session wrote in the turn
- * that touched it or later is left out: a turn upends only what came before
- * it, and the Coordinator refuses a verdict on it (0008).
+ * The touches of one workstream judged by its entries (in log order): each
+ * touch is resolved by the evidence entry of the boundary it touched, which
+ * lists the decisions that boundary evidenced, or by its absence; a touch
+ * whose evidence is `pending` is left for later. `touched` names the
+ * decisions that are `approved` now, each once with every turn and file
+ * that touched it, in log order, never the session's own of the touching
+ * turn or later (0008). The log is read once, whatever the number of touches.
  */
 export const judgeTouches = (
   entries: ReadonlyArray<Entry>,
   sessionId: SessionId,
   touches: ReadonlyArray<StaleTouch>
-): Array<Touched> => {
+): { readonly touched: Array<Touched>; readonly resolved: Array<StaleTouch> } => {
   const states = deriveDecisionStates(entries)
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
-  const evidence = new Map<EntryId, EvidenceEntry>()
+  const byBoundary = new Map<string, EvidenceEntry>()
   for (const entry of entries) {
     const { body } = entry
-    if (body.type !== "evidence") continue
-    for (const id of [...body.decisions, ...body.lateDecisions])
-      evidence.set(id, { ...entry, body })
+    if (body.type === "evidence")
+      byBoundary.set(`${body.turn.id} ${body.turn.turn}`, { ...entry, body })
   }
+  const resolved: Array<StaleTouch> = []
   const found = new Map<
     EntryId,
-    { turns: Set<number>; files: Set<string>; workstreamId: WorkstreamId }
+    { turns: Set<number>; files: Set<string>; workstreamId: WorkstreamId; evidence: EvidenceEntry }
   >()
   for (const touch of touches) {
-    for (const id of decisionsOfBoundary(
-      entries,
-      touch.sourceSessionId,
-      touch.sourceTurn,
-      touch.late
-    )) {
+    if (touch.pending) continue
+    resolved.push(touch)
+    const evidence = byBoundary.get(`${touch.sourceSessionId} ${touch.sourceTurn}`)
+    if (evidence === undefined) continue
+    for (const id of [...evidence.body.decisions, ...evidence.body.lateDecisions]) {
       const decision = byId.get(id)
       if (decision === undefined || states.get(id)?.status !== "approved") continue
       if (decision.session?.id === sessionId && decision.session.turn >= touch.turn) continue
       const known = found.get(id) ?? {
         turns: new Set(),
         files: new Set(),
-        workstreamId: touch.workstreamId
+        workstreamId: touch.workstreamId,
+        evidence
       }
       known.turns.add(touch.turn)
       for (const file of touch.files) known.files.add(file)
       found.set(id, known)
     }
   }
-  return entries.flatMap((decision) => {
+  const touched = entries.flatMap((decision) => {
     const known = found.get(decision.id)
     return known === undefined
       ? []
@@ -152,12 +129,13 @@ export const judgeTouches = (
           {
             workstreamId: known.workstreamId,
             decision,
-            evidence: evidence.get(decision.id),
+            evidence: known.evidence,
             turns: [...known.turns].toSorted((a, b) => a - b),
             files: [...known.files].toSorted()
           }
         ]
   })
+  return { touched, resolved }
 }
 
 /**
@@ -199,7 +177,9 @@ const quoted = (choice: string) =>
  * turns that touched it and the files. At most `maxNoticeDecisions` are
  * named; the rest are counted.
  */
-export const staleNoticeText = (touched: ReadonlyArray<Touched>): string | undefined => {
+export const staleNoticeText = (
+  touched: ReadonlyArray<Pick<Touched, "workstreamId" | "decision" | "turns" | "files">>
+): string | undefined => {
   if (touched.length === 0) return undefined
   const named = touched.slice(0, maxNoticeDecisions)
   return [

@@ -7,6 +7,7 @@ import {
   InvalidDecisionReference,
   maxListLength,
   SessionNotAttached,
+  StoreError,
   type SessionId,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -18,6 +19,10 @@ import { EvidenceLive } from "./Evidence.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { FakeSnapshots } from "./test/FakeSnapshots.ts"
 import { seedProject, seedSession, storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
+
+/** How many times `id` is in `ids`. */
+const timesIn = (ids: ReadonlyArray<SessionId>, id: SessionId) =>
+  ids.filter((one) => one === id).length
 
 const workstreamId = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdc9")
 
@@ -327,5 +332,50 @@ it.effect(
         assert.deepStrictEqual(attempts.slice(3), [7000, 7000, 7000, 7000])
         assert.deepStrictEqual(turns, [1, 2])
       }).pipe(Effect.provide(worker(away)))
+    })
+)
+
+it.effect(
+  "retries each failing session after its own wait, while others' evidence is written",
+  () =>
+    Effect.gen(function* () {
+      const written = yield* Deferred.make<void>()
+      const entries: Entry[] = []
+      const failing = new Set<SessionId>()
+      const sent: SessionId[] = []
+      const coordinator = fakeCoordinator(undefined, {
+        ListEntries: () => Effect.sync(() => ({ entries: [...entries] })),
+        WriteSessionEvidence: ({ entry, session }) =>
+          Effect.gen(function* () {
+            sent.push(session.id)
+            if (failing.has(session.id))
+              return yield* new StoreError({ message: "The log cannot be written" })
+            yield* Deferred.succeed(written, undefined)
+            return { entry: { ...decision(session.id, session.turn, 100), body: entry }, cursor: 1 }
+          })
+      })
+      yield* Effect.gen(function* () {
+        const store = yield* CheckerStore
+        const project = yield* seedProject()
+        const [first, second, healthy] = [
+          yield* seedSession(project.id),
+          yield* seedSession(project.id),
+          yield* seedSession(project.id)
+        ]
+        failing.add(first.id).add(second.id)
+        for (const [index, { id }] of [first, second, healthy].entries()) {
+          entries.push(decision(id, 1, index + 1))
+          yield* capture(store, id, 1)
+        }
+        // The failing ones are due first, and fail; the healthy one is written.
+        yield* Deferred.await(written)
+        assert.deepStrictEqual(
+          [timesIn(sent, first.id), timesIn(sent, second.id), timesIn(sent, healthy.id)],
+          [1, 1, 1]
+        )
+        yield* TestClock.adjust("1 second")
+        yield* Effect.forEach(Array.from({ length: 200 }), () => Effect.yieldNow, { discard: true })
+        assert.deepStrictEqual([timesIn(sent, first.id), timesIn(sent, second.id)], [2, 2])
+      }).pipe(Effect.provide(worker(coordinator)))
     })
 )

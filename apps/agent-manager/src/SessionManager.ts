@@ -399,13 +399,12 @@ export class SessionManager extends Context.Service<
         )
 
       /**
-       * The files the turn changed since the previous boundary, when the
-       * boundary needs them (evidence-pointers-jira 0010): two trees, no
-       * files read. Never fails: without them nothing is touched.
+       * The files the turn changed since the previous boundary
+       * (evidence-pointers-jira 0010): two trees, no files read. Never fails:
+       * without them nothing is touched.
        */
       const changedSince = Effect.fnUntraced(
         function* (sessionId: SessionId, folder: string, turn: number, tree: string) {
-          if (!(yield* checkerStore.needsChanges(sessionId, turn))) return new Set<string>()
           const before = yield* checkerStore.snapshot(
             sessionId,
             turn === 1 ? "start" : turnPoint(turn - 1)
@@ -472,41 +471,48 @@ export class SessionManager extends Context.Service<
 
       /**
        * The stale notice for the session's next prompt (0011): the touches
-       * not told yet, of the session's workstream, judged by the
-       * Coordinator's log. Waits `noticeWait` for it; without an answer in
-       * time it says nothing and keeps them for the prompt after. Never fails.
+       * not told yet, each judged by its workstream's log in the Coordinator.
+       * Waits `noticeWait` for it; a touch without an answer in time, or
+       * whose evidence is not written yet, is kept for the prompt after.
+       * Never fails.
        */
       const notices = Effect.fnUntraced(
         function* (sessionId: SessionId) {
           const pending = yield* checkerStore.notices(sessionId)
           if (pending.length === 0) return undefined
+          // Each touch in the workstream of the decisions it touched, as the
+          // boundary kept it; a workstream that does not answer keeps its own.
+          const byWorkstream = Map.groupBy(pending, ({ workstreamId }) => workstreamId)
+          const answers = yield* Effect.forEach(
+            byWorkstream,
+            ([workstreamId, touches]) =>
+              coordinator
+                .manager((client) => client.ListEntries({ sessionId, workstreamId }))
+                .pipe(
+                  Effect.map(({ entries }) => judgeTouches(entries, sessionId, touches)),
+                  // Gone: nothing in force to tell of it.
+                  Effect.catchTag("WorkstreamNotFound", () =>
+                    Effect.succeed({ touched: [], resolved: touches })
+                  ),
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      `Session ${sessionId}: the stale notice of workstream ${workstreamId} waits`,
+                      error
+                    ).pipe(Effect.as({ touched: [], resolved: [] }))
+                  )
+                ),
+            { concurrency: "unbounded" }
+          ).pipe(Effect.timeoutOption(noticeWait))
+          if (Option.isNone(answers)) return undefined
+          const resolved = answers.value.flatMap((answer) => answer.resolved)
           const told = checkerStore
-            .clearNotices(sessionId, pending)
+            .clearNotices(sessionId, resolved)
             .pipe(Effect.ignore({ log: true }))
-          const judged = yield* Effect.gen(function* () {
-            const { workstream } = yield* coordinator.manager((client) =>
-              client.FindSessionWorkstream({ sessionId })
-            )
-            const ours = pending.filter(({ workstreamId }) => workstreamId === workstream?.id)
-            if (workstream === null || ours.length === 0) return []
-            const { entries } = yield* coordinator.manager((client) =>
-              client.ListEntries({ sessionId, workstreamId: workstream.id })
-            )
-            return judgeTouches(entries, sessionId, ours)
-          }).pipe(
-            // Definite answers: nothing to tell of these touches.
-            Effect.catchTag("WorkstreamNotFound", () => Effect.succeed([])),
-            Effect.catchTag("CoordinatorConnectionError", (error) =>
-              error.step === "token" ? Effect.succeed([]) : Effect.fail(error)
-            ),
-            Effect.timeoutOption(noticeWait)
-          )
-          if (Option.isNone(judged)) return undefined
-          const text = staleNoticeText(judged.value)
-          return text === undefined
-            ? // Nothing in force to tell: told, without a prompt to carry it.
-              yield* told.pipe(Effect.as(undefined))
-            : { text, given: told }
+          const text = staleNoticeText(answers.value.flatMap((answer) => answer.touched))
+          if (text !== undefined) return { text, given: told }
+          // Nothing in force to tell of what was resolved: told, without a prompt.
+          if (resolved.length > 0) yield* told
+          return undefined
         },
         (effect, sessionId) =>
           effect.pipe(

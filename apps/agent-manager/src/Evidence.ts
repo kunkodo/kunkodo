@@ -6,6 +6,7 @@ import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { type EvidenceDiff } from "./EvidenceDiff.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
+import { serveFairly } from "./FairRetries.ts"
 import { TestRuns } from "./TestRuns.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
@@ -174,25 +175,14 @@ export const EvidenceLive = Layer.effectDiscard(
       )
     }
 
-    yield* Effect.gen(function* () {
-      let retryDelay = 1000
-      while (true) {
-        yield* Effect.gen(function* () {
-          yield* store.evidenceChanged.close
-          const due = yield* store.nextEvidence
-          if (Option.isSome(due)) yield* deliver(due.value)
-          else yield* store.evidenceChanged.await
-          retryDelay = 1000
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.gen(function* () {
-              yield* Effect.logWarning("The evidence worker will retry", error)
-              yield* Effect.sleep(retryDelay)
-              retryDelay = Math.min(retryDelay * 2, 30_000)
-            })
-          )
-        )
-      }
+    // In turn order within a session; a session whose evidence keeps
+    // failing waits for its own retry while others' is written (0009).
+    yield* serveFairly({
+      name: "evidence worker",
+      due: store.dueEvidence,
+      keyOf: ({ sessionId }) => sessionId,
+      run: deliver,
+      changed: store.evidenceChanged
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)

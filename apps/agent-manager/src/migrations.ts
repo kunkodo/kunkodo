@@ -325,7 +325,6 @@ export const migrations = Migrator.fromRecord({
         turn INTEGER NOT NULL,
         workstream_id TEXT NOT NULL,
         project_id TEXT NOT NULL,
-        late INTEGER NOT NULL CHECK (late IN (0, 1)),
         PRIMARY KEY (session_id, turn, workstream_id)
       ) STRICT, WITHOUT ROWID
     `
@@ -346,12 +345,15 @@ export const migrations = Migrator.fromRecord({
         workstream_id TEXT NOT NULL,
         source_session_id TEXT NOT NULL,
         source_turn INTEGER NOT NULL,
-        late INTEGER NOT NULL CHECK (late IN (0, 1)),
         files TEXT NOT NULL,
         notice INTEGER NOT NULL CHECK (notice IN (0, 1)),
         PRIMARY KEY (session_id, turn, workstream_id, source_session_id, source_turn)
       ) STRICT, WITHOUT ROWID
     `
     yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`
+    // Whether a due check has decision writes of the turn's own, or only touches.
+    yield* sql`
+      ALTER TABLE decision_turns ADD COLUMN own INTEGER NOT NULL DEFAULT 1 CHECK (own IN (0, 1))
+    `
   })
 })

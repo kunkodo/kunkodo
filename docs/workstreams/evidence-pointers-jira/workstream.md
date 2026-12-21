@@ -70,11 +70,11 @@ Recorded as the epic goes, for the operator's review at the end:
   objects are unavailable (migration 0014): 0009.
 - **Stale in the Agent Manager.** The touches decided at the boundary, in its
   transaction, from the Agent Manager's own boundaries that evidenced decisions
-  and the files their turns changed; the checker's setting there; the
-  Coordinator's log only to filter what is still approved, in the session's
-  workstream; `write_check`'s verdicts only on what the checker was given, a
-  refused one left out; a failing check retried for its session alone (migration
-  0015): 0010.
+  and the files their turns changed; the checker's setting there; each touch
+  judged in its own workstream by the evidence entry it touched, waiting until
+  that is written; `write_check`'s verdicts only on what the checker was given,
+  a refused one left out; failing checks and evidence retried for their session
+  alone (migration 0015): 0010.
 - **The stale notice.** In the manager's context of the next prompt, queued ones
   included, as the restart notice, for both agents; filtered as that prompt is
   handed over, waiting 3 seconds, and kept for the prompt after without an
@@ -139,16 +139,13 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   deny a call before the permission callback or a denial frame. The Manager uses
   the turn's permission-denials list when it contains the tool-use ID. A hook
   denial omitted from all of those signals looks like a tool error (0009).
-- **Stale across workstreams.** Only the approved decisions of the session's own
-  workstream are compared, since the Coordinator takes a verdict only in the
-  check's workstream; a turn that changes files of another workstream's decision
-  in the same repository goes unnoticed (0010).
 - **Stale reads the whole log.** A checker or a prompt with touches reads the
   workstream's every entry to know which touched decisions are still approved; a
   Coordinator query by decision would cost less in a long workstream (0010).
-- **The evidence worker's retries hold every session's.** It retries the
-  earliest failing evidence before any other; the checker's worker now waits for
-  a failing session alone (0010), and evidence could do the same (0009).
+- **A touch waits on its evidence.** A check or notice of a touch waits until
+  the touched boundary's evidence is written; evidence the Coordinator keeps
+  failing for, short of a definite refusal, holds that session's checks in that
+  workstream and its notice with it (0010).
 - **A notice given twice.** A prompt the agent took but did not confirm in time
   leaves its stale notice for the next prompt as well (0011).
 - **Test calls the recogniser still misses.** A test inside a double-quoted

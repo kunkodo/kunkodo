@@ -36,6 +36,10 @@ import {
 import { tempDataDir } from "./test/TestStores.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
+/** How many times `id` is in `ids`. */
+const timesIn = (ids: ReadonlyArray<SessionId>, id: SessionId) =>
+  ids.filter((one) => one === id).length
+
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const claude = { type: "agent", name: "Claude" } as const
 
@@ -461,13 +465,12 @@ describe("The checker", () => {
         Effect.provide(
           testChecker(coordinatorOf(entries, []), (store) => ({
             ...store,
-            nextPendingExcept: (waiting) =>
-              Effect.gen(function* () {
-                if (!failNextRead) return yield* store.nextPendingExcept(waiting)
-                failNextRead = false
-                yield* Deferred.succeed(failed, undefined)
-                return yield* new StoreError({ message: "Temporary read failure" })
-              })
+            duePending: Effect.gen(function* () {
+              if (!failNextRead) return yield* store.duePending
+              failNextRead = false
+              yield* Deferred.succeed(failed, undefined)
+              return yield* new StoreError({ message: "Temporary read failure" })
+            })
           }))
         )
       )
@@ -816,8 +819,8 @@ const touchingCoordinator = (log: Array<Entry>, inWorkstream = workstreamId) =>
 /**
  * Another session of the project of `of`, with its turn 1 kept as a
  * boundary that evidenced decisions in the workstream, its turn having
- * changed `files`, and its approved decision `choice` in `log`: with its
- * evidence entry, unless `evidenced` is false.
+ * changed `files`, and its approved decision `choice` in `log`. Unless
+ * `evidenced` is false, its evidence is written; `deliver` writes it then.
  */
 const earlierDecision = (
   of: { readonly projectId: ProjectId },
@@ -828,18 +831,28 @@ const earlierDecision = (
 ) =>
   Effect.gen(function* () {
     const manager = yield* SessionManager
+    const store = yield* CheckerStore
     const writer = yield* manager.create({ projectId: of.projectId, agent: "claude" })
-    yield* decisionBoundary(writer.id, workstreamId, files)
+    yield* decisionBoundary(writer.id, workstreamId, files, { delivered: evidenced })
     const made = approvedDecision(workstreamId, of.projectId, choice, files, {
       id: writer.id,
       turn: 1
     })
-    log.push(made.decision, ...(evidenced ? [made.evidence] : []), made.approval)
-    return made.decision
+    log.push(made.decision, made.approval)
+    const deliver = Effect.gen(function* () {
+      log.push(made.evidence)
+      yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId })
+    })
+    if (evidenced) log.push(made.evidence)
+    return { decision: made.decision, deliver }
   })
 
 const promptOf = ({ prompt }: { readonly prompt: Prompt }) =>
   prompt[0]?.type === "text" ? prompt[0].text : ""
+
+const runOf = Effect.fn("runOf")(function* (sessionId: SessionId) {
+  return Option.getOrThrow(yield* (yield* CheckerStore).run(sessionId))
+})
 
 describe("The checker of approved decisions a turn touched", () => {
   it.effect("checks a turn that wrote no decision, for a verdict on each touched one", () => {
@@ -847,8 +860,7 @@ describe("The checker of approved decisions a turn touched", () => {
     return Effect.gen(function* () {
       const driver = yield* FakeDriver
       const session = yield* reporting
-      // Its evidence is not written yet: the boundary is enough.
-      const touched = yield* earlierDecision(session, log, "Use SQLite", ["src/db.ts"], false)
+      const touched = yield* earlierDecision(session, log, "Use SQLite", ["src/db.ts"])
       const untouched = yield* earlierDecision(session, log, "Name it", ["x.md"])
       const agent = yield* startTurn(session.id)
       agent.emit(ended)
@@ -860,17 +872,39 @@ describe("The checker of approved decisions a turn touched", () => {
       assert.include(evidence, "The session wrote no decisions since it started. Give no results.")
       assert.include(
         evidence,
-        `<kunkodo-approved-decision id="${touched.id}" authority="own-call" touched-files="src/db.ts">`
+        `<kunkodo-approved-decision id="${touched.decision.id}" authority="own-call" touched-files="src/db.ts">`
       )
       assert.include(evidence, "Choice: Use SQLite")
-      assert.include(evidence, "Its evidence is not in the record yet")
+      assert.include(evidence, "- src/db.ts (modified, +2 -1)")
+      assert.include(evidence, "+chosen")
       assert.include(evidence, "in `stale`, one verdict, upended or holds")
-      assert.notInclude(evidence, untouched.id)
+      assert.notInclude(evidence, untouched.decision.id)
       assert.notInclude(evidence, "<kunkodo-decision ")
-      const run = Option.getOrThrow(yield* (yield* CheckerStore).run(checker.options.sessionId))
+      const run = yield* runOf(checker.options.sessionId)
       assert.deepStrictEqual(run.decisionIds, [])
-      assert.deepStrictEqual(run.staleIds, [touched.id])
+      assert.deepStrictEqual(run.staleIds, [touched.decision.id])
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["src/db.ts"])))
+  })
+
+  it.effect("waits for the touched evidence to be written before it checks", () => {
+    const log: Array<Entry> = []
+    return Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const manager = yield* SessionManager
+      const session = yield* reporting
+      const touched = yield* earlierDecision(session, log, "Use SQLite", ["a.ts"], false)
+      const agent = yield* startTurn(session.id)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      yield* quiet
+      assert.strictEqual((yield* manager.list()).length, 2)
+      yield* touched.deliver
+      const checker = yield* driver.nextSession
+      yield* checker.nextTurn
+      assert.deepStrictEqual((yield* runOf(checker.options.sessionId)).staleIds, [
+        touched.decision.id
+      ])
+    }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
   })
 
   it.effect("gives touched decisions beside the turn's own, and their checks wait in order", () => {
@@ -887,12 +921,12 @@ describe("The checker of approved decisions a turn touched", () => {
       agent.emit(ended)
       yield* logged(session.id, "idle: end_turn")
       const first = yield* driver.nextSession
-      const evidence = promptOf(yield* first.nextTurn)
-      assert.include(evidence, "- a.ts (modified, +2 -1)")
-      assert.include(evidence, "+chosen")
-      const run = Option.getOrThrow(yield* (yield* CheckerStore).run(first.options.sessionId))
+      yield* first.nextTurn
+      const run = yield* runOf(first.options.sessionId)
       assert.deepStrictEqual(run.decisionIds, [own.id])
-      assert.deepStrictEqual(run.staleIds, [touched.id])
+      assert.deepStrictEqual(run.staleIds, [touched.decision.id])
+      // Its own turn's evidence written, as the evidence worker would.
+      yield* (yield* CheckerStore).clearEvidence({ sessionId: session.id, turn: 1, workstreamId })
 
       // The next turn touches it again: its check waits for the first to close.
       yield* manager.prompt(session.id, text("More."))
@@ -901,22 +935,19 @@ describe("The checker of approved decisions a turn touched", () => {
       yield* logged(session.id, "idle: end_turn", 2)
       yield* quiet
       assert.strictEqual((yield* manager.list()).length, 3)
-      // It writes no check, so the next one is given its decision again.
       first.emit(ended)
       const second = yield* driver.nextSession
       yield* second.nextTurn
-      assert.deepStrictEqual(
-        Option.getOrThrow(yield* (yield* CheckerStore).run(second.options.sessionId)),
-        {
-          turn: 2,
-          reportingSessionId: session.id,
-          workstreamId,
-          decisionIds: [own.id],
-          staleIds: [touched.id],
-          attached: true,
-          checkId: null
-        }
-      )
+      // Due for its touch alone: none of the session's own decisions.
+      assert.deepStrictEqual(yield* runOf(second.options.sessionId), {
+        turn: 2,
+        reportingSessionId: session.id,
+        workstreamId,
+        decisionIds: [],
+        staleIds: [touched.decision.id],
+        attached: true,
+        checkId: null
+      })
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
   })
 
@@ -944,63 +975,84 @@ describe("The checker of approved decisions a turn touched", () => {
       yield* checker.setSettings({ enabled: false })
       const checking = yield* driver.nextSession
       assert.isTrue(checking.options.checker)
-      assert.strictEqual(
-        Option.getOrThrow(yield* (yield* CheckerStore).run(checking.options.sessionId)).turn,
-        2
-      )
+      assert.strictEqual((yield* runOf(checking.options.sessionId)).turn, 2)
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
   })
 
-  it.effect(
-    "starts no checker for a decision a person reviewed since, or another workstream",
-    () => {
-      const log: Array<Entry> = []
-      const moved: Array<Entry> = []
-      return Effect.gen(function* () {
-        const manager = yield* SessionManager
-        const store = yield* CheckerStore
-        const session = yield* reporting
-        const disputed = yield* earlierDecision(session, log, "Use SQLite", ["a.ts"])
-        log.push(reviewOf(workstreamId, disputed, "dispute"))
-        const agent = yield* startTurn(session.id)
-        agent.emit(ended)
-        yield* logged(session.id, "idle: end_turn")
-        // Kept at the boundary; the checker, reading the log, finds it disputed.
-        assert.strictEqual(
-          (yield* store.touches({ sessionId: session.id, turn: 1, workstreamId }, 0)).length,
-          1
-        )
-        while (Option.isSome(yield* store.nextPending)) yield* Effect.yieldNow
-        assert.strictEqual((yield* manager.list()).length, 2)
-      }).pipe(
-        Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])),
-        Effect.andThen(
-          Effect.gen(function* () {
-            const manager = yield* SessionManager
-            const store = yield* CheckerStore
-            const session = yield* reporting
-            yield* earlierDecision(session, moved, "Use SQLite", ["a.ts"])
-            const agent = yield* startTurn(session.id)
-            agent.emit(ended)
-            yield* logged(session.id, "idle: end_turn")
-            while (Option.isSome(yield* store.nextPending)) yield* Effect.yieldNow
-            assert.strictEqual((yield* manager.list()).length, 2)
-          }).pipe(
-            Effect.provide(
-              testChecker(
-                touchingCoordinator(
-                  moved,
-                  WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000c0")
-                ),
-                undefined,
-                ["a.ts"]
-              )
-            )
-          )
-        )
+  it.effect("starts no checker for a decision a person reviewed since", () => {
+    const log: Array<Entry> = []
+    return Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const store = yield* CheckerStore
+      const session = yield* reporting
+      const disputed = yield* earlierDecision(session, log, "Use SQLite", ["a.ts"])
+      log.push(reviewOf(workstreamId, disputed.decision, "dispute"))
+      const agent = yield* startTurn(session.id)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      // Kept at the boundary; the checker, reading the log, finds it disputed.
+      assert.strictEqual(
+        (yield* store.touches({ sessionId: session.id, turn: 1, workstreamId }, 0)).length,
+        1
       )
-    }
-  )
+      while (Option.isSome(yield* store.nextPending)) yield* Effect.yieldNow
+      assert.strictEqual((yield* manager.list()).length, 2)
+    }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
+  })
+
+  it.effect("checks a touch in its own workstream, wherever the session is now", () => {
+    const log: Array<Entry> = []
+    const elsewhere = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000c0")
+    return Effect.gen(function* () {
+      const driver = yield* FakeDriver
+      const manager = yield* SessionManager
+      const checker = yield* Checker
+      const session = yield* newSession()
+      const touched = yield* earlierDecision(session, log, "Use SQLite", ["a.ts"])
+      // A decision of the session's own in that workstream, never checked.
+      const own = decision(session.id, "Unchecked")
+      log.push(own)
+      const agent = yield* startTurn(session.id)
+      yield* decisionAttempt(session.id)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      yield* (yield* CheckerStore).clearEvidence({ sessionId: session.id, turn: 1, workstreamId })
+      // Moved to another workstream, the session touches the decision again.
+      yield* checker.setSettings({ enabled: true })
+      yield* manager.prompt(session.id, text("Again."))
+      yield* agent.nextTurn
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn", 2)
+      const checking = yield* driver.nextSession
+      yield* checking.nextTurn
+      const run = yield* runOf(checking.options.sessionId)
+      assert.strictEqual(run.workstreamId, workstreamId)
+      assert.deepStrictEqual(run.staleIds, [touched.decision.id])
+      // Only its touch made the turn due: no decision of its own is given.
+      assert.deepStrictEqual(run.decisionIds, [])
+    }).pipe(Effect.provide(testChecker(touchingCoordinator(log, elsewhere), undefined, ["a.ts"])))
+  })
+
+  it.effect("compares a turn with a boundary committed while its files are listed", () => {
+    const log: Array<Entry> = []
+    const hooks: { beforeChanged?: Effect.Effect<void> } = {}
+    return Effect.gen(function* () {
+      const store = yield* CheckerStore
+      const session = yield* newSession()
+      const made = Effect.gen(function* () {
+        delete hooks.beforeChanged
+        yield* earlierDecision(session, log, "Use SQLite", ["a.ts"])
+      })
+      const context = yield* Effect.context<SessionManager | CheckerStore>()
+      // The project's first boundary that evidences decisions commits while
+      // this turn's changed files are being listed.
+      hooks.beforeChanged = made.pipe(Effect.provide(context), Effect.orDie)
+      const agent = yield* startTurn(session.id)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      assert.strictEqual((yield* store.notices(session.id)).length, 1)
+    }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"], hooks)))
+  })
 
   it.effect("tells the working agent in its next prompt, with the checker off", () => {
     const log: Array<Entry> = []
@@ -1013,7 +1065,7 @@ describe("The checker of approved decisions a turn touched", () => {
       yield* logged(session.id, "idle: end_turn")
       yield* manager.prompt(session.id, text("Next."))
       const next = yield* agent.nextTurn
-      assert.include(next.context ?? "", `<kunkodo-touched-decision id="${touched.id}"`)
+      assert.include(next.context ?? "", `<kunkodo-touched-decision id="${touched.decision.id}"`)
       assert.include(next.context ?? "", 'turns="1" files="a.ts"')
       assert.strictEqual((yield* manager.list()).length, 2)
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
@@ -1021,15 +1073,15 @@ describe("The checker of approved decisions a turn touched", () => {
 })
 
 describe("The checker's retries", () => {
-  it.effect("wait for the failing session alone, while others' checks go on", () => {
+  it.effect("wait for each failing session alone, while others' checks go on", () => {
     const log: Array<Entry> = []
     const reads: Array<SessionId> = []
-    let failing: SessionId | undefined
+    const failing = new Set<SessionId>()
     const coordinator = fakeCoordinator(attached, {
       ListEntries: ({ sessionId }) =>
         Effect.suspend(() => {
           reads.push(sessionId)
-          return sessionId === failing
+          return failing.has(sessionId)
             ? Effect.fail(new StoreError({ message: "The log cannot be read" }))
             : Effect.succeed({ entries: [...log] })
         })
@@ -1038,23 +1090,26 @@ describe("The checker's retries", () => {
       const driver = yield* FakeDriver
       const first = yield* reporting
       const second = yield* newSession()
-      failing = first.id
-      log.push(decision(first.id, "Fails"), decision(second.id, "Checked"))
-      // The failing one is due first.
-      yield* dueTurn(first.id)
-      yield* dueTurn(second.id)
+      const healthy = yield* newSession()
+      failing.add(first.id).add(second.id)
+      for (const { id } of [first, second, healthy]) log.push(decision(id, "A decision"))
+      // The failing ones are due first.
+      for (const { id } of [first, second, healthy]) yield* dueTurn(id)
       const checker = yield* driver.nextSession
-      assert.strictEqual(
-        Option.getOrThrow(yield* (yield* CheckerStore).run(checker.options.sessionId))
-          .reportingSessionId,
-        second.id
-      )
-      // And it is tried again once its wait is over.
-      const before = reads.filter((id) => id === first.id).length
-      assert.isAbove(before, 0)
-      yield* TestClock.adjust("2 seconds")
+      assert.strictEqual((yield* runOf(checker.options.sessionId)).reportingSessionId, healthy.id)
+      // Each is tried again once its own wait is over.
+      const before = [timesIn(reads, first.id), timesIn(reads, second.id)]
+      assert.deepStrictEqual(before, [1, 1])
+      yield* TestClock.adjust("1 second")
       yield* quiet
-      assert.isAbove(reads.filter((id) => id === first.id).length, before)
+      assert.deepStrictEqual([timesIn(reads, first.id), timesIn(reads, second.id)], [2, 2])
+      // The wait doubles while the failures go on.
+      yield* TestClock.adjust("1 second")
+      yield* quiet
+      assert.deepStrictEqual([timesIn(reads, first.id), timesIn(reads, second.id)], [2, 2])
+      yield* TestClock.adjust("1 second")
+      yield* quiet
+      assert.deepStrictEqual([timesIn(reads, first.id), timesIn(reads, second.id)], [3, 3])
     }).pipe(Effect.provide(testChecker(coordinator)))
   })
 })
