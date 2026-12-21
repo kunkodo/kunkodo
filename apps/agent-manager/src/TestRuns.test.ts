@@ -35,7 +35,24 @@ describe("Test runs", () => {
     "yarn run jest",
     "cargo test || true",
     "pnpm test | tee report",
-    "pnpm test\necho done"
+    "pnpm test\necho done",
+    "python3 - <<'EOF'\nprint('building')\nEOF\npnpm test",
+    "(cd apps/x && pnpm test)",
+    "{ cd apps/x && pnpm test; }",
+    "pnpm lint; (pnpm test 2>&1 | tail)",
+    "D=$(mktemp -d) && pnpm test",
+    "for p in a b; do (cd $p && pnpm exec vitest run); done",
+    "D=`mktemp -d` && pnpm test",
+    "if true; then pytest; else npm test; fi",
+    "timeout 600 pnpm test",
+    "time pnpm test",
+    "xvfb-run -a pnpm test:e2e",
+    "nice -n 5 pnpm test",
+    "nohup pnpm test",
+    "exec pnpm test",
+    "command pnpm test",
+    "! pnpm test",
+    "CI=1 pnpm test"
   ])("recognises %s", (command) => {
     expect(runsTests(command)).toBe(true)
   })
@@ -52,7 +69,11 @@ describe("Test runs", () => {
     "pnpm run test:unit --version",
     "yarn jest --help",
     "echo 'pytest | cargo test'",
-    "echo hi # ; pnpm test"
+    "echo hi # ; pnpm test",
+    'echo "pnpm test"',
+    "cat <<EOF\npnpm test\nEOF",
+    "cat <<EOF <<-'END'\npnpm test\nEOF\n\tpytest\n\tEND",
+    "command -v vitest"
   ])("does not recognise %s", (command) => {
     expect(runsTests(command)).toBe(false)
   })
@@ -95,7 +116,18 @@ it.each([
   ["pnpm test; echo done", "completed", "unknown"],
   ["pnpm test || true", "completed", "unknown"],
   ["pnpm test\necho done", "completed", "unknown"],
-  ["pnpm test", "cancelled", "unknown"]
+  ["pnpm test", "cancelled", "unknown"],
+  ["(cd apps/x && pnpm test)", "completed", "unknown"],
+  ["D=$(mktemp -d) && pnpm test", "completed", "unknown"],
+  ["cat <<EOF\nsetup\nEOF\npnpm test", "completed", "unknown"],
+  ["time pnpm test", "completed", "passed"],
+  ["cd apps/x && timeout 600 pnpm test", "failed", "failed"],
+  ["CI=1 pnpm test", "completed", "passed"],
+  ["time timeout 600 pnpm test", "completed", "unknown"],
+  ["timeout --signal TERM 600 pnpm test", "completed", "unknown"],
+  ["xvfb-run -a pnpm test:e2e", "completed", "unknown"],
+  ["pnpm test &", "completed", "unknown"],
+  ["! pnpm test", "completed", "unknown"]
 ] as const)("records %s and uses the result only when attributable", (command, status, result) => {
   const logs = new TestRuns()
   const exitCode = status === "completed" ? 0 : 1
@@ -106,5 +138,31 @@ it.each([
   expect(logs.result.tests).toEqual([
     { toolCallId: "claude", command, result },
     { toolCallId: "codex", command, result }
+  ])
+})
+
+it("records backgrounded Claude tests without attributing the launch result", () => {
+  const logs = new TestRuns()
+  logs.add([
+    call("background", {
+      name: "Bash",
+      rawInput: { command: "pnpm test", run_in_background: true }
+    }),
+    call("background", { status: "completed", rawOutput: "Command running in background" })
+  ])
+  expect(logs.result.tests).toEqual([
+    { toolCallId: "background", command: "pnpm test", result: "unknown" }
+  ])
+})
+
+it("withdraws a result when the driver reports a late cancellation", () => {
+  const logs = new TestRuns()
+  logs.add([
+    call("hook", { name: "Bash", rawInput: { command: "pnpm test" } }),
+    call("hook", { status: "failed", rawOutput: "Hook refused" }),
+    call("hook", { status: "cancelled" })
+  ])
+  expect(logs.result.tests).toEqual([
+    { toolCallId: "hook", command: "pnpm test", result: "unknown" }
   ])
 })

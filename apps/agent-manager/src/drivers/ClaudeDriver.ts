@@ -464,20 +464,15 @@ const open = (sdk: ClaudeSdk) =>
     const messages = new ClaudeMessages(options.cwd, ids, (update) =>
       emit({ type: "update", update })
     )
-    const permissions = new ClaudePermissions(
-      ids,
-      emit,
-      {
-        modes: () => [
-          "default",
-          "acceptEdits",
-          "auto",
-          ...(beforePlan === "bypassPermissions" ? (["bypassPermissions"] as const) : [])
-        ],
-        approve: (mode, toolUseID, give) => approve({ mode, plannedIn: turn }, toolUseID, give)
-      },
-      (id) => messages.denied(id)
-    )
+    const permissions = new ClaudePermissions(ids, emit, {
+      modes: () => [
+        "default",
+        "acceptEdits",
+        "auto",
+        ...(beforePlan === "bypassPermissions" ? (["bypassPermissions"] as const) : [])
+      ],
+      approve: (mode, toolUseID, give) => approve({ mode, plannedIn: turn }, toolUseID, give)
+    })
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
     /** Whether the CLI has said if Kunkodo's MCP server connected. */
@@ -570,21 +565,25 @@ const open = (sdk: ClaudeSdk) =>
     }
 
     const canUseTool: CanUseTool = async (...request) => {
-      // Nothing of a checker's ever reaches the engineer.
-      if (options.checker)
-        return {
-          behavior: "deny",
-          message: "This checker session is read-only: it cannot ask for permission."
-        }
-      const denied = { behavior: "deny", message: "No active turn." } as const
       let answer: ReturnType<CanUseTool> | undefined
-      await inOrder(() =>
-        Effect.sync(() => {
-          if (turn && isOurs(turn) && !turn.cancelled && !closed && !stopped)
-            answer = permissions.ask(...request)
-        })
-      )
-      return answer ?? denied
+      // Nothing of a checker's ever reaches the engineer.
+      if (!options.checker)
+        await inOrder(() =>
+          Effect.sync(() => {
+            if (turn && isOurs(turn) && !turn.cancelled && !closed && !stopped)
+              answer = permissions.ask(...request)
+          })
+        )
+      const result = (await answer) ?? {
+        behavior: "deny" as const,
+        message: options.checker
+          ? "This checker session is read-only: it cannot ask for permission."
+          : "No active turn."
+      }
+      // Remember the denial before the SDK can send its tool result.
+      const { toolUseID } = request[2]
+      if (result.behavior === "deny" && toolUseID) messages.denied(toolUseID)
+      return result
     }
 
     // ── The process ─────────────────────────────────────────────────────────

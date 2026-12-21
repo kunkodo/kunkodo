@@ -249,10 +249,8 @@ function failure(info: unknown) {
  * The same for an MCP call. What the tool itself answers is shown: the agent
  * goes by it, as it does by a command's output.
  */
-const mcpFailure = (message: string) =>
-  /^user (?:rejected|cancelled) MCP tool call$/.test(message)
-    ? "This call was not allowed."
-    : "Codex could not complete this call."
+const mcpDeclined = (message: string | undefined) =>
+  message !== undefined && /^user (?:rejected|cancelled) MCP tool call$/.test(message)
 
 /** What an approval "for this session" covers: Codex does not ask about it again. */
 const grants = (source: ToolItem): ReadonlyArray<string> =>
@@ -562,12 +560,15 @@ export class CodexMessages {
     const call = toolCall(this.cwd, source)
     this.allowedByHook(source, call.title)
     this.tools.delete(id)
+    const declined =
+      ("status" in source && source.status === "declined") ||
+      (source.type === "mcpToolCall" && mcpDeclined(source.error?.message))
     const done = source.type === "webSearch" || source.status === "completed"
     const end = (how: Pick<ToolCallUpdate, "rawOutput" | "content"> = {}) =>
       this.update({
         sessionUpdate: "tool_call_update",
         ...call,
-        status: done ? "completed" : this.stopped.has(id) ? "cancelled" : "failed",
+        status: done ? "completed" : declined || this.stopped.has(id) ? "cancelled" : "failed",
         ...how
       })
     switch (source.type) {
@@ -600,9 +601,11 @@ export class CodexMessages {
       }
       case "mcpToolCall": {
         const parts = source.result?.content ?? []
-        const output = source.error
-          ? mcpFailure(source.error.message)
-          : parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n")
+        const output = declined
+          ? "This call was not allowed."
+          : source.error
+            ? "Codex could not complete this call."
+            : parts.flatMap((p) => (isText(p) ? [p.text] : [])).join("\n")
         end({ rawOutput: output })
         return this.text("output", id, output)
       }

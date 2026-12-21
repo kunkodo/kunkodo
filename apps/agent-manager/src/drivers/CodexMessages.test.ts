@@ -128,7 +128,7 @@ it("shows every streamed text whole and in order, however it is cut up", () => {
   }
 })
 
-it("omits the exit code when Codex says a command was declined", () => {
+it("cancels a Codex command or file change the agent declined", () => {
   const updates: DriverUpdate[] = []
   const messages = new CodexMessages(
     "/repo",
@@ -139,5 +139,13 @@ it("omits the exit code when Codex says a command was declined", () => {
   messages.receive("item/completed", commandItem(1, { status: "declined", exitCode: 1 }))
   const update = updates.at(-1)
   assert(update?.sessionUpdate === "tool_call_update")
+  assert.strictEqual(update.status, "cancelled")
   assert.isUndefined(update.rawOutput)
+
+  messages.receive("item/completed", {
+    item: { type: "fileChange", id: "change", status: "declined", changes: [] }
+  })
+  const change = updates.at(-1)
+  assert(change?.sessionUpdate === "tool_call_update")
+  assert.strictEqual(change.status, "cancelled")
 })

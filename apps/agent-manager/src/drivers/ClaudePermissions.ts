@@ -91,18 +91,11 @@ export class ClaudePermissions {
   private readonly ids: NativeIds
   private readonly emit: (event: DriverEvent) => void
   private readonly plans: Plans
-  private readonly denied: (id: ToolCallId) => void
 
-  constructor(
-    ids: NativeIds,
-    emit: (event: DriverEvent) => void,
-    plans: Plans,
-    denied: (id: ToolCallId) => void = () => {}
-  ) {
+  constructor(ids: NativeIds, emit: (event: DriverEvent) => void, plans: Plans) {
     this.ids = ids
     this.emit = emit
     this.plans = plans
-    this.denied = denied
   }
 
   withdraw() {
@@ -164,7 +157,6 @@ export class ClaudePermissions {
     // person. Here that is the user, who answers each request in person.
     const refused = refusedByCheck(options)
     if (inPersonOnly(options) && !refused) {
-      if (name === "Bash") this.denied(id)
       this.emit({
         type: "update",
         update: {
@@ -241,13 +233,13 @@ export class ClaudePermissions {
       },
       signal,
       (optionId, finish) => {
-        const result: PermissionResult =
+        finish(
           optionId === "allow_once"
             ? { behavior: "allow" }
             : optionId === "allow_always" && updates.length
               ? { behavior: "allow", updatedPermissions: updates }
               : deny("The user declined this tool call.")
-        if (finish(result) && name === "Bash" && result.behavior === "deny") this.denied(id)
+        )
         return Effect.void
       }
     )

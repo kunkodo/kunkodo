@@ -123,6 +123,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   capturing-state backlog in decision-review applies to these turns too (0009).
 - **Late decisions with no later boundary.** A decision committed after capture
   stays pending if its session never ends another turn (0009).
+- **Claude hook denials without a structured signal.** A PreToolUse hook can
+  deny a call before the permission callback or a denial frame. The Manager uses
+  the turn's permission-denials list when it contains the tool-use ID. A hook
+  denial omitted from all of those signals looks like a tool error (0009).
 
 ## Left to later epics
 

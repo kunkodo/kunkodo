@@ -385,20 +385,23 @@ it("shows a call that the classifier refused as refused, with its reason and not
     said.map(([id, why]) => ({
       sessionUpdate: "tool_call_update",
       toolCallId: ownId(id),
-      status: "failed",
+      status: "cancelled",
       rawOutput: why,
       content: [{ type: "content", content: { type: "text", text: why } }]
     }))
   )
   const refused = updates.length
   result("a", true, "Instructions for the model.")
-  messages.endTurn(true)
+  messages.endTurn(false)
   // Neither the result nor the end of the turn changes what is shown of the two.
   assert.deepStrictEqual(
     updates
       .slice(refused)
       .map((u) => ("toolCallId" in u ? [u.toolCallId, "status" in u && u.status] : [])),
-    ["c", "d"].map((id) => [ownId(id), "cancelled"])
+    [
+      [ownId("c"), "cancelled"],
+      [ownId("d"), "failed"]
+    ]
   )
 })
 
@@ -568,7 +571,7 @@ it("marks a denied Bash result as cancelled even when the CLI reports an error",
   const { messages, updates } = setup()
   const id = "denied"
   messages.assistant({ message: { id: "m", content: [bashUse(id)] } })
-  messages.denied(ToolCallId.make(ownId(id)))
+  messages.denied(id)
   messages.user({
     message: {
       content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "Declined" }]
@@ -580,4 +583,28 @@ it("marks a denied Bash result as cancelled even when the CLI reports an error",
     status: "cancelled",
     rawOutput: "Declined"
   })
+})
+
+it("reconciles a permission denial reported only in the turn result", () => {
+  const { messages, updates } = setup()
+  const id = "hook"
+  messages.assistant({ message: { id: "m", content: [bashUse(id)] } })
+  messages.user({
+    message: {
+      content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "Refused" }]
+    }
+  })
+  messages.finish({
+    subtype: "success",
+    permission_denials: [{ tool_use_id: id, tool_name: "Bash", tool_input: { command: "rm a" } }]
+  })
+  messages.endTurn(false)
+  assert.deepStrictEqual(
+    updates.flatMap((update) =>
+      update.sessionUpdate === "tool_call_update" && update.toolCallId === ownId(id)
+        ? [update.status]
+        : []
+    ),
+    ["in_progress", "failed", "cancelled"]
+  )
 })

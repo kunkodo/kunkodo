@@ -58,11 +58,21 @@ it falls back to the previous boundary's cursor plus one, or the start of the
 log if that boundary is unavailable.
 
 Evidence records a shell call if one of its simple commands runs a recognised
-runner or a `test` or `test:*` package script. Redirections are stripped during
-recognition. A single test command or a test after only `cd … &&` commands uses
-the shell result. Pipelines and other compound commands are recorded with an
-unknown result. Claude supplies its error status and Codex supplies its exit
-code. A permission denial or interruption without a test result is unknown.
+runner or a `test` or `test:*` package script. Recognition skips here-document
+bodies, splits shell lists at control and grouping boundaries, and strips
+redirections, environment assignments and known utility prefixes. The shell
+result is attributed only to a single test invocation, optionally preceded by
+`cd … &&` or wrapped by a single plain `time` or `timeout N`. Pipelines,
+background launches and other compound commands carry an unknown result.
+
+A denial ends the tool call as `cancelled` in both transcripts. Claude uses the
+permission callback, denial frames and structured denials in the turn result.
+Codex uses its declined status or its existing rejection signal for MCP calls.
+Evidence takes cancellation from that shared status. A Claude background launch
+is also unknown when the Bash input requests `run_in_background`. Codex's
+command item has no corresponding flag. Its exit code comes with the terminal
+command update, and an explicit shell background operator makes that command's
+result ambiguous.
 
 ## Options rejected
 
