@@ -710,12 +710,19 @@ export class WorkstreamStore extends Context.Service<
         readonly session?: EntrySessionStamp
         readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
       }) {
-        const { body } = entry
+        let { body } = entry
         if (body.type === "decision") {
           // The write schema is shared by person and session decisions. Entry
-          // deliberately accepts older decisions without source trust.
-          yield* Schema.decodeEffect(AgentEntryInput)(body)
-          yield* checkReferences(entry.workstreamId, body.supersedes)
+          // deliberately accepts older decisions without source trust. Through
+          // it as the RPC decodes it, whoever calls: each link's forge item is
+          // read from its target here, and the stored body is this one.
+          const decision = yield* Schema.decodeEffect(AgentEntryInput)(
+            yield* Schema.encodeEffect(AgentEntryInput)(body)
+          )
+          if (decision.type !== "decision")
+            return yield* Effect.die("A decision decoded as another kind")
+          body = decision
+          yield* checkReferences(entry.workstreamId, decision.supersedes)
         }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
         if (body.type === "check") {

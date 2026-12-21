@@ -1188,9 +1188,27 @@ for (const [name, client] of dialects) {
           })
         const old = yield* decide([issueAt(2), "https://example.com/not/an/item"])
         yield* decide([issueAt(3), issueAt(3)], [old.entry.id])
+        // A caller that leaves a link's item out, as the RPC's decoding would
+        // fill it: the store reads it from the target all the same.
+        const bare = yield* store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 2 },
+          agent: "Claude",
+          workstreamId: other,
+          body: { ...decisionBody(), links: [{ kind: "issue", target: issueAt(6) }] }
+        })
+        assert.deepInclude(bare.entry.body, {
+          links: [
+            {
+              kind: "issue",
+              target: issueAt(6),
+              forge: { provider: "github", repo: "kunkodo/kunkodo", number: 6 }
+            }
+          ]
+        })
         assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
           issueAt(1),
-          issueAt(3)
+          issueAt(3),
+          issueAt(6)
         ])
         assert.strictEqual(yield* events.readForgeItem(issueAt(1)), null)
         const kept = yield* events.refreshForgeItem({ ...reading(), address: issueAt(1) })

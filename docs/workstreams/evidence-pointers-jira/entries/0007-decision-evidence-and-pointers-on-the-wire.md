@@ -44,8 +44,9 @@ entries leave it open:
   decisions it lists (`evidence_turns`, `evidenced_decisions`, migration
   `0005_entry_indexes`), and checks them in the write's transaction:
   - A second evidence entry for a session's turn is refused
-    (`TurnEvidenceExists`), whatever it says; the exact retry of the first, by
-    its idempotency key, answers as the first did.
+    (`TurnEvidenceExists`), whatever it says. A retry with the first's
+    idempotency key answers as the first did, whatever its body, as every
+    Coordinator write does (workstream-coordinator-core 0012).
   - `decisions` are exactly the decisions the session wrote in that workstream
     stamped with that turn, as committed when the evidence is written: one of
     another turn, session or workstream is refused (`InvalidDecisionReference`,
