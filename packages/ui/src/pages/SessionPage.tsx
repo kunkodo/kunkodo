@@ -187,8 +187,6 @@ function SessionChat({
   const activity = activityOf(header)
   const { usage } = transcript
   const waitingIds = closed ? [] : (transcript.waitingPrompts ?? [])
-  // Closing drops every waiting prompt, events included.
-  const waitingPrompts = waitingIds.length
   // A cancel drops only the engineer's own prompts: events stay waiting.
   const waitingEvents = useMemo(
     () =>
@@ -199,7 +197,10 @@ function SessionChat({
       ),
     [data, position.inFlight]
   )
-  const waiting = waitingIds.some((id) => !waitingEvents.has(id))
+  // Closing drops every waiting prompt, events included, counted apart.
+  const eventsWaiting = waitingIds.filter((id) => waitingEvents.has(id)).length
+  const waitingPrompts = waitingIds.length - eventsWaiting
+  const waiting = waitingPrompts > 0
   // A question's answers begun are forgotten once the transcript shows it resolved.
   const memory = useAppMemory()
   useEffect(() => {
@@ -281,6 +282,7 @@ function SessionChat({
             options={options.data}
             optionsError={options.error ?? undefined}
             waitingPrompts={waitingPrompts}
+            waitingEvents={eventsWaiting}
             unavailable={unavailable}
             onOptions={() => {
               if (options.isError) void options.refetch()

@@ -191,6 +191,16 @@ export const ReviewingSelection = meta.story({
 })
 
 ReviewingSelection.test(
+  "Tell the agent's help names the one decision selected",
+  noSnapshot,
+  async ({ canvas }) => {
+    const item = await checkedItem(canvas)
+    await expect(item.getByText(/the decision is told of a dispute/)).toBeVisible()
+    await expect(item.queryByText(/these decisions/)).toBeNull()
+  }
+)
+
+ReviewingSelection.test(
   "with nothing selected, neither verdict can be sent",
   noSnapshot,
   async ({ canvas, userEvent }) => {

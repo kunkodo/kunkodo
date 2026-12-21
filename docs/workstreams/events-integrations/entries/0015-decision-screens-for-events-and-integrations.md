@@ -64,7 +64,8 @@ leave it open:
   prompts, so the composer offers "Drop waiting prompts", or "Cancel turn and
   drop waiting prompts", only while one of them waits; events waiting alone
   leave plain "Cancel turn". Closing drops every waiting prompt, events
-  included, so the close form counts them all.
+  included, so the close form counts them all, the engineer's prompts and the
+  events apart: a waiting event is never called a prompt.
 - **Integrations** is a section of Settings. The token is read from an
   uncontrolled password field when it is sent and the field is emptied at once:
   it is never in the page's state. The provider and host follow from the host as

@@ -235,6 +235,16 @@ function FollowForm({
       ),
     [entries, decisions, followed, workstreamId]
   )
+  // Nothing to choose: Follow and the picker wait, and the help says why.
+  const noChoice =
+    kind === "decision" && choices.length === 0
+      ? entries.some(
+          (entry) =>
+            entry.body.type === "decision" && decisions.get(entry.id)?.status !== "superseded"
+        )
+        ? "The session follows every decision of its workstream that is not superseded."
+        : "Its workstream has no decision that is not superseded."
+      : undefined
   // A choice the feed has since made unavailable, such as a decision
   // superseded meanwhile, is never shown or sent.
   const chosen =
@@ -255,7 +265,7 @@ function FollowForm({
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (blocked !== undefined) return
+    if (blocked !== undefined || noChoice !== undefined) return
     if (kind === "forge_item") {
       const typed = address.trim()
       const item = typed === "" ? undefined : forgeItemRefOf(typed)
@@ -378,6 +388,7 @@ function FollowForm({
           </label>
           <Select
             value={chosen}
+            disabled={noChoice !== undefined}
             onValueChange={(value) => setDecision(value as EntryId | null)}
             items={choices.map((entry) => ({ value: entry.id, label: decisionName(entry) }))}
           >
@@ -401,7 +412,7 @@ function FollowForm({
             </SelectContent>
           </Select>
           <p id={`${id}-decision-help`} className="text-muted-foreground">
-            The agent is told when the decision is disputed or superseded.
+            {noChoice ?? "The agent is told when the decision is disputed or superseded."}
           </p>
           {decisionProblem === undefined ? null : (
             <p id={`${id}-decision-problem`} className="text-destructive">
@@ -414,9 +425,10 @@ function FollowForm({
         <Button
           type="submit"
           size="xs"
-          disabled={blocked !== undefined}
+          disabled={blocked !== undefined || noChoice !== undefined}
           focusableWhenDisabled
-          title={blocked}
+          title={blocked ?? noChoice}
+          aria-describedby={noChoice === undefined ? undefined : `${id}-decision-help`}
         >
           Follow
         </Button>

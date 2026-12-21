@@ -460,7 +460,7 @@ export const QueuedEventOnly = meta.story({
     ).toBeNull()
     await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
     await expect(canvas.getByRole("form", { name: "Close session" })).toHaveTextContent(
-      "The waiting prompt will be dropped."
+      "The waiting event will be dropped."
     )
   }
 })
@@ -1282,6 +1282,20 @@ export const FollowNoDecisionToFollow = meta.story({
     )
   }
 })
+
+FollowNoDecisionToFollow.test(
+  "keeps Follow and the picker disabled, and says why",
+  noSnapshot,
+  async ({ canvas }) => {
+    const bar = within(await followingBar(canvas))
+    const reason = "The session follows every decision of its workstream that is not superseded."
+    await expect(bar.getByText(reason)).toBeVisible()
+    await expect(bar.getByRole("combobox", { name: "Decision" })).toBeDisabled()
+    const follow = bar.getByRole("button", { name: "Follow" })
+    await expect(follow).toHaveAttribute("aria-disabled", "true")
+    await expect(follow).toHaveAccessibleDescription(reason)
+  }
+)
 
 /**
  * A decision chosen, then superseded before it was sent: the choice is

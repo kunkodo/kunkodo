@@ -28,8 +28,10 @@ export interface SessionHeaderProps {
   readonly onConfig: (key: ConfigId, value: string) => Promise<unknown>
   readonly onClose: () => Promise<unknown>
   readonly onRemove: () => Promise<unknown>
-  /** How many prompts wait for their turn: closing drops them. */
+  /** How many of the engineer's prompts wait for their turn: closing drops them. */
   readonly waitingPrompts?: number | undefined
+  /** How many events wait for their turn: closing drops them too. */
+  readonly waitingEvents?: number | undefined
   /** Why no change can be made now, such as no connection to the Agent Manager. */
   readonly unavailable?: string | undefined
 }
@@ -52,8 +54,17 @@ const pendingText: Record<Editor, string> = {
   mode: "Saving…"
 }
 
-const prompts = (count: number) =>
-  count === 1 ? "The waiting prompt will be dropped." : `${count} waiting prompts will be dropped.`
+const waitingCount = (count: number, noun: string) =>
+  `${count} waiting ${noun}${count === 1 ? "" : "s"}`
+
+/** What closing drops, the engineer's prompts and events counted apart. */
+const dropped = (prompts: number, events: number) =>
+  prompts + events === 1
+    ? `The waiting ${prompts === 1 ? "prompt" : "event"} will be dropped.`
+    : `${[
+        ...(prompts > 0 ? [waitingCount(prompts, "prompt")] : []),
+        ...(events > 0 ? [waitingCount(events, "event")] : [])
+      ].join(" and ")} will be dropped.`
 
 export function SessionHeader({
   session,
@@ -66,6 +77,7 @@ export function SessionHeader({
   onClose,
   onRemove,
   waitingPrompts = 0,
+  waitingEvents = 0,
   unavailable
 }: SessionHeaderProps) {
   const selectId = useId()
@@ -357,7 +369,7 @@ export function SessionHeader({
               <p>
                 Closing ends the session permanently.
                 {running && " The active turn will stop."}
-                {waitingPrompts > 0 && ` ${prompts(waitingPrompts)}`}
+                {waitingPrompts + waitingEvents > 0 && ` ${dropped(waitingPrompts, waitingEvents)}`}
               </p>
             )}
             {editor === "remove" && checkout.type === "worktree" && (

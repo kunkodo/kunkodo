@@ -141,11 +141,12 @@ export function ReviewForm({
         offer={offer}
         checked={tell}
         onChange={onTell}
-        help={(sessions) =>
-          `${sessions === 1 ? "The session that follows" : `Each of the ${sessions} sessions that follow`} ${
-            count === undefined ? "the decision" : "these decisions"
-          } is told of a dispute once it is saved, including a session you set to follow it. An approval tells no one.`
-        }
+        help={(sessions) => {
+          const one = count === undefined || count === 1
+          return `${sessions === 1 ? "The session that follows" : `Each of the ${sessions} sessions that follow`} ${
+            one ? "the decision" : "these decisions"
+          } is told of a dispute once it is saved, including a session you set to follow ${one ? "it" : "them"}. An approval tells no one.`
+        }}
       />
       <FieldProblems id={`${id}-problems`} problems={otherProblems} />
       <div className="flex flex-wrap items-center gap-2">

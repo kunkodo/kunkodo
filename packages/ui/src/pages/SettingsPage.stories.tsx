@@ -11,6 +11,7 @@ import {
   StoreError
 } from "@kunkodo/protocol"
 import { Redacted } from "effect"
+import { useState } from "react"
 import { expect, fn, mocked, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
@@ -18,7 +19,7 @@ import { appStory, type AppParameters } from "../test/appStory.tsx"
 import { noSnapshot } from "../test/storyTest.ts"
 import type { IntegrationsSectionProps } from "../components/integrations/IntegrationsSection.tsx"
 import { failingGitea, githubIntegration, rateLimitedGitea } from "../test/forgeFixtures.ts"
-import { SettingsView } from "./SettingsPage.tsx"
+import { SettingsView, type SettingsViewProps } from "./SettingsPage.tsx"
 import { findOption } from "../test/options.ts"
 
 const meta = preview.meta({
@@ -791,14 +792,43 @@ export const TokenSaving = meta.story({
   }
 })
 
-/** A token saved: the account it reads as, and the field emptied. */
+/** Settings whose list of integrations holds each token saved, as the Coordinator's would. */
+function ListsTokensSaved(props: SettingsViewProps) {
+  const integrations = props.integrations!
+  const [state, setState] = useState(integrations.state)
+  return (
+    <SettingsView
+      {...props}
+      integrations={{
+        ...integrations,
+        state,
+        onSetToken: async (input) => {
+          const saved = await integrations.onSetToken(input)
+          setState((current) => ({
+            status: "ready",
+            snapshot: {
+              integrations: [...(current.snapshot?.integrations ?? []), saved.integration],
+              hostsWithoutToken: current.snapshot?.hostsWithoutToken ?? []
+            }
+          }))
+          return saved
+        }
+      }}
+    />
+  )
+}
+
+/** A token saved: the account it reads as, the host listed with it, and the field emptied. */
 export const TokenSaved = meta.story({
   args: integrationsArgs({
     state: { status: "ready", snapshot: { integrations: [], hostsWithoutToken: [] } }
   }),
+  render: (args) => <ListsTokensSaved {...args} />,
   async play({ canvas, userEvent }) {
     await typeToken(canvas, userEvent)
-    await integrationsRegion(canvas).findByText("Saved. Kunkodo reads github.com as engineer.")
+    const region = integrationsRegion(canvas)
+    await region.findByText("Saved. Kunkodo reads github.com as engineer.")
+    await region.findByRole("list", { name: "Hosts with a token" })
   }
 })
 
@@ -895,7 +925,9 @@ export const IntegrationsInApp = meta.story({
     const region = within(
       await canvas.findByRole("region", { name: "Integrations" }, { timeout: 5000 })
     )
-    await region.findByRole("list", { name: "Hosts waiting for a token" })
+    const waiting = await region.findByRole("list", { name: "Hosts waiting for a token" })
+    // The section is below the agents and the checker: brought into the snapshot.
+    waiting.scrollIntoView({ block: "center" })
   }
 })
 

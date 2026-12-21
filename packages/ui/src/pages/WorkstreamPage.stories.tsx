@@ -2339,6 +2339,8 @@ export const ForgeLinksRead = meta.story({
     await heading(canvas)
     const links = await canvas.findByRole("list", { name: /^Links of the decision Ship/ })
     await within(links).findByText("git.other.test", { exact: false })
+    // The decision is last in the log, below the fold: brought into the snapshot.
+    links.scrollIntoView({ block: "center" })
   }
 })
 
@@ -2424,7 +2426,11 @@ export const DisputeToEveryFollower = meta.story({
     await heading(canvas)
     const declared = decision(canvasElement, 2)
     await userEvent.click(declared.getByRole("button", { name: "Review…" }))
-    await declared.findByText(/^Each of the 2 sessions that follow the decision is told/)
+    const help = await declared.findByText(
+      /^Each of the 2 sessions that follow the decision is told/
+    )
+    // Below the fold: brought into the snapshot.
+    help.scrollIntoView({ block: "center" })
   }
 })
 
