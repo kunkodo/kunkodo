@@ -68,6 +68,15 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Capture and delivery.** Local boundaries for ordinary sessions, an ordered
   and durable evidence worker with exact retries, and partial evidence when Git
   objects are unavailable (migration 0014): 0009.
+- **Stale in the Agent Manager.** A durable scan after every boundary, outside
+  the lock: the turn's changed files against the evidence of the approved
+  decisions in the session's workstream and project; the checker given those
+  still approved, after the scan, with their evidence; `write_check`'s verdicts
+  only on those (migration 0015): 0010.
+- **The stale notice.** In the manager's context of the next prompt, as the
+  restart notice, for both agents; one `kunkodo-touched-decision` element per
+  decision; kept across restarts and dropped once the agent has the prompt; no
+  event and no trust: 0011.
 
 ## Steps
 
@@ -127,6 +136,15 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   deny a call before the permission callback or a denial frame. The Manager uses
   the turn's permission-denials list when it contains the tool-use ID. A hook
   denial omitted from all of those signals looks like a tool error (0009).
+- **Stale across workstreams.** Only the approved decisions of the session's own
+  workstream are compared, since the Coordinator takes a verdict only in the
+  check's workstream; a turn that changes files of another workstream's decision
+  in the same repository goes unnoticed (0010).
+- **The stale scan reads the whole log.** A turn that changed files reads the
+  workstream's every entry to find the approved decisions and their evidence; a
+  Coordinator query by path would cost less in a long workstream (0010).
+- **A notice given twice.** A prompt the agent took but did not confirm in time
+  leaves its stale notice for the next prompt as well (0011).
 - **Test calls the recogniser still misses.** A test inside a double-quoted
   `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
   does not know, such as `taskset` and `setsid` (0009).

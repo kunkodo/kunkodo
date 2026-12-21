@@ -1,0 +1,76 @@
+---
+id: 01a29a69-1b40-7550-a902-a9b4b9e7eca5
+kind: decision
+workstream: 01a29999-ba48-7d6c-ab4a-afb3e3ffed6e
+created: 2026-12-21T21:01:49Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 1ad5a161-9cf9-43e5-bae9-d39566d17e33,
+    thread: "mcp:d71fdb1d-4b7b-41bb-b25a-56518c8cf884",
+    turn: 6
+  }
+authority: own-call
+needs_review: true
+supersedes: []
+links:
+  - docs/workstreams/evidence-pointers-jira/entries/0003-decision-stale.md
+  - docs/workstreams/evidence-pointers-jira/entries/0010-decision-stale-in-the-agent-manager.md
+  - docs/workstreams/decision-review/entries/0029-decision-guidance-at-session-start.md
+  - apps/agent-manager/src/StaleOverlap.ts
+  - apps/agent-manager/src/SessionActors.ts
+---
+
+## Choice
+
+How the working agent is told that its turn touched approved decisions (0003),
+with or without the checker:
+
+- **In the manager's context of the next prompt,** the text the Agent Manager
+  already hands each agent apart from the user's words: Claude gets it through
+  the `UserPromptSubmit` hook's `additionalContext`, Codex as a developer
+  message before the turn, both prefixed "This notice is from the Kunkodo Agent
+  Manager, not from the user". The same text, by the same path, for both.
+- **The next prompt** is the first one the session dispatches after the scan
+  (0010) has kept the notice, whoever sent it: the engineer or an event. It is
+  kept in the Agent Manager's database until then, across restarts. Nothing is
+  queued and nothing resumes the session for it.
+- **Given once.** The notices are dropped once the agent has confirmed that it
+  got the prompt, as the restart notice is. A prompt the agent refused, or did
+  not confirm in time, leaves them for the next one.
+- **The format:** one instruction (if a turn changed what a decision records,
+  supersede it with a decision that says what holds now; if its choice still
+  holds, as after a refactor, nothing is needed), then one escaped
+  `<kunkodo-touched-decision>` element per decision, with its `id`,
+  `workstream`, the `turn` that touched it and the `files` touched (at most 10,
+  and a count of the rest) as attributes, and its choice (at most 300
+  characters) as its body. At most 20 decisions in one prompt; the rest are
+  counted, with a pointer to `get_workstream`.
+- **It counts for nothing in trust.** It does not change the prompt's origin, so
+  it is not an outside event: a decision written in that turn is not flagged,
+  and no trust rule comes with it. It is not in the transcript: the engineer
+  sees the stale status and the checker's verdict instead.
+
+## Options rejected
+
+- **An event, or a prompt of its own.** 0003 rejected waking the session: a
+  woken turn that touches the same files would be told again.
+- **Holding the next prompt until the scan is done.** It would put git and the
+  Coordinator on the prompt path; a prompt sent at once is told with the one
+  after.
+- **Dropping the notice when the prompt is dispatched,** as a prompt is
+  delivered at most once. A restart between dispatch and the agent taking the
+  prompt would lose it; a repeat after an unconfirmed prompt costs one more
+  paragraph.
+- **A line in the transcript.** The transcript shows what the engineer and the
+  agent said; the restart notice is not shown either, and the status and verdict
+  are where the engineer looks.
+- **In the user's message.** It would read as the engineer's words, and the
+  stored prompt would differ from what they sent.
+
+## Rationale
+
+The manager's context is already how both agents are told what the Agent Manager
+knows, outside the user's words and the trust of events. Keeping the notice
+until a prompt carries it is what never waking the session and never losing it
+both need.
