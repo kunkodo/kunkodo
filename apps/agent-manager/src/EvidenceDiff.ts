@@ -50,9 +50,9 @@ function patchPath(header: string) {
 }
 
 /** Join Git's NUL-delimited raw/numstat records, then attach hunks from the bounded patch. */
-export function evidenceDiff(metadata: GitOutput, patch: GitOutput): EvidenceDiff {
-  let cut = metadata.dropped > 0 || patch.dropped > 0
-  const fields = metadata.output.split("\0")
+export function evidenceDiff(raw: GitOutput, numstat: GitOutput, patch: GitOutput): EvidenceDiff {
+  let cut = raw.dropped > 0 || numstat.dropped > 0 || patch.dropped > 0
+  const fields = raw.output.split("\0")
   fields.pop() // A terminator or the last, incomplete field.
   const changes = new Map<string, { status: FileStatus; previousPath?: string }>()
   let index = 0
@@ -70,20 +70,22 @@ export function evidenceDiff(metadata: GitOutput, patch: GitOutput): EvidenceDif
   }
 
   const files = new Map<string, File>()
-  while (index < fields.length) {
-    const counts = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(fields[index++] ?? "")
+  const stats = numstat.output.split("\0")
+  stats.pop()
+  index = 0
+  while (index < stats.length && files.size < maxEvidenceFiles) {
+    const counts = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(stats[index++] ?? "")
     if (counts === null) {
       cut = true
       break
     }
     const [, added, removed, name] = counts
     // For renames and copies, numstat emits an empty pathname then both names.
-    const path = name === "" ? (index++, fields[index++]) : name
+    const path = name === "" ? (index++, stats[index++]) : name
     const change = path === undefined ? undefined : changes.get(path)
     if (
       path === undefined ||
       change === undefined ||
-      files.size >= maxEvidenceFiles ||
       [path, change.previousPath].some(
         (part) =>
           part !== undefined && (part.length > maxEvidencePathLength || part.includes("\uFFFD"))
@@ -102,6 +104,8 @@ export function evidenceDiff(metadata: GitOutput, patch: GitOutput): EvidenceDif
       hunks: []
     })
   }
+
+  cut ||= index < stats.length
 
   let oldPath: string | undefined
   let file: File | undefined

@@ -576,7 +576,8 @@ export class CodexMessages {
         const note = !done && this.stopped.get(id) === "ended" ? stoppedNote : ""
         if (whole === undefined) this.text("output", id, note)
         return end({
-          ...(typeof source.exitCode === "number"
+          ...((source.status === "completed" || source.status === "failed") &&
+          typeof source.exitCode === "number"
             ? { rawOutput: { exitCode: source.exitCode } }
             : {}),
           // Codex does not stream what a command prints right at its start. So

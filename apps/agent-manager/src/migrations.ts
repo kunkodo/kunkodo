@@ -307,6 +307,7 @@ export const migrations = Migrator.fromRecord({
         turn INTEGER NOT NULL,
         workstream_id TEXT NOT NULL,
         late INTEGER NOT NULL CHECK (late IN (0, 1)),
+        rebuilt INTEGER NOT NULL DEFAULT 0 CHECK (rebuilt IN (0, 1)),
         payload TEXT,
         PRIMARY KEY (session_id, turn, workstream_id)
       ) STRICT, WITHOUT ROWID

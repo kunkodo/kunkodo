@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest"
-import { SessionUpdate } from "@kunkodo/protocol"
+import { SessionUpdate, ToolCallId } from "@kunkodo/protocol"
 import { Schema } from "effect"
 import type { DriverUpdate } from "../AgentDriver.ts"
 import { ClaudeMessages, resultEnd } from "./ClaudeMessages.ts"
@@ -562,4 +562,22 @@ it("maps all SDK result variants without forwarding raw errors", () => {
       resultEnd({ subtype: "success", is_error: false, stop_reason }).stopReason,
       stop_reason
     )
+})
+
+it("marks a denied Bash result as cancelled even when the CLI reports an error", () => {
+  const { messages, updates } = setup()
+  const id = "denied"
+  messages.assistant({ message: { id: "m", content: [bashUse(id)] } })
+  messages.denied(ToolCallId.make(ownId(id)))
+  messages.user({
+    message: {
+      content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "Declined" }]
+    }
+  })
+  assert.deepStrictEqual(updates.at(-2), {
+    sessionUpdate: "tool_call_update",
+    toolCallId: ToolCallId.make(ownId(id)),
+    status: "cancelled",
+    rawOutput: "Declined"
+  })
 })

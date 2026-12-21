@@ -34,16 +34,20 @@ An attempt after capture targets the next boundary. The worker handles ready
 boundaries in order. It reads current decisions for that turn and any uncovered
 decisions from the prior turn when a late attempt is due. If a late decision
 commits before its own turn's evidence is accepted, 0007 requires it in that
-original entry. If a late decision has no later boundary, it stays pending. A
-set over the decision limit logs once and gets no partial entry.
+original entry. If a late decision has no later boundary, it stays pending. When
+the turn's own decisions exceed the limit, log the count and skip the entry.
+When the late list exceeds the limit, keep the first 100 in log order, log the
+omitted IDs and mark the entry cut. The boundary still covers all of its own
+decisions.
 
 The snapshot and transcript cursors are local. The worker reads Git and the
 transcript outside the session lock and saves the exact payload before sending
 it with a key derived from the turn and workstream in the session's scope. A
 connection or store failure keeps the work due. The worker uses 0028's retry
 delay of one second, doubling up to 30 seconds, and resumes on Manager startup.
-A definite stale decision list is rebuilt from the Coordinator's log. Other
-refusals are logged and clear the attempt.
+A definite stale decision list can be rebuilt once from the Coordinator's log.
+The pending row keeps that count across restarts. A further refusal is logged
+and clears the attempt so later turns can proceed.
 
 A missing or pruned tree yields empty files and patch with `cut: true`. Evidence
 still carries any commit range, test results and span it can recover. A missing
@@ -53,11 +57,12 @@ dispatch update and ends at capture. For a turn dispatched by an older Manager
 it falls back to the previous boundary's cursor plus one, or the start of the
 log if that boundary is unavailable.
 
-Test outcomes describe a single recognisable runner invocation. Shell pipelines
-and compound commands have one shell-level result, which can hide a test's
-failure. The recogniser skips them. Claude results with an error status are
-failed, and Codex results use the recorded exit code. An interrupted call
-without a result is unknown.
+Evidence records a shell call if one of its simple commands runs a recognised
+runner or a `test` or `test:*` package script. Redirections are stripped during
+recognition. A single test command or a test after only `cd … &&` commands uses
+the shell result. Pipelines and other compound commands are recorded with an
+unknown result. Claude supplies its error status and Codex supplies its exit
+code. A permission denial or interruption without a test result is unknown.
 
 ## Options rejected
 

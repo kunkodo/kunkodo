@@ -1,3 +1,4 @@
+import { maxEvidenceCommits } from "@kunkodo/protocol"
 import { assert, layer } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import { Git } from "./Git.ts"
@@ -122,6 +123,68 @@ layer(TestSnapshots, { timeout: 60_000 })("Snapshots", (it) => {
           }
         ])
       })
+  )
+
+  it.effect("distinguishes a type change from an executable-bit change", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* Snapshots
+      const git = yield* Git
+      const fs = yield* FileSystem.FileSystem
+      const paths = yield* Path.Path
+      const repository = yield* seedRepository
+      yield* git.run(repository, ["config", "core.fileMode", "true"])
+      const executable = yield* writeFile(repository, "exec", "echo hi\n")
+      const link = yield* writeFile(repository, "link", "file\n")
+      yield* fs.chmod(executable, 0o644)
+      const start = yield* snapshots.take(repository)
+      yield* fs.chmod(executable, 0o755)
+      yield* fs.remove(link)
+      yield* fs.symlink("README.md", paths.join(repository, "link"))
+      const end = yield* snapshots.take(repository)
+      const diff = yield* snapshots.evidenceDiff(repository, start.tree, end.tree)
+      assert.isFalse(diff.cut)
+      assert.deepStrictEqual(
+        diff.files.map(({ path, status, added, removed, hunks }) => [
+          path,
+          status,
+          added,
+          removed,
+          hunks.length
+        ]),
+        [
+          ["exec", "modified", 0, 0, 0],
+          ["link", "type_changed", 1, 1, 2]
+        ]
+      )
+    })
+  )
+
+  it.effect("caps a commit range and keeps the newest commits with their subjects", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* Snapshots
+      const git = yield* Git
+      const repository = yield* seedRepository
+      const start = yield* snapshots.take(repository, { committed: true })
+      let head = start.head
+      for (let index = 0; index <= maxEvidenceCommits; index++) {
+        head = (yield* git.run(repository, [
+          "commit-tree",
+          start.tree,
+          "-p",
+          head,
+          "-m",
+          `Commit ${index}`
+        ])).trim()
+      }
+      const commits = yield* snapshots.commits(repository, start.head, head)
+      assert.isTrue(commits.cut)
+      assert.lengthOf(commits.commits, maxEvidenceCommits)
+      assert.deepStrictEqual(commits.commits[0], {
+        sha: head,
+        subject: `Commit ${maxEvidenceCommits}`
+      })
+      assert.strictEqual(commits.commits.at(-1)?.subject, "Commit 1")
+    })
   )
 
   it.effect("runs no hook and no filter of the repository's", () =>

@@ -16,24 +16,52 @@ const object = Schema.is(Schema.JsonObject)
 export const shellExitCode = (output: ToolCallUpdate["rawOutput"]) =>
   object(output) && typeof output.exitCode === "number" ? output.exitCode : undefined
 
-/** A single shell command, with simple quoting and backslash escapes. */
-function words(command: string) {
-  const tokens: string[] = []
-  const parts = /[ \t]+|(?:'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^\n]|[^\s'"`\\;&|<>()#])+/gy
+/** Split ordinary shell lists without evaluating quotes, expansions or redirects. */
+function simpleCommands(command: string) {
+  const commands: Array<{ args: string[]; separator: string }> = []
+  const parts =
+    /[ \t\r]+|\\\n|(&&|\|\||\|&|&(?!>)|[;|\n])|((?:\d+)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)|&>>?)|#[^\n]*|((?:'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^\n]|[^\s'"`\\;&|<>()])+)/gy
+  let args: string[] = []
+  let redirectTarget = false
+  let complete = true
   while (parts.lastIndex < command.length) {
     const match = parts.exec(command)
-    if (match === null) return []
-    const token = match[0]
-    if (token.trim() === "") continue
-    tokens.push(
-      token.replace(
-        /'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])/g,
-        (_, single: string | undefined, double: string | undefined, escaped: string | undefined) =>
-          single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped ?? ""
-      )
-    )
+    if (match === null) {
+      complete = false
+      break
+    }
+    const [, separator, redirect, word] = match
+    if (separator !== undefined) {
+      if (args.length > 0) commands.push({ args, separator })
+      if (redirectTarget || separator === "&") complete = false
+      args = []
+      redirectTarget = false
+    } else if (redirect !== undefined) {
+      if (redirectTarget || /<<-?$/.test(redirect)) {
+        // A here-document includes literal lines after the command.
+        complete = false
+        break
+      }
+      redirectTarget = true
+    } else if (word !== undefined) {
+      if (!redirectTarget) {
+        args.push(
+          word.replace(
+            /'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])/g,
+            (
+              _,
+              single: string | undefined,
+              double: string | undefined,
+              escaped: string | undefined
+            ) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped ?? ""
+          )
+        )
+      }
+      redirectTarget = false
+    }
   }
-  return tokens
+  if (args.length > 0) commands.push({ args, separator: "" })
+  return { commands, complete: complete && !redirectTarget }
 }
 
 const direct = new Set(["vitest", "jest", "pytest", "mocha", "ava", "playwright", "phpunit"])
@@ -72,36 +100,37 @@ function afterOptions(args: ReadonlyArray<string>, index: number) {
   return index
 }
 
-/** Recognises commands whose shell result can be attributed to one test invocation. */
-export function runsTests(command: string): boolean {
-  const args = words(command.trim())
+const informational = new Set([
+  "--help",
+  "-h",
+  "--version",
+  "-V",
+  "--listTests",
+  "--collect-only",
+  "--list"
+])
+
+function isTest(args: ReadonlyArray<string>): boolean {
+  if (args.some((arg) => informational.has(arg))) return false
   let index = 0
   while (assignment.test(args[index] ?? "")) index++
   if (base(args[index]) === "env") index++
   while (assignment.test(args[index] ?? "")) index++
   let runner = base(args[index++])
   index = afterOptions(args, index)
-  if (managers.has(runner) && args[index] === "test") return true
-  if (managers.has(runner) && args[index] === "run" && args[index + 1] === "test") return true
-
-  if (
-    runner === "npx" ||
-    runner === "bunx" ||
-    (managers.has(runner) && ["exec", "dlx", "x"].includes(args[index] ?? "")) ||
-    (runner === "uv" && args[index] === "run")
-  ) {
-    if (runner !== "npx" && runner !== "bunx") index++
+  if (managers.has(runner)) {
+    if (args[index] === "run") index = afterOptions(args, index + 1)
+    if (/^test(?::.+)?$/.test(args[index] ?? "")) return true
+    if (["exec", "dlx", "x"].includes(args[index] ?? "")) index++
     index = afterOptions(args, index)
+    if (args[index] === "--") index++
+    runner = base(args[index++])
+  } else if (runner === "npx" || runner === "bunx" || (runner === "uv" && args[index] === "run")) {
+    if (runner === "uv") index++
+    index = afterOptions(args, index)
+    if (args[index] === "--") index++
     runner = base(args[index++])
   }
-  if (
-    args
-      .slice(index)
-      .some((arg) =>
-        ["--help", "-h", "--version", "--listTests", "--collect-only", "--list"].includes(arg)
-      )
-  )
-    return false
   if (runner === "vitest" && ["list", "init", "bench"].includes(args[index] ?? "")) return false
   if (runner === "playwright") return args[index] === "test"
   if (direct.has(runner)) return true
@@ -112,9 +141,31 @@ export function runsTests(command: string): boolean {
   return runner === "node" && args[index] === "--test"
 }
 
+function testOutcome(command: string) {
+  const { commands, complete } = simpleCommands(command.trim())
+  const last = commands.at(-1)
+  if (last === undefined) return "none"
+  if (
+    complete &&
+    isTest(last.args) &&
+    commands.slice(0, -1).every(({ args, separator }) => args[0] === "cd" && separator === "&&") &&
+    last.separator !== "|" &&
+    last.separator !== "|&" &&
+    last.separator !== "||" &&
+    last.separator !== "&&"
+  )
+    return "attributed"
+  return commands.some(({ args }) => isTest(args)) ? "ambiguous" : "none"
+}
+
+export const runsTests = (command: string) => testOutcome(command) !== "none"
+
 /** Keeps only recognised test commands and merges their later tool updates by id. */
 export class TestRuns {
-  private readonly runs = new Map<ToolCallId, { run: TestRun; codex: boolean }>()
+  private readonly runs = new Map<
+    ToolCallId,
+    { run: TestRun; codex: boolean; attributed: boolean }
+  >()
   private truncated = false
 
   add(updates: ReadonlyArray<SessionUpdateEnvelope>) {
@@ -129,7 +180,8 @@ export class TestRuns {
         typeof rawInput.command === "string"
       ) {
         const command = name === "shell" ? shownCommand(rawInput.command) : rawInput.command
-        if (!runsTests(command)) continue
+        const outcome = testOutcome(command)
+        if (outcome === "none") continue
         if (
           this.runs.size >= maxEvidenceTests ||
           toolCallId.length > maxToolCallIdLength ||
@@ -146,6 +198,7 @@ export class TestRuns {
         this.truncated ||= bounded !== command
         test = {
           codex: name === "shell",
+          attributed: outcome === "attributed",
           run: {
             toolCallId,
             command: bounded,
@@ -154,7 +207,7 @@ export class TestRuns {
         }
         this.runs.set(toolCallId, test)
       }
-      if (test === undefined) continue
+      if (test === undefined || !test.attributed || status === "cancelled") continue
       const code = shellExitCode(rawOutput)
       if (test.codex && code !== undefined)
         test.run = { ...test.run, result: code === 0 ? "passed" : "failed" }

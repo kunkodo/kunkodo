@@ -1,13 +1,8 @@
-import {
-  type EvidenceEntryInput,
-  type InvalidDecisionReference,
-  maxListLength,
-  type SessionId,
-  type StoreError
-} from "@kunkodo/protocol"
+import { type EvidenceEntryInput, maxListLength, type SessionId } from "@kunkodo/protocol"
 import { Cause, Effect, Layer, Option } from "effect"
+import { authorNames } from "./AgentDrivers.ts"
 import { CheckerStore, type PendingEvidence, turnPoint } from "./CheckerStore.ts"
-import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { type EvidenceDiff } from "./EvidenceDiff.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
@@ -59,13 +54,20 @@ export const EvidenceLive = Layer.effectDiscard(
           lateDecisions.push(entry.id)
       }
       if (decisions.length === 0 && lateDecisions.length === 0) return
-      if (decisions.length > maxListLength || lateDecisions.length > maxListLength) {
+      if (decisions.length > maxListLength) {
         yield* Effect.logWarning(
           `Evidence for session ${sessionId}, turn ${turn} exceeds the decision limit`,
           { decisions: decisions.length, lateDecisions: lateDecisions.length }
         )
         return
       }
+
+      const omittedLate = Math.max(0, lateDecisions.length - maxListLength)
+      if (omittedLate > 0)
+        yield* Effect.logWarning(
+          `Evidence for session ${sessionId}, turn ${turn} omits late decisions beyond the limit`,
+          { omitted: lateDecisions.slice(maxListLength) }
+        )
 
       const session = yield* sessions.get(sessionId)
       const before = Option.getOrUndefined(
@@ -110,11 +112,16 @@ export const EvidenceLive = Layer.effectDiscard(
         turn: { id: sessionId, turn },
         project: session.projectId,
         decisions,
-        lateDecisions,
+        lateDecisions: lateDecisions.slice(0, maxListLength),
         ...diff,
         commits: commits.commits,
         tests: tests.tests,
-        cut: diff.cut || commits.cut || tests.cut || (Option.isNone(start) && before === undefined),
+        cut:
+          diff.cut ||
+          commits.cut ||
+          tests.cut ||
+          omittedLate > 0 ||
+          (Option.isNone(start) && before === undefined),
         span
       } satisfies EvidenceEntryInput
     })
@@ -131,40 +138,41 @@ export const EvidenceLive = Layer.effectDiscard(
         client.WriteSessionEvidence({
           session: entry.turn,
           workstreamId,
-          agent: agent === "claude" ? "Claude" : agent === "codex" ? "Codex" : agent,
+          agent: authorNames[agent] ?? agent,
           entry,
           idempotencyKey: `evidence:${turn}:${workstreamId}`
         })
       )
     })
 
-    const deliver = (pending: PendingEvidence) =>
-      send(pending).pipe(
-        Effect.catch(
-          (
-            error
-          ): Effect.Effect<
-            void,
-            CoordinatorConnectionError | StoreError | InvalidDecisionReference
-          > => {
-            if (error._tag === "CoordinatorConnectionError" || error._tag === "StoreError")
-              return Effect.fail(error)
-            if (
-              error._tag === "InvalidDecisionReference" &&
-              (error.problem === "unlisted" || error.problem === "already_evidenced")
-            ) {
-              // A decision won the race between the read and the write. The
-              // Coordinator definitively refused this body, so read it again.
-              return store.saveEvidence(pending, null).pipe(Effect.andThen(Effect.fail(error)))
-            }
-            return Effect.logWarning(
-              `Evidence could not be written for session ${pending.sessionId}, turn ${pending.turn}`,
-              error
-            )
-          }
-        ),
-        Effect.andThen(store.clearEvidence(pending))
+    const deliver = (pending: PendingEvidence) => {
+      const refuse = (error: unknown) =>
+        Effect.logWarning(
+          `Evidence could not be written for session ${pending.sessionId}, turn ${pending.turn}`,
+          error
+        ).pipe(Effect.andThen(store.clearEvidence(pending)))
+
+      return send(pending).pipe(
+        Effect.andThen(store.clearEvidence(pending)),
+        Effect.catchTags({
+          CheckerWriteForbidden: refuse,
+          SessionNotAttached: refuse,
+          SessionNotFound: refuse,
+          NotSessionWorkstream: refuse,
+          NotSessionTurn: refuse,
+          TurnEvidenceExists: refuse,
+          IdempotencyKeyReused: refuse,
+          WorkstreamNotFound: refuse,
+          InvalidDecisionReference: (error) =>
+            pending.rebuilt === 0 &&
+            (error.problem === "unlisted" || error.problem === "already_evidenced")
+              ? // A decision won the race. The Coordinator refused this body,
+                // so rebuild it once, including across restarts.
+                store.saveEvidence(pending, null)
+              : refuse(error)
+        })
       )
+    }
 
     yield* Effect.gen(function* () {
       let retryDelay = 1000

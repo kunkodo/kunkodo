@@ -1,10 +1,10 @@
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { assert, it } from "@effect/vitest"
-import { PlanId, type PermissionOutcome as Outcome } from "@kunkodo/protocol"
+import { PlanId, type PermissionOutcome as Outcome, type ToolCallId } from "@kunkodo/protocol"
 import { Effect, Fiber } from "effect"
 import type { DriverEvent } from "../AgentDriver.ts"
 import { ClaudePermissions, type ModeAfterPlan } from "./ClaudePermissions.ts"
-import { NativeIds } from "./NativeIds.ts"
+import { NativeIds, ownId } from "./NativeIds.ts"
 
 const rule: PermissionUpdate = {
   type: "addRules",
@@ -22,7 +22,13 @@ const request = Effect.fn("request")(function* (
   input: Record<string, unknown> = { command: "touch a" }
 ) {
   const events: DriverEvent[] = []
-  const permissions = new ClaudePermissions(ids, (e) => events.push(e), noPlans)
+  const denied: ToolCallId[] = []
+  const permissions = new ClaudePermissions(
+    ids,
+    (e) => events.push(e),
+    noPlans,
+    (id) => denied.push(id)
+  )
   const abort = new AbortController()
   const answer = yield* Effect.forkChild(
     Effect.tryPromise(() =>
@@ -41,6 +47,7 @@ const request = Effect.fn("request")(function* (
     event?.type === "permission_requested" ? event.answer(outcome) : Effect.void
   return {
     events,
+    denied,
     abort,
     respond,
     result: Fiber.join(answer),
@@ -71,6 +78,15 @@ it.effect("explains that a decision approval with missing source trust will be r
 )
 
 const selected = (optionId: string): Outcome => ({ outcome: "selected", optionId })
+
+it.effect("reports the id of the Bash call an engineer rejects", () =>
+  Effect.gen(function* () {
+    const r = yield* request([])
+    yield* r.respond(selected("reject_once"))
+    assert.strictEqual((yield* r.result)?.behavior, "deny")
+    assert.deepStrictEqual(r.denied, [ownId("tool")])
+  })
+)
 
 it.effect("rewrites matching allow rules only and resolves once", () =>
   Effect.gen(function* () {

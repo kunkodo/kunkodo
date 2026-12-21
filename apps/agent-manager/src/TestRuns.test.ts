@@ -21,7 +21,21 @@ describe("Test runs", () => {
     "cargo test --workspace",
     "./node_modules/.bin/playwright test e2e",
     "python3 -m unittest",
-    "uv run pytest"
+    "uv run pytest",
+    "pnpm test 2>&1",
+    "pnpm test > out.log",
+    "pnpm test 2>&1 | tail -20",
+    "cd apps/agent-manager && pnpm test",
+    "pnpm vitest run src/Foo.test.ts",
+    "pnpm test:e2e",
+    "pnpm run test:unit",
+    "npm run --workspace package test:unit",
+    "pnpm --filter @kunkodo/ui test:storybook",
+    "yarn jest",
+    "yarn run jest",
+    "cargo test || true",
+    "pnpm test | tee report",
+    "pnpm test\necho done"
   ])("recognises %s", (command) => {
     expect(runsTests(command)).toBe(true)
   })
@@ -34,10 +48,12 @@ describe("Test runs", () => {
     "vitest list",
     "pytest --collect-only",
     "playwright install",
-    "cargo test || true",
-    "pnpm test | tee report",
-    "pnpm test\necho done"
-  ])("does not attribute an outcome to %s", (command) => {
+    "pnpm test --help",
+    "pnpm run test:unit --version",
+    "yarn jest --help",
+    "echo 'pytest | cargo test'",
+    "echo hi # ; pnpm test"
+  ])("does not recognise %s", (command) => {
     expect(runsTests(command)).toBe(false)
   })
 
@@ -67,4 +83,28 @@ describe("Test runs", () => {
       ]
     })
   })
+})
+
+it.each([
+  ["pnpm test 2>&1", "completed", "passed"],
+  ["pnpm test > 'out;log'", "failed", "failed"],
+  ["pnpm test &> out.log", "completed", "passed"],
+  ["pnpm test 2>&1 | tail -20", "completed", "unknown"],
+  ["cd apps/agent-manager && pnpm test", "failed", "failed"],
+  ["echo setup && pnpm test", "failed", "unknown"],
+  ["pnpm test; echo done", "completed", "unknown"],
+  ["pnpm test || true", "completed", "unknown"],
+  ["pnpm test\necho done", "completed", "unknown"],
+  ["pnpm test", "cancelled", "unknown"]
+] as const)("records %s and uses the result only when attributable", (command, status, result) => {
+  const logs = new TestRuns()
+  const exitCode = status === "completed" ? 0 : 1
+  logs.add([
+    call("claude", { name: "Bash", rawInput: { command }, status, rawOutput: "test output" }),
+    call("codex", { name: "shell", rawInput: { command }, status, rawOutput: { exitCode } })
+  ])
+  expect(logs.result.tests).toEqual([
+    { toolCallId: "claude", command, result },
+    { toolCallId: "codex", command, result }
+  ])
 })

@@ -4,16 +4,20 @@ import {
   type Entry,
   EntryId,
   type EvidenceEntryInput,
+  InvalidDecisionReference,
+  maxListLength,
+  SessionNotAttached,
   type SessionId,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Deferred, Effect, Layer, Option } from "effect"
+import { Clock, Deferred, Effect, Layer, Option } from "effect"
+import { TestClock } from "effect/testing"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { EvidenceLive } from "./Evidence.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { FakeSnapshots } from "./test/FakeSnapshots.ts"
-import { seedProject, seedSession, storesAt, tempDataDir } from "./test/TestStores.ts"
+import { seedProject, seedSession, storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
 
 const workstreamId = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdc9")
 
@@ -114,4 +118,214 @@ it.effect("replays an unconfirmed write after restart before sending later evide
       [1, 2]
     )
   }).pipe(Effect.provide(NodeServices.layer))
+)
+
+const worker = (coordinator: ReturnType<typeof fakeCoordinator>) =>
+  EvidenceLive.pipe(
+    Layer.provide(Layer.merge(coordinator, FakeSnapshots)),
+    Layer.provideMerge(TestStores)
+  )
+
+const capture = (store: typeof CheckerStore.Service, sessionId: SessionId, turn: number) =>
+  store
+    .recordDecisionWrite({ sessionId, turn, workstreamId })
+    .pipe(
+      Effect.andThen(
+        store.recordTurn(
+          sessionId,
+          turn,
+          { tree: `tree ${turn}`, head: "", logCursor: turn },
+          false
+        )
+      )
+    )
+
+it.effect("clears a refused write and moves on to the next turn", () =>
+  Effect.gen(function* () {
+    const written = yield* Deferred.make<void>()
+    const entries: Entry[] = []
+    const turns: number[] = []
+    const coordinator = fakeCoordinator(undefined, {
+      ListEntries: () => Effect.succeed({ entries }),
+      WriteSessionEvidence: ({ entry, session }) =>
+        Effect.gen(function* () {
+          turns.push(session.turn)
+          if (session.turn === 1) return yield* new SessionNotAttached({ sessionId: session.id })
+          yield* Deferred.succeed(written, undefined)
+          return { entry: { ...decision(session.id, session.turn, 100), body: entry }, cursor: 1 }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const store = yield* CheckerStore
+      const session = yield* seedSession((yield* seedProject()).id)
+      entries.push(decision(session.id, 1, 1), decision(session.id, 2, 2))
+      yield* capture(store, session.id, 1)
+      yield* capture(store, session.id, 2)
+      yield* Deferred.await(written)
+      assert.deepStrictEqual(turns, [1, 2])
+    }).pipe(Effect.provide(worker(coordinator)))
+  })
+)
+
+it.effect("rebuilds an unlisted decision once under the original idempotency key", () =>
+  Effect.gen(function* () {
+    const written = yield* Deferred.make<void>()
+    const entries: Entry[] = []
+    const bodies: EvidenceEntryInput[] = []
+    const keys: string[] = []
+    const coordinator = fakeCoordinator(undefined, {
+      ListEntries: () => Effect.succeed({ entries }),
+      WriteSessionEvidence: ({ entry, session, idempotencyKey }) =>
+        Effect.gen(function* () {
+          bodies.push(entry)
+          keys.push(idempotencyKey)
+          if (bodies.length === 1) {
+            const extra = decision(session.id, 1, 2)
+            entries.push(extra)
+            return yield* new InvalidDecisionReference({ entryId: extra.id, problem: "unlisted" })
+          }
+          yield* Deferred.succeed(written, undefined)
+          return { entry: { ...decision(session.id, 1, 100), body: entry }, cursor: 1 }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const store = yield* CheckerStore
+      const session = yield* seedSession((yield* seedProject()).id)
+      const original = decision(session.id, 1, 1)
+      entries.push(original)
+      yield* capture(store, session.id, 1)
+      yield* Deferred.await(written)
+      assert.deepStrictEqual(
+        bodies.map(({ decisions }) => decisions),
+        [[original.id], entries.map(({ id }) => id)]
+      )
+      assert.lengthOf(keys, 2)
+      assert.strictEqual(keys[0], keys[1])
+    }).pipe(Effect.provide(worker(coordinator)))
+  })
+)
+
+it.effect("clears a second reference refusal so a later session can write", () =>
+  Effect.gen(function* () {
+    const written = yield* Deferred.make<void>()
+    const entries: Entry[] = []
+    const turns: number[] = []
+    const coordinator = fakeCoordinator(undefined, {
+      ListEntries: () => Effect.succeed({ entries }),
+      WriteSessionEvidence: ({ entry, session }) =>
+        Effect.gen(function* () {
+          turns.push(session.turn)
+          if (session.turn === 1)
+            return yield* new InvalidDecisionReference({
+              entryId: entry.decisions[0]!,
+              problem: "already_evidenced"
+            })
+          yield* Deferred.succeed(written, undefined)
+          return { entry: { ...decision(session.id, session.turn, 100), body: entry }, cursor: 1 }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const store = yield* CheckerStore
+      const project = yield* seedProject()
+      const first = yield* seedSession(project.id)
+      const second = yield* seedSession(project.id)
+      entries.push(decision(first.id, 1, 1), decision(second.id, 2, 2))
+      yield* capture(store, first.id, 1)
+      yield* capture(store, second.id, 2)
+      yield* Deferred.await(written)
+      assert.deepStrictEqual(turns, [1, 1, 2])
+    }).pipe(Effect.provide(worker(coordinator)))
+  })
+)
+
+it.effect(
+  "writes this turn's decisions even when earlier uncovered decisions exceed the late limit",
+  () =>
+    Effect.gen(function* () {
+      const written = yield* Deferred.make<void>()
+      const entries: Entry[] = []
+      const bodies: EvidenceEntryInput[] = []
+      const coordinator = fakeCoordinator(undefined, {
+        ListEntries: () => Effect.succeed({ entries }),
+        WriteSessionEvidence: ({ entry, session }) =>
+          Effect.gen(function* () {
+            bodies.push(entry)
+            if (session.turn === 2) yield* Deferred.succeed(written, undefined)
+            return { entry: { ...decision(session.id, session.turn, 500), body: entry }, cursor: 1 }
+          })
+      })
+      yield* Effect.gen(function* () {
+        const store = yield* CheckerStore
+        const session = yield* seedSession((yield* seedProject()).id)
+        const earlier = Array.from({ length: maxListLength + 1 }, (_, index) =>
+          decision(session.id, 1, index + 1)
+        )
+        const own = decision(session.id, 2, 300)
+        entries.push(...earlier, own)
+        yield* capture(store, session.id, 1)
+        yield* store.recordDecisionWrite({ sessionId: session.id, turn: 1, workstreamId })
+        yield* capture(store, session.id, 2)
+        yield* Deferred.await(written)
+        assert.lengthOf(bodies, 1)
+        assert.deepInclude(bodies[0], {
+          cut: true,
+          decisions: [own.id],
+          lateDecisions: earlier.slice(0, maxListLength).map(({ id }) => id)
+        })
+      }).pipe(Effect.provide(worker(coordinator)))
+    })
+)
+
+it.effect(
+  "backs off while the Coordinator is away and writes pending turns in order on return",
+  () =>
+    Effect.gen(function* () {
+      const first = yield* Deferred.make<void>()
+      const written = yield* Deferred.make<void>()
+      const entries: Entry[] = []
+      const attempts: number[] = []
+      const turns: number[] = []
+      const coordinator = fakeCoordinator(undefined, {
+        ListEntries: () => Effect.succeed({ entries }),
+        WriteSessionEvidence: ({ entry, session }) =>
+          Effect.gen(function* () {
+            turns.push(session.turn)
+            if (session.turn === 2) yield* Deferred.succeed(written, undefined)
+            return {
+              entry: { ...decision(session.id, session.turn, 100 + session.turn), body: entry },
+              cursor: 1
+            }
+          })
+      })
+      const away = Layer.effect(
+        CoordinatorConnection,
+        Effect.map(CoordinatorConnection, (service) => ({
+          ...service,
+          manager: (use) =>
+            Effect.gen(function* () {
+              attempts.push(yield* Clock.currentTimeMillis)
+              if (attempts.length <= 3) {
+                yield* Deferred.succeed(first, undefined)
+                return yield* new CoordinatorConnectionError({ step: "listener" })
+              }
+              return yield* service.manager(use)
+            })
+        }))
+      ).pipe(Layer.provide(coordinator))
+      yield* Effect.gen(function* () {
+        const store = yield* CheckerStore
+        const session = yield* seedSession((yield* seedProject()).id)
+        entries.push(decision(session.id, 1, 1), decision(session.id, 2, 2))
+        yield* capture(store, session.id, 1)
+        yield* capture(store, session.id, 2)
+        yield* Deferred.await(first)
+        yield* TestClock.adjust("6 seconds")
+        assert.deepStrictEqual(attempts, [0, 1000, 3000])
+        assert.deepStrictEqual(turns, [])
+        yield* TestClock.adjust("1 second")
+        yield* Deferred.await(written)
+        assert.deepStrictEqual(attempts.slice(3), [7000, 7000, 7000, 7000])
+        assert.deepStrictEqual(turns, [1, 2])
+      }).pipe(Effect.provide(worker(away)))
+    })
 )

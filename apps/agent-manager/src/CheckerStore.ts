@@ -47,6 +47,7 @@ export type Snapshot = typeof Snapshot.Type
 const PendingEvidence = Schema.Struct({
   ...CheckedInterval.fields,
   late: Schema.Literals([0, 1]),
+  rebuilt: Schema.Literals([0, 1]),
   payload: Schema.NullOr(Schema.fromJsonString(EvidenceEntryInput))
 })
 export type PendingEvidence = typeof PendingEvidence.Type
@@ -127,6 +128,7 @@ export class CheckerStore extends Context.Service<
     clearPending(interval: CheckedInterval): Effect.Effect<void, StoreError>
     readonly nextEvidence: Effect.Effect<Option.Option<PendingEvidence>, StoreError>
     readonly evidenceChanged: Latch.Latch
+    /** A null payload reserves the one rebuild after a definite refusal. */
     saveEvidence(
       interval: CheckedInterval,
       payload: EvidenceEntryInput | null
@@ -242,7 +244,7 @@ export class CheckerStore extends Context.Service<
         Result: PendingEvidence,
         execute: () => sql`
           SELECT e.session_id AS "sessionId", e.turn, e.workstream_id AS "workstreamId",
-                 e.late, e.payload
+                 e.late, e.rebuilt, e.payload
           FROM evidence_pending e JOIN checker_snapshots s
             ON s.session_id = e.session_id AND s.point = 'turn:' || e.turn
           ORDER BY e.turn, e.session_id, e.workstream_id LIMIT 1
@@ -255,7 +257,8 @@ export class CheckerStore extends Context.Service<
           payload: PendingEvidence.fields.payload
         }),
         execute: ({ sessionId, turn, workstreamId, payload }) => sql`
-          UPDATE evidence_pending SET payload = ${payload}
+          UPDATE evidence_pending
+          SET payload = ${payload}, rebuilt = MAX(rebuilt, ${payload === null ? 1 : 0})
           WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
         `
       })

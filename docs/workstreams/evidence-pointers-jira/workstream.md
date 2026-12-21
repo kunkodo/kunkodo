@@ -116,8 +116,13 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   evidence.
 
 - **Turn capture latency.** Every ordinary turn can hold the session lock for
-  its Git snapshot, including unattached sessions. The capturing-state backlog
-  in decision-review applies to these turns too (0009).
+  its Git snapshot, including unattached sessions. Review measured about 0.1 s
+  here with 825 files and 2.2–5.5 s in a 160 MB fixture with 40,000 files. Each
+  snapshot rehashes files through a fresh index and can write loose Git objects.
+  Reusing an index per session could rehash only changed files. The
+  capturing-state backlog in decision-review applies to these turns too (0009).
+- **Late decisions with no later boundary.** A decision committed after capture
+  stays pending if its session never ends another turn (0009).
 
 ## Left to later epics
 

@@ -43,6 +43,7 @@ import {
 import { Context, Effect, Option, Schema } from "effect"
 import { McpServer, Tool, Toolkit } from "effect/ai"
 import { createHash } from "node:crypto"
+import { authorNames } from "./AgentDrivers.ts"
 import { kunkodoCheckerTools } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
@@ -72,9 +73,6 @@ export class KunkodoToolError extends Schema.TaggedError<KunkodoToolError>()("Ku
 }) {}
 
 const fail = (message: string) => Effect.fail(new KunkodoToolError({ message }))
-
-/** What the engineer sees an agent called on what it writes. */
-const authorNames: Record<string, string> = { claude: "Claude", codex: "Codex" }
 
 /** Leaves room for the prefix that keeps it apart from the keys made here. */
 const AgentKey = CoordinatorIdempotencyKey.check(Schema.isMaxLength(200)).annotate({

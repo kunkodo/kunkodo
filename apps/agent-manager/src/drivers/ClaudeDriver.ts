@@ -464,15 +464,20 @@ const open = (sdk: ClaudeSdk) =>
     const messages = new ClaudeMessages(options.cwd, ids, (update) =>
       emit({ type: "update", update })
     )
-    const permissions = new ClaudePermissions(ids, emit, {
-      modes: () => [
-        "default",
-        "acceptEdits",
-        "auto",
-        ...(beforePlan === "bypassPermissions" ? (["bypassPermissions"] as const) : [])
-      ],
-      approve: (mode, toolUseID, give) => approve({ mode, plannedIn: turn }, toolUseID, give)
-    })
+    const permissions = new ClaudePermissions(
+      ids,
+      emit,
+      {
+        modes: () => [
+          "default",
+          "acceptEdits",
+          "auto",
+          ...(beforePlan === "bypassPermissions" ? (["bypassPermissions"] as const) : [])
+        ],
+        approve: (mode, toolUseID, give) => approve({ mode, plannedIn: turn }, toolUseID, give)
+      },
+      (id) => messages.denied(id)
+    )
     let nativeSessionId = options.nativeSessionId
     if (nativeSessionId) ids.add(nativeSessionId)
     /** Whether the CLI has said if Kunkodo's MCP server connected. */

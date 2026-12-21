@@ -157,6 +157,7 @@ export class ClaudeMessages {
   private readonly held = new Map<string, { readonly text: Held; readonly thoughts: Held }>()
   /** Calls that are shown as refused already. */
   private readonly refusals = new Set<string>()
+  private readonly deniedCalls = new Set<ToolCallId>()
   private lastUsage: number | undefined
   private failure: string | undefined
 
@@ -225,13 +226,21 @@ export class ClaudeMessages {
    * model, so this takes its place.
    */
   refused(m: Schema.JsonObject) {
-    if (m.decision_reason_type !== "classifier" || !text(m.tool_use_id)) return
+    if (!text(m.tool_use_id)) return
     const id = ToolCallId.make(ownId(m.tool_use_id))
+    if (m.decision_reason_type !== "classifier") {
+      if (m.tool_name === "Bash" || this.tools.get(id)?.name === "Bash") this.denied(id)
+      return
+    }
     const reason = text(m.decision_reason) ? `\n${this.ids.text(m.decision_reason)}` : ""
     this.flush()
     this.tools.delete(id)
     this.refusals.add(id)
     this.fail(id, `Claude's automatic check refused this call.${reason}`)
+  }
+
+  denied(id: ToolCallId) {
+    this.deniedCalls.add(id)
   }
 
   private fail(toolCallId: ToolCallId, why: string) {
@@ -344,7 +353,7 @@ export class ClaudeMessages {
       this.update({
         sessionUpdate: "tool_call_update",
         toolCallId: id,
-        status: block.is_error ? "failed" : "completed",
+        status: this.deniedCalls.delete(id) ? "cancelled" : block.is_error ? "failed" : "completed",
         rawOutput: output
       })
       if (output)
@@ -460,6 +469,7 @@ export class ClaudeMessages {
     this.arrived.clear()
     this.held.clear()
     this.refusals.clear()
+    this.deniedCalls.clear()
     this.streaming = ""
     this.lastUsage = undefined
     this.failure = undefined

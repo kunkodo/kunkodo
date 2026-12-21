@@ -172,9 +172,15 @@ export class Snapshots extends Context.Service<
           "--ignore-submodules=none"
         ]
         const config = { "core.quotePath": "true" }
-        const metadata = yield* git.runLimited(
+        const raw = yield* git.runLimited(
           folder,
-          [...args, "--raw", "--numstat", "-z", from, to, "--"],
+          [...args, "--raw", "--abbrev=12", "-z", from, to, "--"],
+          1_000_000,
+          { config }
+        )
+        const numstat = yield* git.runLimited(
+          folder,
+          [...args, "--numstat", "-z", from, to, "--"],
           1_000_000,
           { config }
         )
@@ -184,7 +190,7 @@ export class Snapshots extends Context.Service<
           maxEvidenceDiffLength,
           { config }
         )
-        return evidenceDiff(metadata, patch)
+        return evidenceDiff(raw, numstat, patch)
       })
 
       const listCommits = Effect.fn("Snapshots.commits")(function* (

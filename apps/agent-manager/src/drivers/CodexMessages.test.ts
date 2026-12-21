@@ -127,3 +127,17 @@ it("shows every streamed text whole and in order, however it is cut up", () => {
     assert.strictEqual(shown("why"), ids.text(thought.join("\n\n")), why)
   }
 })
+
+it("omits the exit code when Codex says a command was declined", () => {
+  const updates: DriverUpdate[] = []
+  const messages = new CodexMessages(
+    "/repo",
+    new NativeIds(),
+    (update) => updates.push(update),
+    () => false
+  )
+  messages.receive("item/completed", commandItem(1, { status: "declined", exitCode: 1 }))
+  const update = updates.at(-1)
+  assert(update?.sessionUpdate === "tool_call_update")
+  assert.isUndefined(update.rawOutput)
+})
