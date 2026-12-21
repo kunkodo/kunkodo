@@ -44,7 +44,7 @@ Settled at the start, and approved in 0006:
 - **Events through the Coordinator.** Recorded with the write that causes them,
   pulled by the Agent Manager from its own cursor, delivered by the session's
   state; `SendEvent` leaves the client protocol. Supersedes decision-review
-  0031, restating it: 0003.
+  0031, restating it: 0003, superseded by 0017.
 - **GitHub and Gitea.** Polling the followed and linked items with conditional
   requests; a read-only token per host, kept by the Coordinator; nothing written
   back: 0004, superseded by 0011.
@@ -97,6 +97,9 @@ Settled with the operator during the epic:
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the
   Gitea token so that Gitea names the token's own account. Supersedes 0004;
   approved in 0012: 0011.
+- **Events through the Coordinator, restated.** 0003 as it was, with "Tell the
+  agent" telling every session that follows a decision, including one the
+  engineer wrote. Supersedes 0003; approved in 0018: 0017.
 
 ## Steps
 
