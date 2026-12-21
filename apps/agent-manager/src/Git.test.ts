@@ -23,7 +23,10 @@ const hostile = {
   GIT_TERMINAL_PROMPT: "1",
   ELECTRON_RUN_AS_NODE: "1",
   KUNKODO_DATA_DIR: "/data",
-  KUNKODO_AGENT_MANAGER_PORT: "7420"
+  KUNKODO_AGENT_MANAGER_PORT: "7420",
+  KUNKODO_COORDINATOR_PORT: "7430",
+  KUNKODO_FORGE_LOOPBACK_ORIGINS: '{"github.com":"http://127.0.0.1:8888"}',
+  KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
 }
 
 layer(testGit())("Git", (it) => {
@@ -121,9 +124,9 @@ layer(testGit(hostile))("Git, with variables for git in its own environment", (i
       const output = yield* runScript(
         git,
         yield* tempFolder,
-        'echo "$ELECTRON_RUN_AS_NODE|$KUNKODO_DATA_DIR|$KUNKODO_AGENT_MANAGER_PORT"; cat'
+        'echo "$ELECTRON_RUN_AS_NODE|$KUNKODO_DATA_DIR|$KUNKODO_AGENT_MANAGER_PORT|$KUNKODO_COORDINATOR_PORT|$KUNKODO_FORGE_LOOPBACK_ORIGINS|$KUNKODO_FORGE_POLL_INTERVAL"; cat'
       )
-      assert.strictEqual(output, "||\n")
+      assert.strictEqual(output, "|||||\n")
     })
   )
 })
