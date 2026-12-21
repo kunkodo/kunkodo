@@ -30,13 +30,22 @@ How the checker's stale verdicts (0003) are written, checked and derived, where
   the reason as a result's (500 characters). A check with no verdicts leaves it
   out, so a check reads as before; one may have verdicts and no results. The
   verdict is open when read.
-- **The Coordinator's checks,** in the check's transaction: each verdict names a
-  decision of the workstream that is `approved` there and then, as
-  `deriveDecisionStates` has it over the workstream's entries; otherwise
-  `InvalidDecisionReference` with `not_approved` or `stale`. Whether the checker
-  was given that decision is the Agent Manager's to check, as it checks a
-  result's decisions (decision-review 0013): the Coordinator does not know what
-  it gave.
+- **The Coordinator's checks,** in the check's transaction, each refused with
+  `InvalidDecisionReference`:
+  - **Only a later turn upends.** A verdict never names a decision that the
+    checked session wrote in the checked turn or a later one
+    (`not_before_checked_turn`): a turn can only upend what was written before
+    it. A decision of another session, or of the engineer, is earlier by being
+    in the log and approved when the check is written.
+  - **Only an approved decision.** It names a decision of the workstream that is
+    `approved` there and then, as `deriveDecisionStates` has it over the
+    workstream's decisions, reviews and checks (`not_approved`, `stale`). Those
+    entries are decoded whole: one that cannot be read fails the write with
+    `StoreError`, so an unreadable dispute never lets a verdict through.
+    Evidence and other kinds are not read.
+  - Whether the checker was given that decision is the Agent Manager's to check,
+    as it checks a result's decisions (decision-review 0013): the Coordinator
+    does not know what it gave.
 - **The derivation:** an `upended` verdict on a decision that is `approved` at
   that point in the log makes it `stale` and adds the reason
   `{ type: stale, checkId }`. On any other status it does nothing. `holds`, and
@@ -52,6 +61,10 @@ How the checker's stale verdicts (0003) are written, checked and derived, where
   and the turn as attributes and the reason as its body.
 
 ## Options rejected
+
+- **Passing over an entry that cannot be read,** as a list does. A dispute or a
+  supersede passed over would leave the decision looking approved, and the
+  verdict would make it stale against the log.
 
 - **A verdict on a decision that is not approved** taken and ignored. The
   checker was given approved decisions only; one that is no longer approved by

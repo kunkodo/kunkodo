@@ -38,10 +38,23 @@ entries leave it open:
   neither (`CheckerWriteForbidden`).
 - **The turn in the body,** `turn: { id, turn }`, as a check's `checkedTurn`, so
   a reader needs nothing else to open it. The Coordinator refuses a turn of
-  another session or one after the stamp's turn (`NotSessionTurn`), and evidence
-  whose decisions are not the session's in that workstream, written by that turn
-  (`InvalidDecisionReference`, `outside_turn`). Late decisions
-  (decision-review 0028) are written by an earlier turn, so they pass.
+  another session or one after the stamp's turn (`NotSessionTurn`).
+- **Which decisions, and which are late, in two lists.** `decisions` are the
+  ones the session wrote in the evidence's own turn: each must be the session's,
+  in that workstream, and of exactly that turn. `lateDecisions` are the ones it
+  wrote in an earlier turn after that turn's boundary was captured
+  (decision-review 0028), which this boundary's evidence covers and says so:
+  each must be the session's, in that workstream, and of a turn before the
+  evidence's. Either may be empty, not both; a decision is in one list only. Any
+  other decision is refused (`InvalidDecisionReference`, `outside_turn`), so
+  evidence can never present an earlier decision as the turn's own.
+- **More decisions than one entry holds.** An entry names at most 100 decisions
+  in its two lists together. A boundary with more is written as several evidence
+  entries for the same turn and span, each complete but for its decisions, each
+  with at most 100, under an idempotency key of its own (as
+  `evidence:<turn>:<part>`), so every decision, late ones included, gets
+  evidence. The Coordinator takes any number of evidence entries for a turn; a
+  reader finds a decision's evidence by the decision.
 - **The project is the Agent Manager's `ProjectId`.** Stale compares files only
   within one project, on the machine that ran both sessions (stale from another
   machine is epic 7's).
@@ -50,7 +63,7 @@ entries leave it open:
   modified, deleted, renamed, copied or type_changed, lines `added` and
   `removed`, `binary`, and `hunks` by git's line numbers); `diff`, the patch;
   `tests` (`command`, `result` passed, failed or unknown, `toolCallId`); `span`,
-  the session log's `fromCursor` and `toCursor`; and `late`.
+  the session log's `fromCursor` and `toCursor`.
 - **One `cut` flag** for whatever was left out to fit: the patch past 200,000
   characters (the checker's bound), files past 500 or with a path past 300
   characters, hunks past 100 a file or 2,000 in all, commits past 100, test runs
@@ -60,7 +73,9 @@ entries leave it open:
   target must be a forge item the Coordinator recognises, of a kind its action
   is taken on: an opened pull request or a merge on a pull request, an opened
   issue on an issue, a push on a commit, a comment on any of the three. The item
-  is read from the target, so a writer may leave `forge` out.
+  is read from the target, so a writer may leave `forge` out: the Coordinator
+  puts every pointer through its input's schema before anything is written,
+  whoever calls, and keeps, follows and polls the item read there.
 - **The session follows the pointer's item** in the write's transaction, as the
   session that writes a decision follows it (events-integrations 0007), unless
   it closed. The answer's cursor is the new subscription's, or the entry's when
@@ -86,6 +101,14 @@ entries leave it open:
 - **The project's path, or its git remote,** for `project`. A path is the
   engineer's file layout sent to a service a team may share, and differs from
   machine to machine; a remote may be missing, one of several, or renamed.
+- **One `late` flag** for the whole entry. A boundary covers its own turn's
+  decisions and late ones together, so a flag would mark the own ones late or
+  the late ones current; a reader could not tell which a decision is.
+- **A late marker on each decision.** Two lists say the same with plain ids, and
+  keep the list of the turn's own decisions what a reader expects.
+- **The evidence split across parts,** the files in one, the patch in another.
+  Each part would be partial evidence for its decisions; repeating the whole
+  costs space only in a turn with over 100 decisions.
 - **A count of what was cut** for each list. The reader needs to know the
   evidence is partial, not by how much; the patch and the files say the rest.
 - **Longer paths with fewer files,** or the patch cut harder. A turn that
