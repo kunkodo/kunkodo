@@ -691,6 +691,30 @@ describe.concurrent("Coordinator subscriptions, with the installed agents", () =
         )
         assert.isTrue(idle.some(originOf(idleCode)), "the idle event prompt has no event origin")
         assert.isTrue(textOf(idle).includes(idleCode), "the resumed agent did not answer the event")
+        for (const [turn, what] of [
+          [busy, "the queued event's turn did not end well"],
+          [idle, "the idle event's turn did not end well"]
+        ] as const) {
+          const ended = turn.at(-1)?.update
+          assert.isTrue(
+            ended?.sessionUpdate === "state_update" && ended.stopReason === "end_turn",
+            what
+          )
+        }
+
+        // The event came as a prompt of its own, and the agent tells it apart
+        // from the engineer's words (decision-review 0014).
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            "Use no tools. Was your last message from me, or an event from Kunkodo? And what code was in it? Reply with just event or me, then the code."
+          )
+        })
+        const said = textOf(
+          yield* followQuietly(client, sessionId, idle.at(-1)?.cursor ?? noteEnd.cursor, isEnd)
+        )
+        assert.isTrue(said.includes(idleCode), "the agent did not get the event's body")
+        assert.isTrue(/event/i.test(said), "the agent took the event for the engineer's words")
         yield* clean
       })
     )
@@ -725,9 +749,32 @@ describe.concurrent("Coordinator subscriptions, with the installed agents", () =
           )
         })
         const listed = yield* followQuietly(client, sessionId, subscribed.cursor, isEnd)
+        // The tool itself listed it: the agent had the id from subscribing.
+        const calls = listed.flatMap(({ update }) =>
+          update.sessionUpdate === "tool_call_update" ? [update] : []
+        )
+        const listing = new Set(
+          calls
+            .filter(({ name }) => name === "mcp__kunkodo__list_subscriptions")
+            .map(({ toolCallId }) => toolCallId)
+        )
+        assert.isTrue(listing.size === 1, "the agent did not call list_subscriptions once")
+        const [listCallId] = listing
+        const ofList = calls.filter(({ toolCallId }) => toolCallId === listCallId)
         assert.isTrue(
-          textOf(listed).includes(subscription.id),
-          "the agent did not list the subscription"
+          ofList.some(({ status }) => status === "completed"),
+          "the list_subscriptions call did not complete"
+        )
+        assert.isTrue(
+          ofList.some(({ rawOutput, content }) =>
+            JSON.stringify([rawOutput ?? null, content ?? null]).includes(subscription.id)
+          ),
+          "list_subscriptions did not return the subscription"
+        )
+        const listEnd = listed.at(-1)?.update
+        assert.isTrue(
+          listEnd?.sessionUpdate === "state_update" && listEnd.stopReason === "end_turn",
+          "the listing turn did not end well"
         )
         const removing = { subscriptionId: subscription.id }
         yield* client.PromptSession({

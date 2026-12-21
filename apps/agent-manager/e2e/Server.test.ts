@@ -603,6 +603,19 @@ e2e("reports a replayed dispute as undelivered after its session closed offline"
     assert.strictEqual(pending.record.delivery.type, "pending")
 
     const again = yield* connect(yield* place.startOn(runningManager.port))
+    // The Agent Manager reports the closure, which ends the subscription,
+    // whether or not it delivers anything.
+    const ending = yield* back.Changes({ afterCursor: cursor }).pipe(
+      Stream.filter(
+        ({ change }) =>
+          change.type === "subscription" &&
+          change.subscription.id === subscription.id &&
+          change.subscription.ended !== undefined
+      ),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkChild
+    )
     const [receipt] = yield* back.Changes({ afterCursor: cursor }).pipe(
       Stream.filter(
         ({ change }) =>
@@ -618,6 +631,9 @@ e2e("reports a replayed dispute as undelivered after its session closed offline"
       type: "undelivered",
       reason: "session_closed"
     })
+    const [ended] = yield* Fiber.join(ending)
+    assert(ended?.change.type === "subscription")
+    assert.strictEqual(ended.change.subscription.ended?.reason, "session_closed")
     const { updates } = yield* again.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
     assert.isFalse(
       updates.some(
