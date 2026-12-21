@@ -186,6 +186,15 @@ function withoutPrefixes(args: ReadonlyArray<string>) {
     }
 
     const prefix = base(args[index])
+    // `mise exec` (or `mise x`) takes its own arguments up to `--`.
+    if (prefix === "mise" && (args[index + 1] === "exec" || args[index + 1] === "x")) {
+      const end = args.indexOf("--", index + 2)
+      if (end === -1) break
+      index = end + 1
+      wrappers++
+      attributable = false
+      continue
+    }
     const options = prefixes.get(prefix)
     if (options === undefined) break
     index++
@@ -319,7 +328,8 @@ export class TestRuns {
       if (test.codex && code !== undefined)
         test.run = { ...test.run, result: code === 0 ? "passed" : "failed" }
       // Claude's result update has a string, including for a silent command.
-      // A synthetic failure at turn end has no result and no known outcome.
+      // A synthetic failure at turn end has no result and no known outcome,
+      // and a call moved to the background names its task instead.
       if (
         !test.codex &&
         typeof rawOutput === "string" &&

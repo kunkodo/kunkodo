@@ -60,19 +60,22 @@ log if that boundary is unavailable.
 Evidence records a shell call if one of its simple commands runs a recognised
 runner or a `test` or `test:*` package script. Recognition skips here-document
 bodies, splits shell lists at control and grouping boundaries, and strips
-redirections, environment assignments and known utility prefixes. The shell
-result is attributed only to a single test invocation, optionally preceded by
-`cd … &&` or wrapped by a single plain `time` or `timeout N`. Pipelines,
-background launches and other compound commands carry an unknown result.
+redirections, environment assignments and known utility prefixes
+(`mise exec … --` among them). The shell result is attributed only to a single
+test invocation, optionally preceded by `cd … &&` or wrapped by a single plain
+`time` or `timeout N`. Pipelines, background launches and other compound
+commands carry an unknown result.
 
 A denial ends the tool call as `cancelled` in both transcripts. Claude uses the
 permission callback, denial frames and structured denials in the turn result.
 Codex uses its declined status or its existing rejection signal for MCP calls.
-Evidence takes cancellation from that shared status. A Claude background launch
-is also unknown when the Bash input requests `run_in_background`. Codex's
-command item has no corresponding flag. Its exit code comes with the terminal
-command update, and an explicit shell background operator makes that command's
-result ambiguous.
+Evidence takes cancellation from that shared status. A Claude Bash call that
+Claude Code moved to the background, because the input asked for it or because
+it reached its timeout, returns before its command ends: the driver gives the
+background task's id as its `rawOutput` instead of the output, and evidence
+records it as unknown. Codex's command item has no corresponding flag. Its exit
+code comes with the terminal command update, and an explicit shell background
+operator makes that command's result ambiguous.
 
 ## Options rejected
 

@@ -608,3 +608,21 @@ it("reconciles a permission denial reported only in the turn result", () => {
     ["in_progress", "failed", "cancelled"]
   )
 })
+
+it("names the task of a Bash call moved to the background, not its output", () => {
+  const { call, updates } = setup()
+  call(
+    "Bash",
+    { command: "pnpm test" },
+    { stdout: "", stderr: "", interrupted: false, backgroundTaskId: "b1", timedOutAfterMs: 120000 }
+  )
+  const result = updates.find(
+    (u) => u.sessionUpdate === "tool_call_update" && "status" in u && u.status === "completed"
+  )
+  assert.deepInclude(result, { rawOutput: { backgroundTaskId: "b1" } })
+  call("Bash", { command: "pnpm test" })
+  assert.deepInclude(
+    updates.findLast((u) => "rawOutput" in u),
+    { rawOutput: "result" }
+  )
+})

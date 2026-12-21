@@ -127,6 +127,9 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   deny a call before the permission callback or a denial frame. The Manager uses
   the turn's permission-denials list when it contains the tool-use ID. A hook
   denial omitted from all of those signals looks like a tool error (0009).
+- **Test calls the recogniser still misses.** A test inside a double-quoted
+  `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
+  does not know, such as `taskset` and `setsid` (0009).
 
 ## Left to later epics
 

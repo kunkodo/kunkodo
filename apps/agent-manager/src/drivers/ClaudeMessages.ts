@@ -347,11 +347,19 @@ export class ClaudeMessages {
                 .flatMap((p) => (object(p) && p.type === "text" && text(p.text) ? [p.text] : []))
                 .join("\n")
             : ""
+      const result = this.ids.json(m.tool_use_result ?? null)
+      // A Bash call Claude Code moved to the background, asked to or at its
+      // timeout, has returned without its command's result: its output says
+      // where it went, and `rawOutput` names the task instead.
+      const background =
+        tool?.name === "Bash" && object(result) && text(result.backgroundTaskId)
+          ? result.backgroundTaskId
+          : undefined
       this.update({
         sessionUpdate: "tool_call_update",
         toolCallId: id,
         status: denial !== undefined ? "cancelled" : block.is_error ? "failed" : "completed",
-        rawOutput: output
+        rawOutput: background === undefined ? output : { backgroundTaskId: background }
       })
       if (output)
         this.update({
@@ -359,7 +367,6 @@ export class ClaudeMessages {
           toolCallId: id,
           content: { type: "content", content: { type: "text", text: output } }
         })
-      const result = this.ids.json(m.tool_use_result ?? null)
       if (tool && denial === undefined && !block.is_error)
         this.success(id, tool, object(result) ? result : {})
     }

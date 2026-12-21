@@ -52,7 +52,9 @@ describe("Test runs", () => {
     "exec pnpm test",
     "command pnpm test",
     "! pnpm test",
-    "CI=1 pnpm test"
+    "CI=1 pnpm test",
+    "mise exec -- cargo test",
+    "mise x -C apps/x node@24 -- pnpm test"
   ])("recognises %s", (command) => {
     expect(runsTests(command)).toBe(true)
   })
@@ -127,7 +129,8 @@ it.each([
   ["timeout --signal TERM 600 pnpm test", "completed", "unknown"],
   ["xvfb-run -a pnpm test:e2e", "completed", "unknown"],
   ["pnpm test &", "completed", "unknown"],
-  ["! pnpm test", "completed", "unknown"]
+  ["! pnpm test", "completed", "unknown"],
+  ["mise exec -- cargo test", "completed", "unknown"]
 ] as const)("records %s and uses the result only when attributable", (command, status, result) => {
   const logs = new TestRuns()
   const exitCode = status === "completed" ? 0 : 1
@@ -152,6 +155,17 @@ it("records backgrounded Claude tests without attributing the launch result", ()
   ])
   expect(logs.result.tests).toEqual([
     { toolCallId: "background", command: "pnpm test", result: "unknown" }
+  ])
+})
+
+it("records a Claude test moved to the background at its timeout without a result", () => {
+  const logs = new TestRuns()
+  logs.add([
+    call("timeout", { name: "Bash", rawInput: { command: "pnpm test" } }),
+    call("timeout", { status: "completed", rawOutput: { backgroundTaskId: "b1" } })
+  ])
+  expect(logs.result.tests).toEqual([
+    { toolCallId: "timeout", command: "pnpm test", result: "unknown" }
   ])
 })
 
