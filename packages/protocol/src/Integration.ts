@@ -1,7 +1,12 @@
 import { Schema } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
 import { ForgeLogin } from "./Forge.ts"
-import { recogniseForgeItem } from "./LinkRecognition.ts"
+import {
+  githubHost,
+  integrationKeyOfHost,
+  maxForgeHostLength,
+  recogniseForgeItem
+} from "./LinkRecognition.ts"
 import { Timestamp } from "./Session.ts"
 import { ForgeProvider } from "./Workstream.ts"
 
@@ -14,18 +19,15 @@ export const KnownForgeProvider = Schema.Literals(["github", "gitea"])
 export type KnownForgeProvider = typeof KnownForgeProvider.Type
 
 /**
- * A forge's host, as a forge item's address has it (`recogniseForgeItem`):
- * lower case, with a port only when it is not the default, and no final dot.
+ * A forge's host, as `integrationKeyOfHost` spells it: lower case, with a
+ * port only when it is not HTTPS's, and no final dot.
  */
 export const ForgeHost = Schema.String.check(
-  Schema.isMaxLength(260),
+  Schema.isMaxLength(maxForgeHostLength),
   Schema.isPattern(
     /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)(?::[0-9]{1,5})?$/
   )
 )
-
-/** GitHub is github.com; a Gitea is any other host (`recogniseLink`). */
-export const githubHost = "github.com"
 
 export const providerFitsHost = Schema.makeFilter(
   ({ provider, host }: { readonly provider: string; readonly host: string }) =>
@@ -42,15 +44,13 @@ export const IntegrationKey = Schema.Struct({
 export type IntegrationKey = typeof IntegrationKey.Type
 
 /**
- * The integration that reads the item at an address: its provider and host,
- * github.com for GitHub's addresses with or without `www.`. None when the
- * address is not a forge item's.
+ * The integration that reads the item at an address: its provider and its
+ * host as `integrationKeyOfHost` spells it. None when the address is not a
+ * forge item's.
  */
 export const integrationKeyOf = (address: string): IntegrationKey | undefined => {
   const found = recogniseForgeItem(address)
-  if (found === undefined) return undefined
-  if (found.forge.provider === "github") return { provider: "github", host: githubHost }
-  return { provider: "gitea", host: new URL(found.url).host }
+  return found === undefined ? undefined : integrationKeyOfHost(new URL(found.url).host)
 }
 
 /**

@@ -1,7 +1,7 @@
 import {
   type AgentEvent,
   type ForgeItemRef,
-  githubHost,
+  integrationKeyOfHost,
   type IntegrationKey,
   type IntegrationStatus
 } from "@kunkodo/protocol"
@@ -17,21 +17,23 @@ export const providerName = (provider: string): string =>
   provider === "github" ? "GitHub" : provider === "gitea" ? "Gitea" : provider
 
 /**
- * The provider of a host as the engineer types it: GitHub is github.com, any
- * other host a Gitea (`providerFitsHost`).
- */
-export const providerOfHost = (host: string): IntegrationKey["provider"] =>
-  host === githubHost ? "github" : "gitea"
-
-/**
- * A host as the engineer typed it, as the protocol keeps hosts: trimmed and
- * in lower case, with a scheme, path or final slash pasted with it dropped.
+ * A host as the engineer typed it: trimmed and in lower case, with a scheme,
+ * path or final slash pasted with it dropped.
  */
 export const normaliseHost = (typed: string): string => {
   const trimmed = typed.trim().toLowerCase()
   const withoutScheme = trimmed.replace(/^https?:\/\//, "")
   return withoutScheme.replace(/\/.*$/, "")
 }
+
+/**
+ * The integration a typed host names, as polling names the one that reads an
+ * item there (`integrationKeyOfHost`): github.com, `www.github.com` and
+ * `github.com:443` are GitHub at github.com, any other host a Gitea, with a
+ * port only when it is not HTTPS's. None when it is not a host.
+ */
+export const typedIntegrationKey = (typed: string): IntegrationKey | undefined =>
+  integrationKeyOfHost(normaliseHost(typed))
 
 /** A forge item's or link's state in words: open, closed or merged; a later one by its name. */
 export const itemStateLabel = (state: string): string => {

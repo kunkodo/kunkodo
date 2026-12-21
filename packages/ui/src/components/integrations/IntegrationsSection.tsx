@@ -1,6 +1,6 @@
 import type { IntegrationAction, IntegrationsState } from "@kunkodo/client"
-import { ForgeHost, type Integration, type IntegrationKey } from "@kunkodo/protocol"
-import { Redacted, Schema } from "effect"
+import type { Integration, IntegrationKey } from "@kunkodo/protocol"
+import { Redacted } from "effect"
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { isTagged } from "../../lib/errors.ts"
@@ -8,7 +8,7 @@ import {
   integrationStatusText,
   normaliseHost,
   providerName,
-  providerOfHost
+  typedIntegrationKey
 } from "../../lib/forge.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
@@ -35,7 +35,6 @@ export interface IntegrationsSectionProps {
 
 const hostKey = ({ provider, host }: { readonly provider: string; readonly host: string }) =>
   JSON.stringify([provider, host])
-const isHost = Schema.is(ForgeHost)
 
 const time = (timestamp: number) =>
   new Date(timestamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -216,7 +215,9 @@ export function IntegrationsSection({
   // The latest change sent for each host: an earlier one's reply says nothing.
   const latest = useRef(new Map<string, string>())
   const typedHost = normaliseHost(host)
-  const provider = providerOfHost(typedHost)
+  // The integration polling would name for it: one spelling of each host.
+  const typedKey = typedIntegrationKey(host)
+  const provider = typedKey?.provider ?? "gitea"
   const { snapshot, status } = state
   const pendingFor = (key: { readonly provider: string; readonly host: string }) =>
     pending.find((action) => hostKey(action) === hostKey(key))
@@ -256,7 +257,7 @@ export function IntegrationsSection({
     const field = token.current
     const value = field?.value.trim() ?? ""
     const found: Array<FieldProblem> = []
-    if (typedHost === "" || !isHost(typedHost))
+    if (typedKey === undefined)
       found.push({
         field: "host",
         message:
@@ -269,8 +270,8 @@ export function IntegrationsSection({
       found.push({ field: "token", message: "A token has no spaces in it. Paste it again." })
     setProblems(found)
     if (found.length > 0) return
-    const key = { provider, host: typedHost }
-    if (pendingFor(key) !== undefined) return
+    const key = typedKey
+    if (key === undefined || pendingFor(key) !== undefined) return
     // Read once and cleared: the token lives only in the call.
     if (field) field.value = ""
     void settle(key, false, () => onSetToken({ ...key, token: Redacted.make(value) }))
@@ -280,8 +281,7 @@ export function IntegrationsSection({
     problems.find((candidate) => candidate.field === field)
   const hostProblem = problem("host")
   const tokenProblem = problem("token")
-  const addKey = { provider, host: typedHost }
-  const adding = isHost(typedHost) ? pendingFor(addKey) : undefined
+  const adding = typedKey === undefined ? undefined : pendingFor(typedKey)
   const integrations = snapshot?.integrations ?? []
   const listed = new Set(integrations.map(hostKey))
   // An outcome for a host no longer listed, such as a token not kept.

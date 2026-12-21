@@ -6,8 +6,7 @@ import {
   forgeEventTitle,
   integrationStatusText,
   itemStateLabel,
-  normaliseHost,
-  providerOfHost,
+  typedIntegrationKey,
   trustText,
   trustWarns
 } from "./forge.ts"
@@ -18,10 +17,24 @@ const at = () => "noon"
 const workstreamId = "01a28002-0000-7000-8000-000000000001" as never
 
 describe("forge", () => {
-  it("gives a host its provider, as typed or pasted", () => {
-    expect(providerOfHost(normaliseHost(" GitHub.com "))).toBe("github")
-    expect(normaliseHost("https://git.example.com/team/repo")).toBe("git.example.com")
-    expect(providerOfHost("git.example.com")).toBe("gitea")
+  it("gives a host its provider, as typed or pasted, as polling names it", () => {
+    const github = { provider: "github", host: "github.com" }
+    for (const typed of [" GitHub.com ", "www.github.com", "github.com:443", "https://github.com/"])
+      expect(typedIntegrationKey(typed)).toEqual(github)
+    expect(typedIntegrationKey("https://git.example.com/team/repo")).toEqual({
+      provider: "gitea",
+      host: "git.example.com"
+    })
+    expect(typedIntegrationKey("git.example.test:443")).toEqual({
+      provider: "gitea",
+      host: "git.example.test"
+    })
+    expect(typedIntegrationKey("git.example.test:3000")).toEqual({
+      provider: "gitea",
+      host: "git.example.test:3000"
+    })
+    expect(typedIntegrationKey("git.example.test:99999")).toBeUndefined()
+    expect(typedIntegrationKey("")).toBeUndefined()
   })
 
   it("never shows a trust level it does not know as trusted", () => {

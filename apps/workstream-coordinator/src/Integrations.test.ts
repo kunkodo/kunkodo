@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   type AgentEntryInput,
   type Change,
+  ClientCoordinatorRpcs,
   type EntryId,
   forgeItemRefOf,
   type Integration,
@@ -22,8 +23,10 @@ import {
   FileSystem,
   Layer,
   Logger,
-  Redacted
+  Redacted,
+  Schema
 } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { ChangeLog } from "./ChangeLog.ts"
@@ -123,7 +126,8 @@ const harness = Effect.gen(function* () {
     integrations: Context.get(services, Integrations),
     events: Context.get(services, EventStore),
     store: Context.get(services, WorkstreamStore),
-    log: Context.get(services, ChangeLog)
+    log: Context.get(services, ChangeLog),
+    sql: Context.get(services, SqlClient.SqlClient)
   }
 }).pipe(Effect.provide(NodeServices.layer))
 
@@ -1435,6 +1439,46 @@ describe("Integrations", () => {
       assert.deepStrictEqual((yield* h.integrations.list).hostsWithoutToken.length, 2)
       yield* setToken(h)
       assert.deepStrictEqual((yield* h.integrations.list).hostsWithoutToken, [gitea])
+    })
+  )
+
+  it.effect("passes over a kept item at a host too long to name, and lists the rest", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sql = h.sql
+      const kept = `https://${giteaHost}/team/app/pulls/2`
+      const { sessionId, workstreamId } = yield* following(
+        h,
+        kept,
+        `https://${giteaHost}/team/app/pulls/3`
+      )
+      yield* h.store.writeSessionEntry(key(), {
+        session: { id: sessionId, turn: 1 },
+        agent: "Claude",
+        workstreamId,
+        body: {
+          type: "decision",
+          choice: "Use it.",
+          optionsRejected: "",
+          rationale: "It fits.",
+          authority: "own-call",
+          needsReview: false,
+          supersedes: [],
+          links: [makeLink({ target: `https://${giteaHost}/team/app/pulls/4` })]
+        } satisfies AgentEntryInput
+      })
+      // As an earlier version kept them: a subscription and a decision's link
+      // to items at a host of more than 260 characters.
+      const long = `${"a".repeat(62)}.`.repeat(5) + "example"
+      yield* sql`UPDATE subscriptions SET item_url = replace(item_url, '/3', '/3x') WHERE item_url LIKE '%/3'`
+      yield* sql`UPDATE subscriptions SET item_url = replace(item_url, ${giteaHost}, ${long}) WHERE item_url LIKE '%/3x'`
+      yield* sql`DROP TRIGGER entries_no_update`
+      yield* sql`UPDATE entries SET entry_json = replace(entry_json, ${giteaHost}, ${long}) WHERE kind = 'decision'`
+      const listed = yield* h.integrations.list
+      assert.deepStrictEqual(listed.hostsWithoutToken, [gitea])
+      const rpc = ClientCoordinatorRpcs.requests.get("ListIntegrations")
+      assert.isDefined(rpc)
+      yield* Schema.encodeEffect(rpc.successSchema)(listed)
     })
   )
 })
