@@ -52,6 +52,16 @@ Settled at the start, and approved in 0006:
 
 Recorded as the epic goes, for the operator's review at the end:
 
+- **Evidence and pointers on the wire.** Two manager calls with closed inputs;
+  authored as the session's agent; the turn in the body; the project as the
+  Agent Manager's id; one `cut` flag and bounds that keep the largest entry in
+  one change; a pointer's item followed in its write's transaction; the polled
+  items kept with each write (migration 0005): 0007.
+- **Stale verdicts in the store.** An optional `stale` list in the check; only
+  on decisions approved at the write; `upended` makes an approved decision
+  stale, an unknown verdict nothing; an agent superseding a stale decision
+  reopens review; the `decision_stale` event and its element: 0008.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; decision-review's "Snapshots
