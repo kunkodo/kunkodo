@@ -39,22 +39,30 @@ entries leave it open:
 - **The turn in the body,** `turn: { id, turn }`, as a check's `checkedTurn`, so
   a reader needs nothing else to open it. The Coordinator refuses a turn of
   another session or one after the stamp's turn (`NotSessionTurn`).
-- **Which decisions, and which are late, in two lists.** `decisions` are the
-  ones the session wrote in the evidence's own turn: each must be the session's,
-  in that workstream, and of exactly that turn. `lateDecisions` are the ones it
-  wrote in an earlier turn after that turn's boundary was captured
-  (decision-review 0028), which this boundary's evidence covers and says so:
-  each must be the session's, in that workstream, and of a turn before the
-  evidence's. Either may be empty, not both; a decision is in one list only. Any
-  other decision is refused (`InvalidDecisionReference`, `outside_turn`), so
-  evidence can never present an earlier decision as the turn's own.
-- **More decisions than one entry holds.** An entry names at most 100 decisions
-  in its two lists together. A boundary with more is written as several evidence
-  entries for the same turn and span, each complete but for its decisions, each
-  with at most 100, under an idempotency key of its own (as
-  `evidence:<turn>:<part>`), so every decision, late ones included, gets
-  evidence. The Coordinator takes any number of evidence entries for a turn; a
-  reader finds a decision's evidence by the decision.
+- **One evidence entry per turn, and each decision in one at most, ever.** The
+  Coordinator keeps, with each evidence write, the turn it covers and the
+  decisions it lists (`evidence_turns`, `evidenced_decisions`, migration
+  `0005_entry_indexes`), and checks them in the write's transaction:
+  - A second evidence entry for a session's turn is refused
+    (`TurnEvidenceExists`), whatever it says; the exact retry of the first, by
+    its idempotency key, answers as the first did.
+  - `decisions` are exactly the decisions the session wrote in that workstream
+    stamped with that turn, as committed when the evidence is written: one of
+    another turn, session or workstream is refused (`InvalidDecisionReference`,
+    `outside_turn`), and one of the turn left out is refused too (`unlisted`).
+    So evidence never presents an earlier decision as the turn's own.
+  - `lateDecisions` are decisions the session wrote in that workstream in an
+    earlier turn, after that turn's boundary was captured (decision-review
+    0028): each of a turn before the evidence's (`outside_turn`).
+  - No decision in either list is listed by an evidence entry already
+    (`already_evidenced`).
+  - Either list may be empty, not both, and a decision is in one list only.
+- **A decision's evidence** is the one entry that lists it, in either list. The
+  turns' evidence is written in turn order: a turn's own decision that a later
+  turn's evidence took as late is the later turn's.
+- **At most 100 decisions in each list,** the protocol's list maximum. A turn
+  with more gets no evidence: the Coordinator refuses it as incomplete, and the
+  Agent Manager logs it (backlog).
 - **The project is the Agent Manager's `ProjectId`.** Stale compares files only
   within one project, on the machine that ran both sessions (stale from another
   machine is epic 7's).
@@ -67,8 +75,9 @@ entries leave it open:
 - **One `cut` flag** for whatever was left out to fit: the patch past 200,000
   characters (the checker's bound), files past 500 or with a path past 300
   characters, hunks past 100 a file or 2,000 in all, commits past 100, test runs
-  past 100. With these bounds the largest evidence, every character the worst
-  JSON allows, is about 3.9 MB, under a change's 4 MiB.
+  past 100. With these bounds the largest evidence, 100 decisions in each list
+  and every character the worst JSON allows, is about 3.9 MB, under a change's 4
+  MiB (`ChangeLog.test.ts`).
 - **A pointer's link** is a typed link (workstream-coordinator-core 0026) whose
   target must be a forge item the Coordinator recognises, of a kind its action
   is taken on: an opened pull request or a merge on a pull request, an opened
@@ -80,7 +89,7 @@ entries leave it open:
   session that writes a decision follows it (events-integrations 0007), unless
   it closed. The answer's cursor is the new subscription's, or the entry's when
   the session followed the item already.
-- **What is polled is kept with the write.** Migration `0005_linked_items` adds
+- **What is polled is kept with the write.** Migration `0005_entry_indexes` adds
   `linked_items` (an entry and the address of each forge item it links) and
   `superseded_decisions`, filled in the transaction of each decision or pointer,
   and for the decisions before it by the migration. The poller reads the items
@@ -106,9 +115,16 @@ entries leave it open:
   the late ones current; a reader could not tell which a decision is.
 - **A late marker on each decision.** Two lists say the same with plain ids, and
   keep the list of the turn's own decisions what a reader expects.
-- **The evidence split across parts,** the files in one, the patch in another.
-  Each part would be partial evidence for its decisions; repeating the whole
-  costs space only in a turn with over 100 decisions.
+- **Several evidence entries for one boundary,** each with part of its
+  decisions, for a turn with more than one entry holds (round 1 of this step's
+  review). Parts of one boundary could disagree: two parts of a turn could carry
+  opposite test results for the same span and tool call, and a decision covered
+  by one could be listed again as late in the next turn's, so a decision would
+  have several evidence entries and no way to tell which is its own. 0002 has a
+  turn's decisions share its evidence: one entry, checked by the Coordinator,
+  keeps that true.
+- **A turn's own decisions taken as given,** whatever else the session wrote in
+  that turn. A decision left out would have no evidence, with nothing to say so.
 - **A count of what was cut** for each list. The reader needs to know the
   evidence is partial, not by how much; the patch and the files say the rest.
 - **Longer paths with fewer files,** or the patch cut harder. A turn that

@@ -40,9 +40,12 @@ How the checker's stale verdicts (0003) are written, checked and derived, where
   - **Only an approved decision.** It names a decision of the workstream that is
     `approved` there and then, as `deriveDecisionStates` has it over the
     workstream's decisions, reviews and checks (`not_approved`, `stale`). Those
-    entries are decoded whole: one that cannot be read fails the write with
-    `StoreError`, so an unreadable dispute never lets a verdict through.
-    Evidence and other kinds are not read.
+    entries are decoded whole, each with the kind it was written as: one that
+    cannot be read, or whose body's type is not that kind (as a damaged
+    dispute's, which the open schema would read as a kind of a later version),
+    fails the write with `StoreError`, so a damaged dispute never lets a verdict
+    through. Values open on read, such as a verdict of a later version, are
+    kept; evidence and other kinds are not read.
   - Whether the checker was given that decision is the Agent Manager's to check,
     as it checks a result's decisions (decision-review 0013): the Coordinator
     does not know what it gave.
