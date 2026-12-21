@@ -30,6 +30,10 @@ the engineer's behalf. Each decision shows its pending and undelivered events
 alongside each session's latest delivery. Dismiss writes to the Coordinator
 under the event's id, and the feed confirms it.
 
+A cancel's notice names the prompts it dropped, and the transcript removes only
+those from its waiting list: events queued beside them stay shown as waiting. A
+notice from before it named them clears the list, as it did then.
+
 The client reads the integration list when its view opens, while it is open
 after a reconnect, and after a token call settles. Only the current read can
 update the list. Each host has one token change in flight at a time. The client

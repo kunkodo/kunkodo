@@ -30,6 +30,9 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   `ForgeItemRef` is `{ kind, url, forge }`. A link's `ForgeItem` has no host,
   and a Gitea can be at any host, so the address is the key: its metadata is
   kept under it, and a refresh records events for every live subscription to it.
+  An address is an item's only at a host that an integration can name
+  (`integrationKeyOfHost`, 0010): one too long to keep is a plain link, never
+  followed or polled, and a link to it kept earlier is passed over.
 - **A session follows an item in its own workstream** by naming that workstream,
   as 0002 has it. The item need not be linked from the workstream: the engineer
   points a session at a pull request before anyone links it. A subscription is
@@ -74,8 +77,10 @@ How a forge item, what is known of it, and its changes are written (0004, 0005):
   of the subscription that routed it, and its author,
   `{ provider, login, trust }`, as 0005 asks of every outside event: the actor
   the reading names, or, where the forge names none, `login: null` and
-  `unvouched`. Read open in kind, trust, state and checks, so an older Agent
-  Manager's stream does not fail on a later value.
+  `unvouched`: a comment by a deleted account included, which the reading hands
+  the store with no author, never with a login made up for it. Read open in
+  kind, trust, state and checks, so an older Agent Manager's stream does not
+  fail on a later value.
 - **Each change once, never backwards.** A reading repeated after a lost result
   is based on a version that is no longer kept, and is refused; read again, it
   differs from the one kept in nothing. A delayed reading cannot put an older

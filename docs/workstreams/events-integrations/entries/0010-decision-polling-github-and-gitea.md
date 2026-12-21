@@ -30,6 +30,12 @@ How the Coordinator keeps the tokens and polls GitHub and Gitea, where 0011,
   own links are not polled: no one waits on them, and 0011 names decisions. A
   host with no token is listed on the Integrations call when such an item is at
   it.
+- **One name for each host.** `integrationKeyOfHost`, in the protocol, names the
+  provider and host for an item's address, for a host typed in Settings and for
+  a token call alike: lower case, no final dot, a port only when it is not
+  HTTPS's 443, and `www.github.com` is GitHub at github.com. A token call in any
+  other spelling is refused. A host it cannot name, such as one longer than 260
+  characters, has no integration, so its addresses are not items.
 - **The interval** is 60 seconds by default, set with
   `KUNKODO_FORGE_POLL_INTERVAL`, never under 10 seconds. Whatever a round's
   outcome, a host waits at least what the forge asks (`X-Poll-Interval`). After

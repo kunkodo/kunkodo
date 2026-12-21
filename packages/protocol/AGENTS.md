@@ -100,13 +100,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   carries full states, so a client that reads it from 0 needs no other call.
   Every logged write, one that appends to the change log, takes an idempotency
   key and answers with the cursor of its last change. The token calls
-  (`SetForgeToken`, `RemoveForgeToken`) log nothing and have neither. A review may carry `seenThrough`, the log cursor the engineer had
-  read: after the key check, and in the write's transaction, the Coordinator
-  refuses it with `ReviewConflict` once a person's review of one of its targets
-  is committed after that cursor, so a retry never puts an older verdict over a
-  newer one (decision-review 0016). Older clients omit it. A decision's status
-  is never sent: compute it with `deriveDecisionStates`, from the entries in log
-  order.
+  (`SetForgeToken`, `RemoveForgeToken`) log nothing and have neither. A review
+  may carry `seenThrough`, the log cursor the engineer had read: after the key
+  check, and in the write's transaction, the Coordinator refuses it with
+  `ReviewConflict` once a person's review of one of its targets is committed
+  after that cursor, so a retry never puts an older verdict over a newer one
+  (decision-review 0016). Older clients omit it. A decision's status is never
+  sent: compute it with `deriveDecisionStates`, from the entries in log order.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as

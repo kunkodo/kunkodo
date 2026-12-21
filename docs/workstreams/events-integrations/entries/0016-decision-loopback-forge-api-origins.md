@@ -17,12 +17,16 @@ links:
 
 At launch, the Coordinator accepts an optional JSON map in
 `KUNKODO_FORGE_LOOPBACK_ORIGINS`. A key is the exact forge host in the
-integration record. A value is an HTTP origin at the literal address `127.0.0.1`
-or `[::1]`, with an optional non-default port. Invalid settings fail startup.
-The map defaults to empty. GitHub reads at the root of its API origin and Gitea
-appends `/api/v1`. Token verification and polling use the same origin. Forge
-requests reject redirects, and pagination stays at the chosen origin and under
-its API root.
+integration record, as `integrationKeyOfHost` spells it (0010), with a port in
+range. A value is an HTTP origin at the literal address `127.0.0.1` or `[::1]`,
+with an optional non-default port. Invalid settings fail startup: a key in any
+other spelling too, rather than being dropped and its host read at the real
+forge. The desktop app passes the map, with the Coordinator's other settings, to
+the Coordinator only, and the Agent Manager keeps them, and the Coordinator's
+port, from its agents and from git. The map defaults to empty. GitHub reads at
+the root of its API origin and Gitea appends `/api/v1`. Token verification and
+polling use the same origin. Forge requests reject redirects, and pagination
+stays at the chosen origin and under its API root.
 
 ## Options rejected
 

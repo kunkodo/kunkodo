@@ -60,16 +60,23 @@ leave it open:
   it, it moves to the nearest row's action, else to Show or Follow…, else to the
   bar, which stays, even with nothing left in it, while it holds the keyboard. A
   checker's page shows no bar.
+- **Waiting events and Cancel.** A cancel drops only the engineer's waiting
+  prompts, so the composer offers "Drop waiting prompts", or "Cancel turn and
+  drop waiting prompts", only while one of them waits; events waiting alone
+  leave plain "Cancel turn". Closing drops every waiting prompt, events
+  included, so the close form counts them all.
 - **Integrations** is a section of Settings. The token is read from an
   uncontrolled password field when it is sent and the field is emptied at once:
-  it is never in the page's state. The provider follows from the host as typed,
-  with the help for that provider's token, and changing the host, by hand or
-  through a waiting host's "Add a token", empties the token field, so a token is
-  sent only to the host it was typed for. A change that got no reply says,
-  naming the host, that it is not known whether the token was kept, as a status
-  rather than an error, and offers no Retry; the list is read again, and until
-  that read answers it is marked as the list as last read. Views opened together
-  share one read; Retry asks the client to read again.
+  it is never in the page's state. The provider and host follow from the host as
+  typed, as polling names them (`integrationKeyOfHost`, 0010): so
+  `www.github.com` is GitHub at github.com, and a Gitea keeps a port other
+  than 443. The help is for that provider's token, and changing the host, by
+  hand or through a waiting host's "Add a token", empties the token field, so a
+  token is sent only to the host it was typed for. A change that got no reply
+  says, naming the host, that it is not known whether the token was kept, as a
+  status rather than an error, and offers no Retry; the list is read again, and
+  until that read answers it is marked as the list as last read. Views opened
+  together share one read; Retry asks the client to read again.
 - **Telling the agent at the tip of the log.** The read of the log's head has a
   deadline of 10 seconds, is asked again while it fails, backing off to 10
   seconds between tries, and starts over at once, its failures dropped, when the

@@ -31,9 +31,13 @@ links:
   fails. Retry delivery of an event for a session still closing until its final
   state is known.
 - Cancelling a turn keeps queued event prompts so they can run next. Closing the
-  session still drops them. A prior delivery report means the prompt reached the
-  durable queue, so it stays delivered even if close drops it before the agent
-  reads it.
+  session still drops them. Its notice names the prompts it dropped, so a client
+  removes only those from the waiting list. When the engineer's prompts could
+  not be dropped and are held, an event accepted meanwhile is queued behind them
+  and held too: only the engineer's next prompt, or a cancel that drops theirs,
+  releases the queue, and that cancel starts the events. A prior delivery report
+  means the prompt reached the durable queue, so it stays delivered even if
+  close drops it before the agent reads it.
 - Reconcile unconfirmed local closures on connection, including ids from before
   the upgrade. Use the stream connection for the first attempt in each batch. A
   new close schedules the same idempotent RPC, with independent retries and
