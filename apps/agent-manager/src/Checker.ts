@@ -25,6 +25,7 @@ import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
+import { approvedWithEvidence } from "./StaleOverlap.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
@@ -224,9 +225,21 @@ export class Checker extends Context.Service<
             session.turn <= turn &&
             !covered.has(id)
         )
-        // A refused or replayed write may leave no uncovered decisions.
-        if (all.length === 0) return
+        // The approved decisions the turns since the last check touched
+        // (evidence-pointers-jira 0003), as long as they are still approved.
+        const judged = approvedWithEvidence(entries, sessionId, turn)
+        const touched = (yield* store.touches(
+          { sessionId, workstreamId, turn },
+          previousTurn
+        )).flatMap(({ decisionId, files }) => {
+          const found = judged.get(decisionId)
+          return found === undefined ? [] : [{ ...found, files }]
+        })
+        // A refused or replayed write may leave no uncovered decisions, and
+        // a person's review no approved decision to judge.
+        if (all.length === 0 && touched.length === 0) return
         const decisions = all.slice(0, maxListLength)
+        const stale = touched.slice(0, maxListLength)
         const reports = entries.filter(
           ({ body, session }) =>
             body.type === "report" &&
@@ -253,6 +266,8 @@ export class Checker extends Context.Service<
           reports,
           decisions,
           decisionsLeftOut: all.length - decisions.length,
+          stale,
+          staleLeftOut: touched.length - stale.length,
           sincePrevious,
           rules: settings.rules,
           toolCalls: calls.lines(),
@@ -277,6 +292,7 @@ export class Checker extends Context.Service<
             reportingSessionId: sessionId,
             workstreamId,
             decisionIds: decisionIdsOf({ decisions }),
+            staleIds: stale.map(({ decision }) => decision.id),
             folder: reporting.checkout.path
           }
         })

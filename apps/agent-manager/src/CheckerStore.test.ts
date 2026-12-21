@@ -26,7 +26,7 @@ const seedChecker = Effect.fn("seedChecker")(function* (reporting: ReturnType<ty
       config: { mode: "read-only-never-ask" }
     },
     undefined,
-    { turn, reportingSessionId, workstreamId, decisionIds: [decisionId] }
+    { turn, reportingSessionId, workstreamId, decisionIds: [decisionId], staleIds: [] }
   )
 })
 
@@ -118,7 +118,13 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       assert.isUndefined((yield* sessions.get(reporting.id)).checker)
       assert.deepStrictEqual(
         yield* store.run(checker.id),
-        Option.some({ ...marked, decisionIds: [decisionId], attached: false, checkId: null })
+        Option.some({
+          ...marked,
+          decisionIds: [decisionId],
+          staleIds: [],
+          attached: false,
+          checkId: null
+        })
       )
       assert.isTrue(Option.isNone(yield* store.run(reporting.id)))
       // The list of sessions says so too.

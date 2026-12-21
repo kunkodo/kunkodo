@@ -176,7 +176,8 @@ layer(TestManager, { buildPerTest: true })("SessionManager event acceptance", (t
           turn: 1,
           reportingSessionId: reporting.id,
           workstreamId,
-          decisionIds: []
+          decisionIds: [],
+          staleIds: []
         }
       )
       const refused = yield* manager.sendEvent(checker.id, disputed, "x").pipe(Effect.flip)

@@ -18,11 +18,12 @@ import { CheckerStore } from "../CheckerStore.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
-import { FakeSnapshots } from "./FakeSnapshots.ts"
+import { fakeSnapshots } from "./FakeSnapshots.ts"
 import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
 import { SessionSettings } from "../SessionSettings.ts"
+import { StaleLive } from "../Stale.ts"
 import { seedProject, storesAt, TestStores } from "./TestStores.ts"
 import { UpdateFeed } from "../UpdateFeed.ts"
 
@@ -40,12 +41,12 @@ const Settings = Layer.succeed(
 export const testMcpUrl = "http://127.0.0.1:9/mcp"
 
 // Claude alone, so that Codex is a kind without a driver.
-const fakesFor = (kind: AgentKind) =>
+const fakesFor = (kind: AgentKind, changed: ReadonlyArray<string> = []) =>
   Layer.mergeAll(
     Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
     Layer.effect(SessionCheckouts, FakeCheckouts),
     Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
-    FakeSnapshots,
+    fakeSnapshots(changed),
     Settings
   ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layerTest(kind), FakeCheckouts.layer)))
 
@@ -62,18 +63,22 @@ export const TestManager = Manager.pipe(
 
 /**
  * A manager with the checker beside it, on a new data directory, with the
- * Coordinator given: by default as when there is none.
+ * Coordinator given: by default as when there is none. Between any two
+ * snapshots, the `changed` paths changed.
  */
 export const testChecker = (
   coordinator = fakeCoordinator(),
   updateStore: (store: typeof CheckerStore.Service) => typeof CheckerStore.Service = (store) =>
-    store
+    store,
+  changed: ReadonlyArray<string> = []
 ) =>
   Checker.layer.pipe(
     Layer.updateService(CheckerStore, updateStore),
+    // The checker waits for each boundary's stale scan.
+    Layer.merge(StaleLive),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
-    Layer.provideMerge(Fakes),
+    Layer.provideMerge(fakesFor("claude", changed)),
     Layer.provideMerge(TestStores)
   )
 
@@ -83,6 +88,7 @@ export const testChecker = (
  */
 export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
   Checker.layer.pipe(
+    Layer.merge(StaleLive),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
     Layer.provideMerge(Fakes),

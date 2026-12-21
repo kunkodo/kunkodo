@@ -122,6 +122,16 @@ layer(TestSnapshots, { timeout: 60_000 })("Snapshots", (it) => {
             hunks: []
           }
         ])
+        // The stale overlap reads the same paths as evidence keeps, both
+        // sides of the rename too.
+        assert.deepStrictEqual(yield* snapshots.changedPaths(repository, before.tree, after.tree), {
+          paths: new Set(["binary", "café\tfile.txt", "old name.txt", "new name.txt"]),
+          cut: false
+        })
+        assert.deepStrictEqual(
+          (yield* snapshots.changedPaths(repository, after.tree, after.tree)).paths,
+          new Set()
+        )
       })
   )
 

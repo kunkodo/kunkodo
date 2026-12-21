@@ -27,6 +27,7 @@ import {
   Markdown,
   maxLinkLabelLength,
   maxLinkTargetLength,
+  knownStaleVerdicts,
   maxListLength,
   NonEmptyMarkdown,
   SessionId,
@@ -307,7 +308,7 @@ const CreateWorkstream = Tool.make("create_workstream", {
 const WriteCheck = Tool.make("write_check", {
   ...common(),
   description:
-    "Records your check of the turn you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
+    "Records your check of the turn you were started to check: one result for each decision you were given, a stale verdict for each approved decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
   parameters: Schema.Struct({
     results: Schema.Array(
       Schema.Struct({
@@ -323,6 +324,25 @@ const WriteCheck = Tool.make("write_check", {
     )
       .check(Schema.isMaxLength(maxListLength))
       .annotate({ description: "One for each decision you were given, and for no other." }),
+    stale: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          decisionId: EntryId,
+          verdict: Schema.Literals(knownStaleVerdicts).annotate({
+            description:
+              "upended: the choice the approved decision records no longer holds. holds: it still does, as after a refactor that keeps the choice."
+          }),
+          reason: Schema.NonEmptyString.check(Schema.isMaxLength(500)).annotate({
+            description: "Why, in at most 500 characters."
+          })
+        })
+      )
+        .check(Schema.isMaxLength(maxListLength))
+        .annotate({
+          description:
+            "One for each approved decision you were given to judge, and for no other. Leave it out when you were given none."
+        })
+    ),
     undeclared: Markdown.annotate({
       description:
         "What the evidence shows that no decision declares. Markdown; empty if you found nothing."
@@ -754,6 +774,21 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               return yield* fail(
                 `Nothing was written: there is no result for ${missing.join(", ")}. Give one for each decision you were given.`
               )
+            // Only the approved decisions this checker was given (0003): the
+            // Coordinator does not know what it was given.
+            const stale = input.stale ?? []
+            const judged = new Set(run.staleIds)
+            const verdicts = stale.map(({ decisionId }) => decisionId)
+            const notGiven = verdicts.filter((id) => !judged.has(id))
+            if (notGiven.length > 0)
+              return yield* fail(
+                `Nothing was written: you were not given ${notGiven.join(", ")} to judge as stale. Give a stale verdict for each approved decision you were given, and for no other.`
+              )
+            const unjudged = run.staleIds.filter((id) => !verdicts.includes(id))
+            if (unjudged.length > 0)
+              return yield* fail(
+                `Nothing was written: there is no stale verdict for ${unjudged.join(", ")}. Give one for each approved decision you were given.`
+              )
             const entry = yield* checked(CheckEntryInput, {
               type: "check",
               checkedTurn: { id: run.reportingSessionId, turn: run.turn },
@@ -762,6 +797,15 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 result,
                 reason
               })),
+              ...(stale.length === 0
+                ? {}
+                : {
+                    stale: stale.map(({ decisionId, verdict, reason }) => ({
+                      decisionId,
+                      verdict,
+                      reason
+                    }))
+                  }),
               undeclared: input.undeclared
             })
             const turn = yield* currentTurn(sessionId)

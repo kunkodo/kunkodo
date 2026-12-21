@@ -312,5 +312,38 @@ export const migrations = Migrator.fromRecord({
         PRIMARY KEY (session_id, turn, workstream_id)
       ) STRICT, WITHOUT ROWID
     `
+  }),
+
+  // Stale (evidence-pointers-jira 0003, 0010): each boundary waits for the
+  // overlap of its changes with approved decisions' evidence; what it touched
+  // is kept for the checker and as a notice for the session's next prompt.
+  "0015_stale": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE stale_scans (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        PRIMARY KEY (session_id, turn)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE stale_touches (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        decisions TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE stale_notices (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        notice TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`
   })
 })

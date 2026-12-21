@@ -113,6 +113,12 @@ const client = (
       saveEvidence: () => Effect.die("not used"),
       clearEvidence: () => Effect.die("not used"),
       pendingChanged: Latch.makeUnsafe(),
+      nextScan: Effect.die("not used"),
+      scanChanged: Latch.makeUnsafe(),
+      finishScan: () => Effect.die("not used"),
+      touches: () => Effect.die("not used"),
+      notices: () => Effect.die("not used"),
+      clearNotices: () => Effect.die("not used"),
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
       run: () => Effect.succeed(Option.fromNullishOr(run)),
@@ -786,6 +792,7 @@ describe("Kunkodo's MCP tools", () => {
     reportingSessionId: SessionId.make("01a28d6d-51b4-7691-9683-0000000000cc"),
     workstreamId: own,
     decisionIds,
+    staleIds: [],
     attached: true,
     checkId: null
   }
@@ -897,6 +904,98 @@ describe("Kunkodo's MCP tools", () => {
         { results: [results[0], results[0], results[1]], undeclared: "" },
         "Expected distinct decision ids"
       )
+      assert.deepStrictEqual(writes, [])
+    })
+  )
+
+  const approved = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b3")
+  const staleRun: CheckerRun = { ...run, decisionIds: [], staleIds: [approved] }
+  const verdicts = [
+    { decisionId: approved, verdict: "upended", reason: "SQLite is gone." }
+  ] as const
+
+  it.effect("writes a check with a stale verdict on each approved decision it was given", () =>
+    Effect.gen(function* () {
+      const writes: Array<Parameters<NonNullable<ManagerHandlers["WriteSessionCheck"]>>[0]> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.sync(() => {
+              writes.push(payload)
+              const { body: _, ...rest } = entryOf(payload.entry, agent)
+              return {
+                entry: { ...rest, body: payload.entry, session: payload.session },
+                cursor: 1
+              }
+            })
+        },
+        { run: staleRun, turn: 1, kind: "codex" }
+      )
+      // A turn that wrote no decision: no results, only verdicts.
+      const result = yield* mcp.callTool({
+        name: "write_check",
+        arguments: { results: [], stale: verdicts, undeclared: "" }
+      })
+      assert.isFalse(result.isError)
+      assert.deepStrictEqual(
+        writes.map(({ entry }) => entry),
+        [
+          {
+            type: "check",
+            checkedTurn: { id: run.reportingSessionId, turn: 6 },
+            results: [],
+            stale: verdicts,
+            undeclared: ""
+          }
+        ]
+      )
+    })
+  )
+
+  it.effect("refuses a stale verdict on a decision it was not given, or one left out", () =>
+    Effect.gen(function* () {
+      const writes: Array<unknown> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.sync(() => {
+              writes.push(payload)
+              return Effect.die("not written")
+            }).pipe(Effect.flatten)
+        },
+        { run: { ...staleRun, decisionIds } }
+      )
+      const refused = (arguments_: object, said: string) =>
+        Effect.gen(function* () {
+          const result = yield* mcp.callTool({ name: "write_check", arguments: arguments_ })
+          assert.isTrue(result.isError)
+          assert.include(textOf(result), said)
+        })
+      // A decision of its own turn is not one it judges as stale.
+      yield* refused(
+        {
+          results,
+          stale: [...verdicts, { decisionId: first, verdict: "holds", reason: "Still." }],
+          undeclared: ""
+        },
+        `you were not given ${first} to judge as stale`
+      )
+      yield* refused({ results, undeclared: "" }, `there is no stale verdict for ${approved}`)
+      const unknown = yield* mcp
+        .callTool({
+          name: "write_check",
+          arguments: { results, stale: [{ ...verdicts[0], verdict: "gone" }], undeclared: "" }
+        })
+        .pipe(Effect.flip)
+      assert.include(unknown.message, '"upended" | "holds"')
+      // An ordinary checker, given no approved decision, takes no verdict.
+      const plain = yield* client(undefined, { run })
+      const extra = yield* plain.callTool({
+        name: "write_check",
+        arguments: { results, stale: verdicts, undeclared: "" }
+      })
+      assert.isTrue(extra.isError)
+      assert.include(textOf(extra), `you were not given ${approved} to judge as stale`)
       assert.deepStrictEqual(writes, [])
     })
   )

@@ -6,6 +6,7 @@ import {
 import { Context, Effect, FileSystem, Layer, Path, type PlatformError, Schema } from "effect"
 import { evidenceDiff, type EvidenceDiff } from "./EvidenceDiff.ts"
 import { Git, type GitError } from "./Git.ts"
+import { changedPathsOf } from "./StaleOverlap.ts"
 
 // Snapshots of a session's folder, for the checker's diff (decision-review
 // 0011, 0025). A snapshot is a tree object in the repository's own object
@@ -55,6 +56,16 @@ export class Snapshots extends Context.Service<
       limit: number
     ): Effect.Effect<{ readonly text: string; readonly dropped: number }, GitError>
     evidenceDiff(folder: string, from: string, to: string): Effect.Effect<EvidenceDiff, GitError>
+    /**
+     * The paths that changed from one tree to the other, both sides of a
+     * rename: for the overlap with approved decisions' evidence. `cut` when
+     * git's output was longer than it reads.
+     */
+    changedPaths(
+      folder: string,
+      from: string,
+      to: string
+    ): Effect.Effect<{ readonly paths: ReadonlySet<string>; readonly cut: boolean }, GitError>
     commits(
       folder: string,
       from: string,
@@ -228,7 +239,38 @@ export class Snapshots extends Context.Service<
         return { commits, cut }
       })
 
-      return Snapshots.of({ take, diff, evidenceDiff: describeDiff, commits: listCommits })
+      const changedPaths = Effect.fn("Snapshots.changedPaths")(function* (
+        folder: string,
+        from: string,
+        to: string
+      ) {
+        if (from === to) return { paths: new Set<string>(), cut: false }
+        const { output, dropped } = yield* git.runLimited(
+          folder,
+          [
+            "diff-tree",
+            "-r",
+            "--find-renames",
+            "--name-status",
+            "-z",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            from,
+            to,
+            "--"
+          ],
+          1_000_000
+        )
+        return changedPathsOf(output, dropped)
+      })
+
+      return Snapshots.of({
+        take,
+        diff,
+        evidenceDiff: describeDiff,
+        commits: listCommits,
+        changedPaths
+      })
     })
   )
 }

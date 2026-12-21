@@ -162,8 +162,10 @@ its client (client decision 0002). Settings come from `Config`
     Coordinator, and closure acknowledgements for reconciling subscriptions.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
     off), snapshots at ordinary session starts and turn boundaries, pending
-    evidence writes, and what each checker session was given (`checker_runs`,
-    written by `SessionStore.create` with the session's row).
+    evidence writes, the stale scans due at boundaries and what they found
+    (touches for the checker, notices for the next prompt), and what each
+    checker session was given (`checker_runs`, written by `SessionStore.create`
+    with the session's row).
 
   The list of sessions is read from `SessionStore` too (`listChanged`). Each
   session has a `revision`: its place in the order in which the summaries of all
@@ -268,6 +270,18 @@ its client (client decision 0002). Settings come from `Config`
   diff, prepares commits and test runs outside the session lock, and keeps the
   exact body of any unconfirmed write for retry. Decision attempts recorded
   after capture are due at the next boundary.
+- **Stale** (`src/Stale.ts`, `src/StaleOverlap.ts`, evidence-pointers-jira 0003,
+  0010, 0011): each boundary records a stale scan with its snapshot. A worker
+  outside the session lock takes them in order: the files changed since the
+  previous boundary (no Coordinator call when none did), against the evidence
+  files of the approved decisions in the session's workstream and project
+  (`deriveDecisionStates`), never the session's own of that turn or later. What
+  touched becomes a notice for the next prompt and, with the checker on, the
+  turn's check. A check waits for its session's scans through its turn.
+  - The notice goes in the manager's context of the next prompt dispatched
+    (`notices` in `makeSessionActors`), the same path for both agents, and is
+    dropped once the agent confirms that prompt. It never queues or resumes
+    anything, and leaves the prompt's origin, so trust, as it was.
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
   manager captures the boundary before dispatching another prompt. The MCP tool
   records its decision attempt before contacting the Coordinator. With the
@@ -288,9 +302,13 @@ its client (client decision 0002). Settings come from `Config`
     agent's untrusted account, tool calls from the Agent Manager log between the
     snapshots, and the diff between their trees. The diff, tool calls and
     reports are bounded. A missing snapshot is explained in the prompt.
-  - `write_check` takes one result for each decision the checker was given. The
-    manager stamps the check with its subject and writes with one Coordinator
-    key per run. A checker session cannot start another checker.
+  - It is also given the approved decisions the turns since the last check
+    touched, still approved when it starts, each with its evidence; a turn that
+    wrote no decision is checked for those alone, with no results.
+  - `write_check` takes one result for each decision the checker was given, and
+    a stale verdict for each approved decision it was given. The manager stamps
+    the check with its subject and writes with one Coordinator key per run. A
+    checker session cannot start another checker.
   - A checker closes after its turn or if its agent cannot start. If it writes
     no check it leaves a notice. If it cannot be made, the checked session gets
     a notice. Later checks in the same session and workstream wait for the
@@ -649,7 +667,8 @@ its client (client decision 0002). Settings come from `Config`
   adds the reconnecting Coordinator event stream, the session subscription tools
   and closure cleanup, and flags decisions prompted by unvouched forge events.
   0.9.0 is raised once for epic 5b (evidence-pointers-jira): the `stale` status
-  in the tools' output and the `decision_stale` event so far.
+  in the tools' output, the `decision_stale` event, turn evidence, stale
+  verdicts in `write_check` and the stale notice so far.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

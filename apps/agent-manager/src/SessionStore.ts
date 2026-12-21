@@ -59,6 +59,8 @@ interface InitialMessage {
 /** What makes a new session a checker (`CheckerStore.run` reads it back). */
 export interface NewCheckerRun extends SessionChecker {
   readonly decisionIds: ReadonlyArray<EntryId>
+  /** The approved decisions the checked turn touched, for a stale verdict each. */
+  readonly staleIds: ReadonlyArray<EntryId>
 }
 
 const CreationRow = Schema.Struct({
@@ -447,13 +449,16 @@ export class SessionStore extends Context.Service<
         Request: Schema.Struct({
           sessionId: SessionId,
           ...SessionChecker.fields,
-          decisionIds: Schema.fromJsonString(Schema.Array(EntryId))
+          decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
+          staleIds: Schema.fromJsonString(Schema.Array(EntryId))
         }),
-        execute: ({ sessionId, turn, reportingSessionId, workstreamId, decisionIds }) =>
+        execute: ({ sessionId, turn, reportingSessionId, workstreamId, decisionIds, staleIds }) =>
           sql`
             INSERT INTO checker_runs
-              (session_id, checked_turn, reporting_session_id, workstream_id, decision_ids)
-            VALUES (${sessionId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds})
+              (session_id, checked_turn, reporting_session_id, workstream_id, decision_ids,
+               stale_ids)
+            VALUES (${sessionId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds},
+                    ${staleIds})
           `
       })
 
@@ -697,7 +702,7 @@ export class SessionStore extends Context.Service<
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
           let created = inserted
           if (checker !== undefined) {
-            const { decisionIds, ...subject } = checker
+            const { decisionIds, staleIds, ...subject } = checker
             created = {
               ...inserted,
               checker: subject
@@ -705,7 +710,8 @@ export class SessionStore extends Context.Service<
             yield* insertCheckerRun({
               sessionId: input.id,
               ...subject,
-              decisionIds
+              decisionIds,
+              staleIds
             })
           }
           if (first === undefined) return toSession(created)

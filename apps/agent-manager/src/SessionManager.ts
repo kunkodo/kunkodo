@@ -72,6 +72,7 @@ import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
+import { staleNoticeText } from "./StaleOverlap.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { type NewCheckerRun, SessionStore } from "./SessionStore.ts"
@@ -426,7 +427,29 @@ export class SessionManager extends Context.Service<
         Effect.ignore({ log: true })
       )
 
-      const actors = yield* makeSessionActors(prepare, checkTurn)
+      /** The stale notices waiting for the session's next prompt (0003). */
+      const notices = (sessionId: SessionId) =>
+        checkerStore.notices(sessionId).pipe(
+          Effect.map((pending) => {
+            const text = staleNoticeText(pending.map(({ notice }) => notice))
+            return text === undefined
+              ? undefined
+              : {
+                  text,
+                  given: checkerStore
+                    .clearNotices(sessionId, pending)
+                    .pipe(Effect.ignore({ log: true }))
+                }
+          }),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Session ${sessionId}: the stale notices could not be read`,
+              error
+            ).pipe(Effect.as(undefined))
+          )
+        )
+
+      const actors = yield* makeSessionActors(prepare, checkTurn, notices)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
       const creatingCheckers = yield* RcMap.make({
         lookup: (_interval: string) => Semaphore.make(1)
