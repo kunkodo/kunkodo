@@ -7,11 +7,14 @@ import {
   CheckerWriteForbidden,
   type CheckEntryInput,
   decisionSourceTrustProblem,
+  deriveDecisionStates,
   type DisplayName,
   Entry,
   EntryId,
   EntrySession,
   type EntrySessionStamp,
+  type EvidenceEntryInput,
+  forgeItemRefOf,
   type IdempotencyKey,
   type IdempotencyKeyReused,
   InvalidDecisionReference,
@@ -19,8 +22,10 @@ import {
   type KnownAgentEvent,
   type KnownWorkstreamStage,
   Link,
+  NotSessionTurn,
   NotSessionWorkstream,
   type PersonEntryInput,
+  type PointerEntryInput,
   ReviewConflict,
   SessionAlreadyAttached,
   SessionId,
@@ -51,7 +56,10 @@ interface SessionEntry<Body> {
   readonly body: Body
 }
 
-const authored = <Body extends AgentEntryInput | CheckEntryInput>({
+/** What the Agent Manager writes for a session, apart from what its agent writes. */
+type ManagerEntryInput = CheckEntryInput | EvidenceEntryInput | PointerEntryInput
+
+const authored = <Body extends AgentEntryInput | ManagerEntryInput>({
   session,
   agent,
   workstreamId,
@@ -211,7 +219,13 @@ export class WorkstreamStore extends Context.Service<
       | IdempotencyKeyReused
       | StoreError
     >
-    /** A check from a session the Agent Manager declared a checker at startup. */
+    /**
+     * A check from a session the Agent Manager declared a checker at startup.
+     * Its stale verdicts name approved decisions of the workstream that are
+     * not stale, and each `upended` one records a `decision_stale` event for
+     * every live follower of the decision, in the same transaction
+     * (evidence-pointers-jira 0003); the cursor is the last change's.
+     */
     writeSessionCheck(
       key: IdempotencyKey,
       entry: SessionEntry<CheckEntryInput>
@@ -221,6 +235,43 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /**
+     * The evidence of a turn of an ordinary session, written by the Agent
+     * Manager in its name, to the workstream the session is in now (0002).
+     * Its turn is the session's, not after the stamp's, and its decisions
+     * are the session's in that workstream, written by that turn.
+     */
+    writeSessionEvidence(
+      key: IdempotencyKey,
+      entry: SessionEntry<EvidenceEntryInput>
+    ): Effect.Effect<
+      WrittenEntry,
+      | CheckerWriteForbidden
+      | SessionNotAttached
+      | NotSessionWorkstream
+      | NotSessionTurn
+      | InvalidDecisionReference
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /**
+     * An outside action of an ordinary session's agent, written by the Agent
+     * Manager in its name, as `writeSessionEvidence` is (0004). The session
+     * follows the item it links in the same transaction, unless it closed;
+     * the cursor is that subscription's when it is new.
+     */
+    writeSessionPointer(
+      key: IdempotencyKey,
+      entry: SessionEntry<PointerEntryInput>
+    ): Effect.Effect<
+      WrittenEntry,
+      | CheckerWriteForbidden
+      | SessionNotAttached
+      | NotSessionWorkstream
+      | NotSessionTurn
       | IdempotencyKeyReused
       | StoreError
     >
@@ -498,11 +549,15 @@ export class WorkstreamStore extends Context.Service<
         return { attachment, cursor }
       })
 
-      // A decision of this workstream, already in the log, for each id.
+      // A decision of this workstream, already in the log, for each id; with
+      // `within`, one its session wrote by that turn, or the problem given.
       const checkReferences = Effect.fnUntraced(function* (
         workstreamId: WorkstreamId,
         entryIds: ReadonlyArray<EntryId>,
-        checkedTurn?: EntrySession
+        within?: {
+          readonly turn: EntrySession
+          readonly problem: "outside_checked_turn" | "outside_turn"
+        }
       ) {
         const [first, ...rest] = entryIds
         if (first === undefined) return
@@ -516,10 +571,10 @@ export class WorkstreamStore extends Context.Service<
                 ? "not_a_decision"
                 : row.workstreamId !== workstreamId
                   ? "other_workstream"
-                  : checkedTurn !== undefined &&
-                      (row.entry.session?.id !== checkedTurn.id ||
-                        row.entry.session.turn > checkedTurn.turn)
-                    ? "outside_checked_turn"
+                  : within !== undefined &&
+                      (row.entry.session?.id !== within.turn.id ||
+                        row.entry.session.turn > within.turn.turn)
+                    ? within.problem
                     : undefined
           if (problem !== undefined) {
             return yield* new InvalidDecisionReference({ entryId, problem })
@@ -527,11 +582,35 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
+      // A stale verdict names an approved decision that is not stale yet,
+      // as the log has it now, in this write's transaction (0003).
+      const checkVerdicts = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        verdicts: ReadonlyArray<{ readonly decisionId: EntryId }>
+      ) {
+        if (verdicts.length === 0) return
+        yield* checkReferences(
+          workstreamId,
+          verdicts.map(({ decisionId }) => decisionId)
+        )
+        const rows = yield* findEntries(workstreamId)
+        const entries = (yield* readableRows("Entry", EntryRow)(rows)).map(({ entry }) => entry)
+        const states = deriveDecisionStates(entries)
+        for (const { decisionId: entryId } of verdicts) {
+          const status = states.get(entryId)?.status
+          if (status === "approved") continue
+          return yield* new InvalidDecisionReference({
+            entryId,
+            problem: status === "stale" ? "stale" : "not_approved"
+          })
+        }
+      })
+
       const appendEntry = Effect.fnUntraced(function* (entry: {
         readonly workstreamId: WorkstreamId
         readonly author: Author
         readonly session?: EntrySessionStamp
-        readonly body: PersonEntryInput | AgentEntryInput | CheckEntryInput
+        readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
       }) {
         const { body } = entry
         if (body.type === "decision") {
@@ -545,8 +624,15 @@ export class WorkstreamStore extends Context.Service<
           yield* checkReferences(
             entry.workstreamId,
             body.results.map(({ decisionId }) => decisionId),
-            body.checkedTurn
+            { turn: body.checkedTurn, problem: "outside_checked_turn" }
           )
+          yield* checkVerdicts(entry.workstreamId, body.stale ?? [])
+        }
+        if (body.type === "evidence") {
+          yield* checkReferences(entry.workstreamId, body.decisions, {
+            turn: body.turn,
+            problem: "outside_turn"
+          })
         }
         const now = yield* Clock.currentTimeMillis
         const written: Entry = {
@@ -568,6 +654,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
+        yield* events.keepLinks(stored.id, stored.body)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -802,6 +889,39 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
 
+      // Each decision the check found upended goes stale: every live follower
+      // is told (0003), the session whose turn upended it included. The
+      // cursor of the last event, or none.
+      const tellStale = Effect.fnUntraced(function* ({
+        id,
+        workstreamId,
+        author,
+        body,
+        createdAt
+      }: Entry) {
+        if (body.type !== "check") return undefined
+        let last: number | undefined
+        for (const { decisionId, verdict, reason } of body.stale ?? []) {
+          if (verdict !== "upended") continue
+          const cursor = yield* events.notify(
+            decisionTargetKey(decisionId),
+            () => ({
+              type: "decision_stale",
+              workstreamId,
+              decisionId,
+              author,
+              checkId: id,
+              turn: body.checkedTurn,
+              reason
+            }),
+            createdAt,
+            id
+          )
+          if (cursor !== undefined) last = cursor
+        }
+        return last
+      })
+
       const writeSessionCheck = (key: IdempotencyKey, entry: SessionEntry<CheckEntryInput>) =>
         keyed(
           "WriteSessionCheck",
@@ -813,9 +933,71 @@ export class WorkstreamStore extends Context.Service<
               return yield* new SessionNotChecker({ sessionId: session.id })
             }
             yield* requireSessionWorkstream(session.id, workstreamId)
-            return yield* appendEntry(authored(entry))
+            const written = yield* appendEntry(authored(entry))
+            const last = yield* tellStale(written.entry)
+            return last === undefined ? written : { ...written, cursor: last }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))
+
+      // What the Agent Manager writes of a session's turn names that turn:
+      // the session's own, and not one after the turn it is written in.
+      const requireSessionTurn = Effect.fnUntraced(function* (
+        session: EntrySessionStamp,
+        turn: EntrySession
+      ) {
+        if (turn.id !== session.id || turn.turn > session.turn) {
+          return yield* new NotSessionTurn({ sessionId: session.id, turn })
+        }
+      })
+
+      // An ordinary session's own record, in the workstream it is in now.
+      const requireManagerWrite = Effect.fnUntraced(function* (
+        entry: SessionEntry<EvidenceEntryInput | PointerEntryInput>
+      ) {
+        yield* requireOrdinarySession(entry.session.id)
+        yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
+        yield* requireSessionTurn(entry.session, entry.body.turn)
+      })
+
+      const writeSessionEvidence = (key: IdempotencyKey, entry: SessionEntry<EvidenceEntryInput>) =>
+        keyed(
+          "WriteSessionEvidence",
+          WrittenEntry,
+          { scope: { session: entry.session.id }, key },
+          Effect.gen(function* () {
+            yield* requireManagerWrite(entry)
+            return yield* appendEntry(authored(entry))
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEvidence")))
+
+      const writeSessionPointer = (key: IdempotencyKey, entry: SessionEntry<PointerEntryInput>) =>
+        keyed(
+          "WriteSessionPointer",
+          WrittenEntry,
+          { scope: { session: entry.session.id }, key },
+          Effect.gen(function* () {
+            yield* requireManagerWrite(entry)
+            // A pointer names no decision.
+            const written = yield* appendEntry(authored(entry)).pipe(
+              Effect.catchTag("InvalidDecisionReference", Effect.die)
+            )
+            // A closed session follows nothing again (events-integrations 0007).
+            if (yield* events.isClosed(entry.session.id)) return written
+            const item = forgeItemRefOf(entry.body.link.target)
+            // The input's schema takes only a forge item's address.
+            if (item === undefined)
+              return yield* Effect.die(new Error("Not a forge item's address"))
+            // The session follows what it acted on (0004), from its workstream.
+            const followed = yield* events.subscribe(
+              entry.session.id,
+              { type: "forge_item", workstreamId: written.entry.workstreamId, item },
+              written.entry.author,
+              written.entry.createdAt
+            )
+            // Followed already: the entry is the last change.
+            return { ...written, cursor: Math.max(written.cursor, followed.cursor) }
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionPointer")))
 
       const attachSession = (
         idempotency: Idempotency,
@@ -931,6 +1113,8 @@ export class WorkstreamStore extends Context.Service<
         writeEntry,
         writeSessionEntry,
         writeSessionCheck,
+        writeSessionEvidence,
+        writeSessionPointer,
         attachSession,
         detachSession,
         createSessionWorkstream,

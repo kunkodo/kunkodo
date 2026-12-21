@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import { EntrySession } from "./Workstream.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -17,8 +18,11 @@ export class InvalidDecisionSourceTrust extends Schema.TaggedError<
 >()("InvalidDecisionSourceTrust", { message: Schema.String }) {}
 
 /**
- * A reference in a review, supersede or check is not a decision of the same
- * workstream that is already in the log.
+ * A reference in a review, supersede, check or evidence is not a decision of
+ * the same workstream that is already in the log, or not one it may name:
+ * a check's result names one outside the checked session or turn, evidence
+ * one outside its session or turn (`outside_turn`), and a stale verdict one
+ * that is not approved (`not_approved`) or already stale (`stale`).
  */
 export class InvalidDecisionReference extends Schema.TaggedError<
   InvalidDecisionReference,
@@ -29,9 +33,22 @@ export class InvalidDecisionReference extends Schema.TaggedError<
     "missing",
     "not_a_decision",
     "other_workstream",
-    "outside_checked_turn"
+    "outside_checked_turn",
+    "outside_turn",
+    "not_approved",
+    "stale"
   ])
 }) {}
+
+/**
+ * Evidence or a pointer names the turn of another session than the one that
+ * writes it, or a turn after the one it is written in
+ * (evidence-pointers-jira 0002, 0004). Nothing was written.
+ */
+export class NotSessionTurn extends Schema.TaggedError<
+  NotSessionTurn,
+  { readonly brand: unique symbol }
+>()("NotSessionTurn", { sessionId: SessionId, turn: EntrySession }) {}
 
 /** The Agent Manager has not declared this session a checker. */
 export class SessionNotChecker extends Schema.TaggedError<

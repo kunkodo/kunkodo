@@ -4,6 +4,7 @@ import {
   EntryId,
   forgeItemRefOf,
   maxTextLength,
+  SessionId,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -42,6 +43,22 @@ describe("An event's element", () => {
     assert.strictEqual(
       eventPrompt(superseded),
       `<kunkodo-event kind="decision_superseded" workstream="${workstreamId}" decision="${decisionId}" author="Ana" superseded-by="${newDecisionId}">\n\nUse Postgres.\n\n</kunkodo-event>`
+    )
+  })
+
+  it("names the check and the turn that upended a stale decision", () => {
+    const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-0000000000d1")
+    assert.strictEqual(
+      eventPrompt({
+        type: "decision_stale",
+        workstreamId,
+        decisionId,
+        author: { type: "agent", name: "Codex" },
+        checkId: newDecisionId,
+        turn: { id: sessionId, turn: 4 },
+        reason: "The turn moved the store to <Postgres>."
+      }),
+      `<kunkodo-event kind="decision_stale" workstream="${workstreamId}" decision="${decisionId}" author="Codex" check="${newDecisionId}" session="${sessionId}" turn="4">\n\nThe turn moved the store to &lt;Postgres&gt;.\n\n</kunkodo-event>`
     )
   })
 

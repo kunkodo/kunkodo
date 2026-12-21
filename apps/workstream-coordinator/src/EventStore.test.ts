@@ -6,8 +6,10 @@ import {
   EventId,
   forgeItemRefOf,
   makeLink,
+  type PointerEntryInput,
   type SessionId,
   SubscriptionId,
+  ToolCallId,
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Exit, Fiber, Stream } from "effect"
@@ -980,6 +982,148 @@ for (const [name, client] of dialects) {
         assert.isTrue(Exit.isFailure(exit))
         assert.strictEqual((yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor, head)
         assert.strictEqual((yield* store.listEntries(workstreamId)).length, 1)
+      })
+    )
+
+    it.effect(
+      "tells every follower of a decision a check upended, in the check's transaction",
+      () =>
+        Effect.gen(function* () {
+          const { store, sessionId, workstreamId, decision } = yield* setup
+          const events = yield* EventStore
+          // The session's own decision, which the engineer approved.
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { type: "review", verdict: "approve", targets: [decision.id], text: "" }
+          })
+          const other = newSessionId()
+          const gone = newSessionId()
+          const checker = newSessionId()
+          for (const follower of [other, gone]) {
+            yield* store.attachSession(fresh(), follower, workstreamId)
+            yield* events.subscribe(fresh(), {
+              sessionId: follower,
+              target: { type: "decision", workstreamId, decisionId: decision.id },
+              createdBy: engineer
+            })
+          }
+          yield* events.endSessionSubscriptions(key(), gone)
+          yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+          const check = (verdict: "holds" | "upended", turn: number) =>
+            store.writeSessionCheck(key(), {
+              session: { id: checker, turn: 1 },
+              agent: "Codex",
+              workstreamId,
+              body: {
+                type: "check",
+                checkedTurn: { id: sessionId, turn },
+                results: [],
+                stale: [{ decisionId: decision.id, verdict, reason: "It moved to Postgres." }],
+                undeclared: ""
+              }
+            })
+          const head = yield* headOfLog
+          const held = yield* check("holds", 2)
+          assert.strictEqual(held.cursor, head + 1)
+          assert.deepStrictEqual(yield* eventsAfter(head), [])
+
+          const upended = yield* check("upended", 3)
+          const changes = yield* changesAfter(held.cursor)
+          assert.deepStrictEqual(types(changes), ["entry", "event", "event"])
+          assert.strictEqual(upended.cursor, held.cursor + 3)
+          const records = changes.flatMap((change) =>
+            change.type === "event" ? [change.record] : []
+          )
+          // The session whose turn upended it, and the other follower; never
+          // one that closed.
+          assert.deepStrictEqual(
+            records.map(({ sessionId: told }) => told),
+            [sessionId, other]
+          )
+          for (const record of records) {
+            assert.strictEqual(record.sourceEntryId, upended.entry.id)
+            assert.deepStrictEqual(record.delivery, { type: "pending" })
+            assert.deepStrictEqual(record.event, {
+              type: "decision_stale",
+              workstreamId,
+              decisionId: decision.id,
+              author: { type: "agent", name: "Codex" },
+              checkId: upended.entry.id,
+              turn: { id: sessionId, turn: 3 },
+              reason: "It moved to Postgres."
+            })
+          }
+        })
+    )
+
+    it.effect("has a session follow what its pointer links, unless it closed", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const pointer = (
+          session: SessionId,
+          target: string,
+          action: PointerEntryInput["action"] = "commented"
+        ) =>
+          store.writeSessionPointer(key(), {
+            session: { id: session, turn: 2 },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              type: "pointer",
+              turn: { id: session, turn: 2 },
+              action,
+              link: makeLink({ target }),
+              toolCallId: ToolCallId.make("call_3")
+            }
+          })
+        const head = yield* headOfLog
+        const opened = yield* pointer(sessionId, pullRequest, "pull_request_opened")
+        const changes = yield* changesAfter(head)
+        assert.deepStrictEqual(types(changes), ["entry", "subscription"])
+        assert.strictEqual(opened.cursor, head + 2)
+        // After its own decision, which it follows from the setup.
+        const [, following] = yield* events.listSubscriptions(sessionId)
+        assert.deepInclude(following, {
+          target: { type: "forge_item", workstreamId, item },
+          createdBy: claude
+        })
+        assert.deepInclude(opened.entry.body, {
+          type: "pointer",
+          action: "pull_request_opened",
+          link: {
+            kind: "pull-request",
+            target: pullRequest,
+            forge: { provider: "github", repo: "kunkodo/kunkodo", number: 8 }
+          }
+        })
+        // Followed already: the entry is the last change.
+        const commented = yield* pointer(sessionId, `${pullRequest}#issuecomment-1`)
+        assert.strictEqual(commented.cursor, opened.cursor + 1)
+        assert.strictEqual((yield* events.listSubscriptions(sessionId)).length, 2)
+
+        // A closed session's pointer is kept, and follows nothing.
+        const closed = newSessionId()
+        yield* store.attachSession(fresh(), closed, workstreamId)
+        yield* events.endSessionSubscriptions(key(), closed)
+        const late = yield* pointer(closed, issueAt(7), "issue_opened")
+        assert.deepStrictEqual(types(yield* changesAfter(late.cursor - 1)), ["entry"])
+        assert.deepStrictEqual(yield* events.listSubscriptions(closed), [])
+
+        // Never a checker's.
+        const checker = newSessionId()
+        yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+        assert.deepInclude(yield* Effect.flip(pointer(checker, issueAt(8))), {
+          _tag: "CheckerWriteForbidden"
+        })
+
+        // Each pointer's item is polled, followed or not.
+        yield* events.unsubscribe(fresh(), following!.id)
+        assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
+          issueAt(7),
+          pullRequest
+        ])
       })
     )
 

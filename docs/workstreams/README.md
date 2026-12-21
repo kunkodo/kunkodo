@@ -67,12 +67,19 @@ the rules of workstream-coordinator-core 0011 (`deriveDecisionStates` in
   status as it is. Reviews by anyone else count for nothing.
 - A later decision that lists it in `supersedes` makes it `superseded`, for
   good: no review changes that, whoever wrote the later decision.
+- A check whose stale verdict on it is `upended` makes an `approved` decision
+  `stale`: a later turn upended it after its latest approval
+  (evidence-pointers-jira 0003). It does nothing to a decision in any other
+  status, so superseded and disputed take precedence. A person's approve makes
+  it `approved` again, and their dispute or supersede replaces it. To an agent
+  superseding it, a stale decision counts as approved.
 - **superseded_by** is the reverse of `supersedes`.
 - **needs_review** is open while the decision has a reason for review that no
   person has acted on since (written it, reviewed it with any verdict, or
   superseded it). The reasons are the agent's own flag, an agent's decision
-  superseding one that was approved, and a check that does not corroborate the
-  decision (decision-review 0004 and 0010). A check after a person's review
-  opens it again.
+  superseding one that was approved, a check that does not corroborate the
+  decision (decision-review 0004 and 0010), a turn that held an event from an
+  unvouched author (events-integrations 0005), and a check that found it upended
+  (`stale`). A check after a person's review opens it again.
 - References to entries that are not earlier decisions, and entries of a kind
   this build does not know, are skipped.

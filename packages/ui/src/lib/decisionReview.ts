@@ -71,6 +71,18 @@ export const reasonText = (
       return {
         text: "It was written in a turn that held an event from someone the forge does not vouch for."
       }
+    case "stale": {
+      const check = find(reason.checkId)
+      const verdict =
+        check?.body.type === "check"
+          ? check.body.stale?.find((candidate) => candidate.decisionId === decisionId)
+          : undefined
+      return {
+        text: "The checker found that a later turn upended it.",
+        source: { id: reason.checkId, name: "the check" },
+        ...(verdict === undefined ? {} : { detail: verdict.reason })
+      }
+    }
   }
 }
 

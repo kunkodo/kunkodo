@@ -3,8 +3,6 @@ import {
   ChangeCursor,
   CheckerSubscriptionForbidden,
   type DeliveryOutcome,
-  deriveDecisionStates,
-  Entry,
   EventDeliveryConflict,
   type EventEnvelope,
   type EventId,
@@ -54,8 +52,6 @@ export const EndedSubscriptions = Schema.Struct({
   cursor: Schema.NullOr(ChangeCursor)
 })
 export type EndedSubscriptions = typeof EndedSubscriptions.Type
-
-const DecisionRow = Schema.Struct({ id: Schema.String, entry: Schema.fromJsonString(Entry) })
 
 /** A reading kept: the item's metadata, its new version, and the last change, if any. */
 const KeptReading = Schema.Struct({
@@ -171,8 +167,9 @@ export class EventStore extends Context.Service<
     >
     /**
      * The addresses of the forge items worth polling (0004): those a live
-     * subscription follows, and those linked from a decision that is not
-     * superseded (`deriveDecisionStates`), each once, in no set order.
+     * subscription follows, those linked from a decision that is not
+     * superseded, and those a pointer links (evidence-pointers-jira 0004),
+     * each once, in no set order.
      */
     readonly followedForgeItems: Effect.Effect<ReadonlyArray<string>, StoreError>
   }
@@ -522,21 +519,11 @@ export class EventStore extends Context.Service<
         Effect.catchTags(storeFailures("EventStore.readForgeItem"))
       )
 
+      // The items kept with each entry's write (`keepLinks`): no entry is
+      // decoded.
       const followedForgeItems = Effect.gen(function* () {
         const followed = new Set(yield* rows.findFollowedItemUrls)
-        const decisions = yield* readableRows("Entry", DecisionRow)(yield* rows.findDecisionRows)
-        const entries = decisions.map(({ entry }) => entry)
-        const states = deriveDecisionStates(entries)
-        for (const entry of entries) {
-          if (entry.body.type !== "decision") continue
-          if (states.get(entry.id)?.status === "superseded") continue
-          for (const link of entry.body.links) {
-            // Only a link the Coordinator recognised as a forge item.
-            if (link.forge === undefined) continue
-            const item = forgeItemRefOf(link.target)
-            if (item !== undefined) followed.add(item.url)
-          }
-        }
+        for (const url of yield* rows.findLinkedItemUrls) followed.add(url)
         return [...followed]
       }).pipe(
         Effect.catchTags(storeFailures("EventStore.followedForgeItems")),

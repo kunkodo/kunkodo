@@ -14,6 +14,7 @@ import {
 import { EntryId, WorkstreamId } from "./Ids.ts"
 import {
   Author,
+  EntrySession,
   ForgeProvider,
   Markdown,
   maxLinkTargetLength,
@@ -31,7 +32,7 @@ import {
 const decisionFields = {
   workstreamId: WorkstreamId,
   decisionId: EntryId,
-  /** Who disputed or superseded it. */
+  /** Who disputed or superseded it, or the checker that found it upended. */
   author: Author
 }
 
@@ -49,6 +50,21 @@ const DecisionSuperseded = Schema.Struct({
   newDecisionId: EntryId,
   choice: NonEmptyMarkdown
 })
+
+/**
+ * A check found that a later turn upended the approved decision, which is now
+ * stale (evidence-pointers-jira 0003). `author` is the checker's agent,
+ * `checkId` its check, `turn` the turn that upended it and `reason` the
+ * checker's.
+ */
+const DecisionStale = Schema.Struct({
+  type: Schema.Literal("decision_stale"),
+  ...decisionFields,
+  checkId: EntryId,
+  turn: EntrySession,
+  reason: NonEmptyMarkdown
+})
+export type DecisionStale = typeof DecisionStale.Type
 
 /** What happened to a decision: a person disputed or superseded it. */
 export const DecisionEvent = Schema.Union([DecisionDisputed, DecisionSuperseded])
@@ -121,10 +137,20 @@ export const ForgeEvent = Schema.Union(writtenForge)
 export type ForgeEvent = typeof ForgeEvent.Type
 
 /** Every event the Coordinator records: closed. */
-export const KnownAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...writtenForge])
+export const KnownAgentEvent = Schema.Union([
+  DecisionDisputed,
+  DecisionSuperseded,
+  DecisionStale,
+  ...writtenForge
+])
 export type KnownAgentEvent = typeof KnownAgentEvent.Type
 
-const ReadAgentEvent = Schema.Union([DecisionDisputed, DecisionSuperseded, ...readForge])
+const ReadAgentEvent = Schema.Union([
+  DecisionDisputed,
+  DecisionSuperseded,
+  DecisionStale,
+  ...readForge
+])
 
 /** An event as it is read. Open: one that a later version adds decodes to `unknown`. */
 export const AgentEvent = Schema.Union([

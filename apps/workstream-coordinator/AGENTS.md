@@ -82,6 +82,21 @@ both groups. An authenticated client can ask the process to stop with
   `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
   desktop end-to-end suite runs the built Coordinator against a loopback fake
   for both providers.
+- **Evidence, stale and pointers** (evidence-pointers-jira 0002–0004).
+  `WriteSessionEvidence` and `WriteSessionPointer` take what the Agent Manager
+  records of an ordinary session's turn, never a checker's: its turn must be the
+  session's own and not after the stamp's (`NotSessionTurn`), and evidence names
+  the session's decisions in that workstream through that turn (`outside_turn`).
+  A pointer has the session follow its item in the same transaction, unless the
+  session closed. A check's stale verdicts name approved decisions that are not
+  stale (`not_approved`, `stale`), read from the workstream's entries in the
+  write's transaction; each `upended` one records a `decision_stale` event for
+  every live follower of the decision.
+- **What is polled is kept with the write** (migration `0005_linked_items`). The
+  forge items a decision or a pointer links go into `linked_items`, and the
+  decisions a later one supersedes into `superseded_decisions`, in the entry's
+  transaction (`keepLinks`), so `followedForgeItems` reads them without decoding
+  any entry. The migration fills them in for the decisions before it.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
@@ -92,7 +107,9 @@ both groups. An authenticated client can ask the process to stop with
   externally informed decisions, and adds a review's `seenThrough`
   (decision-review). 0.6.0 adds subscriptions, events and their delivery, forge
   items' metadata, `tellAgent`, a session's `unvouchedEvent` stamp and the
-  integrations calls (events-integrations).
+  integrations calls (events-integrations). 0.7.0 is raised once for epic 5b
+  (evidence-pointers-jira): evidence and pointer entries and their calls, stale
+  verdicts and the `decision_stale` event.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

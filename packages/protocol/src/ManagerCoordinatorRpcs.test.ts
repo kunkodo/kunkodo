@@ -20,7 +20,9 @@ describe("ManagerCoordinatorRpcs", () => {
       "Subscribe",
       "Unsubscribe",
       "WriteSessionCheck",
-      "WriteSessionEntry"
+      "WriteSessionEntry",
+      "WriteSessionEvidence",
+      "WriteSessionPointer"
     ])
     // The Agent Manager reads every session's events, and delivers its own.
     assert.deepStrictEqual(

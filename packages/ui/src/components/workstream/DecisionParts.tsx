@@ -27,7 +27,8 @@ const statusStyle: Record<DecisionState["status"], string> = {
   declared: "border-border text-muted-foreground",
   approved: "border-emerald-600/40 text-emerald-800 dark:text-emerald-400",
   disputed: "border-destructive/50 text-destructive",
-  superseded: "border-border text-muted-foreground"
+  superseded: "border-border text-muted-foreground",
+  stale: "border-amber-500/50 text-amber-800 dark:text-amber-400"
 }
 
 /** A decision's derived status (wcc 0011). */

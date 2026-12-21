@@ -9,7 +9,7 @@ import {
   PromptOrigin
 } from "./AgentEvent.ts"
 import { forgeItemRefOf } from "./Forge.ts"
-import { EntryId, UserMessageId, WorkstreamId } from "./Ids.ts"
+import { EntryId, SessionId, UserMessageId, WorkstreamId } from "./Ids.ts"
 import { SessionUpdate } from "./SessionUpdate.ts"
 
 const workstreamId = WorkstreamId.make("01a27717-87aa-78f6-b04f-0728457e899e")
@@ -42,6 +42,27 @@ describe("Events for an agent", () => {
       yield* assertRejected(DecisionEvent, { ...superseded, choice: "" })
       yield* assertRejected(DecisionEvent, { ...disputed, reason: "x".repeat(100_001) })
       yield* assertRejected(DecisionEvent, { ...disputed, type: "decision_flagged" })
+    })
+  )
+
+  it.effect("round-trip a stale decision's event, written closed and read open", () =>
+    Effect.gen(function* () {
+      const stale = {
+        type: "decision_stale",
+        workstreamId,
+        decisionId,
+        author: { type: "agent", name: "Claude" },
+        checkId: newDecisionId,
+        turn: { id: SessionId.make("01a27717-87aa-71ce-9bc3-15f47b72d674"), turn: 4 },
+        reason: "The turn moved the store to Postgres."
+      } as const
+      yield* assertRoundTrip(KnownAgentEvent, stale)
+      yield* assertRoundTrip(AgentEvent, stale)
+      yield* assertRoundTrip(PromptOrigin, { type: "event", event: stale })
+      yield* assertRejected(KnownAgentEvent, { ...stale, reason: "" })
+      yield* assertRejected(KnownAgentEvent, { ...stale, turn: { ...stale.turn, turn: 0 } })
+      // Not one a person's review records.
+      yield* assertRejected(DecisionEvent, stale)
     })
   )
 

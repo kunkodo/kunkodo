@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
+import { makeLink, ProjectId, ToolCallId } from "@kunkodo/protocol"
 import { Duration, Effect, FileSystem, Layer, Redacted, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import { TestClock } from "effect/testing"
@@ -218,6 +219,95 @@ describe("Coordinator RPC handlers", () => {
         page.changes.map(({ change }) => change),
         [{ type: "entry", entry: check.entry }]
       )
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("writes a session's evidence and pointers on the manager group", () =>
+    Effect.gen(function* () {
+      const { client, manager } = yield* clients
+      const sessionId = newSessionId()
+      const { workstream } = yield* manager.CreateSessionWorkstream({
+        sessionId,
+        title: "Workstream",
+        idempotencyKey: "start"
+      })
+      const workstreamId = workstream.id
+      const session = { id: sessionId, turn: 1 }
+      const decision = yield* manager.WriteSessionEntry({
+        session,
+        agent: "Codex",
+        workstreamId,
+        entry: {
+          type: "decision",
+          choice: "Index the log by cursor.",
+          optionsRejected: "",
+          rationale: "The feed reads the log in cursor order.",
+          authority: "own-call",
+          needsReview: false,
+          supersedes: [],
+          links: []
+        },
+        idempotencyKey: "decision"
+      })
+      const evidenceInput = {
+        type: "evidence",
+        turn: session,
+        decisions: [decision.entry.id],
+        project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
+        commits: [],
+        files: [],
+        diff: "",
+        cut: false,
+        tests: [{ command: "pnpm test", result: "failed", toolCallId: ToolCallId.make("c1") }],
+        span: { fromCursor: 1, toCursor: 4 },
+        late: false
+      } as const
+      const evidence = yield* manager.WriteSessionEvidence({
+        session,
+        agent: "Codex",
+        workstreamId,
+        entry: evidenceInput,
+        idempotencyKey: "evidence"
+      })
+      const pointer = yield* manager.WriteSessionPointer({
+        session,
+        agent: "Codex",
+        workstreamId,
+        entry: {
+          type: "pointer",
+          turn: session,
+          action: "pull_request_opened",
+          // As the Agent Manager makes it: this test's transport does not
+          // encode it, so the Coordinator does not read the item again.
+          link: makeLink({ target: "https://github.com/a/b/pull/2" }),
+          toolCallId: ToolCallId.make("c2")
+        },
+        idempotencyKey: "pointer"
+      })
+      assert.deepInclude(pointer.entry.body, {
+        link: {
+          kind: "pull-request",
+          target: "https://github.com/a/b/pull/2",
+          forge: { provider: "github", repo: "a/b", number: 2 }
+        }
+      })
+      const { entries } = yield* client.ListEntries({ workstreamId })
+      assert.deepStrictEqual(entries, [decision.entry, evidence.entry, pointer.entry])
+      const { subscriptions } = yield* manager.ListSubscriptions({ sessionId })
+      assert.deepStrictEqual(
+        subscriptions.map(({ target }) => target.type),
+        ["decision", "forge_item"]
+      )
+      const wrongTurn = yield* manager
+        .WriteSessionEvidence({
+          session,
+          agent: "Codex",
+          workstreamId,
+          entry: { ...evidenceInput, turn: { id: sessionId, turn: 2 } },
+          idempotencyKey: "later"
+        })
+        .pipe(Effect.flip)
+      assert.deepInclude(wrongTurn, { _tag: "NotSessionTurn", sessionId })
     }).pipe(Effect.provide(handlers))
   )
 

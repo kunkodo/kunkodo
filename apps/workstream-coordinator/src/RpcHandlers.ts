@@ -104,6 +104,10 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         store.writeSessionEntry(idempotencyKey, { session, agent, workstreamId, body: entry }),
       WriteSessionCheck: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
         store.writeSessionCheck(idempotencyKey, { session, agent, workstreamId, body: entry }),
+      WriteSessionEvidence: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
+        store.writeSessionEvidence(idempotencyKey, { session, agent, workstreamId, body: entry }),
+      WriteSessionPointer: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
+        store.writeSessionPointer(idempotencyKey, { session, agent, workstreamId, body: entry }),
       CreateSessionWorkstream: ({ sessionId, idempotencyKey, ...input }) =>
         store.createSessionWorkstream(idempotencyKey, sessionId, input),
       AttachStartedSession: ({ sessionId, workstreamId, role, idempotencyKey }) =>

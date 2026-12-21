@@ -17,6 +17,22 @@ export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): st
       event.type === "decision_disputed" ? event.reason : event.choice
     )
   }
+  // The checker found that a turn upended it (evidence-pointers-jira 0003):
+  // its check, the turn, and the checker's reason.
+  if (event.type === "decision_stale") {
+    return element(
+      "kunkodo-event",
+      {
+        ...base,
+        decision: event.decisionId,
+        author: event.author.name,
+        check: event.checkId,
+        session: event.turn.id,
+        turn: String(event.turn.turn)
+      },
+      event.reason
+    )
+  }
 
   const attributes = {
     ...base,

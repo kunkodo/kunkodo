@@ -141,4 +141,19 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   streams the pending events from a cursor (`Events`). An entry's `session` may
   carry the Agent Manager's `unvouchedEvent` stamp, which raises the
   `unvouched_event` review reason (0005).
+- **Evidence, stale and pointers** (`Workstream.ts`, `DecisionStatus.ts`;
+  evidence-pointers-jira 0002–0004): an `evidence` entry is what the Agent
+  Manager saw a turn that wrote decisions do (its commits, files with their
+  hunks, capped patch, test runs and transcript span), a `pointer` entry an
+  outside action of the agent's and the forge item it was on. Both are written
+  closed by the Agent Manager in the session's name (`EvidenceEntryInput`,
+  `PointerEntryInput`, `WriteSessionEvidence`, `WriteSessionPointer`) and read
+  open. Every list and text of evidence is bounded so that the largest still
+  fits one change (`ChangeLog.test.ts` in the Coordinator); what was left out
+  sets `cut`. A pointer's item is read from its target, as any link's is, so a
+  writer may leave `forge` out. A check may carry `stale` verdicts on approved
+  decisions; an `upended` one makes the decision `stale` in
+  `deriveDecisionStates`, with the review reason `stale`, and records a
+  `decision_stale` event for its followers. A check from before verdicts has no
+  `stale`.
 - **Tests:** each schema round-trips through JSON.

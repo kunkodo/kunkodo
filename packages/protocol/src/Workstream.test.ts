@@ -12,8 +12,16 @@ import {
   CoordinatorIdempotencyKey,
   Entry,
   EntryId,
+  EvidenceEntryInput,
+  maxEvidenceDiffLength,
+  maxEvidenceFileHunks,
+  maxEvidenceFiles,
+  maxEvidencePathLength,
   PersonEntryInput,
+  PointerEntryInput,
+  ProjectId,
   SessionId,
+  ToolCallId,
   Workstream,
   WorkstreamId
 } from "./index.ts"
@@ -67,6 +75,61 @@ const check = {
   results: [{ decisionId: otherId, result: "unsupported", reason: "No test ran." }],
   undeclared: "A dependency was added."
 } as const
+
+const evidence = {
+  type: "evidence",
+  turn: { id: sessionId, turn: 3 },
+  decisions: [otherId],
+  project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
+  commits: [{ sha: "a".repeat(40), subject: "Add the store" }],
+  files: [
+    {
+      path: "src/Store.ts",
+      status: "modified",
+      added: 3,
+      removed: 1,
+      hunks: [{ oldStart: 10, oldLines: 2, newStart: 10, newLines: 4 }]
+    },
+    {
+      path: "src/New.ts",
+      previousPath: "src/Old.ts",
+      status: "renamed",
+      added: 0,
+      removed: 0,
+      hunks: []
+    },
+    { path: "logo.png", status: "added", added: 0, removed: 0, binary: true, hunks: [] }
+  ],
+  diff: "diff --git a/src/Store.ts b/src/Store.ts\n",
+  cut: false,
+  tests: [
+    { command: "pnpm test", result: "passed", toolCallId: ToolCallId.make("call_1") },
+    { command: "pytest -x", result: "unknown", toolCallId: ToolCallId.make("toolu_2") }
+  ],
+  span: { fromCursor: 10, toCursor: 42 },
+  late: false
+} as const
+
+const pointer = {
+  type: "pointer",
+  turn: { id: sessionId, turn: 3 },
+  action: "pull_request_opened",
+  link: {
+    kind: "pull-request",
+    target: "https://github.com/kunkodo/kunkodo/pull/10",
+    forge: { provider: "github", repo: "kunkodo/kunkodo", number: 10 }
+  },
+  toolCallId: ToolCallId.make("call_7")
+} as const
+
+const writePointer = (action: string, kind: string | undefined, target: string) =>
+  Schema.decodeUnknownEffect(PointerEntryInput)({
+    ...pointer,
+    action,
+    link: { ...(kind === undefined ? {} : { kind }), target }
+  })
+
+const many = <T>(count: number, item: T) => Array.from({ length: count }, () => item)
 
 describe("Workstream schemas", () => {
   it.effect("round-trip workstreams, every kind of entry, and changes", () =>
@@ -373,6 +436,133 @@ describe("Workstream schemas", () => {
       const encoded = yield* Schema.encodeEffect(Entry)({ ...entry, body: check })
       const older = yield* Schema.decodeEffect(OlderEntry)(encoded)
       assert.deepStrictEqual(older.body, { type: "unknown", raw: check })
+    })
+  )
+
+  it.effect("reads stale verdicts openly, from a check that has them, and writes known ones", () =>
+    Effect.gen(function* () {
+      const verdicts = {
+        ...check,
+        results: [],
+        stale: [
+          { decisionId: entryId, verdict: "upended", reason: "The store moved to Postgres." },
+          { decisionId: otherId, verdict: "holds", reason: "A rename only." }
+        ]
+      } as const
+      yield* assertRoundTrip(Entry, { ...entry, body: verdicts })
+      yield* assertRoundTrip(CheckEntryInput, verdicts)
+      // A check from before verdicts has none, and is read as it was.
+      yield* assertRoundTrip(CheckEntryInput, check)
+      const later = { ...verdicts, stale: [{ ...verdicts.stale[0], verdict: "unclear" }] }
+      yield* assertRoundTrip(Entry, { ...entry, body: later })
+      yield* assertRejected(CheckEntryInput, later)
+      for (const stale of [
+        [verdicts.stale[0], verdicts.stale[0]],
+        [{ ...verdicts.stale[0], reason: "" }],
+        [{ ...verdicts.stale[0], reason: "x".repeat(501) }]
+      ]) {
+        yield* assertRejected(CheckEntryInput, { ...verdicts, stale })
+        yield* assertRejected(Entry, { ...entry, body: { ...verdicts, stale } })
+      }
+    })
+  )
+
+  it.effect("reads evidence and pointers openly and writes them only through their inputs", () =>
+    Effect.gen(function* () {
+      const byManager = { ...entry, author: { type: "agent", name: "Claude" } } as const
+      yield* assertRoundTrip(Entry, { ...byManager, body: evidence })
+      yield* assertRoundTrip(EvidenceEntryInput, evidence)
+      yield* assertRoundTrip(Entry, { ...byManager, body: pointer })
+      const { forge: _, ...written } = pointer.link
+      const decoded = yield* Schema.decodeUnknownEffect(PointerEntryInput)({
+        ...pointer,
+        link: written
+      })
+      // The forge item is read from the address, as any link's is, and a
+      // writer may leave it out.
+      assert.deepStrictEqual(decoded, pointer)
+      yield* Schema.encodeEffect(PointerEntryInput)({ ...pointer, link: written })
+      for (const input of [PersonEntryInput, AgentEntryInput, CheckEntryInput]) {
+        yield* assertRejected(input, evidence)
+        yield* assertRejected(input, { ...pointer, link: written })
+      }
+      // A later version's file change, test result and action are kept.
+      const later = {
+        ...evidence,
+        files: [{ ...evidence.files[0], status: "unmerged" }],
+        tests: [{ ...evidence.tests[0], result: "skipped" }]
+      }
+      yield* assertRoundTrip(Entry, { ...byManager, body: later })
+      yield* assertRejected(EvidenceEntryInput, later)
+      const merged = { ...pointer, action: "approved" }
+      yield* assertRoundTrip(Entry, { ...byManager, body: merged })
+      yield* assertRejected(PointerEntryInput, { ...merged, link: written })
+    })
+  )
+
+  it.effect("takes a pointer only to a forge item of a kind its action is taken on", () =>
+    Effect.gen(function* () {
+      const issue = "https://git.example.com/a/b/issues/4"
+      const commit = `https://github.com/a/b/commit/${"c".repeat(40)}`
+      const pull = "https://github.com/a/b/pull/2"
+      for (const [action, kind, target] of [
+        ["issue_opened", "issue", issue],
+        ["pushed", "commit", commit],
+        ["commented", "issue", issue],
+        ["commented", "commit", commit],
+        ["merged", "pull-request", pull]
+      ] as const) {
+        const { link } = yield* writePointer(action, kind, target)
+        assert.isDefined(link.forge)
+      }
+      for (const [action, kind, target] of [
+        ["pull_request_opened", "issue", issue],
+        ["merged", "commit", commit],
+        ["pushed", "pull-request", pull],
+        // Not an item the Coordinator recognises, whatever the kind says.
+        ["pull_request_opened", "pull-request", "https://github.com/a/b/pulls"],
+        ["commented", "url", "https://example.com/"],
+        ["commented", undefined, issue]
+      ] as const) {
+        yield* Effect.flip(writePointer(action, kind, target))
+      }
+    })
+  )
+
+  it.effect("bounds evidence everywhere and keeps its references distinct", () =>
+    Effect.gen(function* () {
+      const file = evidence.files[0]
+      const hunk = file.hunks[0]
+      const hunks = (count: number) => Array.from({ length: count }, () => hunk)
+      yield* assertRoundTrip(EvidenceEntryInput, {
+        ...evidence,
+        files: many(20, { ...file, hunks: hunks(maxEvidenceFileHunks) }),
+        diff: "x".repeat(maxEvidenceDiffLength),
+        cut: true
+      })
+      for (const body of [
+        { ...evidence, decisions: [] },
+        { ...evidence, decisions: [otherId, otherId] },
+        { ...evidence, turn: { id: sessionId, turn: 0 } },
+        { ...evidence, project: "not-a-project" },
+        { ...evidence, commits: [{ sha: "abc1234", subject: "Short sha" }] },
+        { ...evidence, commits: many(101, evidence.commits[0]) },
+        { ...evidence, files: many(maxEvidenceFiles + 1, file) },
+        { ...evidence, files: [{ ...file, path: "x".repeat(maxEvidencePathLength + 1) }] },
+        { ...evidence, files: [{ ...file, path: "" }] },
+        { ...evidence, files: [{ ...file, hunks: hunks(maxEvidenceFileHunks + 1) }] },
+        // 2,000 hunks in all.
+        { ...evidence, files: many(21, { ...file, hunks: hunks(maxEvidenceFileHunks) }) },
+        { ...evidence, files: [{ ...file, added: -1 }] },
+        { ...evidence, diff: "x".repeat(maxEvidenceDiffLength + 1) },
+        { ...evidence, diff: "\u0000" },
+        { ...evidence, tests: [{ ...evidence.tests[0], command: "" }] },
+        { ...evidence, tests: many(101, evidence.tests[0]) },
+        { ...evidence, span: { fromCursor: 5, toCursor: 4 } }
+      ]) {
+        yield* assertRejected(EvidenceEntryInput, body)
+        yield* assertRejected(Entry, { ...entry, body })
+      }
     })
   )
 

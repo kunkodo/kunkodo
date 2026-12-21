@@ -3,6 +3,7 @@ import { Change, Entry, EntryId, SessionId, WorkstreamId } from "@kunkodo/protoc
 import { Effect, Layer, Schema } from "effect"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 import { ChangeLog } from "./ChangeLog.ts"
+import { EventStore } from "./EventStore.ts"
 import { migrationSteps, runMigrations } from "./migrations.ts"
 import { StoresLive } from "./Stores.ts"
 import { dialects } from "./test/Dialects.ts"
@@ -10,6 +11,14 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 // The migrator's bookkeeping table: one row per applied migration.
 const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.String })
+
+// A decision from before linked items, and a forge link as it was stored.
+const earlierId = (n: number) => EntryId.make(`01a28c92-e3d4-75c9-ad5b-5d05d75f38${10 + n}`)
+const forgeLink = (target: string) => ({
+  kind: "pull-request",
+  target,
+  forge: { provider: "github", repo: "a/b", number: 1 }
+})
 
 // The same migrations, on both of the Coordinator's dialects.
 for (const [name, client] of dialects) {
@@ -25,7 +34,8 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual(yield* runMigrations, [
           [2, "session_detachments"],
           [3, "checker_sessions"],
-          [4, "events"]
+          [4, "events"],
+          [5, "linked_items"]
         ])
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
@@ -37,7 +47,8 @@ for (const [name, client] of dialects) {
           { migration_id: 1, name: "workstreams" },
           { migration_id: 2, name: "session_detachments" },
           { migration_id: 3, name: "checker_sessions" },
-          { migration_id: 4, name: "events" }
+          { migration_id: 4, name: "events" },
+          { migration_id: 5, name: "linked_items" }
         ])
         const cursors = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -72,7 +83,8 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual(yield* runMigrations, [
           [2, "session_detachments"],
           [3, "checker_sessions"],
-          [4, "events"]
+          [4, "events"],
+          [5, "linked_items"]
         ])
         const rows = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -214,6 +226,80 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect("keeps the items each earlier decision links, and polls no superseded one", () =>
+      Effect.gen(function* () {
+        const { "0005_linked_items": _, ...before } = migrationSteps
+        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        const sql = yield* SqlClient.SqlClient
+        const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+        yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES (${workstreamId}, 'Before', '', 'active', '[]', 1, 1)
+        `
+        const decision = (
+          n: number,
+          links: ReadonlyArray<unknown>,
+          supersedes: ReadonlyArray<EntryId> = []
+        ) => ({
+          id: earlierId(n),
+          workstreamId,
+          author: { type: "person", name: "Ada" },
+          createdAt: 2,
+          body: {
+            type: "decision",
+            choice: "Keep it.",
+            optionsRejected: "",
+            rationale: "It works.",
+            authority: "own-call",
+            needsReview: false,
+            supersedes,
+            links
+          }
+        })
+        const rows = [
+          decision(1, [forgeLink("https://github.com/a/b/pull/1")]),
+          // Two addresses of one item, a plain address, and a link never
+          // recognised, as an old one is read.
+          decision(2, [
+            forgeLink("https://github.com/a/b/pull/2#top"),
+            forgeLink("https://GitHub.com/a/b/pull/2"),
+            { kind: "url", target: "https://example.com/" },
+            { target: "https://github.com/a/b/pull/9" }
+          ]),
+          decision(3, [forgeLink("https://github.com/a/b/issues/3")], [earlierId(1)]),
+          // Names a decision only after it: superseded by nothing.
+          decision(4, [], [earlierId(5)]),
+          decision(5, [forgeLink("https://github.com/a/b/pull/5")])
+        ]
+        let cursor = 0
+        for (const entry of rows) {
+          cursor++
+          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${cursor}, 2, '{}')`
+          yield* sql`
+            INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+            VALUES (${entry.id}, ${workstreamId}, 'decision', ${cursor}, ${JSON.stringify(entry)})
+          `
+        }
+        // One that cannot be read is passed over.
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (6, 2, '{}')`
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES (${earlierId(6)}, ${workstreamId}, 'decision', 6, '{"broken":true}')
+        `
+        assert.deepStrictEqual(yield* runMigrations, [[5, "linked_items"]])
+
+        const stores = yield* Layer.build(StoresLive)
+        const followed = yield* Effect.gen(function* () {
+          return yield* (yield* EventStore).followedForgeItems
+        }).pipe(Effect.provideContext(stores))
+        assert.deepStrictEqual(followed.toSorted(), [
+          "https://github.com/a/b/issues/3",
+          "https://github.com/a/b/pull/2",
+          "https://github.com/a/b/pull/5"
+        ])
+      })
+    )
+
     it.effect("lets a subscriber follow a target once at a time, and keeps the ended ones", () =>
       Effect.gen(function* () {
         yield* runMigrations
@@ -258,7 +344,8 @@ for (const [name, client] of dialects) {
           sql`DELETE FROM changes`,
           ...sql.onDialectOrElse({
             pg: () => [
-              sql`TRUNCATE entries`,
+              // The tables that name an entry are truncated with it, or not at all.
+              sql`TRUNCATE entries CASCADE`,
               sql`TRUNCATE changes CASCADE`,
               sql`
                 INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 2, '[]')

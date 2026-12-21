@@ -468,7 +468,10 @@ const referenceProblems = {
   missing: "is not in the record",
   not_a_decision: "is not a decision",
   other_workstream: "is in another workstream",
-  outside_checked_turn: "is outside the checked session or turn"
+  outside_checked_turn: "is outside the checked session or turn",
+  outside_turn: "is outside the session or turn",
+  not_approved: "is not an approved decision",
+  stale: "is stale already"
 } as const
 
 /** What failed, in words for the model, which gets nothing else of it. */

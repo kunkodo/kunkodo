@@ -58,6 +58,7 @@ const check: Entry = {
     type: "check",
     checkedTurn: { id: sessionId(1), turn: 1 },
     results: [{ decisionId: entryId(1), result: "unsupported", reason: "No test uses it." }],
+    stale: [{ decisionId: entryId(2), verdict: "upended", reason: "Polling went to webhooks." }],
     undeclared: ""
   }
 }
@@ -85,6 +86,11 @@ describe("review reasons", () => {
     })
     expect(reasonText({ type: "unvouched_event" }, entryId(1), find)).toEqual({
       text: "It was written in a turn that held an event from someone the forge does not vouch for."
+    })
+    expect(reasonText({ type: "stale", checkId: entryId(9) }, entryId(2), find)).toEqual({
+      text: "The checker found that a later turn upended it.",
+      source: { id: entryId(9), name: "the check" },
+      detail: "Polling went to webhooks."
     })
   })
 })

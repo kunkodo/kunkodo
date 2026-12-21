@@ -2,6 +2,7 @@ import { Change, Entry, SessionId, Subscription, SubscriptionId } from "@kunkodo
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
+import { linkedItemUrls } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -268,8 +269,69 @@ export const migrationSteps = {
       )
     `
     yield* followEarlierDecisions
+  }),
+
+  // The forge items an entry links, kept with its write, so that the poller
+  // finds what to read without decoding every decision
+  // (evidence-pointers-jira 0001, events-integrations 0010): a decision's
+  // recognised links and a pointer's link, by the item's address; and the
+  // decisions a later one superseded, whose links are polled no more. Rows
+  // are only added, as entries are. Filled in for the decisions before it.
+  "0005_linked_items": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE linked_items (
+        entry_id TEXT NOT NULL REFERENCES entries (id),
+        url TEXT NOT NULL,
+        PRIMARY KEY (entry_id, url)
+      )
+    `
+    yield* sql`
+      CREATE TABLE superseded_decisions (
+        decision_id TEXT PRIMARY KEY NOT NULL REFERENCES entries (id)
+      )
+    `
+    yield* keepEarlierLinks
   })
 }
+
+/**
+ * What the decisions before linked items linked and superseded, as a write
+ * keeps them now (`keepLinks`). A decision is superseded only by a later one
+ * that names it, as `deriveDecisionStates` has it; an entry that cannot be
+ * read is passed over, as the poller passed over it.
+ */
+const keepEarlierLinks = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ json: Schema.String }),
+    execute: () =>
+      sql`SELECT entry_json AS json FROM entries WHERE kind = 'decision' ORDER BY cursor`
+  })(undefined)
+  const readEntry = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
+  const earlier = new Set<string>()
+  for (const { json } of rows) {
+    const entry = readEntry(json)
+    if (Option.isNone(entry)) continue
+    const { id, body } = entry.value
+    if (body.type !== "decision") continue
+    for (const url of linkedItemUrls(body)) {
+      yield* sql`
+        INSERT INTO linked_items (entry_id, url) VALUES (${id}, ${url})
+        ON CONFLICT (entry_id, url) DO NOTHING
+      `
+    }
+    for (const target of body.supersedes) {
+      if (!earlier.has(target)) continue
+      yield* sql`
+        INSERT INTO superseded_decisions (decision_id) VALUES (${target})
+        ON CONFLICT (decision_id) DO NOTHING
+      `
+    }
+    earlier.add(id)
+  }
+})
 
 /**
  * Each agent session follows the decisions it wrote before subscriptions

@@ -2,8 +2,18 @@ import { Schema } from "effect"
 import { EntryId } from "./Ids.ts"
 import type { Entry } from "./Workstream.ts"
 
-/** A decision's status. Derived from the log, never written down. */
-export const DecisionStatus = Schema.Literals(["declared", "approved", "disputed", "superseded"])
+/**
+ * A decision's status. Derived from the log, never written down. `stale` is
+ * an approved decision that a later turn upended, as the checker judged
+ * (evidence-pointers-jira 0003).
+ */
+export const DecisionStatus = Schema.Literals([
+  "declared",
+  "approved",
+  "disputed",
+  "superseded",
+  "stale"
+])
 export type DecisionStatus = typeof DecisionStatus.Type
 
 /** An open request for review, with the source entry where applicable. */
@@ -13,7 +23,10 @@ export const DecisionReviewReason = Schema.Union([
   Schema.Struct({ type: Schema.Literal("agent_supersede"), decisionId: EntryId }),
   // Written in a turn whose prompt held an event from an unvouched author
   // (events-integrations 0005).
-  Schema.Struct({ type: Schema.Literal("unvouched_event") })
+  Schema.Struct({ type: Schema.Literal("unvouched_event") }),
+  // A check's verdict that a later turn upended the approved decision
+  // (evidence-pointers-jira 0003).
+  Schema.Struct({ type: Schema.Literal("stale"), checkId: EntryId })
 ])
 export type DecisionReviewReason = typeof DecisionReviewReason.Type
 
@@ -58,6 +71,15 @@ interface Draft extends DecisionState {
  *   check's result short of `corroborated`, `unsupported` or one this build
  *   does not know, adds a reason to the decision it names, even after an
  *   earlier review; `corroborated` leaves open reasons in place.
+ * - A check's `upended` verdict on a decision that is `approved` at that
+ *   point in the log makes it `stale` and adds a `stale` reason: the turn
+ *   the check covers upended it after its latest approval. On a decision in
+ *   any other status it does nothing: superseded and disputed take
+ *   precedence, and a declared one waits for review already. A verdict of
+ *   `holds`, or one this build does not know, changes nothing. A person's
+ *   approve makes it `approved` again, and their dispute or supersede
+ *   replaces it, each clearing the reason. To an agent superseding it, a
+ *   stale decision counts as the approved one it was.
  * - Each reason stays open until a person acts on the decision: writing it
  *   starts it with no reasons, and reviewing or superseding it clears every
  *   reason raised so far. An agent superseding it clears no reason.
@@ -82,7 +104,7 @@ export const deriveDecisionStates = (
         for (const target of body.supersedes) {
           const state = states.get(target)
           if (state === undefined) continue
-          if (!byPerson && state.status === "approved") {
+          if (!byPerson && (state.status === "approved" || state.status === "stale")) {
             reviewReasons.push({ type: "agent_supersede", decisionId: target })
           }
           state.status = "superseded"
@@ -119,6 +141,12 @@ export const deriveDecisionStates = (
           if (result !== "corroborated") {
             states.get(decisionId)?.reviewReasons.push({ type: "check", checkId: id })
           }
+        }
+        for (const { decisionId, verdict } of body.stale ?? []) {
+          const state = states.get(decisionId)
+          if (verdict !== "upended" || state?.status !== "approved") continue
+          state.status = "stale"
+          state.reviewReasons.push({ type: "stale", checkId: id })
         }
         break
       }

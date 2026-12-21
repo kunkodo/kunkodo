@@ -642,6 +642,8 @@ its client (client decision 0002). Settings come from `Config`
   (decision-review). 0.8.0 is raised once for epic 5a (events-integrations). It
   adds the reconnecting Coordinator event stream, the session subscription tools
   and closure cleanup, and flags decisions prompted by unvouched forge events.
+  0.9.0 is raised once for epic 5b (evidence-pointers-jira): the `stale` status
+  in the tools' output and the `decision_stale` event so far.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
