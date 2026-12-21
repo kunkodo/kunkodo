@@ -179,6 +179,14 @@ Settled with the operator during the epic:
 
 ## Left to later epics
 
+- **Two Codex live tests fail on Linux.** On four-of-four (a Linux container,
+  Codex 0.178.0; epic 4 ran on macOS with 0.177.4), found by epic 5 on this
+  branch's head: "a command left running ends with its turn, and one that
+  detached itself with the agent" (`CodexDriver.test.ts`) fails every run, with
+  more processes left than the detached command; "takes codex through a session,
+  and through kill -9" (`Server.test.ts`) fails about two runs in three with the
+  agent not resumed. Not yet investigated: Linux process groups, the newer
+  Codex, or both.
 - **Two Codex live tests are intermittent.** In epic 4's live run, Codex once
   asked for a permission the note test did not expect, and once did not repeat a
   question's answer; each passed on every rerun (three and two). Epic 3 saw the

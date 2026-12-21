@@ -15,7 +15,7 @@ needs_review: true
 supersedes: []
 links:
   - 0006-decision-events-to-the-agent.md
-  - 0014-decision-the-event-element.md
+  - 0014-decision-event-element.md
   - packages/client/src/DecisionEvents.ts
   - packages/client/src/Transcript.ts
 ---

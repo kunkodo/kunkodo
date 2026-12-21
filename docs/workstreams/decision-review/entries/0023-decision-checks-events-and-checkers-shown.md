@@ -17,7 +17,7 @@ links:
   - 0008-decision-check-entry.md
   - 0010-decision-review-reasons.md
   - 0013-decision-checker-sessions.md
-  - 0014-decision-the-event-element.md
+  - 0014-decision-event-element.md
   - packages/ui/src/components/workstream/DecisionParts.tsx
   - packages/ui/src/components/session/EventCard.tsx
 ---
