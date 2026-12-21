@@ -29,6 +29,59 @@ both groups. An authenticated client can ask the process to stop with
   that role and an attachment to the workstream. Results name decisions from the
   checked session in that workstream through the checked turn.
   `CheckerWriteForbidden` refuses ordinary agent writes from that role.
+- **Subscriptions and events** (events-integrations 0002–0004, 0007, 0008;
+  `src/EventStore.ts`, `src/EventRows.ts`). A session follows a decision or a
+  forge item (by its address, `recogniseForgeItem`) from the workstream it is in
+  now; never a checker, and never again once closed (`session_closures`, kept by
+  `EndSessionSubscriptions`, also for a session never seen). Declaring a checker
+  ends its subscriptions in that transaction. Writing a decision for a session
+  subscribes the session to it, and a person's dispute or supersede written with
+  `tellAgent` records an event for each live subscriber of each decision it
+  names, both in that write's transaction. Migration 0004 has agent sessions
+  follow the decisions they wrote before it. An event's delivery goes from
+  `pending` to `delivered` or `undelivered` (the Agent Manager's report), and an
+  undelivered one to `dismissed` (the engineer). A forge refresh takes one
+  closed reading of an item (`src/ForgeReading.ts`): the store reads the item
+  from its address, refuses a reading based on a version no longer kept
+  (`StaleForgeReading`), and records one event per state, head or checks that
+  changed from the reading kept and one per comment not seen before
+  (`forge_comments`), to each subscription that began by the comment's
+  `createdAt`; a first reading records no state, head or checks event. The
+  metadata is appended only when it differs but for when it was read. These rows
+  change, unlike entries: each change appends the row's new full state to the
+  log in the same transaction. The manager group's `Events` reads the log for
+  the events still pending, as they are when read, but never a checker's. Both
+  groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
+  has its own handlers, and so do the tests.
+- **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
+  `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
+  `src/ForgeTokens.ts`). A token per provider and host, checked with the
+  provider's `GET /user` and kept with the account's login and id in
+  `forge-tokens.json` in the data directory (mode 0600,
+  `@kunkodo/data-directory`'s `PrivateFile`); a change is written before it is
+  seen, whole once begun, one at a time from the check on. Never log a token or
+  answer with one. Send tokens over HTTPS to the provider's API by default. The
+  Coordinator's environment can set `KUNKODO_FORGE_LOOPBACK_ORIGINS` (0016), a
+  JSON object such as `{"github.com":"http://127.0.0.1:8888"}`. Each key is an
+  exact forge host. Values are literal HTTP origins at `127.0.0.1` or `[::1]`,
+  with an optional non-default port and no trailing slash. GitHub's API starts
+  at the origin and Gitea's at `/api/v1`. Invalid config fails startup. Forge
+  requests never follow redirects or quote a forge's answer in a message or log.
+  One fiber per host with a token (a `FiberMap`, started with the server and
+  with each token set) polls the items `followedForgeItems` names at that host,
+  every `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default, at least 10) or
+  longer, and never sooner than the host's one meter of limits allows. Each
+  round reads the stored version, then the item whole (conditional requests only
+  for single objects; every list in full, to its end), and hands the reading to
+  `refreshForgeItem`, which records what changed; a stale one is read again. One
+  item's error is that item's; only a refused token, an unreachable host or a
+  limit ends a round. A round that ends unexpectedly is reported and started
+  again after a wait. Trust is only on a role the forge affirms; pushes and
+  checks name no one. Reasons and logs are Kunkodo's words only. Status, last
+  poll and rate limit left are in memory, for `ListIntegrations`. Unit tests use
+  `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
+  desktop end-to-end suite runs the built Coordinator against a loopback fake
+  for both providers.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
@@ -37,7 +90,9 @@ both groups. An authenticated client can ask the process to stop with
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
   externally informed decisions, and adds a review's `seenThrough`
-  (decision-review).
+  (decision-review). 0.6.0 adds subscriptions, events and their delivery, forge
+  items' metadata, `tellAgent`, a session's `unvouchedEvent` stamp and the
+  integrations calls (events-integrations).
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

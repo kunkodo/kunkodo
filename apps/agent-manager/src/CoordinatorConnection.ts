@@ -1,7 +1,9 @@
 import { makeWebSocket, proveAccess } from "@kunkodo/client"
 import { dataDirectory, readClientToken } from "@kunkodo/data-directory"
 import {
+  type EventEnvelope,
   type FirstPrompt,
+  type StoreError,
   ManagerCoordinatorRpcs,
   type SessionId,
   type SessionWorkstreamStart
@@ -15,7 +17,8 @@ import {
   Predicate,
   Schedule,
   Schema,
-  type Scope
+  type Scope,
+  Stream
 } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient } from "effect/http"
@@ -63,6 +66,14 @@ export class CoordinatorConnection extends Context.Service<
       title: string,
       role?: "checker"
     ): Effect.Effect<SessionWorkstreamStart>
+    /** Holds one connection for the stream. Its reader owns reconnection. */
+    events(
+      afterCursor: number,
+      connected: (client: ManagerClient) => Effect.Effect<void, StoreError>
+    ): Stream.Stream<
+      EventEnvelope,
+      CoordinatorConnectionError | RpcClientError.RpcClientError | StoreError
+    >
     /**
      * Connects, runs `use` with the client, and disconnects. Every call dials
      * again and reads the token again, as `start` does. Access has 3 seconds
@@ -200,7 +211,21 @@ export class CoordinatorConnection extends Context.Service<
       const context = yield* Effect.context<Effect.Services<ReturnType<typeof start>>>()
       return CoordinatorConnection.of({
         start: (...args) => Effect.provide(start(...args), context),
-        manager: (use) => Effect.provide(manager(use), context)
+        manager: (use) => Effect.provide(manager(use), context),
+        events: (afterCursor, connected) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const client = yield* dial
+              yield* client.Health().pipe(
+                Effect.timeoutOrElse({
+                  duration: managerCallTime,
+                  orElse: () => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
+                })
+              )
+              yield* connected(client)
+              return client.Events({ afterCursor })
+            }).pipe(Effect.provide(context))
+          )
       })
     })
   ).pipe(

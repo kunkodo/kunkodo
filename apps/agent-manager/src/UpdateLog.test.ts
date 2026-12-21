@@ -795,7 +795,8 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
           update: {
             sessionUpdate: "notice",
             severity: "info",
-            title: "2 waiting prompts were dropped"
+            title: "2 waiting prompts were dropped",
+            droppedMessageIds: [second, third]
           }
         }
       ])
@@ -805,12 +806,13 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
       assert.deepStrictEqual(yield* log.dispatchNext(id), Option.none())
 
       // One accepted after the drop is not part of it.
-      yield* seedPrompt(id, "fourth")
+      const fourth = yield* seedPrompt(id, "fourth")
       const [notice] = (yield* log.dropUndispatched(id)).envelopes
       assert.deepStrictEqual(notice?.update, {
         sessionUpdate: "notice",
         severity: "info",
-        title: "1 waiting prompt was dropped"
+        title: "1 waiting prompt was dropped",
+        droppedMessageIds: [fourth]
       })
     })
   )

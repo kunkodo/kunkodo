@@ -1,4 +1,4 @@
-import { EntryId, WorkstreamId } from "@kunkodo/protocol"
+import { EntryId, EventId, SubscriptionId, WorkstreamId } from "@kunkodo/protocol"
 import { Context, Effect, Layer, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 
@@ -11,6 +11,8 @@ export class IdGenerator extends Context.Service<
   {
     readonly workstreamId: Effect.Effect<WorkstreamId>
     readonly entryId: Effect.Effect<EntryId>
+    readonly subscriptionId: Effect.Effect<SubscriptionId>
+    readonly eventId: Effect.Effect<EventId>
   }
 >()("kunkodo/workstream-coordinator/IdGenerator") {
   /** Needs a `SecureRandom`. */
@@ -21,7 +23,12 @@ export class IdGenerator extends Context.Service<
       // A mismatch with the id's schema is a bug in the generator: a defect.
       const mint = <S extends Schema.Codec<unknown, string>>(schema: S) =>
         random.uuidV7().pipe(Effect.flatMap(Schema.decodeEffect(schema)), Effect.orDie)
-      return IdGenerator.of({ workstreamId: mint(WorkstreamId), entryId: mint(EntryId) })
+      return IdGenerator.of({
+        workstreamId: mint(WorkstreamId),
+        entryId: mint(EntryId),
+        subscriptionId: mint(SubscriptionId),
+        eventId: mint(EventId)
+      })
     })
   )
 

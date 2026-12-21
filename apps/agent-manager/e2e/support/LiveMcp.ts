@@ -10,6 +10,7 @@ import { HttpRouter, HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import type { PermissionRequest } from "@kunkodo/protocol"
 import { createServer } from "node:http"
+import { isDeepStrictEqual } from "node:util"
 import { type KunkodoEndpoint, mcpPath } from "../../src/AgentMcp.ts"
 
 /** Serves it until the scope closes, on a port of its own. */
@@ -76,9 +77,6 @@ export const isExpectedCall = (
   const { idempotencyKey, ...input } = rawInput as Record<string, unknown>
   return (
     (idempotencyKey === undefined || typeof idempotencyKey === "string") &&
-    Object.keys(input).length === Object.keys(expected).length &&
-    Object.entries(expected).every(
-      ([key, value]) => JSON.stringify(input[key]) === JSON.stringify(value)
-    )
+    isDeepStrictEqual(input, expected)
   )
 }

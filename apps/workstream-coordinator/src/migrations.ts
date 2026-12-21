@@ -1,5 +1,6 @@
-import { SessionId } from "@kunkodo/protocol"
-import { Effect, Option, Schema } from "effect"
+import { Change, Entry, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
+import { Clock, Effect, Option, Schema } from "effect"
+import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 
 /**
@@ -187,8 +188,154 @@ export const migrationSteps = {
     const sql = yield* SqlClient.SqlClient
     // A session keeps its role even when an engineer detaches it.
     yield* sql`CREATE TABLE checker_sessions (session_id TEXT PRIMARY KEY NOT NULL)`
+  }),
+
+  // What sessions follow, the events recorded for them and what the
+  // Coordinator last read of each forge item (events-integrations 0002–0004,
+  // 0007, 0008). Unlike entries, these rows change: a subscription ends, an
+  // event is delivered, an item is read anew. Each change appends the row's
+  // new full state to the log, in the same transaction, and `cursor` is that
+  // change's.
+  "0004_events": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // `subscriber_key` is `session:<id>`; `target_key` is `decision:<id>` or
+    // `forge_item:<workstream id>:<the item's address>`, and `item_url` the
+    // address alone, for the events of an item followed from any workstream.
+    // A subscriber follows a target at most once at a time: the ended ones
+    // are kept. A live one's `cursor` is the change that made it, so live ones
+    // are listed in log order.
+    yield* sql`
+      CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY NOT NULL,
+        subscriber_key TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        item_url TEXT,
+        ended_at BIGINT,
+        subscription_json TEXT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`
+      CREATE UNIQUE INDEX subscriptions_live ON subscriptions (subscriber_key, target_key)
+      WHERE ended_at IS NULL
+    `
+    yield* sql`
+      CREATE INDEX subscriptions_target ON subscriptions (target_key, cursor) WHERE ended_at IS NULL
+    `
+    yield* sql`
+      CREATE INDEX subscriptions_item ON subscriptions (item_url, cursor) WHERE ended_at IS NULL
+    `
+    // The sessions the Agent Manager said were closed: they follow nothing
+    // again. A session the Coordinator never saw may be among them.
+    yield* sql`
+      CREATE TABLE session_closures (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        closed_at BIGINT NOT NULL
+      )
+    `
+    // `delivery` is the delivery's type, so that pending events are found
+    // without decoding them. `created_cursor` is the change that recorded it.
+    yield* sql`
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        subscription_id TEXT REFERENCES subscriptions (id),
+        delivery TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        created_cursor INTEGER NOT NULL UNIQUE REFERENCES changes (cursor),
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`CREATE INDEX events_session ON events (session_id, created_cursor)`
+    // Keyed by the item's address, as `recogniseForgeItem` writes it.
+    // `metadata_json` is as last logged; `version` counts the readings kept,
+    // and a reading based on another is refused; `fetched_at` is the last.
+    yield* sql`
+      CREATE TABLE forge_items (
+        url TEXT PRIMARY KEY NOT NULL,
+        metadata_json TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        fetched_at BIGINT NOT NULL,
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    // The comments of an item already seen, so that each is recorded once.
+    yield* sql`
+      CREATE TABLE forge_comments (
+        url TEXT NOT NULL,
+        comment_id TEXT NOT NULL,
+        PRIMARY KEY (url, comment_id)
+      )
+    `
+    yield* followEarlierDecisions
   })
 }
+
+/**
+ * Each agent session follows the decisions it wrote before subscriptions
+ * were kept, as it would had it written them now (events-integrations 0002):
+ * each subscription is a row and a change with its full state, in log order
+ * of the decisions. A session that closed meanwhile is not known here; the
+ * Agent Manager ends its subscriptions when it next connects.
+ */
+const followEarlierDecisions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const random = yield* SecureRandom.SecureRandom
+  const now = yield* Clock.currentTimeMillis
+  const rows = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ json: Schema.String }),
+    execute: () =>
+      sql`
+        SELECT entry_json AS json FROM entries
+        WHERE kind = 'decision'
+        ORDER BY cursor
+      `
+  })(undefined)
+  const readEntry = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
+  const encodeChange = Schema.encodeEffect(Schema.fromJsonString(Change))
+  const checkers = new Set(
+    (yield* SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Schema.Struct({ sessionId: Schema.String }),
+      execute: () => sql`SELECT session_id AS "sessionId" FROM checker_sessions`
+    })(undefined)).map(({ sessionId }) => sessionId)
+  )
+  for (const { json } of rows) {
+    const entry = readEntry(json)
+    if (Option.isNone(entry)) continue
+    const { id, workstreamId, author, session, createdAt } = entry.value
+    if (author.type !== "agent" || session === undefined || checkers.has(session.id)) continue
+    const subscriptionId = yield* random
+      .uuidV7()
+      .pipe(Effect.flatMap(Schema.decodeEffect(SubscriptionId)), Effect.orDie)
+    const subscription: Subscription = {
+      id: subscriptionId,
+      subscriber: { type: "session", sessionId: session.id },
+      target: { type: "decision", workstreamId, decisionId: id },
+      createdBy: author,
+      createdAt
+    }
+    const change = yield* encodeChange({ type: "subscription", subscription })
+    const [{ cursor }] = yield* SqlSchema.findNonEmpty({
+      Request: Schema.Void,
+      Result: Schema.Struct({ cursor: Schema.Int }),
+      execute: () =>
+        sql`
+          INSERT INTO changes (cursor, created_at, change_json)
+          SELECT COALESCE(MAX(cursor), 0) + 1, CAST(${now} AS BIGINT), CAST(${change} AS TEXT)
+          FROM changes
+          RETURNING cursor
+        `
+    })(undefined)
+    yield* sql`
+      INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
+      VALUES (${subscriptionId}, ${`session:${session.id}`}, ${`decision:${id}`},
+              ${yield* Schema.encodeEffect(Schema.fromJsonString(Subscription))(subscription)},
+              ${cursor})
+    `
+  }
+}).pipe(Effect.provide(SecureRandom.layerWebCrypto))
 
 export const migrations = Migrator.fromRecord(migrationSteps)
 

@@ -1,22 +1,33 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { ChangeCursor, ChangeEnvelope, ChangePage, ChangeRange } from "./Change.ts"
 import {
+  CheckerSubscriptionForbidden,
+  EventDeliveryConflict,
+  EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
+  NotSessionWorkstream,
   ReviewConflict,
   SessionNotAttached,
+  SubscriptionNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { SessionId, WorkstreamId } from "./Ids.ts"
-import { StoreError } from "./ManagerErrors.ts"
+import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import {
+  ForgeToken,
+  ForgeTokenRejected,
+  HostWithoutToken,
+  Integration,
+  IntegrationKey,
+  providerFitsHost
+} from "./Integration.ts"
+import { SessionClosed, StoreError } from "./ManagerErrors.ts"
+import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
 import {
   Attachment,
-  ChangeCursor,
-  ChangeEnvelope,
-  ChangePage,
-  ChangeRange,
   Entry,
   KnownWorkstreamStage,
   LinkInputs,
@@ -104,12 +115,19 @@ const WorkstreamRpcs = RpcGroup.make(
   // far the engineer had read the log (`seenThrough`): once a person's review
   // of one of its targets is committed after that, it is refused with
   // `ReviewConflict` (decision-review 0016). An older client omits it.
+  //
+  // With `tellAgent`, a review that disputes, or a decision that supersedes,
+  // records a `decision_disputed` or `decision_superseded` event in the same
+  // transaction, for each live subscriber of each decision it disputes or
+  // supersedes (events-integrations 0003). Without it, or for any other
+  // entry, no event is recorded.
   Rpc.make("WriteEntry", {
     payload: {
       workstreamId: WorkstreamId,
       entry: PersonEntryInput,
       idempotencyKey: CoordinatorIdempotencyKey,
-      seenThrough: Schema.optionalKey(Schema.Natural)
+      seenThrough: Schema.optionalKey(Schema.Natural),
+      tellAgent: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Struct({ entry: Entry, ...Logged }),
     error: Schema.Union([
@@ -149,6 +167,76 @@ const SessionRpcs = RpcGroup.make(
   })
 )
 
+// What the engineer does with what sessions follow (events-integrations 0002,
+// 0003): every change is in the log, as `subscription` and `event` changes.
+const SubscriptionRpcs = RpcGroup.make(
+  // Has the session follow a decision or a forge item in the workstream it is
+  // in now. A target it follows already answers with that subscription and
+  // the cursor that made it. A checker session is never a subscriber, and a
+  // closed one never again (`SessionClosed`).
+  Rpc.make("Subscribe", {
+    payload: {
+      sessionId: SessionId,
+      target: SubscriptionTargetInput,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([
+      CheckerSubscriptionForbidden,
+      SessionClosed,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // Ends any session's subscription. One ended already answers as it is.
+  Rpc.make("Unsubscribe", {
+    payload: { subscriptionId: SubscriptionId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    error: Schema.Union([SubscriptionNotFound, IdempotencyKeyReused, StoreError])
+  }),
+  // Puts away an event that was not delivered. One dismissed already answers
+  // as it is; any other delivery is refused with `EventDeliveryConflict`.
+  Rpc.make("DismissEvent", {
+    payload: { eventId: EventId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ record: EventRecord, ...Logged }),
+    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+  })
+)
+
+// The engineer's tokens for GitHub and Gitea (events-integrations 0004). A
+// token is sent once, checked with the provider, and kept by the Coordinator
+// in its private data directory; no call returns it. They are not in the log.
+const IntegrationRpcs = RpcGroup.make(
+  // Checks the token with the provider's "who am I" call, then keeps it with
+  // the login it names, in place of the host's last one, and polls the host
+  // with it. A token the provider does not take is not kept.
+  Rpc.make("SetForgeToken", {
+    payload: Schema.Struct({ ...IntegrationKey.fields, token: ForgeToken }).check(providerFitsHost),
+    success: Schema.Struct({ integration: Integration }),
+    error: Schema.Union([ForgeTokenRejected, StoreError])
+  }),
+  // Forgets the host's token and stops polling it. None kept answers as well.
+  Rpc.make("RemoveForgeToken", {
+    payload: IntegrationKey,
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  // Every host with a token, how its polling goes, and the hosts that items
+  // followed or linked from a decision use but that have no token: their
+  // links have no metadata until they get one.
+  Rpc.make("ListIntegrations", {
+    payload: {},
+    success: Schema.Struct({
+      integrations: Schema.Array(Integration),
+      hostsWithoutToken: Schema.Array(HostWithoutToken)
+    }),
+    error: StoreError
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -164,6 +252,13 @@ const ChangeRpcs = RpcGroup.make(
 
 /**
  * Client ↔ Workstream Coordinator (decision 0021): workstreams, their
- * entries, the sessions in them, and the log of changes.
+ * entries, the sessions in them, what they follow and the events recorded for
+ * them, the integrations with forges, and the log of changes.
  */
-export const ClientCoordinatorRpcs = HealthRpcs.merge(WorkstreamRpcs, SessionRpcs, ChangeRpcs)
+export const ClientCoordinatorRpcs = HealthRpcs.merge(
+  WorkstreamRpcs,
+  SessionRpcs,
+  SubscriptionRpcs,
+  IntegrationRpcs,
+  ChangeRpcs
+)

@@ -1,5 +1,6 @@
 import { Layer } from "effect"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
+import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { PermissionStore } from "./PermissionStore.ts"
@@ -17,5 +18,6 @@ export const StoresLive = Layer.mergeAll(
   QuestionStore.layer,
   AgentDefaultsStore.layer,
   CheckerStore.layer,
+  CoordinatorEventStore.layer,
   McpTokens.layer
 )

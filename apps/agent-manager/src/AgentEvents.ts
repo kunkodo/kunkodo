@@ -1,22 +1,37 @@
-import type { AgentEventInput } from "@kunkodo/protocol"
+import type { AgentEvent } from "@kunkodo/protocol"
 import { element } from "./KunkodoXml.ts"
 
-// How an event is written for the agent (decision-review 0006, 0014): one
-// `<kunkodo-event>` element per prompt. Its attributes say what happened, to
-// which decision and by whom; its body is what the author wrote, the reason
-// or the new decision's choice, escaped and never cut: the protocol bounds it
-// at 100,000 characters, and the agent reads the rest of the record with
-// `get_workstream`.
+// One element per prompt (decision-review 0014). The protocol bounds the
+// body, so it is escaped and passed through in full.
+export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): string => {
+  const base = { kind: event.type, workstream: event.workstreamId }
+  if (event.type === "decision_disputed" || event.type === "decision_superseded") {
+    return element(
+      "kunkodo-event",
+      {
+        ...base,
+        decision: event.decisionId,
+        author: event.author.name,
+        "superseded-by": event.type === "decision_superseded" ? event.newDecisionId : undefined
+      },
+      event.type === "decision_disputed" ? event.reason : event.choice
+    )
+  }
 
-export const eventPrompt = (event: AgentEventInput): string =>
-  element(
-    "kunkodo-event",
-    {
-      kind: event.type,
-      workstream: event.workstreamId,
-      decision: event.decisionId,
-      author: event.author.name,
-      "superseded-by": event.type === "decision_superseded" ? event.newDecisionId : undefined
-    },
-    event.type === "decision_disputed" ? event.reason : event.choice
-  )
+  const attributes = {
+    ...base,
+    item: event.item.url,
+    author: event.author.login ?? undefined,
+    "author-trust": event.author.trust
+  }
+  switch (event.type) {
+    case "forge_state_changed":
+      return element("kunkodo-event", attributes, event.state)
+    case "forge_comment_added":
+      return element("kunkodo-event", attributes, event.body)
+    case "forge_commits_pushed":
+      return element("kunkodo-event", attributes, event.headSha)
+    case "forge_checks_changed":
+      return element("kunkodo-event", { ...attributes, head: event.headSha }, event.checks)
+  }
+}

@@ -40,9 +40,11 @@ const nestedSession = [
 // or git, which run without it too (`Git.ts`).
 // The desktop app runs it with Electron's binary as Node: passed on, any
 // Electron app that an agent starts would run as Node too. The Kunkodo
-// settings name this Agent Manager's data, port and agents: passed on, a
-// Kunkodo that an agent starts, such as one it is working on, would use them,
-// and its development defaults would not keep it off this one's data.
+// settings name this Agent Manager's data, port and agents, and its
+// Coordinator: passed on, a Kunkodo that an agent starts, such as one it is
+// working on, would use them, and its development defaults would not keep it
+// off this one's data. The Coordinator's own settings, such as where it reads
+// a forge (events-integrations 0016), go too, should they have reached it.
 export const launchSettings = [
   "ELECTRON_RUN_AS_NODE",
   "KUNKODO_DATA_DIR",
@@ -50,7 +52,12 @@ export const launchSettings = [
   "KUNKODO_AGENT_MANAGER_ALLOWED_ORIGINS",
   "KUNKODO_AGENT_IDLE_TIMEOUT",
   "KUNKODO_CLAUDE_PATH",
-  "KUNKODO_CODEX_PATH"
+  "KUNKODO_CODEX_PATH",
+  "KUNKODO_COORDINATOR_PORT",
+  "KUNKODO_COORDINATOR_ALLOWED_ORIGINS",
+  "KUNKODO_ENGINEER_NAME",
+  "KUNKODO_FORGE_POLL_INTERVAL",
+  "KUNKODO_FORGE_LOOPBACK_ORIGINS"
 ]
 
 /**

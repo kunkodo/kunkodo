@@ -1,6 +1,9 @@
-import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
+import type { DecisionWriteState, EntryRow } from "@kunkodo/client"
 import {
   type Entry,
+  EventId,
+  type Subscription,
+  SubscriptionId,
   InvalidDecisionReference,
   PersonEntryInput,
   StoreError
@@ -10,6 +13,7 @@ import { describe, expect, it } from "vitest"
 import { entryId, workstreamId } from "../test/fakeCoordinator.ts"
 import { now, sessionId } from "../test/fixtures.ts"
 import {
+  type DecisionEventRow,
   decisionEventsShown,
   eventLine,
   fieldProblems,
@@ -26,7 +30,8 @@ const failed = (cause: unknown, outcome = "rejected") => ({
   cause
 })
 
-const decision = (n: number, choice: string): Entry => ({
+const decision = (n: number, choice: string): EntryRow => ({
+  cursor: n,
   id: entryId(n),
   workstreamId: workstreamId(1),
   author: { type: "agent", name: "Codex" },
@@ -78,40 +83,76 @@ describe("review reasons", () => {
       text: "An agent superseded a decision you had approved:",
       source: { id: entryId(2), name: "Poll" }
     })
+    expect(reasonText({ type: "unvouched_event" }, entryId(1), find)).toEqual({
+      text: "It was written in a turn that held an event from someone the forge does not vouch for."
+    })
   })
 })
 
 describe("Tell the agent", () => {
-  it("is offered where one agent can be told, and says why the others are not", () => {
-    expect(tellAgentOffer([undefined])).toEqual({ offered: true })
-    expect(tellAgentOffer(["no-session"])).toEqual({ offered: false })
-    expect(tellAgentOffer(["session-closed"])).toEqual({
+  it("uses live subscriptions, even when another session subscribed to the decision", () => {
+    const first = decision(1, "Cache reads")
+    const other = decision(2, "Store the result")
+    const follows: Subscription = {
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000001"),
+      subscriber: { type: "session", sessionId: sessionId(2) },
+      target: { type: "decision", decisionId: first.id, workstreamId: first.workstreamId },
+      createdBy: first.author,
+      createdAt: now
+    }
+    expect(tellAgentOffer([first, other], [follows], 3)).toEqual({ offered: true, sessions: 1 })
+    // Every session that follows it is told, not only the one that wrote it.
+    const added = {
+      ...follows,
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000002"),
+      subscriber: { type: "session", sessionId: sessionId(3) }
+    } as const
+    expect(tellAgentOffer([first], [follows, added], 3)).toEqual({ offered: true, sessions: 2 })
+    expect(tellAgentOffer([other], [follows], 3)).toEqual({ offered: false })
+    expect(
+      tellAgentOffer(
+        [first],
+        [
+          {
+            ...follows,
+            ended: { at: now, reason: "session_closed" }
+          }
+        ],
+        3
+      )
+    ).toEqual({
       offered: false,
       note: "Its session is closed, so its agent cannot be told."
     })
-    expect(tellAgentOffer([undefined, "session-closed", "checker-session"])).toEqual({
-      offered: true,
-      note: "1 of these sessions are closed: their agents cannot be told. A checker wrote 1 of these: no agent is told of those."
-    })
+    expect(
+      tellAgentOffer(
+        [first],
+        [
+          {
+            ...follows,
+            ended: { at: now, reason: "removed" }
+          }
+        ],
+        3
+      )
+    ).toEqual({ offered: false })
   })
 
-  it("says what became of an event", () => {
-    const base = {
-      writeKey: "k",
-      event: {
-        type: "decision_disputed",
-        decisionId: entryId(1),
-        workstreamId: workstreamId(1),
-        author: { type: "person", name: "Engineer" },
-        reason: ""
-      }
-    } as const
-    expect(eventLine({ ...base, status: "confirmed" } as DecisionEventState)).toBe(
-      "The agent was told."
+  it("keeps the offer undecided through the decision change until its subscription could be applied", () => {
+    const entry = { ...decision(1, "Cache reads"), cursor: 10 }
+    expect(tellAgentOffer([entry], [], 9)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10, 11)).toBeUndefined()
+    expect(tellAgentOffer([entry], [], 10, 10)).toEqual({ offered: false })
+    expect(tellAgentOffer([entry], [], 11)).toEqual({ offered: false })
+  })
+
+  it("says what the Coordinator recorded about an event", () => {
+    expect(eventLine({ type: "pending" })).toBe("Telling the agent…")
+    expect(eventLine({ type: "delivered", at: now })).toBe("The agent was told.")
+    expect(eventLine({ type: "undelivered", reason: "session_closed", at: now })).toBe(
+      "The agent could not be told. Its session closed."
     )
-    expect(
-      eventLine({ ...base, status: "skipped", reason: "session-closed" } as DecisionEventState)
-    ).toBe("The agent was not told: its session is closed.")
   })
 })
 
@@ -168,7 +209,6 @@ const reviewWrite = (key: string, targets: string[], status: string) =>
       workstreamId: workstreamId(1),
       entry: { type: "review", verdict: "approve", targets, text: "" }
     },
-    tellAgent: true,
     status,
     ...(status === "failed" ? { cause: new Error("x") } : {})
   }) as unknown as DecisionWriteState
@@ -184,22 +224,30 @@ describe("reviews under way", () => {
   })
 })
 
-/** An event the client keeps for decision `n`, in the state given. */
-const eventState = (key: string, status: string, n = 1) =>
-  ({
-    writeKey: key,
-    event: { type: "decision_disputed", decisionId: entryId(n) },
-    status
-  }) as unknown as DecisionEventState
+const eventRow = (
+  n: number,
+  session: number,
+  delivery: DecisionEventRow["delivery"]
+): DecisionEventRow => ({
+  id: EventId.make(`01a28006-0000-7000-8000-${String(n).padStart(12, "0")}`),
+  sessionId: sessionId(session),
+  event: {
+    type: "decision_disputed",
+    workstreamId: workstreamId(1),
+    decisionId: entryId(1),
+    author: { type: "person", name: "Engineer" },
+    reason: ""
+  },
+  createdAt: n,
+  cursor: n,
+  delivery
+})
 
 describe("events shown on a decision", () => {
-  it("keeps every outstanding event, whichever write came after it", () => {
-    const notTold = eventState("a", "failed")
-    const told = eventState("b", "confirmed")
-    expect(decisionEventsShown([notTold, told, eventState("c", "failed", 2)], entryId(1))).toEqual([
-      notTold,
-      told
-    ])
-    expect(decisionEventsShown([told, notTold], entryId(1))).toEqual([notTold])
+  it("shows everything outstanding and the latest delivery per session", () => {
+    const before = eventRow(1, 1, { type: "delivered", at: now })
+    const notTold = eventRow(2, 1, { type: "undelivered", at: now, reason: "session_closed" })
+    const told = eventRow(3, 2, { type: "delivered", at: now })
+    expect(decisionEventsShown([told, before, notTold], entryId(1))).toEqual([notTold, told])
   })
 })

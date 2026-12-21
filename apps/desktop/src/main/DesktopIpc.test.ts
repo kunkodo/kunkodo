@@ -215,7 +215,10 @@ describe("fromAppOnly", () => {
       session,
       "workstreams",
       "workstream-entries",
-      "session-attachments"
+      "session-attachments",
+      "subscriptions",
+      "events",
+      "forge-items"
     ]) {
       const request = {
         v: 6,

@@ -6,6 +6,8 @@ import { Button } from "../ui/button.tsx"
 /** What "Tell the agent" offers here (`tellAgentOffer`). */
 export interface TellAgentOffer {
   readonly offered: boolean
+  /** How many sessions follow the decisions, and are told. */
+  readonly sessions?: number | undefined
   readonly note?: string | undefined
 }
 
@@ -19,14 +21,14 @@ export function TellAgent({
   onChange,
   help
 }: {
-  readonly offer: TellAgentOffer
+  readonly offer: TellAgentOffer | undefined
   readonly checked: boolean
   readonly onChange: (checked: boolean) => void
-  /** When it is told, in a line. */
-  readonly help: string
+  /** When, and whom, it tells, in a line, from the number of sessions told. */
+  readonly help: (sessions: number) => string
 }) {
   const id = useId()
-  if (!offer.offered && offer.note === undefined) return null
+  if (offer === undefined || (!offer.offered && offer.note === undefined)) return null
   return (
     <div className="flex flex-col gap-0.5 text-xs">
       {offer.offered ? (
@@ -42,7 +44,7 @@ export function TellAgent({
             Tell the agent
           </label>
           <p id={`${id}-help`} className="text-muted-foreground">
-            {help}
+            {help(offer.sessions ?? 1)}
           </p>
         </>
       ) : null}
@@ -94,7 +96,7 @@ export function ReviewForm({
   readonly label: string
   readonly comment: string
   readonly onComment: (comment: string) => void
-  readonly offer: TellAgentOffer
+  readonly offer: TellAgentOffer | undefined
   readonly tell: boolean
   readonly onTell: (tell: boolean) => void
   readonly onSubmit: (verdict: "approve" | "dispute") => void
@@ -139,7 +141,12 @@ export function ReviewForm({
         offer={offer}
         checked={tell}
         onChange={onTell}
-        help="A dispute is sent to the session that wrote the decision, once it is saved. An approval is not."
+        help={(sessions) => {
+          const one = count === undefined || count === 1
+          return `${sessions === 1 ? "The session that follows" : `Each of the ${sessions} sessions that follow`} ${
+            one ? "the decision" : "these decisions"
+          } is told of a dispute once it is saved, including a session you set to follow ${one ? "it" : "them"}. An approval tells no one.`
+        }}
       />
       <FieldProblems id={`${id}-problems`} problems={otherProblems} />
       <div className="flex flex-wrap items-center gap-2">
@@ -170,6 +177,11 @@ export function ReviewForm({
           </Button>
         )}
       </div>
+      {blocked === undefined ? null : (
+        <p role="status" className="text-xs text-muted-foreground">
+          {blocked}
+        </p>
+      )}
     </form>
   )
 }

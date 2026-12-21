@@ -2,9 +2,13 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   type Attachment,
   type Entry,
+  EventId,
+  type EventRecord,
+  forgeItemRefOf,
+  SubscriptionId,
+  type Subscription,
   PersonEntryInput,
   ReviewConflict,
-  SessionId,
   EntryId,
   IdempotencyKeyReused,
   maxTextLength,
@@ -18,10 +22,9 @@ import { RpcClientError } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { TestClock } from "effect/testing"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
-import { fakeManager, summary, until } from "./test/FakeManager.ts"
-import type { SendDecisionEvent } from "./DecisionEvents.ts"
+import { until } from "./test/FakeManager.ts"
 import { decisionFieldIssues, pendingDecisionReviews } from "./DecisionWrites.ts"
-import { sessionId, userId } from "./test/Updates.ts"
+import { sessionId } from "./test/Updates.ts"
 import { FeedUnavailable } from "./Feed.ts"
 import {
   type WorkstreamAction,
@@ -63,6 +66,30 @@ const decision: Entry = {
   }
 }
 
+const person = { type: "person", name: "Engineer" } as const
+const item = forgeItemRefOf("https://github.com/example/repo/pull/1")!
+const subscription: Subscription = {
+  id: SubscriptionId.make("01960000-1111-7111-8111-111111111131"),
+  subscriber: { type: "session", sessionId },
+  target: { type: "decision", workstreamId: workstream.id, decisionId: decision.id },
+  createdBy: person,
+  createdAt: 10
+}
+const disputeEvent: EventRecord = {
+  id: EventId.make("01960000-1111-7111-8111-111111111141"),
+  subscriptionId: subscription.id,
+  sessionId,
+  createdAt: 11,
+  event: {
+    type: "decision_disputed",
+    workstreamId: workstream.id,
+    decisionId: decision.id,
+    author: person,
+    reason: "Evidence needed"
+  },
+  delivery: { type: "pending" }
+}
+
 /** Until the accepted write's 15-second wait has started on the test clock. */
 const awaitingConfirmation = TestClock.testClockWith((clock) =>
   until(() => clock.stateUnsafe().sleeps.some(([deadline]) => deadline === 15_000))
@@ -75,6 +102,9 @@ describe("workstream client", () => {
       log.append({ type: "workstream", workstream })
       log.append({ type: "entry", entry: decision })
       log.append({ type: "session_attached", attachment })
+      log.append({ type: "subscription", subscription })
+      log.append({ type: "event", record: disputeEvent })
+      log.append({ type: "forge_item", metadata: { item, title: "First", fetchedAt: 12 } })
       const client = yield* fakeCoordinator(log, {
         WriteEntry: ({ entry }) =>
           Effect.sync(() => {
@@ -136,18 +166,32 @@ describe("workstream client", () => {
       assert.strictEqual(detached.confirmation, "confirmed")
       assert.isNull(client.membership(sessionId))
 
-      yield* until(() => client.workstreamState.getSnapshot().position?.last.cursor === 6)
-      yield* until(() => client.entryState.getSnapshot().position?.last.cursor === 6)
-      const retrying = () =>
-        [client.workstreamState, client.entryState, client.attachmentState].every(
-          (state) => state.getSnapshot().status === "retrying"
-        )
+      const feeds = [
+        client.workstreamState,
+        client.entryState,
+        client.attachmentState,
+        client.subscriptionState,
+        client.eventState,
+        client.forgeItemState
+      ]
+      yield* until(() => feeds.every((state) => state.getSnapshot().position?.last.cursor === 9))
+      assert.deepInclude(client.events.get(disputeEvent.id), { delivery: { type: "pending" } })
+      assert.deepInclude(client.subscriptions.get(subscription.id), { cursor: 4 })
+      assert.deepInclude(client.forgeItems.get(item.url), { title: "First", cursor: 6 })
+      const retrying = () => feeds.every((state) => state.getSnapshot().status === "retrying")
       yield* log.disconnect()
       yield* until(retrying)
       assert.isUndefined(client.membership(sessionId))
       yield* TestClock.adjust(250)
-      yield* until(() => log.afters.length === 6)
-      assert.deepEqual(log.afters, [0, 0, 0, 6, 6, 6])
+      yield* until(() => log.afters.length === 12)
+      assert.deepEqual(log.afters, [...Array(6).fill(0), ...Array(6).fill(9)])
+      const merged = log.append({
+        type: "forge_item",
+        metadata: { item, title: "First", state: "merged", fetchedAt: 13 }
+      })
+      yield* until(() => client.forgeItems.get(item.url)?.cursor === merged)
+      assert.strictEqual(client.forgeItems.size, 1)
+      assert.strictEqual(client.forgeItems.get(item.url)?.state, "merged")
 
       yield* log.disconnect()
       yield* until(retrying)
@@ -162,7 +206,77 @@ describe("workstream client", () => {
       )
       assert.isFalse(client.workstreams.has(workstream.id))
       assert.isNull(client.membership(sessionId))
-      yield* until(() => client.entries.size === 0)
+      yield* until(() => feeds.every((state) => state.getSnapshot().position?.last.cursor === 1))
+      assert.strictEqual(client.entries.size, 0)
+      assert.strictEqual(client.subscriptions.size, 0)
+      assert.strictEqual(client.events.size, 0)
+      assert.strictEqual(client.forgeItems.size, 0)
+    })
+  )
+
+  it.effect("confirms subscriptions and dismissal only through their committed rows", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      const undelivered = {
+        ...disputeEvent,
+        delivery: { type: "undelivered", at: 20, reason: "session_closed" }
+      } as const
+      log.append({ type: "event", record: undelivered })
+      const ended = { ...subscription, ended: { at: 30, reason: "removed" } } as const
+      const dismissed = {
+        ...undelivered,
+        delivery: { type: "dismissed", at: 30, by: person }
+      } as const
+      const client = yield* fakeCoordinator(log, {
+        Subscribe: () => Effect.succeed({ subscription, cursor: 2 }),
+        Unsubscribe: () => Effect.succeed({ subscription: ended, cursor: 3 }),
+        DismissEvent: () => Effect.succeed({ record: dismissed, cursor: 4 })
+      })
+      client.start()
+      yield* until(
+        () =>
+          client.eventState.getSnapshot().status === "live" &&
+          client.subscriptionState.getSnapshot().status === "live"
+      )
+      const add = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.subscribe({
+            sessionId,
+            target: { type: "decision", workstreamId: workstream.id, decisionId: decision.id },
+            idempotencyKey: "add"
+          })
+        )
+      )
+      yield* awaitingConfirmation
+      assert.deepEqual(
+        client.pending.getSnapshot().map(({ input }) => input.idempotencyKey),
+        ["add"]
+      )
+      assert.isUndefined(client.subscriptions.get(subscription.id))
+      log.append({ type: "subscription", subscription })
+      assert.strictEqual((yield* Fiber.join(add)).confirmation, "confirmed")
+
+      const remove = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.unsubscribe({ subscriptionId: subscription.id, idempotencyKey: "remove" })
+        )
+      )
+      yield* awaitingConfirmation
+      assert.isUndefined(client.subscriptions.get(subscription.id)?.ended)
+      log.append({ type: "subscription", subscription: ended })
+      assert.strictEqual((yield* Fiber.join(remove)).confirmation, "confirmed")
+
+      const dismiss = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.dismissEvent({ eventId: undelivered.id, idempotencyKey: "dismiss" })
+        )
+      )
+      yield* awaitingConfirmation
+      assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "undelivered")
+      log.append({ type: "event", record: dismissed })
+      assert.strictEqual((yield* Fiber.join(dismiss)).confirmation, "confirmed")
+      assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "dismissed")
+      assert.deepStrictEqual(client.pending.getSnapshot(), [])
     })
   )
 
@@ -579,14 +693,8 @@ describe("workstream client", () => {
   })
 })
 
-const withSession = (entry: Entry, id: SessionId) => ({
-  ...entry,
-  session: { id, turn: 1 }
-})
-
 describe("decision writes", () => {
   const second = { ...decision, id: EntryId.make("01960000-1111-7111-8111-111111111110") }
-  const person = { type: "person", name: "Engineer" } as const
   const receiptId = EntryId.make("01960000-1111-7111-8111-111111111111")
 
   it.effect(
@@ -667,7 +775,7 @@ describe("decision writes", () => {
         assert.deepStrictEqual(payloads, [payloads[0], payloads[0]])
         assert.strictEqual(client.entries.size, 3)
         assert.strictEqual(pendingDecisionReviews(client.decisionWrites.getSnapshot()).size, 0)
-        assert.deepStrictEqual(client.decisionEvents.getSnapshot(), [])
+        assert.deepStrictEqual([...client.events.values()], [])
       })
   )
 
@@ -1261,177 +1369,83 @@ describe("decision writes", () => {
           client.history(workstream.id).decisions.get(decision.id)?.status,
           "superseded"
         )
-        assert.deepStrictEqual(client.decisionEvents.getSnapshot(), [])
+        assert.deepStrictEqual([...client.events.values()], [])
       })
   )
 
-  it.effect(
-    "delivers only after the committed row, separately retries an event and skips ineligible sessions",
-    () =>
-      Effect.gen(function* () {
-        const log = coordinatorLog()
-        const closedId = SessionId.make("01960000-1111-7111-8111-111111111115")
-        const checkerId = SessionId.make("01960000-1111-7111-8111-111111111116")
-        const checker = {
-          turn: 2,
-          reportingSessionId: sessionId,
-          workstreamId: workstream.id
-        }
-        const closed = withSession(
-          {
-            ...decision,
-            id: EntryId.make("01960000-1111-7111-8111-111111111117")
-          },
-          closedId
-        )
-        const checked = withSession(
-          {
-            ...decision,
-            id: EntryId.make("01960000-1111-7111-8111-111111111118")
-          },
-          checkerId
-        )
-        const own = {
-          ...decision,
-          author: person,
-          id: EntryId.make("01960000-1111-7111-8111-111111111119")
-        }
-        for (const entry of [
-          withSession(decision, sessionId),
-          withSession(second, sessionId),
-          closed,
-          checked,
-          own
-        ])
-          log.append({ type: "entry", entry })
-        const calls: SendDecisionEvent[] = []
-        let next: Entry | undefined
-        const { client: manager } = yield* fakeManager({
-          GetSession: ({ sessionId: id }) =>
-            Effect.succeed({
-              ...summary,
-              id,
-              ...(id === closedId ? { closedAt: 10 } : {}),
-              ...(id === checkerId ? { checker } : {})
-            }),
-          SendEvent: (input) =>
-            Effect.sync(() => {
-              calls.push(input)
-              return { messageId: userId, cursor: 2 }
-            })
-        })
-        let replyLost = false
-        let writeCalls = 0
-        const client = yield* fakeCoordinator(
-          log,
-          {
-            WriteEntry: ({ entry: body }) =>
-              Effect.sync(() => {
-                writeCalls++
-                if (body.type === "decision") {
-                  const entry = {
-                    ...own,
-                    id: EntryId.make("01960000-1111-7111-8111-111111111120"),
-                    body
-                  }
-                  return { entry, cursor: log.append({ type: "entry", entry }) }
-                }
-                next = { ...own, id: receiptId, body }
-                return { entry: next, cursor: 6 }
-              })
-          },
-          undefined,
-          undefined,
-          {
-            getSession: manager.getSession,
-            sendEvent: async (input) => {
-              const result = await manager.sendEvent(input)
-              if (input.event.decisionId === decision.id && !replyLost) {
-                replyLost = true
-                throw new Error("Lost response")
-              }
-              return result
+  it.effect("sends tellAgent on disputes and supersedes and reads delivery after reopening", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "entry", entry: decision })
+      const received = yield* Deferred.make<{ entry: Entry; cursor: number }>()
+      let written = 0
+      const requests: Parameters<Coordinator["WriteEntry"]>[0][] = []
+      const client = yield* fakeCoordinator(log, {
+        WriteEntry: (input) =>
+          Effect.gen(function* () {
+            requests.push(input)
+            const entry: Entry = {
+              ...decision,
+              id: written++ === 0 ? receiptId : second.id,
+              author: person,
+              body: input.entry
             }
-          }
-        )
-        client.start()
-        yield* until(() => client.entryState.getSnapshot().status === "live")
-        const idempotencyKey = "d".repeat(255)
-        const input = {
-          idempotencyKey,
-          workstreamId: workstream.id,
-          verdict: "dispute" as const,
-          text: "Evidence needed",
-          targets: [decision.id, second.id, closed.id, checked.id, own.id] as const
-        }
-        const pending = yield* Effect.forkChild(
-          Effect.tryPromise(() => client.reviewDecisions(input))
-        )
-        yield* awaitingConfirmation
-        yield* TestClock.adjust("15 seconds")
-        assert.strictEqual((yield* Fiber.join(pending)).confirmation, "sent-but-unconfirmed")
-        assert.deepStrictEqual(client.decisionEvents.getSnapshot(), [])
-        assert.deepStrictEqual(calls, [])
-
-        const committed = next!
-        log.append({ type: "entry", entry: committed })
-        yield* until(() => {
-          const states = client.decisionEvents.getSnapshot()
-          return states.length === 5 && states.every(({ status }) => status !== "sending")
-        })
-        assert.deepStrictEqual(
-          client.decisionEvents
-            .getSnapshot()
-            .map((state) => (state.status === "skipped" ? state.reason : state.status)),
-          ["sent-but-unconfirmed", "confirmed", "session-closed", "checker-session", "no-session"]
-        )
-        const disputed = calls.find(({ event }) => event.decisionId === decision.id)!
-        assert.deepStrictEqual(disputed.event, {
-          type: "decision_disputed",
-          decisionId: decision.id,
-          workstreamId: workstream.id,
-          author: person,
-          reason: "Evidence needed"
-        })
-        assert.strictEqual(new Set(calls.map((call) => call.idempotencyKey)).size, 2)
-        assert.isTrue(
-          calls.every((call) => call.sessionId === sessionId && call.idempotencyKey.length <= 200)
-        )
-        assert.strictEqual(
-          (yield* Effect.tryPromise(() => client.reviewDecisions(input))).confirmation,
-          "confirmed"
-        )
-        assert.strictEqual(writeCalls, 1)
-        assert.strictEqual(calls.length, 2)
-        const retried = yield* Effect.tryPromise(() =>
-          client.retryDecisionEvent(idempotencyKey, decision.id)!
-        )
-        assert.strictEqual(retried.status, "confirmed")
-        assert.deepStrictEqual(calls.at(-1), disputed)
-        assert.strictEqual(calls.length, 3)
-        assert.strictEqual(client.decisionWrites.getSnapshot()[0]?.status, "confirmed")
-
-        const superseding = yield* Effect.tryPromise(() =>
-          client.writeDecision({
+            const cursor = log.append({ type: "entry", entry })
+            if (written === 1) yield* Deferred.succeed(received, { entry, cursor: cursor + 1 })
+            return { entry, cursor: written === 1 ? cursor + 1 : cursor }
+          })
+      })
+      client.start()
+      yield* until(() => client.entryState.getSnapshot().status === "live")
+      const waiting = yield* Effect.forkChild(
+        Effect.tryPromise(() =>
+          client.reviewDecisions({
             workstreamId: workstream.id,
-            idempotencyKey: "supersede",
-            supersedes: [decision.id],
-            authority: "externally-informed",
-            sourceTrust: "Reproduced locally",
-            choice: "Use the verified approach",
-            rationale: "It works"
+            idempotencyKey: "tell",
+            verdict: "dispute",
+            targets: [decision.id],
+            tellAgent: true,
+            text: "Evidence needed"
           })
         )
-        yield* until(() => client.decisionEvents.getSnapshot().at(-1)?.status === "confirmed")
-        assert.deepStrictEqual(calls.at(-1)?.event, {
-          type: "decision_superseded",
-          decisionId: decision.id,
+      )
+      const answer = yield* Deferred.await(received)
+      yield* awaitingConfirmation
+      yield* until(() => client.entries.has(answer.entry.id))
+      assert.strictEqual(client.decisionWrites.getSnapshot()[0]?.status, "sending")
+      assert.isUndefined(client.eventsForWrite(answer))
+      const record = { ...disputeEvent, sourceEntryId: answer.entry.id }
+      assert.strictEqual(log.append({ type: "event", record }), answer.cursor)
+      assert.strictEqual((yield* Fiber.join(waiting)).confirmation, "confirmed")
+      yield* until(() => client.eventsForWrite(answer)?.length === 1)
+      assert.strictEqual(client.eventsForWrite(answer)?.[0]?.delivery.type, "pending")
+
+      const delivered = { ...record, delivery: { type: "delivered", at: 15 } } as const
+      const cursor = log.append({ type: "event", record: delivered })
+      const reopened = yield* fakeCoordinator(log)
+      reopened.start()
+      yield* until(() => reopened.eventState.getSnapshot().status === "live")
+      assert.deepStrictEqual(reopened.eventsForWrite(answer), [{ ...delivered, cursor }])
+      assert.deepStrictEqual(reopened.decisionWrites.getSnapshot(), [])
+
+      yield* Effect.tryPromise(() =>
+        client.writeDecision({
           workstreamId: workstream.id,
-          author: person,
-          newDecisionId: superseding.entry!.id,
-          choice: "Use the verified approach"
+          idempotencyKey: "supersede",
+          supersedes: [decision.id],
+          choice: "Another choice",
+          rationale: "Evidence",
+          authority: "own-call",
+          tellAgent: true
         })
-        assert.deepInclude(superseding.entry?.body, { sourceTrust: "Reproduced locally" })
-      })
+      )
+      assert.deepEqual(
+        requests.map(({ tellAgent, entry }) => [tellAgent, entry.type]),
+        [
+          [true, "review"],
+          [true, "decision"]
+        ]
+      )
+    })
   )
 })

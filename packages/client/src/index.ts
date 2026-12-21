@@ -39,6 +39,9 @@ export {
   workstreamHistory,
   type AttachmentRow,
   type EntryRow,
+  type EventRow,
+  type ForgeItemRow,
+  type SubscriptionRow,
   type WorkstreamRow
 } from "./WorkstreamCollections.ts"
 
@@ -62,11 +65,10 @@ export {
   type DecisionWriteState
 } from "./DecisionWrites.ts"
 export {
-  decisionEventIneligibility,
-  type DecisionEventManager,
-  type DecisionEventState,
-  type SendDecisionEvent
-} from "./DecisionEvents.ts"
+  IntegrationActionFailed,
+  type IntegrationAction,
+  type IntegrationsState
+} from "./IntegrationsClient.ts"
 export {
   checkerSettingsClient,
   type CheckerSettingsSave,

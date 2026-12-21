@@ -36,10 +36,19 @@ export type Spawn = (
   options: SpawnOptions
 ) => ChildProcess
 
+/** The Coordinator's own settings: the Agent Manager, and so its agents, never get them. */
+const coordinatorSettings = new Set([
+  "KUNKODO_COORDINATOR_ALLOWED_ORIGINS",
+  "KUNKODO_ENGINEER_NAME",
+  "KUNKODO_FORGE_POLL_INTERVAL",
+  "KUNKODO_FORGE_LOOPBACK_ORIGINS"
+])
+
 /**
  * What a local service is started with: this app's environment, without
  * Electron's own settings for this process or an inherited Agent Manager port
- * (only the Agent Manager is given one), and with its data root and ports,
+ * (only the Agent Manager is given one), without the Coordinator's own
+ * settings for the Agent Manager, and with its data root and ports,
  * and the PATH that the packaged app found for it (`LoginShellPath.ts`).
  * `ELECTRON_RUN_AS_NODE` makes Electron's binary a plain Node, the one that
  * Electron bundles (decision 0025).
@@ -59,7 +68,8 @@ export const environmentFor = (
     if (
       value === undefined ||
       name.startsWith("ELECTRON_") ||
-      name === "KUNKODO_AGENT_MANAGER_PORT"
+      name === "KUNKODO_AGENT_MANAGER_PORT" ||
+      (service === "agent-manager" && coordinatorSettings.has(name))
     )
       continue
     kept[name] = value

@@ -1,9 +1,11 @@
 import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
 import {
+  type Entry,
   type Link,
   makeLink,
   sourceTrustRequired,
   StoreError,
+  SubscriptionId,
   WorkstreamNotFound
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -11,6 +13,7 @@ import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { AppContextProvider } from "../AppContext.tsx"
+import { subscriptionsUnchecked } from "../hooks/useDecisions.ts"
 import { useInbox } from "../hooks/useInbox.ts"
 import { appStory, loadedApp, type AppParameters, type LoadedApp } from "../test/appStory.tsx"
 import { settable } from "../test/fakeClient.ts"
@@ -22,6 +25,14 @@ import {
   workstreamId
 } from "../test/fakeCoordinator.ts"
 import { now, project, session, sessionId } from "../test/fixtures.ts"
+import {
+  commit,
+  commitRead,
+  giteaIssue,
+  giteaIssueRead,
+  pullRequest,
+  pullRequestRead
+} from "../test/forgeFixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
@@ -270,6 +281,65 @@ Disputing.test(
 )
 
 Disputing.test(
+  "waits for the deciding session's subscription before sending a dispute",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const app = loadedApp(loaded)
+    const { coordinator } = app.client
+    const original = coreEntries.find((entry) => entry.id === entryId(2))!
+    const entry = { ...original, id: entryId(90), createdAt: now }
+    const release = app.coordinator.holdProjection("subscriptions")
+    let releaseNext: (() => void) | undefined
+    try {
+      const cursor = app.coordinator.append({ type: "entry", entry })
+      app.coordinator.append({
+        type: "subscription",
+        subscription: {
+          id: SubscriptionId.make("01a28005-0000-7000-8000-000000000090"),
+          subscriber: { type: "session", sessionId: sessionId(1) },
+          target: { type: "decision", decisionId: entry.id, workstreamId: entry.workstreamId },
+          createdBy: entry.author,
+          createdAt: now
+        }
+      })
+      await waitFor(() => expect(coordinator.entries.has(entry.id)).toBe(true))
+      await expect(coordinator.subscriptionState.getSnapshot().status).toBe("live")
+      await expect(coordinator.subscriptionState.getSnapshot().position!.last.cursor).toBeLessThan(
+        cursor
+      )
+      const fresh = await waitFor(() => {
+        const row = decision(canvasElement, 90)
+        row.getByRole("button", { name: "Review…" })
+        return row
+      })
+      await userEvent.click(fresh.getByRole("button", { name: "Review…" }))
+      const dispute = fresh.getByRole("button", { name: "Dispute" })
+      await expect(dispute).toHaveAttribute("aria-disabled", "true")
+      await expect(dispute).toHaveAttribute(
+        "title",
+        "Waiting for the Workstream Coordinator's subscriptions to catch up."
+      )
+      await userEvent.click(dispute)
+      await expect(coordinator.decisionWrites.getSnapshot()).toHaveLength(0)
+
+      releaseNext = app.coordinator.holdProjection("subscriptions")
+      release()
+      await waitFor(() =>
+        expect(coordinator.subscriptionState.getSnapshot().position!.last.cursor).toBe(cursor)
+      )
+      await expect(dispute).toHaveAttribute("aria-disabled", "true")
+      releaseNext()
+      await expect(await fresh.findByRole("checkbox", { name: "Tell the agent" })).toBeChecked()
+      await userEvent.click(dispute)
+      await fresh.findByText("Your dispute: The agent was told.")
+    } finally {
+      release()
+      releaseNext?.()
+    }
+  }
+)
+
+Disputing.test(
   "approving with a comment writes the comment in the approval",
   noSnapshot,
   async ({ canvas, canvasElement, userEvent }) => {
@@ -290,7 +360,7 @@ Disputing.test(
     await userEvent.click(declared.getByRole("checkbox", { name: "Tell the agent" }))
     await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
     await waitFor(() => expect(declared.getByText("Disputed")).toBeInTheDocument())
-    await expect(loadedApp(loaded).client.coordinator.decisionEvents.getSnapshot()).toHaveLength(0)
+    await expect([...loadedApp(loaded).client.coordinator.events.values()]).toHaveLength(0)
   }
 )
 
@@ -1924,26 +1994,20 @@ export const DecisionRefused = meta.story({
   }
 })
 
-/** A dispute confirmed and its agent not told: the decision says so, with a retry of its own. */
+const undelivered = { type: "undelivered", reason: "session_closed", at: 0 } as const
+
+/** A dispute confirmed and its agent not told: the decision says so, with a dismissal of its own. */
 export const AgentNotTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: {
-          sendEvent: async () => {
-            throw new StoreError({ message: "The Agent Manager's store is locked." })
-          }
-        }
-      })
-    }
+    app: at({ eventDelivery: undelivered })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
-    await decision(canvasElement, 2).findByText("Your dispute: The agent could not be told.")
+    await decision(canvasElement, 2).findByText(
+      "Your dispute: The agent could not be told. Its session closed."
+    )
   }
 })
 
@@ -1966,24 +2030,50 @@ AgentNotTold.test(
     await waitFor(() => expect(disputed.getByText("Superseded", { exact: true })).toBeVisible())
     // No review of it any more, and its agent still not told, with a way to.
     await expect(disputed.queryByRole("button", { name: "Review…" })).toBeNull()
-    await expect(disputed.getByText("Your dispute: The agent could not be told.")).toBeVisible()
-    await expect(disputed.getByRole("button", { name: "Tell the agent again" })).toBeVisible()
-    await userEvent.click(disputed.getByRole("button", { name: "Dismiss" }))
-    await waitFor(() => expect(disputed.queryByText(/could not be told/)).toBeNull())
+    await expect(
+      disputed.getByText("Your dispute: The agent could not be told. Its session closed.")
+    ).toBeVisible()
+    await userEvent.click(disputed.getByRole("button", { name: /^Dismiss the event for/ }))
+    await disputed.findByText("Your dispute: Delivery dismissed.")
   }
 )
 
-/** A dispute confirmed and its agent being told: the Agent Manager has not answered yet. */
+AgentNotTold.test(
+  "dismissal waits while the event projection is catching up",
+  noSnapshot,
+  async ({ canvasElement, loaded }) => {
+    const app = loadedApp(loaded)
+    const { coordinator } = app.client
+    const release = app.coordinator.holdProjection("events")
+    const record = [...coordinator.events.base.values()][0]!
+    const { cursor: _cursor, ...replayed } = record
+    app.coordinator.append({ type: "event", record: replayed })
+    const reload = coordinator.events.reload()
+    try {
+      await waitFor(() => expect(coordinator.eventState.getSnapshot().status).toBe("connecting"))
+      const dismiss = decision(canvasElement, 2).getByRole("button", {
+        name: /^Dismiss the event for/
+      })
+      await expect(dismiss).toHaveAttribute("aria-disabled", "true")
+      await expect(dismiss).toHaveAttribute(
+        "title",
+        "Waiting for the Workstream Coordinator's events to catch up."
+      )
+      release()
+      await reload
+      await waitFor(() => expect(dismiss).toHaveAttribute("aria-disabled", "false"))
+    } finally {
+      release()
+      await reload
+    }
+  }
+)
+
+/** A dispute confirmed and its agent being told: its delivery is pending. */
 export const AgentBeingTold = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: { sendEvent: () => new Promise<never>(() => {}) }
-      })
-    }
+    app: at({ eventDelivery: { type: "pending" } })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
@@ -1992,27 +2082,429 @@ export const AgentBeingTold = meta.story({
   }
 })
 
-/** A dispute confirmed and the event's reply lost: not known to be told, with a retry. */
-export const AgentTellingUnconfirmed = meta.story({
+export const DeliveryDismissed = meta.story({
+  ...appStory,
+  parameters: { app: at({ eventDelivery: undelivered }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
+    await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+})
+
+export const DeliveryDismissing = meta.story({
   ...appStory,
   parameters: {
-    app: {
-      ...at(),
-      client: () => ({
-        ...at().client(),
-        calls: {
-          sendEvent: async () => {
-            throw new Error("The connection closed.")
-          }
-        }
-      })
-    }
+    app: at({ eventDelivery: undelivered, handlers: { DismissEvent: () => Effect.never } })
   },
   async play({ canvas, canvasElement, userEvent }) {
     await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
+    await disputed.findByRole("button", { name: "Dismissing…" })
+  }
+})
+
+export const DismissalReplyLost = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({ eventDelivery: undelivered, intercept: loseRequests(["DismissEvent"]) })
+  },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute")
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(await disputed.findByRole("button", { name: /^Dismiss the event for/ }))
+    await disputed.findByRole("button", { name: /^Retry dismissal of the event for/ })
+  }
+})
+
+DismissalReplyLost.test(
+  "retry confirms the dismissal through the Coordinator feed",
+  noSnapshot,
+  async ({ canvasElement, userEvent }) => {
+    const disputed = decision(canvasElement, 2)
+    await userEvent.click(
+      disputed.getByRole("button", { name: /^Retry dismissal of the event for/ })
+    )
+    await disputed.findByText("Your dispute: Delivery dismissed.")
+  }
+)
+
+/** A dispute confirmed and its agent told: the Agent Manager delivered it. */
+export const AgentTold = meta.story({
+  ...appStory,
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
     await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
-    await decision(canvasElement, 2).findByText(
-      "Your dispute: Sent to the agent. The Agent Manager has not confirmed it."
+    await decision(canvasElement, 2).findByText("Your dispute: The agent was told.")
+  }
+})
+
+// A session's decision written last: the Coordinator wrote no subscription
+// with it, so nothing in the log after it says whether one is coming.
+const lastDecision: Entry = {
+  id: entryId(40),
+  workstreamId: coreWorkstream.id,
+  author: { type: "agent", name: "Codex" },
+  session: { id: sessionId(1), turn: 9 },
+  createdAt: now - 60_000,
+  body: {
+    type: "decision",
+    choice: "Batch the change feed's writes",
+    optionsRejected: "",
+    rationale: "Fewer round trips.",
+    authority: "own-call",
+    needsReview: true,
+    supersedes: [],
+    links: []
+  }
+}
+
+// No attachment either: the fake Coordinator appends those after the entries.
+const atTip = (coordinator: FakeCoordinatorOptions = {}) =>
+  at({
+    entries: [...coreEntries, lastDecision],
+    attachments: [],
+    subscriptions: [],
+    ...coordinator
+  })
+
+type ReadChanges = (input: {
+  readonly afterCursor?: number
+  readonly limit: number
+}) => Effect.Effect<unknown, unknown>
+
+/** How many reads of the log's head the latest render's Coordinator was asked. */
+let headReadCount = 0
+
+/** Reads of the log's head after a cursor that `answer` decides; the feeds' own reads as usual. */
+const headReads =
+  (answer: (read: ReadChanges) => ReadChanges) =>
+  (rpc: Coordinator): Partial<Coordinator> => {
+    const read: ReadChanges = (input) => rpc.ReadChanges(input)
+    const answered = answer(read)
+    headReadCount = 0
+    const head: ReadChanges = (input) => {
+      headReadCount++
+      return answered(input)
+    }
+    return {
+      ReadChanges: ((input: Parameters<ReadChanges>[0]) =>
+        input.afterCursor === undefined || input.afterCursor === 0
+          ? read(input)
+          : head(input)) as Coordinator["ReadChanges"]
+    }
+  }
+
+/**
+ * Reviewing a session's decision at the tip of the log while the read of the
+ * log's head is under way: the form waits to know whether its agent can be
+ * told, and says why.
+ */
+export const ReviewWaitingForSubscriptions = meta.story({
+  ...appStory,
+  parameters: { app: atTip({ intercept: headReads(() => () => Effect.never) }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+      "title",
+      "Waiting for the Workstream Coordinator's subscriptions to catch up."
     )
   }
 })
+
+/**
+ * Reviewing a session's decision at the tip of the log, with no subscription:
+ * once the log's head says none is coming, the form can be sent, with no
+ * "Tell the agent".
+ */
+export const ReviewWithoutSubscription = meta.story({
+  ...appStory,
+  parameters: { app: atTip() },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await waitFor(() =>
+      expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+        "aria-disabled",
+        "false"
+      )
+    )
+  }
+})
+
+ReviewWithoutSubscription.test(
+  "a session's decision last in the log with no subscription unblocks with no checkbox",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const fresh = decision(canvasElement, 40)
+    await expect(fresh.queryByRole("checkbox", { name: "Tell the agent" })).toBeNull()
+    await userEvent.click(fresh.getByRole("button", { name: "Dispute" }))
+    await waitFor(() => expect(fresh.getByText("Disputed")).toBeInTheDocument())
+    await expect([...loadedApp(loaded).client.coordinator.events.values()]).toHaveLength(0)
+  }
+)
+
+/** A read of the log's head that fails `times` times, or always, then answers. */
+const failingHead = (times = Infinity) =>
+  headReads((read) => {
+    let failed = 0
+    return (input) =>
+      Effect.suspend(() =>
+        failed++ < times ? Effect.fail(new StoreError({ message: "offline" })) : read(input)
+      )
+  })
+
+/**
+ * Reviewing a session's decision at the tip of the log when the read of the
+ * log's head failed: the form still waits, says it is asking again, and does.
+ */
+export const ReviewHeadReadFailed = meta.story({
+  ...appStory,
+  parameters: { app: atTip({ intercept: failingHead() }) },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const fresh = decision(canvasElement, 40)
+    await userEvent.click(await fresh.findByRole("button", { name: "Review…" }))
+    await waitFor(() =>
+      expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+        "title",
+        subscriptionsUnchecked
+      )
+    )
+  }
+})
+
+ReviewHeadReadFailed.test(
+  "asks the log's head again until it answers, and then the form can be sent",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: atTip({ intercept: failingHead(1) }) }
+  },
+  async ({ canvasElement }) => {
+    const fresh = decision(canvasElement, 40)
+    await waitFor(
+      () =>
+        expect(fresh.getByRole("button", { name: "Dispute" })).toHaveAttribute(
+          "aria-disabled",
+          "false"
+        ),
+      { timeout: 5000 }
+    )
+    await expect(fresh.queryByRole("checkbox", { name: "Tell the agent" })).toBeNull()
+  }
+)
+
+// A decision linking the items the Coordinator read, and one at a Gitea that
+// waits for a token.
+const linkedDecision: Entry = {
+  ...lastDecision,
+  id: entryId(41),
+  session: { id: sessionId(1), turn: 10 },
+  body: {
+    ...(lastDecision.body as Extract<Entry["body"], { type: "decision" }>),
+    choice: "Ship the subscriptions",
+    links: [
+      makeLink({ target: pullRequest.url }),
+      makeLink({ target: giteaIssue.url, label: "The certificates issue" }),
+      makeLink({ target: commit.url }),
+      makeLink({ target: "https://github.com/kunkodo/kunkodo/issues/99" }),
+      makeLink({ target: "https://git.other.test/ops/runbooks/pulls/3" })
+    ]
+  }
+}
+
+/**
+ * Forge links with what the Coordinator read of them: a title, the state,
+ * the checks; one read of nothing yet, shown as before; and one at a host
+ * that waits for a token, which says where to add it.
+ */
+export const ForgeLinksRead = meta.story({
+  ...appStory,
+  parameters: {
+    app: at({
+      entries: [...coreEntries, linkedDecision],
+      forgeItems: [pullRequestRead, giteaIssueRead, commitRead],
+      hostsWithoutToken: [{ provider: "gitea", host: "git.other.test" }]
+    })
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    const links = await canvas.findByRole("list", { name: /^Links of the decision Ship/ })
+    await within(links).findByText("git.other.test", { exact: false })
+    // The decision is last in the log, below the fold: brought into the snapshot.
+    links.scrollIntoView({ block: "center" })
+  }
+})
+
+ForgeLinksRead.test(
+  "shows each item's title, state and checks, and the host that needs a token",
+  noSnapshot,
+  async ({ canvas }) => {
+    const links = canvas.getByRole("list", { name: /^Links of the decision Ship/ })
+    await expect(
+      within(links)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual([
+      "Pull request: Keep subscriptions in the Coordinatorkunkodo/kunkodo#12MergedChecks passed",
+      "Issue: The certificates issueteam/infra#7Rotate the staging certificatesOpen",
+      "Commit: Wait for subscriptions before telling the agentkunkodo/kunkodo@4a1a352Checks failed",
+      "Issue: kunkodo/kunkodo#99",
+      "Pull request: ops/runbooks#3git.other.test needs a token in Settings."
+    ])
+    await expect(within(links).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/settings"
+    )
+  }
+)
+
+ReviewWaitingForSubscriptions.test(
+  "says why the review waits, on the page and not only in a tooltip",
+  noSnapshot,
+  async ({ canvasElement }) => {
+    const fresh = decision(canvasElement, 40)
+    const reason = fresh.getByText(
+      "Waiting for the Workstream Coordinator's subscriptions to catch up."
+    )
+    await expect(reason).toBeVisible()
+    await expect(reason).toHaveAttribute("role", "status")
+  }
+)
+
+ReviewHeadReadFailed.test(
+  "asks the log's head again at once when the Coordinator's connection comes back",
+  noSnapshot,
+  async ({ canvasElement, loaded }) => {
+    const fresh = decision(canvasElement, 40)
+    await expect(fresh.getByText(subscriptionsUnchecked)).toBeVisible()
+    // The second try comes after a wait, and the third after a longer one.
+    await waitFor(() => expect(headReadCount).toBe(2), { timeout: 5000 })
+    const { coordinator } = loadedApp(loaded)
+    coordinator.setConnection({ status: "retrying" })
+    coordinator.setConnection({ status: "live" })
+    await waitFor(() => expect(headReadCount).toBe(3), { timeout: 1000 })
+  }
+)
+
+// Session 9 follows decision 2 too, set to by the engineer: both are told.
+const twoFollowers = at({
+  subscriptions: [
+    {
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000051"),
+      subscriber: { type: "session", sessionId: sessionId(1) },
+      target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+      createdBy: { type: "agent", name: "Codex" },
+      createdAt: now - 3_000_000
+    },
+    {
+      id: SubscriptionId.make("01a28005-0000-7000-8000-000000000052"),
+      subscriber: { type: "session", sessionId: sessionId(9) },
+      target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+      createdBy: { type: "person", name: "Engineer" },
+      createdAt: now - 2_000_000
+    }
+  ]
+})
+
+/**
+ * Disputing a decision two sessions follow, its author's and one the engineer
+ * set to follow it: "Tell the agent" says both are told.
+ */
+export const DisputeToEveryFollower = meta.story({
+  ...appStory,
+  parameters: { app: twoFollowers },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Review…" }))
+    const help = await declared.findByText(
+      /^Each of the 2 sessions that follow the decision is told/
+    )
+    // Below the fold: brought into the snapshot.
+    help.scrollIntoView({ block: "center" })
+  }
+})
+
+DisputeToEveryFollower.test(
+  "tells every session that follows the decision",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const declared = decision(canvasElement, 2)
+    await userEvent.click(declared.getByRole("button", { name: "Dispute" }))
+    await waitFor(() =>
+      expect(declared.getAllByText("Your dispute: The agent was told.")).toHaveLength(2)
+    )
+    const told = [...loadedApp(loaded).client.coordinator.events.values()].map(
+      ({ sessionId: id }) => id
+    )
+    await expect(told.toSorted()).toEqual([sessionId(1), sessionId(9)].toSorted())
+  }
+)
+
+// Three sessions follow decision 2: its author's, told; and two the engineer
+// set to follow it, closed before they could be told.
+const threeFollowers = at({
+  eventDelivery: (id) =>
+    id === sessionId(1) ? { type: "delivered", at: now } : { ...undelivered, at: now },
+  subscriptions: [1, 9, 2].map((n) => ({
+    id: SubscriptionId.make(`01a28005-0000-7000-8000-0000000000${60 + n}`),
+    subscriber: { type: "session", sessionId: sessionId(n) },
+    target: { type: "decision", decisionId: entryId(2), workstreamId: coreWorkstream.id },
+    createdBy: { type: "person", name: "Engineer" },
+    createdAt: now - 1_000_000 + n
+  }))
+})
+
+/**
+ * A dispute told to one session and not to two others: each delivery names
+ * its session, by its title or, for one this machine does not know, its id.
+ */
+export const DeliveriesBySession = meta.story({
+  ...appStory,
+  parameters: { app: threeFollowers },
+  async play({ canvas, canvasElement, userEvent }) {
+    await heading(canvas)
+    await review(canvasElement, userEvent, 2, "Dispute", "Needs a test.")
+    await waitFor(() =>
+      expect(
+        decision(canvasElement, 2).getAllByText(
+          "Your dispute: The agent could not be told. Its session closed."
+        )
+      ).toHaveLength(2)
+    )
+  }
+})
+
+DeliveriesBySession.test(
+  "dismisses the delivery of the session named, and keeps the keyboard in the decision's deliveries",
+  noSnapshot,
+  async ({ canvasElement, loaded, userEvent }) => {
+    const disputed = decision(canvasElement, 2)
+    const deliveries = within(disputed.getByRole("group", { name: "Deliveries to the agents" }))
+    await expect(deliveries.getByRole("link", { name: "Build the store" })).toBeVisible()
+    const nine = `Session ${sessionId(9).slice(-8)}`
+    await userEvent.click(disputed.getByRole("button", { name: `Dismiss the event for ${nine}` }))
+    await waitFor(() =>
+      expect(disputed.getAllByRole("button", { name: /^Dismiss the event for/ })).toHaveLength(1)
+    )
+    const delivery = (n: number) =>
+      [...loadedApp(loaded).client.coordinator.events.values()].find(
+        ({ sessionId: id }) => id === sessionId(n)
+      )!.delivery.type
+    await expect(delivery(9)).toBe("dismissed")
+    await expect(delivery(2)).toBe("undelivered")
+    await expect(delivery(1)).toBe("delivered")
+    await waitFor(() =>
+      expect(canvasElement.ownerDocument.activeElement).not.toBe(canvasElement.ownerDocument.body)
+    )
+  }
+)

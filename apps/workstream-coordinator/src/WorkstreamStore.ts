@@ -11,10 +11,12 @@ import {
   Entry,
   EntryId,
   EntrySession,
+  type EntrySessionStamp,
   type IdempotencyKey,
-  IdempotencyKeyReused,
+  type IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
+  type KnownAgentEvent,
   type KnownWorkstreamStage,
   Link,
   NotSessionWorkstream,
@@ -32,27 +34,18 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ChangeFeed } from "./ChangeFeed.ts"
-import { makeAppendChange, ownTransaction } from "./ChangeLog.ts"
+import { makeAppendChange } from "./ChangeLog.ts"
+import { decisionTargetKey, makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
-/**
- * Where an idempotency key belongs: the engineer's writes, through the client
- * group, or those made for one session, through the Agent Manager's.
- */
-export type KeyScope = { readonly client: true } | { readonly session: SessionId }
-
-export interface Idempotency {
-  readonly scope: KeyScope
-  readonly key: IdempotencyKey
-}
-
-const scopeName = (scope: KeyScope) => ("session" in scope ? `session:${scope.session}` : "client")
+export type { Idempotency, KeyScope } from "./Keyed.ts"
 
 type AgentName = typeof DisplayName.Type
 
 interface SessionEntry<Body> {
-  readonly session: EntrySession
+  readonly session: EntrySessionStamp
   readonly agent: AgentName
   readonly workstreamId: WorkstreamId
   readonly body: Body
@@ -175,7 +168,11 @@ export class WorkstreamStore extends Context.Service<
      * An entry by the engineer, or anyone else the caller names. A review
      * with `seenThrough` is refused once a person's review of one of its
      * targets is in the log after that cursor; a retry of a key already
-     * written answers as the first call did, before that check.
+     * written answers as the first call did, before that check. With
+     * `tellAgent`, a dispute or a supersede records an event for each live
+     * subscriber of each decision it disputes or supersedes, in the same
+     * transaction (events-integrations 0003); the cursor is the last
+     * change's.
      */
     writeEntry(
       idempotency: Idempotency,
@@ -184,6 +181,7 @@ export class WorkstreamStore extends Context.Service<
         readonly author: Author
         readonly body: PersonEntryInput
         readonly seenThrough?: number
+        readonly tellAgent?: boolean
       }
     ): Effect.Effect<
       WrittenEntry,
@@ -196,7 +194,9 @@ export class WorkstreamStore extends Context.Service<
     >
     /**
      * An entry by a session's agent, to the workstream the session is in now,
-     * which must be the one it names. Its key is in the session's scope.
+     * which must be the one it names. Its key is in the session's scope. A
+     * decision subscribes the session to it, in the same transaction
+     * (events-integrations 0002); the cursor is that subscription's change.
      */
     writeSessionEntry(
       key: IdempotencyKey,
@@ -275,8 +275,9 @@ export class WorkstreamStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
-      const committed = ownTransaction(sql)
+      const { keyed } = makeWrites("WorkstreamStore", sql, feed)
       const appendChange = makeAppendChange(sql)
+      const events = makeEventRows(sql, appendChange, ids)
 
       const findWorkstreams = SqlSchema.findAll({
         Request: Schema.Void,
@@ -451,66 +452,6 @@ export class WorkstreamStore extends Context.Service<
           `
       })
 
-      const findKey = SqlSchema.findOneOption({
-        Request: Schema.Struct({ scope: Schema.String, key: Schema.String }),
-        Result: Schema.Struct({ operation: Schema.String, response: Schema.String }),
-        execute: ({ scope, key }) =>
-          sql`
-            SELECT operation, response_json AS response FROM idempotency_keys
-            WHERE scope = ${scope} AND idempotency_key = ${key}
-          `
-      })
-
-      const insertKey = SqlSchema.void({
-        Request: Schema.Struct({
-          scope: Schema.String,
-          key: Schema.String,
-          operation: Schema.String,
-          response: Schema.String
-        }),
-        execute: ({ scope, key, operation, response }) =>
-          sql`
-            INSERT INTO idempotency_keys (scope, idempotency_key, operation, response_json)
-            VALUES (${scope}, ${key}, ${operation}, ${response})
-          `
-      })
-
-      /**
-       * Runs a write once per key: in its own transaction, with the log
-       * locked, and wakes the feed once it is committed. A retry decodes what
-       * the first call answered.
-       */
-      const keyed = <A, I, E, R>(
-        operation: string,
-        response: Schema.Codec<A, I>,
-        { scope, key }: Idempotency,
-        write: Effect.Effect<A, E, R>
-      ) => {
-        const json = Schema.fromJsonString(response)
-        const scoped = { scope: scopeName(scope), key }
-        return Effect.gen(function* () {
-          // Registered first, so that a retry wakes the feed too: should the
-          // first call's wake have been lost, a subscriber still reads on.
-          // It runs only once the transaction has committed, even if
-          // releasing the connection then fails.
-          yield* sql.afterCommit(feed.wake)
-          const found = yield* findKey(scoped)
-          if (Option.isSome(found)) {
-            if (found.value.operation !== operation) {
-              return yield* new IdempotencyKeyReused({ operation: found.value.operation })
-            }
-            return yield* Schema.decodeEffect(json)(found.value.response)
-          }
-          const value = yield* write
-          yield* insertKey({
-            ...scoped,
-            operation,
-            response: yield* Schema.encodeEffect(json)(value)
-          })
-          return value
-        }).pipe(committed, Effect.uninterruptible, Effect.withSpan(`WorkstreamStore.${operation}`))
-      }
-
       const requireWorkstream = Effect.fnUntraced(function* (workstreamId: WorkstreamId) {
         const found = yield* findWorkstream(workstreamId)
         if (Option.isNone(found)) return yield* new WorkstreamNotFound({ workstreamId })
@@ -589,7 +530,7 @@ export class WorkstreamStore extends Context.Service<
       const appendEntry = Effect.fnUntraced(function* (entry: {
         readonly workstreamId: WorkstreamId
         readonly author: Author
-        readonly session?: EntrySession
+        readonly session?: EntrySessionStamp
         readonly body: PersonEntryInput | AgentEntryInput | CheckEntryInput
       }) {
         const { body } = entry
@@ -739,16 +680,62 @@ export class WorkstreamStore extends Context.Service<
           })
       })
 
+      // The events a person's dispute or supersede records for the live
+      // subscribers of each decision it names (0003). The cursor of the last,
+      // or none.
+      const tellSubscribers = Effect.fnUntraced(function* (written: Entry) {
+        const { id, workstreamId, author, body, createdAt } = written
+        let last: number | undefined
+        const tell = Effect.fnUntraced(function* (
+          decisionId: EntryId,
+          event: (decisionId: EntryId) => KnownAgentEvent
+        ) {
+          const cursor = yield* events.notify(
+            decisionTargetKey(decisionId),
+            () => event(decisionId),
+            createdAt,
+            id
+          )
+          if (cursor !== undefined) last = cursor
+        })
+        if (body.type === "review" && body.verdict === "dispute") {
+          for (const target of body.targets) {
+            yield* tell(target, (decisionId) => ({
+              type: "decision_disputed",
+              workstreamId,
+              decisionId,
+              author,
+              reason: body.text
+            }))
+          }
+        }
+        if (body.type === "decision") {
+          for (const target of body.supersedes) {
+            yield* tell(target, (decisionId) => ({
+              type: "decision_superseded",
+              workstreamId,
+              decisionId,
+              author,
+              newDecisionId: id,
+              choice: body.choice
+            }))
+          }
+        }
+        return last
+      })
+
       const writeEntry = (
         idempotency: Idempotency,
         {
           seenThrough,
+          tellAgent,
           ...entry
         }: {
           readonly workstreamId: WorkstreamId
           readonly author: Author
           readonly body: PersonEntryInput
           readonly seenThrough?: number
+          readonly tellAgent?: boolean
         }
       ) =>
         keyed(
@@ -760,7 +747,10 @@ export class WorkstreamStore extends Context.Service<
             // After the key: a review already written answers with its receipt.
             if (entry.body.type === "review" && seenThrough !== undefined)
               yield* checkReviewConflict(entry.workstreamId, entry.body.targets, seenThrough)
-            return yield* appendOrdinaryEntry(entry)
+            const written = yield* appendOrdinaryEntry(entry)
+            if (tellAgent !== true) return written
+            const last = yield* tellSubscribers(written.entry)
+            return last === undefined ? written : { ...written, cursor: last }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteEntry")))
 
@@ -793,7 +783,22 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             yield* requireOrdinarySession(entry.session.id)
             yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
-            return yield* appendOrdinaryEntry(authored(entry))
+            const written = yield* appendOrdinaryEntry(authored(entry))
+            if (written.entry.body.type !== "decision") return written
+            // A closed session follows nothing again.
+            if (yield* events.isClosed(entry.session.id)) return written
+            // The session follows its own decision's dispute and supersede (0002).
+            const { cursor } = yield* events.subscribe(
+              entry.session.id,
+              {
+                type: "decision",
+                workstreamId: written.entry.workstreamId,
+                decisionId: written.entry.id
+              },
+              written.entry.author,
+              written.entry.createdAt
+            )
+            return { ...written, cursor }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
 
@@ -895,8 +900,13 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             const current = yield* requireWorkstream(workstreamId)
             yield* requireUnattached(sessionId)
-            if (role === "checker") yield* declareChecker(sessionId)
             const now = yield* Clock.currentTimeMillis
+            if (role === "checker") {
+              yield* declareChecker(sessionId)
+              // A checker is never a subscriber (events-integrations 0003): what
+              // it followed before it was one ends here.
+              yield* events.endAllOf(sessionId, "checker", now)
+            }
             const attached = yield* attach(sessionId, workstreamId, undefined, now)
             // From the backlog or from done (0013). A stage this build does
             // not know is left as it is.

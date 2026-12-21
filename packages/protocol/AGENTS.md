@@ -98,14 +98,15 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `type: "unknown"`, which a client skips while advancing its cursor), and what
   is written is closed (`PersonEntryInput`, `AgentEntryInput`). The change log
   carries full states, so a client that reads it from 0 needs no other call.
-  Every write takes an idempotency key and answers with the cursor of its last
-  change. A review may carry `seenThrough`, the log cursor the engineer had
-  read: after the key check, and in the write's transaction, the Coordinator
-  refuses it with `ReviewConflict` once a person's review of one of its targets
-  is committed after that cursor, so a retry never puts an older verdict over a
-  newer one (decision-review 0016). Older clients omit it. A decision's status
-  is never sent: compute it with `deriveDecisionStates`, from the entries in log
-  order.
+  Every logged write, one that appends to the change log, takes an idempotency
+  key and answers with the cursor of its last change. The token calls
+  (`SetForgeToken`, `RemoveForgeToken`) log nothing and have neither. A review
+  may carry `seenThrough`, the log cursor the engineer had read: after the key
+  check, and in the write's transaction, the Coordinator refuses it with
+  `ReviewConflict` once a person's review of one of its targets is committed
+  after that cursor, so a retry never puts an older verdict over a newer one
+  (decision-review 0016). Older clients omit it. A decision's status is never
+  sent: compute it with `deriveDecisionStates`, from the entries in log order.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as
@@ -120,9 +121,24 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   is another. Older clients omit it. A checker session has `Session.checker`:
   the checked turn, its session and its workstream. Clients predating checker
   sessions list them as ordinary sessions.
-- **Events** (`AgentEvent.ts`, decision-review 0006, 0014): `SendEvent` takes a
-  closed `AgentEventInput`; the prompt's `user_message` carries it as an open
-  `origin`. A client shows an event as a card; an older one drops `origin` and
-  shows the element as a user message. A checker refuses an event with
-  `SessionIsChecker`.
+- **Events** (`AgentEvent.ts`, decision-review 0006, 0014): the Coordinator
+  records events and the Agent Manager delivers them (events-integrations 0003).
+  The prompt's `user_message` carries an open `origin`. A client shows an event
+  as a card. An older one drops `origin` and shows the element as a user
+  message. Forge events (`ForgeEvent`) carry the item by its address
+  (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005), whose
+  login is null only when the forge names no one, and then unvouched; written
+  closed (`KnownAgentEvent`), read open in kind, trust, state and checks.
+- **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
+  events-integrations 0002–0004): the Coordinator keeps them, and the change log
+  carries each one's full state as it changes (`subscription`, `event`,
+  `forge_item`). Subscriber, target and delivery are open when read. A forge
+  item is named by its address as `recogniseForgeItem` writes it. The client
+  group subscribes a session, removes a subscription and dismisses an
+  undelivered event; `WriteEntry`'s `tellAgent` records a dispute's or a
+  supersede's events. The manager group subscribes and lists for its session,
+  ends a closed session's subscriptions, reports each event's delivery and
+  streams the pending events from a cursor (`Events`). An entry's `session` may
+  carry the Agent Manager's `unvouchedEvent` stamp, which raises the
+  `unvouched_event` review reason (0005).
 - **Tests:** each schema round-trips through JSON.

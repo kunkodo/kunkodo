@@ -1,7 +1,14 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { AgentEvent, AgentEventInput, PromptOrigin } from "./AgentEvent.ts"
+import {
+  AgentEvent,
+  DecisionEvent,
+  ForgeEvent,
+  KnownAgentEvent,
+  PromptOrigin
+} from "./AgentEvent.ts"
+import { forgeItemRefOf } from "./Forge.ts"
 import { EntryId, UserMessageId, WorkstreamId } from "./Ids.ts"
 import { SessionUpdate } from "./SessionUpdate.ts"
 
@@ -10,14 +17,14 @@ const decisionId = EntryId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
 const newDecisionId = EntryId.make("01a27717-87aa-71ce-9bc3-15f47b72d672")
 const author = { type: "person", name: "Engineer" } as const
 
-const disputed: AgentEventInput = {
+const disputed: DecisionEvent = {
   type: "decision_disputed",
   workstreamId,
   decisionId,
   author,
   reason: "Not what we agreed."
 }
-const superseded: AgentEventInput = {
+const superseded: DecisionEvent = {
   type: "decision_superseded",
   workstreamId,
   decisionId,
@@ -29,12 +36,12 @@ const superseded: AgentEventInput = {
 describe("Events for an agent", () => {
   it.effect("round-trip both kinds, and refuse what a client cannot send", () =>
     Effect.gen(function* () {
-      yield* assertRoundTrip(AgentEventInput, disputed)
-      yield* assertRoundTrip(AgentEventInput, { ...disputed, reason: "" })
-      yield* assertRoundTrip(AgentEventInput, superseded)
-      yield* assertRejected(AgentEventInput, { ...superseded, choice: "" })
-      yield* assertRejected(AgentEventInput, { ...disputed, reason: "x".repeat(100_001) })
-      yield* assertRejected(AgentEventInput, { ...disputed, type: "decision_flagged" })
+      yield* assertRoundTrip(DecisionEvent, disputed)
+      yield* assertRoundTrip(DecisionEvent, { ...disputed, reason: "" })
+      yield* assertRoundTrip(DecisionEvent, superseded)
+      yield* assertRejected(DecisionEvent, { ...superseded, choice: "" })
+      yield* assertRejected(DecisionEvent, { ...disputed, reason: "x".repeat(100_001) })
+      yield* assertRejected(DecisionEvent, { ...disputed, type: "decision_flagged" })
     })
   )
 
@@ -71,6 +78,67 @@ describe("Events for an agent", () => {
       const read = yield* Schema.decodeUnknownEffect(older)(message)
       assert.isFalse("origin" in read)
       assert.strictEqual(read.sessionUpdate, "user_message")
+    })
+  )
+
+  it.effect("carry a forge item's changes with their author's trust", () =>
+    Effect.gen(function* () {
+      const item = forgeItemRefOf("https://github.com/kunkodo/kunkodo/pull/8")!
+      const someone = { provider: "github", login: "someone", trust: "unvouched" } as const
+      const nobody = { provider: "gitea", login: null, trust: "unvouched" } as const
+      const app = { provider: "github", login: "ci-app", trust: "unvouched" } as const
+      const events: ReadonlyArray<ForgeEvent> = [
+        { type: "forge_state_changed", workstreamId, item, state: "merged", author: someone },
+        { type: "forge_state_changed", workstreamId, item, state: "closed", author: nobody },
+        {
+          type: "forge_comment_added",
+          workstreamId,
+          item,
+          author: someone,
+          commentId: "IC_1",
+          commentUrl: "https://github.com/kunkodo/kunkodo/pull/8#issuecomment-1",
+          body: "Looks good."
+        },
+        { type: "forge_commits_pushed", workstreamId, item, headSha: "abc1234", author: someone },
+        {
+          type: "forge_checks_changed",
+          workstreamId,
+          item,
+          headSha: "abc1234",
+          checks: "failure",
+          author: app
+        }
+      ]
+      for (const event of events) {
+        yield* assertRoundTrip(KnownAgentEvent, event)
+        yield* assertRoundTrip(AgentEvent, event)
+      }
+      // Recorded closed: a trust, state or checks this version does not know.
+      const comment = events[2]!
+      yield* assertRejected(KnownAgentEvent, {
+        ...comment,
+        author: { ...someone, trust: "bot" }
+      })
+      yield* assertRejected(KnownAgentEvent, { ...events[0]!, state: "draft" })
+      // Every outside event has an author (0005); one the forge does not name
+      // is unvouched.
+      for (const event of events) {
+        const { author: _author, ...without } = event
+        yield* assertRejected(KnownAgentEvent, without)
+      }
+      yield* assertRejected(KnownAgentEvent, {
+        ...events[1]!,
+        author: { ...nobody, trust: "vouched" }
+      })
+      yield* assertRejected(KnownAgentEvent, { ...comment, author: { ...someone, login: "" } })
+      // Read open: a later level is kept, for the reader to weigh as unvouched.
+      const read = Schema.decodeUnknownEffect(AgentEvent)
+      const bot = { ...comment, author: { ...someone, trust: "bot" } }
+      assert.deepStrictEqual(yield* read(bot), bot)
+      const neutral = { ...events[4]!, checks: "neutral" }
+      assert.deepStrictEqual(yield* read(neutral), neutral)
+      // The decision event schema accepts only decision events.
+      yield* assertRejected(DecisionEvent, comment)
     })
   )
 })

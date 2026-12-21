@@ -3,8 +3,13 @@ import {
   type AgentKind,
   type Entry,
   EntryId,
+  forgeItemRefOf,
+  type Subscription,
+  SubscriptionId,
+  SubscriptionNotFound,
   type SessionWorkstreamStart,
   NotSessionWorkstream,
+  SessionClosed,
   SessionId,
   SessionNotAttached,
   type Workstream,
@@ -62,6 +67,7 @@ const client = (
   handlers: ManagerHandlers | undefined,
   {
     turn = 3,
+    unvouchedEvent = false,
     kind = "codex",
     start = Option.none(),
     run,
@@ -70,6 +76,7 @@ const client = (
     checked = []
   }: {
     readonly turn?: number | (() => number)
+    readonly unvouchedEvent?: boolean
     readonly kind?: AgentKind
     /** How the session's start went, as `McpTokens.startOf` gives it. */
     readonly start?: Option.Option<SessionWorkstreamStart | null>
@@ -121,6 +128,11 @@ const client = (
       issue: () => Effect.die("not used"),
       callerOf: () => Effect.die("not used"),
       turnOf: () => Effect.sync(() => (typeof turn === "number" ? turn : turn())),
+      decisionTurn: () =>
+        Effect.sync(() => ({
+          turn: typeof turn === "number" ? turn : turn(),
+          unvouchedEvent
+        })),
       startOf: () => Effect.succeed(start)
     })
   )
@@ -169,7 +181,7 @@ describe("Kunkodo's MCP tools", () => {
         kunkodoToolNames.filter((name) => name !== "write_check")
       )
       for (const { name, annotations } of tools) {
-        const reads = !name.startsWith("write_") && name !== "create_workstream"
+        const reads = name.startsWith("get_") || name.startsWith("list_")
         assert.deepStrictEqual(
           annotations && {
             readOnlyHint: annotations.readOnlyHint,
@@ -186,6 +198,139 @@ describe("Kunkodo's MCP tools", () => {
           name
         )
       }
+    })
+  )
+
+  it.effect(
+    "uses the caller's session for forge subscriptions and reports an unknown id in words",
+    () =>
+      Effect.gen(function* () {
+        const url = "https://github.com/example/project/issues/1"
+        const item = forgeItemRefOf(url)
+        assert(item !== undefined)
+        const target = { type: "forge_item", workstreamId: own, url } as const
+        const subscription: Subscription = {
+          id: SubscriptionId.make("01a28d6d-51b4-7691-9683-000000000023"),
+          target: { type: "forge_item", workstreamId: own, item },
+          subscriber: { type: "session", sessionId },
+          createdBy: agent,
+          createdAt: 1
+        }
+        const mcp = yield* client({
+          Subscribe: (payload) =>
+            Effect.sync(() => {
+              assert.deepStrictEqual(payload, {
+                sessionId,
+                target,
+                agent: "Codex",
+                idempotencyKey: "agent:follow-one"
+              })
+              return { subscription, cursor: 1 }
+            }),
+          ListSubscriptions: (payload) =>
+            Effect.sync(() => {
+              assert.deepStrictEqual(payload, { sessionId })
+              return { subscriptions: [subscription] }
+            }),
+          Unsubscribe: (payload) =>
+            Effect.gen(function* () {
+              assert.strictEqual(payload.sessionId, sessionId)
+              if (payload.subscriptionId !== subscription.id)
+                return yield* new SubscriptionNotFound({ subscriptionId: payload.subscriptionId })
+              return {
+                subscription: { ...subscription, ended: { at: 2, reason: "removed" } },
+                cursor: 2
+              }
+            })
+        })
+        const followed = yield* mcp.callTool({
+          name: "subscribe",
+          arguments: { target, idempotencyKey: "follow-one" }
+        })
+        assert.isFalse(followed.isError)
+        assert.include(textOf(followed), subscription.id)
+        const listed = yield* mcp.callTool({ name: "list_subscriptions", arguments: {} })
+        assert.include(textOf(listed), subscription.id)
+        const stopped = yield* mcp.callTool({
+          name: "unsubscribe",
+          arguments: { subscriptionId: subscription.id }
+        })
+        assert.isFalse(stopped.isError)
+        assert.include(textOf(stopped), "removed")
+        const absent = yield* mcp.callTool({
+          name: "unsubscribe",
+          arguments: { subscriptionId: "01a28d6d-51b4-7691-9683-000000000024" }
+        })
+        assert.isTrue(absent.isError)
+        assert.include(textOf(absent), "This session has no subscription with that id")
+      })
+  )
+
+  it.effect("explains a refused subscribe and rejects a malformed forge URL before the RPC", () =>
+    Effect.gen(function* () {
+      const valid = {
+        target: {
+          type: "forge_item",
+          workstreamId: other,
+          url: "https://github.com/team/app/issues/1"
+        },
+        idempotencyKey: "follow"
+      }
+      for (const [error, expected] of [
+        [
+          new NotSessionWorkstream({ sessionId, workstreamId: other, current: own }),
+          `in the workstream ${own}, not ${other}`
+        ],
+        [
+          new SessionNotAttached({ sessionId }),
+          "This session is in no workstream and cannot follow an item"
+        ],
+        [new SessionClosed({ sessionId }), "This session is closed and cannot follow an item"]
+      ] as const) {
+        const mcp = yield* client({ Subscribe: () => Effect.fail(error) })
+        const refused = yield* mcp.callTool({ name: "subscribe", arguments: valid })
+        assert.isTrue(refused.isError)
+        assert.include(textOf(refused), expected)
+      }
+      const mcp = yield* client({
+        Subscribe: () => Effect.die("Malformed URL reached the Coordinator")
+      })
+      const malformed = yield* mcp
+        .callTool({
+          name: "subscribe",
+          arguments: { ...valid, target: { ...valid.target, url: "https://github.com/team/app" } }
+        })
+        .pipe(Effect.flip)
+      assert.include(
+        malformed.message,
+        "Expected the address of a pull request, issue or commit at GitHub or a Gitea"
+      )
+    })
+  )
+
+  it.effect("stamps only decision writes after an unvouched event", () =>
+    Effect.gen(function* () {
+      const { writes, handlers } = recording()
+      const mcp = yield* client(handlers, { unvouchedEvent: true })
+      yield* mcp.callTool({
+        name: "write_decision",
+        arguments: {
+          workstreamId: own,
+          choice: "Keep it",
+          rationale: "It works.",
+          optionsRejected: "",
+          authority: "own-call",
+          needsReview: false
+        }
+      })
+      yield* mcp.callTool({ name: "write_note", arguments: { workstreamId: own, text: "A note." } })
+      assert.deepStrictEqual(
+        writes.map(({ session }) => session),
+        [
+          { id: sessionId, turn: 3, unvouchedEvent: true },
+          { id: sessionId, turn: 3 }
+        ]
+      )
     })
   )
 
@@ -659,6 +804,11 @@ describe("Kunkodo's MCP tools", () => {
         .callTool({ name: "write_note", arguments: { workstreamId: own, text: "No" } })
         .pipe(Effect.flip)
       assert.match(write.message, /not found/i)
+
+      for (const name of ["subscribe", "unsubscribe", "list_subscriptions"]) {
+        const hidden = yield* checker.callTool({ name, arguments: {} }).pipe(Effect.flip)
+        assert.match(hidden.message, /not found/i)
+      }
 
       const ordinary = yield* client(undefined)
       const check = yield* ordinary

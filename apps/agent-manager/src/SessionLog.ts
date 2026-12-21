@@ -132,12 +132,13 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
   // Reads no content, so a prompt whose transcript entry is corrupt can
   // still be dropped.
   const dropWaiting = SqlSchema.findAll({
-    Request: Schema.Struct({ sessionId: SessionId, at: Timestamp }),
+    Request: Schema.Struct({ sessionId: SessionId, at: Timestamp, includeEvents: Schema.Boolean }),
     Result: Schema.Struct({ cursor: Schema.Natural, messageId: UserMessageId }),
-    execute: ({ sessionId, at }) =>
+    execute: ({ sessionId, at, includeEvents }) =>
       sql`
         UPDATE prompts SET dropped_at = ${at}
         WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+        AND (${includeEvents ? 1 : 0} = 1 OR key_scope = 'prompt')
         RETURNING cursor, message_id AS "messageId"
       `
   })
@@ -221,16 +222,21 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     return envelope
   })
 
-  /** Drops every undispatched prompt, and logs a notice saying how many. */
-  const dropPrompts = Effect.fnUntraced(function* (sessionId: SessionId, at: number) {
-    const rows = yield* dropWaiting({ sessionId, at })
+  /** Drops matching undispatched prompts, and logs a notice naming them. */
+  const dropPrompts = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    at: number,
+    includeEvents = true
+  ) {
+    const rows = yield* dropWaiting({ sessionId, at, includeEvents })
+    // RETURNING promises no order.
+    const droppedPrompts = rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId)
     const dropped: DroppedPrompts = {
-      // RETURNING promises no order.
-      droppedPrompts: rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId),
+      droppedPrompts,
       envelopes:
         rows.length === 0
           ? []
-          : [yield* appendExisting(sessionId, droppedPromptsNotice(rows.length), at)]
+          : [yield* appendExisting(sessionId, droppedPromptsNotice(droppedPrompts), at)]
     }
     return dropped
   })

@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Duration, Effect, Layer } from "effect"
 import { userInfo } from "node:os"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 
@@ -20,23 +20,78 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
       port: 7430,
       allowedOrigins: [],
       dataDir: "/data/workstream-coordinator",
-      engineerName: userInfo().username
+      engineerName: userInfo().username,
+      forgePollInterval: Duration.seconds(60),
+      forgeLoopbackOrigins: {}
     })
     assert.deepStrictEqual(
       yield* read({
         KUNKODO_DATA_DIR: "/elsewhere",
         KUNKODO_COORDINATOR_PORT: "7431",
         KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "https://client.example,kunkodo://app",
-        KUNKODO_ENGINEER_NAME: "Ada Lovelace"
+        KUNKODO_ENGINEER_NAME: "Ada Lovelace",
+        KUNKODO_FORGE_POLL_INTERVAL: "5 minutes",
+        KUNKODO_FORGE_LOOPBACK_ORIGINS:
+          '{"github.com":"http://127.0.0.1:8888","git.example":"http://[::1]:8888"}'
       }),
       {
         port: 7431,
         allowedOrigins: ["https://client.example", "kunkodo://app"],
         dataDir: "/elsewhere/workstream-coordinator",
-        engineerName: "Ada Lovelace"
+        engineerName: "Ada Lovelace",
+        forgePollInterval: Duration.minutes(5),
+        forgeLoopbackOrigins: {
+          "github.com": "http://127.0.0.1:8888",
+          "git.example": "http://[::1]:8888"
+        }
       }
     )
   })
+)
+
+it.effect("rejects forge overrides that are not literal loopback HTTP origins", () =>
+  Effect.gen(function* () {
+    for (const origin of [
+      "http://localhost:8888",
+      "http://192.0.2.1:8888",
+      "http://127.0.0.1:8888/api",
+      "http://someone@127.0.0.1:8888",
+      "http://127.0.0.1:8888?query"
+    ]) {
+      const error = yield* read({
+        KUNKODO_DATA_DIR: "/data",
+        KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({ "github.com": origin })
+      }).pipe(Effect.flip)
+      assert.match(String(error), /expected a loopback HTTP origin/, origin)
+    }
+  })
+)
+
+it.effect(
+  "refuses a forge override whose host is not as Kunkodo spells it, beside valid ones",
+  () =>
+    Effect.gen(function* () {
+      for (const host of [
+        "GITHUB.COM",
+        "www.github.com",
+        "github.com:443",
+        "git.example.",
+        "git.example:0",
+        "git.example:70000",
+        "git example",
+        ""
+      ]) {
+        const error = yield* read({
+          KUNKODO_DATA_DIR: "/data",
+          KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({
+            "github.com": "http://127.0.0.1:8888",
+            [host]: "http://127.0.0.1:8889",
+            "git.example:3000": "http://127.0.0.1:8890"
+          })
+        }).pipe(Effect.flip)
+        assert.match(String(error), /expected a forge host as Kunkodo spells it/, host)
+      }
+    })
 )
 
 it.effect("cannot allow an opaque origin or a local file", () =>
@@ -52,5 +107,15 @@ it.effect("takes an empty engineer name as none", () =>
   Effect.gen(function* () {
     const config = yield* read({ KUNKODO_DATA_DIR: "/data", KUNKODO_ENGINEER_NAME: "" })
     assert.strictEqual(config.engineerName, userInfo().username)
+  })
+)
+
+it.effect("polls forges no more often than every 10 seconds", () =>
+  Effect.gen(function* () {
+    const config = yield* read({
+      KUNKODO_DATA_DIR: "/data",
+      KUNKODO_FORGE_POLL_INTERVAL: "1 second"
+    })
+    assert.strictEqual(Duration.toMillis(config.forgePollInterval), 10_000)
   })
 )

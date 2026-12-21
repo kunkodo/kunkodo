@@ -30,7 +30,6 @@ export type AppClient = Pick<
   | "getCheckerSettings"
   | "setCheckerSettings"
   | "retryCheckerSettings"
-  | "sendEvent"
 > & { readonly coordinator: NonNullable<Client["coordinator"]> }
 
 export interface AppContextValue {

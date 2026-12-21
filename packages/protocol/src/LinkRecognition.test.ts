@@ -5,6 +5,7 @@ import {
   isWebAddress,
   legacyLinkKind,
   type RecognisedLink,
+  recogniseForgeItem,
   recogniseLink
 } from "./LinkRecognition.ts"
 
@@ -162,5 +163,30 @@ describe("recogniseLink", () => {
     assert.isUndefined(forgeItemOf("pull-request", "https://github.com/a/b/issues/3"))
     assert.isUndefined(forgeItemOf("url", "https://github.com/a/b/issues/3"))
     assert.isUndefined(forgeItemOf("issue", "https://bugs.test/3"))
+  })
+})
+
+describe("recogniseForgeItem", () => {
+  it("names an item by its address alone, however it was written", () => {
+    const url = "https://github.com/kunkodo/kunkodo/pull/8"
+    for (const written of [
+      url,
+      "https://GitHub.com/kunkodo/kunkodo/pull/8/files?w=1#diff",
+      "https://github.com:443/kunkodo/kunkodo/pull/8",
+      "https://github.com./kunkodo/kunkodo/pull/8"
+    ]) {
+      assert.deepStrictEqual(recogniseForgeItem(written), {
+        kind: "pull-request",
+        forge: { provider: "github", repo: "kunkodo/kunkodo", number: 8 },
+        url
+      })
+    }
+    assert.deepStrictEqual(recogniseForgeItem("http://gitea.test:3000/a/b/commit/ABC1234/x"), {
+      kind: "commit",
+      forge: { provider: "gitea", repo: "a/b", sha: "abc1234" },
+      url: "http://gitea.test:3000/a/b/commit/abc1234"
+    })
+    assert.strictEqual(recogniseForgeItem("https://github.com/a/b"), undefined)
+    assert.strictEqual(recogniseForgeItem("docs/x.md"), undefined)
   })
 })

@@ -5,7 +5,6 @@ import { assert, it } from "@effect/vitest"
 import { AgentManagerClient } from "@kunkodo/client"
 import { clientTokenPath } from "@kunkodo/data-directory"
 import {
-  EntryId,
   type FirstPrompt,
   type PermissionRequest,
   type SessionId,
@@ -457,6 +456,41 @@ e2e(
         ["Found it", "decision", "Full access"]
       )
 
+      const decided = afterAll.find(({ body }) => body.type === "decision")
+      assert(decided !== undefined)
+      const review = yield* coordinator.WriteEntry({
+        workstreamId: own,
+        entry: {
+          type: "review",
+          verdict: "dispute",
+          targets: [decided.id],
+          text: "Reconsider it."
+        },
+        idempotencyKey: "dispute-for-stream",
+        tellAgent: true
+      })
+      const told = yield* follow(client, session.id, cursor, isEnd)
+      assert.include(textOf(told), "decision_disputed")
+      assert.isTrue(
+        told.some(
+          ({ update }) =>
+            update.sessionUpdate === "user_message" &&
+            update.origin?.type === "event" &&
+            update.origin.event.type === "decision_disputed" &&
+            update.origin.event.decisionId === decided.id
+        )
+      )
+      yield* coordinator.Changes({ afterCursor: review.cursor - 1 }).pipe(
+        Stream.filter(
+          ({ change }) =>
+            change.type === "event" &&
+            change.record.sourceEntryId === review.entry.id &&
+            change.record.delivery.type === "delivered"
+        ),
+        Stream.take(1),
+        Stream.runDrain
+      )
+
       // The token it was given, which only its own process has.
       const opened = place.codex
         .journal()
@@ -495,6 +529,123 @@ e2e(
       assert.strictEqual(yield* status(headers), 403)
       assert.notInclude(place.log(), Object.values(headers)[0] ?? "no token")
     })
+)
+
+e2e("reports a replayed dispute as undelivered after its session closed offline", (place) =>
+  Effect.gen(function* () {
+    const runningCoordinator = yield* place.startCoordinator
+    const coordinator = yield* connectCoordinator(runningCoordinator)
+    const runningManager = yield* place.start
+    const client = yield* connect(runningManager)
+    const project = yield* client.RegisterProject({
+      name: "project",
+      path: place.repository.path
+    })
+    const session = yield* client.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: text("say ready"),
+        idempotencyKey: "closed-subscriber",
+        workstream: { type: "new", title: "Offline closure" }
+      }
+    })
+    assert(session.workstream?.type === "attached")
+    assert.strictEqual(textOf(yield* follow(client, session.id, 0, isEnd)), "ready")
+    const { workstreamId } = session.workstream
+    const { entry } = yield* coordinator.WriteEntry({
+      workstreamId,
+      entry: {
+        type: "decision",
+        choice: "Keep the index",
+        optionsRejected: "",
+        rationale: "It serves search.",
+        authority: "own-call",
+        needsReview: true,
+        supersedes: [],
+        links: []
+      },
+      idempotencyKey: "offline-decision"
+    })
+    const { subscription, cursor } = yield* coordinator.Subscribe({
+      sessionId: session.id,
+      target: { type: "decision", workstreamId, decisionId: entry.id },
+      idempotencyKey: "offline-follow"
+    })
+
+    // Close locally while the Coordinator is unavailable, then leave the
+    // Agent Manager down while the Coordinator records the dispute.
+    runningCoordinator.signal("SIGTERM")
+    yield* runningCoordinator.exited
+    const closed = yield* client.CloseSession({ sessionId: session.id })
+    assert.isDefined(closed.closedAt)
+    runningManager.signal("SIGTERM")
+    yield* runningManager.exited
+    const back = yield* connectCoordinator(yield* place.startCoordinator)
+    yield* back.WriteEntry({
+      workstreamId,
+      entry: {
+        type: "review",
+        verdict: "dispute",
+        targets: [entry.id],
+        text: "Search now uses another index."
+      },
+      tellAgent: true,
+      idempotencyKey: "offline-dispute"
+    })
+    const { changes } = yield* back.ReadChanges({ afterCursor: cursor, limit: 100 })
+    const pending = changes.find(({ change }) => change.type === "event")?.change
+    assert(pending?.type === "event")
+    assert.strictEqual(pending.record.sessionId, session.id)
+    assert.strictEqual(pending.record.subscriptionId, subscription.id)
+    assert.strictEqual(pending.record.event.type, "decision_disputed")
+    assert.strictEqual(pending.record.delivery.type, "pending")
+
+    const again = yield* connect(yield* place.startOn(runningManager.port))
+    // The Agent Manager reports the closure, which ends the subscription,
+    // whether or not it delivers anything.
+    const ending = yield* back.Changes({ afterCursor: cursor }).pipe(
+      Stream.filter(
+        ({ change }) =>
+          change.type === "subscription" &&
+          change.subscription.id === subscription.id &&
+          change.subscription.ended !== undefined
+      ),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkChild
+    )
+    const [receipt] = yield* back.Changes({ afterCursor: cursor }).pipe(
+      Stream.filter(
+        ({ change }) =>
+          change.type === "event" &&
+          change.record.id === pending.record.id &&
+          change.record.delivery.type !== "pending"
+      ),
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert(receipt?.change.type === "event")
+    assert.deepInclude(receipt.change.record.delivery, {
+      type: "undelivered",
+      reason: "session_closed"
+    })
+    const [ended] = yield* Fiber.join(ending)
+    assert(ended?.change.type === "subscription")
+    assert.strictEqual(ended.change.subscription.ended?.reason, "session_closed")
+    const { updates } = yield* again.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
+    assert.isFalse(
+      updates.some(
+        ({ update }) => update.sessionUpdate === "user_message" && update.origin?.type === "event"
+      )
+    )
+    const dismissed = yield* back.DismissEvent({
+      eventId: pending.record.id,
+      idempotencyKey: "dismiss-offline-dispute"
+    })
+    assert.strictEqual(dismissed.record.delivery.type, "dismissed")
+  })
 )
 
 e2e(
@@ -593,34 +744,6 @@ e2e(
       const reported = yield* client.ReadSessionUpdates({ sessionId: session.id, limit: 1000 })
       assert.deepStrictEqual(notices(reported.updates), [])
     })
-)
-
-e2e("sends an event to the fake Codex as a prompt of its own, once per key", (place) =>
-  Effect.gen(function* () {
-    const client = yield* connect(yield* place.start)
-    const { sessionId } = yield* newSession(client, place)
-    const event = {
-      type: "decision_disputed",
-      workstreamId: WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805"),
-      decisionId: EntryId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3806"),
-      author: { type: "person", name: "Engineer" },
-      reason: "Not <this>."
-    } as const
-    const sent = yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" })
-    assert.deepStrictEqual(
-      yield* client.SendEvent({ sessionId, event, idempotencyKey: "dispute" }),
-      sent
-    )
-    const log = yield* follow(client, sessionId, 0, isEnd)
-    assert.strictEqual(textOf(log), "event decision_disputed")
-    const message = log.find(({ cursor }) => cursor === sent.cursor)?.update
-    assert(message?.sessionUpdate === "user_message")
-    assert.deepStrictEqual(message.origin, { type: "event", event })
-    assert.include(
-      message.content?.[0]?.type === "text" ? message.content[0].text : "",
-      "Not &lt;this&gt;."
-    )
-  })
 )
 
 const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)

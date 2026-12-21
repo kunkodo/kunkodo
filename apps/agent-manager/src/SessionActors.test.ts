@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import {
   AgentCliMissing,
+  EntryId,
   AgentCliTooOld,
   AgentError,
   AgentNotLoggedIn,
@@ -9,7 +10,8 @@ import {
   type PermissionOutcome,
   type QuestionOutcome,
   type SessionId,
-  ToolCallId
+  ToolCallId,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import {
   ConfigProvider,
@@ -1324,6 +1326,53 @@ layer(TestManager, { buildPerTest: true })(
         })
       )
     }
+
+    const dispute = {
+      type: "decision_disputed",
+      workstreamId: WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc"),
+      decisionId: EntryId.make("01a28d6d-51b4-7691-9683-0000000000aa"),
+      author: { type: "person", name: "Engineer" },
+      reason: "Consider the review."
+    } as const
+
+    it.effect("keeps them held when an event arrives, until the user sends another", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const id = yield* stopFails("cancel")
+        const event = yield* manager.sendEvent(id, dispute, "event-1")
+        yield* TestClock.adjust("1 hour")
+        assert.strictEqual(driver.opens.length, 1)
+
+        const agent = yield* startTurn(id, "three")
+        agent.emit(ended)
+        yield* agent.nextTurn
+        agent.emit(ended)
+        yield* agent.nextTurn
+        assert.deepStrictEqual(
+          agent.turns.map(({ messageId, prompt }) =>
+            messageId === event.messageId ? "event" : prompt
+          ),
+          [text("two"), "event", text("three")]
+        )
+      })
+    )
+
+    it.effect("runs a held event once a retried cancel drops the user's prompts", () =>
+      Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const driver = yield* FakeDriver
+        const id = yield* stopFails("cancel")
+        const event = yield* manager.sendEvent(id, dispute, "event-1")
+        yield* manager.cancel(id)
+        const agent = yield* driver.nextSession
+        assert.strictEqual((yield* agent.nextTurn).messageId, event.messageId)
+        agent.emit(ended)
+        yield* logged(id, "idle: end_turn")
+        yield* quiet
+        assert.strictEqual(agent.turns.length, 1)
+      })
+    )
   }
 )
 

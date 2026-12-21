@@ -1,14 +1,15 @@
 import { Layer } from "effect"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
+import { EventStore } from "./EventStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 /**
- * The Coordinator's store, its change log and the live feed of it. Needs a
+ * The Coordinator's stores, its change log and the live feed of it. Needs a
  * migrated `SqlClient`.
  */
-export const StoresLive = WorkstreamStore.layer.pipe(
+export const StoresLive = Layer.mergeAll(WorkstreamStore.layer, EventStore.layer).pipe(
   Layer.provideMerge(ChangeFeed.layer),
   Layer.provideMerge(ChangeLog.layer),
   Layer.provideMerge(IdGenerator.layer)

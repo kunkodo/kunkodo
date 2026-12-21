@@ -1,5 +1,5 @@
-import type { EntryRow } from "@kunkodo/client"
-import { isWebAddress, type Link } from "@kunkodo/protocol"
+import type { EntryRow, ForgeItemRow, IntegrationsState } from "@kunkodo/client"
+import { integrationKeyOf, isForgeLinkKind, isWebAddress, type Link } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { Link as RouterLink } from "@tanstack/react-router"
 import { cn } from "cn"
@@ -14,10 +14,17 @@ import {
   type LucideIcon,
   ScrollText
 } from "lucide-react"
-import { useState } from "react"
+import {
+  type ForgeItemLookup,
+  needsToken,
+  useForgeItems,
+  useIntegrations
+} from "../../hooks/useForge.ts"
 import { useCoordinator, useWorkstreams } from "../../hooks/useWorkstreams.ts"
+import { providerName } from "../../lib/forge.ts"
 import { entryName, type LinkText, linkKindLabel, linkText } from "../../lib/links.ts"
-import { MarkdownLink } from "../session/MarkdownLink.tsx"
+import { ForgeItemBadges } from "./ForgeItem.tsx"
+import { Detail, linkClass, WebLink } from "./WebLink.tsx"
 
 // A Map, so that a later version's kind named as an object's own property
 // is, such as `constructor`, finds no icon and gets the plain link's.
@@ -31,42 +38,11 @@ const icons = new Map<string, LucideIcon>([
   ["commit", GitCommitHorizontal]
 ])
 
-const linkClass = "text-left underline underline-offset-2 hover:text-foreground"
-
-function Detail({ detail }: { readonly detail: string | undefined }) {
-  return detail === undefined ? null : (
-    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{detail}</span>
-  )
-}
-
 function Shown({ text, detail, code }: LinkText) {
   return (
     <>
       <span className={cn("min-w-0 wrap-anywhere", code && "font-mono text-xs")}>{text}</span>
       <Detail detail={detail} />
-    </>
-  )
-}
-
-/** A web address, opened after the engineer confirms it, as in the chat (client 0016). */
-function WebLink({ target, shown }: { readonly target: string; readonly shown: LinkText }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button
-        type="button"
-        className={cn(linkClass, "min-w-0 wrap-anywhere", shown.code && "font-mono text-xs")}
-        onClick={() => setOpen(true)}
-      >
-        {shown.text}
-      </button>
-      <Detail detail={shown.detail} />
-      <MarkdownLink
-        url={target}
-        isOpen={open}
-        onClose={() => setOpen(false)}
-        onConfirm={() => setOpen(false)}
-      />
     </>
   )
 }
@@ -115,7 +91,63 @@ function EntryLink({ link }: { readonly link: Link }) {
   )
 }
 
-function LinkItem({ link }: { readonly link: Link }) {
+/**
+ * A forge item: its title and state once the Coordinator read them, with its
+ * checks; with nothing read yet, as any web link, and, when its host has no
+ * token, that it needs one in Settings (events-integrations 0011).
+ */
+function ForgeLink({
+  link,
+  metadata,
+  integrations
+}: {
+  readonly link: Link
+  readonly metadata: ForgeItemRow | undefined
+  readonly integrations: IntegrationsState
+}) {
+  const shown = linkText(link)
+  const title = metadata?.title?.trim() || undefined
+  const name = shown.detail ?? shown.text
+  const key = integrationKeyOf(link.target)
+  const tokenless = metadata === undefined && needsToken(integrations, key) === true
+  return (
+    <>
+      <WebLink
+        target={link.target}
+        shown={
+          link.label !== undefined || title === undefined
+            ? shown
+            : { text: title, detail: name, code: false }
+        }
+      />
+      {link.label !== undefined && title !== undefined ? (
+        <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">{title}</span>
+      ) : null}
+      <ForgeItemBadges metadata={metadata} />
+      {tokenless && key !== undefined ? (
+        <span className="text-xs text-muted-foreground">
+          {key.provider === "github" ? providerName(key.provider) : key.host} needs a token in{" "}
+          <RouterLink to="/settings" className={linkClass}>
+            Settings
+          </RouterLink>
+          .
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function LinkItem({
+  link,
+  forgeItem,
+  integrations
+}: {
+  readonly link: Link
+  readonly forgeItem: ForgeItemLookup
+  readonly integrations: IntegrationsState
+}) {
+  if (isForgeLinkKind(link.kind) && link.forge !== undefined)
+    return <ForgeLink link={link} metadata={forgeItem(link.target)} integrations={integrations} />
   switch (link.kind) {
     case "workstream":
       return <WorkstreamLink link={link} />
@@ -136,9 +168,10 @@ function LinkItem({ link }: { readonly link: Link }) {
  * Links to what something concerns, each with its kind's icon: a web
  * address, or a pull request, issue or commit at a forge (named
  * `owner/repo#12` or by a short sha), opens after the engineer confirms it,
- * as in the chat; a workstream or an entry goes to its page; a path in a
- * repository is shown as it is. Plain data: nothing is fetched (decisions
- * 0001, 0026).
+ * as in the chat, with its title, state and checks once the Coordinator
+ * read them (events-integrations 0004); a workstream or an entry goes to its
+ * page; a path in a repository is shown as it is. The page fetches nothing
+ * itself (decisions 0001, 0026).
  */
 export function LinkList({
   links,
@@ -147,6 +180,12 @@ export function LinkList({
   readonly links: ReadonlyArray<Link>
   readonly label: string
 }) {
+  const forgeItem = useForgeItems()
+  // The integrations are read only for an item with nothing read of it yet.
+  const unread = links.some(
+    (link) => isForgeLinkKind(link.kind) && link.forge !== undefined && !forgeItem(link.target)
+  )
+  const integrations = useIntegrations(unread)
   if (links.length === 0) return null
   return (
     <ul aria-label={label} className="flex flex-col gap-0.5 text-sm">
@@ -157,7 +196,7 @@ export function LinkList({
             <Icon aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
               <span className="sr-only">{linkKindLabel(link.kind)}: </span>
-              <LinkItem link={link} />
+              <LinkItem link={link} forgeItem={forgeItem} integrations={integrations} />
             </span>
           </li>
         )

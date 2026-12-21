@@ -5,6 +5,8 @@ import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
+import { EventStore } from "./EventStore.ts"
+import { Integrations } from "./Integrations.ts"
 import type { Idempotency } from "./WorkstreamStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -26,9 +28,12 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
   Effect.gen(function* () {
     const shutdown = yield* Shutdown
     const store = yield* WorkstreamStore
+    const events = yield* EventStore
     const log = yield* ChangeLog
     const feed = yield* ChangeFeed
+    const integrations = yield* Integrations
     const { engineerName } = yield* CoordinatorConfig
+    const engineer = { type: "person", name: engineerName } as const
     return ClientServerRpcs.of({
       Health: health,
       Shutdown: () => Effect.as(shutdown.request, {}),
@@ -40,12 +45,13 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         store.updateWorkstream(engineerKey(idempotencyKey), edit),
       ListEntries: ({ workstreamId }) =>
         Effect.map(store.listEntries(workstreamId), (entries) => ({ entries })),
-      WriteEntry: ({ workstreamId, entry, idempotencyKey, seenThrough }) =>
+      WriteEntry: ({ workstreamId, entry, idempotencyKey, seenThrough, tellAgent }) =>
         store.writeEntry(engineerKey(idempotencyKey), {
           workstreamId,
-          author: { type: "person", name: engineerName },
+          author: engineer,
           body: entry,
-          ...(seenThrough === undefined ? {} : { seenThrough })
+          ...(seenThrough === undefined ? {} : { seenThrough }),
+          ...(tellAgent === undefined ? {} : { tellAgent })
         }),
       AttachSession: ({ sessionId, workstreamId, idempotencyKey }) =>
         store.attachSession(engineerKey(idempotencyKey), sessionId, workstreamId),
@@ -53,6 +59,19 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         store.detachSession(engineerKey(idempotencyKey), sessionId),
       FindSessionWorkstream: ({ sessionId }) =>
         Effect.map(store.findSessionWorkstream(sessionId), (workstream) => ({ workstream })),
+      Subscribe: ({ sessionId, target, idempotencyKey }) =>
+        events.subscribe(engineerKey(idempotencyKey), { sessionId, target, createdBy: engineer }),
+      // Only a session named is refused as a checker: the engineer names none.
+      Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
+        events
+          .unsubscribe(engineerKey(idempotencyKey), subscriptionId)
+          .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
+      DismissEvent: ({ eventId, idempotencyKey }) =>
+        events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
+      SetForgeToken: ({ token, ...key }) =>
+        Effect.map(integrations.setToken(key, token), (integration) => ({ integration })),
+      RemoveForgeToken: (key) => Effect.as(integrations.removeToken(key), {}),
+      ListIntegrations: () => integrations.list,
       ReadChanges: ({ limit, ...range }) =>
         log.readPage({ ...range, limit: Math.min(limit, maxChangesPerRead) }),
       Changes: ({ afterCursor }) => feed.subscribe(afterCursor)
@@ -68,6 +87,7 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
 export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
   Effect.gen(function* () {
     const store = yield* WorkstreamStore
+    const events = yield* EventStore
     return ManagerServerRpcs.of({
       Health: health,
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
@@ -87,7 +107,25 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       CreateSessionWorkstream: ({ sessionId, idempotencyKey, ...input }) =>
         store.createSessionWorkstream(idempotencyKey, sessionId, input),
       AttachStartedSession: ({ sessionId, workstreamId, role, idempotencyKey }) =>
-        store.attachStartedSession(idempotencyKey, sessionId, workstreamId, role)
+        store.attachStartedSession(idempotencyKey, sessionId, workstreamId, role),
+      Subscribe: ({ sessionId, agent, target, idempotencyKey }) =>
+        events.subscribe(
+          { scope: { session: sessionId }, key: idempotencyKey },
+          { sessionId, target, createdBy: { type: "agent", name: agent } }
+        ),
+      Unsubscribe: ({ sessionId, subscriptionId, idempotencyKey }) =>
+        events.unsubscribe(
+          { scope: { session: sessionId }, key: idempotencyKey },
+          subscriptionId,
+          sessionId
+        ),
+      ListSubscriptions: ({ sessionId }) =>
+        Effect.map(events.listSubscriptions(sessionId), (subscriptions) => ({ subscriptions })),
+      EndSessionSubscriptions: ({ sessionId, idempotencyKey }) =>
+        events.endSessionSubscriptions(idempotencyKey, sessionId),
+      ReportEventDelivery: ({ sessionId, eventId, outcome, idempotencyKey }) =>
+        events.reportDelivery(idempotencyKey, { sessionId, eventId, outcome }),
+      Events: ({ afterCursor }) => events.pendingEvents(afterCursor)
     })
   })
 )

@@ -73,6 +73,11 @@ describe("Workstream schemas", () => {
     Effect.gen(function* () {
       yield* assertRoundTrip(Workstream, workstream)
       yield* assertRoundTrip(Entry, entry)
+      // The Agent Manager's stamp of a turn that held an unvouched event.
+      yield* assertRoundTrip(Entry, {
+        ...entry,
+        session: { id: sessionId, turn: 3, unvouchedEvent: true }
+      })
       for (const body of [
         { type: "note", text: "Remember this." },
         { type: "report", text: "Done." },
@@ -120,7 +125,7 @@ describe("Workstream schemas", () => {
       const change = yield* Schema.decodeUnknownEffect(ChangeEnvelope)({
         cursor: 9,
         timestamp: 1,
-        change: { type: "subscription", id: "x" }
+        change: { type: "workflow_run", id: "x" }
       })
       assert.strictEqual(change.change.type, "unknown")
 

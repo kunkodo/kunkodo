@@ -182,6 +182,45 @@ describe("AgentManagerProcess", () => {
     )
   })
 
+  it("gives the forge and Coordinator settings to the Coordinator only", () => {
+    const inherited = {
+      PATH: "/bin",
+      KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "http://localhost:5173",
+      KUNKODO_ENGINEER_NAME: "Ada",
+      KUNKODO_FORGE_POLL_INTERVAL: "10 seconds",
+      KUNKODO_FORGE_LOOPBACK_ORIGINS: '{"github.com":"http://127.0.0.1:8888"}'
+    }
+    assert.deepStrictEqual(
+      environmentFor(inherited, {
+        dataRoot: "/data",
+        service: "agent-manager",
+        port: 7420,
+        coordinatorPort: 7431
+      }),
+      {
+        PATH: "/bin",
+        ELECTRON_RUN_AS_NODE: "1",
+        KUNKODO_DATA_DIR: "/data",
+        KUNKODO_AGENT_MANAGER_PORT: "7420",
+        KUNKODO_COORDINATOR_PORT: "7431"
+      }
+    )
+    assert.deepStrictEqual(
+      environmentFor(inherited, {
+        dataRoot: "/data",
+        service: "workstream-coordinator",
+        port: 7431,
+        coordinatorPort: 7431
+      }),
+      {
+        ...inherited,
+        ELECTRON_RUN_AS_NODE: "1",
+        KUNKODO_DATA_DIR: "/data",
+        KUNKODO_COORDINATOR_PORT: "7431"
+      }
+    )
+  })
+
   it("gives the Coordinator its own port and drops the inherited Agent Manager port", () => {
     assert.deepStrictEqual(
       environmentFor(

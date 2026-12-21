@@ -84,7 +84,34 @@ const segment = /^[A-Za-z0-9._-]+$/
 const itemNumber = /^[1-9][0-9]*$/
 const commitSha = /^[0-9a-f]{7,64}$/i
 
-const githubHosts = new Set(["github.com", "www.github.com"])
+/** GitHub is github.com; a Gitea is any other host. */
+export const githubHost = "github.com"
+
+/** The most characters in a forge's host, with its port (`ForgeHost`). */
+export const maxForgeHostLength = 260
+
+/**
+ * The forge at a host, and the host in the one spelling Kunkodo keeps for it:
+ * lower case, no final dot, and a port only when it is not HTTPS's, since a
+ * forge's API is read over HTTPS. `www.github.com` is GitHub at github.com;
+ * any other host is a Gitea. Both a forge item's address and a host the
+ * engineer types are read through it, so that they name one integration.
+ * None when it is not a plain host, its port is out of range or it is too
+ * long to keep.
+ */
+export const integrationKeyOfHost = (
+  authority: string
+): { readonly provider: "github" | "gitea"; readonly host: string } | undefined => {
+  if (!plainAuthority.test(authority)) return undefined
+  const url = parseWebAddress(`https://${authority}/`)
+  if (url === undefined || url.port === "0") return undefined
+  // Nothing rewritten but the case and HTTPS's port, as for an item's host.
+  if (url.host !== authority.toLowerCase().replace(/:443$/, "")) return undefined
+  const plain = url.host.replace(/\.(?=:|$)/, "")
+  const host = plain === "www.github.com" ? githubHost : plain
+  if (host.length > maxForgeHostLength) return undefined
+  return { provider: host === githubHost ? "github" : "gitea", host }
+}
 
 // The path segment after `owner/repo` that names each kind of item. Maps, so
 // that no name an object inherits, such as `constructor`, is found.
@@ -106,7 +133,15 @@ const giteaItems = new Map<string, ForgeLinkKind>([
  * fragment are allowed and ignored; so is anything after the item, such as
  * a pull request's `files`.
  */
-const forgeItem = (target: string): RecognisedLink | undefined => {
+const forgeItemAt = (
+  target: string
+):
+  | {
+      readonly kind: ForgeLinkKind
+      readonly forge: RecognisedForgeItem
+      readonly url: string
+    }
+  | undefined => {
   if (/\s/.test(target)) return undefined
   const url = parseWebAddress(target)
   if (url === undefined) return undefined
@@ -116,22 +151,42 @@ const forgeItem = (target: string): RecognisedLink | undefined => {
   if (owner === undefined || repo === undefined || item === undefined || id === undefined)
     return undefined
   if (!segment.test(owner) || !segment.test(repo)) return undefined
-  const github = githubHosts.has(host)
+  // Only an item that an integration can read: one at a host it can name.
+  const integration = integrationKeyOfHost(host)
+  if (integration === undefined) return undefined
+  const github = integration.provider === "github"
   const kind = (github ? githubItems : giteaItems).get(item)
   if (kind === undefined) return undefined
   const provider = github ? "github" : "gitea"
   const name = `${owner}/${repo}`
   if (name.length > maxForgeRepoLength) return undefined
+  const at = (key: string) => `${url.protocol}//${host}/${name}/${item}/${key}`
   if (kind === "commit") {
-    return commitSha.test(id)
-      ? { kind, forge: { provider, repo: name, sha: id.toLowerCase() } }
-      : undefined
+    if (!commitSha.test(id)) return undefined
+    const sha = id.toLowerCase()
+    return { kind, forge: { provider, repo: name, sha }, url: at(sha) }
   }
   const number = Number(id)
   return itemNumber.test(id) && Number.isSafeInteger(number)
-    ? { kind, forge: { provider, repo: name, number } }
+    ? { kind, forge: { provider, repo: name, number }, url: at(String(number)) }
     : undefined
 }
+
+const forgeItem = (target: string): RecognisedLink | undefined => {
+  const found = forgeItemAt(target)
+  return found === undefined ? undefined : { kind: found.kind, forge: found.forge }
+}
+
+/**
+ * The forge item at an address, with the address it has by its parts alone:
+ * the scheme, the host as it parses (lower case, no default port, no final
+ * dot), the repository and the item, with no query, fragment or anything
+ * after the item. Two addresses of one item have the same one, so it names
+ * the item: what a subscription follows and what its metadata is kept under
+ * (events-integrations 0002, 0004). None when the address is not a forge
+ * item's, as `recogniseLink` reads it.
+ */
+export const recogniseForgeItem = forgeItemAt
 
 /**
  * What a link's target is, by its text: a pull request, an issue or a commit

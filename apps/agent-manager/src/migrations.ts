@@ -270,5 +270,30 @@ export const migrations = Migrator.fromRecord({
         ON prompts (session_id, key_scope, idempotency_key)
         WHERE idempotency_key IS NOT NULL
     `
+  }),
+
+  // The last event handled from the Coordinator's change log.
+  "0012_coordinator_events": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE coordinator_events (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        cursor INTEGER NOT NULL CHECK (cursor >= 0)
+      ) STRICT
+    `
+    yield* sql`INSERT INTO coordinator_events (id, cursor) VALUES (1, 0)`
+  }),
+
+  // Closed sessions are pending until the Coordinator confirms their closure.
+  "0013_coordinator_closures": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      ALTER TABLE sessions ADD COLUMN closure_reported INTEGER NOT NULL DEFAULT 0
+        CHECK (closure_reported IN (0, 1))
+    `
+    yield* sql`
+      CREATE INDEX sessions_pending_closure ON sessions (id)
+        WHERE closed_at IS NOT NULL AND closure_reported = 0
+    `
   })
 })

@@ -133,10 +133,10 @@ marked `loosens` and keep model information out of logs.
 ## Following the Coordinator
 
 `client.coordinator` has its own connection state and `reconnect()`. `start()`
-keeps the workstream, entry and attachment collections subscribed as the
-engineer changes pages. The corresponding state stores report feed readiness and
-the applied position. Use `workstreamHistory` for entries and derived decision
-status in log order.
+keeps the workstream, entry, attachment, subscription, event and forge item
+collections subscribed as the engineer changes pages. The corresponding state
+stores report feed readiness and the applied position. Use `workstreamHistory`
+for entries and derived decision status in log order.
 
 Coordinator writes use the caller's idempotency key. `pending` holds the latest
 edit or membership intent for each target and separate creates and entry writes.
@@ -156,6 +156,26 @@ unknown. Pass a `CreateSession` reply to `membershipAfterCreate` to wait for its
 attachment cursor before showing current membership. A creation outcome of
 `unconfirmed` stays unknown until the feed shows an attachment or detachment for
 that session.
+
+Use `subscribe` with a session id and a decision target or forge item address.
+Use `unsubscribe` with a subscription id and `dismissEvent` with an undelivered
+event's id. These actions follow the same pending and confirmation rules as
+other Coordinator writes. Look up forge metadata by the canonical URL from
+`forgeItemRefOf`.
+
+Send `tellAgent` with a dispute or superseding decision. To follow delivery,
+query the `events` collection by `sourceEntryId` or call `eventsForEntry` with
+the written entry's id. `eventsForWrite` takes the write receipt and returns
+`undefined` until the event feed has applied its cursor.
+
+Call `openIntegrations()` while an integrations view is open and call its
+cleanup when the view closes. Views opened while a read is under way share it.
+The `integrations` store shows the last list and its read status.
+`refreshIntegrations()` reads it again while a view is open, in place of any
+read under way. `listIntegrations` makes a standalone read. `setForgeToken`
+takes a redacted token for one call. `pendingIntegrations` exposes the active
+operation and host, and either token operation refreshes the list when it
+settles.
 
 ## SQLite integration
 

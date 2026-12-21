@@ -17,7 +17,7 @@ import { DisplayName, Timestamp, Turn } from "./Session.ts"
 // UTF-8 cannot hold an unpaired surrogate, so a TEXT column and the JSON in the
 // change log would differ. Postgres cannot hold NUL in TEXT at all.
 const noLoneSurrogate = /^[^\uD800-\uDFFF]*$/u
-const wellFormed = Schema.makeFilter(
+export const wellFormed = Schema.makeFilter(
   (text: string) =>
     (noLoneSurrogate.test(text) && !text.includes("\u0000")) ||
     "Expected text with no unpaired surrogate and no NUL"
@@ -218,6 +218,19 @@ export type Author = typeof Author.Type
 export const EntrySession = Schema.Struct({ id: SessionId, turn: Turn })
 export type EntrySession = typeof EntrySession.Type
 
+/**
+ * The session and turn an entry was written in, as the Agent Manager stamps
+ * them on an agent's write. `unvouchedEvent` is set when a prompt of that
+ * turn held an event from an unvouched author (events-integrations 0005): a
+ * decision written then needs review (`deriveDecisionStates`). The agent
+ * never sets it; an older Coordinator or client drops it.
+ */
+export const EntrySessionStamp = Schema.Struct({
+  ...EntrySession.fields,
+  unvouchedEvent: Schema.optionalKey(Schema.Boolean)
+})
+export type EntrySessionStamp = typeof EntrySessionStamp.Type
+
 const distinct = Schema.makeFilter(
   (ids: ReadonlyArray<string>) => new Set(ids).size === ids.length || "Expected distinct ids"
 )
@@ -361,7 +374,7 @@ export const Entry = Schema.Struct({
   workstreamId: WorkstreamId,
   author: Author,
   recordedBy: Schema.optionalKey(Author),
-  session: Schema.optionalKey(EntrySession),
+  session: Schema.optionalKey(EntrySessionStamp),
   createdAt: Timestamp,
   body: EntryBody
 })
@@ -374,53 +387,3 @@ export const Attachment = Schema.Struct({
   attachedAt: Timestamp
 })
 export type Attachment = typeof Attachment.Type
-
-const KnownChange = Schema.Union([
-  // A workstream was created or edited: it as it is now.
-  Schema.Struct({ type: Schema.Literal("workstream"), workstream: Workstream }),
-  Schema.Struct({ type: Schema.Literal("entry"), entry: Entry }),
-  // Attached, or moved from another workstream.
-  Schema.Struct({
-    type: Schema.Literal("session_attached"),
-    attachment: Attachment,
-    movedFrom: Schema.optionalKey(WorkstreamId)
-  }),
-  Schema.Struct({
-    type: Schema.Literal("session_detached"),
-    sessionId: SessionId,
-    workstreamId: WorkstreamId
-  })
-])
-
-/**
- * One change to what the Coordinator holds. The log of them is the whole
- * record: a client that reads it from the start needs no other call to have
- * every workstream, entry and attachment. Open, as `SessionUpdate` is.
- */
-export const Change = Schema.Union([
-  KnownChange,
-  unknownType(KnownChange.members.map((change) => change.fields.type.literal))
-])
-export type Change = typeof Change.Type
-
-/** Cursors start at one and have no gaps, across the whole Coordinator. */
-export const ChangeCursor = Schema.Int.check(Schema.isGreaterThan(0))
-
-export const ChangeEnvelope = Schema.Struct({
-  cursor: ChangeCursor,
-  timestamp: Timestamp,
-  change: Change
-})
-export type ChangeEnvelope = typeof ChangeEnvelope.Type
-
-export const ChangeRange = Schema.Struct({
-  afterCursor: Schema.optionalKey(Schema.Natural),
-  limit: Schema.Int.check(Schema.isGreaterThan(0))
-})
-export type ChangeRange = typeof ChangeRange.Type
-
-export const ChangePage = Schema.Struct({
-  changes: Schema.Array(ChangeEnvelope),
-  headCursor: Schema.Natural
-})
-export type ChangePage = typeof ChangePage.Type

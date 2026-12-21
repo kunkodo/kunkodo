@@ -631,7 +631,16 @@ export class Transcript {
         this.settle()
         const { severity, title, description } = update
         if (!replayed && this.current.waitingPrompts?.length) {
-          if (isDroppedPromptsNotice(update)) this.say({ waitingPrompts: [] })
+          if (isDroppedPromptsNotice(update)) {
+            // Only those it names: events can stay waiting behind them.
+            const dropped = update.droppedMessageIds
+            this.say({
+              waitingPrompts:
+                dropped === undefined
+                  ? []
+                  : this.current.waitingPrompts.filter((id) => !dropped.includes(id))
+            })
+          }
           if (isUnreadablePromptNotice(update)) {
             this.say({ waitingPrompts: this.current.waitingPrompts.slice(1) })
           }

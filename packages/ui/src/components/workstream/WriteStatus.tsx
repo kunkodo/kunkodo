@@ -1,9 +1,15 @@
-import type { DecisionEventState, DecisionWriteState } from "@kunkodo/client"
+import type { DecisionWriteState, EventRow } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
-import type { ReactNode } from "react"
+import { Link } from "@tanstack/react-router"
+import { type ReactNode, useRef } from "react"
+import { useStore } from "../../AppContext.tsx"
 import { useDecisionEvents } from "../../hooks/useDecisions.ts"
+import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
+import { useSessionSummaries } from "../../hooks/useLists.ts"
+import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
+  type DecisionEventRow,
   decisionEventsShown,
   eventLine,
   isOutstanding,
@@ -23,56 +29,99 @@ const sentText = (write: DecisionWriteState) =>
     ? "Decision sent. The Workstream Coordinator's feed has not shown it yet."
     : "Review sent. The Workstream Coordinator's feed has not shown it yet."
 
-const eventKind = (state: DecisionEventState) =>
-  state.event.type === "decision_superseded" ? "Your supersede" : "Your dispute"
+const eventKind = (state: EventRow) =>
+  state.event.type === "decision_superseded"
+    ? "Your supersede"
+    : state.event.type === "decision_disputed"
+      ? "Your dispute"
+      : "The event"
 
-function EventStatus({
+/**
+ * One event's delivery as the Coordinator records it, and Dismiss for one
+ * not delivered: keyed by the event, sent only while the events feed is live
+ * to confirm it, and settled by that feed.
+ */
+export function EventStatus({
   state,
   label,
-  unavailable
+  unavailable,
+  recipient = true
 }: {
-  readonly state: DecisionEventState
+  readonly state: EventRow
   /** What the event concerns, where the decision is not beside it. */
   readonly label?: ReactNode
   readonly unavailable: string | undefined
+  /** Whether to name the session it was for: not on that session's own page. */
+  readonly recipient?: boolean
 }) {
   const coordinator = useCoordinator()
-  const actionable = state.status === "failed" || state.status === "sent-but-unconfirmed"
-  const { writeKey, event } = state
+  const { sessions } = useSessionSummaries()
+  // By its title, or by the end of its id for one this machine does not list.
+  const session = recipient
+    ? (sessions.find(({ id }) => id === state.sessionId)?.title ??
+      `Session ${state.sessionId.slice(-8)}`)
+    : undefined
+  const action = useWorkstreamAction(`dismiss-event:${state.id}`, coordinator.dismissEvent)
+  const { status } = useStore(coordinator.eventState)
+  const blocked =
+    unavailable ??
+    (status === "live" ? undefined : "Waiting for the Workstream Coordinator's events to catch up.")
+  const undelivered = state.delivery.type === "undelivered"
+  const awaitingFeed = action.state?.status === "unconfirmed"
   return (
     <div
       role="status"
       className={
-        state.status === "failed"
+        undelivered
           ? "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-destructive"
           : "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
       }
     >
       <span>
-        {label === undefined ? eventKind(state) : label}: {eventLine(state)}
+        {label === undefined ? eventKind(state) : label}: {eventLine(state.delivery)}
       </span>
-      {actionable ? (
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={unavailable !== undefined}
-            focusableWhenDisabled
-            title={unavailable}
-            onClick={() => void coordinator.retryDecisionEvent(writeKey, event.decisionId)}
+      {session === undefined ? null : (
+        <span className="text-muted-foreground">
+          <span className="sr-only">To the session </span>
+          <Link
+            to="/sessions/$sessionId"
+            params={{ sessionId: state.sessionId }}
+            className="underline underline-offset-2 hover:text-foreground"
           >
-            Tell the agent again
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => coordinator.dismissDecisionEvent(writeKey, event.decisionId)}
-          >
-            Dismiss
-          </Button>
-        </>
+            {session}
+          </Link>
+        </span>
+      )}
+      {undelivered ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={blocked !== undefined || action.sending || awaitingFeed}
+          focusableWhenDisabled
+          title={blocked}
+          aria-label={
+            session === undefined || action.sending
+              ? undefined
+              : `${action.retry ? "Retry dismissal of" : "Dismiss"} the event for ${session}`
+          }
+          onClick={() =>
+            void action.run(
+              action.state?.input ?? {
+                eventId: state.id,
+                idempotencyKey: crypto.randomUUID()
+              }
+            )
+          }
+        >
+          {action.sending ? "Dismissing…" : action.retry ? "Retry dismissal" : "Dismiss"}
+        </Button>
+      ) : null}
+      {undelivered && action.state?.status === "failed" ? (
+        <span>{action.state.failure.message}</span>
+      ) : null}
+      {undelivered && awaitingFeed ? (
+        <span>Dismissal sent. Waiting for the Workstream Coordinator’s feed.</span>
       ) : null}
     </div>
   )
@@ -81,8 +130,7 @@ function EventStatus({
 /**
  * Whether the agent of a decision was told of the engineer's dispute or
  * supersede (0018), whatever became of the review or form that sent it:
- * every event still outstanding, with "Tell the agent again" and Dismiss,
- * then the latest delivered or skipped one.
+ * every event still outstanding and each session's latest delivery.
  */
 export function DecisionEventStatus({
   decisionId,
@@ -92,11 +140,25 @@ export function DecisionEventStatus({
   readonly unavailable?: string | undefined
 }) {
   const shown = decisionEventsShown(useDecisionEvents(), decisionId)
+  const root = useRef<HTMLDivElement>(null)
+  // A dismissed delivery loses its button: the keyboard goes to the next one.
+  const focus = useFocusFallback(root)
   if (shown.length === 0) return null
   return (
-    <div className="flex flex-col gap-1">
+    <div
+      ref={root}
+      tabIndex={-1}
+      data-rows="deliveries"
+      aria-label="Deliveries to the agents"
+      role="group"
+      className="flex flex-col gap-1 outline-none"
+      onFocus={focus.onFocus}
+      onBlur={focus.onBlur}
+    >
       {shown.map((state) => (
-        <EventStatus key={state.writeKey} state={state} unavailable={unavailable} />
+        <div key={state.id} data-row>
+          <EventStatus state={state} unavailable={unavailable} />
+        </div>
       ))}
     </div>
   )
@@ -107,7 +169,7 @@ export function OutstandingEvents({
   name,
   unavailable
 }: {
-  readonly name: (state: DecisionEventState) => ReactNode
+  readonly name: (state: DecisionEventRow) => ReactNode
   readonly unavailable?: string | undefined
 }) {
   const outstanding = useDecisionEvents().filter(isOutstanding)
@@ -115,7 +177,7 @@ export function OutstandingEvents({
   return (
     <ul aria-label="Agents not told yet" className="flex flex-col gap-1.5">
       {outstanding.map((state) => (
-        <li key={`${state.writeKey}:${state.event.decisionId}`}>
+        <li key={state.id}>
           <EventStatus state={state} label={name(state)} unavailable={unavailable} />
         </li>
       ))}

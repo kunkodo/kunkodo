@@ -48,6 +48,7 @@ import type {
   TurnEnded
 } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
+import { eventTrustRule } from "./AgentMcp.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpEndpoint } from "./KunkodoMcp.ts"
 import { McpTokens } from "./McpTokens.ts"
@@ -376,9 +377,9 @@ export const makeSessionActors = (
      * Drops the waiting prompts. If that fails, they are held instead: the user
      * has asked for them not to run.
      */
-    const dropPrompts = Effect.fnUntraced(function* (actor: Actor) {
+    const dropPrompts = Effect.fnUntraced(function* (actor: Actor, includeEvents: boolean) {
       actor.held = true
-      yield* log.dropUndispatched(actor.id).pipe(
+      yield* log.dropUndispatched(actor.id, includeEvents).pipe(
         Effect.tapError(() =>
           Effect.gen(function* () {
             if (!(yield* log.hasUndispatched(actor.id))) return
@@ -402,15 +403,15 @@ export const makeSessionActors = (
      * Cancels the running turn, if there is one, and drops the prompts behind
      * it. The runner then stops the agent, even if a write here failed.
      */
-    const requestStop = Effect.fnUntraced(function* (actor: Actor) {
+    const requestStop = Effect.fnUntraced(function* (actor: Actor, includeEvents: boolean) {
       const turn = actor.turn
       if (turn === undefined || turn.stopping) {
-        yield* dropPrompts(actor)
+        yield* dropPrompts(actor, includeEvents)
         return turn
       }
       turn.stopping = true
       yield* Effect.gen(function* () {
-        yield* dropPrompts(actor)
+        yield* dropPrompts(actor, includeEvents)
         if (yield* cancelRequests(actor)) {
           yield* log.append(actor.id, { sessionUpdate: "state_update", state: "running" })
         }
@@ -716,10 +717,21 @@ export const makeSessionActors = (
       agent: Agent,
       { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
     ) {
+      const event = prompt.origin?.type === "event" ? prompt.origin.event : undefined
+      // Older Codex threads kept the guidance from when they started. Give
+      // forge events the current rule in the manager's own context as well.
+      const context = [
+        agent.context,
+        event !== undefined && "author" in event && "trust" in event.author
+          ? eventTrustRule
+          : undefined
+      ]
+        .filter(Boolean)
+        .join("\n")
       const start = agent.session.startTurn({
         messageId: prompt.messageId,
         prompt: prompt.prompt,
-        ...(agent.context === undefined ? {} : { context: agent.context })
+        ...(context === "" ? {} : { context })
       })
       const accepted = yield* call(
         agent,
@@ -927,8 +939,11 @@ export const makeSessionActors = (
         )
         if (appended.duplicate) {
           yield* kickIfWaiting(actor)
-        } else {
+        } else if (origin?.type !== "event") {
+          // Only the user's own prompt releases the prompts they asked to drop.
           actor.held = false
+          yield* kick(actor)
+        } else if (!actor.held) {
           yield* kick(actor)
         }
         return { messageId: appended.messageId, cursor: appended.cursor }
@@ -944,8 +959,11 @@ export const makeSessionActors = (
       const turn = yield* Effect.gen(function* () {
         if (yield* sessions.isClosed(sessionId)) return yield* new SessionClosed({ sessionId })
         // First, so that no failure keeps the prompts from being dropped or held.
-        const stopping = yield* requestStop(actor)
+        // Already accepted events stay queued through cancellation.
+        const stopping = yield* requestStop(actor, false)
         yield* recoverIfCutOff(actor)
+        // Events kept on hold by an earlier failed cancel can run now.
+        if (stopping === undefined) yield* kickIfWaiting(actor)
         return stopping
       }).pipe(locked(actor))
       if (turn !== undefined) yield* Deferred.await(turn.ended)
@@ -969,7 +987,7 @@ export const makeSessionActors = (
         const turn = yield* Effect.gen(function* () {
           // From here on no prompt is accepted and none is dispatched.
           actor.closing = true
-          return yield* requestStop(actor)
+          return yield* requestStop(actor, true)
         }).pipe(locked(actor))
         if (turn !== undefined) yield* Deferred.await(turn.ended)
         // Ends the process, or its start.

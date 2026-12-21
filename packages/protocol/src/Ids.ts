@@ -16,6 +16,14 @@ export type WorkstreamId = typeof WorkstreamId.Type
 export const EntryId = UUIDv7.pipe(Schema.brand("EntryId"))
 export type EntryId = typeof EntryId.Type
 
+// A session's subscriptions and the events recorded for them
+// (events-integrations 0002, 0003). The Coordinator mints them.
+export const SubscriptionId = UUIDv7.pipe(Schema.brand("SubscriptionId"))
+export type SubscriptionId = typeof SubscriptionId.Type
+
+export const EventId = UUIDv7.pipe(Schema.brand("EventId"))
+export type EventId = typeof EventId.Type
+
 export const PermissionRequestId = UUIDv7.pipe(Schema.brand("PermissionRequestId"))
 export type PermissionRequestId = typeof PermissionRequestId.Type
 

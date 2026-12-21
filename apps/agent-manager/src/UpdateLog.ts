@@ -78,6 +78,7 @@ export interface AcceptedPrompt {
 
 /** A prompt to hand to the driver now, and the `running` update that was logged. */
 export interface DispatchedPrompt extends AcceptedPrompt {
+  readonly origin?: PromptOrigin
   readonly envelope: SessionUpdateEnvelope
 }
 
@@ -228,12 +229,15 @@ export class UpdateLog extends Context.Service<
      */
     dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
     /**
-     * Drops every undispatched prompt of the session and logs a notice saying
+     * Drops undispatched prompts of the session and logs a notice saying
      * how many. A cancel or a close calls it before it interrupts the turn,
      * or the turn's end would start the next prompt. `SessionStore.close` does
      * the same itself, but by then that is too late.
      */
-    dropUndispatched(sessionId: SessionId): Effect.Effect<DroppedPrompts, StoreError>
+    dropUndispatched(
+      sessionId: SessionId,
+      includeEvents?: boolean
+    ): Effect.Effect<DroppedPrompts, StoreError>
     /**
      * Up to `limit` updates with a cursor greater than `afterCursor` (default 0),
      * in cursor order. A session with no updates, or no such session, gives
@@ -474,7 +478,12 @@ export class UpdateLog extends Context.Service<
               { sessionUpdate: "state_update", state: "running" },
               at
             )
-            return Option.some<DispatchedPrompt>({ ...toPrompt(prompt.value), envelope })
+            const { origin } = prompt.value.message
+            return Option.some<DispatchedPrompt>({
+              ...toPrompt(prompt.value),
+              ...(origin === undefined ? {} : { origin }),
+              envelope
+            })
           }
         },
         committed,
@@ -482,8 +491,8 @@ export class UpdateLog extends Context.Service<
       )
 
       const dropUndispatched = Effect.fn("UpdateLog.dropUndispatched")(
-        function* (sessionId: SessionId) {
-          return yield* log.dropPrompts(sessionId, yield* Clock.currentTimeMillis)
+        function* (sessionId: SessionId, includeEvents?: boolean) {
+          return yield* log.dropPrompts(sessionId, yield* Clock.currentTimeMillis, includeEvents)
         },
         committed,
         Effect.catchTags(storeFailures("UpdateLog.dropUndispatched"))
