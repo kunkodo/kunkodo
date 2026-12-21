@@ -29,11 +29,19 @@ export const ForgeHost = Schema.String.check(
   )
 )
 
+/**
+ * The provider and host are those `integrationKeyOfHost` names: the host in
+ * Kunkodo's one spelling, and GitHub at github.com only.
+ */
 export const providerFitsHost = Schema.makeFilter(
-  ({ provider, host }: { readonly provider: string; readonly host: string }) =>
-    provider === "github"
-      ? host === githubHost || `GitHub's host is ${githubHost}`
-      : host !== githubHost || "github.com is GitHub's"
+  ({ provider, host }: { readonly provider: string; readonly host: string }) => {
+    const key = integrationKeyOfHost(host)
+    if (key?.host !== host)
+      return `Expected a host as Kunkodo spells it${key === undefined ? "" : `: ${key.host}`}`
+    return provider === "github"
+      ? key.provider === "github" || `GitHub's host is ${githubHost}`
+      : key.provider !== "github" || "github.com is GitHub's"
+  }
 )
 
 /** Which integration: a provider at a host. */

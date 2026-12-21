@@ -87,6 +87,9 @@ describe("Integration", () => {
         { provider: "github", host: "gitea.example", token: "secret" },
         { provider: "gitea", host: "github.com", token: "secret" },
         { provider: "gitea", host: "Gitea.Example", token: "secret" },
+        { provider: "gitea", host: "www.github.com", token: "secret" },
+        { provider: "gitea", host: "gitea.example:443", token: "secret" },
+        { provider: "gitea", host: "gitea.example.", token: "secret" },
         { provider: "gitea", host: "gitea.example", token: "with space" }
       ]) {
         const refused = yield* Schema.decodeUnknownEffect(codec)(JSON.stringify(wrong)).pipe(
