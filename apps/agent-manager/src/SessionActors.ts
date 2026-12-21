@@ -939,8 +939,11 @@ export const makeSessionActors = (
         )
         if (appended.duplicate) {
           yield* kickIfWaiting(actor)
-        } else {
+        } else if (origin?.type !== "event") {
+          // Only the user's own prompt releases the prompts they asked to drop.
           actor.held = false
+          yield* kick(actor)
+        } else if (!actor.held) {
           yield* kick(actor)
         }
         return { messageId: appended.messageId, cursor: appended.cursor }
@@ -959,6 +962,8 @@ export const makeSessionActors = (
         // Already accepted events stay queued through cancellation.
         const stopping = yield* requestStop(actor, false)
         yield* recoverIfCutOff(actor)
+        // Events kept on hold by an earlier failed cancel can run now.
+        if (stopping === undefined) yield* kickIfWaiting(actor)
         return stopping
       }).pipe(locked(actor))
       if (turn !== undefined) yield* Deferred.await(turn.ended)
