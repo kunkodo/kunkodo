@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
   EntryId,
-  SessionNotAttached,
+  NotSessionWorkstream,
   StoreError,
   ToolCallId,
   WorkstreamId
@@ -20,6 +20,7 @@ import { seedProject, seedSession, storesAt, tempDataDir, TestStores } from "./t
 
 const workstreamId = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdc9")
 const workstream = workstreamOf(workstreamId)
+const movedTo = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdd0")
 const entryId = EntryId.make("01a29999-ba48-73a4-a31e-00b154acfdca")
 const target = "https://github.com/team/repo/pull/12"
 
@@ -88,6 +89,9 @@ it.effect("captures the turn's tool calls before idle and writes their session a
       assert.isTrue(Option.isNone(yield* Deferred.poll(sent)))
       agent.emit(ended)
       yield* logged(session.id, "idle: end_turn")
+      const store = yield* CheckerStore
+      assert.deepStrictEqual(yield* store.snapshotRefs(session.id, "start"), {})
+      assert.deepStrictEqual(yield* store.snapshotRefs(session.id, "turn:1"), {})
       const write = yield* Deferred.await(sent)
       assert.deepStrictEqual(write.session, { id: session.id, turn: 1 })
       assert.strictEqual(write.entry.toolCallId, toolCallId)
@@ -181,7 +185,7 @@ it.effect(
 )
 
 it.effect(
-  "retries a session alone, skips a definite refusal, and ignores unattached and later-attached sessions",
+  "retries a session alone, drops a tool action after its bound workstream changes and ignores unattached sessions",
   () =>
     Effect.gen(function* () {
       const attempts: string[] = []
@@ -193,24 +197,17 @@ it.effect(
       const retrying = yield* seedSession(project.id)
       const ready = yield* seedSession(project.id)
       const unattached = yield* seedSession(project.id)
-      const later = yield* seedSession(project.id)
       let calls = 0
       const connection = fakeCoordinator(undefined, {
         FindSessionWorkstream: ({ sessionId }) =>
-          Effect.succeed({
-            workstream: sessionId === unattached.id ? null : workstream
-          }),
-        GetWorkstream: ({ sessionId }) =>
-          Effect.succeed({
-            workstream,
-            sessions: [
-              {
-                sessionId,
-                workstreamId,
-                attachedAt: sessionId === later.id ? Number.MAX_SAFE_INTEGER : 0
-              }
-            ]
-          }),
+          Effect.sync(() => ({
+            workstream:
+              sessionId === unattached.id
+                ? null
+                : sessionId === retrying.id && calls > 0
+                  ? workstreamOf(movedTo)
+                  : workstream
+          })),
         WriteSessionPointer: (write) =>
           Effect.gen(function* () {
             const id = write.entry.toolCallId
@@ -219,7 +216,12 @@ it.effect(
               calls++
               if (calls === 1) return yield* new StoreError({ message: "Unavailable" })
               yield* Deferred.succeed(refused, undefined)
-              return yield* new SessionNotAttached({ sessionId: write.session.id })
+              assert.strictEqual(write.workstreamId, workstreamId)
+              return yield* new NotSessionWorkstream({
+                sessionId: write.session.id,
+                workstreamId: write.workstreamId,
+                current: movedTo
+              })
             }
             if (id === "other") yield* Deferred.succeed(other, undefined)
             if (id === "last") yield* Deferred.succeed(last, undefined)
@@ -229,7 +231,6 @@ it.effect(
       yield* record(store, retrying.id, 1, "refused", "last")
       yield* record(store, ready.id, 1, "other")
       yield* record(store, unattached.id, 1, "unattached")
-      yield* record(store, later.id, 1, "too late")
       yield* Effect.gen(function* () {
         yield* Deferred.await(other)
         yield* quiet

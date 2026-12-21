@@ -29,7 +29,7 @@ const listSeparators = new Set(["&&", "||", "|", "|&", ";", "\n"])
 export function simpleCommands(command: string) {
   const commands: Array<{ args: string[]; separator: string }> = []
   const parts =
-    /[ \t\r]+|\\\n|(&&|\|\||\|&|&(?!>)|\$\(|[;|\n(){}`])|((?:\d+)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)|&>>?)|#[^\n]*|((?:'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^\n]|\$(?!\()|[^\s'"`\\$;&|<>(){}])+)/gy
+    /[ \t\r]+|\\\n|(&&|\|\||\|&|&(?!>)|\$\(|[;|\n(){}`])|((?:\d+)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)|&>>?)|#[^\n]*|((?:\{(?:owner|repo)\}|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^\n]|\$(?!\()|[^\s'"`\\$;&|<>(){}])+)/gy
   let args: string[] = []
   let redirectTarget: string | undefined
   let documents: HereDocument[] = []

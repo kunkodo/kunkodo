@@ -10,12 +10,32 @@ const pr = "https://github.com/team/project/pull/12"
 const issue = "https://github.com/team/project/issues/12"
 const teaPr = "https://gitea.test/team/project/pulls/12"
 const teaIssue = "https://gitea.test/team/project/issues/12"
-const commit = "https://github.com/team/project/commit/2222222"
 
 const cases = [
   ["gh pr create --title New --body-file - <<'EOF'\nignored\nEOF", pr, "pull_request_opened", pr],
   ["cd repo && env GH_PROMPT_DISABLED=1 gh issue create", issue, "issue_opened", issue],
-  ["gh pr merge 12 --squash", "✓ Squashed and merged pull request team/project#12", "merged", pr],
+  ["gh pr merge 12 --repo team/project --squash", "", "merged", pr],
+  [
+    "gh pr merge 12 --squash",
+    "✓ Squashed and merged pull request team/project#12 (Add auto-merge support)",
+    "merged",
+    pr
+  ],
+  ["git push && gh pr create --fill", pr, "pull_request_opened", pr],
+  [
+    "cat > body.md <<'EOF'\nIssue body\nEOF\ngh issue create --body-file body.md | tail -1",
+    issue,
+    "issue_opened",
+    issue
+  ],
+  ["cat body.md && tea pulls create --title New", `URL: ${teaPr}`, "pull_request_opened", teaPr],
+  ["gh issue comment 12 --body done", `${pr}#issuecomment-2`, "commented", pr],
+  [
+    "gh api repos/{owner}/{repo}/issues --input body.json",
+    JSON.stringify({ html_url: issue }),
+    "issue_opened",
+    issue
+  ],
   ["gh pr comment 12 --body 'See you'", `${pr}#issuecomment-3`, "commented", pr],
   ["gh pr comment 12 --body 'See you'", "Commented on team/project#12", "commented", pr],
   ["gh pr review --repo team/project --approve 12", "", "commented", pr],
@@ -42,19 +62,7 @@ const cases = [
   ["gh api repos/team/project/pulls/12/merge --method=PUT", '{"merged":true}', "merged", pr],
   ["tea pulls create --title New", `URL: ${teaPr}`, "pull_request_opened", teaPr],
   ["tea issues create --title New", `URL: ${teaIssue}`, "issue_opened", teaIssue],
-  ["tea comment 12 done", `${teaIssue}#issuecomment-3`, "commented", teaIssue],
-  [
-    "git push origin main",
-    "To git@github.com:team/project.git\n   1111111..2222222  main -> main",
-    "pushed",
-    commit
-  ],
-  [
-    "git push origin main",
-    "To ssh://git@gitea.test:2222/team/project.git\n + 1111111...2222222  main -> main (forced update)",
-    "pushed",
-    "https://gitea.test/team/project/commit/2222222"
-  ]
+  ["tea comment 12 done", `${teaIssue}#issuecomment-3`, "commented", teaIssue]
 ] as const
 
 function shell(
@@ -78,18 +86,28 @@ function shell(
       actions.chunk(toolCallId, { type: "content", content: { type: "text", text } })
   }
   actions.add({ toolCallId, status, rawOutput: name === "Bash" ? output : { exitCode } })
-  return actions.result
+  return actions
 }
 
 for (const name of ["Bash", "shell"] as const) {
   it.each(cases)(`${name} recognizes %s`, (command, output, action, target) => {
-    expect(shell(name, command, output)).toMatchObject([{ action, toolCallId, link: { target } }])
+    expect(shell(name, command, output).result).toMatchObject([
+      { action, toolCallId, link: { target } }
+    ])
   })
 
   it.each([
     ["echo 'gh pr create'", pr],
     ["cat <<EOF\ngh pr create\nEOF", pr],
-    ["gh pr create || true", pr],
+    [`gh pr create || echo ${pr}`, pr],
+    ["gh pr create --fill", `A pull request already exists:\n${pr}`],
+    [`gh pr merge ${pr}`, ""],
+    [`gh pr merge ${pr} -m --auto`, ""],
+    [`gh pr merge ${pr} -r --auto`, ""],
+    [`gh pr merge ${pr} -s -d --auto`, ""],
+    [`gh pr comment -w ${pr}`, ""],
+    ["gh api -XGET repos/team/project/pulls -f state=open", JSON.stringify([{ html_url: pr }])],
+    ["gh api -XPOST repos/team/project/pulls/12/comments", JSON.stringify([{ html_url: pr }])],
     ["! gh pr create", pr],
     ["command -v gh pr create", pr],
     [`env --help gh pr comment ${pr}`, "Usage: env [OPTION]..."],
@@ -106,40 +124,56 @@ for (const name of ["Bash", "shell"] as const) {
     ["git push", "To https://github.com/team/project.git\n * [new branch] main -> main"],
     ["git push", "Everything up-to-date"]
   ])(`${name} does not infer an action from %s`, (command, output) => {
-    expect(shell(name, command, output)).toEqual([])
+    expect(shell(name, command, output).result).toEqual([])
   })
   it(`${name} excludes failed and cancelled calls`, () => {
-    expect(shell(name, "gh pr create", pr, "failed")).toEqual([])
-    expect(shell(name, "gh pr create", pr, "cancelled")).toEqual([])
+    expect(shell(name, "gh pr create", pr, "failed").result).toEqual([])
+    expect(shell(name, "gh pr create", pr, "cancelled").result).toEqual([])
   })
 }
 
 it("requires Codex exit code zero even with a completed status", () => {
-  expect(shell("shell", "gh pr create", pr, "completed", 1)).toEqual([])
+  expect(shell("shell", "gh pr create", pr, "completed", 1).result).toEqual([])
 })
 
-it("uses Codex's replacement content and the same commit only once per push", () => {
+for (const name of ["Bash", "shell"] as const) {
+  it.each([
+    ["git commit -m x && git push origin main", [], "origin"],
+    ["git push 2>&1 | tail -2", [], undefined],
+    ["cd repo && git -C inner push -u origin main", ["repo", "inner"], "origin"]
+  ] as const)(`${name} finds a push candidate in %s`, (command, directories, remote) => {
+    const actions = shell(name, command, "")
+    expect(actions.result).toEqual([])
+    expect(actions.observations).toEqual([
+      {
+        toolCallId,
+        directories,
+        ...(remote === undefined ? {} : { remote })
+      }
+    ])
+  })
+
+  it.each(["-n", "-nf", "-fn", "-un", "--dry-run"])(`${name} excludes a push with %s`, (flag) => {
+    expect(shell(name, `git push ${flag} origin main`, "").observations).toEqual([])
+  })
+
+  it(`${name} excludes failed and cancelled pushes`, () => {
+    expect(shell(name, "git push", "", "failed").observations).toEqual([])
+    expect(shell(name, "git push", "", "cancelled").observations).toEqual([])
+  })
+}
+
+it("uses Codex replacement content for the printed item", () => {
   const actions = new PointerActions()
-  actions.add({ name: "shell", toolCallId, rawInput: { command: "git push" } })
-  actions.chunk(toolCallId, { type: "content", content: { type: "text", text: "main -> main" } })
+  actions.add({ name: "shell", toolCallId, rawInput: { command: "gh pr create" } })
+  actions.chunk(toolCallId, { type: "content", content: { type: "text", text: "incomplete" } })
   actions.add({
     toolCallId,
     status: "completed",
     rawOutput: { exitCode: 0 },
-    content: [
-      {
-        type: "content",
-        content: {
-          type: "text",
-          text: "To https://user:password@github.com/team/project.git\n1111111..2222222 main -> main\n1111111..2222222 other -> other\n2222222..3333333 third -> third"
-        }
-      }
-    ]
+    content: [{ type: "content", content: { type: "text", text: pr } }]
   })
-  expect(actions.result.map(({ link }) => link.target)).toEqual([
-    commit,
-    commit.replace("2222222", "3333333")
-  ])
+  expect(actions.result).toMatchObject([{ action: "pull_request_opened", link: { target: pr } }])
 })
 
 for (const driver of ["Claude", "Codex"]) {
@@ -217,7 +251,7 @@ it.each([
   expect(actions.result).toEqual([])
 })
 
-it("records a Claude Bash push from its output instead of the SDK classification", () => {
+it("records a Claude Bash push candidate from the command and leaves out the SDK classification", () => {
   const actions = new PointerActions()
   const messages = new ClaudeMessages("/repo", new NativeIds(), (update) => {
     if (update.sessionUpdate === "tool_call_update") actions.add(update)
@@ -248,7 +282,7 @@ it("records a Claude Bash push from its output instead of the SDK classification
     },
     tool_use_result: { gitOperation: { push: { branch: "main" } } }
   })
-  expect(actions.result).toMatchObject([{ action: "pushed", link: { target: commit } }])
+  expect(actions.observations).toEqual([{ toolCallId: ownId("push"), directories: [] }])
 })
 
 it("reads GitHub MCP results from the drivers' native tool notifications", () => {

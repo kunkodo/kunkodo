@@ -81,10 +81,11 @@ Recorded as the epic goes, for the operator's review at the end:
   answer; one `kunkodo-touched-decision` element per decision; dropped once the
   agent has the prompt; no event and no trust: 0011.
 
-- **Capture and delivery of pointers.** Recognised shell actions and GitHub MCP
-  writes, with shared parsing for both agents. The actions and their order are
-  kept at the boundary; delivery checks the attachment and retries each session
-  alone (migration 0016): 0012.
+- **Capture and delivery of pointers.** Shared parsing recognises shell and
+  GitHub MCP writes, including unambiguous output in lists. A push needs a
+  matching call and a moved remote-tracking ref. The boundary keeps the refs and
+  actions. The delivery worker binds the attachment in turn order and retries
+  each session alone (migration 0016): 0012.
 
 ## Steps
 
@@ -171,8 +172,16 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 
 - **Atlassian MCP pointer actions.** Recognise `createJiraIssue` and
   `addCommentToJiraIssue` once step 6 can store Jira links (0012).
-- **More pointer sources.** Attribute individual shell actions in command lists,
-  pipelines and background tasks. Resolve silent actions that name only a
-  number, and pushes whose output has no commit range, such as new branches and
-  porcelain output. Cover other MCP aliases and GraphQL mutations when their
-  result shapes can identify the item (0012).
+- **More pointer sources.** Attribute actions in ambiguous shell lists or
+  background jobs and resolve output that gives only an item number. Cover other
+  MCP aliases and GraphQL mutations with known result shapes (0012).
+- **Pushes without tracking refs.** Cover a push that does not update a
+  remote-tracking ref, such as `git push <url> branch`. A push in another
+  repository needs that repository's earlier ref baseline (0012).
+- **Credentials for inferred push hosts.** Let the Manager check whether the
+  engineer configured an integration for an inferred non-GitHub push host. The
+  Manager group does not expose this today (0012).
+- **Attachments at a past boundary.** The Manager can bind the current
+  attachment when it first delivers the turn. A Coordinator attachment history
+  with an ordering shared by both services would resolve moves that happen
+  between capture and that first lookup (0012).

@@ -17,6 +17,8 @@ export const fakeSnapshots = (
     let taken = 0
     return Snapshots.of({
       take: (folder) => Effect.sync(() => ({ tree: `tree ${++taken} of ${folder}`, head: "" })),
+      remoteRefs: () => Effect.succeed({}),
+      pushed: () => Effect.succeed(new Map()),
       diff: (_folder, from, to) =>
         Effect.succeed({ text: `diff from ${from} to ${to}\n`, dropped: 0 }),
       evidenceDiff: () => Effect.succeed({ files: [], diff: "", cut: false }),

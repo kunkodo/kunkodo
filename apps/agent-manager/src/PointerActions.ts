@@ -28,6 +28,13 @@ type Item = ForgeItemRef
 const object = Schema.is(Schema.JsonObject)
 const jsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))
 
+export interface PushObservation {
+  readonly toolCallId: ToolCallId
+  readonly directories: readonly string[]
+  readonly remote?: string
+}
+export type PointerObservation = PointerAction | PushObservation
+
 const itemKinds: Record<Action, readonly string[]> = {
   pull_request_opened: ["pull-request"],
   issue_opened: ["issue"],
@@ -90,7 +97,11 @@ const valueOptions = new Set([
   "-o",
   "--description",
   "-d",
-  "--remote"
+  "--remote",
+  "--push-option",
+  "--receive-pack",
+  "--exec",
+  "--recurse-submodules"
 ])
 
 function options(args: readonly string[]) {
@@ -105,6 +116,11 @@ function options(args: readonly string[]) {
     }
     if (!arg.startsWith("-")) {
       positionals.push(arg)
+      continue
+    }
+    const shortMethod = /^-X(.+)$/.exec(arg)?.[1]
+    if (shortMethod !== undefined) {
+      values.set("-X", shortMethod)
       continue
     }
     const equal = arg.indexOf("=")
@@ -138,6 +154,11 @@ function singleItem(items: readonly Item[]) {
   return unique.size === 1 ? unique.values().next().value : undefined
 }
 
+// Terminal output can decorate the CLI's own confirmation and URL.
+const withoutTerminalCodes = (output: string) =>
+  // oxlint-disable-next-line no-control-regex -- These are terminal escape sequences.
+  output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+
 function resultItems(output: string) {
   // A structured response's body/title can contain links to unrelated items.
   const json = jsonObject(output.trim())
@@ -153,10 +174,8 @@ function resultItems(output: string) {
       })
     )
   }
-  // The CLI prints its result as an address, possibly inside an OSC link or
-  // with surrounding text. Ignore terminal control sequences first.
-  // oxlint-disable-next-line no-control-regex -- These are terminal escape sequences.
-  const plain = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+  const plain = withoutTerminalCodes(output)
+  if (plain.trimStart().startsWith("[") || plain.trimStart().startsWith("{")) return []
   return [...plain.matchAll(/https?:\/\/[^\s<>"'`)\]]+/g)].flatMap(([url]) => {
     const item = forgeItemRefOf(url.replace(/[.,;]+$/, ""))
     return item === undefined ? [] : [item]
@@ -164,20 +183,25 @@ function resultItems(output: string) {
 }
 
 function apiAction(args: readonly string[], output: string) {
+  if (/^\s*\[/.test(output)) return
   const { values, flags, positionals } = options(args)
   const method = (
     values.get("--method") ??
     values.get("-X") ??
-    (["-f", "-F", "--field", "--raw-field"].some((flag) => flags.has(flag)) ? "POST" : "GET")
+    (["-f", "-F", "--field", "--raw-field", "--input"].some((flag) => flags.has(flag))
+      ? "POST"
+      : "GET")
   ).toUpperCase()
   const [endpoint] = positionals
   const match =
-    /^\/?repos\/([\w.-]+\/[\w.-]+)\/(pulls|issues)(?:\/([1-9]\d*)\/(comments|reviews|merge))?$/.exec(
+    /^\/?repos\/([\w.-]+\/[\w.-]+|\{owner\}\/\{repo\})\/(pulls|issues)(?:\/([1-9]\d*)\/(comments|reviews|merge))?$/.exec(
       endpoint ?? ""
     )
   if (match === null) return
   const [, repo = "", collection, number, operation] = match
   const kind = collection === "pulls" ? "pull-request" : "issue"
+  const sameRepo = (item: Item) =>
+    repo === "{owner}/{repo}" || item.forge.repo.toLowerCase() === repo.toLowerCase()
   const host = values.get("--hostname") ?? githubHost
   const json = jsonObject(output.trim())
   const result = json._tag === "Some" ? json.value : undefined
@@ -191,9 +215,7 @@ function apiAction(args: readonly string[], output: string) {
   if (method !== "POST") return
   if (operation === undefined) {
     const printed = singleItem(
-      resultItems(output).filter(
-        (item) => item.kind === kind && item.forge.repo.toLowerCase() === repo.toLowerCase()
-      )
+      resultItems(output).filter((item) => item.kind === kind && sameRepo(item))
     )
     return {
       action: kind === "issue" ? ("issue_opened" as const) : ("pull_request_opened" as const),
@@ -217,47 +239,34 @@ function apiAction(args: readonly string[], output: string) {
               (kind === "issue"
                 ? item.kind === "issue" || item.kind === "pull-request"
                 : item.kind === kind) &&
-              item.forge.repo.toLowerCase() === repo.toLowerCase() &&
+              sameRepo(item) &&
               item.forge.number === Number(number)
           )
         ) ?? (kind === "pull-request" ? itemAt(host, repo, kind, number) : undefined)
     }
 }
 
-function pushItems(output: string) {
-  const items = new Map<string, Item>()
-  let remote: URL | undefined
-  for (const line of output.split(/\r?\n/)) {
-    if (line.startsWith("To ")) {
-      const address = line.slice(3).trim()
-      const scp = address.includes("://")
-        ? null
-        : /^(?:[^@/:]+@)?([\w.-]+):([\w./-]+)$/.exec(address)
-      const url = scp === null ? address : `ssh://${scp[1]}/${scp[2]}`
-      remote = URL.canParse(url) ? new URL(url) : undefined
-      continue
-    }
-    const sha = /^\s*(?:\+\s+)?[\da-f]{7,64}\.{2,3}([\da-f]{7,64})\s+\S+\s+->\s+\S/i.exec(line)?.[1]
-    if (
-      sha === undefined ||
-      remote === undefined ||
-      !["http:", "https:", "ssh:"].includes(remote.protocol)
-    )
-      continue
-    const host = remote.protocol === "ssh:" ? remote.hostname : remote.host
-    const repo = remote.pathname
-      .slice(1)
-      .replace(/\.git\/?$/, "")
-      .replace(/\/$/, "")
-    if (!repoPattern.test(repo) || integrationKeyOfHost(host) === undefined) continue
-    const scheme = remote.protocol === "ssh:" ? "https:" : remote.protocol
-    const item = forgeItemRefOf(`${scheme}//${host}/${repo}/commit/${sha}`)
-    if (item !== undefined) items.set(item.url, item)
+// Shell spelling alone is a candidate. A changed remote-tracking ref must
+// corroborate it before this becomes a pointer.
+function pushInvocation(args: readonly string[], directories: readonly string[]) {
+  if (base(args[0]) !== "git") return
+  const folders = [...directories]
+  let index = 1
+  while (args[index] === "-C" || args[index] === "-c") {
+    const option = args[index++]
+    const value = args[index++]
+    if (value === undefined) return
+    if (option === "-C" && value !== "") folders.push(value)
   }
-  return [...items.values()]
+  if (args[index] !== "push") return
+  const rest = args.slice(index + 1)
+  if (rest.some((arg) => arg === "--dry-run" || /^-[^-]*n/.test(arg))) return
+  const { values, positionals } = options(rest)
+  const remote = values.get("--repo") ?? positionals[0]
+  return { directories: folders, ...(remote === undefined ? {} : { remote }) }
 }
 
-function cliAction(program: string, args: readonly string[], output: string) {
+function cliAction(program: string, args: readonly string[], output: string, direct: boolean) {
   const [group, verb] = args
   const gh = program === "gh"
   const kind =
@@ -266,20 +275,48 @@ function cliAction(program: string, args: readonly string[], output: string) {
       : group === "issue" || (!gh && group === "issues")
         ? "issue"
         : undefined
-  const { values, flags, positionals } = options(args.slice(!gh && group === "comment" ? 1 : 2))
-  if (["--web", "--edit-last", "--delete-last", "--disable-auto"].some((flag) => flags.has(flag)))
+  const subArgs = args.slice(!gh && group === "comment" ? 1 : 2)
+  // gh reuses -d/-m/-r as boolean flags on merge.
+  const { values, positionals } = options(
+    group === "pr" && verb === "merge"
+      ? subArgs.filter((arg) => !["-d", "-m", "-r"].includes(arg))
+      : subArgs
+  )
+  const actualFlags = new Set(args.map((arg) => arg.split("=")[0]))
+  if (
+    ["-w", "--web", "--edit-last", "--delete-last", "--disable-auto"].some((flag) =>
+      actualFlags.has(flag)
+    )
+  )
     return
   const create = verb === "create" && kind !== undefined
   const merge = gh && group === "pr" && verb === "merge"
-  if (
-    merge &&
-    (flags.has("--auto") || /queued|auto.merge|merge queue|already merged/i.test(output))
-  )
-    return
+  if (merge) {
+    const plain = withoutTerminalCodes(output).trim()
+    const confirmed =
+      plain.length === 0
+        ? ["--squash", "--merge", "--rebase", "--admin", "-s", "-m", "-r"].some((flag) =>
+            actualFlags.has(flag)
+          )
+        : /^(?:[✓✔]\s+)?(?:Merged|Squashed and merged|Rebased and merged) pull request [\w.-]+\/[\w.-]+#[1-9]\d*(?:\s|$)/im.test(
+            plain
+          )
+    if (!direct || actualFlags.has("--auto") || !confirmed) return
+  }
   const comment = gh
     ? kind !== undefined && (verb === "comment" || (group === "pr" && verb === "review"))
     : group === "comment"
   if (!create && !merge && !comment) return
+  if (create && /already exists/i.test(output)) return
+  if (!direct && verb === "review") return
+  if (
+    gh &&
+    verb === "review" &&
+    !["--approve", "--request-changes", "--comment", "-a", "-r", "-c"].some((flag) =>
+      actualFlags.has(flag)
+    )
+  )
+    return
   const action: Action = create
     ? kind === "issue"
       ? "issue_opened"
@@ -299,14 +336,17 @@ function cliAction(program: string, args: readonly string[], output: string) {
   const printed = singleItem(
     resultItems(output).filter(
       (item) =>
-        (kind === undefined || item.kind === kind) &&
+        (kind === undefined ||
+          item.kind === kind ||
+          (gh && group === "issue" && comment && item.kind === "pull-request")) &&
         (explicit === undefined || explicit.url === item.url) &&
         (number === undefined || item.forge.number === Number(number)) &&
         (repo === undefined || item.forge.repo.toLowerCase() === repo.toLowerCase())
     )
   )
-  if (printed !== undefined || explicit !== undefined) return { action, item: printed ?? explicit }
-  if (!gh || kind === undefined || create) return
+  if (printed !== undefined || (direct && explicit !== undefined))
+    return { action, item: printed ?? explicit }
+  if (!direct || !gh || kind === undefined || create) return
   const named = [...output.matchAll(/(?:^|\s)([\w.-]+\/[\w.-]+)#([1-9]\d*)\b/g)].flatMap(
     ([, name, id]) => {
       if (
@@ -327,34 +367,69 @@ function cliAction(program: string, args: readonly string[], output: string) {
   }
 }
 
-function shellActions(command: string, output: string) {
+function shellActions(command: string, output: string, succeeded: boolean, cwd?: string) {
   const { commands, complete } = simpleCommands(command.trim())
   const last = commands.at(-1)
-  // An aggregate zero cannot attest to individual operations in a list,
-  // pipeline, background job or conditional. A leading cd && is safe.
-  if (
-    !complete ||
-    last === undefined ||
-    !["", "\n"].includes(last.separator) ||
-    !commands
+  if (last === undefined) return []
+  const direct =
+    complete &&
+    ["", "\n"].includes(last.separator) &&
+    commands
       .slice(0, -1)
       .every(({ args, separator }) => args[0] === "cd" && args.length === 2 && separator === "&&")
+  const directories: string[] = cwd === undefined ? [] : [cwd]
+  const candidates = commands.flatMap(({ args: words, separator }, index) => {
+    if (
+      base(words[0]) === "cd" &&
+      words.length === 2 &&
+      words[1] !== undefined &&
+      ["&&", ";", "\n"].includes(separator)
+    )
+      directories.push(words[1])
+    if (
+      separator === "&" ||
+      words.some((arg) => ["!", "--help", "-h", "--version", "-V", "--dry-run"].includes(arg))
+    )
+      return []
+    const { args } = withoutPrefixes(words)
+    const program = base(args[0])
+    const push = pushInvocation(args, directories)
+    return push !== undefined || program === "gh" || program === "tea"
+      ? [{ program, args: args.slice(1), push, index }]
+      : []
+  })
+  // One forge CLI command can own its printed address. A second forge read
+  // or mutation can print a competing address, so leave that call alone.
+  const forge = candidates.filter(({ program }) => program === "gh" || program === "tea")
+  return candidates.flatMap(
+    ({
+      program,
+      args,
+      push,
+      index
+    }): Array<
+      { push: Omit<PushObservation, "toolCallId"> } | { action: Action; item: Item | undefined }
+    > => {
+      if (push !== undefined) return [{ push }]
+      if (!succeeded || forge.length !== 1 || (program === "gh" && args[0] === "api" && !direct))
+        return []
+      const found =
+        program === "gh" && args[0] === "api"
+          ? apiAction(args.slice(1), output)
+          : cliAction(program, args, output, direct)
+      if (found === undefined) return []
+      if (
+        !direct &&
+        found.item !== undefined &&
+        commands.some(
+          ({ args: other }, at) =>
+            at !== index && other.some((word) => word.includes(found.item?.url ?? ""))
+        )
+      )
+        return []
+      return [found]
+    }
   )
-    return []
-  if (last.args.some((arg) => ["!", "--help", "-h", "--version", "-V", "--dry-run"].includes(arg)))
-    return []
-  const { args } = withoutPrefixes(last.args)
-  const [bin, ...rest] = args
-  const program = base(bin)
-  if (program === "git" && rest[0] === "push" && !rest.includes("-n"))
-    return pushItems(output).map((item) => ({ action: "pushed" as const, item }))
-  const found =
-    program === "gh" && rest[0] === "api"
-      ? apiAction(rest.slice(1), output)
-      : program === "gh" || program === "tea"
-        ? cliAction(program, rest, output)
-        : undefined
-  return found === undefined ? [] : [found]
 }
 
 function mcpActions(name: string, input: Schema.JsonObject, output: string) {
@@ -441,12 +516,11 @@ export class PointerActions {
     if (call?.update.name === "shell") call.output += contentText(content)
   }
 
-  get result(): PointerAction[] {
-    const found: PointerAction[] = []
+  get observations(): PointerObservation[] {
+    const found: PointerObservation[] = []
     for (const { update, output } of this.calls.values()) {
       const { name, rawInput, rawOutput, status, toolCallId } = update
       if (
-        status !== "completed" ||
         !object(rawInput) ||
         toolCallId.length > maxToolCallIdLength ||
         toolCallId.includes("\0") ||
@@ -454,26 +528,43 @@ export class PointerActions {
       )
         continue
       const shell = name === "Bash" || name === "shell"
+      const code = shellExitCode(rawOutput)
+      const background =
+        rawInput.run_in_background === true ||
+        (object(rawOutput) && typeof rawOutput.backgroundTaskId === "string")
       const actions = shell
         ? typeof rawInput.command === "string" &&
-          rawInput.run_in_background !== true &&
-          (name === "shell" ? shellExitCode(rawOutput) === 0 : typeof rawOutput === "string")
+          !background &&
+          (status === "completed" || status === "in_progress") &&
+          (code === 0 || code === undefined)
           ? shellActions(
               name === "shell" ? shownCommand(rawInput.command) : rawInput.command,
-              typeof rawOutput === "string" ? rawOutput : output
+              typeof rawOutput === "string" ? rawOutput : output,
+              status === "completed" &&
+                (name === "shell" ? code === 0 : typeof rawOutput === "string"),
+              typeof rawInput.cwd === "string" ? rawInput.cwd : undefined
             )
           : []
-        : name != null && typeof rawOutput === "string"
+        : status === "completed" && name != null && typeof rawOutput === "string"
           ? mcpActions(name, rawInput, rawOutput)
           : []
-      for (const { action, item } of actions)
-        if (item !== undefined && itemKinds[action].includes(item.kind))
-          found.push({
-            action,
-            toolCallId,
-            link: { kind: item.kind, target: item.url, forge: item.forge }
-          })
+      for (const result of actions) {
+        if ("push" in result) found.push({ toolCallId, ...result.push })
+        else {
+          const { action, item } = result
+          if (item !== undefined && itemKinds[action].includes(item.kind))
+            found.push({
+              action,
+              toolCallId,
+              link: { kind: item.kind, target: item.url, forge: item.forge }
+            })
+        }
+      }
     }
     return found
+  }
+
+  get result(): PointerAction[] {
+    return this.observations.filter((observation) => "action" in observation)
   }
 }

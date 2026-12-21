@@ -102,6 +102,7 @@ const client = (
     CheckerStore.of({
       settings: Effect.die("not used"),
       setSettings: () => Effect.die("not used"),
+      snapshotRefs: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
       withDecisionWrites,
       recordDecisionWrite: (interval) =>

@@ -20,18 +20,17 @@ export const pointersBetween = Effect.fnUntraced(function* (
   const actions = new PointerActions()
   let afterCursor = start.value
   while (afterCursor < to) {
-    const page = yield* log.read(id, { afterCursor, limit: 1000 })
+    const page = yield* log.readToolUpdates(id, afterCursor, to)
     const last = page.at(-1)
     if (last === undefined) break
-    for (const { cursor, update } of page) {
-      if (cursor > to) break
+    for (const { update } of page) {
       if (update.sessionUpdate === "tool_call_update") actions.add(update)
       else if (update.sessionUpdate === "tool_call_content_chunk")
         actions.chunk(update.toolCallId, update.content)
     }
     afterCursor = last.cursor
   }
-  return actions.result
+  return actions.observations
 })
 
 /** Deliver the oldest action of each session without holding its turn lock. */
@@ -42,20 +41,12 @@ export const PointersLive = Layer.effectDiscard(
     const coordinator = yield* CoordinatorConnection
 
     const destination = Effect.fn("Pointers.destination")(function* (pending: PendingPointers) {
-      const { sessionId, capturedAt, workstreamId } = pending
+      const { sessionId, workstreamId } = pending
       if (workstreamId !== null) return workstreamId
-      return yield* coordinator.manager((client) =>
-        Effect.gen(function* () {
-          const { workstream } = yield* client.FindSessionWorkstream({ sessionId })
-          if (workstream === null) return
-          const { sessions: attachments } = yield* client.GetWorkstream({
-            sessionId,
-            workstreamId: workstream.id
-          })
-          if (attachments.some((a) => a.sessionId === sessionId && a.attachedAt <= capturedAt))
-            return workstream.id
-        })
+      const { workstream } = yield* coordinator.manager((client) =>
+        client.FindSessionWorkstream({ sessionId })
       )
+      return workstream?.id
     })
 
     const send = Effect.fn("Pointers.send")(function* (
@@ -83,9 +74,7 @@ export const PointersLive = Layer.effectDiscard(
       const { sessionId, turn, next } = pending
       const refuse = (error: unknown) =>
         Effect.logWarning(`Pointer ${next} refused for session ${sessionId}, turn ${turn}`, error)
-      const workstreamId = yield* destination(pending).pipe(
-        Effect.catchTag("WorkstreamNotFound", (error) => refuse(error).pipe(Effect.as(undefined)))
-      )
+      const workstreamId = yield* destination(pending)
       if (workstreamId === undefined) return yield* store.clearPointers(pending)
       if (pending.workstreamId === null) yield* store.bindPointers(pending, workstreamId)
       yield* send(pending, workstreamId).pipe(

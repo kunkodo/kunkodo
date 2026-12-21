@@ -149,3 +149,34 @@ it("cancels a Codex command or file change the agent declined", () => {
   assert(change?.sessionUpdate === "tool_call_update")
   assert.strictEqual(change.status, "cancelled")
 })
+
+it("keeps structured MCP output and marks an MCP result error as a failed call", () => {
+  const updates: DriverUpdate[] = []
+  const messages = new CodexMessages(
+    "/repo",
+    new NativeIds(),
+    (update) => updates.push(update),
+    () => false
+  )
+  const structuredContent = { issue: { url: "https://github.com/team/project/issues/1" } }
+  for (const isError of [true, false]) {
+    messages.receive("item/completed", {
+      item: {
+        id: isError ? "failed" : "succeeded",
+        type: "mcpToolCall",
+        server: "github",
+        tool: "create_issue",
+        status: "completed",
+        arguments: {},
+        result: { isError, content: [], structuredContent }
+      }
+    })
+  }
+  const completed = updates.flatMap((update) =>
+    update.sessionUpdate === "tool_call_update" ? [[update.status, update.rawOutput]] : []
+  )
+  assert.deepStrictEqual(completed, [
+    ["failed", JSON.stringify(structuredContent)],
+    ["completed", JSON.stringify(structuredContent)]
+  ])
+})

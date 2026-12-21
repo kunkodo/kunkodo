@@ -272,10 +272,10 @@ its client (client decision 0002). Settings come from `Config`
   after capture are due at the next boundary.
 - **Pointer entries** (`src/PointerActions.ts`, `src/Pointers.ts`,
   evidence-pointers-jira 0004, 0012): read successful shell and known MCP calls
-  from the ordinary turn's transcript. Store the actions in the boundary
-  transaction. The worker checks the attachment, binds its workstream before the
-  first write, and retries the same action and key in session order after an
-  unconfirmed reply, including after restart.
+  from the ordinary turn's transcript. Corroborate pushes with moved
+  remote-tracking refs. Store the refs and actions in the boundary transaction.
+  The worker binds the current workstream before the first write and retries the
+  same action and key in session order, including after restart.
 - **Stale** (`src/StaleOverlap.ts`, evidence-pointers-jira 0003, 0010, 0011):
   decided at the boundary, from the Agent Manager's own records, with no
   Coordinator call. The boundary's transaction keeps each workstream whose

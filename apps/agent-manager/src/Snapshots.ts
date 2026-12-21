@@ -6,6 +6,8 @@ import {
 import { Context, Effect, FileSystem, Layer, Path, type PlatformError, Schema } from "effect"
 import { evidenceDiff, type EvidenceDiff } from "./EvidenceDiff.ts"
 import { Git, type GitError } from "./Git.ts"
+import type { PointerAction, PushObservation } from "./PointerActions.ts"
+import { confirmPushes, readRemoteRefs, type RemoteRefs } from "./PushPointers.ts"
 import { changedPathsOf } from "./StaleOverlap.ts"
 
 // Snapshots of a session's folder, for the checker's diff (decision-review
@@ -55,6 +57,14 @@ export class Snapshots extends Context.Service<
       to: string,
       limit: number
     ): Effect.Effect<{ readonly text: string; readonly dropped: number }, GitError>
+    remoteRefs(folder: string): Effect.Effect<RemoteRefs | null, GitError>
+    pushed(
+      folder: string,
+      before: RemoteRefs,
+      after: RemoteRefs,
+      pushes: readonly PushObservation[],
+      head: string | null
+    ): Effect.Effect<ReadonlyMap<PushObservation, readonly PointerAction[]>, GitError>
     evidenceDiff(folder: string, from: string, to: string): Effect.Effect<EvidenceDiff, GitError>
     /**
      * The paths that changed from one tree to the other, both sides of a
@@ -266,6 +276,9 @@ export class Snapshots extends Context.Service<
 
       return Snapshots.of({
         take,
+        remoteRefs: (folder) => readRemoteRefs(git, folder),
+        pushed: (folder, before, after, pushes, head) =>
+          confirmPushes(git, folder, before, after, pushes, head),
         diff,
         evidenceDiff: describeDiff,
         commits: listCommits,

@@ -399,6 +399,16 @@ export class SessionManager extends Context.Service<
           )
         )
 
+      const captureRefs = (folder: string) =>
+        snapshots.remoteRefs(folder).pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(snapshotTime),
+          Effect.map(Option.getOrNull),
+          Effect.catch((error) =>
+            Effect.logWarning("Remote-tracking refs could not be read", error).pipe(Effect.as(null))
+          )
+        )
+
       /**
        * The files the turn changed since the previous boundary
        * (evidence-pointers-jira 0010): two trees, no files read. Never fails:
@@ -453,7 +463,51 @@ export class SessionManager extends Context.Service<
                   : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
               // The checker's setting at this boundary decides its check.
               const { enabled } = yield* checkerStore.settings
-              const pointers = yield* pointersBetween(log, sessionId, turn, logCursor)
+              const observations = yield* pointersBetween(log, sessionId, turn, logCursor).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("The turn's pointer calls could not be read", error).pipe(
+                    Effect.as([])
+                  )
+                )
+              )
+              const refs =
+                session.checkout.type === "unknown"
+                  ? null
+                  : yield* captureRefs(session.checkout.path)
+              const pushes = observations.flatMap((observation) =>
+                "action" in observation ? [] : [observation]
+              )
+              const before =
+                refs === null || pushes.length === 0
+                  ? null
+                  : yield* checkerStore
+                      .snapshotRefs(sessionId, turn === 1 ? "start" : turnPoint(turn - 1))
+                      .pipe(
+                        Effect.catch((error) =>
+                          Effect.logWarning(
+                            "The previous remote-tracking refs could not be read",
+                            error
+                          ).pipe(Effect.as(null))
+                        )
+                      )
+              const confirmed =
+                before === null || refs === null || session.checkout.type === "unknown"
+                  ? undefined
+                  : yield* snapshots
+                      .pushed(session.checkout.path, before, refs, pushes, captured?.head ?? null)
+                      .pipe(
+                        Effect.interruptible,
+                        Effect.timeoutOption(snapshotTime),
+                        Effect.map(Option.getOrUndefined),
+                        Effect.catch((error) =>
+                          Effect.logWarning("The turn's pushes could not be confirmed", error).pipe(
+                            Effect.as(undefined)
+                          )
+                        )
+                      )
+              const pointers = observations.flatMap((observation) =>
+                "action" in observation ? [observation] : (confirmed?.get(observation) ?? [])
+              )
               yield* checkerStore.recordTurn(
                 sessionId,
                 turn,
@@ -464,7 +518,8 @@ export class SessionManager extends Context.Service<
                 },
                 enabled,
                 changed,
-                pointers
+                pointers,
+                refs
               )
             })
           )
@@ -673,17 +728,28 @@ export class SessionManager extends Context.Service<
        * (decision-review 0011). A worktree just made has only what HEAD has.
        * Never fails: without one, that diff is unavailable.
        */
-      const snapshotStart = (sessionId: SessionId, checkout: KnownCheckout) =>
-        capture(sessionId, checkout, "start", checkout.type === "worktree").pipe(
-          Effect.flatMap((captured) =>
-            checkerStore.recordSnapshot(sessionId, "start", {
+      const snapshotStart = Effect.fnUntraced(
+        function* (sessionId: SessionId, checkout: KnownCheckout) {
+          const captured = yield* capture(
+            sessionId,
+            checkout,
+            "start",
+            checkout.type === "worktree"
+          )
+          const refs = yield* captureRefs(checkout.path)
+          yield* checkerStore.recordSnapshot(
+            sessionId,
+            "start",
+            {
               tree: captured?.tree ?? null,
               head: captured?.head ?? null,
               logCursor: 0
-            })
-          ),
-          Effect.ignore({ log: true })
-        )
+            },
+            refs
+          )
+        },
+        Effect.ignore({ log: true })
+      )
 
       const createNew = Effect.fn("SessionManager.createNew")(function* (options: CreateSession) {
         const {

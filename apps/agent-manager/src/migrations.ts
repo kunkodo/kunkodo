@@ -363,6 +363,7 @@ export const migrations = Migrator.fromRecord({
 
   "0016_pointer_pending": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE checker_snapshots ADD COLUMN remote_refs TEXT`
     yield* sql`
       CREATE TABLE pointer_pending (
         session_id TEXT NOT NULL REFERENCES sessions (id),

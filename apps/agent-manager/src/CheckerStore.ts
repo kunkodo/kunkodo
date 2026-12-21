@@ -14,6 +14,7 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Latch, Layer, Option, RcMap, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { RemoteRefs } from "./PushPointers.ts"
 import { PointerAction } from "./PointerActions.ts"
 import { ownTransaction } from "./SessionLog.ts"
 import { type StaleTouch, TouchKey } from "./StaleOverlap.ts"
@@ -57,6 +58,8 @@ export type PendingEvidence = typeof PendingEvidence.Type
 /** A session's turn boundary. */
 export const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
 export type SessionTurn = typeof SessionTurn.Type
+
+const SnapshotRefs = Schema.NullOr(Schema.fromJsonString(RemoteRefs))
 
 const PendingPointers = Schema.Struct({
   ...SessionTurn.fields,
@@ -139,12 +142,14 @@ export class CheckerStore extends Context.Service<
     recordSnapshot(
       sessionId: SessionId,
       point: string,
-      snapshot: Snapshot
+      snapshot: Snapshot,
+      refs?: RemoteRefs | null
     ): Effect.Effect<boolean, StoreError>
     snapshot(
       sessionId: SessionId,
       point: string
     ): Effect.Effect<Option.Option<Snapshot>, StoreError>
+    snapshotRefs(sessionId: SessionId, point: string): Effect.Effect<RemoteRefs | null, StoreError>
     /** Serialize a session's decision writes with the capture of turn-end evidence. */
     withDecisionWrites<A, E, R>(
       sessionId: SessionId,
@@ -167,7 +172,8 @@ export class CheckerStore extends Context.Service<
       snapshot: Snapshot,
       check?: boolean,
       changed?: ReadonlySet<string>,
-      pointers?: readonly PointerAction[]
+      pointers?: readonly PointerAction[],
+      refs?: RemoteRefs | null
     ): Effect.Effect<void, StoreError>
     /**
      * The checks due now, each session's first, oldest turn first: a turn
@@ -264,14 +270,15 @@ export class CheckerStore extends Context.Service<
           tree: Schema.NullOr(Schema.String),
           head: Snapshot.fields.head,
           logCursor: Schema.Natural,
+          refs: SnapshotRefs,
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, head, logCursor, at }) =>
+        execute: ({ sessionId, point, tree, head, logCursor, refs, at }) =>
           sql`
             INSERT INTO checker_snapshots
-              (session_id, point, tree, head, log_cursor, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${at})
+              (session_id, point, tree, head, log_cursor, remote_refs, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${refs}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -286,6 +293,22 @@ export class CheckerStore extends Context.Service<
             WHERE session_id = ${sessionId} AND point = ${point}
           `
       })
+
+      const findSnapshotRefs = SqlSchema.findOneOption({
+        Request: Schema.Struct({ sessionId: SessionId, point: Schema.String }),
+        Result: Schema.Struct({ refs: SnapshotRefs }),
+        execute: ({ sessionId, point }) => sql`
+          SELECT remote_refs AS refs FROM checker_snapshots
+          WHERE session_id = ${sessionId} AND point = ${point}
+        `
+      })
+      const snapshotRefs = Effect.fn("CheckerStore.snapshotRefs")(
+        function* (sessionId: SessionId, point: string) {
+          const row = yield* findSnapshotRefs({ sessionId, point })
+          return Option.getOrUndefined(row)?.refs ?? null
+        },
+        Effect.catchTags(storeFailures("CheckerStore.snapshotRefs"))
+      )
 
       const insertDecisionWrite = SqlSchema.void({
         Request: CheckedInterval,
@@ -699,13 +722,19 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (sessionId: SessionId, point: string, { tree, head, logCursor }: Snapshot) {
+        function* (
+          sessionId: SessionId,
+          point: string,
+          { tree, head, logCursor }: Snapshot,
+          refs: RemoteRefs | null = null
+        ) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
             head,
             logCursor,
+            refs,
             at: yield* Clock.currentTimeMillis
           })
           return inserted.length > 0
@@ -763,9 +792,10 @@ export class CheckerStore extends Context.Service<
           atEnd: Snapshot,
           check = true,
           changed: ReadonlySet<string> = new Set(),
-          pointers: readonly PointerAction[] = []
+          pointers: readonly PointerAction[] = [],
+          refs: RemoteRefs | null = null
         ) {
-          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd))) return
+          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd, refs))) return
           const [first, ...remaining] = pointers
           if (first !== undefined)
             yield* insertPointers({
@@ -863,6 +893,7 @@ export class CheckerStore extends Context.Service<
         settings,
         setSettings,
         recordSnapshot,
+        snapshotRefs,
         withDecisionWrites,
         recordDecisionWrite,
         recordTurn,

@@ -18,6 +18,7 @@ links:
   - docs/workstreams/evidence-pointers-jira/entries/0007-decision-evidence-and-pointers-on-the-wire.md
   - apps/agent-manager/src/PointerActions.ts
   - apps/agent-manager/src/Pointers.ts
+  - apps/agent-manager/src/PushPointers.ts
   - https://cli.github.com/manual/gh_api
   - https://github.com/github/github-mcp-server/blob/main/pkg/github/pullrequests.go
   - https://github.com/github/github-mcp-server/blob/main/pkg/github/issues.go
@@ -25,53 +26,79 @@ links:
 
 ## Choice
 
-- Read one successful command per shell call, with utility prefixes and leading
-  `cd … &&` understood by the same tokenizer as test runs. Codex needs a
-  completed call and exit code zero. Claude needs a completed Bash result with
-  its output. Grouped commands and pipelines can hide which command succeeded,
-  so they wait for finer per-command observations.
+- Use the test-run tokenizer for both agents. A forge CLI write needs a
+  completed Claude Bash result or a completed Codex shell call with exit code
+  zero. In a list or pipeline, recognise one supported `gh` or `tea` creation or
+  comment when its printed address identifies the item. An address echoed by
+  another command in the list, multiple forge commands, and a creation reporting
+  that the item already exists leave the result ambiguous.
 - Recognise `gh pr create|merge|comment|review`, `gh issue create|comment`,
   simple `gh api` REST creates, comments, submitted reviews and merges,
-  `tea pulls create`, `tea issues create`, `tea comment`, and `git push`.
-  Published reviews count as comments. A dry run, pending review, setting
-  auto-merge, or joining a merge queue does not establish an action.
-- Take the item from a compatible web address in the result. When that is
-  absent, an explicit item URL, a GitHub CLI repository-and-number pair from the
-  request and output, or a known REST endpoint and result can identify it. A
-  bare number cannot identify a repository. A push records each distinct commit
-  in the remote's update lines, using the new SHA.
+  `tea pulls create`, `tea issues create`, and `tea comment`. Published reviews
+  count as comments. A browser action, a dry run and auto-merge requests give no
+  pointer. A CLI merge needs the merge confirmation, or a silent successful call
+  with an explicit merge strategy or `--admin`. A queue message gives no merge
+  pointer.
+- Prefer the result's compatible web address. Where the simple command and
+  result identify the item, use its explicit URL, repository and number, or
+  concrete REST endpoint. An endpoint with `{owner}/{repo}` needs a result
+  address to supply those parts. A bare number cannot identify a repository. An
+  issue comment can point to a pull request when the result names one.
+- Keep the full SHA of each remote-tracking ref at session start and at each
+  ordinary turn boundary (migration 0016). A successful or unknown-status
+  `git push` command in the current turn can corroborate a moved ref of the
+  session's repository. This includes a push inside a command list or pipeline,
+  and literal `git -C` in the same repository. An explicitly named remote must
+  match the ref's remote. The new SHA must be reachable from a local branch or
+  the captured HEAD. A reflog indicating a fetch or pull rules out a fetched
+  commit the engineer already had. Record one pointer for each distinct remote
+  commit and associate it with a matching push call. Without two ref readings or
+  a tracking ref update, a push cannot be confirmed.
+- Read the pushed repository from `git remote get-url --push` before leaving the
+  boundary, stripping transport credentials and mapping GitHub's alternate SSH
+  host to github.com. GitLab and Bitbucket's known hosts are excluded. For other
+  hosts, keep 5a's Gitea recognition rule. The Manager RPC group cannot tell
+  which integrations have credentials, and inventing an integration allowlist
+  here could exclude a team's Gitea.
 - Recognise the GitHub MCP tools under `github` and `github-mcp-server`:
   `create_pull_request`, `create_issue` or `issue_write` with method `create`,
   `add_issue_comment`, `merge_pull_request`, and submitted
-  `pull_request_review_write` calls. Read the tool result's address or creation
-  number. A confirmed merge or review can name its PR by the request's owner,
-  repository and number. Atlassian's `createJiraIssue` and
-  `addCommentToJiraIssue` wait for step 6, when the Coordinator can recognise
-  and store Jira links.
-- Keep actions in log order with the turn boundary in SQLite (migration 0016).
-  The delivery worker checks that the current attachment existed at capture,
-  fixes that workstream before sending, and writes with a key made from the turn
-  and the action's position. It advances after a confirmed write or definite
-  refusal. An unconfirmed write keeps the exact destination, key, and action
-  through restart. Each session's oldest action has its own retry backoff
-  through `FairRetries`.
+  `pull_request_review_write` calls. Use the result's address or creation
+  number, or a merge or review confirmation with the request's repository and
+  number. Atlassian actions wait for step 6, when Jira links can be stored.
+- The actions and their order are committed with the boundary. The worker
+  handles the session's oldest turn first, observes its attachment once and
+  binds that workstream before any write. An unattached session's batch is
+  discarded. A move after binding is the Coordinator's to refuse. A move before
+  the worker's first successful lookup means the worker sees the new attachment.
+  The Manager has no historical attachment for that turn. Use the turn and the
+  action's position for the write key. Retrying keeps the same workstream, key
+  and action through restart and uses `FairRetries` per session.
 
 ## Options rejected
 
-- **Resolve numbers through Git or the forge later.** A remote or checkout can
-  change after the tool call. A later answer could associate the action with
-  another repository, and each lookup would add a failure path.
+- **Require a lone command.** The review measured 73% of observed push calls
+  inside lists or pipelines. This also missed almost all PR and issue creations.
+  A compatible printed address can identify an unambiguous CLI result even when
+  the call includes preparatory steps or trims its output.
+- **Read the push's SHA and remote only from stdout.** Only 33 of 892 observed
+  push outputs contained both the `To` line and a commit range. A first push, a
+  quiet push and output piped to a filter can all update tracked refs without
+  such a line.
+- **Resolve a bare CLI number from Git or the forge later.** A remote or
+  checkout may have changed, and a later lookup could link a different item.
 - **Send from inside the turn boundary.** A Coordinator outage would hold the
-  session lock, and recording only a retry after a failed send would leave a
-  crash window before that retry was durable.
-- **Choose the session's latest workstream on every retry.** A lost reply can
-  follow a committed write. A retry must name the same workstream and a later
-  attachment must not receive an older turn's actions.
-- **Treat an Atlassian link as a generic issue.** The resulting subscription
-  would name a forge the Coordinator cannot poll as Jira.
+  session lock. Recording only a failed delivery would also leave a crash window
+  before the action became durable.
+- **Compare attachment and capture timestamps.** The services can keep different
+  clocks. Per-session turn order and an immutable destination once bound
+  preserve retries without depending on clock alignment.
+- **Treat an Atlassian link as a generic issue.** Such a subscription could not
+  poll Jira.
 
 ## Rationale
 
-Session transcripts already supply the same inputs for both agents. The boundary
-keeps what the Manager observed, and the Coordinator's dedicated write still
-owns the checks and subscription in its transaction.
+The boundary records the session's observable actions and the Git state needed
+to check pushes. A push that updates no tracking ref, such as a push to an
+explicit URL, remains outside this observation. The Coordinator owns the
+attachment check and subscription in the write's transaction.

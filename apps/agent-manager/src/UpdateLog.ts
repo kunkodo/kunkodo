@@ -253,6 +253,12 @@ export class UpdateLog extends Context.Service<
       sessionId: SessionId,
       options: SessionUpdateRange
     ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
+    /** The tool updates in a turn, paged without decoding the rest of the log. */
+    readToolUpdates(
+      sessionId: SessionId,
+      afterCursor: number,
+      throughCursor: number
+    ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
     /**
      * Catch-up for ReadSessionUpdates: `read`, and the log's head, from one
      * snapshot.
@@ -275,10 +281,11 @@ export class UpdateLog extends Context.Service<
       const findRange = SqlSchema.findAll({
         Request: Schema.Struct({
           sessionId: SessionId,
-          ...SessionUpdateRange.fields
+          ...SessionUpdateRange.fields,
+          throughCursor: Schema.optionalKey(Schema.Natural)
         }),
         Result: RawRow,
-        execute: ({ sessionId, afterCursor, limit }) =>
+        execute: ({ sessionId, afterCursor, limit, throughCursor }) =>
           sql`
             SELECT cursor, timestamp, "update" FROM (
               SELECT *, SUM(LENGTH("update")) OVER before AS size, ROW_NUMBER() OVER before AS position
@@ -286,6 +293,18 @@ export class UpdateLog extends Context.Service<
                 SELECT cursor, timestamp, update_json AS "update"
                 FROM session_updates
                 WHERE session_id = ${sessionId} AND cursor > ${afterCursor ?? 0}
+                ${
+                  throughCursor === undefined
+                    ? sql``
+                    : sql`
+                  AND cursor <= ${throughCursor}
+                  AND CASE WHEN json_valid(update_json) THEN
+                    json_extract(update_json, '$.sessionUpdate') IN (
+                      'tool_call_update', 'tool_call_content_chunk'
+                    )
+                  END
+                `
+                }
                 ORDER BY cursor
                 LIMIT ${limit}
               )
@@ -529,6 +548,14 @@ export class UpdateLog extends Context.Service<
         Effect.catchTags(storeFailures("UpdateLog.read"))
       )
 
+      const readToolUpdates = Effect.fn("UpdateLog.readToolUpdates")(
+        function* (sessionId: SessionId, afterCursor: number, throughCursor: number) {
+          const rows = yield* findRange({ sessionId, afterCursor, throughCursor, limit: 1000 })
+          return yield* Effect.forEach(rows, (row) => decodeRow(sessionId, row))
+        },
+        Effect.catchTags(storeFailures("UpdateLog.readToolUpdates"))
+      )
+
       const readPage = Effect.fn("UpdateLog.readPage")(
         function* (sessionId: SessionId, options: SessionUpdateRange) {
           const head = yield* findLatestCursor(sessionId)
@@ -557,6 +584,7 @@ export class UpdateLog extends Context.Service<
         turnStart,
         dropUndispatched,
         read,
+        readToolUpdates,
         readPage,
         latestCursor
       })
