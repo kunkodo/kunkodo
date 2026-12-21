@@ -11,7 +11,7 @@ import {
   type SessionUpdateEnvelope,
   type StoreError
 } from "@kunkodo/protocol"
-import { Cause, Context, Effect, FiberMap, Layer, Option, Stream } from "effect"
+import { Cause, Clock, Context, Effect, FiberMap, Layer, Option, Result, Stream } from "effect"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { type CheckedInterval, CheckerStore, type Snapshot, turnPoint } from "./CheckerStore.ts"
 import {
@@ -25,7 +25,7 @@ import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
-import { approvedWithEvidence } from "./StaleOverlap.ts"
+import { judgeTouches, longestUnjudged } from "./StaleOverlap.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
@@ -226,15 +226,17 @@ export class Checker extends Context.Service<
             !covered.has(id)
         )
         // The approved decisions the turns since the last check touched
-        // (evidence-pointers-jira 0003), as long as they are still approved.
-        const judged = approvedWithEvidence(entries, sessionId, turn)
-        const touched = (yield* store.touches(
-          { sessionId, workstreamId, turn },
-          previousTurn
-        )).flatMap(({ decisionId, files }) => {
-          const found = judged.get(decisionId)
-          return found === undefined ? [] : [{ ...found, files }]
-        })
+        // (evidence-pointers-jira 0010), kept at their boundaries: those still
+        // approved, while the session is in this workstream, longest
+        // unjudged first.
+        const touches = yield* store.touches({ sessionId, workstreamId, turn }, previousTurn)
+        const touched =
+          touches.length === 0
+            ? []
+            : (yield* coordinator.manager((client) => client.FindSessionWorkstream({ sessionId })))
+                  .workstream?.id === workstreamId
+              ? longestUnjudged(entries, judgeTouches(entries, sessionId, touches))
+              : []
         // A refused or replayed write may leave no uncovered decisions, and
         // a person's review no approved decision to judge.
         if (all.length === 0 && touched.length === 0) return
@@ -332,24 +334,49 @@ export class Checker extends Context.Service<
 
       // Work already recorded before a shutdown or crash stays due. An open
       // checker blocks later turns in its own workstream until it finishes.
+      // A check that fails waits to be retried, one second doubling up to 30,
+      // for its own session alone: other sessions' checks go on meanwhile.
       yield* Effect.gen(function* () {
-        let retryDelay = 1000
+        const waiting = new Map<SessionId, { readonly until: number; readonly delay: number }>()
         while (true) {
-          yield* Effect.gen(function* () {
-            yield* store.pendingChanged.close
-            const due = yield* store.nextPending
-            if (Option.isSome(due)) yield* startOrTell(due.value)
-            else yield* store.pendingChanged.await
-            retryDelay = 1000
-          }).pipe(
-            Effect.catch((error) =>
-              Effect.gen(function* () {
-                yield* Effect.logWarning("The checker worker will retry", error)
-                yield* Effect.sleep(retryDelay)
-                retryDelay = Math.min(retryDelay * 2, 30_000)
+          yield* store.pendingChanged.close
+          const now = yield* Clock.currentTimeMillis
+          for (const [id, { until }] of waiting) if (until <= now) waiting.delete(id)
+          // Waiting sessions stay left out until their time, even once retried.
+          const left = [...waiting.keys()]
+          const read = yield* Effect.result(store.nextPendingExcept(left))
+          if (Result.isFailure(read)) {
+            // Its own store: nothing is due for one session more than another.
+            yield* Effect.logWarning("The checker worker could not read its work", read.failure)
+            yield* Effect.sleep(1000)
+            continue
+          }
+          const due = read.success
+          if (Option.isSome(due)) {
+            const { sessionId } = due.value
+            yield* startOrTell(due.value).pipe(
+              Effect.matchEffect({
+                onSuccess: () => Effect.sync(() => waiting.delete(sessionId)),
+                onFailure: (error) =>
+                  Effect.gen(function* () {
+                    const delay = Math.min((waiting.get(sessionId)?.delay ?? 500) * 2, 30_000)
+                    yield* Effect.logWarning(
+                      `The check of session ${sessionId} will retry in ${delay} ms`,
+                      error
+                    )
+                    waiting.set(sessionId, {
+                      until: (yield* Clock.currentTimeMillis) + delay,
+                      delay
+                    })
+                  })
               })
             )
-          )
+            continue
+          }
+          const next = Math.min(...[...waiting.values()].map(({ until }) => until))
+          yield* next === Infinity
+            ? store.pendingChanged.await
+            : Effect.raceFirst(store.pendingChanged.await, Effect.sleep(Math.max(next - now, 0)))
         }
       }).pipe(
         Effect.catchCause((cause) =>

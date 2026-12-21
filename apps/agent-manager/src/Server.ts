@@ -31,7 +31,6 @@ import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { Snapshots } from "./Snapshots.ts"
-import { StaleLive } from "./Stale.ts"
 import { StoresLive } from "./Stores.ts"
 import { Worktrees } from "./Worktrees.ts"
 
@@ -57,7 +56,6 @@ const Guard = Layer.unwrap(
 const ServicesLive = Checker.layer.pipe(
   Layer.provideMerge(SessionManager.layer),
   Layer.merge(EvidenceLive),
-  Layer.merge(StaleLive),
   Layer.provideMerge(Snapshots.layerNoDeps),
   Layer.provide([SessionCheckouts.layerNoDeps, SessionSettings.layer]),
   Layer.provide(Worktrees.layerNoDeps),

@@ -1,31 +1,26 @@
 import { describe, expect, it } from "vitest"
-import {
-  type Entry,
-  EntryId,
-  type EvidenceEntryInput,
-  ProjectId,
-  SessionId,
-  WorkstreamId
-} from "@kunkodo/protocol"
+import { type Entry, EntryId, ProjectId, SessionId, WorkstreamId } from "@kunkodo/protocol"
 import {
   changedPathsOf,
+  decisionsOfBoundary,
+  judgeTouches,
+  longestUnjudged,
   maxNoticeDecisions,
-  noticeOf,
-  staleNoticeText,
-  touchedDecisions
+  type StaleTouch,
+  staleNoticeText
 } from "./StaleOverlap.ts"
 
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const project = ProjectId.make("01a28d6d-51b4-7691-9683-0000000000dd")
-const otherProject = ProjectId.make("01a28d6d-51b4-7691-9683-0000000000de")
 const session = SessionId.make("01a28d6d-51b4-7691-9683-0000000000a1")
 const other = SessionId.make("01a28d6d-51b4-7691-9683-0000000000a2")
+const checker = SessionId.make("01a28d6d-51b4-7691-9683-0000000000a3")
 
 let sequence = 0
-const id = () => EntryId.make(`01a28d6d-51b4-7691-9683-${String(++sequence).padStart(12, "0")}`)
+const nextId = () => EntryId.make(`01a28d6d-51b4-7691-9683-${String(++sequence).padStart(12, "0")}`)
 
 const entry = (body: Entry["body"], from?: { id: SessionId; turn: number }): Entry => ({
-  id: id(),
+  id: nextId(),
   workstreamId,
   author: from === undefined ? { type: "person", name: "Ada" } : { type: "agent", name: "Claude" },
   ...(from === undefined ? {} : { session: from }),
@@ -33,7 +28,7 @@ const entry = (body: Entry["body"], from?: { id: SessionId; turn: number }): Ent
   body
 })
 
-const decision = (choice: string, from: { id: SessionId; turn: number }) =>
+const decision = (choice: string, from: { id: SessionId; turn: number } = { id: other, turn: 1 }) =>
   entry(
     {
       type: "decision",
@@ -51,45 +46,57 @@ const decision = (choice: string, from: { id: SessionId; turn: number }) =>
 const review = (target: Entry, verdict: "approve" | "dispute") =>
   entry({ type: "review", targets: [target.id], verdict, text: "" })
 
+const approved = (choice: string, from?: { id: SessionId; turn: number }) => {
+  const made = decision(choice, from)
+  return [made, review(made, "approve")] as const
+}
+
 const evidence = (
+  turn: { id: SessionId; turn: number },
   decisions: ReadonlyArray<Entry>,
-  files: EvidenceEntryInput["files"],
-  options: { lateDecisions?: ReadonlyArray<Entry>; projectId?: ProjectId } = {}
+  lateDecisions: ReadonlyArray<Entry> = []
 ) =>
   entry(
     {
       type: "evidence",
-      turn: { id: other, turn: 1 },
+      turn,
       decisions: decisions.map((listed) => listed.id),
-      lateDecisions: (options.lateDecisions ?? []).map((listed) => listed.id),
-      project: options.projectId ?? project,
+      lateDecisions: lateDecisions.map((listed) => listed.id),
+      project,
       commits: [],
-      files,
+      files: [],
       diff: "",
       cut: false,
       tests: [],
       span: { fromCursor: 1, toCursor: 2 }
     },
-    { id: other, turn: 1 }
+    turn
   )
 
-const file = (path: string, previousPath?: string) => ({
-  path,
-  ...(previousPath === undefined ? {} : { previousPath }),
-  status: previousPath === undefined ? ("modified" as const) : ("renamed" as const),
-  added: 1,
-  removed: 0,
-  hunks: []
+const check = (verdicts: ReadonlyArray<Entry>) =>
+  entry(
+    {
+      type: "check",
+      checkedTurn: { id: session, turn: 9 },
+      results: [],
+      stale: verdicts.map(({ id }) => ({ decisionId: id, verdict: "holds", reason: "Holds." })),
+      undeclared: ""
+    },
+    { id: checker, turn: 1 }
+  )
+
+const touch = (overrides: Partial<StaleTouch> = {}): StaleTouch => ({
+  turn: 5,
+  workstreamId,
+  sourceSessionId: other,
+  sourceTurn: 1,
+  late: false,
+  files: ["a.ts"],
+  ...overrides
 })
 
-const touched = (entries: ReadonlyArray<Entry>, changed: ReadonlyArray<string>, turn = 5) =>
-  touchedDecisions({
-    entries,
-    sessionId: session,
-    turn,
-    projectId: project,
-    changed: new Set(changed)
-  }).map(({ decisionId, files }) => ({ decisionId, files }))
+const ids = (touched: ReturnType<typeof judgeTouches>) =>
+  touched.map(({ decision: found, turns, files }) => ({ id: found.id, turns, files }))
 
 describe("changedPathsOf", () => {
   it("reads both paths of a rename or a copy, and one of anything else", () => {
@@ -113,33 +120,60 @@ describe("changedPathsOf", () => {
   })
 })
 
-describe("touchedDecisions", () => {
-  it("finds approved decisions whose evidence names a changed file, in log order", () => {
-    const first = decision("Use SQLite", { id: other, turn: 1 })
-    const second = decision("Keep one index", { id: other, turn: 1 })
-    const untouched = decision("Name it Kunkodo", { id: other, turn: 1 })
+describe("decisionsOfBoundary", () => {
+  it("takes what the boundary's evidence lists, once it is written", () => {
+    const own = decision("Own", { id: other, turn: 2 })
+    const late = decision("Late", { id: other, turn: 1 })
+    const entries = [own, late, evidence({ id: other, turn: 2 }, [own], [late])]
+    expect(decisionsOfBoundary(entries, other, 2, true)).toEqual([own.id, late.id])
+  })
+
+  it("before that, the turn's decisions, and a late boundary's uncovered ones before it", () => {
+    const earlier = decision("Earlier", { id: other, turn: 1 })
+    const covered = decision("Covered", { id: other, turn: 2 })
+    const late = decision("Late", { id: other, turn: 2 })
+    const own = decision("Own", { id: other, turn: 3 })
+    const elsewhere = decision("Another session's", { id: session, turn: 3 })
     const entries = [
-      first,
-      second,
-      untouched,
-      evidence([first, second], [file("db.ts"), file("index.ts")]),
-      evidence([untouched], [file("name.ts")]),
-      review(first, "approve"),
-      review(second, "approve"),
-      review(untouched, "approve")
+      earlier,
+      covered,
+      late,
+      own,
+      elsewhere,
+      evidence({ id: other, turn: 2 }, [covered])
     ]
-    expect(touched(entries, ["index.ts", "db.ts", "readme.md"])).toEqual([
-      { decisionId: first.id, files: ["db.ts", "index.ts"] },
-      { decisionId: second.id, files: ["db.ts", "index.ts"] }
+    expect(decisionsOfBoundary(entries, other, 3, false)).toEqual([own.id])
+    expect(decisionsOfBoundary(entries, other, 3, true)).toEqual([late.id, own.id])
+  })
+})
+
+describe("judgeTouches", () => {
+  it("names each approved decision once, with every turn and file that touched it", () => {
+    const [first, firstApproval] = approved("Use SQLite")
+    const [second, secondApproval] = approved("Keep one index")
+    const entries = [first, second, firstApproval, secondApproval]
+    const touches = [
+      touch({ turn: 3, files: ["b.ts"] }),
+      touch({ turn: 5, files: ["a.ts", "b.ts"] })
+    ]
+    expect(ids(judgeTouches(entries, session, touches))).toEqual([
+      { id: first.id, turns: [3, 5], files: ["a.ts", "b.ts"] },
+      { id: second.id, turns: [3, 5], files: ["a.ts", "b.ts"] }
     ])
-    expect(touched(entries, ["readme.md"])).toEqual([])
+  })
+
+  it("takes a decision whose evidence is not written yet", () => {
+    const [made, approval] = approved("Not evidenced yet", { id: other, turn: 4 })
+    const [found] = judgeTouches([made, approval], session, [touch({ sourceTurn: 4 })])
+    expect(found?.decision.id).toBe(made.id)
+    expect(found?.evidence).toBeUndefined()
   })
 
   it("takes only approved decisions: not declared, disputed, superseded or stale ones", () => {
-    const declared = decision("Declared", { id: other, turn: 1 })
-    const disputed = decision("Disputed", { id: other, turn: 1 })
-    const superseded = decision("Superseded", { id: other, turn: 1 })
-    const stale = decision("Stale", { id: other, turn: 1 })
+    const declared = decision("Declared")
+    const disputed = decision("Disputed")
+    const superseded = decision("Superseded")
+    const stale = decision("Stale")
     const replacing = entry(
       {
         type: "decision",
@@ -153,7 +187,7 @@ describe("touchedDecisions", () => {
       },
       { id: other, turn: 2 }
     )
-    const check = entry(
+    const upended = entry(
       {
         type: "check",
         checkedTurn: { id: other, turn: 3 },
@@ -161,106 +195,88 @@ describe("touchedDecisions", () => {
         stale: [{ decisionId: stale.id, verdict: "upended", reason: "Gone" }],
         undeclared: ""
       },
-      { id: SessionId.make("01a28d6d-51b4-7691-9683-0000000000a3"), turn: 1 }
+      { id: checker, turn: 1 }
     )
     const entries = [
       declared,
       disputed,
       superseded,
       stale,
-      evidence([declared, disputed, superseded, stale], [file("a.ts")]),
       review(disputed, "dispute"),
       review(superseded, "approve"),
       review(stale, "approve"),
       replacing,
-      check
+      upended
     ]
-    expect(touched(entries, ["a.ts"])).toEqual([])
+    expect(judgeTouches(entries, session, [touch()])).toEqual([])
   })
 
-  it("leaves out evidence of another project", () => {
-    const elsewhere = decision("Elsewhere", { id: other, turn: 1 })
-    const entries = [
-      elsewhere,
-      evidence([elsewhere], [file("a.ts")], { projectId: otherProject }),
-      review(elsewhere, "approve")
+  it("leaves out the session's own decisions of the touching turn or later", () => {
+    const [earlier, earlierApproval] = approved("Earlier", { id: session, turn: 4 })
+    const [same, sameApproval] = approved("Same turn", { id: session, turn: 5 })
+    const entries = [earlier, same, earlierApproval, sameApproval]
+    const touches = [
+      touch({ sourceSessionId: session, sourceTurn: 4 }),
+      touch({ sourceSessionId: session, sourceTurn: 5 })
     ]
-    expect(touched(entries, ["a.ts"])).toEqual([])
-  })
-
-  it("leaves out the session's own decisions of the turn or later, and keeps earlier ones", () => {
-    const earlier = decision("Earlier", { id: session, turn: 4 })
-    const same = decision("Same turn", { id: session, turn: 5 })
-    const entries = [
-      earlier,
-      same,
-      evidence([earlier, same], [file("a.ts")]),
-      review(earlier, "approve"),
-      review(same, "approve")
-    ]
-    expect(touched(entries, ["a.ts"])).toEqual([{ decisionId: earlier.id, files: ["a.ts"] }])
-  })
-
-  it("counts a late decision's evidence, and a rename by either path", () => {
-    const late = decision("Late", { id: other, turn: 1 })
-    const entries = [
-      late,
-      evidence([], [file("new.ts", "old.ts")], { lateDecisions: [late] }),
-      review(late, "approve")
-    ]
-    expect(touched(entries, ["old.ts"])).toEqual([{ decisionId: late.id, files: ["old.ts"] }])
-    expect(touched(entries, ["new.ts"])).toEqual([{ decisionId: late.id, files: ["new.ts"] }])
-  })
-
-  it("leaves out a decision with no evidence, such as a person's own", () => {
-    const own = entry({
-      type: "decision",
-      choice: "A person's",
-      optionsRejected: "",
-      rationale: "",
-      authority: "own-call",
-      needsReview: false,
-      supersedes: [],
-      links: []
-    })
-    expect(touched([own], ["a.ts"])).toEqual([])
+    expect(ids(judgeTouches(entries, session, touches)).map(({ id }) => id)).toEqual([earlier.id])
   })
 })
 
-const judged = (from: ReadonlyArray<Entry>, files: ReadonlyArray<string>) =>
-  from.map((found) => ({ decision: found, files }))
+describe("longestUnjudged", () => {
+  it("puts the decisions never judged first, then those judged longest ago", () => {
+    const [a, b, c, d] = ["A", "B", "C", "D"].map((choice) => ({ decision: decision(choice) }))
+    const entries = [check([a!.decision, b!.decision]), check([a!.decision])]
+    expect(longestUnjudged(entries, [a!, b!, c!, d!]).map(({ decision: x }) => x)).toEqual([
+      c!.decision,
+      d!.decision,
+      b!.decision,
+      a!.decision
+    ])
+  })
+})
+
+const touched = (choices: ReadonlyArray<string>, files: ReadonlyArray<string> = ["a.ts"]) =>
+  choices.map((choice) => ({
+    workstreamId,
+    decision: decision(choice),
+    evidence: undefined,
+    turns: [2, 3],
+    files
+  }))
 
 describe("the notice", () => {
-  const decisions = Array.from({ length: maxNoticeDecisions + 2 }, (_, index) =>
-    decision(`Choice ${index} <b>&</b>`, { id: other, turn: 1 })
-  )
-
-  it("names each decision once, escaped, with its turn and files", () => {
-    const [first] = decisions
-    const text = staleNoticeText([noticeOf(workstreamId, 3, judged([first!], ['a".ts', "b.ts"]))])
+  it("names each decision once, escaped, with its turns and files", () => {
+    const [first] = touched(["Choice <b>&</b>"], ['a".ts', "b.ts"])
+    const text = staleNoticeText([first!])
     expect(text).toContain("supersede it")
     expect(text).toContain(
-      `<kunkodo-touched-decision id="${first!.id}" workstream="${workstreamId}" turn="3" files="a&quot;.ts, b.ts">`
+      `<kunkodo-touched-decision id="${first!.decision.id}" workstream="${workstreamId}" turns="2, 3" files="a&quot;.ts, b.ts">`
     )
-    expect(text).toContain("Choice 0 &lt;b&gt;&amp;&lt;/b&gt;")
+    expect(text).toContain("Choice &lt;b&gt;&amp;&lt;/b&gt;")
+    expect(staleNoticeText([])).toBeUndefined()
   })
 
-  it("counts files and decisions past its bounds, and says nothing when there is none", () => {
+  it("counts decisions and files past its bounds, and cuts a long choice", () => {
     const many = Array.from({ length: 12 }, (_, index) => `f${index}.ts`)
-    const notice = noticeOf(workstreamId, 2, judged(decisions, many))
-    expect(notice.decisions[0]?.files).toHaveLength(10)
-    expect(notice.decisions[0]?.moreFiles).toBe(2)
-    const text = staleNoticeText([notice]) ?? ""
+    const all = touched(
+      Array.from({ length: maxNoticeDecisions + 2 }, (_, index) => `Choice ${index}`),
+      many
+    )
+    const text = staleNoticeText(all) ?? ""
     expect(text).toContain("f9.ts and 2 more")
     expect(text.match(/<kunkodo-touched-decision /g)).toHaveLength(maxNoticeDecisions)
     expect(text).toContain("2 more approved decisions were touched too")
-    expect(staleNoticeText([])).toBeUndefined()
-    expect(staleNoticeText([{ workstreamId, turn: 1, decisions: [] }])).toBeUndefined()
+    expect(staleNoticeText(touched(["x".repeat(400)]))).toContain(`${"x".repeat(300)}…`)
   })
 
-  it("cuts a long choice", () => {
-    const long = decision("x".repeat(400), { id: other, turn: 1 })
-    const [cut] = noticeOf(workstreamId, 1, judged([long], ["a.ts"])).decisions
-    expect(cut?.choice).toBe(`${"x".repeat(300)}…`)
+  it("counts a decision touched by several turns once against its bound", () => {
+    const [made, approval] = approved("Once")
+    const touches = Array.from({ length: maxNoticeDecisions + 5 }, (_, index) =>
+      touch({ turn: index + 1 })
+    )
+    const text = staleNoticeText(judgeTouches([made, approval], session, touches)) ?? ""
+    expect(text.match(/<kunkodo-touched-decision /g)).toHaveLength(1)
+    expect(text).not.toContain("more approved decisions")
   })
 })

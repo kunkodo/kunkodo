@@ -13,7 +13,8 @@ import {
   SessionId,
   SessionNotAttached,
   type Workstream,
-  WorkstreamId
+  WorkstreamId,
+  InvalidDecisionReference
 } from "@kunkodo/protocol"
 import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
@@ -108,14 +109,13 @@ const client = (
         }),
       recordTurn: () => Effect.die("not used"),
       nextPending: Effect.die("not used"),
+      nextPendingExcept: () => Effect.die("not used"),
       nextEvidence: Effect.die("not used"),
       evidenceChanged: Latch.makeUnsafe(),
       saveEvidence: () => Effect.die("not used"),
       clearEvidence: () => Effect.die("not used"),
       pendingChanged: Latch.makeUnsafe(),
-      nextScan: Effect.die("not used"),
-      scanChanged: Latch.makeUnsafe(),
-      finishScan: () => Effect.die("not used"),
+      needsChanges: () => Effect.die("not used"),
       touches: () => Effect.die("not used"),
       notices: () => Effect.die("not used"),
       clearNotices: () => Effect.die("not used"),
@@ -949,6 +949,78 @@ describe("Kunkodo's MCP tools", () => {
           }
         ]
       )
+    })
+  )
+
+  it.effect(
+    "leaves out a verdict the Coordinator refuses as no longer approved, and keeps the rest",
+    () =>
+      Effect.gen(function* () {
+        const reviewed = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b4")
+        const sent: Array<Parameters<NonNullable<ManagerHandlers["WriteSessionCheck"]>>[0]> = []
+        const checked: Array<string> = []
+        const mcp = yield* client(
+          {
+            WriteSessionCheck: (payload) =>
+              Effect.suspend(() => {
+                sent.push(payload)
+                const refused = payload.entry.stale?.find(
+                  ({ decisionId }) => decisionId === reviewed
+                )
+                if (refused !== undefined)
+                  return Effect.fail(
+                    new InvalidDecisionReference({ entryId: reviewed, problem: "not_approved" })
+                  )
+                const { body: _, ...rest } = entryOf(payload.entry, agent)
+                return Effect.succeed({
+                  entry: { ...rest, body: payload.entry, session: payload.session },
+                  cursor: 1
+                })
+              })
+          },
+          { run: { ...staleRun, decisionIds, staleIds: [approved, reviewed] }, checked }
+        )
+        const both = [
+          ...verdicts,
+          { decisionId: reviewed, verdict: "holds", reason: "Still holds." }
+        ] as const
+        const result = yield* mcp.callTool({
+          name: "write_check",
+          arguments: { results, stale: both, undeclared: "" }
+        })
+        assert.isFalse(result.isError)
+        assert.deepStrictEqual(
+          sent.map(({ entry }) => entry.stale),
+          [both, verdicts]
+        )
+        // The same key, and the turn's own results kept.
+        assert.deepStrictEqual(new Set(sent.map(({ idempotencyKey }) => idempotencyKey)).size, 1)
+        assert.deepStrictEqual(sent[1]?.entry.results, results)
+        assert.strictEqual(checked.length, 1)
+      })
+  )
+
+  it.effect("keeps a refusal that is not about a verdict's decision", () =>
+    Effect.gen(function* () {
+      const sent: Array<unknown> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.suspend(() => {
+              sent.push(payload)
+              return Effect.fail(
+                new InvalidDecisionReference({ entryId: first, problem: "outside_checked_turn" })
+              )
+            })
+        },
+        { run: { ...staleRun, decisionIds } }
+      )
+      const result = yield* mcp.callTool({
+        name: "write_check",
+        arguments: { results, stale: verdicts, undeclared: "" }
+      })
+      assert.isTrue(result.isError)
+      assert.strictEqual(sent.length, 1)
     })
   )
 

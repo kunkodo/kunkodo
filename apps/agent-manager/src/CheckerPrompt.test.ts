@@ -102,8 +102,10 @@ const approvedOf = (id: string, diff: string) => {
   })
   if (evidence.body.type !== "evidence") throw new Error("Not evidence")
   return {
+    workstreamId,
     decision: approved,
     evidence: { ...evidence, body: evidence.body },
+    turns: [1],
     files: ["src/new.ts"]
   }
 }

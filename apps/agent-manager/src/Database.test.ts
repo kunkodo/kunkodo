@@ -83,6 +83,8 @@ describe("Agent Manager database", () => {
         "checker_settings",
         "checker_snapshots",
         "coordinator_events",
+        "decision_boundaries",
+        "decision_boundary_files",
         "decision_turns",
         "effect_sql_migrations",
         "evidence_pending",
@@ -94,8 +96,6 @@ describe("Agent Manager database", () => {
         "session_creations",
         "session_updates",
         "sessions",
-        "stale_notices",
-        "stale_scans",
         "stale_touches",
         "store_identity"
       ])

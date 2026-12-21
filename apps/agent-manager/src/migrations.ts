@@ -314,34 +314,42 @@ export const migrations = Migrator.fromRecord({
     `
   }),
 
-  // Stale (evidence-pointers-jira 0003, 0010): each boundary waits for the
-  // overlap of its changes with approved decisions' evidence; what it touched
-  // is kept for the checker and as a notice for the session's next prompt.
+  // Stale (evidence-pointers-jira 0003, 0010, 0011): the boundaries that
+  // evidenced decisions, with the files their turns changed, and what later
+  // turns touched of them, kept for the checker and the next prompt's notice.
   "0015_stale": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
-      CREATE TABLE stale_scans (
+      CREATE TABLE decision_boundaries (
         session_id TEXT NOT NULL REFERENCES sessions (id),
         turn INTEGER NOT NULL,
-        PRIMARY KEY (session_id, turn)
+        workstream_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        late INTEGER NOT NULL CHECK (late IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id)
       ) STRICT, WITHOUT ROWID
     `
+    yield* sql`
+      CREATE TABLE decision_boundary_files (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, path)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`CREATE INDEX decision_boundaries_project ON decision_boundaries (project_id)`
+    yield* sql`CREATE INDEX decision_boundary_files_path ON decision_boundary_files (path)`
     yield* sql`
       CREATE TABLE stale_touches (
         session_id TEXT NOT NULL REFERENCES sessions (id),
         turn INTEGER NOT NULL,
         workstream_id TEXT NOT NULL,
-        decisions TEXT NOT NULL,
-        PRIMARY KEY (session_id, turn, workstream_id)
-      ) STRICT, WITHOUT ROWID
-    `
-    yield* sql`
-      CREATE TABLE stale_notices (
-        session_id TEXT NOT NULL REFERENCES sessions (id),
-        turn INTEGER NOT NULL,
-        workstream_id TEXT NOT NULL,
-        notice TEXT NOT NULL,
-        PRIMARY KEY (session_id, turn, workstream_id)
+        source_session_id TEXT NOT NULL,
+        source_turn INTEGER NOT NULL,
+        late INTEGER NOT NULL CHECK (late IN (0, 1)),
+        files TEXT NOT NULL,
+        notice INTEGER NOT NULL CHECK (notice IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id, source_session_id, source_turn)
       ) STRICT, WITHOUT ROWID
     `
     yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`

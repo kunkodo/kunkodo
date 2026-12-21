@@ -6,6 +6,8 @@ import {
   AgentCliTooOld,
   AgentError,
   AgentNotLoggedIn,
+  type AgentKind,
+  type Entry,
   InvalidConfigOption,
   type PermissionOutcome,
   type QuestionOutcome,
@@ -31,11 +33,13 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { type DriverEvent, AgentSessionLost } from "./AgentDriver.ts"
 import { CheckerStore } from "./CheckerStore.ts"
+import { fakeCoordinator } from "./test/FakeCoordinator.ts"
+import { approvedDecision, decisionBoundary, reviewOf, workstreamOf } from "./test/StaleEntries.ts"
 import { FakeCheckouts } from "./test/FakeCheckouts.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { ProjectStore } from "./ProjectStore.ts"
-import { SessionManager } from "./SessionManager.ts"
+import { noticeWait, SessionManager } from "./SessionManager.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { SessionStore } from "./SessionStore.ts"
 import {
@@ -2753,43 +2757,55 @@ layer(NodeServices.layer)("SessionActors: the Agent Manager restarts", (it) => {
   )
 })
 
+const noticeOf = (decision: Entry) => `<kunkodo-touched-decision id="${decision.id}"`
+
 layer(NodeServices.layer)("SessionActors: stale notices", (it) => {
   const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005ab")
-  const decisionId = EntryId.make("01a28d6d-51b4-7691-9683-0000000005ac")
-  const touched = /<kunkodo-touched-decision id="01a28d6d-51b4-7691-9683-0000000005ac"/
+  const changed = ["src/db.ts"]
 
-  /** What the stale scan keeps when a turn touched an approved decision. */
-  const noticeAt = (sessionId: SessionId, turn: number) =>
-    Effect.gen(function* () {
-      const store = yield* CheckerStore
-      yield* store.finishScan(
-        { sessionId, turn },
-        {
-          workstreamId,
-          notice: {
-            workstreamId,
-            turn,
-            decisions: [{ decisionId, choice: "Use SQLite", files: ["src/db.ts"], moreFiles: 0 }]
-          },
-          touches: [],
-          check: false
-        }
-      )
+  /**
+   * A Coordinator with every session in the workstream, whose log is `log`.
+   * While `held` is set, it does not answer where the session is.
+   */
+  const coordinatorOf = (log: Array<Entry>, held: { hold: boolean } = { hold: false }) =>
+    fakeCoordinator(undefined, {
+      FindSessionWorkstream: () =>
+        Effect.suspend(() =>
+          held.hold ? Effect.never : Effect.succeed({ workstream: workstreamOf(workstreamId) })
+        ),
+      ListEntries: () => Effect.sync(() => ({ entries: [...log] }))
     })
+
+  /**
+   * A session, and another of its project whose turn 1 evidenced an approved
+   * decision on the file the session's turns change.
+   */
+  const touchable = Effect.fn("touchable")(function* (kind: AgentKind, log: Array<Entry>) {
+    const manager = yield* SessionManager
+    const session = yield* newSession({ agent: kind })
+    const writer = yield* manager.create({ projectId: session.projectId, agent: kind })
+    yield* decisionBoundary(writer.id, workstreamId, changed)
+    const made = approvedDecision(workstreamId, session.projectId, "Use SQLite", changed, {
+      id: writer.id,
+      turn: 1
+    })
+    log.push(made.decision, made.evidence, made.approval)
+    return { session, decision: made.decision }
+  })
 
   for (const kind of ["claude", "codex"] as const) {
     it.effect(`gives ${kind} a notice once, with the next prompt, never waking it`, () =>
       Effect.gen(function* () {
         const dataDir = yield* tempDataDir
+        const log: Array<Entry> = []
         yield* Effect.gen(function* () {
           const manager = yield* SessionManager
           const driver = yield* FakeDriver
           const tokens = yield* McpTokens
-          const session = yield* newSession({ agent: kind })
+          const { session, decision } = yield* touchable(kind, log)
           const agent = yield* startTurn(session.id, "one")
           agent.emit(ended)
           yield* logged(session.id, "idle: end_turn")
-          yield* noticeAt(session.id, 1)
           yield* quiet
           // Kept for the next prompt: the session is not woken for it.
           assert.strictEqual(agent.turns.length, 1)
@@ -2797,63 +2813,139 @@ layer(NodeServices.layer)("SessionActors: stale notices", (it) => {
 
           yield* manager.prompt(session.id, text("two"))
           const second = yield* agent.nextTurn
-          assert.match(second.context ?? "", touched)
+          assert.include(second.context ?? "", noticeOf(decision))
+          assert.include(second.context ?? "", 'turns="1" files="src/db.ts"')
           assert.include(second.context ?? "", "supersede it")
           // The user's words as they were: the notice is the manager's own.
           assert.deepStrictEqual(second.prompt, text("two"))
           assert.notInclude((yield* transcript(session.id)).join("\n"), "kunkodo-touched")
           assert.isFalse((yield* tokens.decisionTurn(session.id)).unvouchedEvent)
+
+          // Turn 2 touched it again; then a turn that changes nothing.
           agent.emit(ended)
           yield* logged(session.id, "idle: end_turn", 2)
-
           yield* manager.prompt(session.id, text("three"))
-          assert.isUndefined((yield* agent.nextTurn).context)
+          assert.include((yield* agent.nextTurn).context ?? "", 'turns="2"')
           assert.strictEqual(driver.sessions.length, 1)
-        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, undefined, kind)))
+        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), kind, changed)))
+      })
+    )
+
+    it.effect(`gives ${kind} the notice with a prompt queued before the turn ended`, () =>
+      Effect.gen(function* () {
+        const dataDir = yield* tempDataDir
+        const log: Array<Entry> = []
+        yield* Effect.gen(function* () {
+          const manager = yield* SessionManager
+          const { session, decision } = yield* touchable(kind, log)
+          const agent = yield* startTurn(session.id, "one")
+          yield* manager.prompt(session.id, text("queued"))
+          agent.emit(ended)
+          const queued = yield* agent.nextTurn
+          assert.deepStrictEqual(queued.prompt, text("queued"))
+          assert.include(queued.context ?? "", noticeOf(decision))
+        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), kind, changed)))
       })
     )
 
     it.effect(`keeps ${kind}'s notice over a restart until a prompt carries it`, () =>
       Effect.gen(function* () {
         const dataDir = yield* tempDataDir
-        const id = yield* Effect.gen(function* () {
-          const session = yield* newSession({ agent: kind })
-          yield* noticeAt(session.id, 1)
-          return session.id
-        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, undefined, kind)))
+        const log: Array<Entry> = []
+        const { id, decision } = yield* Effect.gen(function* () {
+          const made = yield* touchable(kind, log)
+          const agent = yield* startTurn(made.session.id, "one")
+          agent.emit(ended)
+          yield* logged(made.session.id, "idle: end_turn")
+          return { id: made.session.id, decision: made.decision }
+        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), kind, changed)))
 
+        // Restarted on a turn that changes nothing.
         yield* Effect.gen(function* () {
           const store = yield* CheckerStore
-          const agent = yield* startTurn(id, "one")
-          assert.match(agent.turns[0]?.context ?? "", touched)
+          const agent = yield* startTurn(id, "two")
+          assert.include(agent.turns[0]?.context ?? "", noticeOf(decision))
           yield* quiet
           assert.deepStrictEqual(yield* store.notices(id), [])
           agent.emit(ended)
-          yield* logged(id, "idle: end_turn")
-        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, undefined, kind)))
-
-        yield* Effect.gen(function* () {
-          assert.isUndefined((yield* startTurn(id, "two")).turns[0]?.context)
-        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, undefined, kind)))
+          yield* logged(id, "idle: end_turn", 2)
+          yield* (yield* SessionManager).prompt(id, text("three"))
+          assert.isUndefined((yield* agent.nextTurn).context)
+        }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), kind)))
       })
     )
   }
 
+  it.effect(
+    "keeps the notice for the prompt after when the Coordinator does not answer in time",
+    () =>
+      Effect.gen(function* () {
+        const dataDir = yield* tempDataDir
+        const log: Array<Entry> = []
+        const held = { hold: false }
+        yield* Effect.gen(function* () {
+          const manager = yield* SessionManager
+          const { session, decision } = yield* touchable("claude", log)
+          const agent = yield* startTurn(session.id, "one")
+          agent.emit(ended)
+          yield* logged(session.id, "idle: end_turn")
+          held.hold = true
+          yield* manager.prompt(session.id, text("two"))
+          yield* quiet
+          yield* TestClock.adjust(noticeWait)
+          assert.isUndefined((yield* agent.nextTurn).context)
+          held.hold = false
+          agent.emit(ended)
+          yield* logged(session.id, "idle: end_turn", 2)
+          yield* manager.prompt(session.id, text("three"))
+          assert.include((yield* agent.nextTurn).context ?? "", noticeOf(decision))
+        }).pipe(
+          Effect.provide(
+            managerAt(dataDir, Effect.void, coordinatorOf(log, held), "claude", changed)
+          )
+        )
+      })
+  )
+
+  it.effect("tells nothing of a decision no longer approved, and drops its touch", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const { session, decision } = yield* touchable("claude", log)
+        log.push(reviewOf(workstreamId, decision, "dispute"))
+        const agent = yield* startTurn(session.id, "one")
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        yield* manager.prompt(session.id, text("two"))
+        assert.isUndefined((yield* agent.nextTurn).context)
+        assert.deepStrictEqual(yield* store.notices(session.id), [])
+      }).pipe(Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), "claude")))
+    })
+  )
+
   it.effect("gives the notice again when the agent did not take the prompt", () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
       yield* Effect.gen(function* () {
         const driver = yield* FakeDriver
         const manager = yield* SessionManager
-        const session = yield* newSession()
-        yield* noticeAt(session.id, 1)
+        const { session, decision } = yield* touchable("claude", log)
+        const first = yield* startTurn(session.id, "one")
+        first.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
         driver.failStartTurn = new AgentError({ agent: "claude", message: "Broken pipe" })
-        yield* manager.prompt(session.id, text("one"))
-        yield* driver.nextSession
+        yield* manager.prompt(session.id, text("two"))
         yield* logged(session.id, "idle: error")
-        const agent = yield* startTurn(session.id, "two")
-        assert.match(agent.turns[0]?.context ?? "", touched)
-      }).pipe(Effect.provide(managerAt(dataDir)))
+        // Its process is ended; the next one gets the notice.
+        const next = yield* startTurn(session.id, "three")
+        assert.include(next.turns[0]?.context ?? "", noticeOf(decision))
+      }).pipe(
+        Effect.provide(managerAt(dataDir, Effect.void, coordinatorOf(log), "claude", changed))
+      )
     })
   )
 })

@@ -9,7 +9,7 @@ import {
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { element } from "./KunkodoXml.ts"
-import type { Judged } from "./StaleOverlap.ts"
+import type { Touched } from "./StaleOverlap.ts"
 import { shellExitCode } from "./TestRuns.ts"
 
 // The checker's first prompt (decision-review 0003, 0011): what it checks,
@@ -188,11 +188,11 @@ export interface CheckerInput {
   /** Decisions in the interval left out, past the most one check can judge. */
   readonly decisionsLeftOut: number
   /**
-   * Approved decisions whose evidence the checked turns touched, each with
-   * that evidence and the files touched, for a stale verdict each
-   * (evidence-pointers-jira 0003).
+   * Approved decisions the checked turns touched, each with its evidence
+   * when written and the files touched, for a stale verdict each
+   * (evidence-pointers-jira 0003, 0010).
    */
-  readonly stale: ReadonlyArray<Judged & { readonly files: ReadonlyArray<string> }>
+  readonly stale: ReadonlyArray<Touched>
   /** Touched approved decisions left out, past the most one check can judge. */
   readonly staleLeftOut: number
   /** Whether an earlier turn in the session was checked. */
@@ -221,32 +221,36 @@ export const decisionIdsOf = (input: Pick<CheckerInput, "decisions">): ReadonlyA
   input.decisions.map(({ id }) => id)
 
 /** One approved decision, its evidence's files, and as much of its patch as its share allows. */
-const approvedElement = (
-  { decision, evidence, files }: CheckerInput["stale"][number],
-  room: number
-) => {
+const approvedElement = ({ decision, evidence, files }: Touched, room: number) => {
   if (decision.body.type !== "decision") return []
-  const { body } = evidence
-  const named = body.files.slice(0, maxStaleFiles)
-  const patch = bounded(body.diff, room)
-  const evidenceText = [
-    `The files of its evidence, from turn ${body.turn.turn} of session ${body.turn.id}:`,
-    ...named.map(
-      ({ path, previousPath, status, added, removed }) =>
-        `- ${path} (${status}${previousPath === undefined ? "" : ` from ${previousPath}`}, +${added} -${removed})`
-    ),
-    ...(body.files.length === named.length
-      ? []
-      : [`and ${body.files.length - named.length} more files.`]),
-    ...(body.cut ? ["Its evidence was cut to fit its bounds."] : []),
-    body.diff.trim() === ""
-      ? "Its evidence has no patch."
-      : [
-          "The patch of that turn:",
-          patch.text,
-          ...(patch.cut === 0 ? [] : [`The patch is cut there: ${patch.cut} more characters.`])
-        ].join("\n")
-  ].join("\n")
+  const evidenceText =
+    evidence === undefined
+      ? "Its evidence is not in the record yet: read the files touched in the folder."
+      : (() => {
+          const { body } = evidence
+          const named = body.files.slice(0, maxStaleFiles)
+          const patch = bounded(body.diff, room)
+          return [
+            `The files of its evidence, from turn ${body.turn.turn} of session ${body.turn.id}:`,
+            ...named.map(
+              ({ path, previousPath, status, added, removed }) =>
+                `- ${path} (${status}${previousPath === undefined ? "" : ` from ${previousPath}`}, +${added} -${removed})`
+            ),
+            ...(body.files.length === named.length
+              ? []
+              : [`and ${body.files.length - named.length} more files.`]),
+            ...(body.cut ? ["Its evidence was cut to fit its bounds."] : []),
+            body.diff.trim() === ""
+              ? "Its evidence has no patch."
+              : [
+                  "The patch of that turn:",
+                  patch.text,
+                  ...(patch.cut === 0
+                    ? []
+                    : [`The patch is cut there: ${patch.cut} more characters.`])
+                ].join("\n")
+          ].join("\n")
+        })()
   return [
     element(
       "kunkodo-approved-decision",

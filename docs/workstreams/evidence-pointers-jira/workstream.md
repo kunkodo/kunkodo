@@ -68,15 +68,18 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Capture and delivery.** Local boundaries for ordinary sessions, an ordered
   and durable evidence worker with exact retries, and partial evidence when Git
   objects are unavailable (migration 0014): 0009.
-- **Stale in the Agent Manager.** A durable scan after every boundary, outside
-  the lock: the turn's changed files against the evidence of the approved
-  decisions in the session's workstream and project; the checker given those
-  still approved, after the scan, with their evidence; `write_check`'s verdicts
-  only on those (migration 0015): 0010.
-- **The stale notice.** In the manager's context of the next prompt, as the
-  restart notice, for both agents; one `kunkodo-touched-decision` element per
-  decision; kept across restarts and dropped once the agent has the prompt; no
-  event and no trust: 0011.
+- **Stale in the Agent Manager.** The touches decided at the boundary, in its
+  transaction, from the Agent Manager's own boundaries that evidenced decisions
+  and the files their turns changed; the checker's setting there; the
+  Coordinator's log only to filter what is still approved, in the session's
+  workstream; `write_check`'s verdicts only on what the checker was given, a
+  refused one left out; a failing check retried for its session alone (migration
+  0015): 0010.
+- **The stale notice.** In the manager's context of the next prompt, queued ones
+  included, as the restart notice, for both agents; filtered as that prompt is
+  handed over, waiting 3 seconds, and kept for the prompt after without an
+  answer; one `kunkodo-touched-decision` element per decision; dropped once the
+  agent has the prompt; no event and no trust: 0011.
 
 ## Steps
 
@@ -140,9 +143,12 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   workstream are compared, since the Coordinator takes a verdict only in the
   check's workstream; a turn that changes files of another workstream's decision
   in the same repository goes unnoticed (0010).
-- **The stale scan reads the whole log.** A turn that changed files reads the
-  workstream's every entry to find the approved decisions and their evidence; a
-  Coordinator query by path would cost less in a long workstream (0010).
+- **Stale reads the whole log.** A checker or a prompt with touches reads the
+  workstream's every entry to know which touched decisions are still approved; a
+  Coordinator query by decision would cost less in a long workstream (0010).
+- **The evidence worker's retries hold every session's.** It retries the
+  earliest failing evidence before any other; the checker's worker now waits for
+  a failing session alone (0010), and evidence could do the same (0009).
 - **A notice given twice.** A prompt the agent took but did not confirm in time
   leaves its stale notice for the next prompt as well (0011).
 - **Test calls the recogniser still misses.** A test inside a double-quoted

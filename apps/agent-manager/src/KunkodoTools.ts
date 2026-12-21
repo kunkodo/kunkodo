@@ -809,22 +809,54 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               undeclared: input.undeclared
             })
             const turn = yield* currentTurn(sessionId)
-            const written = yield* coordinator
-              .manager((client) =>
-                client.WriteSessionCheck({
-                  session: { id: sessionId, turn },
-                  agent: authorNames[agent] ?? agent,
-                  workstreamId: run.workstreamId,
-                  entry,
-                  // One key for the run: a checker writes one check, and a
-                  // second, different one is refused (decision-review 0013).
-                  idempotencyKey: checkKey(run.turn)
+            const send = (sent: CheckEntryInput) =>
+              coordinator
+                .manager((client) =>
+                  client.WriteSessionCheck({
+                    session: { id: sessionId, turn },
+                    agent: authorNames[agent] ?? agent,
+                    workstreamId: run.workstreamId,
+                    entry: sent,
+                    // One key for the run: a checker writes one check, and a
+                    // second, different one is refused (decision-review 0013).
+                    idempotencyKey: checkKey(run.turn)
+                  })
+                )
+                .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
+            // A decision a person reviewed, or a check made stale, since the
+            // checker was given it takes no verdict (0008): the Coordinator
+            // refuses the whole check for it. Leave out exactly that verdict
+            // and write the rest, under the same key; a refused write keeps
+            // none. Anything else, an unconfirmed write included, fails as it
+            // was, for the checker to retry it as it was.
+            const sendKept = (
+              sent: CheckEntryInput
+            ): Effect.Effect<
+              {
+                readonly written: Effect.Success<ReturnType<typeof send>>
+                readonly sent: CheckEntryInput
+              },
+              Effect.Error<ReturnType<typeof send>>
+            > =>
+              send(sent).pipe(
+                Effect.map((written) => ({ written, sent })),
+                Effect.catchTag("InvalidDecisionReference", (error) => {
+                  const kept = (sent.stale ?? []).filter(
+                    ({ decisionId }) => decisionId !== error.entryId
+                  )
+                  if (
+                    (error.problem !== "not_approved" && error.problem !== "stale") ||
+                    kept.length === (sent.stale ?? []).length
+                  )
+                    return Effect.fail(error)
+                  const { stale: _, ...rest } = sent
+                  return sendKept(kept.length === 0 ? rest : { ...rest, stale: kept })
                 })
               )
-              .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
+            const { written, sent } = yield* sendKept(entry)
             // The Coordinator answers a repeat of the key with the first
             // check, whatever this one said: another one is not written.
-            if (canonical(written.entry.body) !== canonical(entry))
+            if (canonical(written.entry.body) !== canonical(sent))
               return yield* fail(alreadyChecked)
             // The check is written: what fails here only keeps the session
             // from knowing, and it then says that it wrote none.

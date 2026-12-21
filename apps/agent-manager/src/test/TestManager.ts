@@ -23,7 +23,6 @@ import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
 import { SessionSettings } from "../SessionSettings.ts"
-import { StaleLive } from "../Stale.ts"
 import { seedProject, storesAt, TestStores } from "./TestStores.ts"
 import { UpdateFeed } from "../UpdateFeed.ts"
 
@@ -74,8 +73,6 @@ export const testChecker = (
 ) =>
   Checker.layer.pipe(
     Layer.updateService(CheckerStore, updateStore),
-    // The checker waits for each boundary's stale scan.
-    Layer.merge(StaleLive),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
     Layer.provideMerge(fakesFor("claude", changed)),
@@ -88,7 +85,6 @@ export const testChecker = (
  */
 export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
   Checker.layer.pipe(
-    Layer.merge(StaleLive),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
     Layer.provideMerge(Fakes),
@@ -98,18 +94,20 @@ export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
 /**
  * The same on a data directory the test names. Providing it twice in a row
  * stops the Agent Manager and starts it again. `prepare` runs before the
- * manager starts, to script the fakes or to change the database.
+ * manager starts, to script the fakes or to change the database. Between
+ * any two snapshots, the `changed` paths changed.
  */
 export const managerAt = <E = never>(
   dataDir: string,
   prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
   coordinator = fakeCoordinator(),
-  kind: AgentKind = "claude"
+  kind: AgentKind = "claude",
+  changed: ReadonlyArray<string> = []
 ) =>
   Manager.pipe(
     Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
-    Layer.provideMerge(fakesFor(kind)),
+    Layer.provideMerge(fakesFor(kind, changed)),
     Layer.provideMerge(storesAt(dataDir))
   )
 

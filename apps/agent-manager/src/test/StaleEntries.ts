@@ -8,7 +8,7 @@ import {
   type Workstream,
   type WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { CheckerStore } from "../CheckerStore.ts"
 
 /** The session that wrote the approved decisions: another than the one under test. */
@@ -29,21 +29,22 @@ export const workstreamOf = (id: WorkstreamId): Workstream => ({
 })
 
 /**
- * A decision of an earlier session, its evidence naming `files` in
- * `projectId`, and a person's approval: an approved decision a later turn
- * can touch.
+ * A decision of `writer` (by default a session of no test's), its evidence
+ * naming `files` in `projectId`, and a person's approval: an approved
+ * decision a later turn can touch.
  */
 export const approvedDecision = (
   workstreamId: WorkstreamId,
   projectId: ProjectId,
   choice: string,
-  files: ReadonlyArray<string>
+  files: ReadonlyArray<string>,
+  writer: { readonly id: SessionId; readonly turn: number } = { id: earlierSession, turn: 1 }
 ) => {
   const decision: Entry = {
     id: nextId(),
     workstreamId,
     author: { type: "agent", name: "Claude" },
-    session: { id: earlierSession, turn: 1 },
+    session: writer,
     createdAt: sequence,
     body: {
       type: "decision",
@@ -60,11 +61,11 @@ export const approvedDecision = (
     id: nextId(),
     workstreamId,
     author: { type: "agent", name: "Claude" },
-    session: { id: earlierSession, turn: 1 },
+    session: writer,
     createdAt: sequence,
     body: {
       type: "evidence",
-      turn: { id: earlierSession, turn: 1 },
+      turn: writer,
       decisions: [decision.id],
       lateDecisions: [],
       project: projectId,
@@ -92,8 +93,25 @@ export const reviewOf = (
   body: { type: "review", targets: [decision.id], verdict, text: "" }
 })
 
-/** Waits until every boundary has had its stale scan. */
-export const scanned = Effect.gen(function* () {
-  const store = yield* CheckerStore
-  while (Option.isSome(yield* store.nextScan)) yield* Effect.yieldNow
-})
+/**
+ * A boundary of `sessionId` that evidenced decisions in `workstreamId`, as
+ * the Agent Manager keeps it: a decision write in `turn`, then the turn's
+ * end, whose turn changed `changed`.
+ */
+export const decisionBoundary = (
+  sessionId: SessionId,
+  workstreamId: WorkstreamId,
+  changed: ReadonlyArray<string>,
+  turn = 1
+) =>
+  Effect.gen(function* () {
+    const store = yield* CheckerStore
+    yield* store.recordDecisionWrite({ sessionId, turn, workstreamId })
+    yield* store.recordTurn(
+      sessionId,
+      turn,
+      { tree: `tree ${sessionId} ${turn}`, head: "", logCursor: turn },
+      false,
+      new Set(changed)
+    )
+  })

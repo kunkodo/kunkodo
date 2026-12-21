@@ -72,7 +72,7 @@ import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
-import { staleNoticeText } from "./StaleOverlap.ts"
+import { judgeTouches, staleNoticeText } from "./StaleOverlap.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { type NewCheckerRun, SessionStore } from "./SessionStore.ts"
@@ -113,6 +113,12 @@ const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
  * a diff, and the session is not held up.
  */
 export const snapshotTime = Duration.seconds(30)
+
+/**
+ * How long the next prompt waits for the Coordinator to say which touched
+ * decisions are still approved (evidence-pointers-jira 0011).
+ */
+export const noticeWait = Duration.seconds(3)
 
 const titleFrom = (prompt: Prompt) => {
   for (const block of prompt) {
@@ -392,6 +398,37 @@ export class SessionManager extends Context.Service<
           )
         )
 
+      /**
+       * The files the turn changed since the previous boundary, when the
+       * boundary needs them (evidence-pointers-jira 0010): two trees, no
+       * files read. Never fails: without them nothing is touched.
+       */
+      const changedSince = Effect.fnUntraced(
+        function* (sessionId: SessionId, folder: string, turn: number, tree: string) {
+          if (!(yield* checkerStore.needsChanges(sessionId, turn))) return new Set<string>()
+          const before = yield* checkerStore.snapshot(
+            sessionId,
+            turn === 1 ? "start" : turnPoint(turn - 1)
+          )
+          const from = Option.getOrUndefined(before)?.tree
+          if (from == null) return new Set<string>()
+          return yield* snapshots
+            .changedPaths(folder, from, tree)
+            .pipe(
+              Effect.interruptible,
+              Effect.timeoutOption(snapshotTime),
+              Effect.map(
+                Option.match({ onNone: () => new Set<string>(), onSome: ({ paths }) => paths })
+              )
+            )
+        },
+        Effect.catch((error) =>
+          Effect.logWarning("The files a turn changed could not be listed", error).pipe(
+            Effect.as(new Set<string>())
+          )
+        )
+      )
+
       const checkTurn = Effect.fn("SessionManager.checkTurn")(
         function* (sessionId: SessionId, recovering: boolean) {
           const session = yield* sessions.get(sessionId)
@@ -410,6 +447,11 @@ export class SessionManager extends Context.Service<
                 session.checkout.type === "unknown"
                   ? null
                   : yield* capture(sessionId, session.checkout, turnPoint(turn))
+              const changed =
+                captured === null || session.checkout.type === "unknown"
+                  ? new Set<string>()
+                  : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
+              // The checker's setting at this boundary decides its check.
               const { enabled } = yield* checkerStore.settings
               yield* checkerStore.recordTurn(
                 sessionId,
@@ -419,7 +461,8 @@ export class SessionManager extends Context.Service<
                   head: captured?.head ?? null,
                   logCursor
                 },
-                enabled
+                enabled,
+                changed
               )
             })
           )
@@ -427,27 +470,54 @@ export class SessionManager extends Context.Service<
         Effect.ignore({ log: true })
       )
 
-      /** The stale notices waiting for the session's next prompt (0003). */
-      const notices = (sessionId: SessionId) =>
-        checkerStore.notices(sessionId).pipe(
-          Effect.map((pending) => {
-            const text = staleNoticeText(pending.map(({ notice }) => notice))
-            return text === undefined
-              ? undefined
-              : {
-                  text,
-                  given: checkerStore
-                    .clearNotices(sessionId, pending)
-                    .pipe(Effect.ignore({ log: true }))
-                }
-          }),
-          Effect.catch((error) =>
-            Effect.logWarning(
-              `Session ${sessionId}: the stale notices could not be read`,
-              error
-            ).pipe(Effect.as(undefined))
+      /**
+       * The stale notice for the session's next prompt (0011): the touches
+       * not told yet, of the session's workstream, judged by the
+       * Coordinator's log. Waits `noticeWait` for it; without an answer in
+       * time it says nothing and keeps them for the prompt after. Never fails.
+       */
+      const notices = Effect.fnUntraced(
+        function* (sessionId: SessionId) {
+          const pending = yield* checkerStore.notices(sessionId)
+          if (pending.length === 0) return undefined
+          const told = checkerStore
+            .clearNotices(sessionId, pending)
+            .pipe(Effect.ignore({ log: true }))
+          const judged = yield* Effect.gen(function* () {
+            const { workstream } = yield* coordinator.manager((client) =>
+              client.FindSessionWorkstream({ sessionId })
+            )
+            const ours = pending.filter(({ workstreamId }) => workstreamId === workstream?.id)
+            if (workstream === null || ours.length === 0) return []
+            const { entries } = yield* coordinator.manager((client) =>
+              client.ListEntries({ sessionId, workstreamId: workstream.id })
+            )
+            return judgeTouches(entries, sessionId, ours)
+          }).pipe(
+            // Definite answers: nothing to tell of these touches.
+            Effect.catchTag("WorkstreamNotFound", () => Effect.succeed([])),
+            Effect.catchTag("CoordinatorConnectionError", (error) =>
+              error.step === "token" ? Effect.succeed([]) : Effect.fail(error)
+            ),
+            Effect.timeoutOption(noticeWait)
           )
-        )
+          if (Option.isNone(judged)) return undefined
+          const text = staleNoticeText(judged.value)
+          return text === undefined
+            ? // Nothing in force to tell: told, without a prompt to carry it.
+              yield* told.pipe(Effect.as(undefined))
+            : { text, given: told }
+        },
+        (effect, sessionId) =>
+          effect.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `Session ${sessionId}: the stale notice waits for the next prompt`,
+                error
+              ).pipe(Effect.as(undefined))
+            )
+          )
+      )
 
       const actors = yield* makeSessionActors(prepare, checkTurn, notices)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
