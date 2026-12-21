@@ -295,5 +295,21 @@ export const migrations = Migrator.fromRecord({
       CREATE INDEX sessions_pending_closure ON sessions (id)
         WHERE closed_at IS NOT NULL AND closure_reported = 0
     `
+  }),
+
+  "0014_turn_evidence": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE checker_snapshots ADD COLUMN head TEXT`
+    yield* sql`ALTER TABLE prompts ADD COLUMN dispatch_cursor INTEGER`
+    yield* sql`
+      CREATE TABLE evidence_pending (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        late INTEGER NOT NULL CHECK (late IN (0, 1)),
+        payload TEXT,
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
   })
 })

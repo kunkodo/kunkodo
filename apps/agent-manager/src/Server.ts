@@ -17,6 +17,7 @@ import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { Checker } from "./Checker.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { DatabaseLive } from "./Database.ts"
+import { EvidenceLive } from "./Evidence.ts"
 import { ClaudeDriver } from "./drivers/ClaudeDriver.ts"
 import { CodexDriver } from "./drivers/CodexDriver.ts"
 import { Git } from "./Git.ts"
@@ -54,6 +55,7 @@ const Guard = Layer.unwrap(
 
 const ServicesLive = Checker.layer.pipe(
   Layer.provideMerge(SessionManager.layer),
+  Layer.merge(EvidenceLive),
   Layer.provideMerge(Snapshots.layerNoDeps),
   Layer.provide([SessionCheckouts.layerNoDeps, SessionSettings.layer]),
   Layer.provide(Worktrees.layerNoDeps),

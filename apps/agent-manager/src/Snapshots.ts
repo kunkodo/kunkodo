@@ -1,4 +1,10 @@
+import {
+  maxEvidenceCommits,
+  maxEvidenceDiffLength,
+  maxEvidenceSubjectLength
+} from "@kunkodo/protocol"
 import { Context, Effect, FileSystem, Layer, Path, type PlatformError, Schema } from "effect"
+import { evidenceDiff, type EvidenceDiff } from "./EvidenceDiff.ts"
 import { Git, type GitError } from "./Git.ts"
 
 // Snapshots of a session's folder, for the checker's diff (decision-review
@@ -18,8 +24,10 @@ export class SnapshotFolderError extends Schema.TaggedError<
 
 export type SnapshotError = GitError | SnapshotFolderError
 
-/** Git's empty tree, for a repository without a commit. */
-const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+export interface CheckoutSnapshot {
+  readonly tree: string
+  readonly head: string
+}
 
 const folderError = ({ message }: PlatformError.PlatformError) =>
   new SnapshotFolderError({ message })
@@ -35,7 +43,7 @@ export class Snapshots extends Context.Service<
     take(
       folder: string,
       options?: { readonly committed?: boolean }
-    ): Effect.Effect<string, SnapshotError>
+    ): Effect.Effect<CheckoutSnapshot, SnapshotError>
     /**
      * What changed from one tree to the other, as a patch after a summary of
      * the files: at most `limit` characters, and how many more there were.
@@ -46,6 +54,18 @@ export class Snapshots extends Context.Service<
       to: string,
       limit: number
     ): Effect.Effect<{ readonly text: string; readonly dropped: number }, GitError>
+    evidenceDiff(folder: string, from: string, to: string): Effect.Effect<EvidenceDiff, GitError>
+    commits(
+      folder: string,
+      from: string,
+      to: string
+    ): Effect.Effect<
+      {
+        readonly commits: ReadonlyArray<{ readonly sha: string; readonly subject: string }>
+        readonly cut: boolean
+      },
+      GitError
+    >
   }
 >()("kunkodo/agent-manager/Snapshots") {
   /** Needs `Git` and the platform's file system. */
@@ -66,15 +86,22 @@ export class Snapshots extends Context.Service<
         yield* fs.makeDirectory(hooks).pipe(Effect.mapError(folderError))
         const quiet = { config: { "core.hooksPath": hooks } }
         const head = yield* git
-          .run(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], quiet)
+          .run(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], quiet)
           .pipe(
             Effect.map((line) => line.trim()),
             // With `--quiet`, 1 means a branch without commits.
             Effect.catchTag("GitCommandFailed", (error) =>
-              error.exitCode === 1 ? Effect.succeed(emptyTree) : Effect.fail(error)
+              error.exitCode === 1 ? Effect.succeed("") : Effect.fail(error)
             )
           )
-        if (options?.committed === true) return head
+        if (options?.committed === true) {
+          const tree = yield* git.run(
+            folder,
+            head === "" ? ["mktree"] : ["rev-parse", "--verify", `${head}^{tree}`],
+            quiet
+          )
+          return { head, tree: tree.trim() }
+        }
         // Every filter that the repository's config names, turned off: with
         // no command, git takes the file as it is in the folder.
         const filters = yield* git
@@ -98,11 +125,11 @@ export class Snapshots extends Context.Service<
           config[`filter.${driver}.required`] = "false"
         }
         const own = { indexFile: paths.join(temporary, "index"), config }
-        yield* git.run(folder, ["read-tree", head], own)
+        yield* git.run(folder, ["read-tree", head === "" ? "--empty" : head], own)
         // Every file, as `git add` sees it: what the repository ignores is
         // left out, and nothing is committed.
         yield* git.run(folder, ["add", "--all"], own)
-        return (yield* git.run(folder, ["write-tree"], own)).trim()
+        return { head, tree: (yield* git.run(folder, ["write-tree"], own)).trim() }
       }, Effect.scoped)
 
       const diff = Effect.fn("Snapshots.diff")(function* (
@@ -129,7 +156,73 @@ export class Snapshots extends Context.Service<
         return { text: output, dropped }
       })
 
-      return Snapshots.of({ take, diff })
+      const describeDiff = Effect.fn("Snapshots.evidenceDiff")(function* (
+        folder: string,
+        from: string,
+        to: string
+      ) {
+        if (from === to) return { files: [], diff: "", cut: false }
+        const args = [
+          "diff-tree",
+          "-r",
+          "--find-renames",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--ignore-submodules=none"
+        ]
+        const config = { "core.quotePath": "true" }
+        const metadata = yield* git.runLimited(
+          folder,
+          [...args, "--raw", "--numstat", "-z", from, to, "--"],
+          1_000_000,
+          { config }
+        )
+        const patch = yield* git.runLimited(
+          folder,
+          [...args, "--patch", "--src-prefix=a/", "--dst-prefix=b/", from, to, "--"],
+          maxEvidenceDiffLength,
+          { config }
+        )
+        return evidenceDiff(metadata, patch)
+      })
+
+      const listCommits = Effect.fn("Snapshots.commits")(function* (
+        folder: string,
+        from: string,
+        to: string
+      ) {
+        if (from === to || to === "") return { commits: [], cut: false }
+        const { output, dropped } = yield* git.runLimited(
+          folder,
+          [
+            "log",
+            "--no-show-signature",
+            "--no-notes",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%H%x00%s",
+            `--max-count=${maxEvidenceCommits + 1}`,
+            from === "" ? to : `${from}..${to}`,
+            "--"
+          ],
+          200_000
+        )
+        // A capped output can end in a partial subject. Keep only complete pairs.
+        const fields = output.split("\0")
+        fields.pop()
+        const commits = []
+        let cut = dropped > 0 || fields.length > maxEvidenceCommits * 2
+        for (let index = 0; index < maxEvidenceCommits * 2; index += 2) {
+          const [sha, subject] = [fields[index], fields[index + 1]]
+          if (sha === undefined || subject === undefined) break
+          commits.push({ sha, subject: subject.slice(0, maxEvidenceSubjectLength).toWellFormed() })
+          cut ||= subject.length > maxEvidenceSubjectLength
+        }
+        return { commits, cut }
+      })
+
+      return Snapshots.of({ take, diff, evidenceDiff: describeDiff, commits: listCommits })
     })
   )
 }

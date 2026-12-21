@@ -4,6 +4,7 @@ import {
   CheckerSettings,
   type CheckerSettingsChange,
   EntryId,
+  EvidenceEntryInput,
   SessionChecker,
   SessionId,
   type StoreError,
@@ -37,9 +38,18 @@ export const turnPoint = (turn: number) => `turn:${turn}`
 export const Snapshot = Schema.Struct({
   /** The tree object, or null when it could not be written. */
   tree: Schema.NullOr(Schema.NonEmptyString),
+  /** The commit, "" for an unborn branch, or null for older/missing captures. */
+  head: Schema.NullOr(Schema.String),
   logCursor: Schema.Natural
 })
 export type Snapshot = typeof Snapshot.Type
+
+const PendingEvidence = Schema.Struct({
+  ...CheckedInterval.fields,
+  late: Schema.Literals([0, 1]),
+  payload: Schema.NullOr(Schema.fromJsonString(EvidenceEntryInput))
+})
+export type PendingEvidence = typeof PendingEvidence.Type
 
 /** What a checker session checks, and what it was allowed to judge. */
 export const CheckerRun = Schema.Struct({
@@ -105,17 +115,23 @@ export class CheckerStore extends Context.Service<
     ): Effect.Effect<A, E, R>
     /** Durable before calling the Coordinator, including when its reply is lost. */
     recordDecisionWrite(interval: CheckedInterval): Effect.Effect<void, StoreError>
-    hasDecisionWrites(sessionId: SessionId, throughTurn: number): Effect.Effect<boolean, StoreError>
     /** Keeps the snapshot and makes unprocessed attempts through this turn due at it. */
     recordTurn(
       sessionId: SessionId,
       turn: number,
-      snapshot: Snapshot
+      snapshot: Snapshot,
+      check?: boolean
     ): Effect.Effect<void, StoreError>
     /** The next turn whose previous checker has finished, if there is one. */
     readonly nextPending: Effect.Effect<Option.Option<CheckedInterval>, StoreError>
     clearPending(interval: CheckedInterval): Effect.Effect<void, StoreError>
-    clearTurn(sessionId: SessionId, turn: number): Effect.Effect<void, StoreError>
+    readonly nextEvidence: Effect.Effect<Option.Option<PendingEvidence>, StoreError>
+    readonly evidenceChanged: Latch.Latch
+    saveEvidence(
+      interval: CheckedInterval,
+      payload: EvidenceEntryInput | null
+    ): Effect.Effect<void, StoreError>
+    clearEvidence(interval: CheckedInterval): Effect.Effect<void, StoreError>
     /** Wake the worker when a turn is due or a checker closes. */
     readonly pendingChanged: Latch.Latch
     /** What the session checks, if it is a checker. */
@@ -134,6 +150,7 @@ export class CheckerStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const committed = ownTransaction(sql)
       const pendingChanged = yield* Latch.make()
+      const evidenceChanged = yield* Latch.make()
       const writes = yield* RcMap.make({ lookup: (_id: SessionId) => Semaphore.make(1) })
       const withDecisionWrites = <A, E, R>(sessionId: SessionId, effect: Effect.Effect<A, E, R>) =>
         Effect.gen(function* () {
@@ -164,15 +181,16 @@ export class CheckerStore extends Context.Service<
           sessionId: SessionId,
           point: Schema.String,
           tree: Schema.NullOr(Schema.String),
+          head: Snapshot.fields.head,
           logCursor: Schema.Natural,
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, logCursor, at }) =>
+        execute: ({ sessionId, point, tree, head, logCursor, at }) =>
           sql`
             INSERT INTO checker_snapshots
-              (session_id, point, tree, log_cursor, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${at})
+              (session_id, point, tree, head, log_cursor, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -183,7 +201,7 @@ export class CheckerStore extends Context.Service<
         Result: Snapshot,
         execute: ({ sessionId, point }) =>
           sql`
-            SELECT tree, log_cursor AS "logCursor" FROM checker_snapshots
+            SELECT tree, head, log_cursor AS "logCursor" FROM checker_snapshots
             WHERE session_id = ${sessionId} AND point = ${point}
           `
       })
@@ -203,12 +221,51 @@ export class CheckerStore extends Context.Service<
       })
 
       const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
-      const findDecisionWrite = SqlSchema.findOneOption({
-        Request: SessionTurn,
-        Result: Schema.Struct({ found: Schema.Literal(1) }),
-        execute: ({ sessionId, turn }) =>
-          sql`SELECT 1 AS found FROM decision_turns
-            WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0 LIMIT 1`
+      const insertEvidenceAttempt = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) =>
+          sql`
+            INSERT INTO evidence_pending (session_id, turn, workstream_id, late)
+            SELECT ${sessionId}, ${turn} + late, ${workstreamId}, late FROM (
+              SELECT EXISTS (
+                SELECT 1 FROM checker_snapshots WHERE session_id = ${sessionId}
+                  AND point = ${turnPoint(turn)}
+              ) AS late
+            ) WHERE true
+            ON CONFLICT (session_id, turn, workstream_id)
+            DO UPDATE SET late = MAX(late, excluded.late)
+          `
+      })
+
+      const findEvidence = SqlSchema.findOneOption({
+        Request: Schema.Void,
+        Result: PendingEvidence,
+        execute: () => sql`
+          SELECT e.session_id AS "sessionId", e.turn, e.workstream_id AS "workstreamId",
+                 e.late, e.payload
+          FROM evidence_pending e JOIN checker_snapshots s
+            ON s.session_id = e.session_id AND s.point = 'turn:' || e.turn
+          ORDER BY e.turn, e.session_id, e.workstream_id LIMIT 1
+        `
+      })
+
+      const updateEvidence = SqlSchema.void({
+        Request: Schema.Struct({
+          ...CheckedInterval.fields,
+          payload: PendingEvidence.fields.payload
+        }),
+        execute: ({ sessionId, turn, workstreamId, payload }) => sql`
+          UPDATE evidence_pending SET payload = ${payload}
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+        `
+      })
+
+      const deleteEvidence = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          DELETE FROM evidence_pending
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+        `
       })
 
       const markPending = SqlSchema.void({
@@ -331,11 +388,12 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (sessionId: SessionId, point: string, { tree, logCursor }: Snapshot) {
+        function* (sessionId: SessionId, point: string, { tree, head, logCursor }: Snapshot) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
+            head,
             logCursor,
             at: yield* Clock.currentTimeMillis
           })
@@ -375,25 +433,24 @@ export class CheckerStore extends Context.Service<
         Effect.catchTags(storeFailures("CheckerStore.markChecked"))
       )
 
-      const recordDecisionWrite = (interval: CheckedInterval) =>
-        insertDecisionWrite(interval).pipe(
-          Effect.catchTags(storeFailures("CheckerStore.recordDecisionWrite"))
-        )
-
-      const hasDecisionWrites = (sessionId: SessionId, turn: number) =>
-        findDecisionWrite({ sessionId, turn }).pipe(
-          Effect.map(Option.isSome),
-          Effect.catchTags(storeFailures("CheckerStore.hasDecisionWrites"))
-        )
+      const recordDecisionWrite = Effect.fn("CheckerStore.recordDecisionWrite")(
+        function* (interval: CheckedInterval) {
+          yield* insertDecisionWrite(interval)
+          yield* insertEvidenceAttempt(interval)
+        },
+        committed,
+        Effect.catchTags(storeFailures("CheckerStore.recordDecisionWrite"))
+      )
 
       const recordTurn = Effect.fn("CheckerStore.recordTurn")(
-        function* (sessionId: SessionId, turn: number, atEnd: Snapshot) {
-          yield* recordSnapshot(sessionId, turnPoint(turn), atEnd)
-          yield* markPending({ sessionId, turn })
+        function* (sessionId: SessionId, turn: number, atEnd: Snapshot, check = true) {
+          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd))) return
+          if (check) yield* markPending({ sessionId, turn })
           yield* deleteTurn({ sessionId, turn })
         },
         committed,
         Effect.andThen(pendingChanged.open),
+        Effect.andThen(evidenceChanged.open),
         Effect.catchTags(storeFailures("CheckerStore.recordTurn"))
       )
 
@@ -403,11 +460,6 @@ export class CheckerStore extends Context.Service<
 
       const clearPending = (interval: CheckedInterval) =>
         deletePending(interval).pipe(Effect.catchTags(storeFailures("CheckerStore.clearPending")))
-
-      const clearTurn = (sessionId: SessionId, turn: number) =>
-        deleteTurn({ sessionId, turn }).pipe(
-          Effect.catchTags(storeFailures("CheckerStore.clearTurn"))
-        )
 
       const openRuns = findOpen(undefined).pipe(
         Effect.map((rows) => rows.map(({ id }) => id)),
@@ -421,11 +473,21 @@ export class CheckerStore extends Context.Service<
         recordSnapshot,
         withDecisionWrites,
         recordDecisionWrite,
-        hasDecisionWrites,
         recordTurn,
         nextPending,
         pendingChanged,
-        clearTurn,
+        nextEvidence: findEvidence(undefined).pipe(
+          Effect.catchTags(storeFailures("CheckerStore.nextEvidence"))
+        ),
+        evidenceChanged,
+        saveEvidence: (interval, payload) =>
+          updateEvidence({ ...interval, payload }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.saveEvidence"))
+          ),
+        clearEvidence: (interval) =>
+          deleteEvidence(interval).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.clearEvidence"))
+          ),
         clearPending,
         snapshot,
         run,

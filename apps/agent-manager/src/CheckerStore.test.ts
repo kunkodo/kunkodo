@@ -83,17 +83,23 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       const project = yield* seedProject()
       const session = yield* seedSession(project.id)
       const point = turnPoint(turn)
-      assert.isTrue(yield* store.recordSnapshot(session.id, "start", { tree: "a", logCursor: 0 }))
-      assert.isTrue(yield* store.recordSnapshot(session.id, point, { tree: null, logCursor: 7 }))
+      assert.isTrue(
+        yield* store.recordSnapshot(session.id, "start", { tree: "a", head: null, logCursor: 0 })
+      )
+      assert.isTrue(
+        yield* store.recordSnapshot(session.id, point, { tree: null, head: null, logCursor: 7 })
+      )
       // Capturing a turn again keeps its first snapshot.
-      assert.isFalse(yield* store.recordSnapshot(session.id, point, { tree: "b", logCursor: 9 }))
+      assert.isFalse(
+        yield* store.recordSnapshot(session.id, point, { tree: "b", head: null, logCursor: 9 })
+      )
       assert.deepStrictEqual(
         yield* store.snapshot(session.id, "start"),
-        Option.some({ tree: "a", logCursor: 0 })
+        Option.some({ tree: "a", head: null, logCursor: 0 })
       )
       assert.deepStrictEqual(
         yield* store.snapshot(session.id, point),
-        Option.some({ tree: null, logCursor: 7 })
+        Option.some({ tree: null, head: null, logCursor: 7 })
       )
       assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(turn + 1))))
     })

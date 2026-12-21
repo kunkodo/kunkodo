@@ -345,6 +345,11 @@ e2e(
         const last = log.at(-1)?.update
         if (last?.sessionUpdate === "permission_request") {
           asked.push(last.request.title)
+          if (last.request.title === "Record a decision in this session's workstream?") {
+            writeFileSync(join(place.repository.path, "src", "change.txt"), "evidence\n")
+            place.repository.git("add", "src/change.txt")
+            place.repository.git("commit", "-m", "Record a change")
+          }
           if (allowed) yield* allow(client, last.request)
           else
             yield* client.ResolvePermissionRequest({
@@ -393,7 +398,13 @@ e2e(
       // Turn 6: the engineer says no, and nothing is written.
       const declined = yield* mcp("write_report", { workstreamId: own, text: "No" }, false)
       assert.match(declined, /^error: user rejected/)
-      const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
+      const entries = yield* Effect.gen(function* () {
+        while (true) {
+          const list = yield* coordinator.ListEntries({ workstreamId: own })
+          if (list.entries.some(({ body }) => body.type === "evidence")) return list.entries
+          yield* Effect.sleep("50 millis")
+        }
+      })
       assert.deepStrictEqual(
         entries.map(({ author, session: stamped, body }) => ({
           author,
@@ -410,9 +421,35 @@ e2e(
             author: { type: "agent", name: "Codex" },
             session: { id: session.id, turn: 5 },
             type: "decision"
+          },
+          {
+            author: { type: "agent", name: "Codex" },
+            session: { id: session.id, turn: 5 },
+            type: "evidence"
           }
         ]
       )
+      const [, decidedOnTurn, evidenceEntry] = entries
+      const evidence = evidenceEntry?.body
+      assert(decidedOnTurn?.body.type === "decision")
+      assert(evidence?.type === "evidence")
+      assert.deepStrictEqual(evidence.decisions, [decidedOnTurn.id])
+      assert.deepStrictEqual(evidence.lateDecisions, [])
+      assert.deepStrictEqual(evidence.commits, [
+        { sha: place.repository.git("rev-parse", "HEAD"), subject: "Record a change" }
+      ])
+      assert.deepStrictEqual(evidence.files, [
+        {
+          path: "src/change.txt",
+          status: "added",
+          added: 1,
+          removed: 0,
+          hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1 }]
+        }
+      ])
+      assert.isFalse(evidence.cut)
+      assert.include(evidence.diff, "+evidence")
+      assert.isAbove(evidence.span.toCursor, evidence.span.fromCursor)
 
       // Another workstream: the Coordinator refuses, and nothing is written.
       const { workstream: other } = yield* coordinator.CreateWorkstream({
@@ -438,7 +475,7 @@ e2e(
       assert.match(unasked, /^error: .*approval policy is never/)
       assert.include(yield* mcp("get_session_workstream", {}), own)
       assert.strictEqual(asked.length, before)
-      assert.strictEqual((yield* coordinator.ListEntries({ workstreamId: own })).entries.length, 2)
+      assert.strictEqual((yield* coordinator.ListEntries({ workstreamId: own })).entries.length, 3)
 
       // With full access nobody is asked, as Codex runs an MCP call under the
       // policy `never` with no sandbox: the write runs.
@@ -453,7 +490,7 @@ e2e(
       const afterAll = (yield* coordinator.ListEntries({ workstreamId: own })).entries
       assert.deepStrictEqual(
         afterAll.map(({ body }) => (body.type === "note" ? body.text : body.type)),
-        ["Found it", "decision", "Full access"]
+        ["Found it", "decision", "evidence", "Full access"]
       )
 
       const decided = afterAll.find(({ body }) => body.type === "decision")
@@ -710,7 +747,8 @@ e2e(
         }
       })
       const { entries } = yield* coordinator.ListEntries({ workstreamId: own })
-      const [, decision, check] = entries
+      const decision = entries.find(({ body }) => body.type === "decision")
+      const check = entries.find(({ body }) => body.type === "check")
       assert.deepStrictEqual(checker.checker, {
         turn: 3,
         reportingSessionId: session.id,

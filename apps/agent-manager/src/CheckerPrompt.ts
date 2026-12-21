@@ -9,6 +9,7 @@ import {
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { element } from "./KunkodoXml.ts"
+import { shellExitCode } from "./TestRuns.ts"
 
 // The checker's first prompt (decision-review 0003, 0011): what it checks,
 // and the evidence, all in the prompt. Reports, tool calls and diff are bounded.
@@ -58,6 +59,7 @@ interface ToolCall {
   title?: string | null
   kind?: string | null
   status?: string | null
+  exitCode?: number
   /** Its input as JSON, cut at its bound, and how much was cut. */
   input?: { readonly text: string; readonly cut: number }
   /** Its output, kept up to its bound; the rest only counted. */
@@ -106,6 +108,8 @@ export class ToolCalls {
         if (update.title !== undefined) call.title = label(update.title)
         if (update.kind !== undefined) call.kind = label(update.kind)
         if (update.status !== undefined) call.status = label(update.status)
+        const exitCode = shellExitCode(update.rawOutput)
+        if (exitCode !== undefined) call.exitCode = exitCode
         if (update.rawInput !== undefined) {
           const json = JSON.stringify(update.rawInput) ?? ""
           call.input = {
@@ -139,7 +143,7 @@ export class ToolCalls {
   lines(): Array<string> {
     return [...this.calls.values()].map((call) =>
       [
-        `- ${call.title ?? call.name ?? "A tool call"} (${[call.name, call.kind, call.status].filter(Boolean).join(", ")})`,
+        `- ${call.title ?? call.name ?? "A tool call"} (${[call.name, call.kind, call.status, call.exitCode === undefined ? undefined : `exit code ${call.exitCode}`].filter(Boolean).join(", ")})`,
         ...(call.input === undefined
           ? []
           : [`  input: ${short(call.input.text, maxInputLength, call.input.cut)}`]),

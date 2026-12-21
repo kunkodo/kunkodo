@@ -105,34 +105,32 @@ const dueTurn = (sessionId: SessionId, turn = 1) =>
   Effect.gen(function* () {
     yield* decisionAttempt(sessionId, turn)
     const store = yield* CheckerStore
-    yield* store.recordTurn(sessionId, turn, { tree: "turn-tree", logCursor: 0 })
+    yield* store.recordTurn(sessionId, turn, { tree: "turn-tree", head: null, logCursor: 0 })
   })
 
 describe("The checker", () => {
-  it.effect(
-    "keeps a start snapshot but skips turn snapshots when disabled or no decision was attempted",
-    () =>
-      Effect.gen(function* () {
-        const checker = yield* Checker
-        const store = yield* CheckerStore
-        const manager = yield* SessionManager
-        const session = yield* newSession()
-        const start = yield* store.snapshot(session.id, "start")
-        assert.isTrue(Option.isSome(start) && start.value.tree !== null)
-        const agent = yield* startTurn(session.id)
-        yield* decisionAttempt(session.id)
-        agent.emit(ended)
-        yield* logged(session.id, "idle: end_turn")
-        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
+  it.effect("captures boundaries with the checker disabled or no decision attempted", () =>
+    Effect.gen(function* () {
+      const checker = yield* Checker
+      const store = yield* CheckerStore
+      const manager = yield* SessionManager
+      const session = yield* newSession()
+      const start = yield* store.snapshot(session.id, "start")
+      assert.isTrue(Option.isSome(start) && start.value.tree !== null)
+      const agent = yield* startTurn(session.id)
+      yield* decisionAttempt(session.id)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      assert.isTrue(Option.isSome(yield* store.snapshot(session.id, turnPoint(1))))
 
-        yield* checker.setSettings({ enabled: true })
-        yield* manager.prompt(session.id, text("Write a report."))
-        yield* agent.nextTurn
-        agent.emit(ended)
-        yield* logged(session.id, "idle: end_turn", 2)
-        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(2))))
-        assert.strictEqual((yield* manager.list()).length, 1)
-      }).pipe(Effect.provide(testChecker()))
+      yield* checker.setSettings({ enabled: true })
+      yield* manager.prompt(session.id, text("Write a report."))
+      yield* agent.nextTurn
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn", 2)
+      assert.isTrue(Option.isSome(yield* store.snapshot(session.id, turnPoint(2))))
+      assert.strictEqual((yield* manager.list()).length, 1)
+    }).pipe(Effect.provide(testChecker()))
   )
 
   const log: Array<Entry> = []
@@ -289,7 +287,7 @@ describe("The checker", () => {
         const agent = yield* startTurn(session.id)
         agent.emit(ended)
         yield* logged(session.id, "idle: end_turn")
-        assert.isTrue(Option.isNone(yield* store.snapshot(session.id, turnPoint(1))))
+        assert.isTrue(Option.isSome(yield* store.snapshot(session.id, turnPoint(1))))
 
         const late = decision(session.id, "Arrived after turn one")
         yield* decisionAttempt(session.id)
@@ -432,7 +430,8 @@ describe("The checker", () => {
       yield* Effect.gen(function* () {
         const store = yield* CheckerStore
         const snapshot = Option.getOrThrow(yield* store.snapshot(id, turnPoint(1)))
-        assert.isAbove(snapshot.logCursor, headCursor)
+        assert.strictEqual(snapshot.logCursor, headCursor)
+        assert.isAbove((yield* (yield* SessionManager).get(id)).headCursor, snapshot.logCursor)
         const checker = yield* (yield* FakeDriver).nextSession
         const run = Option.getOrThrow(yield* store.run(checker.options.sessionId))
         assert.strictEqual(run.reportingSessionId, id)

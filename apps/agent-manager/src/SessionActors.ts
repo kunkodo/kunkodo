@@ -235,7 +235,7 @@ export const makeSessionActors = (
    * the agent's start would: a checker is attached to its workstream first.
    */
   prepare: (session: Session) => Effect.Effect<void, AgentError | StoreError> = () => Effect.void,
-  checkTurn: (id: SessionId) => Effect.Effect<void> = () => Effect.void
+  checkTurn: (id: SessionId, recovering: boolean) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore
@@ -327,7 +327,7 @@ export const makeSessionActors = (
       yield* Deferred.succeed(turn.agentEnded, undefined)
       yield* cancelRequests(actor)
       // The agent has stopped. Capture this turn before dispatch can give it another.
-      yield* checkTurn(actor.id)
+      yield* checkTurn(actor.id, false)
       yield* log.append(actor.id, {
         sessionUpdate: "state_update",
         state: "idle",
@@ -348,8 +348,11 @@ export const makeSessionActors = (
      * after a restart, or when the end of a turn could not be written.
      */
     const recoverIfCutOff = Effect.fnUntraced(function* (actor: Actor) {
-      if (actor.turn === undefined && (yield* sessions.recover(actor.id)).length > 0)
-        yield* checkTurn(actor.id)
+      if (actor.turn === undefined) {
+        // Keep an interrupted turn recoverable until its boundary is durable.
+        yield* checkTurn(actor.id, true)
+        yield* sessions.recover(actor.id)
+      }
     })
 
     /**

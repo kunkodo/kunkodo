@@ -65,6 +65,10 @@ Recorded as the epic goes, for the operator's review at the end:
   stale, an unknown verdict nothing; an agent superseding a stale decision
   reopens review; the `decision_stale` event and its element: 0008.
 
+- **Capture and delivery.** Local boundaries for ordinary sessions, an ordered
+  and durable evidence worker with exact retries, and partial evidence when Git
+  objects are unavailable (migration 0014): 0009.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; decision-review's "Snapshots
@@ -110,6 +114,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Evidence for a turn with over 100 decisions.** The Coordinator refuses it as
   incomplete (0007); the Agent Manager logs it, and the turn's decisions have no
   evidence.
+
+- **Turn capture latency.** Every ordinary turn can hold the session lock for
+  its Git snapshot, including unattached sessions. The capturing-state backlog
+  in decision-review applies to these turns too (0009).
 
 ## Left to later epics
 

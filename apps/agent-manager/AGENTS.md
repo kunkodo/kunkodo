@@ -161,9 +161,9 @@ its client (client decision 0002). Settings come from `Config`
   - `CoordinatorEventStore`: the cursor of the last event handled from the
     Coordinator, and closure acknowledgements for reconciling subscriptions.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
-    off), snapshots of each session's folder at its start and at checked turn
-    boundaries, and what each checker session was given (`checker_runs`, written
-    by `SessionStore.create` with the session's row).
+    off), snapshots at ordinary session starts and turn boundaries, pending
+    evidence writes, and what each checker session was given (`checker_runs`,
+    written by `SessionStore.create` with the session's row).
 
   The list of sessions is read from `SessionStore` too (`listChanged`). Each
   session has a `revision`: its place in the order in which the summaries of all
@@ -262,11 +262,17 @@ its client (client decision 0002). Settings come from `Config`
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
+- **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,
+  0009): each ordinary session has a local boundary snapshot with HEAD and a
+  transcript cursor. The worker uses the preceding boundary for the evidence
+  diff, prepares commits and test runs outside the session lock, and keeps the
+  exact body of any unconfirmed write for retry. Decision attempts recorded
+  after capture are due at the next boundary.
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
-  manager captures evidence before dispatching another prompt when the turn
-  attempted a decision write and the checker is on. The MCP tool records its
-  attempt before contacting the Coordinator. The worker looks for uncovered
-  decisions through the turn in the Coordinator's log before starting a checker.
+  manager captures the boundary before dispatching another prompt. The MCP tool
+  records its decision attempt before contacting the Coordinator. With the
+  checker on, its worker looks for uncovered decisions through the boundary in
+  the Coordinator's log before starting a checker.
   - `Snapshots` writes a tree object through its own index with hooks and
     filters disabled. The session's start has a snapshot too, using HEAD's tree
     for a new worktree. The turn's snapshot and pending intervals are stored

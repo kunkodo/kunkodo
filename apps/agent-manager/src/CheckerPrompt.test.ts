@@ -150,6 +150,13 @@ describe("The checker's prompt", () => {
         status: "completed"
       }),
       update(5, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: ToolCallId.make("three"),
+        name: "shell",
+        status: "completed",
+        rawOutput: { exitCode: 0 }
+      }),
+      update(6, {
         sessionUpdate: "agent_message_chunk",
         messageId: "m" as never,
         content: { type: "text", text: "I installed nothing." }
@@ -157,7 +164,8 @@ describe("The checker's prompt", () => {
     ])
     expect(calls).toEqual([
       '- npm install left-pad (Bash, execute, completed)\n  input: {"command":"npm install left-pad"}\n  output: added 1 package',
-      "- Edit (Edit, edit, completed)\n  output: modify /repo/package.json"
+      "- Edit (Edit, edit, completed)\n  output: modify /repo/package.json",
+      "- shell (shell, completed, exit code 0)"
     ])
   })
 

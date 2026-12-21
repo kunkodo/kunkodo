@@ -64,7 +64,7 @@ import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { eventPrompt } from "./AgentEvents.ts"
-import { CheckerStore } from "./CheckerStore.ts"
+import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -374,38 +374,57 @@ export class SessionManager extends Context.Service<
         yield* checkerStore.markAttached(session.id)
       })
       const tokens = yield* McpTokens
-      const checkTurn = (sessionId: SessionId) =>
-        checkerStore
-          .withDecisionWrites(
+      const capture = (
+        sessionId: SessionId,
+        checkout: KnownCheckout,
+        point: string,
+        committed = false
+      ) =>
+        snapshots.take(checkout.path, { committed }).pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(snapshotTime),
+          Effect.map(Option.getOrNull),
+          Effect.catch((error) =>
+            Effect.logWarning(`Session ${sessionId}: no snapshot at ${point}`, error).pipe(
+              Effect.as(null)
+            )
+          )
+        )
+
+      const checkTurn = Effect.fn("SessionManager.checkTurn")(
+        function* (sessionId: SessionId, recovering: boolean) {
+          const session = yield* sessions.get(sessionId)
+          if (session.checker !== undefined || (recovering && session.state === "idle")) return
+          yield* checkerStore.withDecisionWrites(
             sessionId,
             Effect.gen(function* () {
               const turn = yield* tokens.turnOf(sessionId)
-              if (turn === 0 || !(yield* checkerStore.hasDecisionWrites(sessionId, turn))) return
-              const { enabled } = yield* checkerStore.settings
-              if (!enabled) return yield* checkerStore.clearTurn(sessionId, turn)
-              const session = yield* sessions.get(sessionId)
-              if (session.checker !== undefined) return
-              const tree =
+              if (
+                turn === 0 ||
+                Option.isSome(yield* checkerStore.snapshot(sessionId, turnPoint(turn)))
+              )
+                return
+              const logCursor = yield* log.latestCursor(sessionId)
+              const captured =
                 session.checkout.type === "unknown"
                   ? null
-                  : yield* snapshots.take(session.checkout.path).pipe(
-                      Effect.interruptible,
-                      Effect.timeoutOption(snapshotTime),
-                      Effect.map(Option.getOrNull),
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          `Session ${sessionId}: no snapshot at turn ${turn}`,
-                          error
-                        ).pipe(Effect.as(null))
-                      )
-                    )
-              yield* checkerStore.recordTurn(sessionId, turn, {
-                tree,
-                logCursor: session.headCursor
-              })
+                  : yield* capture(sessionId, session.checkout, turnPoint(turn))
+              const { enabled } = yield* checkerStore.settings
+              yield* checkerStore.recordTurn(
+                sessionId,
+                turn,
+                {
+                  tree: captured?.tree ?? null,
+                  head: captured?.head ?? null,
+                  logCursor
+                },
+                enabled
+              )
             })
           )
-          .pipe(Effect.ignore({ log: true }))
+        },
+        Effect.ignore({ log: true })
+      )
 
       const actors = yield* makeSessionActors(prepare, checkTurn)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
@@ -532,17 +551,13 @@ export class SessionManager extends Context.Service<
        * Never fails: without one, that diff is unavailable.
        */
       const snapshotStart = (sessionId: SessionId, checkout: KnownCheckout) =>
-        snapshots.take(checkout.path, { committed: checkout.type === "worktree" }).pipe(
-          Effect.interruptible,
-          Effect.timeoutOption(snapshotTime),
-          Effect.map(Option.getOrNull),
-          Effect.catch((error) =>
-            Effect.logWarning(`Session ${sessionId}: no snapshot of its start`, error).pipe(
-              Effect.as(null)
-            )
-          ),
-          Effect.flatMap((tree) =>
-            checkerStore.recordSnapshot(sessionId, "start", { tree, logCursor: 0 })
+        capture(sessionId, checkout, "start", checkout.type === "worktree").pipe(
+          Effect.flatMap((captured) =>
+            checkerStore.recordSnapshot(sessionId, "start", {
+              tree: captured?.tree ?? null,
+              head: captured?.head ?? null,
+              logCursor: 0
+            })
           ),
           Effect.ignore({ log: true })
         )

@@ -10,8 +10,10 @@ import { Snapshots } from "../Snapshots.ts"
 export const FakeSnapshots = Layer.sync(Snapshots, () => {
   let taken = 0
   return Snapshots.of({
-    take: (folder) => Effect.sync(() => `tree ${++taken} of ${folder}`),
+    take: (folder) => Effect.sync(() => ({ tree: `tree ${++taken} of ${folder}`, head: "" })),
     diff: (_folder, from, to) =>
-      Effect.succeed({ text: `diff from ${from} to ${to}\n`, dropped: 0 })
+      Effect.succeed({ text: `diff from ${from} to ${to}\n`, dropped: 0 }),
+    evidenceDiff: () => Effect.succeed({ files: [], diff: "", cut: false }),
+    commits: () => Effect.succeed({ commits: [], cut: false })
   })
 })

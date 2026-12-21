@@ -106,10 +106,12 @@ const client = (
         Effect.sync(() => {
           decisionWrites.push(interval)
         }),
-      hasDecisionWrites: () => Effect.die("not used"),
       recordTurn: () => Effect.die("not used"),
       nextPending: Effect.die("not used"),
-      clearTurn: () => Effect.die("not used"),
+      nextEvidence: Effect.die("not used"),
+      evidenceChanged: Latch.makeUnsafe(),
+      saveEvidence: () => Effect.die("not used"),
+      clearEvidence: () => Effect.die("not used"),
       pendingChanged: Latch.makeUnsafe(),
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
