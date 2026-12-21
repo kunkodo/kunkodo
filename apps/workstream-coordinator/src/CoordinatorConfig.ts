@@ -1,6 +1,6 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
-import { AgentName, ForgeHost } from "@kunkodo/protocol"
+import { AgentName, integrationKeyOfHost } from "@kunkodo/protocol"
 import { Config, Context, Duration, Effect, Layer, Schema } from "effect"
 import { userInfo } from "node:os"
 
@@ -28,6 +28,18 @@ const LoopbackOrigin = Schema.String.check(
         return true
     }
     return "expected a loopback HTTP origin such as http://127.0.0.1:8888"
+  })
+)
+
+// Every key is checked: a record of a key schema would drop a key that does
+// not match, and that host's requests would go to the real forge (0016).
+const LoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin).check(
+  Schema.makeFilter((origins: Readonly<Record<string, string>>) => {
+    const wrong = Object.keys(origins).find((host) => integrationKeyOfHost(host)?.host !== host)
+    return (
+      wrong === undefined ||
+      `expected a forge host as Kunkodo spells it, such as github.com or git.example:3000, not ${JSON.stringify(wrong)}`
+    )
   })
 )
 
@@ -79,7 +91,7 @@ export class CoordinatorConfig extends Context.Service<
         Config.map((interval) => Duration.max(interval, minForgePollInterval))
       )
       const forgeLoopbackOrigins = yield* Config.schema(
-        Schema.fromJsonString(Schema.Record(ForgeHost, LoopbackOrigin)),
+        Schema.fromJsonString(LoopbackOrigins),
         "KUNKODO_FORGE_LOOPBACK_ORIGINS"
       ).pipe(Config.withDefault({}))
       return CoordinatorConfig.of({

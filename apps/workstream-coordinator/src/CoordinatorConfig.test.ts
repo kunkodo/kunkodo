@@ -67,6 +67,33 @@ it.effect("rejects forge overrides that are not literal loopback HTTP origins", 
   })
 )
 
+it.effect(
+  "refuses a forge override whose host is not as Kunkodo spells it, beside valid ones",
+  () =>
+    Effect.gen(function* () {
+      for (const host of [
+        "GITHUB.COM",
+        "www.github.com",
+        "github.com:443",
+        "git.example.",
+        "git.example:0",
+        "git.example:70000",
+        "git example",
+        ""
+      ]) {
+        const error = yield* read({
+          KUNKODO_DATA_DIR: "/data",
+          KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({
+            "github.com": "http://127.0.0.1:8888",
+            [host]: "http://127.0.0.1:8889",
+            "git.example:3000": "http://127.0.0.1:8890"
+          })
+        }).pipe(Effect.flip)
+        assert.match(String(error), /expected a forge host as Kunkodo spells it/, host)
+      }
+    })
+)
+
 it.effect("cannot allow an opaque origin or a local file", () =>
   Effect.gen(function* () {
     for (const origin of ["null", "file://", "file:///Users/me/page.html"]) {
