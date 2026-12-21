@@ -271,13 +271,54 @@ const touched = (choices: ReadonlyArray<string>, files: ReadonlyArray<string> = 
 describe("the notice", () => {
   it("names each decision once, escaped, with its turns and files", () => {
     const [first] = touched(["Choice <b>&</b>"], ['a".ts', "b.ts"])
-    const text = staleNoticeText([first!])
+    const text = staleNoticeText([first!], workstreamId)
     expect(text).toContain("supersede it")
     expect(text).toContain(
       `<kunkodo-touched-decision id="${first!.decision.id}" workstream="${workstreamId}" turns="2, 3" files="a&quot;.ts, b.ts">`
     )
     expect(text).toContain("Choice &lt;b&gt;&amp;&lt;/b&gt;")
-    expect(staleNoticeText([])).toBeUndefined()
+    expect(staleNoticeText([], workstreamId)).toBeUndefined()
+  })
+
+  it("tells the agent to supersede a decision of its own workstream", () => {
+    const text = staleNoticeText(touched(["Ours"]), workstreamId) ?? ""
+    expect(text).toContain(
+      "If a turn changed what one of them records, supersede it: write a decision that supersedes it"
+    )
+    expect(text).not.toContain("outside")
+    expect(text).not.toContain("cannot supersede")
+  })
+
+  it("marks a decision of another workstream, which the agent can only report", () => {
+    const elsewhere = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000c9")
+    const [ours, theirs] = touched(["Ours", "Theirs"])
+    const text =
+      staleNoticeText([ours!, { ...theirs!, workstreamId: elsewhere }], workstreamId) ?? ""
+    expect(text).toContain(
+      `<kunkodo-touched-decision id="${theirs!.decision.id}" workstream="${elsewhere}" outside="true"`
+    )
+    expect(text).toContain(
+      `<kunkodo-touched-decision id="${ours!.decision.id}" workstream="${workstreamId}" turns=`
+    )
+    expect(text).toContain(
+      'Those marked outside="true" are in another workstream than this session\'s. If a turn changed what one of them records, you cannot supersede it from this session: say so in your reply or in a report, naming the decision, so that the engineer or a session in its workstream can supersede it.'
+    )
+    expect(text).toContain("For one of this session's workstream, supersede it")
+    // All of them elsewhere: nothing to supersede here.
+    const only = staleNoticeText([{ ...theirs!, workstreamId: elsewhere }], workstreamId) ?? ""
+    expect(only).not.toContain("For one of this session's workstream")
+    expect(only).toContain("you cannot supersede it from this session")
+  })
+
+  it("covers both when the session's workstream is not known", () => {
+    const text = staleNoticeText(touched(["Somewhere"]), undefined) ?? ""
+    expect(text).not.toContain('outside="true"')
+    expect(text).toContain(
+      "If a turn changed what one of them records and it is in this session's workstream, supersede it"
+    )
+    expect(text).toContain(
+      "If it is in another workstream, you cannot supersede it from this session"
+    )
   })
 
   it("counts decisions and files past its bounds, and cuts a long choice", () => {
@@ -286,11 +327,13 @@ describe("the notice", () => {
       Array.from({ length: maxNoticeDecisions + 2 }, (_, index) => `Choice ${index}`),
       many
     )
-    const text = staleNoticeText(all) ?? ""
+    const text = staleNoticeText(all, workstreamId) ?? ""
     expect(text).toContain("f9.ts and 2 more")
     expect(text.match(/<kunkodo-touched-decision /g)).toHaveLength(maxNoticeDecisions)
     expect(text).toContain("2 more approved decisions were touched too")
-    expect(staleNoticeText(touched(["x".repeat(400)]))).toContain(`${"x".repeat(300)}…`)
+    expect(staleNoticeText(touched(["x".repeat(400)]), workstreamId)).toContain(
+      `${"x".repeat(300)}…`
+    )
   })
 
   it("counts a decision touched by several turns once against its bound", () => {
@@ -299,7 +342,8 @@ describe("the notice", () => {
       touch({ turn: index + 1 })
     )
     const entries = [made, evidence({ id: other, turn: 1 }, [made]), approval]
-    const text = staleNoticeText(judgeTouches(entries, session, touches).touched) ?? ""
+    const text =
+      staleNoticeText(judgeTouches(entries, session, touches).touched, workstreamId) ?? ""
     expect(text.match(/<kunkodo-touched-decision /g)).toHaveLength(1)
     expect(text).not.toContain("more approved decisions")
   })

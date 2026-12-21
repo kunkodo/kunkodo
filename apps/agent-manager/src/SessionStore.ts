@@ -36,6 +36,7 @@ import {
   nextRevision,
   ownTransaction
 } from "./SessionLog.ts"
+import { TouchKey } from "./StaleOverlap.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /** What `create` takes. A session starts idle and open. */
@@ -61,6 +62,8 @@ export interface NewCheckerRun extends SessionChecker {
   readonly decisionIds: ReadonlyArray<EntryId>
   /** The approved decisions the checked turn touched, for a stale verdict each. */
   readonly staleIds: ReadonlyArray<EntryId>
+  /** The touches those came from, judged once the checker writes its check. */
+  readonly touches: ReadonlyArray<TouchKey>
 }
 
 const CreationRow = Schema.Struct({
@@ -450,15 +453,24 @@ export class SessionStore extends Context.Service<
           sessionId: SessionId,
           ...SessionChecker.fields,
           decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
-          staleIds: Schema.fromJsonString(Schema.Array(EntryId))
+          staleIds: Schema.fromJsonString(Schema.Array(EntryId)),
+          touches: Schema.fromJsonString(Schema.Array(TouchKey))
         }),
-        execute: ({ sessionId, turn, reportingSessionId, workstreamId, decisionIds, staleIds }) =>
+        execute: ({
+          sessionId,
+          turn,
+          reportingSessionId,
+          workstreamId,
+          decisionIds,
+          staleIds,
+          touches
+        }) =>
           sql`
             INSERT INTO checker_runs
               (session_id, checked_turn, reporting_session_id, workstream_id, decision_ids,
-               stale_ids)
+               stale_ids, touches)
             VALUES (${sessionId}, ${turn}, ${reportingSessionId}, ${workstreamId}, ${decisionIds},
-                    ${staleIds})
+                    ${staleIds}, ${touches})
           `
       })
 
@@ -702,7 +714,7 @@ export class SessionStore extends Context.Service<
           }).pipe(Effect.catchTag("NoSuchElementError", Effect.die))
           let created = inserted
           if (checker !== undefined) {
-            const { decisionIds, staleIds, ...subject } = checker
+            const { decisionIds, staleIds, touches, ...subject } = checker
             created = {
               ...inserted,
               checker: subject
@@ -711,7 +723,8 @@ export class SessionStore extends Context.Service<
               sessionId: input.id,
               ...subject,
               decisionIds,
-              staleIds
+              staleIds,
+              touches
             })
           }
           if (first === undefined) return toSession(created)

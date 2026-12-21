@@ -2767,16 +2767,27 @@ const changed = ["src/db.ts"]
  * A Coordinator with every session in the workstream, whose log is `log`.
  * While `held` is set, it does not answer where the session is.
  */
-const coordinatorOf = (log: Array<Entry>, held: { hold: boolean } = { hold: false }) =>
+const elsewhere = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005af")
+
+/**
+ * A Coordinator whose log is `log`, with the session in `current`. While
+ * `held.hold` is set it does not answer for any workstream; it never does
+ * for one in `slow`.
+ */
+const coordinatorOf = (
+  log: Array<Entry>,
+  held: { hold: boolean } = { hold: false },
+  options: { readonly current?: WorkstreamId; readonly slow?: ReadonlySet<WorkstreamId> } = {}
+) =>
   fakeCoordinator(undefined, {
-    // Where the session is now does not matter: each touch is told in its
-    // own workstream.
     FindSessionWorkstream: () =>
-      Effect.succeed({
-        workstream: workstreamOf(WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000005af"))
-      }),
-    ListEntries: () =>
-      Effect.suspend(() => (held.hold ? Effect.never : Effect.succeed({ entries: [...log] })))
+      Effect.succeed({ workstream: workstreamOf(options.current ?? workstreamId) }),
+    ListEntries: ({ workstreamId: asked }) =>
+      Effect.suspend(() =>
+        held.hold || options.slow?.has(asked) === true
+          ? Effect.never
+          : Effect.succeed({ entries: log.filter((entry) => entry.workstreamId === asked) })
+      )
   })
 
 /** A Coordinator that is not set up on this machine. */
@@ -2919,6 +2930,78 @@ layer(NodeServices.layer)("SessionActors: stale notices", (it) => {
           )
         )
       })
+  )
+
+  it.effect("tells what one workstream answers while another does not", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CheckerStore
+        const { session, decision } = yield* touchable("claude", log)
+        const other = yield* manager.create({ projectId: session.projectId, agent: "claude" })
+        yield* decisionBoundary(other.id, elsewhere, changed)
+        const slowOne = approvedDecision(elsewhere, session.projectId, "Elsewhere", changed, {
+          id: other.id,
+          turn: 1
+        })
+        log.push(slowOne.decision, slowOne.evidence, slowOne.approval)
+        const agent = yield* startTurn(session.id, "one")
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        yield* manager.prompt(session.id, text("two"))
+        yield* quiet
+        yield* TestClock.adjust(noticeWait)
+        const context = (yield* agent.nextTurn).context ?? ""
+        assert.include(context, noticeOf(decision))
+        assert.notInclude(context, slowOne.decision.id)
+        // Only the touch that got no answer waits for the next prompt.
+        assert.deepStrictEqual(
+          (yield* store.notices(session.id)).map(({ workstreamId: kept }) => kept),
+          [elsewhere]
+        )
+      }).pipe(
+        Effect.provide(
+          managerAt(
+            dataDir,
+            Effect.void,
+            coordinatorOf(log, undefined, { slow: new Set([elsewhere]) }),
+            "claude",
+            changed
+          )
+        )
+      )
+    })
+  )
+
+  it.effect("marks a decision of another workstream than the session's, to report", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const log: Array<Entry> = []
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const { session, decision } = yield* touchable("claude", log)
+        const agent = yield* startTurn(session.id, "one")
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        yield* manager.prompt(session.id, text("two"))
+        const context = (yield* agent.nextTurn).context ?? ""
+        assert.include(context, `${noticeOf(decision)} workstream="${workstreamId}" outside="true"`)
+        assert.include(context, "you cannot supersede it from this session")
+        assert.include(context, "say so in your reply or in a report")
+      }).pipe(
+        Effect.provide(
+          managerAt(
+            dataDir,
+            Effect.void,
+            coordinatorOf(log, undefined, { current: elsewhere }),
+            "claude",
+            changed
+          )
+        )
+      )
+    })
   )
 
   it.effect("tells nothing of a decision no longer approved, and drops its touch", () =>

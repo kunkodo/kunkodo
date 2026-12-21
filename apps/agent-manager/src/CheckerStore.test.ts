@@ -1,7 +1,13 @@
 import { assert, layer } from "@effect/vitest"
 import { EntryId, WorkstreamId } from "@kunkodo/protocol"
 import { Effect, Option, Redacted } from "effect"
-import { CheckerStore, defaultCheckerSettings, turnPoint } from "./CheckerStore.ts"
+import { SqlClient } from "effect/sql"
+import {
+  CheckerStore,
+  defaultCheckerSettings,
+  touchesStatement,
+  turnPoint
+} from "./CheckerStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -26,7 +32,7 @@ const seedChecker = Effect.fn("seedChecker")(function* (reporting: ReturnType<ty
       config: { mode: "read-only-never-ask" }
     },
     undefined,
-    { turn, reportingSessionId, workstreamId, decisionIds: [decisionId], staleIds: [] }
+    { turn, reportingSessionId, workstreamId, decisionIds: [decisionId], staleIds: [], touches: [] }
   )
 })
 
@@ -199,8 +205,11 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId: other })
       const written = { ...from, pending: false }
       assert.deepStrictEqual(
-        yield* store.touches({ sessionId: toucher.id, turn: 2, workstreamId }, 1),
-        [{ turn: 2, workstreamId, ...written, files: ["b.ts"] }]
+        yield* store.touches({ sessionId: toucher.id, turn: 2, workstreamId }),
+        [
+          { turn: 1, workstreamId, ...written, files: ["a.ts"] },
+          { turn: 2, workstreamId, ...written, files: ["b.ts"] }
+        ]
       )
       // Turn 2 of each, with the checker on, one per session, and only of
       // touches; none for turn 1, with it off.
@@ -238,34 +247,50 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
     })
   )
 
-  it.effect("drives the overlap from the changed paths, however many boundaries", () =>
+  it.effect("drives the overlap from the changed paths, through the path index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const plan = yield* sql<{ readonly parent: number; readonly detail: string }>`
+        EXPLAIN QUERY PLAN ${touchesStatement(sql, {
+          sessionId: "session",
+          turn: 1,
+          changed: "[]",
+          checkDue: 1
+        })}
+      `
+      // Each changed path, then its boundary files by the path index, then
+      // their boundaries by key: never every boundary of the project.
+      const steps = plan.filter(({ parent }) => parent === 0).map(({ detail }) => detail)
+      assert.match(steps[0] ?? "", /^SCAN c\b/)
+      assert.match(
+        steps[1] ?? "",
+        /^SEARCH f USING (COVERING )?INDEX decision_boundary_files_path \(path=\?\)/
+      )
+      assert.match(steps[2] ?? "", /^SEARCH b USING .*session_id=\? AND turn=\?/)
+    })
+  )
+
+  it.effect("finds the touches among many boundaries", () =>
     Effect.gen(function* () {
       const store = yield* CheckerStore
       const project = yield* seedProject("/repos/large")
       const writer = yield* seedSession(project.id)
       const toucher = yield* seedSession(project.id)
-      // 500 boundaries of 20 files each.
-      for (let at = 1; at <= 500; at++) {
+      for (let at = 1; at <= 200; at++) {
         yield* store.recordDecisionWrite({ sessionId: writer.id, turn: at, workstreamId })
         const files = Array.from({ length: 20 }, (_, index) => `src/${at}/${index}.ts`)
         yield* store.recordTurn(writer.id, at, snapshot(`w${at}`), false, new Set(files))
       }
-      // 5,000 changed paths, two of them a boundary's.
       const changed = new Set(Array.from({ length: 4998 }, (_, index) => `other/${index}.ts`))
-      changed.add("src/7/3.ts").add("src/250/0.ts")
-      const started = performance.now()
+      changed.add("src/7/3.ts").add("src/150/0.ts")
       yield* store.recordTurn(toucher.id, 1, snapshot("t1"), false, changed)
-      const took = performance.now() - started
       assert.deepStrictEqual(
         (yield* store.notices(toucher.id)).map(({ sourceTurn, files }) => ({ sourceTurn, files })),
         [
           { sourceTurn: 7, files: ["src/7/3.ts"] },
-          { sourceTurn: 250, files: ["src/250/0.ts"] }
+          { sourceTurn: 150, files: ["src/150/0.ts"] }
         ]
       )
-      // Through the path index this takes milliseconds; scanning every
-      // boundary's files for each changed path took seconds.
-      assert.isBelow(took, 1000)
     })
   )
 })

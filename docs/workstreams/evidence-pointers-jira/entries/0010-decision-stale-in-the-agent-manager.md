@@ -38,12 +38,13 @@ to the checker (0003), where 0003 and 0008 leave it open:
   - **the touches:** every earlier such boundary of the same project, but the
     session's own of this turn, whose files include a file this turn changed,
     with the files in common and the touched boundary's workstream
-    (`stale_touches`). The changed paths drive the query through the path index,
-    so its cost follows the turn's changes, not the history;
+    (`stale_touches`). The query's plan is fixed with `CROSS JOIN`: each changed
+    path, its boundary files through the path index, then their boundaries by
+    key, so its cost follows the turn's changes, not the history;
   - **the checker's setting at this boundary:** with it on, each workstream
     touched has the turn due for a check, marked as due for touches alone unless
-    the turn wrote decisions there. A change of the setting afterwards changes
-    nothing for that turn.
+    the turn wrote decisions there, and each touch keeps that setting. A change
+    of the setting afterwards changes nothing for that turn.
 - **The turn's changed files** are the paths that differ between the previous
   boundary's tree (the session's start for turn 1) and this one, both sides of a
   rename or copy (`git diff-tree --name-status`): two trees, no files read, at
@@ -61,15 +62,26 @@ to the checker (0003), where 0003 and 0008 leave it open:
   that are `approved` by `deriveDecisionStates`, never the session's own of the
   touching turn or later (0008). The log is indexed once per read, whatever the
   number of touches.
-- **What the checker is given:** a turn due for a check waits until the evidence
-  its touches touched is written. When it starts, the checker of a workstream
-  gets the touches there of the session's turns after its last checked turn and
-  through this one, each decision once with every file; and the session's own
-  uncovered decisions only when the turn wrote decisions there. A checker with
-  neither does not start. At most 100 touched decisions, those that went longest
-  without a stale verdict first. Each is a `kunkodo-approved-decision` element:
-  the decision, the files touched, its evidence's files (at most 50) and its
-  patch, 60,000 characters shared among them.
+- **A pending touch holds no other check.** A turn due for its own decision
+  writes is checked at once, with the touches whose evidence is written. A turn
+  due for touches alone waits only while all of its touches wait for their
+  evidence. A touch is judged once a check given it is written (the touches a
+  checker was given are kept with its run); until then a later check gives it
+  again. When a touched boundary's evidence is written, its touches with the
+  checker on at their boundary that no check judged are due for a check of
+  touches alone at the touching session's latest boundary, unless a due check
+  will cover them; when that boundary has its check already, the session's next
+  boundary with the checker on makes them due.
+- **What the checker is given:** when it starts, the checker of a workstream
+  gets the touches there of the session's turns through this one that no written
+  check judged and whose evidence is written, each decision once with every
+  file; and the session's own uncovered decisions only when the turn wrote
+  decisions there. A checker with neither does not start, and those touches are
+  judged, with nothing in force to check. At most 100 touched decisions, those
+  that went longest without a stale verdict first. Each is a
+  `kunkodo-approved-decision` element: the decision, the files touched, its
+  evidence's files (at most 50) and its patch, 60,000 characters shared among
+  them.
 - **`write_check`** takes an optional `stale` list of
   `{ decisionId, verdict: upended | holds, reason }`. The Agent Manager refuses
   a verdict on a decision that checker was not given, and a check without one
@@ -90,6 +102,13 @@ to the checker (0003), where 0003 and 0008 leave it open:
   (decision-review 0028) is unchanged.
 
 ## Options rejected
+
+- **A check that waits for every touch's evidence** (the third form). One
+  boundary whose evidence kept failing held the touching session's checks in
+  that workstream, its own decisions' included.
+- **Touches given by the turns since the last check.** A check that ran while a
+  touch waited for its evidence would put that touch behind it for good; an
+  explicit judged mark cannot skip one.
 
 - **A scan after the boundary, through the Coordinator** (this entry's first
   form). Asynchronous, it raced everything near it: a check started before the

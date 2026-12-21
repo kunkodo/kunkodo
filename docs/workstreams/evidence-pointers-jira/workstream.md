@@ -142,10 +142,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Stale reads the whole log.** A checker or a prompt with touches reads the
   workstream's every entry to know which touched decisions are still approved; a
   Coordinator query by decision would cost less in a long workstream (0010).
-- **A touch waits on its evidence.** A check or notice of a touch waits until
-  the touched boundary's evidence is written; evidence the Coordinator keeps
-  failing for, short of a definite refusal, holds that session's checks in that
-  workstream and its notice with it (0010).
+- **A touch waits on its evidence.** A touch is judged, and named in a notice,
+  only once the touched boundary's evidence is written; evidence the Coordinator
+  keeps failing for, short of a definite refusal, keeps that touch unjudged and
+  untold. It holds no other check (0010).
 - **A notice given twice.** A prompt the agent took but did not confirm in time
   leaves its stale notice for the next prompt as well (0011).
 - **Test calls the recogniser still misses.** A test inside a double-quoted

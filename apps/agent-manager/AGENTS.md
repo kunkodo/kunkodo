@@ -281,15 +281,19 @@ its client (client decision 0002). Settings come from `Config`
   alone unless the turn wrote decisions there. A touch is resolved by the
   touched boundary's evidence entry, in its own workstream: the decisions it
   lists, still approved (`deriveDecisionStates`), never the session's own of the
-  touching turn or later. Until that entry is written the touch waits, and so
-  does the check of it. Never infer a boundary's decisions.
+  touching turn or later. Until that entry is written the touch waits; a check
+  due for the turn's own decisions never waits for one, and one due for touches
+  alone waits only while all of them do. A touch is judged once a check given it
+  is written (`checker_runs.touches`); written evidence makes its unjudged
+  touches due again. Never infer a boundary's decisions.
   - The notice goes in the manager's context of the next prompt dispatched,
     queued ones included (`notices` in `makeSessionActors`), the same path for
-    both agents. The prompt waits up to `noticeWait` (3 s) for the filter,
-    outside the lock; a touch without an answer waits for the prompt after, and
-    a cancel meanwhile settles the turn unsent. Touches are marked told once the
-    agent confirms the prompt. It never queues or resumes anything, and leaves
-    the prompt's origin, so trust, as it was.
+    both agents. Each workstream's lookup has its own `noticeWait` (3 s),
+    outside the lock; decisions outside the session's workstream are marked for
+    the agent to report rather than supersede; a touch without an answer waits
+    for the prompt after, and a cancel meanwhile settles the turn unsent.
+    Touches are marked told once the agent confirms the prompt. It never queues
+    or resumes anything, and leaves the prompt's origin, so trust, as it was.
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
   manager captures the boundary before dispatching another prompt. The MCP tool
   records its decision attempt before contacting the Coordinator. With the

@@ -907,6 +907,49 @@ describe("The checker of approved decisions a turn touched", () => {
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
   })
 
+  it.effect(
+    "checks a turn's own decisions while a touched evidence is stuck, and the touch later",
+    () => {
+      const log: Array<Entry> = []
+      return Effect.gen(function* () {
+        const driver = yield* FakeDriver
+        const manager = yield* SessionManager
+        const session = yield* reporting
+        // Its evidence keeps failing: the touch of turn 1 waits for it.
+        const stuck = yield* earlierDecision(session, log, "Use SQLite", ["a.ts"], false)
+        const agent = yield* startTurn(session.id)
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn")
+        yield* quiet
+        assert.strictEqual((yield* manager.list()).length, 2)
+
+        // Turn 2 writes a decision of its own: that check runs now.
+        const own = decision(session.id, "Add a cache", 2)
+        log.push(own)
+        yield* manager.prompt(session.id, text("More."))
+        yield* agent.nextTurn
+        yield* decisionAttempt(session.id, 2)
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn", 2)
+        const first = yield* driver.nextSession
+        yield* first.nextTurn
+        const ownRun = yield* runOf(first.options.sessionId)
+        assert.deepStrictEqual(
+          { turn: ownRun.turn, decisionIds: ownRun.decisionIds, staleIds: ownRun.staleIds },
+          { turn: 2, decisionIds: [own.id], staleIds: [] }
+        )
+
+        // Once the evidence is written, the touch is checked after all.
+        yield* stuck.deliver
+        const later = yield* driver.nextSession
+        yield* later.nextTurn
+        assert.deepStrictEqual((yield* runOf(later.options.sessionId)).staleIds, [
+          stuck.decision.id
+        ])
+      }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
+    }
+  )
+
   it.effect("gives touched decisions beside the turn's own, and their checks wait in order", () => {
     const log: Array<Entry> = []
     return Effect.gen(function* () {
@@ -990,12 +1033,13 @@ describe("The checker of approved decisions a turn touched", () => {
       const agent = yield* startTurn(session.id)
       agent.emit(ended)
       yield* logged(session.id, "idle: end_turn")
-      // Kept at the boundary; the checker, reading the log, finds it disputed.
-      assert.strictEqual(
-        (yield* store.touches({ sessionId: session.id, turn: 1, workstreamId }, 0)).length,
-        1
-      )
+      // Kept at the boundary; the checker, reading the log, finds it
+      // disputed, starts none, and judges the touch with nothing in force.
       while (Option.isSome(yield* store.nextPending)) yield* Effect.yieldNow
+      assert.deepStrictEqual(
+        yield* store.touches({ sessionId: session.id, turn: 1, workstreamId }),
+        []
+      )
       assert.strictEqual((yield* manager.list()).length, 2)
     }).pipe(Effect.provide(testChecker(touchingCoordinator(log), undefined, ["a.ts"])))
   })

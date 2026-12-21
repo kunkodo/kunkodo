@@ -60,6 +60,15 @@ export const StaleTouch = Schema.Struct({
 })
 export type StaleTouch = typeof StaleTouch.Type
 
+/** A touch of the session's, by its key: what a checker is given to judge. */
+export const TouchKey = Schema.Struct({
+  turn: Turn,
+  workstreamId: WorkstreamId,
+  sourceSessionId: SessionId,
+  sourceTurn: Turn
+})
+export type TouchKey = typeof TouchKey.Type
+
 type EvidenceEntry = Entry & { readonly body: Extract<Entry["body"], { type: "evidence" }> }
 
 /** An approved decision a turn touched, with what the record has of it. */
@@ -174,22 +183,37 @@ const quoted = (choice: string) =>
 /**
  * The notice a prompt carries in the manager's context (0011): one
  * instruction, then one escaped element per decision, each once, with the
- * turns that touched it and the files. At most `maxNoticeDecisions` are
- * named; the rest are counted.
+ * turns that touched it and the files. A decision outside the session's
+ * `current` workstream is marked `outside`: the session cannot supersede it
+ * from there, and is asked to say so instead. With `current` unknown
+ * (undefined), nothing is marked and the instruction covers both. At most
+ * `maxNoticeDecisions` are named; the rest are counted.
  */
 export const staleNoticeText = (
-  touched: ReadonlyArray<Pick<Touched, "workstreamId" | "decision" | "turns" | "files">>
+  touched: ReadonlyArray<Pick<Touched, "workstreamId" | "decision" | "turns" | "files">>,
+  current: WorkstreamId | null | undefined
 ): string | undefined => {
   if (touched.length === 0) return undefined
   const named = touched.slice(0, maxNoticeDecisions)
+  const outside = (workstreamId: WorkstreamId) => current !== undefined && workstreamId !== current
+  const anyOutside = named.some(({ workstreamId }) => outside(workstreamId))
+  const elsewhere =
+    "you cannot supersede it from this session: say so in your reply or in a report, naming the decision, so that the engineer or a session in its workstream can supersede it"
   return [
-    "Your recent work changed files that approved decisions rest on: files the turns that wrote them changed. They are below, each with the turns of yours that changed them and those files. If a turn changed what one of these decisions records, supersede it: write a decision that supersedes it and says what holds now. If its choice still holds, as after a refactor that keeps it, nothing is needed.",
+    "Your recent work changed files that approved decisions rest on: files the turns that wrote them changed. They are below, each with the turns of yours that changed them and those files.",
+    current === undefined
+      ? `If a turn changed what one of them records and it is in this session's workstream, supersede it: write a decision that supersedes it and says what holds now. If it is in another workstream, ${elsewhere}.`
+      : !anyOutside
+        ? "If a turn changed what one of them records, supersede it: write a decision that supersedes it and says what holds now."
+        : `Those marked outside="true" are in another workstream than this session's. If a turn changed what one of them records, ${elsewhere}.${named.every(({ workstreamId }) => outside(workstreamId)) ? "" : " For one of this session's workstream, supersede it: write a decision that supersedes it and says what holds now."}`,
+    "If its choice still holds, as after a refactor that keeps it, nothing is needed.",
     ...named.map(({ workstreamId, decision, turns, files }) =>
       element(
         "kunkodo-touched-decision",
         {
           id: decision.id,
           workstream: workstreamId,
+          outside: outside(workstreamId) ? "true" : undefined,
           turns: turns.join(", "),
           files:
             files.slice(0, maxNoticeFiles).join(", ") +

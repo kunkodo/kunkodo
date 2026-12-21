@@ -347,10 +347,14 @@ export const migrations = Migrator.fromRecord({
         source_turn INTEGER NOT NULL,
         files TEXT NOT NULL,
         notice INTEGER NOT NULL CHECK (notice IN (0, 1)),
+        check_due INTEGER NOT NULL CHECK (check_due IN (0, 1)),
+        judged INTEGER NOT NULL DEFAULT 0 CHECK (judged IN (0, 1)),
         PRIMARY KEY (session_id, turn, workstream_id, source_session_id, source_turn)
       ) STRICT, WITHOUT ROWID
     `
     yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`
+    // The touches a checker was given, judged once it writes its check.
+    yield* sql`ALTER TABLE checker_runs ADD COLUMN touches TEXT NOT NULL DEFAULT '[]'`
     // Whether a due check has decision writes of the turn's own, or only touches.
     yield* sql`
       ALTER TABLE decision_turns ADD COLUMN own INTEGER NOT NULL DEFAULT 1 CHECK (own IN (0, 1))

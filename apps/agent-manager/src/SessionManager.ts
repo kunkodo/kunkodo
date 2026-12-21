@@ -471,19 +471,23 @@ export class SessionManager extends Context.Service<
 
       /**
        * The stale notice for the session's next prompt (0011): the touches
-       * not told yet, each judged by its workstream's log in the Coordinator.
-       * Waits `noticeWait` for it; a touch without an answer in time, or
-       * whose evidence is not written yet, is kept for the prompt after.
-       * Never fails.
+       * not told yet, each judged by its workstream's log in the Coordinator,
+       * those outside the session's current workstream marked. Each lookup
+       * waits `noticeWait`; a touch without an answer in time, or whose
+       * evidence is not written yet, is kept for the prompt after. Never
+       * fails.
        */
       const notices = Effect.fnUntraced(
         function* (sessionId: SessionId) {
           const pending = yield* checkerStore.notices(sessionId)
           if (pending.length === 0) return undefined
           // Each touch in the workstream of the decisions it touched, as the
-          // boundary kept it; a workstream that does not answer keeps its own.
+          // boundary kept it, each lookup with its own deadline: one that
+          // does not answer in time keeps its own touches, and holds back
+          // none of the others.
+          const unanswered = { touched: [], resolved: [] }
           const byWorkstream = Map.groupBy(pending, ({ workstreamId }) => workstreamId)
-          const answers = yield* Effect.forEach(
+          const lookups = Effect.forEach(
             byWorkstream,
             ([workstreamId, touches]) =>
               coordinator
@@ -494,21 +498,38 @@ export class SessionManager extends Context.Service<
                   Effect.catchTag("WorkstreamNotFound", () =>
                     Effect.succeed({ touched: [], resolved: touches })
                   ),
+                  Effect.timeoutOption(noticeWait),
+                  Effect.map(Option.getOrElse(() => unanswered)),
                   Effect.catch((error) =>
                     Effect.logWarning(
                       `Session ${sessionId}: the stale notice of workstream ${workstreamId} waits`,
                       error
-                    ).pipe(Effect.as({ touched: [], resolved: [] }))
+                    ).pipe(Effect.as(unanswered))
                   )
                 ),
             { concurrency: "unbounded" }
-          ).pipe(Effect.timeoutOption(noticeWait))
-          if (Option.isNone(answers)) return undefined
-          const resolved = answers.value.flatMap((answer) => answer.resolved)
+          )
+          // Where the session is now, to mark what it cannot supersede from
+          // there; unknown without an answer in time.
+          const current = coordinator
+            .manager((client) => client.FindSessionWorkstream({ sessionId }))
+            .pipe(
+              Effect.map(({ workstream }) => workstream?.id ?? null),
+              Effect.timeoutOption(noticeWait),
+              Effect.map(Option.getOrUndefined),
+              Effect.orElseSucceed(() => undefined)
+            )
+          const [answered, workstreamId] = yield* Effect.all([lookups, current], {
+            concurrency: "unbounded"
+          })
+          const resolved = answered.flatMap((answer) => answer.resolved)
           const told = checkerStore
             .clearNotices(sessionId, resolved)
             .pipe(Effect.ignore({ log: true }))
-          const text = staleNoticeText(answers.value.flatMap((answer) => answer.touched))
+          const text = staleNoticeText(
+            answered.flatMap((answer) => answer.touched),
+            workstreamId
+          )
           if (text !== undefined) return { text, given: told }
           // Nothing in force to tell of what was resolved: told, without a prompt.
           if (resolved.length > 0) yield* told

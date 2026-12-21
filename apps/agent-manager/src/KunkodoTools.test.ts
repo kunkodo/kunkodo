@@ -119,6 +119,7 @@ const client = (
       pendingChanged: Latch.makeUnsafe(),
       touches: () => Effect.die("not used"),
       notices: () => Effect.die("not used"),
+      markJudged: () => Effect.die("not used"),
       clearNotices: () => Effect.die("not used"),
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),

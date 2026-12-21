@@ -26,7 +26,7 @@ import { SessionManager } from "./SessionManager.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { Snapshots } from "./Snapshots.ts"
 import { serveFairly } from "./FairRetries.ts"
-import { judgeTouches, longestUnjudged } from "./StaleOverlap.ts"
+import { judgeTouches, longestUnjudged, type TouchKey } from "./StaleOverlap.ts"
 import { UpdateFeed } from "./UpdateFeed.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
@@ -48,6 +48,13 @@ const isDone = ({ update }: SessionUpdateEnvelope) =>
     update.severity === "error" &&
     update.title.endsWith(" could not start")) ||
   (update.sessionUpdate === "session_info_update" && update.closedAt !== undefined)
+
+const touchKey = ({ turn, workstreamId, sourceSessionId, sourceTurn }: TouchKey): TouchKey => ({
+  turn,
+  workstreamId,
+  sourceSessionId,
+  sourceTurn
+})
 
 const unavailable = (reason: string): CheckerDiff => ({ type: "unavailable", reason })
 
@@ -230,14 +237,22 @@ export class Checker extends Context.Service<
             session.turn <= turn &&
             !covered.has(id)
         )
-        // The approved decisions of this workstream the turns since the last
-        // check touched (evidence-pointers-jira 0010), kept at their
-        // boundaries: those still approved, longest unjudged first.
-        const touches = yield* store.touches({ sessionId, workstreamId, turn }, previousTurn)
-        const touched = longestUnjudged(entries, judgeTouches(entries, sessionId, touches).touched)
+        // The approved decisions of this workstream that the session's turns
+        // through this one touched and no written check judged yet
+        // (evidence-pointers-jira 0010): those still approved, longest
+        // unjudged first. A touch whose evidence is not written yet is left
+        // for a later check.
+        const judging = judgeTouches(
+          entries,
+          sessionId,
+          yield* store.touches({ sessionId, workstreamId, turn })
+        )
+        const touched = longestUnjudged(entries, judging.touched)
         // A refused or replayed write may leave no uncovered decisions, and
-        // a person's review no approved decision to judge.
-        if (all.length === 0 && touched.length === 0) return
+        // a person's review no approved decision to judge: its touches are
+        // judged, with nothing in force to check.
+        if (all.length === 0 && touched.length === 0)
+          return yield* store.markJudged(sessionId, judging.resolved.map(touchKey))
         const decisions = all.slice(0, maxListLength)
         const stale = touched.slice(0, maxListLength)
         const reports = entries.filter(
@@ -293,6 +308,9 @@ export class Checker extends Context.Service<
             workstreamId,
             decisionIds: decisionIdsOf({ decisions }),
             staleIds: stale.map(({ decision }) => decision.id),
+            // Judged once its check is written, unless some were left out:
+            // then all are given again, the longest unjudged first.
+            touches: stale.length === touched.length ? judging.resolved.map(touchKey) : [],
             folder: reporting.checkout.path
           }
         })

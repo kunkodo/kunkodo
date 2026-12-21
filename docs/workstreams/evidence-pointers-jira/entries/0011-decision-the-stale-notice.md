@@ -38,34 +38,52 @@ with or without the checker:
 - **What is named** is read from the Coordinator as that prompt is handed to the
   agent, outside the session lock: for each workstream the touches belong to
   (the touched boundary's, wherever the session is now), its log, for the
-  touched decisions still approved there (0010), waiting at most 3 seconds for
-  all of them. A touch whose evidence is not written yet, or whose workstream
-  does not answer in time or fails, for any reason, a missing Coordinator token
-  included, **waits** for the prompt after, and so on: without the log no
-  decision can be named, and a notice that named none, or named some no longer
-  in force, would ask the agent to supersede what it cannot see or should not. A
-  touch of decisions no longer approved, or of a workstream that is gone, has
-  nothing to tell: it is marked told.
+  touched decisions still approved there (0010), each lookup with its own
+  deadline of 3 seconds, all at once: what answered is told, whatever the others
+  do. A touch whose evidence is not written yet, or whose workstream does not
+  answer in time or fails, for any reason, a missing Coordinator token included,
+  **waits** for the prompt after, and so on: without the log no decision can be
+  named, and a notice that named none, or named some no longer in force, would
+  ask the agent to supersede what it cannot see or should not. A touch of
+  decisions no longer approved, or of a workstream that is gone, has nothing to
+  tell: it is marked told.
 - **A cancel during that wait** settles the turn without handing the prompt to
   the agent, and keeps the touches for the next prompt.
 - **Given once.** The touches are marked told once the agent has confirmed that
   it got the prompt, as the restart notice is. A prompt the agent refused, or
   did not confirm in time, leaves them for the next one. They survive restarts
   until then.
-- **The format:** one instruction (if a turn changed what a decision records,
-  supersede it with a decision that says what holds now; if its choice still
-  holds, as after a refactor, nothing is needed), then one escaped
+- **Decisions of another workstream** than the session's current one, read with
+  the same deadline, are marked `outside="true"`. The Coordinator lets a session
+  write only in its own workstream and supersede only decisions there, so for
+  those the agent is told it cannot supersede them from this session and to say
+  so in its reply or in a report, naming the decision, so that the engineer or a
+  session in its workstream can supersede it. Without an answer on the session's
+  workstream nothing is marked, and the instruction covers both.
+- **The format:** one instruction (if a turn changed what a decision of this
+  session's workstream records, supersede it with a decision that says what
+  holds now; for one marked outside, say so instead; if its choice still holds,
+  as after a refactor, nothing is needed), then one escaped
   `<kunkodo-touched-decision>` element per decision, each once however many
-  turns touched it, with its `id`, `workstream`, the `turns` that touched it and
-  the `files` touched (at most 10, and a count of the rest) as attributes, and
-  its choice (at most 300 characters) as its body. At most 20 decisions in one
-  prompt; the rest are counted, with a pointer to `get_workstream`.
+  turns touched it, with its `id`, `workstream`, `outside` when it is, the
+  `turns` that touched it and the `files` touched (at most 10, and a count of
+  the rest) as attributes, and its choice (at most 300 characters) as its body.
+  At most 20 decisions in one prompt; the rest are counted, with a pointer to
+  `get_workstream`.
 - **It counts for nothing in trust.** It does not change the prompt's origin, so
   it is not an outside event: a decision written in that turn is not flagged,
   and no trust rule comes with it. It is not in the transcript: the engineer
   sees the stale status and the checker's verdict instead.
 
 ## Options rejected
+
+- **One deadline for all the lookups.** One workstream that did not answer held
+  back the notices of every other.
+- **Telling a session to supersede a decision of another workstream.** The
+  Coordinator refuses both ways of writing that decision; a report is a write
+  the session can make, and reaches the engineer.
+- **Leaving decisions of other workstreams out.** The turn did change what they
+  rest on; someone who can supersede them should hear of it.
 
 - **An event, or a prompt of its own.** 0003 rejected waking the session: a
   woken turn that touches the same files would be told again.
