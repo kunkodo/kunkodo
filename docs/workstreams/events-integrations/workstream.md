@@ -168,9 +168,11 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
   on every run on the Linux machine (four-of-four): more than the detached
   command is left after the turn. It fails the same way on epic 4's base
   (`be30fa9`), so it predates epic 5; earlier epics ran it on macOS with Codex
-  0.177.4. "Takes codex through a session, and through kill -9" failed once
-  ("the agent was not resumed") and passed on the rerun. Find which process is
-  left on Linux, and capture what the resume saw when it fails.
+  0.177.4. "Takes codex through a session, and through kill -9" is intermittent
+  there ("the agent was not resumed"): it failed in two of three full live runs
+  on this branch, and in two of three runs on epic 4's base, so it also predates
+  epic 5. Find which process is left on Linux, and capture what the resume saw
+  when it fails.
 
 ## Left to later epics
 
