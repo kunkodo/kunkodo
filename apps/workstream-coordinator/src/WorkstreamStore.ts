@@ -31,7 +31,8 @@ import {
   SessionId,
   SessionNotAttached,
   SessionNotChecker,
-  type StoreError,
+  StoreError,
+  TurnEvidenceExists,
   Workstream,
   WorkstreamId,
   WorkstreamNotFound
@@ -241,8 +242,10 @@ export class WorkstreamStore extends Context.Service<
     /**
      * The evidence of a turn of an ordinary session, written by the Agent
      * Manager in its name, to the workstream the session is in now (0002).
-     * Its turn is the session's, not after the stamp's, and its decisions
-     * are the session's in that workstream, written by that turn.
+     * Its turn is the session's, not after the stamp's, and has no other
+     * evidence; its decisions are every one the session wrote in that
+     * workstream in that turn, and its late ones the session's of earlier
+     * turns, which no evidence lists yet.
      */
     writeSessionEvidence(
       key: IdempotencyKey,
@@ -253,6 +256,7 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | NotSessionTurn
+      | TurnEvidenceExists
       | InvalidDecisionReference
       | IdempotencyKeyReused
       | StoreError
@@ -376,15 +380,70 @@ export class WorkstreamStore extends Context.Service<
       })
 
       // What a decision's status rests on (`deriveDecisionStates`), in log
-      // order; unread, so that the caller decides what a bad row means.
+      // order, each with the kind it was indexed as. A row that cannot be
+      // read fails the read.
       const findStatusEntries = SqlSchema.findAll({
         Request: WorkstreamId,
-        Result: Schema.Unknown,
+        Result: Schema.Struct({ id: EntryId, kind: Schema.String, entry: StoredEntry }),
+        execute: (workstreamId) =>
+          sql`
+            SELECT id, kind, entry_json AS entry FROM entries
+            WHERE workstream_id = ${workstreamId} AND kind IN ('decision', 'review', 'check')
+            ORDER BY cursor
+          `
+      })
+
+      // The decisions of a workstream and the session and turn each was
+      // written in. A row that cannot be read fails the read.
+      const findDecisionTurns = SqlSchema.findAll({
+        Request: WorkstreamId,
+        Result: Schema.Struct({
+          id: EntryId,
+          entry: Schema.fromJsonString(Schema.Struct({ session: Schema.optionalKey(EntrySession) }))
+        }),
         execute: (workstreamId) =>
           sql`
             SELECT id, entry_json AS entry FROM entries
-            WHERE workstream_id = ${workstreamId} AND kind IN ('decision', 'review', 'check')
+            WHERE workstream_id = ${workstreamId} AND kind = 'decision'
             ORDER BY cursor
+          `
+      })
+
+      const findTurnEvidence = SqlSchema.findOneOption({
+        Request: EntrySession,
+        Result: Schema.Struct({ entryId: EntryId }),
+        execute: ({ id, turn }) =>
+          sql`
+            SELECT entry_id AS "entryId" FROM evidence_turns
+            WHERE session_id = ${id} AND turn = ${turn}
+          `
+      })
+
+      const findEvidenced = SqlSchema.findAll({
+        Request: Schema.NonEmptyArray(EntryId),
+        Result: Schema.Struct({ decisionId: EntryId }),
+        execute: (decisionIds) =>
+          sql`
+            SELECT decision_id AS "decisionId" FROM evidenced_decisions
+            WHERE decision_id IN ${sql.in(decisionIds)}
+          `
+      })
+
+      const insertTurnEvidence = SqlSchema.void({
+        Request: Schema.Struct({ turn: EntrySession, entryId: EntryId }),
+        execute: ({ turn, entryId }) =>
+          sql`
+            INSERT INTO evidence_turns (session_id, turn, entry_id)
+            VALUES (${turn.id}, ${turn.turn}, ${entryId})
+          `
+      })
+
+      const insertEvidenced = SqlSchema.void({
+        Request: Schema.Struct({ decisionId: EntryId, entryId: EntryId }),
+        execute: ({ decisionId, entryId }) =>
+          sql`
+            INSERT INTO evidenced_decisions (decision_id, entry_id)
+            VALUES (${decisionId}, ${entryId})
           `
       })
 
@@ -610,13 +669,21 @@ export class WorkstreamStore extends Context.Service<
           workstreamId,
           verdicts.map(({ decisionId }) => decisionId)
         )
-        // Every entry a status rests on, read whole: one that cannot be read
-        // fails the write rather than being passed over, which could hide a
-        // dispute. Evidence and the other kinds are not read.
-        const rows = yield* findStatusEntries(workstreamId)
-        const entries = (yield* Schema.decodeUnknownEffect(Schema.Array(EntryRow))(rows)).map(
-          ({ entry }) => entry
-        )
+        // Every entry a status rests on, read whole: one that cannot be read,
+        // or whose body is not the kind it was written as, fails the write
+        // rather than being passed over, which could hide a dispute. Values
+        // open on read, such as a verdict a later version adds, are kept.
+        // Evidence and the other kinds are not read.
+        const entries: Array<Entry> = []
+        for (const { id, kind, entry } of yield* findStatusEntries(workstreamId)) {
+          if (entry.body.type !== kind) {
+            yield* Effect.logError(`Entry ${id}, written as a ${kind}, no longer reads as one`)
+            return yield* new StoreError({
+              message: "WorkstreamStore.WriteSessionCheck: an entry does not match its kind"
+            })
+          }
+          entries.push(entry)
+        }
         const states = deriveDecisionStates(entries)
         const written = new Map(entries.map((entry) => [entry.id, entry.session]))
         for (const { decisionId: entryId } of verdicts) {
@@ -663,20 +730,6 @@ export class WorkstreamStore extends Context.Service<
             }
           )
           yield* checkVerdicts(entry.workstreamId, checkedTurn, body.stale ?? [])
-        }
-        if (body.type === "evidence") {
-          const { turn: covered } = body
-          // The turn's own decisions, and late ones of an earlier turn (0007).
-          yield* checkReferences(entry.workstreamId, body.decisions, {
-            sessionId: covered.id,
-            takes: (turn) => turn === covered.turn,
-            problem: "outside_turn"
-          })
-          yield* checkReferences(entry.workstreamId, body.lateDecisions, {
-            sessionId: covered.id,
-            takes: (turn) => turn < covered.turn,
-            problem: "outside_turn"
-          })
         }
         const now = yield* Clock.currentTimeMillis
         const written: Entry = {
@@ -1003,6 +1056,48 @@ export class WorkstreamStore extends Context.Service<
         yield* requireSessionTurn(entry.session, entry.body.turn)
       })
 
+      // One evidence entry for a session's turn, and each decision in one at
+      // most, as the log has it now, in this write's transaction (0007).
+      const checkEvidence = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        body: EvidenceEntryInput
+      ) {
+        const { turn: covered } = body
+        const existing = yield* findTurnEvidence(covered)
+        if (Option.isSome(existing)) {
+          return yield* new TurnEvidenceExists({ turn: covered, entryId: existing.value.entryId })
+        }
+        // The turn's own decisions are of exactly that turn, and late ones of
+        // an earlier one.
+        yield* checkReferences(workstreamId, body.decisions, {
+          sessionId: covered.id,
+          takes: (turn) => turn === covered.turn,
+          problem: "outside_turn"
+        })
+        yield* checkReferences(workstreamId, body.lateDecisions, {
+          sessionId: covered.id,
+          takes: (turn) => turn < covered.turn,
+          problem: "outside_turn"
+        })
+        // And every one of the turn's: none is left without evidence.
+        const listed = new Set<EntryId>(body.decisions)
+        for (const { id, entry } of yield* findDecisionTurns(workstreamId)) {
+          if (entry.session?.id !== covered.id || entry.session.turn !== covered.turn) continue
+          if (!listed.has(id)) {
+            return yield* new InvalidDecisionReference({ entryId: id, problem: "unlisted" })
+          }
+        }
+        const [first, ...rest] = [...body.decisions, ...body.lateDecisions]
+        if (first === undefined) return
+        const [evidenced] = yield* findEvidenced([first, ...rest])
+        if (evidenced !== undefined) {
+          return yield* new InvalidDecisionReference({
+            entryId: evidenced.decisionId,
+            problem: "already_evidenced"
+          })
+        }
+      })
+
       const writeSessionEvidence = (key: IdempotencyKey, entry: SessionEntry<EvidenceEntryInput>) =>
         keyed(
           "WriteSessionEvidence",
@@ -1010,7 +1105,14 @@ export class WorkstreamStore extends Context.Service<
           { scope: { session: entry.session.id }, key },
           Effect.gen(function* () {
             yield* requireManagerWrite(entry)
-            return yield* appendEntry(authored(entry))
+            yield* checkEvidence(entry.workstreamId, entry.body)
+            const written = yield* appendEntry(authored(entry))
+            const entryId = written.entry.id
+            yield* insertTurnEvidence({ turn: entry.body.turn, entryId })
+            for (const decisionId of [...entry.body.decisions, ...entry.body.lateDecisions]) {
+              yield* insertEvidenced({ decisionId, entryId })
+            }
+            return written
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEvidence")))
 

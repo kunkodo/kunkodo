@@ -74,7 +74,7 @@ const largestEvidence = managerEntry({
   type: "evidence",
   turn: session,
   decisions: ids,
-  lateDecisions: [],
+  lateDecisions: ids.map((id) => EntryId.make(id.replace(/^01a27717/, "01a27718"))),
   project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
   commits: Array.from({ length: maxEvidenceCommits }, () => ({
     sha: "f".repeat(64),

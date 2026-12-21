@@ -471,6 +471,8 @@ const referenceProblems = {
   outside_checked_turn: "is outside the checked session or turn",
   not_before_checked_turn: "was written in or after the checked turn",
   outside_turn: "is outside the session or turn",
+  unlisted: "is a decision of the turn that the evidence leaves out",
+  already_evidenced: "is in another evidence entry already",
   not_approved: "is not an approved decision",
   stale: "is stale already"
 } as const

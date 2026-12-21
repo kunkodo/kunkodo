@@ -550,15 +550,16 @@ describe("Workstream schemas", () => {
       yield* assertRoundTrip(EvidenceEntryInput, { ...evidence, decisions: [] })
       yield* assertRoundTrip(EvidenceEntryInput, {
         ...evidence,
-        decisions: entryIds(0, 60),
-        lateDecisions: entryIds(60, 40)
+        decisions: entryIds(0, 100),
+        lateDecisions: entryIds(100, 100)
       })
       for (const body of [
         { ...evidence, decisions: [], lateDecisions: [] },
         { ...evidence, decisions: [otherId, otherId] },
         { ...evidence, lateDecisions: [otherId] },
-        // At most 100 in all: a boundary with more is written in parts.
-        { ...evidence, decisions: entryIds(0, 60), lateDecisions: entryIds(60, 41) },
+        // At most 100 in each list: a turn with more gets no evidence.
+        { ...evidence, decisions: entryIds(0, 101) },
+        { ...evidence, lateDecisions: entryIds(0, 101) },
         { ...evidence, turn: { id: sessionId, turn: 0 } },
         { ...evidence, project: "not-a-project" },
         { ...evidence, commits: [{ sha: "abc1234", subject: "Short sha" }] },

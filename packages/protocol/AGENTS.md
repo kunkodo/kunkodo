@@ -150,11 +150,12 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `PointerEntryInput`, `WriteSessionEvidence`, `WriteSessionPointer`) and read
   open. Every list and text of evidence is bounded so that the largest still
   fits one change (`ChangeLog.test.ts` in the Coordinator); what was left out
-  sets `cut`. Evidence names the turn's own decisions apart from late ones, at
-  most 100 in all; a boundary with more writes several. A pointer's item is read
-  from its target, as any link's is, so a writer may leave `forge` out. A check
-  may carry `stale` verdicts on approved decisions; an `upended` one makes the
-  decision `stale` in `deriveDecisionStates`, with the review reason `stale`,
-  and records a `decision_stale` event for its followers. A check from before
-  verdicts has no `stale`.
+  sets `cut`. Evidence names every decision of its turn apart from late ones, at
+  most 100 in each list; a turn has one evidence entry, and a decision is in one
+  at most. A pointer's item is read from its target, as any link's is, so a
+  writer may leave `forge` out. A check may carry `stale` verdicts on approved
+  decisions; an `upended` one makes the decision `stale` in
+  `deriveDecisionStates`, with the review reason `stale`, and records a
+  `decision_stale` event for its followers. A check from before verdicts has no
+  `stale`.
 - **Tests:** each schema round-trips through JSON.

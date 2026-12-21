@@ -15,6 +15,7 @@ import {
   SessionNotAttached,
   SessionNotChecker,
   SubscriptionNotFound,
+  TurnEvidenceExists,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
@@ -155,8 +156,10 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // The evidence of a turn of the session (evidence-pointers-jira 0002),
   // written by the Agent Manager in the session's name, `agent`: never by a
   // checker. Its turn is the session's own, not after the one it is written
-  // in, and its decisions are the session's, in that workstream, written by
-  // that turn.
+  // in. A turn has one evidence entry (`TurnEvidenceExists`): its
+  // `decisions` are every decision the session wrote in that workstream in
+  // that turn, and its `lateDecisions` the session's of earlier turns that no
+  // evidence lists yet (0007).
   Rpc.make("WriteSessionEvidence", {
     payload: { ...sessionWriteFields, entry: EvidenceEntryInput },
     success: Written,
@@ -165,6 +168,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       SessionNotAttached,
       NotSessionWorkstream,
       NotSessionTurn,
+      TurnEvidenceExists,
       InvalidDecisionReference,
       IdempotencyKeyReused,
       StoreError

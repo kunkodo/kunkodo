@@ -35,7 +35,7 @@ for (const [name, client] of dialects) {
           [2, "session_detachments"],
           [3, "checker_sessions"],
           [4, "events"],
-          [5, "linked_items"]
+          [5, "entry_indexes"]
         ])
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
@@ -48,7 +48,7 @@ for (const [name, client] of dialects) {
           { migration_id: 2, name: "session_detachments" },
           { migration_id: 3, name: "checker_sessions" },
           { migration_id: 4, name: "events" },
-          { migration_id: 5, name: "linked_items" }
+          { migration_id: 5, name: "entry_indexes" }
         ])
         const cursors = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -84,7 +84,7 @@ for (const [name, client] of dialects) {
           [2, "session_detachments"],
           [3, "checker_sessions"],
           [4, "events"],
-          [5, "linked_items"]
+          [5, "entry_indexes"]
         ])
         const rows = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -228,7 +228,7 @@ for (const [name, client] of dialects) {
 
     it.effect("keeps the items each earlier decision links, and polls no superseded one", () =>
       Effect.gen(function* () {
-        const { "0005_linked_items": _, ...before } = migrationSteps
+        const { "0005_entry_indexes": _, ...before } = migrationSteps
         yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
@@ -286,7 +286,7 @@ for (const [name, client] of dialects) {
           INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
           VALUES (${earlierId(6)}, ${workstreamId}, 'decision', 6, '{"broken":true}')
         `
-        assert.deepStrictEqual(yield* runMigrations, [[5, "linked_items"]])
+        assert.deepStrictEqual(yield* runMigrations, [[5, "entry_indexes"]])
 
         const stores = yield* Layer.build(StoresLive)
         const followed = yield* Effect.gen(function* () {

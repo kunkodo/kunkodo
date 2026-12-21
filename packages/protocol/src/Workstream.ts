@@ -463,9 +463,7 @@ const totalHunks = Schema.makeFilter(
     }
 )
 
-// At least one decision, each once, and at most `maxListLength` in all: a
-// boundary with more is written as several entries, each complete but for
-// its decisions (0007).
+// At least one decision, and each in one list only (0007).
 const evidenceDecisions = Schema.makeFilter(
   ({
     decisions,
@@ -476,8 +474,6 @@ const evidenceDecisions = Schema.makeFilter(
   }) => {
     const all = [...decisions, ...lateDecisions]
     if (all.length === 0) return { path: ["decisions"], issue: "Expected at least one decision" }
-    if (all.length > maxListLength)
-      return { path: ["decisions"], issue: `Expected at most ${maxListLength} decisions in all` }
     return new Set(all).size === all.length
       ? undefined
       : { path: ["lateDecisions"], issue: "Expected a decision in only one list" }
@@ -492,12 +488,17 @@ const evidence = <Status extends Schema.Top, Result extends Schema.Top>(
     type: Schema.Literal("evidence"),
     /** The turn it covers: the session's, as the entry's `session` names it. */
     turn: EntrySession,
-    /** The decisions the session wrote in that turn that it is evidence for. */
+    /**
+     * Every decision the session wrote in that workstream in that turn: the
+     * Coordinator takes nothing less and nothing more, and one evidence entry
+     * per turn. A turn with more than the list holds gets none.
+     */
     decisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
     /**
      * Decisions the session wrote in an earlier turn, after that turn's
-     * boundary was captured (decision-review 0028): this boundary is their
-     * evidence, and says so.
+     * boundary was captured (decision-review 0028), that no evidence lists
+     * yet: this boundary is their evidence, and says so. A decision is in one
+     * evidence entry at most, ever.
      */
     lateDecisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
     /**
