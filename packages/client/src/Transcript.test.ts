@@ -400,8 +400,35 @@ describe("waiting prompts", () => {
     }
   })
 
+  it("removes only the prompts a cancel dropped, keeping the events waiting", () => {
+    const dispute: AgentEvent = {
+      type: "decision_disputed",
+      decisionId: EntryId.make("01a28002-0000-7000-8000-000000000001"),
+      workstreamId: WorkstreamId.make("01a28002-0000-7000-8000-000000000002"),
+      author: { type: "person", name: "Engineer" },
+      reason: "Reconsider"
+    }
+    const firstId = "event-1" as typeof userId
+    const secondId = "event-2" as typeof userId
+    const queued = (id: typeof userId): SessionUpdate => ({
+      ...user,
+      messageId: id,
+      origin: { type: "event", event: dispute }
+    })
+    const first = queued(firstId)
+    const second = queued(secondId)
+    const dropped = droppedPromptsNotice([userId])
+    const live = fold(first, second, user, dropped)
+    assert.deepEqual(live.status.waitingPrompts, [firstId, secondId])
+    // From a checkpoint taken before the cancel, the log replayed after it.
+    const before = fold(first, second, user)
+    const restored = Transcript.from(before.checkpoint(), before.entries())
+    restored.apply(event(4, dropped))
+    assert.deepEqual(restored.status.waitingPrompts, [firstId, secondId])
+  })
+
   it("clears waiting entries when a cancel drops the queue", () => {
-    const log = fold(user, droppedPromptsNotice(1))
+    const log = fold(user, droppedPromptsNotice([userId]))
     assert.deepEqual(log.status.waitingPrompts, [])
     assert.deepEqual(
       log.entries().map((entry) => entry.type),

@@ -10,7 +10,7 @@ import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { permission, question, stamp } from "../test/chatFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
-import { type FakeCoordinatorOptions, loseRequests } from "../test/fakeCoordinator.ts"
+import { type FakeCoordinatorOptions, loseRequests, workstreamId } from "../test/fakeCoordinator.ts"
 import {
   commitRead,
   giteaIssueRead,
@@ -417,6 +417,53 @@ PermissionAndQueuedPrompt.test(
     await expect(await canvas.findByText("Confirmed", { exact: true })).toBeVisible()
   }
 )
+
+const queuedEventId = "queued-event" as UserMessageId
+const queuedEvent = {
+  ...stamp("queued-event", 2),
+  type: "event",
+  messageId: queuedEventId,
+  event: {
+    type: "decision_disputed",
+    workstreamId: workstreamId(1),
+    decisionId: entryId(2),
+    author: { type: "person", name: "Engineer" },
+    reason: "Status belongs in the log."
+  }
+} as const
+
+/**
+ * A running session with only an event waiting behind the turn, as after a
+ * cancel dropped the engineer's prompts: a cancel has none to drop, and
+ * closing drops the event.
+ */
+export const QueuedEventOnly = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        sessions: [session(1, { title: "Event review", headCursor: 2, state: "running" })]
+      }),
+      chats: () => {
+        const status = { plans: {}, waitingPrompts: [queuedEventId] }
+        const fake = fakeChat([queuedEvent], status)
+        fake.setProgress({ status: "live", position: { cursor: 2, inFlight: [], status } })
+        return { [sessionId(1)]: fake }
+      }
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas, userEvent }) {
+    await canvas.findByRole("heading", { name: "Event review" })
+    await waitFor(() => expect(canvas.getByRole("button", { name: "Cancel turn" })).toBeVisible())
+    await expect(
+      canvas.queryByRole("button", { name: "Cancel turn and drop waiting prompts" })
+    ).toBeNull()
+    await userEvent.click(canvas.getByRole("button", { name: "Close session" }))
+    await expect(canvas.getByRole("form", { name: "Close session" })).toHaveTextContent(
+      "The waiting prompt will be dropped."
+    )
+  }
+})
 
 /**
  * A session's parts as the page lays them out, in a page of 700 by 440: what

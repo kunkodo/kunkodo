@@ -309,13 +309,25 @@ for (const kind of ["claude", "codex"] as const) {
         const { id } = yield* newSession({ agent: kind })
         const runner = yield* startTurn(id)
         const sent = yield* manager.sendEvent(id, decision, "queued-event")
-        yield* manager.prompt(id, text("waiting engineer prompt"))
+        const prompt = yield* manager.prompt(id, text("waiting engineer prompt"))
+        const another = yield* manager.sendEvent(id, decision, "another-event")
         yield* manager.cancel(id)
+        yield* runner.nextTurn
+        runner.emit(ended)
+        yield* runner.nextTurn
         yield* quiet
         assert.deepStrictEqual(
           runner.turns.slice(1).map(({ messageId }) => messageId),
-          [sent.messageId]
+          [sent.messageId, another.messageId]
         )
+        // The notice names the prompt it dropped, so a client keeps the events.
+        const { updates } = yield* manager.readUpdates(id, { limit: 100 })
+        const notices = updates.flatMap(({ update }) =>
+          update.sessionUpdate === "notice" && update.droppedMessageIds !== undefined
+            ? [update.droppedMessageIds]
+            : []
+        )
+        assert.deepStrictEqual(notices, [[prompt.messageId]])
       }).pipe(Effect.provide(managerAt(dataDir, undefined, undefined, kind)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer))
   )

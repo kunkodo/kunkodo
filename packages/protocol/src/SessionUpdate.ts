@@ -146,7 +146,11 @@ const KnownUpdate = Schema.Union([
     sessionUpdate: Schema.Literal("notice"),
     severity: openEnum(["info", "warning", "error"]),
     title: Schema.NonEmptyString,
-    description: Schema.optionalKey(Schema.String)
+    description: Schema.optionalKey(Schema.String),
+    // On a notice that waiting prompts were dropped: which, in the order they
+    // were sent. Events can stay waiting behind them. A notice from before
+    // events were queued has none: it dropped every waiting prompt.
+    droppedMessageIds: Schema.optionalKey(Schema.Array(UserMessageId))
   })
 ])
 

@@ -222,20 +222,21 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     return envelope
   })
 
-  /** Drops matching undispatched prompts, and logs a notice saying how many. */
+  /** Drops matching undispatched prompts, and logs a notice naming them. */
   const dropPrompts = Effect.fnUntraced(function* (
     sessionId: SessionId,
     at: number,
     includeEvents = true
   ) {
     const rows = yield* dropWaiting({ sessionId, at, includeEvents })
+    // RETURNING promises no order.
+    const droppedPrompts = rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId)
     const dropped: DroppedPrompts = {
-      // RETURNING promises no order.
-      droppedPrompts: rows.toSorted((a, b) => a.cursor - b.cursor).map((row) => row.messageId),
+      droppedPrompts,
       envelopes:
         rows.length === 0
           ? []
-          : [yield* appendExisting(sessionId, droppedPromptsNotice(rows.length), at)]
+          : [yield* appendExisting(sessionId, droppedPromptsNotice(droppedPrompts), at)]
     }
     return dropped
   })

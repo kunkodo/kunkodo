@@ -360,7 +360,8 @@ layer(TestStores, { buildPerTest: true })("SessionStore", (it) => {
             {
               sessionUpdate: "notice",
               severity: "info",
-              title: "2 waiting prompts were dropped"
+              title: "2 waiting prompts were dropped",
+              droppedMessageIds: [first, second]
             }
           ],
           [4, { sessionUpdate: "session_info_update", closedAt: 0 }]
