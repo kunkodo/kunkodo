@@ -1,7 +1,6 @@
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
-  AgentEvent,
   type EnablementId,
   type EventEnvelope,
   type IdempotencyKey,
@@ -13,30 +12,16 @@ import {
   StoreError
 } from "@kunkodo/protocol"
 import { DataWorkflow, DataWorkflowLayer, OutsideWrites, WorkflowEngine } from "@kunkodo/workflow"
-import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
-import { triggerText } from "./AgentEvents.ts"
+import { Clock, Context, Effect, Layer, Option, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
 import { hasOwnWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
-import { WorkflowStore } from "./WorkflowStore.ts"
+import { shownRun, WorkflowStore } from "./WorkflowStore.ts"
 
 const retryDelay = 1000
 const maxRetryDelay = 30_000
 const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
-
-// Event input is durable. Preserve its shape and bound all strings, including
-// open enum values from a Coordinator with newer event metadata.
-const boundTriggerText = (value: Schema.Json): Schema.Json => {
-  if (typeof value === "string") return triggerText(value)
-  if (Array.isArray(value)) return value.map(boundTriggerText)
-  if (value !== null && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, nested]) => [key, boundTriggerText(nested)])
-    )
-  return value
-}
-const readTriggerEvent = Schema.decodeUnknownEffect(AgentEvent)
 
 const make = Effect.gen(function* () {
   const engine = yield* WorkflowEngine.Engine
@@ -133,7 +118,7 @@ const make = Effect.gen(function* () {
         yield* store.finishCancel(runId)
       })
     )
-    return (yield* store.byId(runId)).value
+    return shownRun((yield* store.byId(runId)).value)
   })
 
   const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* ({
@@ -172,12 +157,7 @@ const make = Effect.gen(function* () {
     if (yield* origins.ownWrite(record, value.workflowId))
       return { type: "undelivered", reason: "own_write" }
 
-    const triggerEvent = yield* readTriggerEvent(boundTriggerText(event)).pipe(
-      Effect.mapError(
-        () => new StoreError({ message: "The workflow event could not be saved as a trigger." })
-      )
-    )
-    yield* reserve(found.value, runId, { type: "event", event: triggerEvent })
+    yield* reserve(found.value, runId, { type: "event", event })
     yield* submit(runId)
     return { type: "delivered" }
   })

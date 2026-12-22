@@ -139,9 +139,9 @@ describe("a definition as it is shown", () => {
     const json = JSON.stringify(later)
     const cut = { id: "pause", type: "wait", cut: json.slice(0, 200), length: json.length }
     assert.deepStrictEqual<unknown>(showStep({}, later), { step: cut })
-    assert.deepStrictEqual(showDefinition({}, { trigger: later, steps: [later] }).definition, {
-      trigger: cut,
-      steps: [cut]
+    assert.deepStrictEqual(showDefinition({}, { trigger: later, steps: [later] }), {
+      whole: false,
+      outline: { trigger: cut, stepCount: 1, shownSteps: [{ index: 0, step: cut }] }
     })
   })
 

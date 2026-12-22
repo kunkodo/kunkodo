@@ -439,6 +439,12 @@ const WriteWorkflow = Tool.make("write_workflow", {
         description:
           "Leave it out for a new workflow. For a new version of one: its id and the version you changed, its latest, as get_workflow gives them."
       })
+    ),
+    retry: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Only to repeat a call whose save was not confirmed: the `retry` its answer gave, with everything else as it was."
+      })
     )
   }),
   success: Schema.Struct({
@@ -456,7 +462,7 @@ const WriteWorkflow = Tool.make("write_workflow", {
 const GetWorkflow = Tool.make("get_workflow", {
   ...common(),
   description:
-    "Reads one workflow of Kunkodo's library, by `id` or by `name`: a version's definition, with who wrote it and when, and the workflow's latest version. With `whole` true the definition is all there, as write_workflow takes it. A long one comes as an outline instead: a long text is { cut, length }, its start and its length, and `nextStep`, when there is one, is where to go on with `fromStep`. Before you change an outlined workflow, read in full each step that has a cut text, with `step`: its long text comes in parts, the next `from` its `next`. A definition with a cut text in it cannot be saved.",
+    "Reads one workflow of Kunkodo's library, by `id` or by `name`: a version's definition, with who wrote it and when, and the workflow's latest version. With `whole` true `definition` is all there, as write_workflow takes it. A long one comes as an `outline` instead, which cannot be saved: a long text in it is { cut, length }, its start and its length, and `nextStep`, when there is one, is where to go on with `fromStep`. To change an outlined workflow, put its definition together from all of its steps: read each that has a cut text in full with `step`, whose long text comes in parts, the next `from` its `next`.",
   parameters: Schema.Struct({
     id: Schema.optionalKey(WorkflowId.annotate({ description: "The workflow's id." })),
     name: Schema.optionalKey(
@@ -490,6 +496,7 @@ const GetWorkflow = Tool.make("get_workflow", {
     }),
     whole: Schema.optionalKey(Schema.Boolean),
     definition: Schema.optionalKey(Schema.JsonObject),
+    outline: Schema.optionalKey(Schema.JsonObject),
     nextStep: Schema.optionalKey(Schema.Natural),
     step: Schema.optionalKey(Schema.Json),
     text: Schema.optionalKey(
@@ -586,6 +593,12 @@ const canonical = (value: unknown): string =>
           .map(([key, field]) => `${JSON.stringify(key)}:${canonical(field)}`)
           .join(",")}}`
       : JSON.stringify(value)
+
+const digestOf = (input: unknown) =>
+  createHash("sha256").update(canonical(input)).digest("hex").slice(0, 16)
+
+/** A call of `write_workflow` to repeat: its own id, and a digest of what it sent. */
+const retryId = /^[0-9a-f-]{36}\.[0-9a-f]{16}$/
 
 /**
  * The Coordinator's key for a write (0018, 0028). The agent's own, apart from
@@ -714,7 +727,7 @@ const explain =
         return told(refusedDefinition(error.problems))
       case "WorkflowNameTaken":
         return told(
-          `Nothing was saved: the workflow ${error.workflowId} has the name ${JSON.stringify(error.workflowName)} already. Read it with get_workflow: if it is the one you meant, from a call whose answer was lost, it is saved; if it is the one to change, give \`basedOn\`. Otherwise choose another name.`
+          `Nothing was saved: the workflow ${error.workflowId} has the name ${JSON.stringify(error.workflowName)} already. If that is the one to change, read it with get_workflow and give \`basedOn\`. Otherwise choose another name.`
         )
       case "WorkflowNotFound":
         return told(
@@ -947,10 +960,20 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const { turn, unvouchedEvent } = yield* tokens.decisionTurn(sessionId)
             if (turn === 0)
               return yield* fail("This session has had no prompt yet, so nothing is written.")
-            // A key of its own for each call: whatever the agent asks for again
-            // is a new save, which a taken name or a newer version refuses, so
-            // a repeat after a lost answer writes nothing twice (0014).
-            const call = yield* ids.callId
+            // A key of its own for each call, since asking for the same again can
+            // be meant (0014). Only a save that was not confirmed is repeated
+            // under its key, which `retry` names, with what was first sent.
+            const sent = digestOf({ definition, basedOn })
+            const { retry } = input
+            if (retry !== undefined && !retryId.test(retry))
+              return yield* fail(
+                "Nothing was saved: `retry` is not one that an unconfirmed save gave. Leave it out for a new save."
+              )
+            if (retry !== undefined && !retry.endsWith(`.${sent}`))
+              return yield* fail(
+                "Nothing was saved: this is not what the call that `retry` names sent. Repeat that call with the same name, definition and `basedOn`, or leave `retry` out for a new save."
+              )
+            const call = retry ?? `${yield* ids.callId}.${sent}`
             const { workflow, version } = yield* coordinator
               .manager((client) =>
                 client.WriteWorkflowVersion({
@@ -968,7 +991,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                   fail(
                     basedOn !== undefined && basedOn.version > latestVersion
                       ? `Nothing was saved: the workflow ${workflowId} has no version ${basedOn.version}. Its latest is ${latestVersion}. Read that version again with get_workflow, make your change to its definition, and save it with \`basedOn\` naming version ${latestVersion}.`
-                      : `Nothing was saved: the workflow ${workflowId} has a newer version, ${latestVersion}, whose changes yours would drop. Read that version with get_workflow: if it is the change you meant, from a call whose answer was lost, it is saved. Otherwise make your change to its definition and save it with \`basedOn\` naming version ${latestVersion}.`
+                      : `Nothing was saved: the workflow ${workflowId} has a newer version, ${latestVersion}, whose changes yours would drop. Read that version with get_workflow, make your change to its definition and save it with \`basedOn\` naming version ${latestVersion}.`
                   )
                 ),
                 Effect.catchTag(
@@ -976,7 +999,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                   (error): Effect.Effect<never, ToolFailure> =>
                     error.step === "unconfirmed"
                       ? fail(
-                          "The Workstream Coordinator did not confirm the save, which may have been made. Read the workflow by its name with get_workflow to see. If it is not there, call write_workflow again: nothing is saved twice."
+                          `The Workstream Coordinator did not confirm the save, which may have been made. Call write_workflow again with the same name, definition and \`basedOn\`, and with \`retry\`: ${JSON.stringify(call)}. It is then saved once. Without \`retry\` it would be another save.`
                         )
                       : Effect.fail(error)
                 )

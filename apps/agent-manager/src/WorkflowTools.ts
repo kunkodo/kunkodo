@@ -208,7 +208,9 @@ export interface WrittenDefinition {
  * What `get_workflow` shows of a definition beside `head`, which it always
  * gives: all of it where that fits, ready to be sent back. Otherwise an outline
  * of the steps from `fromStep` on, as many as fit, each long text cut to its
- * start and its length; `nextStep` is where the rest begins.
+ * start and its length; `nextStep` is where the rest begins. An outline is not
+ * of a definition's shape, whatever it has room for: sent back as one, it
+ * would drop the steps it leaves out.
  */
 export const showDefinition = (
   head: Schema.JsonObject,
@@ -217,10 +219,16 @@ export const showDefinition = (
 ) => {
   const whole = { whole: true, definition: { trigger, steps } }
   if (fromStep === 0 && fits({ ...head, ...whole })) return whole
-  const rest = steps.slice(fromStep).map(outlinePart)
+  const rest = steps
+    .slice(fromStep)
+    .map((step, index) => ({ index: fromStep + index, step: outlinePart(step) }))
   const page = (count: number) => ({
     whole: false,
-    definition: { trigger: outlinePart(trigger), steps: rest.slice(0, count) },
+    outline: {
+      trigger: outlinePart(trigger),
+      stepCount: steps.length,
+      shownSteps: rest.slice(0, count)
+    },
     ...(count < rest.length ? { nextStep: fromStep + count } : {})
   })
   let count = rest.length

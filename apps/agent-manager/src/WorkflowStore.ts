@@ -46,6 +46,30 @@ export const WorkflowWait = Schema.Struct({
 export type WorkflowWait = typeof WorkflowWait.Type
 const WaitJson = Schema.fromJsonString(WorkflowWait)
 const StepRow = Schema.Struct({ value: StepJson, wait: Schema.NullOr(WaitJson) })
+// What clients are shown of a run is bounded: a feed page has 100 of them.
+const maxShownText = 2048
+const shorten = (value: unknown): unknown => {
+  if (typeof value === "string")
+    return (
+      value.length > maxShownText ? `${value.slice(0, maxShownText - 1)}…` : value
+    ).toWellFormed()
+  if (Array.isArray(value)) return value.map(shorten)
+  return typeof value === "object" && value !== null
+    ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, shorten(field)]))
+    : value
+}
+
+/**
+ * A run as clients are shown it: each text of what started it cut to 2,048
+ * UTF-16 units (workflows 0011). The run itself keeps the whole of it, which
+ * its agents are told.
+ */
+export const shownRun = (run: WorkflowRunWrite): WorkflowRunWrite => ({
+  ...run,
+  // Of the same shape: only texts in it are shorter.
+  trigger: shorten(run.trigger) as WorkflowRunWrite["trigger"]
+})
+
 const settling = "This workflow run has ended or is being cancelled."
 
 const make = Effect.gen(function* () {
@@ -163,7 +187,7 @@ const make = Effect.gen(function* () {
       const value = yield* Schema.encodeEffect(RunJson)(run)
       const pinned = yield* Schema.encodeEffect(DefinitionJson)(definition)
       yield* sql`INSERT INTO workflow_runs (id, value, definition) VALUES (${run.runId}, ${value}, ${pinned})`
-      yield* publish({ type: "run", run })
+      yield* publish({ type: "run", run: shownRun(run) })
       return {
         id: run.runId,
         value: run,
@@ -307,7 +331,7 @@ const make = Effect.gen(function* () {
       const row = yield* byId(runId)
       const steps = yield* readSteps({ runId, afterCursor })
       return {
-        run: row.value,
+        run: shownRun(row.value),
         steps: steps.map(({ value }) => value),
         cursor: steps.at(-1)?.cursor ?? afterCursor
       }
@@ -357,7 +381,10 @@ const make = Effect.gen(function* () {
     pending: pending().pipe(Effect.catchTags(storeFailures("WorkflowStore.pending"))),
     waiting: waiting().pipe(Effect.catchTags(storeFailures("WorkflowStore.waiting"))),
     list: (cursor: number) =>
-      list(cursor).pipe(Effect.catchTags(storeFailures("WorkflowStore.list"))),
+      list(cursor).pipe(
+        Effect.map((rows) => rows.map((row) => ({ ...row, value: shownRun(row.value) }))),
+        Effect.catchTags(storeFailures("WorkflowStore.list"))
+      ),
     wake,
     projection: RunProjection.of({ startStep, endStep, endRun })
   }

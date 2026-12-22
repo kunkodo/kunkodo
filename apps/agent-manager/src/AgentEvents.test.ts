@@ -9,7 +9,7 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
-import { eventPrompt, triggerPrompt, triggerText } from "./AgentEvents.ts"
+import { eventPrompt, triggerPrompt } from "./AgentEvents.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -85,18 +85,6 @@ describe("An event's element", () => {
       told({ type: "manual" }),
       `<kunkodo-event kind="manual" workstream="${workstreamId}">\n\nThe engineer started this run by hand.\n\n</kunkodo-event>`
     )
-  })
-
-  it("says when a run kept only the start of its author's words", () => {
-    const told = (reason: string) =>
-      triggerPrompt({
-        trigger: { type: "event", event: { ...disputed, reason: triggerText(reason) } },
-        workstreamId
-      })
-    assert.notInclude(told("a".repeat(2048)), "cut=")
-    const cut = told("a".repeat(2049))
-    assert.include(cut, `workstream="${workstreamId}" cut="true"`)
-    assert.include(cut, `\n\n${"a".repeat(2047)}…\n\n`)
   })
 
   it("renders each forge change with its address and trust and escapes the entire comment", () => {

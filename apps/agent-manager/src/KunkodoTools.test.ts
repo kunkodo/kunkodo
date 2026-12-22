@@ -1596,20 +1596,17 @@ describe("Kunkodo's workflow tools", () => {
     })
   )
 
-  it.effect("save again what is asked for again, and nothing twice", () =>
+  it.effect("save what is asked for again, where the name and the version allow it", () =>
     Effect.gen(function* () {
       const { workflows, versions, handlers } = library()
       const mcp = yield* client(handlers)
       yield* mcp.callTool(named("Review decisions"))
-      // As after an answer that was lost: refused, and it says why that may be.
-      const repeated = yield* mcp.callTool(named("Review decisions"))
-      assert.isTrue(repeated.isError)
-      assert.include(textOf(repeated), "from a call whose answer was lost, it is saved")
+      assert.include(textOf(yield* mcp.callTool(named("Review decisions"))), "already")
       const renamed = named("Check decisions", {
         basedOn: { workflowId: workflowId(1), version: 1 }
       })
       yield* mcp.callTool(renamed)
-      assert.include(textOf(yield* mcp.callTool(renamed)), "it is saved")
+      assert.include(textOf(yield* mcp.callTool(renamed)), "a newer version, 2")
       assert.lengthOf(versions, 2)
       // The name is free now, so the first call again is another workflow.
       const again = yield* mcp.callTool(named("Review decisions"))
@@ -1622,15 +1619,56 @@ describe("Kunkodo's workflow tools", () => {
     })
   )
 
-  it.effect("say how to look when the Coordinator did not confirm a save", () =>
+  it.effect("repeat a save that was not confirmed under its own key, whatever came between", () =>
     Effect.gen(function* () {
+      const { workflows, versions, handlers } = library()
+      const save = handlers.WriteWorkflowVersion!
+      let losing = true
+      // It commits, and its answer is lost.
       const mcp = yield* client({
-        WriteWorkflowVersion: () =>
-          Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }) as never)
+        ...handlers,
+        WriteWorkflowVersion: (...call) =>
+          Effect.tap(save(...call) as ReturnType<typeof save> & Effect.Effect<any, any>, () =>
+            losing
+              ? Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }) as never)
+              : Effect.void
+          )
       })
-      const lost = yield* mcp.callTool(named("Lost"))
+      const first = named("Review decisions")
+      const retryOf = (answer: Parameters<typeof textOf>[0]) =>
+        /`retry`: "([^"]+)"/.exec(textOf(answer))?.[1]
+      const lost = yield* mcp.callTool(first)
       assert.isTrue(lost.isError)
-      assert.include(textOf(lost), "Read the workflow by its name with get_workflow")
+      const retry = retryOf(lost)
+      assert.isDefined(retry)
+      // Lost again, it is still the same call.
+      const twice = yield* mcp.callTool(named("Review decisions", { retry }))
+      assert.strictEqual(retryOf(twice), retry)
+      losing = false
+
+      // Another session renames it, so its name would not stop a second one.
+      const elsewhere = yield* client(handlers)
+      const renamed = yield* elsewhere.callTool(
+        named("Check decisions", { basedOn: { workflowId: workflowId(1), version: 1 } })
+      )
+      assert.isFalse(renamed.isError)
+
+      for (const [change, said] of [
+        [{ retry, definition: { ...exampleDefinition, trigger: { type: "manual" } } }, "not what"],
+        [{ retry, basedOn: { workflowId: workflowId(1), version: 2 } }, "not what"],
+        [{ retry: "again" }, "not one that an unconfirmed save gave"]
+      ] as const) {
+        const refused = yield* mcp.callTool(named("Review decisions", change))
+        assert.isTrue(refused.isError)
+        assert.include(textOf(refused), said)
+      }
+      assert.include(textOf(yield* mcp.callTool(named("Another", { retry }))), "not what")
+
+      const repeated = yield* mcp.callTool(named("Review decisions", { retry }))
+      assert.isFalse(repeated.isError)
+      assert.deepInclude(repeated.structuredContent, { workflowId: workflowId(1), version: 1 })
+      assert.lengthOf(workflows, 1)
+      assert.lengthOf(versions, 2)
     })
   )
 
@@ -1700,7 +1738,12 @@ describe("Kunkodo's workflow tools", () => {
       do {
         const page: any = yield* read(fromStep === undefined ? {} : { fromStep })
         assert.isFalse(page.whole)
-        outlined.push(...page.definition.steps)
+        assert.notProperty(page, "definition")
+        assert.strictEqual(page.outline.stepCount, steps.length)
+        for (const { index, step } of page.outline.shownSteps) {
+          assert.strictEqual(index, outlined.length)
+          outlined.push(step)
+        }
         fromStep = page.nextStep
       } while (fromStep !== undefined)
       assert.deepStrictEqual(
@@ -1738,6 +1781,35 @@ describe("Kunkodo's workflow tools", () => {
         })
       )
       assert.include(textOf(back), "steps[0].prompt: Expected string")
+    })
+  )
+
+  it.effect("never take an outline for a definition, even one with nothing cut in it", () =>
+    Effect.gen(function* () {
+      const { versions, handlers } = library()
+      const mcp = yield* client(handlers)
+      const steps = Array.from({ length: 50 }, (_, n) => ({
+        ...exampleDefinition.steps[0]!,
+        id: `step_${n}`,
+        prompt: "p".repeat(200)
+      }))
+      yield* mcp.callTool(
+        named("Long", { definition: { trigger: exampleDefinition.trigger, steps } })
+      )
+      const read = yield* mcp.callTool({ name: "get_workflow", arguments: { name: "Long" } })
+      const answer = read.structuredContent as any
+      assert.isFalse(answer.whole)
+      assert.isAbove(answer.nextStep, 0)
+      const back = yield* mcp.callTool(
+        named("Long", {
+          definition: answer.definition ?? answer.outline,
+          basedOn: { workflowId: workflowId(1), version: 1 }
+        })
+      )
+      assert.isTrue(back.isError)
+      assert.include(textOf(back), "steps is missing")
+      assert.lengthOf(versions, 1)
+      assert.isUndefined(answer.definition)
     })
   )
 

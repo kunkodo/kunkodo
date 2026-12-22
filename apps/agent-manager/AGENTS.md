@@ -275,7 +275,8 @@ its client (client decision 0002). Settings come from `Config`
     error. The Coordinator reads the definition; only a step's mode is checked
     here, against the driver's `modes`. `Tool.Strict` refuses a misspelled
     parameter, which would otherwise be dropped. Each `write_workflow` call has
-    a key of its own: the name and the version refuse a repeat.
+    a key of its own, and an unconfirmed one answers with a `retry` that names
+    it. An outline never has a definition's shape: it would replace the whole.
   - Keep a tool's description under 4,096 characters, where Claude Code cuts it.
     Codex cuts the middle out of an answer over 12,000 bytes: the workflow tools
     stay under `maxAnswerBytes`, with a page, an outline or a part of a text.
@@ -389,8 +390,9 @@ its client (client decision 0002). Settings come from `Config`
     turn that wrote decisions reserves its runs in the transaction that ends it
     (`SessionLog.ts`).
   - `WorkflowStore`: the runs and steps that clients see, written by the steps,
-    and their feed. Never read the engine's `kunkodo_workflow_*` tables, and
-    never delete from them.
+    and their feed. A run keeps the whole of what started it; clients get
+    `shownRun`, with its texts cut. Never read the engine's `kunkodo_workflow_*`
+    tables, and never delete from them.
   - `WorkflowAgentSteps`: an agent step's session and prompt, keyed by the step
     and its iteration so that a replay sends nothing twice, and its result, from
     the turn of that very prompt. The first prompt of a session that a run makes
