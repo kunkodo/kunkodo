@@ -320,12 +320,3 @@ export const forgeItemOf = (
   const recognised = forgeItem(target, sites)
   return recognised?.kind === kind ? recognised.forge : undefined
 }
-
-/** The Coordinator polls this address for all aliases of a linked item. */
-export const canonicalItemUrl = (url: string): string => {
-  const { host, pathname } = new URL(url)
-  const at = integrationKeyOfHost(host)?.host ?? host
-  // A Jira issue's path is `/browse/KEY-N`; a forge item's has four parts.
-  const isForge = pathname.split("/").length > 3
-  return `https://${at}${isForge ? pathname.toLowerCase() : pathname}`
-}

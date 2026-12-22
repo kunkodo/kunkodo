@@ -87,6 +87,32 @@ describe("A workflow's definition", () => {
     })
   )
 
+  it.effect("reads an end target and keeps other branch targets open on the wire", () =>
+    Effect.gen(function* () {
+      const end = branch("skip", "a", "ignored", { goto: { type: "end" } })
+      const flow = manual(agent("a"), end, agent("end", { session: "continue" }))
+      const admitted = yield* readWorkflowDefinition(flow)
+      assert.deepStrictEqual(admitted, flow)
+      yield* assertRoundTrip(WorkflowDefinition, admitted)
+      assert.isNotEmpty(
+        yield* problemsOf(
+          manual(agent("a"), {
+            ...end,
+            goto: { type: "end", extra: true }
+          })
+        )
+      )
+      const future = { ...end, goto: { type: "return", value: 1 } }
+      const read = yield* Schema.decodeUnknownEffect(WorkflowDefinition)(manual(agent("a"), future))
+      const target = read.steps[1]
+      assert.deepStrictEqual(target?.type === "branch" && target.goto, {
+        type: "unknown",
+        raw: future.goto
+      })
+      assert.isNotEmpty(yield* problemsOf(manual(agent("a"), future)))
+    })
+  )
+
   it.effect("says where a field is missing, wrong or unknown, all at once", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(

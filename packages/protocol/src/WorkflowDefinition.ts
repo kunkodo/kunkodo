@@ -48,6 +48,10 @@ const tagged = <Type extends string, Fields extends Schema.Struct.Fields>(
   fields: Fields
 ) => Schema.Struct({ type: Schema.Literal(type), ...fields })
 
+/** An end target is distinct from a step whose id happens to be "end". */
+const EndBranchTarget = tagged("end", {})
+export const WorkflowBranchTarget = Schema.Union([WorkflowStepId, EndBranchTarget])
+
 // As it is read.
 
 const ReadTrigger = Schema.Union([
@@ -101,7 +105,7 @@ const ReadStep = Schema.Union([
       field: Schema.String,
       equals: Schema.Json
     }),
-    goto: Schema.String,
+    goto: Schema.Union([Schema.String, EndBranchTarget, unknownType(["end"])]),
     cap: Schema.optionalKey(Schema.Int)
   })
 ])
@@ -206,8 +210,8 @@ const WriteStep = tagged("write", {
 })
 
 /**
- * Goes to the step named when a field of an earlier step's result is the
- * literal, and on to the next step otherwise. `cap` is how many times a run
+ * Goes to the target step or ends the run when an earlier result matches,
+ * and goes on to the next step otherwise. `cap` is how many times a run
  * may take it, required to go back; taking it once more fails the run (0003).
  */
 const BranchStep = tagged("branch", {
@@ -217,7 +221,7 @@ const BranchStep = tagged("branch", {
     field: text(100),
     equals: text(maxWorkflowLiteralLength)
   }),
-  goto: WorkflowStepId,
+  goto: WorkflowBranchTarget,
   cap: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxBranchCap })))
 })
 
@@ -317,7 +321,8 @@ const arrivals = (
       sessions: step.type === "agent" ? new Set([step.agent]) : sessions
     }
     reach(index + 1, after)
-    const target = step.type === "branch" ? indexOf.get(step.goto) : undefined
+    const target =
+      step.type === "branch" && typeof step.goto === "string" ? indexOf.get(step.goto) : undefined
     if (target !== undefined) reach(target, after)
   }
   return at
@@ -437,6 +442,7 @@ const relationProblems = (
             )
         }
       }
+      if (typeof goto !== "string") continue
       const target = indexOf.get(goto)
       if (target === undefined) problem(`goes to the step "${goto}", which is not in the workflow`)
       else if (target === index) problem("goes to itself, and would test the same result again")

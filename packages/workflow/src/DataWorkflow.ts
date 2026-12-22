@@ -58,6 +58,7 @@ const interpret = Effect.fn("DataWorkflow.interpret")(function* (
         const taken = branches.get(step.id) ?? 0
         const target = yield* branchStep(origin, step, results.get(step.when.step), taken)
         if (target.goto !== null) {
+          if (typeof target.goto !== "string") return
           branches.set(step.id, taken + 1)
           index = steps.findIndex(({ id }) => id === target.goto)
         }

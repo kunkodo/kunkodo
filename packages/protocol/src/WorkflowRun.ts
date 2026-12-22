@@ -9,10 +9,10 @@ import {
   SessionId,
   WorkflowId,
   WorkflowRunId,
-  WorkflowStepId,
   WorkflowStepOrigin,
   WorkstreamId
 } from "./Ids.ts"
+import { WorkflowBranchTarget } from "./WorkflowDefinition.ts"
 import { WorkflowName, WorkflowVersionNumber } from "./Workstream.ts"
 
 export const WorkflowTriggerInput = Schema.Union([
@@ -53,7 +53,7 @@ export const WorkflowWriteResult = Schema.Union([
 export type WorkflowWriteResult = typeof WorkflowWriteResult.Type
 
 export const WorkflowBranchResult = Schema.Struct({
-  goto: Schema.NullOr(WorkflowStepId)
+  goto: Schema.NullOr(WorkflowBranchTarget)
 })
 export type WorkflowBranchResult = typeof WorkflowBranchResult.Type
 

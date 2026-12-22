@@ -1,5 +1,4 @@
 import {
-  canonicalItemUrl,
   type AgentEventKind,
   type Author,
   ChangeCursor,
@@ -24,6 +23,7 @@ import {
   type EventId,
   anyJiraSite,
   forgeItemRefOf,
+  integrationKeyOfHost,
   noJiraSites,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -102,7 +102,21 @@ export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
   }
 }
 
-export { canonicalItemUrl }
+/**
+ * A forge item's identity, for what enabled workflows hear of (workflows
+ * 0009), as the one address its provider has for it: the host as the poller
+ * resolves it, over HTTPS; the repository in lower case, since no forge tells
+ * its letters' case apart; its kind; and its number or sha. A Jira issue's is
+ * its key. Every address of an item gives the same one, and it is what the
+ * poller reads. `url` is an address as `forgeItemRefOf` writes it.
+ */
+export const canonicalItemUrl = (url: string): string => {
+  const { host, pathname } = new URL(url)
+  const at = integrationKeyOfHost(host)?.host ?? host
+  // A Jira issue's path is `/browse/KEY-N`; a forge item's has four parts.
+  const isForge = pathname.split("/").length > 3
+  return `https://${at}${isForge ? pathname.toLowerCase() : pathname}`
+}
 
 const commitPath = /^(.*\/commit\/)([0-9a-f]+)$/
 

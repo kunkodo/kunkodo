@@ -50,6 +50,7 @@ const branch = {
   goto: "agent",
   cap: 1
 } as const
+const finish = { ...branch, goto: { type: "end" } } as const
 const write = {
   type: "write",
   id: "write",
@@ -69,8 +70,10 @@ const CodeLayer = CodeWorkflow.toLayer(
     assert.strictEqual(first.sessionId, session)
     const posted = yield* writeStep(run, origin("write"), write, first.result.lastMessage)
     assert.deepStrictEqual(posted, { outcome: "done" })
-    const target = yield* branchStep(origin("branch"), branch, first.result, 0)
-    assert.deepStrictEqual(target, { goto: "agent" })
+    const target = yield* branchStep(origin("branch"), finish, first.result, 0)
+    assert.deepStrictEqual(target, { goto: { type: "end" } })
+    if (target.goto !== null && typeof target.goto !== "string") return
+    yield* writeStep(run, origin("skipped"), write, first.result.lastMessage)
   }, Effect.orDie)
 )
 const dependencies = (started: Ref.Ref<string[]>) =>
@@ -141,6 +144,20 @@ it.live(
         "write#1",
         "branch#1"
       ])
+    }),
+  { timeout: 20_000 }
+)
+
+it.live(
+  "completes a data run at an end target without executing its last step",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Ref.make<string[]>([])
+      yield* DataWorkflow.execute({
+        run,
+        definition: { name: "Example", trigger: { type: "manual" }, steps: [agent, finish, write] }
+      }).pipe(Effect.provide(DataWorkflowLayer.pipe(Layer.provideMerge(dependencies(started)))))
+      assert.deepStrictEqual(yield* Ref.get(started), ["agent#0", "branch#0"])
     }),
   { timeout: 20_000 }
 )

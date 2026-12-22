@@ -1,6 +1,7 @@
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
+  AgentEvent,
   type EnablementId,
   type EventEnvelope,
   type IdempotencyKey,
@@ -12,7 +13,7 @@ import {
   StoreError
 } from "@kunkodo/protocol"
 import { DataWorkflow, DataWorkflowLayer, OutsideWrites, WorkflowEngine } from "@kunkodo/workflow"
-import { Context, Effect, Layer, Option, Stream } from "effect"
+import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
@@ -22,6 +23,20 @@ import { WorkflowStore } from "./WorkflowStore.ts"
 const retryDelay = 1000
 const maxRetryDelay = 30_000
 const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
+
+// Event input is durable. Preserve its shape and bound all strings, including
+// open enum values from a Coordinator with newer event metadata.
+const maxTriggerText = 2048
+const boundTriggerText = (value: Schema.Json): Schema.Json => {
+  if (typeof value === "string") return value.slice(0, maxTriggerText).toWellFormed()
+  if (Array.isArray(value)) return value.map(boundTriggerText)
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, boundTriggerText(nested)])
+    )
+  return value
+}
+const readTriggerEvent = Schema.decodeUnknownEffect(AgentEvent)
 
 const make = Effect.gen(function* () {
   const engine = yield* WorkflowEngine.Engine
@@ -149,13 +164,16 @@ const make = Effect.gen(function* () {
       value.workstreamId !== event.workstreamId
     )
       return { type: "undelivered", reason: "workflow_moved" }
+    if (event.type === "forge_comment_added" && event.author.trust === "engineer")
+      return { type: "undelivered", reason: "own_write" }
     if (yield* origins.ownWrite(record, value.workflowId))
       return { type: "undelivered", reason: "own_write" }
 
-    const triggerEvent =
-      event.type === "forge_comment_added" && event.body.length > 2048
-        ? { ...event, body: event.body.slice(0, 2048).toWellFormed() }
-        : event
+    const triggerEvent = yield* readTriggerEvent(boundTriggerText(event)).pipe(
+      Effect.mapError(
+        () => new StoreError({ message: "The workflow event could not be saved as a trigger." })
+      )
+    )
     yield* reserve(found.value, runId, { type: "event", event: triggerEvent })
     yield* submit(runId)
     return { type: "delivered" }
@@ -181,20 +199,35 @@ const make = Effect.gen(function* () {
   })
 
   let eventDelay = retryDelay
+  const resetEventDelay = Effect.sync(() => {
+    eventDelay = retryDelay
+  })
   const consumeEvents = Effect.gen(function* () {
     const after = yield* enablements.cursor
     if (Option.isNone(after)) return
+    let connectedAt: number | undefined
     yield* coordinator
-      .events(after.value.cursor, () => Effect.void, enablements.managerId)
+      .events(
+        after.value.cursor,
+        () =>
+          Effect.gen(function* () {
+            connectedAt = yield* Clock.currentTimeMillis
+          }),
+        enablements.managerId
+      )
       .pipe(
-        Stream.runForEach((envelope) =>
-          deliver(envelope).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                eventDelay = retryDelay
-              })
+        Stream.runForEach((envelope) => deliver(envelope).pipe(Effect.tap(() => resetEventDelay))),
+        Effect.tap(() => resetEventDelay),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            // Health proves the connection. Events can still refuse the stream
+            // immediately, so allow quiet connections a retry interval to qualify.
+            if (
+              connectedAt !== undefined &&
+              (yield* Clock.currentTimeMillis) - connectedAt >= retryDelay
             )
-          )
+              yield* resetEventDelay
+          })
         )
       )
   }).pipe(

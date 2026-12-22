@@ -2,6 +2,7 @@ import { Statement } from "effect/sql"
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
+  type AgentEvent,
   type AgentKind,
   EnablementRevisionConflict,
   type EventEnvelope,
@@ -24,7 +25,6 @@ import { FakeDriver } from "./test/FakeDriver.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { ended, managerAt, says, startTurn } from "./test/TestManager.ts"
 import { seedProject, tempDataDir } from "./test/TestStores.ts"
-import { workflowCommentMarker } from "./WorkflowEventOrigin.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 
 const workflowId = WorkflowId.make("01a29e15-8a35-7399-a92d-bd877c493730")
@@ -348,7 +348,11 @@ it.live(
           workflowId,
           version: 1
         } as const
-        const envelope = (eventCursor: number, body: string): EventEnvelope => ({
+        const envelope = (
+          eventCursor: number,
+          body: string,
+          trust: "engineer" | "unvouched"
+        ): EventEnvelope => ({
           cursor: eventCursor,
           record: {
             id: EventId.make(`01a29e15-8a35-7399-a92d-${String(eventCursor).padStart(12, "0")}`),
@@ -357,7 +361,7 @@ it.live(
               type: "forge_comment_added",
               workstreamId,
               item,
-              author: { provider: "github", login: "engineer", trust: "engineer" },
+              author: { provider: "github", login: "poster", trust },
               commentId: String(eventCursor),
               body
             },
@@ -365,17 +369,12 @@ it.live(
             createdAt: 1
           }
         })
-        const marker = workflowCommentMarker(ManagerId.make("another_manager"), workflowId, {
-          runId: WorkflowRunId.make("old-run"),
-          stepId: "write",
-          iteration: 1
-        })
-        const own = envelope(43, marker)
+        const own = envelope(43, "The engineer wrote this.", "engineer")
         events.set(own.record.id, own)
         yield* Queue.offer(incoming, own)
         assert.strictEqual(yield* Queue.take(reports), "own_write")
         assert.strictEqual((yield* workflows.list(0)).length, 0)
-        const outside = envelope(44, "x".repeat(100_000))
+        const outside = envelope(44, "x".repeat(100_000), "unvouched")
         events.set(outside.record.id, outside)
         yield* Queue.offer(incoming, outside)
         assert.strictEqual(yield* Queue.take(reports), "delivered")
@@ -399,14 +398,19 @@ it.live(
   () =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
+      let libraryReads = 0
       const coordinator = library(
         { name: "Example", trigger: { type: "manual" }, steps: [write] },
         {
           ListWorkflows: () =>
-            Effect.succeed({
-              workflows: [
-                { id: workflowId, name: "Example", latestVersion: 2, createdAt: 1, updatedAt: 1 }
-              ]
+            Effect.gen(function* () {
+              if (++libraryReads === 1)
+                return yield* new StoreError({ message: "Temporary outage." })
+              return {
+                workflows: [
+                  { id: workflowId, name: "Example", latestVersion: 2, createdAt: 1, updatedAt: 1 }
+                ]
+              }
             }),
           EndWorkflowSubscription: () =>
             Effect.succeed({ revision: 1, subscription: null, cursor: null })
@@ -418,7 +422,10 @@ it.live(
         const fields = { projectId, workstreamId, workflowId, version: 1 }
         const enabled = yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
         const choose = { enablementId: enabled.id, expectedVersion: 1, version: 2 }
+        assert.isUndefined((yield* workflows.enablements({})).enablements[0]?.offeredVersion)
         assert.strictEqual((yield* workflows.enablements({})).enablements[0]?.offeredVersion, 2)
+        assert.strictEqual((yield* workflows.enablements({})).enablements[0]?.offeredVersion, 2)
+        assert.strictEqual(libraryReads, 2)
         yield* workflows.chooseVersion({ ...choose, accept: false })
         assert.isUndefined((yield* workflows.enablements({})).enablements[0]?.offeredVersion)
         const first = yield* workflows.manualStart(enabled.id, "before update")
@@ -616,6 +623,7 @@ it.live(
     Effect.gen(function* () {
       const dir = yield* tempDataDir
       const connects = yield* Queue.unbounded<number>()
+      let attempts = 0
       const coordinator = library(
         {
           name: "Example",
@@ -641,7 +649,9 @@ it.live(
               : Stream.unwrap(
                   Effect.gen(function* () {
                     yield* Queue.offer(connects, yield* Clock.currentTimeMillis)
-                    return Stream.fail(new StoreError({ message: "Coordinator unavailable" }))
+                    return ++attempts < 3
+                      ? Stream.fail(new StoreError({ message: "Coordinator unavailable" }))
+                      : Stream.fromEffect(Effect.sleep("100 millis")).pipe(Stream.drain)
                   })
                 )
         }
@@ -660,7 +670,178 @@ it.live(
         const second = yield* Queue.take(connects)
         const third = yield* Queue.take(connects)
         assert.isAbove(third - second, (second - first) * 1.5)
+        const fourth = yield* Queue.take(connects)
+        assert.isBelow(fourth - third, third - second)
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+type WorkflowSubscriber = Extract<EventEnvelope["record"]["subscriber"], { type: "workflow" }>
+
+const eventFixture = Effect.fn("workflowEventFixture")(function* (
+  definition: WorkflowDefinitionInput
+) {
+  const incoming = yield* Queue.unbounded<EventEnvelope>()
+  const subscribed = yield* Queue.unbounded<WorkflowSubscriber>()
+  const reports = yield* Queue.unbounded<string>()
+  const events = new Map<EventId, EventEnvelope>()
+  let cursor = 42
+  const coordinator = library(definition, {
+    SubscribeWorkflow: ({ managerId, enablementId, version }) =>
+      Effect.gen(function* () {
+        const subscriber = {
+          type: "workflow",
+          managerId,
+          enablementId,
+          workflowId,
+          version
+        } as const
+        yield* Queue.offer(subscribed, subscriber)
+        return {
+          subscription: {
+            id: subscriptionId,
+            subscriber,
+            target: {
+              type: "workstream",
+              workstreamId,
+              kinds: definition.trigger.type === "event" ? definition.trigger.kinds : []
+            },
+            createdBy: { type: "person", name: "Engineer" },
+            createdAt: 1
+          },
+          revision: 1,
+          cursor: 42
+        }
+      }),
+    Events: ({ managerId }) =>
+      managerId === undefined ? Stream.never : Stream.fromQueue(incoming),
+    ReportWorkflowEventDelivery: ({ eventId, outcome }) =>
+      Effect.gen(function* () {
+        yield* Queue.offer(reports, outcome.type === "delivered" ? outcome.type : outcome.reason)
+        return {
+          record: { ...events.get(eventId)!.record, delivery: { ...outcome, at: 2 } },
+          cursor: 100
+        }
+      })
+  })
+  const send = Effect.fn("workflowEventFixture.send")(function* (
+    subscriber: WorkflowSubscriber,
+    event: AgentEvent
+  ) {
+    const id = EventId.make(`01a29e15-8a35-7399-a92d-${String(++cursor).padStart(12, "0")}`)
+    const value = {
+      cursor,
+      record: {
+        id,
+        subscriber,
+        event,
+        delivery: { type: "pending" },
+        createdAt: yield* Clock.currentTimeMillis
+      }
+    } satisfies EventEnvelope
+    events.set(id, value)
+    yield* Queue.offer(incoming, value)
+  })
+  return { coordinator, subscribed, reports, send }
+})
+
+it.live(
+  "classifies comments immediately while a workflow agent still has an active turn",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const fixture = yield* eventFixture({
+        name: "Example",
+        trigger: { type: "event", kinds: ["forge_comment_added"] },
+        steps: [agent("claude")]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const driver = yield* FakeDriver
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const subscriber = yield* Queue.take(fixture.subscribed)
+        const comment = (commentId: string, trust: "engineer" | "vouched"): AgentEvent => ({
+          type: "forge_comment_added",
+          item,
+          workstreamId,
+          commentId,
+          body: "Comment.",
+          author: { provider: "github", login: "poster", trust }
+        })
+        yield* fixture.send(subscriber, comment("1", "vouched"))
+        const first = yield* driver.nextSession
+        yield* first.nextTurn
+        assert.strictEqual(yield* Queue.take(fixture.reports), "delivered")
+        // Keep the first turn open until both subsequent comments are handled.
+        yield* fixture.send(subscriber, comment("2", "vouched"))
+        yield* fixture.send(subscriber, comment("3", "engineer"))
+        assert.strictEqual(
+          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
+          "delivered"
+        )
+        assert.strictEqual(
+          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
+          "own_write"
+        )
+        assert.strictEqual((yield* workflows.list(0)).length, 2)
+        first.emit(ended)
+      }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+it.live(
+  "bounds the text of a decision event in both its run input and its feed snapshot",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const fixture = yield* eventFixture({
+        name: "Example",
+        trigger: { type: "event", kinds: ["decision_disputed"] },
+        steps: [write]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const subscriber = yield* Queue.take(fixture.subscribed)
+        const reason = "x".repeat(2047) + "😀".repeat(40_000)
+        yield* fixture.send(subscriber, {
+          type: "decision_disputed",
+          workstreamId,
+          decisionId,
+          reason,
+          author: { type: "person", name: "Engineer" }
+        })
+        assert.strictEqual(yield* Queue.take(fixture.reports), "delivered")
+        const initial = Option.getOrUndefined(yield* workflows.updates(0).pipe(Stream.runHead))
+        const change = initial?.change
+        assert.strictEqual(change?.type, "run")
+        if (change?.type !== "run") return
+        const { run } = yield* workflows.read(change.run.runId)
+        for (const { trigger } of [run, change.run]) {
+          assert.strictEqual(
+            trigger.type === "event" &&
+              trigger.event.type === "decision_disputed" &&
+              trigger.event.reason,
+            reason.slice(0, 2048).toWellFormed()
+          )
+        }
+      }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 15_000 }
 )

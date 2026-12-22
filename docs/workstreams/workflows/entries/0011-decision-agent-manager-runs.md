@@ -53,17 +53,20 @@ links:
   records an interrupted turn as failed, which settles the workflow's durable
   wait without dispatching the prompt again.
 - **A failed agent turn or outside write is a step result.** The following steps
-  may branch on it. Reaching the end of the sequence completes the run. A branch
-  exceeding its cap or a step that cannot be started fails the run. Cancellation
-  stops the run's own active or queued prompt by id and bars later steps from
-  starting. The feed exposes `cancelling` as soon as cancellation is recorded.
+  may branch on it. Reaching the end of the sequence or taking a branch with
+  `goto: { type: "end" }` completes the run (0012). A branch exceeding its cap
+  or a step that cannot be started fails the run. Cancellation stops the run's
+  own active or queued prompt by id and bars later steps from starting. The feed
+  exposes `cancelling` as soon as cancellation is recorded.
 - **Wait for local work.** Startup scans durable pending work. A committed
   reservation, a cancellation request or a subscription change wakes the worker.
   The event reader waits for a subscription's first cursor. Pending work and
   disconnected event streams use capped exponential backoff.
 - **Page the client views.** The enablement list shows active rows by default
-  and returns up to 100 per page. Version offers share a 30-second library
-  lookup. The run feed publishes a bounded trigger snapshot once and status
+  and returns up to 100 per page. Version offers share successful library
+  lookups for 30 seconds. Before storing a run's trigger event, cap each string
+  value, including nested values, at 2,048 UTF-16 units. The engine input and
+  the run feed use that snapshot. The feed publishes the trigger once and status
   changes thereafter. The Agent Manager keeps the latest 2,048 updates. A
   `reset` at the head tells an older cursor to reload run and step snapshots and
   resume the feed from that head.
@@ -72,35 +75,24 @@ links:
   actual site list waits for step 5. The interpreter uses the pinned, decoded
   definition directly. Defects in execution settle the run as failed and
   interruptions remain resumable.
-- **No cascades.** A workflow session never starts `decisions_written` runs.
-  Outside comments carry a marker naming the manager, workflow, run, step and
-  iteration. Suppress such a comment for that workflow on any manager. It can
-  start another workflow. An agent's comment pointer names the item and tool
-  call, and carries neither the comment URL nor its id. The Agent Manager
-  records a receipt at the turn boundary. It matches one comment event on the
-  same canonical item and workstream, from the turn's dispatch through ten
-  minutes after the receipt was recorded. A potential match waits while an
-  earlier agent step of that workflow is still running, for at most ten minutes
-  after the event was recorded. The receipt belongs to the manager that saw the
-  tool call. An unobserved action, a later event or a write on another manager
-  can still start a run. An independent comment on the same item can claim that
-  receipt. For a state or Jira status change, match one pending receipt of this
-  workflow and workstream for the same item and destination, within ten minutes
-  of recording it. Bind the receipt to the event id so its retry still
-  suppresses it, and a later change reaching the same state can run. Label
-  changes have no event in the protocol. Step 5 supplies the receipts and puts
-  the marker on actual writes. State receipts belong to the Agent Manager that
-  made the write. Providers do not attach causality to a state change, so a
-  matching change made independently during a receipt's lifetime is
-  indistinguishable from the run's own.
-- **Leave the engine history in place for now.** The cluster's generic
+- **No cascades.** A workflow session never starts `decisions_written` runs. A
+  `forge_comment_added` event with `author.trust` set to `engineer` is
+  immediately undelivered as `own_write`, including a comment written by hand.
+  Comments from other authors can trigger a run while an agent turn is active.
+  Outside writes in step 5 carry a marker naming the manager, workflow, run,
+  step and iteration for deduplicating posts. For a state or Jira status change,
+  match one pending receipt of this workflow and workstream for the same item
+  and destination, within ten minutes of recording it. Bind the receipt to the
+  event id so a retry still suppresses it and a later change reaching the same
+  state can run. Step 5 supplies the receipts for its writes. Label changes have
+  no event in the protocol. State receipts belong to the Agent Manager that made
+  the write. An independent change to the same destination during the receipt's
+  lifetime can claim the receipt, including one made by an engineer.
+- **Keep engine history when a run ends** (0012). The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
-  activities of a run that is still waiting. `clearAddress` deletes both
-  completed and pending messages for an address, and the workflow engine warns
-  against deleting stored workflow messages while a runner is live. Before
-  startup it would be safe to clear the address of an ended run, but Effect
-  4.2.1 keeps the mapping from a workflow execution to its mailbox address
-  private. Leave these rows until a public API can identify them.
+  activities of a run that is still waiting. `clearAddress` deletes completed
+  and pending messages for an address. Effect 4.2.1 keeps the mapping from a
+  workflow execution to its mailbox address private.
 
 ## Options rejected
 
@@ -109,8 +101,13 @@ links:
 - **Use the session's latest turn or cancel the whole session.** A prompt can
   wait behind another one, and subsequent prompts can start while its result is
   being delivered to the engine.
-- **Use the reported author to detect writes that start the same workflow.**
-  Other writes by the same engineer must still be able to start the workflow.
+- **Match agent comments with a time window.** The window can mistake an
+  unrelated comment on the item for the agent's. Late events and comments from
+  pending turns can still loop. Waiting for an active turn delays processing of
+  the events behind its comment.
+- **Match agent comments by exact comment id.** Some tools omit the id from
+  their output. A receipt made from tool output at the turn boundary would still
+  have to wait for that boundary.
 - **Use the engine tables for client reads.** Effect owns their shapes and the
   application needs rows for starting runs and current steps before the engine
   writes a result. Keep the projection and a cursor feed in the Agent Manager's

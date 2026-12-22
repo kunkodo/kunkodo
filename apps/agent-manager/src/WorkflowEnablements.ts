@@ -13,7 +13,7 @@ import {
   WorkflowRequestError,
   WorkflowVersionNumber
 } from "@kunkodo/protocol"
-import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { Context, Effect, Exit, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -395,7 +395,7 @@ const make = Effect.gen(function* () {
           Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
         )
       ),
-    "30 seconds"
+    (exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0)
   )
   const list = Effect.fn("WorkflowEnablements.list")(
     function* ({

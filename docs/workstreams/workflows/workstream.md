@@ -104,7 +104,10 @@ Settled with the operator during the epic:
    host; the footer; the pointer entry; the loopback origins reaching the Agent
    Manager; the fakes accepting writes.
 6. **Client layer:** the library, enabled workflows, runs and their steps, and
-   write tokens, from the feeds and calls.
+   write tokens, from the feeds and calls. For a run feed reset, add a
+   newest-first snapshot page that includes the steps of the runs on the page
+   within a response size bound. Recovery currently needs a separate step read
+   per run.
 7. **The UI:** the Workflows page, the step list, enabling and updates, the run
    view, runs on the workstream page and on a run's sessions, write tokens on
    the Integrations page; a story for every state.
