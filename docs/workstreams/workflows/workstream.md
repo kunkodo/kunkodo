@@ -72,8 +72,13 @@ Recorded as the epic goes, for the operator's review at the end:
   A comment the engineer writes never starts a workflow run, narrowing 0004.
 - **Authoring by chat** (0014): the whole format in `write_workflow`'s
   description, with no other call for it; the reader's problems as the answer; a
-  step's mode checked by the Agent Manager; `list_workflows` in pages; nothing
-  of workflows in the guidance text.
+  step's mode checked by the Agent Manager; every answer small enough for Codex
+  to show whole, a long definition as an outline and its steps in parts; each
+  call a save of its own; a definition of at most 60,000 characters; nothing of
+  workflows in the guidance text.
+- **What a step is told** (0015): what started the run, as a `<kunkodo-event>`
+  in the first prompt of each session it makes, with the trust rule, the
+  `unvouched_event` flag and the event's card.
 
 Settled with the operator during the epic:
 
@@ -133,12 +138,8 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
   a workflow's trigger and agent result. A replay of the same tool call records
   the id when the Coordinator confirms it.
-- **Telling an agent step what started its run** (0014): it gets its prompt
-  alone, not the event, the item or the decisions, so a prompt can only send it
-  to look in the workstream. What it is told needs the trust rule for an outside
-  author's words.
-- **A large definition for an agent** (0014): `get_workflow` gives one whole, up
-  to 200,000 characters.
+- **Flagging every step after an unvouched event** (0015): only the turn that
+  held the event flags its decisions, not a later step in the same session.
 
 - **Gates** (0001): approval gating later work (decision-review 0001), a
   yes-or-no approval request on a run, and gates an outside reply can satisfy,

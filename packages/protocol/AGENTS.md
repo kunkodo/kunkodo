@@ -129,10 +129,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   records events and the Agent Manager delivers them (events-integrations 0003).
   The prompt's `user_message` carries an open `origin`. A client shows an event
   as a card. An older one drops `origin` and shows the element as a user
-  message. Forge events (`ForgeEvent`) carry the item by its address
-  (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005), whose
-  login is null only when the forge names no one, and then unvouched; written
-  closed (`KnownAgentEvent`), read open in kind, trust, state and checks.
+  message. A workflow step's origin can carry what started its run as `trigger`,
+  which the first block of the content then tells the agent (workflows 0015);
+  `promptEvent` reads the event of either origin. Forge events (`ForgeEvent`)
+  carry the item by its address (`ForgeItemRef`, `Forge.ts`) and the author with
+  their trust (0005), whose login is null only when the forge names no one, and
+  then unvouched; written closed (`KnownAgentEvent`), read open in kind, trust,
+  state and checks.
 - **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
   events-integrations 0002–0004): the Coordinator keeps them, and the change log
   carries each one's full state as it changes (`subscription`, `event`,

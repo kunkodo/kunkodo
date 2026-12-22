@@ -274,9 +274,13 @@ its client (client decision 0002). Settings come from `Config`
     that what is wrong comes back in the reader's words and not as a protocol
     error. The Coordinator reads the definition; only a step's mode is checked
     here, against the driver's `modes`. `Tool.Strict` refuses a misspelled
-    parameter, which would otherwise be dropped.
-  - Keep a tool's description under 4,096 characters, where Claude Code cuts it,
-    and bound what a tool answers with: a list comes in pages.
+    parameter, which would otherwise be dropped. Each `write_workflow` call has
+    a key of its own: the name and the version refuse a repeat.
+  - Keep a tool's description under 4,096 characters, where Claude Code cuts it.
+    Codex cuts the middle out of an answer over 12,000 bytes: the workflow tools
+    stay under `maxAnswerBytes`, with a page, an outline or a part of a text.
+  - `kunkodoApproval` runs before the MCP server has checked the call: show only
+    what it has decoded, and bound it.
 - **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,
   0009): each ordinary session has a local boundary snapshot with HEAD and a
   transcript cursor. The worker uses the preceding boundary for the evidence
@@ -360,16 +364,40 @@ its client (client decision 0002). Settings come from `Config`
   an event it leaves pending because it cannot handle it here. The prompt is
   accepted once per event id. A busy session queues it, an idle one resumes, and
   a closed one is reported undelivered. A newer event kind or an unknown session
-  stays pending in the Coordinator. So would an enabled workflow's event, which
-  is not asked for (`Events` gets no `managerId`) until a run can start on one
-  (workflows 0009). Checkers receive no events. Closing a session schedules
-  subscription cleanup, and reconnecting retries unconfirmed closures using the
-  stream connection. Cleanup retries in the background. Cancel preserves queued
-  events, and close drops them.
+  stays pending in the Coordinator. This reader asks for sessions' events alone:
+  it gives `Events` no `managerId`. An enabled workflow's come on a stream of
+  their own (see **Workflows**). Checkers receive no events. Closing a session
+  schedules subscription cleanup, and reconnecting retries unconfirmed closures
+  using the stream connection. Cleanup retries in the background. Cancel
+  preserves queued events, and close drops them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
     full body and showing the forge item's URL, author and trust. The prompt's
     origin carries the event for the transcript. A decision written in a turn
-    prompted by an unvouched event gets the `unvouchedEvent` session stamp.
+    prompted by an unvouched event gets the `unvouchedEvent` session stamp. Read
+    a prompt's event with `promptEvent`, which finds one that started a
+    workflow's run too.
+- **Workflows** (`src/WorkflowManager.ts`, workflows 0011, 0012, 0015): runs on
+  the engine of `@kunkodo/workflow`, in this service's SQLite. SQLite has every
+  piece of pending work, and `WorkflowSignals` only wakes who does it.
+  - `WorkflowEnablements`: what the engineer enabled, with the definition
+    pinned, and its subscription at the Coordinator, one change at a time, each
+    retried under its own key.
+  - `WorkflowManager`: starts runs and cancels them. A run is reserved in
+    `workflow_runs` first and then handed to the engine under an id made from
+    its trigger, so a trigger starts one run. It reads the workflows' events
+    from its own cursor and reports one delivered once its run is started. A
+    turn that wrote decisions reserves its runs in the transaction that ends it
+    (`SessionLog.ts`).
+  - `WorkflowStore`: the runs and steps that clients see, written by the steps,
+    and their feed. Never read the engine's `kunkodo_workflow_*` tables, and
+    never delete from them.
+  - `WorkflowAgentSteps`: an agent step's session and prompt, keyed by the step
+    and its iteration so that a replay sends nothing twice, and its result, from
+    the turn of that very prompt. The first prompt of a session that a run makes
+    begins with what started the run (`triggerPrompt`), which the prompt's
+    origin carries as `trigger`.
+  - `WorkflowEventOrigin`: which events a run's own writes caused. Neither they,
+    nor the engineer's comments, nor a run's own sessions start a run.
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request

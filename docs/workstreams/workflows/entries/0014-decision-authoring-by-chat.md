@@ -31,10 +31,11 @@ leave it open:
 
 - **`write_workflow`** takes a `name`, a `definition` of the trigger and the
   steps, and `basedOn`, the id and version it changes, left out for a new
-  workflow. `get_workflow` gives a definition in that very form, so it can be
-  changed and sent back. It answers with the workflow, the version and the next
-  step for the engineer. It goes by the session's mode, and the request says
-  that saving runs nothing. No tool enables, disables or removes a workflow.
+  workflow. `get_workflow` gives a definition in that very form where it fits
+  one answer, so it can be changed and sent back. It answers with the workflow,
+  the version and the next step for the engineer. It goes by the session's mode,
+  and the request says that saving runs nothing. No tool enables, disables or
+  removes a workflow.
 - **The whole format is in the tool,** in the description of the `definition`
   parameter: about 3,400 characters with one example. No other call is needed to
   write a definition, and there is none for a fuller schema. What it leaves out,
@@ -46,14 +47,32 @@ leave it open:
 - **A step's mode is checked by the Agent Manager,** against the modes its
   driver for that agent has, before the Coordinator is asked. The refusal lists
   the modes. A model is not checked.
-- **No idempotency key of the agent's.** The key comes from the arguments, so
-  the same call again is the same save. Two saves meant as different always
-  differ: each names another version it is based on.
-- **`get_workflow`** takes an id or a name, compared as the library compares
-  names, and a version, the latest unless one is given.
-- **`list_workflows`** gives 50 at a time, by name, each with its id, latest
-  version and times, and the name to go on after. The Agent Manager cuts the
-  pages from the Coordinator's whole list.
+- **Each call is a save of its own,** with a new key, and the agent gives none.
+  Repeating a call after a lost answer writes nothing twice all the same: a new
+  workflow finds its name taken, and a new version finds a newer one. Both
+  refusals say that it may be the agent's own save, and an unconfirmed save
+  tells the agent to look.
+- **Every answer fits what an agent is shown.** Codex 0.178.0 cuts the middle
+  out of an answer over 12,000 bytes of UTF-8, measured against a local fake
+  model, so the three tools answer with at most 11,000 bytes of JSON, refusals
+  included.
+- **`get_workflow`** takes an `id` or a `name`, compared as the library compares
+  names, and a version, the latest unless one is given. A definition that fits
+  comes whole, and says so. A longer one comes as an outline: its steps in
+  order, each text over 200 characters cut to its start and its length, in pages
+  of whole steps. One step is then read in full by its id, its prompt or comment
+  in parts. A cut text is an object where the format has a text, so an outline
+  sent back is refused rather than saved.
+- **`list_workflows`** gives as many as fit, at most 50, in the order they were
+  made, each with its id, name, latest version and times, and the id to go on
+  after. An id never changes, so a workflow renamed or added between two pages
+  is not missed. The Agent Manager cuts the pages from the Coordinator's whole
+  list.
+- **A definition is at most 60,000 characters of JSON,** not the 200,000 of
+  0008: the longest prompt and the longest comment fit together, an agent can
+  write it in one call, and read it in some eight answers. Modes, models and
+  labels take no control characters, and an address only what one has unescaped,
+  so that all of a step but its prompt or comment fits one answer.
 - **Kunkodo's guidance text says nothing of workflows.** An agent writes one
   only when the engineer asks for it, and the tools' descriptions say so.
 
@@ -75,6 +94,17 @@ leave it open:
 - **A line in the guidance text,** beside the recording policy. That text is for
   what an agent does unasked. It would cost every session, and a Codex thread
   started before it would never have it.
+- **A key made from the arguments,** as the other writes have, which this entry
+  first chose. After a rename, creating a workflow again with the first call's
+  words answered with the old save and wrote nothing. With the turn in it, the
+  same happens within one turn.
+- **An optional key from the agent.** It adds a way to go wrong, and nothing
+  that the name and the version do not already give.
+- **Pages of the list by name.** A workflow renamed to an earlier name between
+  two pages would be missed.
+- **One selector for an id or a name.** A name can look like an id.
+- **Refusing long texts in a definition** instead of an outline. A prompt of
+  some thousand characters is ordinary, and a few of them pass one answer.
 - **Pages from the Coordinator.** The library is small, and the list the client
   reads is whole too; it can be added without a change to the tool.
 - **A search over the library.** Fifty names fit one answer.
@@ -87,9 +117,6 @@ get wrong is then said in the same place, by the reader that decides. Keeping
 the engineer's part, enabling, out of the tools and in every answer keeps 0002's
 rule visible to the agent too.
 
-**Known limits.** One definition can be 200,000 characters (0008), and
-`get_workflow` gives it whole: Claude Code saves a result over 50,000 characters
-to a file and gives the agent its path. The Agent Manager's modes are this
-build's, so a mode that only another version has is refused here. An agent step
-gets its prompt and nothing of what started the run, which the guide tells the
-author.
+**Known limits.** The Agent Manager's modes are this build's, so a mode that
+only another version has is refused here. An engineer who lowers what their
+agent shows of an answer below Codex's default can still have one cut.
