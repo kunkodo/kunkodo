@@ -18,6 +18,7 @@ import { DatabaseLive } from "./Database.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { StoresLive } from "./Stores.ts"
 import {
   ClientRpcHandlersLive,
@@ -64,7 +65,12 @@ const AccessLive = ClientAccess.layer(
   Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
 ).pipe(
   Layer.provideMerge(
-    IntegrationsLive.pipe(Layer.provideMerge(StoresLive), Layer.provideMerge(DatabaseLive))
+    IntegrationsLive.pipe(
+      Layer.provideMerge(StoresLive),
+      // One set of Jira sites: the tokens publish it, the stores read it.
+      Layer.provideMerge(JiraSites.layer),
+      Layer.provideMerge(DatabaseLive)
+    )
   )
 )
 

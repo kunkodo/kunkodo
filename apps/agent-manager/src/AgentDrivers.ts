@@ -2,6 +2,9 @@ import { AgentError, type AgentKind } from "@kunkodo/protocol"
 import { Context, Effect, Layer } from "effect"
 import type { AgentDriver } from "./AgentDriver.ts"
 
+/** What the engineer sees an agent called on what it writes. */
+export const authorNames: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex" }
+
 /** The driver for each agent kind this Agent Manager can run. */
 export class AgentDrivers extends Context.Service<
   AgentDrivers,

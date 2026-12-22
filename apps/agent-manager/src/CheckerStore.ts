@@ -4,6 +4,7 @@ import {
   CheckerSettings,
   type CheckerSettingsChange,
   EntryId,
+  EvidenceEntryInput,
   SessionChecker,
   SessionId,
   type StoreError,
@@ -13,7 +14,10 @@ import {
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Latch, Layer, Option, RcMap, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { RemoteRefs } from "./PushPointers.ts"
+import { PointerAction } from "./PointerActions.ts"
 import { ownTransaction } from "./SessionLog.ts"
+import { type StaleTouch, TouchKey } from "./StaleOverlap.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 // What the checker keeps in the Agent Manager's database (decision-review
@@ -37,15 +41,59 @@ export const turnPoint = (turn: number) => `turn:${turn}`
 export const Snapshot = Schema.Struct({
   /** The tree object, or null when it could not be written. */
   tree: Schema.NullOr(Schema.NonEmptyString),
+  /** The commit, "" for an unborn branch, or null for older/missing captures. */
+  head: Schema.NullOr(Schema.String),
   logCursor: Schema.Natural
 })
 export type Snapshot = typeof Snapshot.Type
+
+const PendingEvidence = Schema.Struct({
+  ...CheckedInterval.fields,
+  late: Schema.Literals([0, 1]),
+  rebuilt: Schema.Literals([0, 1]),
+  payload: Schema.NullOr(Schema.fromJsonString(EvidenceEntryInput))
+})
+export type PendingEvidence = typeof PendingEvidence.Type
+
+/** A session's turn boundary. */
+export const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
+export type SessionTurn = typeof SessionTurn.Type
+
+const StoredRefs = Schema.fromJsonString(RemoteRefs)
+
+const PendingPointers = Schema.Struct({
+  ...SessionTurn.fields,
+  workstreamId: Schema.NullOr(WorkstreamId),
+  actions: Schema.fromJsonString(Schema.NonEmptyArray(PointerAction)),
+  next: Schema.Natural
+})
+export type PendingPointers = typeof PendingPointers.Type
+
+/**
+ * A turn due for a check, and whether it has decision writes of its own, or
+ * only touches of approved decisions (0010): a check of touches alone gives
+ * the checker no decisions of the session's.
+ */
+export interface DueCheck extends CheckedInterval {
+  readonly own: boolean
+}
+
+/** Each session's first item, in the order given. */
+const firstOfEach = <T extends { readonly sessionId: SessionId }>(rows: ReadonlyArray<T>) => {
+  const seen = new Set<SessionId>()
+  return rows.filter(({ sessionId }) => !seen.has(sessionId) && (seen.add(sessionId), true))
+}
+
+/** A touch kept for the session's next prompt or its checker, by its key. */
+export type NoticeKey = TouchKey
 
 /** What a checker session checks, and what it was allowed to judge. */
 export const CheckerRun = Schema.Struct({
   ...SessionChecker.fields,
   /** In log order: the decisions `write_check` may give a result for, each once. */
   decisionIds: Schema.Array(EntryId),
+  /** The approved decisions `write_check` may give a stale verdict on, each once. */
+  staleIds: Schema.Array(EntryId),
   /** Whether the Coordinator has attached it to the workstream as a checker. */
   attached: Schema.Boolean,
   /** The check it wrote, once it has. */
@@ -71,6 +119,7 @@ const toSettings = ({ enabled, agent, model, rules }: typeof SettingsRow.Type) =
 const RunRow = Schema.Struct({
   ...SessionChecker.fields,
   decisionIds: Schema.fromJsonString(Schema.Array(EntryId)),
+  staleIds: Schema.fromJsonString(Schema.Array(EntryId)),
   attached: Schema.Literals([0, 1]),
   checkId: Schema.NullOr(EntryId)
 })
@@ -98,6 +147,8 @@ export class CheckerStore extends Context.Service<
       sessionId: SessionId,
       point: string
     ): Effect.Effect<Option.Option<Snapshot>, StoreError>
+    savePushBaseline(turn: SessionTurn, refs: RemoteRefs): Effect.Effect<void, StoreError>
+    pushBaseline(turn: SessionTurn): Effect.Effect<RemoteRefs | null, StoreError>
     /** Serialize a session's decision writes with the capture of turn-end evidence. */
     withDecisionWrites<A, E, R>(
       sessionId: SessionId,
@@ -105,19 +156,68 @@ export class CheckerStore extends Context.Service<
     ): Effect.Effect<A, E, R>
     /** Durable before calling the Coordinator, including when its reply is lost. */
     recordDecisionWrite(interval: CheckedInterval): Effect.Effect<void, StoreError>
-    hasDecisionWrites(sessionId: SessionId, throughTurn: number): Effect.Effect<boolean, StoreError>
-    /** Keeps the snapshot and makes unprocessed attempts through this turn due at it. */
+    /**
+     * Keeps the snapshot and makes unprocessed attempts through this turn due
+     * at it. In the same transaction, with no other call: keeps the boundary
+     * of each workstream the turn's decisions are due in, with the files it
+     * `changed`, and the touches of earlier such boundaries of the project
+     * among those files (evidence-pointers-jira 0010). With `check`, the
+     * checker's setting at this boundary, each workstream touched has the
+     * turn due for a check.
+     */
     recordTurn(
       sessionId: SessionId,
       turn: number,
-      snapshot: Snapshot
+      snapshot: Snapshot,
+      check?: boolean,
+      changed?: ReadonlySet<string>,
+      pointers?: readonly PointerAction[]
     ): Effect.Effect<void, StoreError>
-    /** The next turn whose previous checker has finished, if there is one. */
+    /**
+     * The checks due now, each session's first, oldest turn first: a turn
+     * whose previous checker in its workstream has finished, and whose
+     * touches no longer wait for the evidence they touched.
+     */
+    readonly duePending: Effect.Effect<ReadonlyArray<DueCheck>, StoreError>
+    /** The first of them, if there is one. */
     readonly nextPending: Effect.Effect<Option.Option<CheckedInterval>, StoreError>
     clearPending(interval: CheckedInterval): Effect.Effect<void, StoreError>
-    clearTurn(sessionId: SessionId, turn: number): Effect.Effect<void, StoreError>
+    /** The evidence due now, each session's first, oldest turn first. */
+    readonly dueEvidence: Effect.Effect<ReadonlyArray<PendingEvidence>, StoreError>
+    /** The first of it, if there is any. */
+    readonly nextEvidence: Effect.Effect<Option.Option<PendingEvidence>, StoreError>
+    readonly evidenceChanged: Latch.Latch
+    readonly duePointers: Effect.Effect<ReadonlyArray<PendingPointers>, StoreError>
+    readonly pointersChanged: Latch.Latch
+    bindPointers(turn: SessionTurn, workstreamId: WorkstreamId): Effect.Effect<void, StoreError>
+    advancePointers(turn: SessionTurn): Effect.Effect<void, StoreError>
+    clearPointers(turn: SessionTurn): Effect.Effect<void, StoreError>
+    /** A null payload reserves the one rebuild after a definite refusal. */
+    saveEvidence(
+      interval: CheckedInterval,
+      payload: EvidenceEntryInput | null
+    ): Effect.Effect<void, StoreError>
+    clearEvidence(interval: CheckedInterval): Effect.Effect<void, StoreError>
     /** Wake the worker when a turn is due or a checker closes. */
     readonly pendingChanged: Latch.Latch
+    /**
+     * The touches of the session's turns through one in a workstream that no
+     * written check has judged yet, in turn order: what its checker is given
+     * (0010).
+     */
+    touches(interval: CheckedInterval): Effect.Effect<ReadonlyArray<StaleTouch>, StoreError>
+    /** The touches the session's next prompt has yet to be told of (0011). */
+    notices(sessionId: SessionId): Effect.Effect<ReadonlyArray<StaleTouch>, StoreError>
+    /** Marks touches judged that a checker found nothing in force for. */
+    markJudged(
+      sessionId: SessionId,
+      touches: ReadonlyArray<TouchKey>
+    ): Effect.Effect<void, StoreError>
+    /** Marks touches told, once a prompt carried them, or found nothing to tell. */
+    clearNotices(
+      sessionId: SessionId,
+      told: ReadonlyArray<NoticeKey>
+    ): Effect.Effect<void, StoreError>
     /** What the session checks, if it is a checker. */
     run(sessionId: SessionId): Effect.Effect<Option.Option<CheckerRun>, StoreError>
     /** Records that the Coordinator has attached the checker session. */
@@ -134,6 +234,8 @@ export class CheckerStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const committed = ownTransaction(sql)
       const pendingChanged = yield* Latch.make()
+      const evidenceChanged = yield* Latch.make()
+      const pointersChanged = yield* Latch.make()
       const writes = yield* RcMap.make({ lookup: (_id: SessionId) => Semaphore.make(1) })
       const withDecisionWrites = <A, E, R>(sessionId: SessionId, effect: Effect.Effect<A, E, R>) =>
         Effect.gen(function* () {
@@ -164,15 +266,16 @@ export class CheckerStore extends Context.Service<
           sessionId: SessionId,
           point: Schema.String,
           tree: Schema.NullOr(Schema.String),
+          head: Snapshot.fields.head,
           logCursor: Schema.Natural,
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, logCursor, at }) =>
+        execute: ({ sessionId, point, tree, head, logCursor, at }) =>
           sql`
             INSERT INTO checker_snapshots
-              (session_id, point, tree, log_cursor, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${logCursor}, ${at})
+              (session_id, point, tree, head, log_cursor, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -183,9 +286,31 @@ export class CheckerStore extends Context.Service<
         Result: Snapshot,
         execute: ({ sessionId, point }) =>
           sql`
-            SELECT tree, log_cursor AS "logCursor" FROM checker_snapshots
+            SELECT tree, head, log_cursor AS "logCursor" FROM checker_snapshots
             WHERE session_id = ${sessionId} AND point = ${point}
           `
+      })
+
+      const upsertPushBaseline = SqlSchema.void({
+        Request: Schema.Struct({ ...SessionTurn.fields, refs: StoredRefs }),
+        execute: ({ sessionId, turn, refs }) => sql`
+          INSERT INTO pointer_baselines (session_id, turn, refs)
+          VALUES (${sessionId}, ${turn}, ${refs})
+          ON CONFLICT(session_id) DO UPDATE SET turn = excluded.turn, refs = excluded.refs
+        `
+      })
+      const findPushBaseline = SqlSchema.findOneOption({
+        Request: SessionTurn,
+        Result: Schema.Struct({ refs: StoredRefs }),
+        execute: ({ sessionId, turn }) => sql`
+          SELECT refs FROM pointer_baselines WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const deletePushBaseline = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          DELETE FROM pointer_baselines WHERE session_id = ${sessionId} AND turn <= ${turn}
+        `
       })
 
       const insertDecisionWrite = SqlSchema.void({
@@ -202,39 +327,140 @@ export class CheckerStore extends Context.Service<
           `
       })
 
-      const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
-      const findDecisionWrite = SqlSchema.findOneOption({
+      const insertEvidenceAttempt = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) =>
+          sql`
+            INSERT INTO evidence_pending (session_id, turn, workstream_id, late)
+            SELECT ${sessionId}, ${turn} + late, ${workstreamId}, late FROM (
+              SELECT EXISTS (
+                SELECT 1 FROM checker_snapshots WHERE session_id = ${sessionId}
+                  AND point = ${turnPoint(turn)}
+              ) AS late
+            ) WHERE true
+            ON CONFLICT (session_id, turn, workstream_id)
+            DO UPDATE SET late = MAX(late, excluded.late)
+          `
+      })
+
+      const insertPointers = SqlSchema.void({
+        Request: Schema.Struct({
+          ...SessionTurn.fields,
+          actions: PendingPointers.fields.actions
+        }),
+        execute: ({ sessionId, turn, actions }) => sql`
+          INSERT INTO pointer_pending (session_id, turn, actions)
+          VALUES (${sessionId}, ${turn}, ${actions})
+        `
+      })
+      const findPointers = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: PendingPointers,
+        execute: () => sql`
+          SELECT p.session_id AS "sessionId", p.turn,
+                 p.workstream_id AS "workstreamId", p.actions, p.next
+          FROM pointer_pending p
+          WHERE p.turn = (
+            SELECT MIN(turn) FROM pointer_pending WHERE session_id = p.session_id
+          )
+          ORDER BY p.sequence
+        `
+      })
+      const bindPointers = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          UPDATE pointer_pending SET workstream_id = ${workstreamId}
+          WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const advancePointers = SqlSchema.void({
         Request: SessionTurn,
-        Result: Schema.Struct({ found: Schema.Literal(1) }),
-        execute: ({ sessionId, turn }) =>
-          sql`SELECT 1 AS found FROM decision_turns
-            WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0 LIMIT 1`
+        execute: ({ sessionId, turn }) => sql`
+          UPDATE pointer_pending SET next = next + 1
+          WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const deletePointers = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          DELETE FROM pointer_pending WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+
+      const findEvidence = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: PendingEvidence,
+        execute: () => sql`
+          SELECT e.session_id AS "sessionId", e.turn, e.workstream_id AS "workstreamId",
+                 e.late, e.rebuilt, e.payload
+          FROM evidence_pending e JOIN checker_snapshots s
+            ON s.session_id = e.session_id AND s.point = 'turn:' || e.turn
+          ORDER BY e.turn, e.session_id, e.workstream_id
+        `
+      })
+
+      const updateEvidence = SqlSchema.void({
+        Request: Schema.Struct({
+          ...CheckedInterval.fields,
+          payload: PendingEvidence.fields.payload
+        }),
+        execute: ({ sessionId, turn, workstreamId, payload }) => sql`
+          UPDATE evidence_pending
+          SET payload = ${payload}, rebuilt = MAX(rebuilt, ${payload === null ? 1 : 0})
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+        `
+      })
+
+      const deleteEvidence = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          DELETE FROM evidence_pending
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+        `
       })
 
       const markPending = SqlSchema.void({
         Request: SessionTurn,
         execute: ({ sessionId, turn }) =>
           sql`
-            INSERT INTO decision_turns (session_id, turn, workstream_id, pending)
-            SELECT DISTINCT session_id, ${turn}, workstream_id, 1 FROM decision_turns
+            INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
+            SELECT DISTINCT session_id, ${turn}, workstream_id, 1, 1 FROM decision_turns
             WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0
-            ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
+            ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1, own = 1
           `
       })
 
-      const findPending = SqlSchema.findOneOption({
+      const sourcePending = sql`EXISTS (
+        SELECT 1 FROM evidence_pending e
+        WHERE e.session_id = t.source_session_id AND e.turn = t.source_turn
+          AND e.workstream_id = t.workstream_id
+      )`
+
+      const findPending = SqlSchema.findAll({
         Request: Schema.Void,
-        Result: CheckedInterval,
+        Result: Schema.Struct({ ...CheckedInterval.fields, own: Schema.Literals([0, 1]) }),
         execute: () =>
+          // A check of its own decisions never waits for a touch. One of
+          // touches alone waits while all of them wait for the evidence they
+          // touched: until then, which decisions they touched is not known.
+          // Each is judged by a later check once it is written (0010).
           sql`
-            SELECT d.session_id AS "sessionId", d.turn, d.workstream_id AS "workstreamId"
+            SELECT d.session_id AS "sessionId", d.turn, d.workstream_id AS "workstreamId", d.own
             FROM decision_turns d
             WHERE d.pending = 1 AND NOT EXISTS (
               SELECT 1 FROM checker_runs c JOIN sessions s ON s.id = c.session_id
               WHERE c.reporting_session_id = d.session_id AND c.workstream_id = d.workstream_id
                 AND c.checked_turn < d.turn AND s.closed_at IS NULL
-            )
-            ORDER BY d.turn, d.session_id, d.workstream_id LIMIT 1
+            ) AND (d.own = 1 OR NOT EXISTS (
+              SELECT 1 FROM stale_touches t
+              WHERE t.session_id = d.session_id AND t.workstream_id = d.workstream_id
+                AND t.turn <= d.turn AND t.judged = 0 AND ${sourcePending}
+            ) OR EXISTS (
+              SELECT 1 FROM stale_touches t
+              WHERE t.session_id = d.session_id AND t.workstream_id = d.workstream_id
+                AND t.turn <= d.turn AND t.judged = 0 AND NOT ${sourcePending}
+            ))
+            ORDER BY d.turn, d.session_id, d.workstream_id
           `
       })
 
@@ -251,6 +477,153 @@ export class CheckerStore extends Context.Service<
             WHERE session_id = ${sessionId} AND turn <= ${turn} AND pending = 0`
       })
 
+      const insertBoundaries = SqlSchema.findAll({
+        Request: SessionTurn,
+        Result: Schema.Struct({ workstreamId: WorkstreamId }),
+        execute: ({ sessionId, turn }) => sql`
+          INSERT INTO decision_boundaries (session_id, turn, workstream_id, project_id)
+          SELECT e.session_id, e.turn, e.workstream_id, s.project_id
+          FROM evidence_pending e JOIN sessions s ON s.id = e.session_id
+          WHERE e.session_id = ${sessionId} AND e.turn = ${turn}
+          ON CONFLICT DO NOTHING
+          RETURNING workstream_id AS "workstreamId"
+        `
+      })
+
+      const ChangedFiles = Schema.Struct({
+        ...SessionTurn.fields,
+        changed: Schema.fromJsonString(Schema.Array(Schema.String))
+      })
+
+      const insertBoundaryFiles = SqlSchema.void({
+        Request: ChangedFiles,
+        execute: ({ sessionId, turn, changed }) => sql`
+          INSERT INTO decision_boundary_files (session_id, turn, path)
+          SELECT ${sessionId}, ${turn}, value FROM json_each(${changed}) WHERE true
+          ON CONFLICT DO NOTHING
+        `
+      })
+
+      const insertTouches = SqlSchema.findAll({
+        Request: Schema.Struct({ ...ChangedFiles.fields, checkDue: Schema.Literals([0, 1]) }),
+        Result: Schema.Struct({ workstreamId: WorkstreamId }),
+        execute: (request) => touchesStatement(sql, request)
+      })
+
+      const TouchRow = Schema.Struct({
+        turn: Turn,
+        workstreamId: WorkstreamId,
+        sourceSessionId: SessionId,
+        sourceTurn: Turn,
+        files: Schema.fromJsonString(Schema.Array(Schema.String)),
+        pending: Schema.Literals([0, 1])
+      })
+      const toTouch = ({ pending, files, ...rest }: typeof TouchRow.Type): StaleTouch => ({
+        ...rest,
+        files: files.toSorted(),
+        pending: pending === 1
+      })
+      const touchColumns = sql`
+        t.turn, t.workstream_id AS "workstreamId", t.source_session_id AS "sourceSessionId",
+        t.source_turn AS "sourceTurn", t.files, ${sourcePending} AS pending
+      `
+
+      // Only touches made with the checker on at their boundary (0010): one
+      // made with it off is told in the notice and never checked.
+      const findTouches = SqlSchema.findAll({
+        Request: CheckedInterval,
+        Result: TouchRow,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          SELECT ${touchColumns} FROM stale_touches t
+          WHERE t.session_id = ${sessionId} AND t.workstream_id = ${workstreamId}
+            AND t.turn <= ${turn} AND t.check_due = 1 AND t.judged = 0
+          ORDER BY t.turn, t.source_session_id, t.source_turn
+        `
+      })
+
+      const findNotices = SqlSchema.findAll({
+        Request: SessionId,
+        Result: TouchRow,
+        execute: (sessionId) => sql`
+          SELECT ${touchColumns} FROM stale_touches t
+          WHERE t.session_id = ${sessionId} AND t.notice = 1
+          ORDER BY t.turn, t.workstream_id, t.source_session_id, t.source_turn
+        `
+      })
+
+      const updateNotice = SqlSchema.void({
+        Request: Schema.Struct({
+          sessionId: SessionId,
+          turn: Turn,
+          workstreamId: WorkstreamId,
+          sourceSessionId: SessionId,
+          sourceTurn: Turn
+        }),
+        execute: ({ sessionId, turn, workstreamId, sourceSessionId, sourceTurn }) => sql`
+          UPDATE stale_touches SET notice = 0
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+            AND source_session_id = ${sourceSessionId} AND source_turn = ${sourceTurn}
+        `
+      })
+
+      // Once a boundary's evidence is written, its touches with the checker
+      // on at their boundary that no written check judged are due for a
+      // check of touches alone at the touching session's latest boundary,
+      // unless a due check will cover them. When that boundary has a check
+      // already, the session's next boundary with the checker on makes them
+      // due (`insertDueOfJudging`).
+      const insertDueOfSource = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: (interval) => dueOfSourceStatement(sql, interval)
+      })
+
+      // At a boundary with the checker on, the session's touches that no
+      // written check judged and whose evidence is written are due as well.
+      const insertDueOfJudging = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
+          SELECT DISTINCT ${sessionId}, ${turn}, t.workstream_id, 1, 0 FROM stale_touches t
+          WHERE t.session_id = ${sessionId} AND t.turn < ${turn} AND t.check_due = 1
+            AND t.judged = 0 AND NOT ${sourcePending}
+          ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
+        `
+      })
+
+      const updateJudged = SqlSchema.void({
+        Request: Schema.Struct({ sessionId: SessionId, ...TouchKey.fields }),
+        execute: ({ sessionId, turn, workstreamId, sourceSessionId, sourceTurn }) => sql`
+          UPDATE stale_touches SET judged = 1
+          WHERE session_id = ${sessionId} AND turn = ${turn} AND workstream_id = ${workstreamId}
+            AND source_session_id = ${sourceSessionId} AND source_turn = ${sourceTurn}
+        `
+      })
+
+      const markJudged = SqlSchema.void({
+        Request: SessionId,
+        execute: (checkerId) => sql`
+          UPDATE stale_touches SET judged = 1
+          WHERE EXISTS (
+            SELECT 1 FROM checker_runs c, json_each(c.touches) k
+            WHERE c.session_id = ${checkerId}
+              AND stale_touches.session_id = c.reporting_session_id
+              AND stale_touches.turn = json_extract(k.value, '$.turn')
+              AND stale_touches.workstream_id = json_extract(k.value, '$.workstreamId')
+              AND stale_touches.source_session_id = json_extract(k.value, '$.sourceSessionId')
+              AND stale_touches.source_turn = json_extract(k.value, '$.sourceTurn')
+          )
+        `
+      })
+
+      const insertDue = SqlSchema.void({
+        Request: CheckedInterval,
+        execute: ({ sessionId, turn, workstreamId }) => sql`
+          INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
+          VALUES (${sessionId}, ${turn}, ${workstreamId}, 1, 0)
+          ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
+        `
+      })
+
       const findRun = SqlSchema.findOneOption({
         Request: SessionId,
         Result: RunRow,
@@ -258,7 +631,7 @@ export class CheckerStore extends Context.Service<
           sql`
             SELECT checked_turn AS turn, reporting_session_id AS "reportingSessionId",
                    workstream_id AS "workstreamId", decision_ids AS "decisionIds",
-                   attached, check_id AS "checkId"
+                   stale_ids AS "staleIds", attached, check_id AS "checkId"
             FROM checker_runs WHERE session_id = ${sessionId}
           `
       })
@@ -331,11 +704,12 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (sessionId: SessionId, point: string, { tree, logCursor }: Snapshot) {
+        function* (sessionId: SessionId, point: string, { tree, head, logCursor }: Snapshot) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
+            head,
             logCursor,
             at: yield* Clock.currentTimeMillis
           })
@@ -371,43 +745,118 @@ export class CheckerStore extends Context.Service<
       const markChecked = Effect.fn("CheckerStore.markChecked")(
         function* (sessionId: SessionId, checkId: EntryId) {
           yield* updateChecked({ sessionId, checkId })
+          // What it was given of touches is judged: no later check repeats it.
+          yield* markJudged(sessionId)
         },
+        committed,
         Effect.catchTags(storeFailures("CheckerStore.markChecked"))
       )
 
-      const recordDecisionWrite = (interval: CheckedInterval) =>
-        insertDecisionWrite(interval).pipe(
-          Effect.catchTags(storeFailures("CheckerStore.recordDecisionWrite"))
-        )
-
-      const hasDecisionWrites = (sessionId: SessionId, turn: number) =>
-        findDecisionWrite({ sessionId, turn }).pipe(
-          Effect.map(Option.isSome),
-          Effect.catchTags(storeFailures("CheckerStore.hasDecisionWrites"))
-        )
+      const recordDecisionWrite = Effect.fn("CheckerStore.recordDecisionWrite")(
+        function* (interval: CheckedInterval) {
+          yield* insertDecisionWrite(interval)
+          yield* insertEvidenceAttempt(interval)
+        },
+        committed,
+        Effect.catchTags(storeFailures("CheckerStore.recordDecisionWrite"))
+      )
 
       const recordTurn = Effect.fn("CheckerStore.recordTurn")(
-        function* (sessionId: SessionId, turn: number, atEnd: Snapshot) {
-          yield* recordSnapshot(sessionId, turnPoint(turn), atEnd)
-          yield* markPending({ sessionId, turn })
+        function* (
+          sessionId: SessionId,
+          turn: number,
+          atEnd: Snapshot,
+          check = true,
+          changed: ReadonlySet<string> = new Set(),
+          pointers: readonly PointerAction[] = []
+        ) {
+          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd))) return
+          yield* deletePushBaseline({ sessionId, turn })
+          const [first, ...remaining] = pointers
+          if (first !== undefined)
+            yield* insertPointers({
+              sessionId,
+              turn,
+              actions: [first, ...remaining]
+            })
+          if (check) yield* markPending({ sessionId, turn })
           yield* deleteTurn({ sessionId, turn })
+          if (check) yield* insertDueOfJudging({ sessionId, turn })
+          const files = { sessionId, turn, changed: [...changed] }
+          const evidenced = yield* insertBoundaries({ sessionId, turn })
+          if (evidenced.length > 0 && changed.size > 0) yield* insertBoundaryFiles(files)
+          if (changed.size === 0) return
+          const touched = yield* insertTouches({ ...files, checkDue: check ? 1 : 0 })
+          if (!check) return
+          for (const workstreamId of new Set(touched.map((row) => row.workstreamId)))
+            yield* insertDue({ sessionId, turn, workstreamId })
         },
         committed,
         Effect.andThen(pendingChanged.open),
+        Effect.andThen(evidenceChanged.open),
+        Effect.andThen(Effect.asVoid(pointersChanged.open)),
         Effect.catchTags(storeFailures("CheckerStore.recordTurn"))
       )
 
-      const nextPending = findPending(undefined).pipe(
-        Effect.catchTags(storeFailures("CheckerStore.nextPending"))
+      const touches = Effect.fn("CheckerStore.touches")(
+        function* (interval: CheckedInterval) {
+          return (yield* findTouches(interval)).map(toTouch)
+        },
+        Effect.catchTags(storeFailures("CheckerStore.touches"))
+      )
+
+      const notices = Effect.fn("CheckerStore.notices")(
+        function* (sessionId: SessionId) {
+          return (yield* findNotices(sessionId)).map(toTouch)
+        },
+        Effect.catchTags(storeFailures("CheckerStore.notices"))
+      )
+
+      const markTouchesJudged = Effect.fn("CheckerStore.markJudged")(
+        function* (sessionId: SessionId, judged: ReadonlyArray<TouchKey>) {
+          for (const key of judged) yield* updateJudged({ sessionId, ...key })
+        },
+        committed,
+        Effect.catchTags(storeFailures("CheckerStore.markJudged"))
+      )
+
+      const clearNotices = Effect.fn("CheckerStore.clearNotices")(
+        function* (sessionId: SessionId, told: ReadonlyArray<NoticeKey>) {
+          for (const { turn, workstreamId, sourceSessionId, sourceTurn } of told)
+            yield* updateNotice({ sessionId, turn, workstreamId, sourceSessionId, sourceTurn })
+        },
+        committed,
+        Effect.catchTags(storeFailures("CheckerStore.clearNotices"))
+      )
+
+      // The evidence is written, or will never be: wake the checks of its
+      // touches, and make them due when nothing else covers them.
+      const clearEvidence = Effect.fn("CheckerStore.clearEvidence")(
+        function* (interval: CheckedInterval) {
+          yield* deleteEvidence(interval)
+          yield* insertDueOfSource(interval)
+        },
+        committed,
+        Effect.andThen(pendingChanged.open),
+        Effect.catchTags(storeFailures("CheckerStore.clearEvidence"))
+      )
+
+      const duePending = findPending(undefined).pipe(
+        Effect.map((rows) =>
+          firstOfEach(rows).map(({ own, ...interval }): DueCheck => ({
+            ...interval,
+            own: own === 1
+          }))
+        ),
+        Effect.catchTags(storeFailures("CheckerStore.duePending"))
+      )
+      const dueEvidence = findEvidence(undefined).pipe(
+        Effect.map(firstOfEach),
+        Effect.catchTags(storeFailures("CheckerStore.dueEvidence"))
       )
 
       const clearPending = (interval: CheckedInterval) =>
         deletePending(interval).pipe(Effect.catchTags(storeFailures("CheckerStore.clearPending")))
-
-      const clearTurn = (sessionId: SessionId, turn: number) =>
-        deleteTurn({ sessionId, turn }).pipe(
-          Effect.catchTags(storeFailures("CheckerStore.clearTurn"))
-        )
 
       const openRuns = findOpen(undefined).pipe(
         Effect.map((rows) => rows.map(({ id }) => id)),
@@ -419,13 +868,56 @@ export class CheckerStore extends Context.Service<
         settings,
         setSettings,
         recordSnapshot,
+        savePushBaseline: (turn, refs) =>
+          upsertPushBaseline({ ...turn, refs }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.savePushBaseline"))
+          ),
+        pushBaseline: (turn) =>
+          findPushBaseline(turn).pipe(
+            Effect.map((row) => Option.getOrUndefined(row)?.refs ?? null),
+            Effect.catchTags(storeFailures("CheckerStore.pushBaseline"))
+          ),
         withDecisionWrites,
         recordDecisionWrite,
-        hasDecisionWrites,
         recordTurn,
-        nextPending,
+        duePending,
+        nextPending: duePending.pipe(
+          Effect.map((due) =>
+            Option.map(Option.fromNullishOr(due[0]), ({ sessionId, turn, workstreamId }) => ({
+              sessionId,
+              turn,
+              workstreamId
+            }))
+          )
+        ),
         pendingChanged,
-        clearTurn,
+        touches,
+        notices,
+        markJudged: markTouchesJudged,
+        clearNotices,
+        dueEvidence,
+        nextEvidence: dueEvidence.pipe(Effect.map((due) => Option.fromNullishOr(due[0]))),
+        evidenceChanged,
+        duePointers: findPointers(undefined).pipe(
+          Effect.catchTags(storeFailures("CheckerStore.duePointers"))
+        ),
+        pointersChanged,
+        bindPointers: (turn, workstreamId) =>
+          bindPointers({ ...turn, workstreamId }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.bindPointers"))
+          ),
+        advancePointers: (turn) =>
+          advancePointers(turn).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.advancePointers"))
+          ),
+        clearPointers: (turn) =>
+          deletePointers(turn).pipe(Effect.catchTags(storeFailures("CheckerStore.clearPointers"))),
+        saveEvidence: (interval, payload) =>
+          updateEvidence({ ...interval, payload }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.saveEvidence"))
+          ),
+        // A check of a touch waits for the evidence it touched: wake it.
+        clearEvidence,
         clearPending,
         snapshot,
         run,
@@ -436,3 +928,66 @@ export class CheckerStore extends Context.Service<
     })
   )
 }
+
+/**
+ * The touches of a boundary (0010): the boundaries of the project that
+ * evidenced decisions, but the session's own of this turn, whose turns
+ * changed a file this one did. `CROSS JOIN` fixes the plan: each changed
+ * path, its boundary files through the path index, then their boundaries by
+ * key, so its cost follows the turn's changes and not the project's history.
+ * Exported for the test of that plan.
+ */
+export const touchesStatement = (
+  sql: SqlClient.SqlClient,
+  {
+    sessionId,
+    turn,
+    changed,
+    checkDue
+  }: { sessionId: string; turn: number; changed: string; checkDue: 0 | 1 }
+) => sql`
+  INSERT INTO stale_touches
+    (session_id, turn, workstream_id, source_session_id, source_turn, files, notice, check_due)
+  SELECT ${sessionId}, ${turn}, b.workstream_id, b.session_id, b.turn,
+         json_group_array(f.path), 1, ${checkDue}
+  FROM json_each(${changed}) c
+  CROSS JOIN decision_boundary_files f ON f.path = c.value
+  CROSS JOIN decision_boundaries b ON b.session_id = f.session_id AND b.turn = f.turn
+  WHERE b.project_id = (SELECT project_id FROM sessions WHERE id = ${sessionId})
+    AND NOT (b.session_id = ${sessionId} AND b.turn >= ${turn})
+  GROUP BY b.session_id, b.turn, b.workstream_id
+  ON CONFLICT DO NOTHING
+  RETURNING workstream_id AS "workstreamId"
+`
+
+/**
+ * Makes the checks of a boundary's touches due once its evidence is written
+ * (`insertDueOfSource`). It finds the touches by their source, through the
+ * `stale_touches_source` index. Exported for the test of that plan.
+ */
+export const dueOfSourceStatement = (
+  sql: SqlClient.SqlClient,
+  { sessionId, turn, workstreamId }: { sessionId: string; turn: number; workstreamId: string }
+) => sql`
+  INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
+  SELECT DISTINCT x.session_id, x.latest, x.workstream_id, 1, 0 FROM (
+    SELECT t.session_id, t.workstream_id, (
+      SELECT MAX(CAST(substr(s.point, 6) AS INTEGER)) FROM checker_snapshots s
+      WHERE s.session_id = t.session_id AND s.point LIKE 'turn:%'
+    ) AS latest
+    FROM stale_touches t
+    WHERE t.source_session_id = ${sessionId} AND t.source_turn = ${turn}
+      AND t.workstream_id = ${workstreamId} AND t.check_due = 1 AND t.judged = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM decision_turns d
+        WHERE d.session_id = t.session_id AND d.workstream_id = t.workstream_id
+          AND d.turn >= t.turn AND d.pending = 1
+      )
+  ) x
+  WHERE x.latest IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM checker_runs c
+    WHERE c.reporting_session_id = x.session_id AND c.workstream_id = x.workstream_id
+      AND c.checked_turn = x.latest
+  )
+  ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
+`

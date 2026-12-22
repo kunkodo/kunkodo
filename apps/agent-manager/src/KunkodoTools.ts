@@ -4,6 +4,7 @@ import {
   CheckEntryInput,
   type CheckerWriteForbidden,
   type CheckerSubscriptionForbidden,
+  type ForgeItemNotRecognised,
   type SessionClosed,
   type SubscriptionNotFound,
   type IdempotencyKeyReused,
@@ -21,12 +22,15 @@ import {
   DecisionStatus,
   deriveDecisionStates,
   Entry,
+  OutlinedEntry,
+  outlineEntry,
   EntryId,
   KnownLinkKind,
   LinkInputs,
   Markdown,
   maxLinkLabelLength,
   maxLinkTargetLength,
+  knownStaleVerdicts,
   maxListLength,
   NonEmptyMarkdown,
   SessionId,
@@ -43,6 +47,7 @@ import {
 import { Context, Effect, Option, Schema } from "effect"
 import { McpServer, Tool, Toolkit } from "effect/ai"
 import { createHash } from "node:crypto"
+import { authorNames } from "./AgentDrivers.ts"
 import { kunkodoCheckerTools } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
@@ -73,9 +78,6 @@ export class KunkodoToolError extends Schema.TaggedError<KunkodoToolError>()("Ku
 
 const fail = (message: string) => Effect.fail(new KunkodoToolError({ message }))
 
-/** What the engineer sees an agent called on what it writes. */
-const authorNames: Record<string, string> = { claude: "Claude", codex: "Codex" }
-
 /** Leaves room for the prefix that keeps it apart from the keys made here. */
 const AgentKey = CoordinatorIdempotencyKey.check(Schema.isMaxLength(200)).annotate({
   description:
@@ -91,7 +93,8 @@ const workstreamId = WorkstreamId.annotate({
 
 /**
  * A link as an agent gives it: its kind may be left to recognition, so a
- * GitHub or Gitea pull request, issue or commit address becomes that item.
+ * GitHub or Gitea pull request, issue or commit address, or a Jira issue's at
+ * `*.atlassian.net`, becomes that item.
  * The Coordinator reads the item's repository and number or sha from the
  * address (workstream-coordinator-core 0026).
  */
@@ -109,7 +112,7 @@ const ToolLinks = Schema.Array(
     kind: Schema.optionalKey(
       KnownLinkKind.annotate({
         description:
-          "Optional. url: a web page. path: a path in a repository. workstream or entry: a Kunkodo id as the target. pull-request, issue or commit: an item at a forge, by its address. Left out, it is recognised from the target: a GitHub or Gitea pull request, issue or commit address is that item, another http(s) address a url, anything else a path. Give workstream or entry yourself: an id alone is not recognised."
+          "Optional. url: a web page. path: a path in a repository. workstream or entry: a Kunkodo id as the target. pull-request, issue or commit: an item at a forge, by its address. Left out, it is recognised from the target: a GitHub or Gitea pull request, issue or commit address, or a Jira issue at an atlassian.net site, is that item, another http(s) address a url, anything else a path. For a Jira issue at another site the engineer added, give issue yourself. Give workstream or entry yourself: an id alone is not recognised."
       })
     )
   })
@@ -137,8 +140,14 @@ const DecisionView = Schema.Struct({
   reviewReasons: Schema.Array(DecisionReviewReason)
 })
 
-/** An entry, and for a decision its status as derived from the log. */
-const EntryView = Schema.Struct({ entry: Entry, decision: Schema.optionalKey(DecisionView) })
+/**
+ * An entry, and for a decision its status as derived from the log. Evidence
+ * comes outlined, without its patch and hunks (evidence-pointers-jira 0017).
+ */
+const EntryView = Schema.Struct({
+  entry: OutlinedEntry,
+  decision: Schema.optionalKey(DecisionView)
+})
 
 const WorkstreamView = {
   sessions: Schema.Array(Attachment),
@@ -175,7 +184,7 @@ const ListWorkstreams = Tool.make("list_workstreams", {
 const GetWorkstream = Tool.make("get_workstream", {
   ...common(),
   description:
-    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. For just your session's workstream id and summary, use get_session_workstream.",
+    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. Evidence entries come without their patch and their files' hunks: the commits, the files changed with their line counts, the test runs and the transcript span. For just your session's workstream id and summary, use get_session_workstream.",
   parameters: Schema.Struct({ workstreamId: WorkstreamId }),
   success: Schema.Struct({ workstream: Workstream, ...WorkstreamView })
 })
@@ -309,7 +318,7 @@ const CreateWorkstream = Tool.make("create_workstream", {
 const WriteCheck = Tool.make("write_check", {
   ...common(),
   description:
-    "Records your check of the turn you were started to check: one result for each decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
+    "Records your check of the turn you were started to check: one result for each decision you were given, a stale verdict for each approved decision you were given, and what you found that no decision declares. Only a checker session has this tool. Entries are never changed afterwards.",
   parameters: Schema.Struct({
     results: Schema.Array(
       Schema.Struct({
@@ -325,6 +334,25 @@ const WriteCheck = Tool.make("write_check", {
     )
       .check(Schema.isMaxLength(maxListLength))
       .annotate({ description: "One for each decision you were given, and for no other." }),
+    stale: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          decisionId: EntryId,
+          verdict: Schema.Literals(knownStaleVerdicts).annotate({
+            description:
+              "upended: the choice the approved decision records no longer holds. holds: it still does, as after a refactor that keeps the choice."
+          }),
+          reason: Schema.NonEmptyString.check(Schema.isMaxLength(500)).annotate({
+            description: "Why, in at most 500 characters."
+          })
+        })
+      )
+        .check(Schema.isMaxLength(maxListLength))
+        .annotate({
+          description:
+            "One for each approved decision you were given to judge, and for no other. Leave it out when you were given none."
+        })
+    ),
     undeclared: Markdown.annotate({
       description:
         "What the evidence shows that no decision declares. Markdown; empty if you found nothing."
@@ -338,11 +366,11 @@ const WriteCheck = Tool.make("write_check", {
 const Subscribe = Tool.make("subscribe", {
   ...common(),
   description:
-    "Follow a decision or a GitHub or Gitea item in this session's workstream. Kunkodo sends its changes to this session as events.",
+    "Follow a decision, a GitHub or Gitea item, or a Jira issue in this session's workstream. Kunkodo sends its changes to this session as events.",
   parameters: Schema.Struct({
     target: SubscriptionTargetInput.annotate({
       description:
-        "A decision by id, or a GitHub or Gitea pull request, issue or commit by URL. Include this session's workstream id."
+        "A decision by id, a GitHub or Gitea pull request, issue or commit by URL, or a Jira issue by URL. Include this session's workstream id."
     }),
     idempotencyKey: AgentKey.annotate({
       description:
@@ -407,6 +435,21 @@ const alreadyChecked =
   "Nothing was written: you have written your check already, and a checker writes one."
 
 /** JSON with its keys sorted, so that equal values give one text. */
+/**
+ * Whether a written check is the one submitted, but for verdicts left out:
+ * its results and the rest the same, and its verdicts among those submitted.
+ */
+const sameCheck = (written: Entry["body"], submitted: CheckEntryInput) => {
+  if (written.type !== "check") return false
+  const { stale: writtenStale, ...rest } = written
+  const { stale: submittedStale, ...wanted } = submitted
+  const offered = new Set((submittedStale ?? []).map(canonical))
+  return (
+    canonical(rest) === canonical(wanted) &&
+    (writtenStale ?? []).every((verdict) => offered.has(canonical(verdict)))
+  )
+}
+
 const canonical = (value: unknown): string =>
   Array.isArray(value)
     ? `[${value.map(canonical).join(",")}]`
@@ -444,6 +487,7 @@ type ToolFailure =
   | CoordinatorConnectionError
   | CheckerWriteForbidden
   | CheckerSubscriptionForbidden
+  | ForgeItemNotRecognised
   | SessionClosed
   | SubscriptionNotFound
   | SessionNotChecker
@@ -468,7 +512,13 @@ const referenceProblems = {
   missing: "is not in the record",
   not_a_decision: "is not a decision",
   other_workstream: "is in another workstream",
-  outside_checked_turn: "is outside the checked session or turn"
+  outside_checked_turn: "is outside the checked session or turn",
+  not_before_checked_turn: "was written in or after the checked turn",
+  outside_turn: "is outside the session or turn",
+  unlisted: "is a decision of the turn that the evidence leaves out",
+  already_evidenced: "is in another evidence entry already",
+  not_approved: "is not an approved decision",
+  stale: "is stale already"
 } as const
 
 /** What failed, in words for the model, which gets nothing else of it. */
@@ -507,6 +557,10 @@ const explain =
         )
       case "CheckerSubscriptionForbidden":
         return told("Checker sessions have no subscriptions.")
+      case "ForgeItemNotRecognised":
+        return told(
+          `${error.url} is not an item Kunkodo reads: a Jira issue there needs the engineer to add its site on the Integrations page.`
+        )
       case "SessionClosed":
         return told("This session is closed and cannot follow an item.")
       case "SubscriptionNotFound":
@@ -583,7 +637,10 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               sessions,
               entries: entries.map((entry) => {
                 const state = states.get(entry.id)
-                return state === undefined ? { entry } : { entry, decision: state }
+                const outlined = outlineEntry(entry)
+                return state === undefined
+                  ? { entry: outlined }
+                  : { entry: outlined, decision: state }
               })
             }
           })
@@ -750,6 +807,21 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               return yield* fail(
                 `Nothing was written: there is no result for ${missing.join(", ")}. Give one for each decision you were given.`
               )
+            // Only the approved decisions this checker was given (0003): the
+            // Coordinator does not know what it was given.
+            const stale = input.stale ?? []
+            const judged = new Set(run.staleIds)
+            const verdicts = stale.map(({ decisionId }) => decisionId)
+            const notGiven = verdicts.filter((id) => !judged.has(id))
+            if (notGiven.length > 0)
+              return yield* fail(
+                `Nothing was written: you were not given ${notGiven.join(", ")} to judge as stale. Give a stale verdict for each approved decision you were given, and for no other.`
+              )
+            const unjudged = run.staleIds.filter((id) => !verdicts.includes(id))
+            if (unjudged.length > 0)
+              return yield* fail(
+                `Nothing was written: there is no stale verdict for ${unjudged.join(", ")}. Give one for each approved decision you were given.`
+              )
             const entry = yield* checked(CheckEntryInput, {
               type: "check",
               checkedTurn: { id: run.reportingSessionId, turn: run.turn },
@@ -758,26 +830,68 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 result,
                 reason
               })),
+              ...(stale.length === 0
+                ? {}
+                : {
+                    stale: stale.map(({ decisionId, verdict, reason }) => ({
+                      decisionId,
+                      verdict,
+                      reason
+                    }))
+                  }),
               undeclared: input.undeclared
             })
             const turn = yield* currentTurn(sessionId)
-            const written = yield* coordinator
-              .manager((client) =>
-                client.WriteSessionCheck({
-                  session: { id: sessionId, turn },
-                  agent: authorNames[agent] ?? agent,
-                  workstreamId: run.workstreamId,
-                  entry,
-                  // One key for the run: a checker writes one check, and a
-                  // second, different one is refused (decision-review 0013).
-                  idempotencyKey: checkKey(run.turn)
+            const send = (sent: CheckEntryInput) =>
+              coordinator
+                .manager((client) =>
+                  client.WriteSessionCheck({
+                    session: { id: sessionId, turn },
+                    agent: authorNames[agent] ?? agent,
+                    workstreamId: run.workstreamId,
+                    entry: sent,
+                    // One key for the run: a checker writes one check, and a
+                    // second, different one is refused (decision-review 0013).
+                    idempotencyKey: checkKey(run.turn)
+                  })
+                )
+                .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
+            // A decision a person reviewed, or a check made stale, since the
+            // checker was given it takes no verdict (0008): the Coordinator
+            // refuses the whole check for it. Leave out exactly that verdict
+            // and write the rest, under the same key; a refused write keeps
+            // none. Anything else, an unconfirmed write included, fails as it
+            // was, for the checker to retry it as it was.
+            const sendKept = (
+              sent: CheckEntryInput
+            ): Effect.Effect<
+              {
+                readonly written: Effect.Success<ReturnType<typeof send>>
+                readonly sent: CheckEntryInput
+              },
+              Effect.Error<ReturnType<typeof send>>
+            > =>
+              send(sent).pipe(
+                Effect.map((written) => ({ written, sent })),
+                Effect.catchTag("InvalidDecisionReference", (error) => {
+                  const kept = (sent.stale ?? []).filter(
+                    ({ decisionId }) => decisionId !== error.entryId
+                  )
+                  if (
+                    (error.problem !== "not_approved" && error.problem !== "stale") ||
+                    kept.length === (sent.stale ?? []).length
+                  )
+                    return Effect.fail(error)
+                  const { stale: _, ...rest } = sent
+                  return sendKept(kept.length === 0 ? rest : { ...rest, stale: kept })
                 })
               )
-              .pipe(Effect.catchTag("IdempotencyKeyReused", () => fail(alreadyChecked)))
+            const { written } = yield* sendKept(entry)
             // The Coordinator answers a repeat of the key with the first
-            // check, whatever this one said: another one is not written.
-            if (canonical(written.entry.body) !== canonical(entry))
-              return yield* fail(alreadyChecked)
+            // check, whatever this one said: another one is not written. That
+            // first may be this one with refused verdicts left out, when an
+            // answer was lost: the same check still.
+            if (!sameCheck(written.entry.body, entry)) return yield* fail(alreadyChecked)
             // The check is written: what fails here only keeps the session
             // from knowing, and it then says that it wrote none.
             yield* checkerStore

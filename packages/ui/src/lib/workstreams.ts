@@ -55,7 +55,8 @@ export const statusLabel: Record<DecisionStatus, string> = {
   declared: "Declared",
   approved: "Approved",
   disputed: "Disputed",
-  superseded: "Superseded"
+  superseded: "Superseded",
+  stale: "Stale"
 }
 
 export const entryKindLabel = (body: Entry["body"]): string => {
@@ -74,6 +75,10 @@ export const entryKindLabel = (body: Entry["body"]): string => {
           : "Review"
     case "check":
       return "Check"
+    case "evidence":
+      return "Evidence"
+    case "pointer":
+      return "Outside action"
     default:
       return "Entry"
   }

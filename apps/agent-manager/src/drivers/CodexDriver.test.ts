@@ -2379,7 +2379,7 @@ test("shows in `auto` what the reviewer refused, and not that it decides", (code
     const status = all.flatMap((u) =>
       u.sessionUpdate === "tool_call_update" && u.status !== "in_progress" ? [u.status] : []
     )
-    assert.deepStrictEqual(status, ["completed", "failed", "failed"])
+    assert.deepStrictEqual(status, ["completed", "cancelled", "cancelled"])
     const told = notices(all.map((update) => ({ type: "update", update })))
     assert.deepStrictEqual(told.map(({ title, description }) => [title, description]).slice(1), [
       [
@@ -3006,7 +3006,7 @@ running("gives an MCP tool's answer, but not what Codex says went wrong", (codex
     )
     assert.deepStrictEqual(outputs, [
       ["broken", "failed", "Codex could not complete this call."],
-      ["declined", "failed", "This call was not allowed."],
+      ["declined", "cancelled", "This call was not allowed."],
       ["answered", "failed", "No such file"]
     ])
     assert.ok(!/sk-|example|acct/.test(JSON.stringify(all)))

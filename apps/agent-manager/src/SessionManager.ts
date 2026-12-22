@@ -13,6 +13,7 @@ import {
   type ConfigId,
   type CreatedSession,
   type FirstPrompt,
+  forgeItemRefOf,
   type IdempotencyKey,
   type InvalidConfigOption,
   type InvalidPermissionOption,
@@ -60,18 +61,22 @@ import {
   Semaphore,
   type Stream
 } from "effect"
+import { resolve } from "node:path"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
 import { eventPrompt } from "./AgentEvents.ts"
-import { CheckerStore } from "./CheckerStore.ts"
+import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { matchesRepository } from "./PointerActions.ts"
+import { pointersBetween } from "./Pointers.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { makeSessionActors } from "./SessionActors.ts"
+import { judgeTouches, staleNoticeText } from "./StaleOverlap.ts"
 import { SessionCheckouts } from "./SessionCheckouts.ts"
 import { SessionSettings } from "./SessionSettings.ts"
 import { type NewCheckerRun, SessionStore } from "./SessionStore.ts"
@@ -112,6 +117,12 @@ const unconfirmed = { type: "failed", reason: "unconfirmed" } as const
  * a diff, and the session is not held up.
  */
 export const snapshotTime = Duration.seconds(30)
+
+/**
+ * How long the next prompt waits for the Coordinator to say which touched
+ * decisions are still approved (evidence-pointers-jira 0011).
+ */
+export const noticeWait = Duration.seconds(3)
 
 const titleFrom = (prompt: Prompt) => {
   for (const block of prompt) {
@@ -374,40 +385,265 @@ export class SessionManager extends Context.Service<
         yield* checkerStore.markAttached(session.id)
       })
       const tokens = yield* McpTokens
-      const checkTurn = (sessionId: SessionId) =>
-        checkerStore
-          .withDecisionWrites(
+      const capture = (
+        sessionId: SessionId,
+        checkout: KnownCheckout,
+        point: string,
+        committed = false
+      ) =>
+        snapshots.take(checkout.path, { committed }).pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(snapshotTime),
+          Effect.map(Option.getOrNull),
+          Effect.catch((error) =>
+            Effect.logWarning(`Session ${sessionId}: no snapshot at ${point}`, error).pipe(
+              Effect.as(null)
+            )
+          )
+        )
+
+      const captureRefs = (folder: string) =>
+        snapshots.remoteRefs(folder).pipe(
+          Effect.interruptible,
+          Effect.timeoutOption(snapshotTime),
+          Effect.map(Option.getOrNull),
+          Effect.catch((error) =>
+            Effect.logWarning("Remote-tracking refs could not be read", error).pipe(Effect.as(null))
+          )
+        )
+
+      const startTurn = Effect.fnUntraced(
+        function* (sessionId: SessionId) {
+          const { checker, checkout } = yield* sessions.get(sessionId)
+          if (checker !== undefined || checkout.type === "unknown") return
+          const turn = yield* tokens.turnOf(sessionId)
+          const refs = yield* captureRefs(checkout.path)
+          if (refs !== null) yield* checkerStore.savePushBaseline({ sessionId, turn }, refs)
+        },
+        Effect.ignore({ log: true })
+      )
+
+      /**
+       * The files the turn changed since the previous boundary
+       * (evidence-pointers-jira 0010): two trees, no files read. Never fails:
+       * without them nothing is touched.
+       */
+      const changedSince = Effect.fnUntraced(
+        function* (sessionId: SessionId, folder: string, turn: number, tree: string) {
+          const before = yield* checkerStore.snapshot(
+            sessionId,
+            turn === 1 ? "start" : turnPoint(turn - 1)
+          )
+          const from = Option.getOrUndefined(before)?.tree
+          if (from == null) return new Set<string>()
+          return yield* snapshots
+            .changedPaths(folder, from, tree)
+            .pipe(
+              Effect.interruptible,
+              Effect.timeoutOption(snapshotTime),
+              Effect.map(
+                Option.match({ onNone: () => new Set<string>(), onSome: ({ paths }) => paths })
+              )
+            )
+        },
+        Effect.catch((error) =>
+          Effect.logWarning("The files a turn changed could not be listed", error).pipe(
+            Effect.as(new Set<string>())
+          )
+        )
+      )
+
+      const checkTurn = Effect.fn("SessionManager.checkTurn")(
+        function* (sessionId: SessionId, recovering: boolean) {
+          const session = yield* sessions.get(sessionId)
+          if (session.checker !== undefined || (recovering && session.state === "idle")) return
+          yield* checkerStore.withDecisionWrites(
             sessionId,
             Effect.gen(function* () {
               const turn = yield* tokens.turnOf(sessionId)
-              if (turn === 0 || !(yield* checkerStore.hasDecisionWrites(sessionId, turn))) return
-              const { enabled } = yield* checkerStore.settings
-              if (!enabled) return yield* checkerStore.clearTurn(sessionId, turn)
-              const session = yield* sessions.get(sessionId)
-              if (session.checker !== undefined) return
-              const tree =
+              if (
+                turn === 0 ||
+                Option.isSome(yield* checkerStore.snapshot(sessionId, turnPoint(turn)))
+              )
+                return
+              const logCursor = yield* log.latestCursor(sessionId)
+              const captured =
                 session.checkout.type === "unknown"
                   ? null
-                  : yield* snapshots.take(session.checkout.path).pipe(
+                  : yield* capture(sessionId, session.checkout, turnPoint(turn))
+              const changed =
+                captured === null || session.checkout.type === "unknown"
+                  ? new Set<string>()
+                  : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
+              // The checker's setting at this boundary decides its check.
+              const { enabled } = yield* checkerStore.settings
+              const observations = yield* pointersBetween(log, sessionId, turn, logCursor).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("The turn's pointer calls could not be read", error).pipe(
+                    Effect.as([])
+                  )
+                )
+              )
+              const pushes = observations.flatMap((observation) =>
+                "directories" in observation ? [observation] : []
+              )
+              const before =
+                pushes.length === 0
+                  ? null
+                  : yield* checkerStore
+                      .pushBaseline({ sessionId, turn })
+                      .pipe(
+                        Effect.catch((error) =>
+                          Effect.logWarning(
+                            "The turn's push baseline could not be read",
+                            error
+                          ).pipe(Effect.as(null))
+                        )
+                      )
+              const refs =
+                before === null || session.checkout.type === "unknown"
+                  ? null
+                  : yield* captureRefs(session.checkout.path)
+              const confirmed =
+                before === null || refs === null || session.checkout.type === "unknown"
+                  ? undefined
+                  : yield* snapshots
+                      .pushed(session.checkout.path, before, refs, pushes, captured?.head ?? null)
+                      .pipe(
+                        Effect.interruptible,
+                        Effect.timeoutOption(snapshotTime),
+                        Effect.map(Option.getOrUndefined),
+                        Effect.catch((error) =>
+                          Effect.logWarning("The turn's pushes could not be confirmed", error).pipe(
+                            Effect.as(undefined)
+                          )
+                        )
+                      )
+              const repository =
+                session.checkout.type === "unknown" ||
+                !observations.some((observation) => "checkoutCandidate" in observation)
+                  ? undefined
+                  : yield* snapshots.checkoutRepository(session.checkout.path).pipe(
                       Effect.interruptible,
                       Effect.timeoutOption(snapshotTime),
-                      Effect.map(Option.getOrNull),
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          `Session ${sessionId}: no snapshot at turn ${turn}`,
-                          error
-                        ).pipe(Effect.as(null))
-                      )
+                      Effect.map(Option.getOrUndefined),
+                      Effect.orElseSucceed(() => undefined)
                     )
-              yield* checkerStore.recordTurn(sessionId, turn, {
-                tree,
-                logCursor: session.headCursor
+              const pointers = observations.flatMap((observation) => {
+                if ("action" in observation) return [observation]
+                if ("directories" in observation) return confirmed?.get(observation) ?? []
+                if (
+                  session.checkout.type === "unknown" ||
+                  resolve(
+                    observation.cwd ?? session.checkout.path,
+                    ...observation.directoryChanges
+                  ) !== session.checkout.path
+                )
+                  return []
+                const pointer = observation.checkoutCandidate
+                const item = forgeItemRefOf(pointer.link.target)
+                return item !== undefined &&
+                  repository !== undefined &&
+                  matchesRepository(item, repository)
+                  ? [pointer]
+                  : []
               })
+              yield* checkerStore.recordTurn(
+                sessionId,
+                turn,
+                {
+                  tree: captured?.tree ?? null,
+                  head: captured?.head ?? null,
+                  logCursor
+                },
+                enabled,
+                changed,
+                pointers
+              )
             })
           )
-          .pipe(Effect.ignore({ log: true }))
+        },
+        Effect.ignore({ log: true })
+      )
 
-      const actors = yield* makeSessionActors(prepare, checkTurn)
+      /**
+       * The stale notice for the session's next prompt (0011): the touches
+       * not told yet, each judged by its workstream's log in the Coordinator,
+       * those outside the session's current workstream marked. Each lookup
+       * waits `noticeWait`; a touch without an answer in time, or whose
+       * evidence is not written yet, is kept for the prompt after. Never
+       * fails.
+       */
+      const notices = Effect.fnUntraced(
+        function* (sessionId: SessionId) {
+          const pending = yield* checkerStore.notices(sessionId)
+          if (pending.length === 0) return undefined
+          // Each touch in the workstream of the decisions it touched, as the
+          // boundary kept it, each lookup with its own deadline: one that
+          // does not answer in time keeps its own touches, and holds back
+          // none of the others.
+          const unanswered = { touched: [], resolved: [] }
+          const byWorkstream = Map.groupBy(pending, ({ workstreamId }) => workstreamId)
+          const lookups = Effect.forEach(
+            byWorkstream,
+            ([workstreamId, touches]) =>
+              coordinator
+                .manager((client) => client.ListEntries({ sessionId, workstreamId }))
+                .pipe(
+                  Effect.map(({ entries }) => judgeTouches(entries, sessionId, touches)),
+                  // Gone: nothing in force to tell of it.
+                  Effect.catchTag("WorkstreamNotFound", () =>
+                    Effect.succeed({ touched: [], resolved: touches })
+                  ),
+                  Effect.timeoutOption(noticeWait),
+                  Effect.map(Option.getOrElse(() => unanswered)),
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      `Session ${sessionId}: the stale notice of workstream ${workstreamId} waits`,
+                      error
+                    ).pipe(Effect.as(unanswered))
+                  )
+                ),
+            { concurrency: "unbounded" }
+          )
+          // Where the session is now, to mark what it cannot supersede from
+          // there; unknown without an answer in time.
+          const current = coordinator
+            .manager((client) => client.FindSessionWorkstream({ sessionId }))
+            .pipe(
+              Effect.map(({ workstream }) => workstream?.id ?? null),
+              Effect.timeoutOption(noticeWait),
+              Effect.map(Option.getOrUndefined),
+              Effect.orElseSucceed(() => undefined)
+            )
+          const [answered, workstreamId] = yield* Effect.all([lookups, current], {
+            concurrency: "unbounded"
+          })
+          const resolved = answered.flatMap((answer) => answer.resolved)
+          const told = checkerStore
+            .clearNotices(sessionId, resolved)
+            .pipe(Effect.ignore({ log: true }))
+          const text = staleNoticeText(
+            answered.flatMap((answer) => answer.touched),
+            workstreamId
+          )
+          if (text !== undefined) return { text, given: told }
+          // Nothing in force to tell of what was resolved: told, without a prompt.
+          if (resolved.length > 0) yield* told
+          return undefined
+        },
+        (effect, sessionId) =>
+          effect.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `Session ${sessionId}: the stale notice waits for the next prompt`,
+                error
+              ).pipe(Effect.as(undefined))
+            )
+          )
+      )
+
+      const actors = yield* makeSessionActors(prepare, checkTurn, notices, startTurn)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
       const creatingCheckers = yield* RcMap.make({
         lookup: (_interval: string) => Semaphore.make(1)
@@ -531,21 +767,22 @@ export class SessionManager extends Context.Service<
        * (decision-review 0011). A worktree just made has only what HEAD has.
        * Never fails: without one, that diff is unavailable.
        */
-      const snapshotStart = (sessionId: SessionId, checkout: KnownCheckout) =>
-        snapshots.take(checkout.path, { committed: checkout.type === "worktree" }).pipe(
-          Effect.interruptible,
-          Effect.timeoutOption(snapshotTime),
-          Effect.map(Option.getOrNull),
-          Effect.catch((error) =>
-            Effect.logWarning(`Session ${sessionId}: no snapshot of its start`, error).pipe(
-              Effect.as(null)
-            )
-          ),
-          Effect.flatMap((tree) =>
-            checkerStore.recordSnapshot(sessionId, "start", { tree, logCursor: 0 })
-          ),
-          Effect.ignore({ log: true })
-        )
+      const snapshotStart = Effect.fnUntraced(
+        function* (sessionId: SessionId, checkout: KnownCheckout) {
+          const captured = yield* capture(
+            sessionId,
+            checkout,
+            "start",
+            checkout.type === "worktree"
+          )
+          yield* checkerStore.recordSnapshot(sessionId, "start", {
+            tree: captured?.tree ?? null,
+            head: captured?.head ?? null,
+            logCursor: 0
+          })
+        },
+        Effect.ignore({ log: true })
+      )
 
       const createNew = Effect.fn("SessionManager.createNew")(function* (options: CreateSession) {
         const {

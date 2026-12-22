@@ -1,6 +1,7 @@
 import {
   type Author,
   ChangeCursor,
+  type EntryBody,
   type EntryId,
   type EventDelivery,
   EventRecord,
@@ -12,6 +13,8 @@ import {
   type SubscriptionId,
   type SubscriptionTarget,
   type EventId,
+  forgeItemRefOf,
+  type JiraSites,
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
@@ -34,6 +37,25 @@ export const targetKey = (target: KnownTarget) =>
   target.type === "decision"
     ? decisionTargetKey(target.decisionId)
     : forgeTargetKey(target.workstreamId, target.item.url)
+
+/**
+ * The addresses of the forge items an entry links, which are polled while it
+ * stands: a decision's links that the Coordinator recognised as forge items,
+ * and a pointer's link (events-integrations 0010, evidence-pointers-jira
+ * 0004). Each once. `sites` are the Jira sites the Coordinator knows at the
+ * write; the migration that filled these in for earlier entries knew none.
+ */
+export const linkedItemUrls = (body: EntryBody, sites?: JiraSites): ReadonlyArray<string> => {
+  const links = body.type === "decision" ? body.links : body.type === "pointer" ? [body.link] : []
+  const urls = new Set<string>()
+  for (const link of links) {
+    // Only a link the Coordinator recognised as a forge item.
+    if (link.forge === undefined) continue
+    const item = forgeItemRefOf(link.target, sites)
+    if (item !== undefined) urls.add(item.url)
+  }
+  return [...urls]
+}
 
 /** The session a subscription tells, when its subscriber is one. */
 export const subscribedSession = (subscription: Subscription): SessionId | undefined =>
@@ -266,12 +288,37 @@ export const makeEventRows = (
       sql`SELECT DISTINCT item_url AS url FROM subscriptions WHERE item_url IS NOT NULL AND ended_at IS NULL`
   })
 
-  /** Unread: a list skips a row it cannot read (`readableRows`). */
-  const findDecisionRows = SqlSchema.findAll({
+  // The items linked from an entry that still stands: any but a superseded
+  // decision.
+  const findLinkedItemUrls = SqlSchema.findAll({
     Request: Schema.Void,
-    Result: Schema.Unknown,
+    Result: Schema.Struct({ url: Schema.String }),
     execute: () =>
-      sql`SELECT id, entry_json AS entry FROM entries WHERE kind = 'decision' ORDER BY cursor`
+      sql`
+        SELECT DISTINCT url FROM linked_items AS linked
+        WHERE NOT EXISTS (
+          SELECT 1 FROM superseded_decisions AS superseded
+          WHERE superseded.decision_id = linked.entry_id
+        )
+      `
+  })
+
+  const insertLinkedItem = SqlSchema.void({
+    Request: Schema.Struct({ entryId: Schema.String, url: Schema.String }),
+    execute: ({ entryId, url }) =>
+      sql`
+        INSERT INTO linked_items (entry_id, url) VALUES (${entryId}, ${url})
+        ON CONFLICT (entry_id, url) DO NOTHING
+      `
+  })
+
+  const insertSuperseded = SqlSchema.void({
+    Request: Schema.String,
+    execute: (decisionId) =>
+      sql`
+        INSERT INTO superseded_decisions (decision_id) VALUES (${decisionId})
+        ON CONFLICT (decision_id) DO NOTHING
+      `
   })
 
   // A reading that changed nothing but when it was read: a new version only.
@@ -490,7 +537,19 @@ export const makeEventRows = (
     findFollowedItemUrls: Effect.map(findFollowedItemUrls(undefined), (rows) =>
       rows.map(({ url }) => url)
     ),
-    findDecisionRows: findDecisionRows(undefined),
+    findLinkedItemUrls: Effect.map(findLinkedItemUrls(undefined), (rows) =>
+      rows.map(({ url }) => url)
+    ),
+    /**
+     * Keeps what an entry just written links, and the decisions it
+     * supersedes, which are polled no more: in its write's transaction, so
+     * that the poller reads them without decoding the entries.
+     */
+    keepLinks: Effect.fnUntraced(function* (entryId: EntryId, body: EntryBody, sites: JiraSites) {
+      for (const url of linkedItemUrls(body, sites)) yield* insertLinkedItem({ entryId, url })
+      if (body.type !== "decision") return
+      for (const decisionId of body.supersedes) yield* insertSuperseded(decisionId)
+    }),
     isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
     recordClosure: (sessionId: SessionId, closedAt: number) =>
       insertClosure({ sessionId, closedAt }),

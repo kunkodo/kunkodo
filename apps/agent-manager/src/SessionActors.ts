@@ -101,6 +101,13 @@ interface Agent {
   context: string | undefined
 }
 
+/** Manager context a prompt carries once, and how to mark it given. */
+export interface Notice {
+  readonly text: string
+  /** Never fails. */
+  readonly given: Effect.Effect<void>
+}
+
 /** What the engineer sees a mode called, as the drivers' own notices name it. */
 const modeName = (agent: Agent, mode: string) =>
   agent.modes.find((offered) => offered.id === mode)?.name ?? mode
@@ -235,7 +242,15 @@ export const makeSessionActors = (
    * the agent's start would: a checker is attached to its workstream first.
    */
   prepare: (session: Session) => Effect.Effect<void, AgentError | StoreError> = () => Effect.void,
-  checkTurn: (id: SessionId) => Effect.Effect<void> = () => Effect.void
+  checkTurn: (id: SessionId, recovering: boolean) => Effect.Effect<void> = () => Effect.void,
+  /**
+   * What the session's next prompt has to tell the agent besides, and what
+   * marks it given once the agent has that prompt: the stale notice
+   * (evidence-pointers-jira 0003). Never fails.
+   */
+  notices: (id: SessionId) => Effect.Effect<Notice | undefined> = () => Effect.undefined,
+  /** Keeps the ordinary turn's push baseline before the prompt reaches the agent. */
+  startTurn: (id: SessionId) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore
@@ -327,7 +342,7 @@ export const makeSessionActors = (
       yield* Deferred.succeed(turn.agentEnded, undefined)
       yield* cancelRequests(actor)
       // The agent has stopped. Capture this turn before dispatch can give it another.
-      yield* checkTurn(actor.id)
+      yield* checkTurn(actor.id, false)
       yield* log.append(actor.id, {
         sessionUpdate: "state_update",
         state: "idle",
@@ -348,8 +363,11 @@ export const makeSessionActors = (
      * after a restart, or when the end of a turn could not be written.
      */
     const recoverIfCutOff = Effect.fnUntraced(function* (actor: Actor) {
-      if (actor.turn === undefined && (yield* sessions.recover(actor.id)).length > 0)
-        yield* checkTurn(actor.id)
+      if (actor.turn === undefined) {
+        // Keep an interrupted turn recoverable until its boundary is durable.
+        yield* checkTurn(actor.id, true)
+        yield* sessions.recover(actor.id)
+      }
     })
 
     /**
@@ -362,6 +380,7 @@ export const makeSessionActors = (
         yield* actor.work.close
         return undefined
       }
+      yield* startTurn(actor.id)
       const turn: Turn = {
         stopping: false,
         stop: yield* Deferred.make<void>(),
@@ -603,7 +622,12 @@ export const makeSessionActors = (
     }
 
     /** Once the agent has its first prompt, it knows what there was to tell it. */
-    const told = Effect.fnUntraced(function* (actor: Actor, agent: Agent) {
+    const told = Effect.fnUntraced(function* (
+      actor: Actor,
+      agent: Agent,
+      notice: Notice | undefined
+    ) {
+      if (notice !== undefined) yield* notice.given
       if (agent.context === undefined) return
       agent.context = undefined
       // If this fails, the agent is told again by its next process: harmless.
@@ -718,10 +742,27 @@ export const makeSessionActors = (
       { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
     ) {
       const event = prompt.origin?.type === "event" ? prompt.origin.event : undefined
+      // The stale notice: given with this prompt, and then never again
+      // (0003). It does not change the prompt's origin, so it counts for
+      // nothing in trust and flags no decision.
+      // A cancel before the agent has the prompt does not wait for it: the
+      // turn settles unsent, and the notice stays for the next prompt.
+      const looked = yield* Effect.raceFirst(
+        notices(actor.id).pipe(Effect.map(Option.some)),
+        Deferred.await(turn.stop).pipe(Effect.as(Option.none<Notice | undefined>()))
+      )
+      if (Option.isNone(looked)) {
+        yield* agent.starting.release(1)
+        return yield* locked(actor)(
+          endTurn(actor, turn, { type: "turn_ended", stopReason: "cancelled" })
+        )
+      }
+      const notice = looked.value
       // Older Codex threads kept the guidance from when they started. Give
       // forge events the current rule in the manager's own context as well.
       const context = [
         agent.context,
+        notice?.text,
         event !== undefined && "author" in event && "trust" in event.author
           ? eventTrustRule
           : undefined
@@ -737,7 +778,7 @@ export const makeSessionActors = (
         agent,
         // Once the turn has started, that the agent was told is stored as well.
         Effect.uninterruptibleMask((restore) =>
-          restore(start).pipe(Effect.andThen(locked(actor)(told(actor, agent))))
+          restore(start).pipe(Effect.andThen(locked(actor)(told(actor, agent, notice))))
         ),
         settings.startTimeout,
         "The agent did not confirm that it got the prompt. It may have, so the prompt is not sent again."

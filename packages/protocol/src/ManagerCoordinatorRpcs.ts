@@ -3,17 +3,20 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor } from "./Change.ts"
 import {
   CheckerSubscriptionForbidden,
+  ForgeItemNotRecognised,
   CheckerWriteForbidden,
   EventDeliveryConflict,
   EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
+  NotSessionTurn,
   NotSessionWorkstream,
   SessionAlreadyAttached,
   SessionNotAttached,
   SessionNotChecker,
   SubscriptionNotFound,
+  TurnEvidenceExists,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
@@ -33,7 +36,9 @@ import {
   CheckEntryInput,
   Entry,
   EntrySessionStamp,
+  EvidenceEntryInput,
   LinkInputs,
+  PointerEntryInput,
   CoordinatorIdempotencyKey,
   Markdown,
   Workstream,
@@ -49,6 +54,8 @@ import {
 // - it writes a note, a report or a decision only to its session's
 //   workstream, and never a review;
 // - a checker session can read and write checks in its workstream;
+// - the Agent Manager writes an ordinary session's evidence and pointers to
+//   its session's workstream, in the session's name;
 // - it creates a workstream only for a session that has none, which attaches
 //   the session;
 // - it never edits a workstream, changes a stage, or moves or detaches a
@@ -130,6 +137,11 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       StoreError
     ])
   }),
+  // Written by a checker session's agent. A stale verdict names an approved
+  // decision of the workstream that is not stale; each `upended` one records
+  // a `decision_stale` event for every live follower of the decision, in the
+  // same transaction (evidence-pointers-jira 0003): the answer's cursor is
+  // the last of them.
   Rpc.make("WriteSessionCheck", {
     payload: { ...sessionWriteFields, entry: CheckEntryInput },
     success: Written,
@@ -138,6 +150,47 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       SessionNotAttached,
       NotSessionWorkstream,
       InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // The evidence of a turn of the session (evidence-pointers-jira 0002),
+  // written by the Agent Manager in the session's name, `agent`: never by a
+  // checker. Its turn is the session's own, not after the one it is written
+  // in. A turn has one evidence entry (`TurnEvidenceExists`): its
+  // `decisions` are every decision the session wrote in that workstream in
+  // that turn, and its `lateDecisions` the session's of earlier turns that no
+  // evidence lists yet (0007).
+  Rpc.make("WriteSessionEvidence", {
+    payload: { ...sessionWriteFields, entry: EvidenceEntryInput },
+    success: Written,
+    error: Schema.Union([
+      CheckerWriteForbidden,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      NotSessionTurn,
+      TurnEvidenceExists,
+      InvalidDecisionReference,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // An outside action of the session's agent (evidence-pointers-jira 0004),
+  // written by the Agent Manager in the session's name, `agent`: never by a
+  // checker. The session follows the item it links, in the same transaction
+  // (events-integrations 0002), unless it has closed: the answer's cursor is
+  // that subscription's, or the entry's when it follows it already.
+  Rpc.make("WriteSessionPointer", {
+    payload: { ...sessionWriteFields, entry: PointerEntryInput },
+    success: Written,
+    error: Schema.Union([
+      CheckerWriteForbidden,
+      // An address at a host the Coordinator now reads otherwise, as a
+      // Gitea's path at a host since added as a Jira site.
+      ForgeItemNotRecognised,
+      SessionNotAttached,
+      NotSessionWorkstream,
+      NotSessionTurn,
       IdempotencyKeyReused,
       StoreError
     ])
@@ -194,6 +247,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([
       CheckerSubscriptionForbidden,
+      ForgeItemNotRecognised,
       SessionClosed,
       SessionNotAttached,
       NotSessionWorkstream,

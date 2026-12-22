@@ -155,8 +155,9 @@ export class ClaudeMessages {
    * blocks of a message, so an id can also be split between two of them.
    */
   private readonly held = new Map<string, { readonly text: Held; readonly thoughts: Held }>()
-  /** Calls that are shown as refused already. */
-  private readonly refusals = new Set<string>()
+  /** Denials can arrive from the permission callback, a frame, or the turn result. */
+  private readonly denials = new Map<string, "pending" | "reported" | "explained">()
+  private readonly settledCalls = new Set<string>()
   private lastUsage: number | undefined
   private failure: string | undefined
 
@@ -219,29 +220,30 @@ export class ClaudeMessages {
     })
   }
 
-  /**
-   * A call that Claude Code refused without asking. Its classifier, in `auto`,
-   * gives a reason. The call's result only has that within instructions for the
-   * model, so this takes its place.
-   */
+  /** The CLI's classifier also gives a reason we can show on the cancelled call. */
   refused(m: Schema.JsonObject) {
-    if (m.decision_reason_type !== "classifier" || !text(m.tool_use_id)) return
-    const id = ToolCallId.make(ownId(m.tool_use_id))
+    if (!text(m.tool_use_id)) return
+    this.denied(m.tool_use_id)
+    if (m.decision_reason_type !== "classifier") return
+    const id = ownId(m.tool_use_id)
+    if (this.denials.get(id) === "explained") return
     const reason = text(m.decision_reason) ? `\n${this.ids.text(m.decision_reason)}` : ""
+    const why = `Claude's automatic check refused this call.${reason}`
     this.flush()
     this.tools.delete(id)
-    this.refusals.add(id)
-    this.fail(id, `Claude's automatic check refused this call.${reason}`)
-  }
-
-  private fail(toolCallId: ToolCallId, why: string) {
+    this.denials.set(id, "explained")
     this.update({
       sessionUpdate: "tool_call_update",
-      toolCallId,
-      status: "failed",
+      toolCallId: ToolCallId.make(id),
+      status: "cancelled",
       rawOutput: why,
       content: [{ type: "content", content: { type: "text", text: why } }]
     })
+  }
+
+  denied(nativeId: string) {
+    const id = ownId(nativeId)
+    if (!this.denials.has(id)) this.denials.set(id, "pending")
   }
 
   partial(m: Schema.JsonObject) {
@@ -329,9 +331,13 @@ export class ClaudeMessages {
       if (block.type !== "tool_result" || !text(raw.tool_use_id)) continue
       this.flush()
       const id = ToolCallId.make(ownId(raw.tool_use_id))
-      if (this.refusals.has(id) && block.is_error) continue
+      const denial = this.denials.get(id)
+      // The classifier's own explanation replaces its instructions to the model.
+      if (denial === "explained" && block.is_error) continue
+      if (denial !== undefined) this.denials.set(id, "reported")
       const tool = this.tools.get(id)
       this.tools.delete(id)
+      this.settledCalls.add(id)
       const parts = block.content
       const output =
         typeof parts === "string"
@@ -341,11 +347,19 @@ export class ClaudeMessages {
                 .flatMap((p) => (object(p) && p.type === "text" && text(p.text) ? [p.text] : []))
                 .join("\n")
             : ""
+      const result = this.ids.json(m.tool_use_result ?? null)
+      // A Bash call Claude Code moved to the background, asked to or at its
+      // timeout, has returned without its command's result: its output says
+      // where it went, and `rawOutput` names the task instead.
+      const background =
+        tool?.name === "Bash" && object(result) && text(result.backgroundTaskId)
+          ? result.backgroundTaskId
+          : undefined
       this.update({
         sessionUpdate: "tool_call_update",
         toolCallId: id,
-        status: block.is_error ? "failed" : "completed",
-        rawOutput: output
+        status: denial !== undefined ? "cancelled" : block.is_error ? "failed" : "completed",
+        rawOutput: background === undefined ? output : { backgroundTaskId: background }
       })
       if (output)
         this.update({
@@ -353,8 +367,8 @@ export class ClaudeMessages {
           toolCallId: id,
           content: { type: "content", content: { type: "text", text: output } }
         })
-      const result = this.ids.json(m.tool_use_result ?? null)
-      if (tool && !block.is_error) this.success(id, tool, object(result) ? result : {})
+      if (tool && denial === undefined && !block.is_error)
+        this.success(id, tool, object(result) ? result : {})
     }
   }
 
@@ -432,6 +446,10 @@ export class ClaudeMessages {
 
   /** The turn's result. Reports its usage and says how it ended. */
   finish(m: Schema.JsonObject, model?: string) {
+    if (array(m.permission_denials))
+      for (const denial of m.permission_denials)
+        if (object(denial) && text(denial.tool_use_id)) this.denied(denial.tool_use_id)
+
     const usage = object(m.modelUsage) ? m.modelUsage : {}
     const current = (model ? usage[model] : undefined) ?? Object.values(usage)[0]
     const used = this.lastUsage ?? tokenCount(m.usage)
@@ -449,6 +467,15 @@ export class ClaudeMessages {
   /** Called once as each turn ends, whatever ended it. */
   endTurn(cancelled: boolean) {
     this.flush()
+    for (const [id, state] of this.denials) {
+      if (state !== "pending" || !(this.tools.has(id) || this.settledCalls.has(id))) continue
+      this.tools.delete(id)
+      this.update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: ToolCallId.make(id),
+        status: "cancelled"
+      })
+    }
     for (const id of this.tools.keys())
       this.update({
         sessionUpdate: "tool_call_update",
@@ -459,7 +486,8 @@ export class ClaudeMessages {
     this.streamed.clear()
     this.arrived.clear()
     this.held.clear()
-    this.refusals.clear()
+    this.denials.clear()
+    this.settledCalls.clear()
     this.streaming = ""
     this.lastUsage = undefined
     this.failure = undefined

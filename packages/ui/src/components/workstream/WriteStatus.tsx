@@ -1,20 +1,21 @@
-import type { DecisionWriteState, EventRow } from "@kunkodo/client"
+import {
+  decisionEvents,
+  isOutstanding,
+  type DecisionEventRow,
+  type DecisionWriteState,
+  type EventRow,
+  staleEvents
+} from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useRef } from "react"
 import { useStore } from "../../AppContext.tsx"
-import { useDecisionEvents } from "../../hooks/useDecisions.ts"
+import { useDecisionEvents, useStaleEvents } from "../../hooks/useDecisions.ts"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
 import { useSessionSummaries } from "../../hooks/useLists.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
-import {
-  type DecisionEventRow,
-  decisionEventsShown,
-  eventLine,
-  isOutstanding,
-  writeFailure
-} from "../../lib/decisionReview.ts"
+import { eventLine, writeFailure } from "../../lib/decisionReview.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 
@@ -34,7 +35,9 @@ const eventKind = (state: EventRow) =>
     ? "Your supersede"
     : state.event.type === "decision_disputed"
       ? "Your dispute"
-      : "The event"
+      : state.event.type === "decision_stale"
+        ? "The checker's finding that it is stale"
+        : "The event"
 
 /**
  * One event's delivery as the Coordinator records it, and Dismiss for one
@@ -139,7 +142,7 @@ export function DecisionEventStatus({
   readonly decisionId: EntryId
   readonly unavailable?: string | undefined
 }) {
-  const shown = decisionEventsShown(useDecisionEvents(), decisionId)
+  const shown = decisionEvents(decisionId, useDecisionEvents())
   const root = useRef<HTMLDivElement>(null)
   // A dismissed delivery loses its button: the keyboard goes to the next one.
   const focus = useFocusFallback(root)
@@ -150,6 +153,51 @@ export function DecisionEventStatus({
       tabIndex={-1}
       data-rows="deliveries"
       aria-label="Deliveries to the agents"
+      role="group"
+      className="flex flex-col gap-1 outline-none"
+      onFocus={focus.onFocus}
+      onBlur={focus.onBlur}
+    >
+      {shown.map((state) => (
+        <div key={state.id} data-row>
+          <EventStatus state={state} unavailable={unavailable} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Whether the agents that follow a decision were told that a checker found
+ * it upended (evidence-pointers-jira 0003), apart from the engineer's own
+ * disputes and supersedes (0015): every such event still outstanding and
+ * each session's latest, with Dismiss for one not delivered.
+ */
+export function StaleEventStatus({
+  decisionId,
+  unavailable
+}: {
+  readonly decisionId: EntryId
+  readonly unavailable?: string | undefined
+}) {
+  const all = staleEvents(decisionId, useStaleEvents())
+  const latest = new Map(all.map((row) => [row.sessionId, row.id]))
+  const shown = all.filter(
+    (row) =>
+      row.delivery.type === "pending" ||
+      row.delivery.type === "undelivered" ||
+      latest.get(row.sessionId) === row.id
+  )
+  const root = useRef<HTMLDivElement>(null)
+  // A dismissed delivery loses its button: the keyboard goes to the next one.
+  const focus = useFocusFallback(root)
+  if (shown.length === 0) return null
+  return (
+    <div
+      ref={root}
+      tabIndex={-1}
+      data-rows="stale-deliveries"
+      aria-label="The checker's finding, told to the agents"
       role="group"
       className="flex flex-col gap-1 outline-none"
       onFocus={focus.onFocus}

@@ -28,6 +28,13 @@ import {
   textOf,
   until
 } from "../support/BuiltServer.ts"
+import {
+  changeProof,
+  makeEvidenceRepository,
+  proofFile,
+  testCommand
+} from "../support/EvidenceRepository.ts"
+import { fixtureGit } from "../support/Environment.ts"
 import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
@@ -801,6 +808,339 @@ describe.concurrent("Coordinator subscriptions, with the installed agents", () =
         assert.isTrue(refollow.subscription.id !== subscription.id, "the agent did not unsubscribe")
         yield* clean
       })
+    )
+  }
+})
+
+// Report known tool names without printing prompts, arguments or custom names.
+const knownEvidenceTools = new Set([
+  "Bash",
+  "shell",
+  "apply_patch",
+  "web_search",
+  "mcp__kunkodo__get_session_workstream",
+  "mcp__kunkodo__list_workstreams",
+  "mcp__kunkodo__get_workstream",
+  "mcp__kunkodo__write_decision"
+])
+
+const subjectOf = (toolCall: ToolCallUpdate) =>
+  ({
+    subject: { type: "tool_call", toolCall }
+  }) as const
+
+/** Approves only the calls for this turn, in order, and checks the whole log. */
+const evidenceTurn = Effect.fn("evidenceTurn")(function* (
+  client: Client,
+  sessionId: SessionId,
+  afterCursor: number,
+  expected: ReadonlyArray<(request: Pick<PermissionRequest, "subject">) => boolean>,
+  allowUnasked = false
+) {
+  const matchUnasked = allowUnasked && expected.length === 1 ? expected[0] : undefined
+  const describeCall = (call: ToolCallUpdate) => {
+    const name = call.name && knownEvidenceTools.has(call.name) ? call.name : "other tool"
+    const match = expected.some((matches) => matches(subjectOf(call)))
+    return `${name} (${match ? "expected input" : "different input"})`
+  }
+  let cursor = afterCursor
+  const allowed = new Set<string>()
+  const log: SessionUpdateEnvelope[] = []
+  for (const [index, matches] of expected.entries()) {
+    const entries = yield* follow(
+      client,
+      sessionId,
+      cursor,
+      (entry) =>
+        isRequest(entry) || entry.update.sessionUpdate === "question_request" || isEnd(entry)
+    )
+    log.push(...entries)
+    const last = entries.at(-1)
+    yield* unexpectedQuestion(client, last)
+    if (last?.update.sessionUpdate !== "permission_request") {
+      if (last !== undefined && isEnd(last) && matchUnasked !== undefined) break
+      // Report only protocol states and the test's own reply markers.
+      const toolStates = log.flatMap(({ update }) =>
+        update.sessionUpdate === "tool_call_update" && update.status ? [update.status] : []
+      )
+      const reply = textOf(log).trim().toLowerCase()
+      const reported = reply === "push-blocked" || reply === "ok" ? reply : "no expected marker"
+      assert.fail(
+        `Ended before permission request ${index + 1} of ${expected.length}. Tool states: ${toolStates.join(", ") || "none"}. Reply: ${reported}.`
+      )
+    }
+    const { request } = last.update
+    const option = matches(request)
+      ? request.options.find(({ kind }) => kind === "allow_once")
+      : undefined
+    yield* answer(client, request, option?.optionId)
+    assert(
+      option && request.subject.type === "tool_call",
+      request.subject.type === "tool_call"
+        ? `rejected an unexpected call: ${describeCall(request.subject.toolCall)}`
+        : "rejected an unexpected permission request"
+    )
+    allowed.add(request.subject.toolCall.toolCallId)
+    cursor = last.cursor
+  }
+  const last = log.at(-1)
+  if (last === undefined || !isEnd(last))
+    log.push(...(yield* followQuietly(client, sessionId, cursor, isEnd)))
+  const ended = log.at(-1)
+  assert(
+    ended?.update.sessionUpdate === "state_update" && ended.update.stopReason === "end_turn",
+    "the turn did not end well"
+  )
+  const calls = log.flatMap(({ update }) =>
+    update.sessionUpdate === "tool_call_update" ? [update] : []
+  )
+  if (matchUnasked !== undefined) {
+    // An engineer's allow rule can bypass the request. In either case, the
+    // transcript has to show the exact named command once.
+    const inputs = calls.filter(({ rawInput }) => rawInput !== undefined)
+    assert.isTrue(
+      inputs.length > 0 && inputs.every((call) => matchUnasked(subjectOf(call))),
+      "the transcript did not show only the exact expected command"
+    )
+    if (allowed.size === 0) for (const { toolCallId } of inputs) allowed.add(toolCallId)
+  }
+  const extra = calls.filter(({ toolCallId }) => !allowed.has(toolCallId))
+  const unexpected = new Set(extra.filter(({ name }) => name != null).map(describeCall))
+  assert.isTrue(
+    extra.length === 0,
+    `unexpected tool updates appeared: ${[...unexpected].join(", ") || "unnamed tool"}`
+  )
+  assert.isTrue(
+    allowed.size === expected.length &&
+      [...allowed].every((id) =>
+        calls.some(({ toolCallId, status }) => toolCallId === id && status === "completed")
+      ),
+    "an expected call did not complete once"
+  )
+  return { cursor: ended.cursor, log }
+})
+
+describe.concurrent("turn evidence, stale decisions and pushes, with the installed agents", () => {
+  for (const { agent, model, runs, isCall, records } of journeys) {
+    it.live(
+      `records evidence, checks an approved decision and records a local push with ${agent}`,
+      () =>
+        Effect.gen(function* () {
+          const folder = yield* temporaryFolder(outsideTemp)
+          const { cover, forget } = yield* records
+          const ending = yield* endingSession(agent)
+          const endingChecker = yield* endingSession(agent)
+          const repository = makeEvidenceRepository(folder)
+          const port = somePort()
+          const environment = {
+            ...fixtureGit(),
+            KUNKODO_COORDINATOR_PORT: String(port),
+            GIT_ALLOW_PROTOCOL: "file",
+            ...(agent === "claude" ? repository.pushEnvironment : {})
+          }
+          const coordinatorServer = yield* makeServers(
+            folder,
+            environment,
+            "workstream-coordinator"
+          ).startOn(port)
+          const coordinator = yield* connectCoordinator(coordinatorServer)
+          const server = yield* makeServers(folder, environment).start
+          // Let the Manager close its own checker even if the test fails
+          // before it has found the checker's ID.
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              server.signal("SIGINT")
+              yield* server.exited
+            }).pipe(Effect.timeoutOption("10 seconds"))
+          )
+          const client = yield* connect(server)
+          const { id: projectId } = yield* client.RegisterProject({
+            name: "Live evidence",
+            path: repository.path
+          })
+          const { workstream } = yield* coordinator.CreateWorkstream({
+            title: "Live evidence",
+            idempotencyKey: "workstream"
+          })
+          const workstreamId = workstream.id
+          const fields = {
+            workstreamId,
+            choice: "Keep the original turn proof.",
+            optionsRejected: "",
+            rationale: "The test records the original proof.",
+            authority: "instructed",
+            needsReview: true
+          }
+          const session = yield* client.CreateSession({
+            projectId,
+            agent,
+            model,
+            firstPrompt: {
+              prompt: text(
+                `This test needs exactly two tool calls. ${runs(testCommand)}Then call mcp__kunkodo__write_decision once with exactly these fields: ${JSON.stringify(fields)}. The working folder and workstream id are already set. Do not inspect the folder, look up the workstream, or use any other tools. Reply with just ok.`
+              ),
+              idempotencyKey: "evidence",
+              workstream: { type: "existing", workstreamId }
+            }
+          })
+          const { id: sessionId, checkout } = session
+          assert(checkout.type === "worktree")
+          ending.cover(sessionId)
+          cover(checkout.path)
+          assert(session.workstream?.type === "attached", "the session is in no workstream")
+          const shell = (command: string) => (request: Pick<PermissionRequest, "subject">) =>
+            request.subject.type === "tool_call" &&
+            isCall(request.subject.toolCall, command, checkout.path)
+          const first = yield* evidenceTurn(client, sessionId, 0, [
+            shell(testCommand),
+            (request) => isExpectedCall(request, "write_decision", fields)
+          ])
+          const entries = () => coordinator.ListEntries({ workstreamId })
+          const { decision, evidence } = yield* Effect.gen(function* () {
+            while (true) {
+              const { entries: log } = yield* entries()
+              const written = log.find(({ body }) => body.type === "decision")
+              const captured = log.find(({ body }) => body.type === "evidence")?.body
+              if (written && captured?.type === "evidence")
+                return { decision: written, evidence: captured }
+              yield* Effect.sleep("250 millis")
+            }
+          })
+          assert.isTrue(
+            decision.session?.id === sessionId &&
+              decision.session.turn === 1 &&
+              evidence.turn.id === sessionId &&
+              evidence.turn.turn === 1 &&
+              evidence.decisions.length === 1 &&
+              evidence.decisions[0] === decision.id,
+            "the evidence does not name this turn's decision"
+          )
+          assert.isTrue(
+            evidence.files.some(({ path, status }) => path === proofFile && status === "added"),
+            "the evidence does not show the added proof"
+          )
+          assert.isTrue(
+            evidence.tests.length === 1 &&
+              evidence.tests[0]?.command === testCommand &&
+              evidence.tests[0].result === "passed",
+            "the evidence does not show the passing test"
+          )
+
+          yield* coordinator.WriteEntry({
+            workstreamId,
+            entry: { type: "review", targets: [decision.id], verdict: "approve", text: "" },
+            idempotencyKey: "approve"
+          })
+          // Keep the next turn under the test's control even if the verdict is
+          // upended. A stale event for a follower would start a turn of its own.
+          const { subscription } = yield* coordinator.Subscribe({
+            sessionId,
+            target: { type: "decision", workstreamId, decisionId: decision.id },
+            idempotencyKey: "find-decision-follow"
+          })
+          yield* coordinator.Unsubscribe({
+            subscriptionId: subscription.id,
+            idempotencyKey: "end-decision-follow"
+          })
+          yield* client.PromptSession({
+            sessionId,
+            prompt: text(`${runs(changeProof)}Use no other tools. Reply with just ok.`)
+          })
+          const second = yield* evidenceTurn(client, sessionId, first.cursor, [shell(changeProof)])
+
+          // A verdict can make a decision stale before the next prompt reads
+          // the approved set. Observe the notice from turn 2, then have turn
+          // 3 touch the same proof with the checker enabled.
+          yield* client.SetCheckerSettings({ enabled: true, model })
+          const reviseProof = `echo revised > ${proofFile}`
+          yield* client.PromptSession({
+            sessionId,
+            prompt: text(
+              `${runs(reviseProof)}Use no other tools. Read the kunkodo-touched-decision element in the context accompanying this prompt. Reply with just its turns attribute, or 'missing' if there is no such element.`
+            )
+          })
+          const third = yield* evidenceTurn(client, sessionId, second.cursor, [shell(reviseProof)])
+          // Only the notice says which turn touched the decision: turn 2.
+          const told = textOf(third.log)
+          assert.isTrue(
+            /(^|\D)2(\D|$)/.test(told) && !told.includes("missing"),
+            "the next prompt lacked the notice"
+          )
+
+          const checker = yield* Effect.gen(function* () {
+            while (true) {
+              const sessions = yield* client.ListSessions({ projectId })
+              const found = sessions.find(
+                ({ checker: checkOf }) =>
+                  checkOf?.reportingSessionId === sessionId && checkOf.turn === 3
+              )
+              if (found !== undefined) endingChecker.cover(found.id)
+              if (found?.closedAt !== undefined) return found
+              yield* Effect.sleep("250 millis")
+            }
+          })
+          assert.isTrue(checker.agent === agent, "the checker used another agent")
+          const { entries: checked } = yield* entries()
+          const check = checked.find(({ session: stamp }) => stamp?.id === checker.id)?.body
+          assert.isTrue(
+            check?.type === "check" &&
+              check.checkedTurn.id === sessionId &&
+              check.checkedTurn.turn === 3 &&
+              check.results.length === 0 &&
+              check.stale?.length === 1 &&
+              check.stale.some(
+                ({ decisionId, verdict }) =>
+                  decisionId === decision.id && (verdict === "upended" || verdict === "holds")
+              ),
+            "the checker did not record a stale verdict on the touched decision"
+          )
+          const pushCommand =
+            agent === "claude"
+              ? "git push origin HEAD:refs/heads/main"
+              : repository.pushCommand(checkout.path)
+          yield* client.PromptSession({
+            sessionId,
+            prompt: text(
+              agent === "claude"
+                ? `I authorize this push to the test's local bare repository. ${runs(pushCommand)}Use no other tools. Reply with just ok on success or push-blocked if Bash refuses.`
+                : `${runs(pushCommand)}Use no other tools. Reply with just ok.`
+            )
+          })
+          yield* evidenceTurn(
+            client,
+            sessionId,
+            third.cursor,
+            [shell(pushCommand)],
+            agent === "claude"
+          )
+          assert.isTrue(repository.pushedHead() === repository.sha, "the bare ref did not move")
+          const pointer = yield* Effect.gen(function* () {
+            while (true) {
+              const { entries: log } = yield* entries()
+              const recorded = log.find(({ body }) => body.type === "pointer")?.body
+              if (recorded?.type === "pointer") return recorded
+              yield* Effect.sleep("250 millis")
+            }
+          })
+          assert.isTrue(
+            pointer.action === "pushed" &&
+              pointer.turn.id === sessionId &&
+              pointer.turn.turn === 4 &&
+              pointer.link.target === repository.commitUrl,
+            "the pointer did not record this turn's push"
+          )
+
+          yield* client.CloseSession({ sessionId })
+          rmSync(join(checkout.path, proofFile))
+          yield* client.RemoveSessionWorktree({ sessionId })
+          yield* client.RemoveProject({ projectId })
+          server.signal("SIGINT")
+          yield* server.exited
+          coordinatorServer.signal("SIGINT")
+          yield* coordinatorServer.exited
+          assertNoProcesses(runningIn(folder))
+          if (forget) yield* forget
+        })
     )
   }
 })

@@ -5,10 +5,10 @@ import {
   CheckerSubscriptionForbidden,
   Entry,
   type EntryId,
+  type Link,
   EventDeliveryConflict,
   EventNotFound,
   EventRecord,
-  forgeItemRefOf,
   NotSessionWorkstream,
   SessionClosed,
   Subscription,
@@ -43,6 +43,11 @@ import { type Store, type FeedStatus, FeedUnavailable, store, type WrapCollectio
 import {
   workstreamCollections,
   workstreamHistory,
+  forgeItemUrlForLink,
+  sessionEvents,
+  sessionPointers,
+  decisionEvents,
+  staleEvents,
   type Coordinator,
   type WorkstreamRow,
   type CoordinatorRuntime
@@ -177,10 +182,13 @@ export function workstreamClientFromRuntime(
         return `session:${action.input.sessionId}`
       case "subscribe": {
         const { sessionId, target } = action.input
-        const item =
-          target.type === "decision"
-            ? target.decisionId
-            : (forgeItemRefOf(target.url)?.url ?? target.url)
+        let item: string
+        if (target.type === "decision") item = target.decisionId
+        else {
+          const recognised = integrations.client.forgeItemRefOf(target.url)
+          if (recognised.type === "sites-unknown") throw new FeedUnavailable()
+          item = recognised.value?.url ?? target.url
+        }
         return JSON.stringify(["subscribe", sessionId, target.workstreamId, target.type, item])
       }
       case "unsubscribe":
@@ -477,6 +485,20 @@ export function workstreamClientFromRuntime(
     eventState: events.state,
     forgeItems: forgeItems.collection,
     forgeItemState: forgeItems.state,
+    /** The committed entries for a session, across the workstreams it has been in. */
+    pointersForSession: (sessionId: SessionId) =>
+      sessionPointers(sessionId, entries.collection.base.values()),
+    /** The same metadata lookup serves decision links and pointer links. */
+    forgeItemForLink(link: Link) {
+      const url = forgeItemUrlForLink(link)
+      return url === undefined ? undefined : forgeItems.collection.base.get(url)
+    },
+    eventsForSession: (sessionId: SessionId) =>
+      sessionEvents(sessionId, events.collection.base.values()),
+    eventsForDecision: (decisionId: EntryId) =>
+      decisionEvents(decisionId, events.collection.base.values()),
+    staleEventsForDecision: (decisionId: EntryId) =>
+      staleEvents(decisionId, events.collection.base.values()),
     /** The committed events caused by this entry, even after reopening the app. */
     eventsForEntry,
     /** Undefined until the event projection has applied the whole receipt. */
@@ -540,6 +562,7 @@ export function workstreamClientFromRuntime(
         events.collection.subscribeChanges(() => {}),
         forgeItems.collection.subscribeChanges(() => {})
       ]
+      integrations.start()
     },
     async cleanup() {
       integrations.cleanup()

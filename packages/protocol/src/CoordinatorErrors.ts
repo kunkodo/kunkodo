@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import { EntrySession } from "./Workstream.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -17,8 +18,16 @@ export class InvalidDecisionSourceTrust extends Schema.TaggedError<
 >()("InvalidDecisionSourceTrust", { message: Schema.String }) {}
 
 /**
- * A reference in a review, supersede or check is not a decision of the same
- * workstream that is already in the log.
+ * A reference in a review, supersede, check or evidence is not a decision of
+ * the same workstream that is already in the log, or not one it may name:
+ * a check's result names one outside the checked session or turn; evidence
+ * one that is not the session's, or not of its turn, or for a late one not
+ * of an earlier turn (`outside_turn`), or one that another evidence entry
+ * lists already (`already_evidenced`); evidence that leaves out a decision of
+ * its turn names it as `unlisted`; and a stale verdict one that is not
+ * approved (`not_approved`), already stale (`stale`), or written by the
+ * checked session in the checked turn or after it, which cannot have upended
+ * it (`not_before_checked_turn`).
  */
 export class InvalidDecisionReference extends Schema.TaggedError<
   InvalidDecisionReference,
@@ -29,9 +38,34 @@ export class InvalidDecisionReference extends Schema.TaggedError<
     "missing",
     "not_a_decision",
     "other_workstream",
-    "outside_checked_turn"
+    "outside_checked_turn",
+    "not_before_checked_turn",
+    "outside_turn",
+    "unlisted",
+    "already_evidenced",
+    "not_approved",
+    "stale"
   ])
 }) {}
+
+/**
+ * The session's turn has its evidence already, in `entryId`: a turn has one
+ * evidence entry at most (evidence-pointers-jira 0007). Nothing was written.
+ */
+export class TurnEvidenceExists extends Schema.TaggedError<
+  TurnEvidenceExists,
+  { readonly brand: unique symbol }
+>()("TurnEvidenceExists", { turn: EntrySession, entryId: EntryId }) {}
+
+/**
+ * Evidence or a pointer names the turn of another session than the one that
+ * writes it, or a turn after the one it is written in
+ * (evidence-pointers-jira 0002, 0004). Nothing was written.
+ */
+export class NotSessionTurn extends Schema.TaggedError<
+  NotSessionTurn,
+  { readonly brand: unique symbol }
+>()("NotSessionTurn", { sessionId: SessionId, turn: EntrySession }) {}
 
 /** The Agent Manager has not declared this session a checker. */
 export class SessionNotChecker extends Schema.TaggedError<
@@ -92,6 +126,16 @@ export class CheckerSubscriptionForbidden extends Schema.TaggedError<
   CheckerSubscriptionForbidden,
   { readonly brand: unique symbol }
 >()("CheckerSubscriptionForbidden", { sessionId: SessionId }) {}
+
+/**
+ * The address is not an item the Coordinator reads: a Jira issue's form at a
+ * host that is not a Jira site it knows (evidence-pointers-jira 0013).
+ * Nothing was written.
+ */
+export class ForgeItemNotRecognised extends Schema.TaggedError<
+  ForgeItemNotRecognised,
+  { readonly brand: unique symbol }
+>()("ForgeItemNotRecognised", { url: Schema.String }) {}
 
 /** No such subscription: or, on the manager group, not the session's own. */
 export class SubscriptionNotFound extends Schema.TaggedError<

@@ -18,10 +18,11 @@ import { CheckerStore } from "../CheckerStore.ts"
 import { FakeCheckouts } from "./FakeCheckouts.ts"
 import { fakeCoordinator } from "./FakeCoordinator.ts"
 import { FakeDriver } from "./FakeDriver.ts"
-import { FakeSnapshots } from "./FakeSnapshots.ts"
+import { fakeSnapshots } from "./FakeSnapshots.ts"
 import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
+import type { Snapshots } from "../Snapshots.ts"
 import { SessionSettings } from "../SessionSettings.ts"
 import { seedProject, storesAt, TestStores } from "./TestStores.ts"
 import { UpdateFeed } from "../UpdateFeed.ts"
@@ -40,12 +41,17 @@ const Settings = Layer.succeed(
 export const testMcpUrl = "http://127.0.0.1:9/mcp"
 
 // Claude alone, so that Codex is a kind without a driver.
-const fakesFor = (kind: AgentKind) =>
+const fakesFor = <SnapshotError = never>(
+  kind: AgentKind,
+  changed: ReadonlyArray<string> = [],
+  hooks: Parameters<typeof fakeSnapshots>[1] = {},
+  snapshots?: Layer.Layer<Snapshots, SnapshotError>
+) =>
   Layer.mergeAll(
     Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
     Layer.effect(SessionCheckouts, FakeCheckouts),
     Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
-    FakeSnapshots,
+    snapshots ?? fakeSnapshots(changed, hooks),
     Settings
   ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layerTest(kind), FakeCheckouts.layer)))
 
@@ -62,18 +68,21 @@ export const TestManager = Manager.pipe(
 
 /**
  * A manager with the checker beside it, on a new data directory, with the
- * Coordinator given: by default as when there is none.
+ * Coordinator given: by default as when there is none. Between any two
+ * snapshots, the `changed` paths changed.
  */
 export const testChecker = (
   coordinator = fakeCoordinator(),
   updateStore: (store: typeof CheckerStore.Service) => typeof CheckerStore.Service = (store) =>
-    store
+    store,
+  changed: ReadonlyArray<string> = [],
+  hooks: Parameters<typeof fakeSnapshots>[1] = {}
 ) =>
   Checker.layer.pipe(
     Layer.updateService(CheckerStore, updateStore),
     Layer.provideMerge(Manager),
     Layer.provideMerge(coordinator),
-    Layer.provideMerge(Fakes),
+    Layer.provideMerge(fakesFor("claude", changed, hooks)),
     Layer.provideMerge(TestStores)
   )
 
@@ -92,18 +101,21 @@ export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
 /**
  * The same on a data directory the test names. Providing it twice in a row
  * stops the Agent Manager and starts it again. `prepare` runs before the
- * manager starts, to script the fakes or to change the database.
+ * manager starts, to script the fakes or to change the database. Between
+ * any two snapshots, the `changed` paths changed.
  */
-export const managerAt = <E = never>(
+export const managerAt = <E = never, SnapshotError = never>(
   dataDir: string,
   prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
   coordinator = fakeCoordinator(),
-  kind: AgentKind = "claude"
+  kind: AgentKind = "claude",
+  changed: ReadonlyArray<string> = [],
+  snapshots?: Layer.Layer<Snapshots, SnapshotError>
 ) =>
   Manager.pipe(
     Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
-    Layer.provideMerge(fakesFor(kind)),
+    Layer.provideMerge(fakesFor(kind, changed, {}, snapshots)),
     Layer.provideMerge(storesAt(dataDir))
   )
 

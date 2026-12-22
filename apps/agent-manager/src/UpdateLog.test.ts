@@ -1017,6 +1017,49 @@ layer(TestStores, { buildPerTest: true })("UpdateLog", (it) => {
     })
   )
 
+  it.effect("pages turn tool updates by cursor and excludes other update kinds", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const toolCallId = ToolCallId.make("tool")
+      yield* log.append(id, chunk("before"))
+      for (let index = 0; index < 1001; index++) {
+        yield* log.append(id, { sessionUpdate: "tool_call_update", toolCallId, name: "shell" })
+      }
+      yield* log.append(id, chunk("interleaved"))
+      const last = yield* log.append(id, {
+        sessionUpdate: "tool_call_content_chunk",
+        toolCallId,
+        content: { type: "content", content: { type: "text", text: "output" } }
+      })
+      yield* log.append(id, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" })
+      const first = yield* log.readToolUpdates(id, 1, last.cursor)
+      assert.lengthOf(first, 1000)
+      assert.strictEqual(first[0]?.cursor, 2)
+      const rest = yield* log.readToolUpdates(id, first.at(-1)?.cursor ?? 0, last.cursor)
+      assert.deepStrictEqual(cursors(rest), [1002, last.cursor])
+    })
+  )
+
+  it.effect("keeps tool pages within the byte budget except for a single large row", () =>
+    Effect.gen(function* () {
+      const log = yield* UpdateLog
+      const project = yield* seedProject()
+      const { id } = yield* seedSession(project.id)
+      const toolCallId = ToolCallId.make("tool")
+      for (const size of [maxPageLength / 2, maxPageLength / 2, maxPageLength, 1]) {
+        yield* log.append(id, {
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          rawOutput: "x".repeat(size)
+        })
+      }
+      for (const after of [0, 1, 2, 3])
+        assert.deepStrictEqual(cursors(yield* log.readToolUpdates(id, after, 4)), [after + 1])
+    })
+  )
+
   it.effect("reads a page and its head cursor as of one moment", () =>
     Effect.gen(function* () {
       const log = yield* UpdateLog

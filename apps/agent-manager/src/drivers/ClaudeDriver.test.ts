@@ -2343,12 +2343,61 @@ test("a call that the classifier refused does not read as running", (sdk, driver
       {
         update: {
           toolCallId: ownId("call"),
-          status: "failed",
+          status: "cancelled",
           rawOutput: "Claude's automatic check refused this call.\nDeletes a."
         }
       },
       { type: "turn_ended", stopReason: "end_turn" }
     ])
+  }))
+
+test("an engineer's refusal or a withdrawn permission cancels a Claude tool call", (sdk, driver) =>
+  Effect.gen(function* () {
+    for (const how of ["reject", "withdraw"] as const) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* driver.open(openOptions)
+          yield* session.startTurn(turn)
+          const input = { file_path: "/repo/a", content: "example" }
+          sdk.output.enqueue({
+            type: "assistant",
+            message: {
+              id: "reply",
+              content: [{ type: "tool_use", id: "tool", name: "Write", input }]
+            }
+          })
+          const signal = new AbortController()
+          const answer = yield* asked(sdk, { signal: signal.signal }, "Write", input)
+          const found = yield* Stream.runHead(
+            Stream.filter(session.events, (e) => e.type === "permission_requested")
+          )
+          if (found._tag !== "Some" || found.value.type !== "permission_requested")
+            return assert.fail("not asked")
+          if (how === "reject")
+            yield* found.value.answer({ outcome: "selected", optionId: "reject_once" })
+          else signal.abort()
+          partialDeepStrictEqual(yield* Fiber.join(answer), { behavior: "deny" })
+          sdk.output.enqueue({
+            type: "user",
+            message: {
+              content: [
+                { type: "tool_result", tool_use_id: "tool", is_error: true, content: "Declined" }
+              ]
+            }
+          })
+          sdk.output.enqueue(ok)
+          const events = yield* untilEnd(session)
+          assert.deepStrictEqual(
+            events.flatMap((event) =>
+              event.type === "update" && event.update.sessionUpdate === "tool_call_update"
+                ? [event.update.status]
+                : []
+            ),
+            ["cancelled"]
+          )
+        })
+      )
+    }
   }))
 
 test("idle process exit fails the stream without inventing a turn", (sdk, driver) =>

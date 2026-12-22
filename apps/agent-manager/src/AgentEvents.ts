@@ -17,6 +17,22 @@ export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): st
       event.type === "decision_disputed" ? event.reason : event.choice
     )
   }
+  // The checker found that a turn upended it (evidence-pointers-jira 0003):
+  // its check, the turn, and the checker's reason.
+  if (event.type === "decision_stale") {
+    return element(
+      "kunkodo-event",
+      {
+        ...base,
+        decision: event.decisionId,
+        author: event.author.name,
+        check: event.checkId,
+        session: event.turn.id,
+        turn: String(event.turn.turn)
+      },
+      event.reason
+    )
+  }
 
   const attributes = {
     ...base,
@@ -26,7 +42,8 @@ export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): st
   }
   switch (event.type) {
     case "forge_state_changed":
-      return element("kunkodo-event", attributes, event.state)
+      // A Jira issue's status by its own name (evidence-pointers-jira 0013).
+      return element("kunkodo-event", { ...attributes, status: event.status }, event.state)
     case "forge_comment_added":
       return element("kunkodo-event", attributes, event.body)
     case "forge_commits_pushed":

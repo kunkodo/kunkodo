@@ -5,13 +5,20 @@ import {
   commitRead,
   engineerComment,
   giteaIssueRead,
+  jiraCommentHidden,
+  jiraCommentVouched,
+  jiraIssueRead,
+  jiraStatusChanged,
   merged,
   pullRequestRead,
   pushed,
   unknownTrust,
   unvouchedComment
 } from "../../test/forgeFixtures.ts"
+import { entryId } from "../../test/fakeCoordinator.ts"
+import { sessionId } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
+import { coreWorkstream } from "../../test/workstreamFixtures.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { EventCard } from "./EventCard.tsx"
 
@@ -133,3 +140,104 @@ ForgeUnknownTrust.test("is not shown as vouched for", noSnapshot, async ({ canva
     canvas.getByText("Their comment, from someone the forge does not vouch for", { exact: false })
   ).toBeVisible()
 })
+
+const staleEvent = (checker: "Claude" | "Codex", own: boolean) =>
+  ({
+    type: "decision_stale",
+    workstreamId: coreWorkstream.id,
+    decisionId: entryId(3),
+    author: { type: "agent", name: checker },
+    checkId: entryId(30),
+    turn: { id: own ? sessionId(1) : sessionId(2), turn: 8 },
+    reason: "Turn 8 moved timestamps to seconds, so **millisecond timestamps** no longer hold."
+  }) as const
+
+/**
+ * A checker, here Codex's, found that a turn of this session upended an
+ * approved decision: the decision, the turn, and the checker's reason.
+ */
+export const DecisionStale = meta.story({
+  args: {
+    event: staleEvent("Codex", true),
+    sessionId: sessionId(1),
+    decisionName: () => "Keep millisecond timestamps"
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("article", { name: "Decision stale" })
+  }
+})
+
+DecisionStale.test(
+  "names the checker, the turn as this session's, the decision and the reason",
+  noSnapshot,
+  async ({ canvas }) => {
+    const card = within(canvas.getByRole("article", { name: "Decision stale" }))
+    await expect(card.getByText(/Codex, checking turn 8 of this session/)).toBeVisible()
+    await expect(card.getByRole("link", { name: "Keep millisecond timestamps" })).toBeVisible()
+    await expect(card.getByText("millisecond timestamps")).toBeVisible()
+    await expect(card.queryByRole("link", { name: "another session" })).toBeNull()
+  }
+)
+
+/** Claude's checker found that another session's turn upended it: that session is a link. */
+export const DecisionStaleByClaude = meta.story({
+  args: {
+    event: staleEvent("Claude", false),
+    sessionId: sessionId(1),
+    decisionName: () => "Keep millisecond timestamps"
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("link", { name: "another session" })
+  }
+})
+
+/** A Jira issue's status moved, by someone Jira vouches for: its name and its state. */
+export const JiraStatusChanged = meta.story({
+  args: { event: jiraStatusChanged, forgeItem: () => ({ ...jiraIssueRead, cursor: 1 }) },
+  async play({ canvas }) {
+    await canvas.findByRole("article", { name: "Issue moved to In Review" })
+  }
+})
+
+JiraStatusChanged.test(
+  "names the issue by its title and key, with its status and state",
+  noSnapshot,
+  async ({ canvas }) => {
+    const card = within(canvas.getByRole("article", { name: "Issue moved to In Review" }))
+    await expect(
+      card.getByRole("button", { name: "Rotate the webhook signing secret" })
+    ).toBeVisible()
+    await expect(card.getByText("OPS-42")).toBeVisible()
+    await expect(card.getByText("moved to In Review, which is open")).toBeVisible()
+    await expect(card.getByText("Status: In Review")).toBeVisible()
+    await expect(card.getByText("Open")).toBeVisible()
+    await expect(card.getByText("Vouched for")).toBeVisible()
+  }
+)
+
+/** A comment on a Jira issue by someone who can be assigned its issues. */
+export const JiraCommentVouched = meta.story({
+  args: { event: jiraCommentVouched, forgeItem: () => ({ ...jiraIssueRead, cursor: 1 }) },
+  async play({ canvas }) {
+    await canvas.findByText("Priya Lead")
+  }
+})
+
+/** A comment by an author Jira hides: not named, not vouched for, and marked. */
+export const JiraCommentHidden = meta.story({
+  args: { event: jiraCommentHidden, forgeItem: () => ({ ...jiraIssueRead, cursor: 1 }) },
+  async play({ canvas }) {
+    await canvas.findByText("someone Jira doesn't name")
+  }
+})
+
+JiraCommentHidden.test(
+  "says the comment is from someone Jira does not vouch for",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(
+      canvas.getByText("Their comment, from someone Jira does not vouch for", { exact: false })
+    ).toBeVisible()
+    await expect(canvas.getByText("Not vouched for")).toBeVisible()
+  }
+)

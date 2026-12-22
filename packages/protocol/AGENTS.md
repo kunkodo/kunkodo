@@ -112,7 +112,11 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   and defaults to `url` or `path` for a link written without one; write it as
   `LinkInput`, which reads a forge item's `forge` from the target and drops any
   the client sent. Build one with `makeLink`, which recognises a GitHub or Gitea
-  address when no kind is given. Recognition is pure and fetches nothing.
+  address, or a Jira issue at an `atlassian.net` site, when no kind is given.
+  `recogniseLink`, `forgeItemOf` and `forgeItemRefOf` take an optional
+  `JiraSites`, the hosts the engineer added as Jira sites, which only the
+  Coordinator knows from its tokens (evidence-pointers-jira 0013): without it,
+  any other host is a Gitea's. Recognition is pure and fetches nothing.
 - **The checker** (`Checker.ts`, decision-review 0003, 0013): its settings, read
   with `GetCheckerSettings` and changed field by field with `SetCheckerSettings`
   (`null` takes the agent or the model back to the reporting session's). A model
@@ -141,4 +145,23 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   streams the pending events from a cursor (`Events`). An entry's `session` may
   carry the Agent Manager's `unvouchedEvent` stamp, which raises the
   `unvouched_event` review reason (0005).
+- **Evidence, stale and pointers** (`Workstream.ts`, `DecisionStatus.ts`;
+  evidence-pointers-jira 0002–0004): an `evidence` entry is what the Agent
+  Manager saw a turn that wrote decisions do (its commits, files with their
+  hunks, capped patch, test runs and transcript span), a `pointer` entry an
+  outside action of the agent's and the forge item it was on. Both are written
+  closed by the Agent Manager in the session's name (`EvidenceEntryInput`,
+  `PointerEntryInput`, `WriteSessionEvidence`, `WriteSessionPointer`) and read
+  open. Every list and text of evidence is bounded so that the largest still
+  fits one change (`ChangeLog.test.ts` in the Coordinator); what was left out
+  sets `cut`. Evidence names every decision of its turn apart from late ones, at
+  most 100 in each list; a turn has one evidence entry, and a decision is in one
+  at most. A pointer's item is read from its target, as any link's is, so a
+  writer may leave `forge` out. A check may carry `stale` verdicts on approved
+  decisions; an `upended` one makes the decision `stale` in
+  `deriveDecisionStates`, with the review reason `stale`, and records a
+  `decision_stale` event for its followers. A check from before verdicts has no
+  `stale`. An agent reads entries through the Agent Manager's tools as
+  `OutlinedEntry` (`outlineEntry`): evidence without its patch and its files'
+  hunks (0017).
 - **Tests:** each schema round-trips through JSON.

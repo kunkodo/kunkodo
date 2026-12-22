@@ -72,7 +72,8 @@ both groups. An authenticated client can ask the process to stop with
   every `KUNKODO_FORGE_POLL_INTERVAL` (60 seconds by default, at least 10) or
   longer, and never sooner than the host's one meter of limits allows. Each
   round reads the stored version, then the item whole (conditional requests only
-  for single objects; every list in full, to its end), and hands the reading to
+  for single objects, whose answers are cached only while an item they were read
+  for is polled; every list in full, to its end), and hands the reading to
   `refreshForgeItem`, which records what changed; a stale one is read again. One
   item's error is that item's; only a refused token, an unreachable host or a
   limit ends a round. A round that ends unexpectedly is reported and started
@@ -82,6 +83,65 @@ both groups. An authenticated client can ask the process to stop with
   `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
   desktop end-to-end suite runs the built Coordinator against a loopback fake
   for both providers.
+- **Evidence, stale and pointers** (evidence-pointers-jira 0002–0004).
+  `WriteSessionEvidence` and `WriteSessionPointer` take what the Agent Manager
+  records of an ordinary session's turn, never a checker's: its turn must be the
+  session's own and not after the stamp's (`NotSessionTurn`); a turn has one
+  evidence entry (`TurnEvidenceExists`, kept in `evidence_turns`), whose
+  `decisions` are exactly the session's of that turn (`outside_turn`,
+  `unlisted`) and whose `lateDecisions` are the session's of an earlier one
+  (`outside_turn`), each decision in one evidence entry ever
+  (`already_evidenced`, kept in `evidenced_decisions`). A pointer goes through
+  `PointerEntryInput` in the store, so its item is read from the target whoever
+  calls, and kept and polled; for what the session opened or commented on
+  (`pull_request_opened`, `issue_opened`, `commented`) the session follows it in
+  the same transaction, unless the session closed, and a push's or a merge's it
+  does not follow (0004, 0007). A check's stale verdicts name approved decisions
+  that are not stale (`not_approved`, `stale`) and that the checked session did
+  not write in the checked turn or after it (`not_before_checked_turn`), read
+  from the workstream's decisions, reviews and checks, decoded strictly, in the
+  write's transaction; each `upended` one records a `decision_stale` event for
+  every live follower of the decision.
+- **Jira** (evidence-pointers-jira 0013, 0014; `src/Jira.ts`,
+  `src/JiraSites.ts`). A third provider, Jira Cloud, read only: a token per site
+  with its account's email and the site's cloudId (from the site's
+  `/_edge/tenant_info`, sent no credentials, or given), kept in the same
+  `forge-tokens.json` with the account id, and read with Basic auth through
+  `https://api.atlassian.com/ex/jira/{cloudId}`. The email and cloudId are kept
+  there only: no answer or log carries them. An issue is
+  `{ provider: "jira", repo: <project key>, number }` at
+  `https://<site>/browse/KEY-N`, always HTTPS. The hosts of the Jira tokens are
+  the sites the engineer added: `ForgeTokens` publishes them to `JiraSites`, and
+  the stores read them once a write to recognise every forge-kind link and
+  address (`recogniseLinksAt`, `forgeItemRefOf(url, sites)`) and refuse what
+  they do not read (`ForgeItemNotRecognised`, a pointer's included);
+  `*.atlassian.net` is always a site, and what was written before stays as it
+  was. An item kept is read back by its exact address, for polling and for the
+  hosts that need a token (`keptItemOf`), so a Gitea's item never turns into a
+  site's issue. A host is a Gitea's or a Jira site's, never both
+  (`other_provider`). A round searches its issues in batches of 100 keys, one
+  JQL search a batch (`POST /rest/api/3/search/jql`), each issue whose reading
+  was kept only if updated since that search a minute before
+  (`updated >= "-Nm"`); one not returned is unchanged (`readItem` answers none).
+  A batch is searched once a round; the issues of one whose search or changelog
+  fails but for the host are suspects, read alone 16 a round, the oldest first,
+  and no batch names them until one's whole reading is made; while any wait, the
+  status says it is catching up. A limit met reading a search's issues keeps the
+  readings already made. Pages that contradict themselves fail the search, and
+  no issue's time moves on. Open or closed is the status's category (`done` is
+  closed), with the status's name kept in the metadata and on
+  `forge_state_changed`; who set the status is from the bulk changelog. Trust:
+  the token's account is the engineer; a person's account (`atlassian`) that
+  Jira's assignable search finds in the project, its answer kept an hour for
+  each project and author, is vouched; anyone else, or any author when the check
+  is refused or fails, unvouched. A round's reason is a limit, else the host's
+  trouble, else the first item's. Unit tests use `src/test/FakeJira.ts`, and
+  `pnpm test:e2e` runs the built Coordinator against it on a loopback listener.
+- **What is polled is kept with the write** (migration `0005_entry_indexes`).
+  The forge items a decision or a pointer links go into `linked_items`, and the
+  decisions a later one supersedes into `superseded_decisions`, in the entry's
+  transaction (`keepLinks`), so `followedForgeItems` reads them without decoding
+  any entry. The migration fills them in for the decisions before it.
 - **Decision writes and reviews.** A new externally informed decision requires
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
@@ -92,7 +152,13 @@ both groups. An authenticated client can ask the process to stop with
   externally informed decisions, and adds a review's `seenThrough`
   (decision-review). 0.6.0 adds subscriptions, events and their delivery, forge
   items' metadata, `tellAgent`, a session's `unvouchedEvent` stamp and the
-  integrations calls (events-integrations).
+  integrations calls (events-integrations). 0.7.0 is raised once for epic 5b
+  (evidence-pointers-jira): evidence and pointer entries and their calls, stale
+  verdicts and the `decision_stale` event, and Jira Cloud sites:
+  `SetForgeToken`'s `email` and `cloudId` for a Jira token,
+  `ForgeItemNotRecognised` from `WriteSessionPointer` and `Subscribe` for an
+  address the Coordinator's sites read otherwise, and a `failing` status's
+  `catchingUp`, for items left to later rounds.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

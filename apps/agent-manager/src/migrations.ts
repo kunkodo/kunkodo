@@ -295,5 +295,96 @@ export const migrations = Migrator.fromRecord({
       CREATE INDEX sessions_pending_closure ON sessions (id)
         WHERE closed_at IS NOT NULL AND closure_reported = 0
     `
+  }),
+
+  "0014_turn_evidence": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE checker_snapshots ADD COLUMN head TEXT`
+    yield* sql`ALTER TABLE prompts ADD COLUMN dispatch_cursor INTEGER`
+    yield* sql`
+      CREATE TABLE evidence_pending (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        late INTEGER NOT NULL CHECK (late IN (0, 1)),
+        rebuilt INTEGER NOT NULL DEFAULT 0 CHECK (rebuilt IN (0, 1)),
+        payload TEXT,
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
+  }),
+
+  // Stale (evidence-pointers-jira 0003, 0010, 0011): the boundaries that
+  // evidenced decisions, with the files their turns changed, and what later
+  // turns touched of them, kept for the checker and the next prompt's notice.
+  "0015_stale": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE decision_boundaries (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, workstream_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE decision_boundary_files (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, path)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`CREATE INDEX decision_boundaries_project ON decision_boundaries (project_id)`
+    yield* sql`CREATE INDEX decision_boundary_files_path ON decision_boundary_files (path)`
+    yield* sql`
+      CREATE TABLE stale_touches (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        source_session_id TEXT NOT NULL,
+        source_turn INTEGER NOT NULL,
+        files TEXT NOT NULL,
+        notice INTEGER NOT NULL CHECK (notice IN (0, 1)),
+        check_due INTEGER NOT NULL CHECK (check_due IN (0, 1)),
+        judged INTEGER NOT NULL DEFAULT 0 CHECK (judged IN (0, 1)),
+        PRIMARY KEY (session_id, turn, workstream_id, source_session_id, source_turn)
+      ) STRICT, WITHOUT ROWID
+    `
+    // The touches of a boundary, once its evidence is written.
+    yield* sql`
+      CREATE INDEX stale_touches_source
+      ON stale_touches (source_session_id, source_turn, workstream_id)
+    `
+    yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`
+    // The touches a checker was given, judged once it writes its check.
+    yield* sql`ALTER TABLE checker_runs ADD COLUMN touches TEXT NOT NULL DEFAULT '[]'`
+    // Whether a due check has decision writes of the turn's own, or only touches.
+    yield* sql`
+      ALTER TABLE decision_turns ADD COLUMN own INTEGER NOT NULL DEFAULT 1 CHECK (own IN (0, 1))
+    `
+  }),
+
+  "0016_pointer_pending": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE pointer_baselines (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        refs TEXT NOT NULL
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      CREATE TABLE pointer_pending (
+        sequence INTEGER PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT,
+        actions TEXT NOT NULL,
+        next INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (session_id, turn)
+      ) STRICT
+    `
   })
 })

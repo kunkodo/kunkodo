@@ -24,7 +24,12 @@ export const tempRoot = FileSystem.FileSystem.pipe(
   Effect.provide(NodeFileSystem.layer)
 )
 
-const launch = Effect.fnUntraced(function* (root: string, port: number, origins: string) {
+const launch = Effect.fnUntraced(function* (
+  root: string,
+  port: number,
+  origins: string,
+  environment: Readonly<Record<string, string>>
+) {
   const server = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const child = spawn(process.execPath, [program], {
@@ -33,7 +38,8 @@ const launch = Effect.fnUntraced(function* (root: string, port: number, origins:
           ...process.env,
           KUNKODO_DATA_DIR: root,
           KUNKODO_COORDINATOR_PORT: String(port),
-          KUNKODO_COORDINATOR_ALLOWED_ORIGINS: origins
+          KUNKODO_COORDINATOR_ALLOWED_ORIGINS: origins,
+          ...environment
         },
         stdio: ["ignore", "pipe", "pipe"]
       })
@@ -75,10 +81,23 @@ export class StartupFailed extends Schema.TaggedError<
   output: Schema.String
 }) {}
 
-/** Waits for the built server to announce that it is serving, or for it to exit. */
-export const start = Effect.fn("start")(function* (root: string, origins = "") {
+/**
+ * Waits for the built server to announce that it is serving, or for it to
+ * exit. `environment` adds to the server's, such as its forges' loopback
+ * origins.
+ */
+export const start = Effect.fn("start")(function* (
+  root: string,
+  origins = "",
+  environment: Readonly<Record<string, string>> = {}
+) {
   while (true) {
-    const server = yield* launch(root, 10_000 + Math.floor(Math.random() * 20_000), origins)
+    const server = yield* launch(
+      root,
+      10_000 + Math.floor(Math.random() * 20_000),
+      origins,
+      environment
+    )
     while (server.running()) {
       if (server.log().includes("Listening on")) return server
       yield* Effect.sleep("25 millis")

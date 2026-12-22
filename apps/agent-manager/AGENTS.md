@@ -161,9 +161,11 @@ its client (client decision 0002). Settings come from `Config`
   - `CoordinatorEventStore`: the cursor of the last event handled from the
     Coordinator, and closure acknowledgements for reconciling subscriptions.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
-    off), snapshots of each session's folder at its start and at checked turn
-    boundaries, and what each checker session was given (`checker_runs`, written
-    by `SessionStore.create` with the session's row).
+    off), snapshots at ordinary session starts and turn boundaries, pending
+    evidence writes, the boundaries that evidenced decisions with the files
+    their turns changed, the touches of later turns (for the checker and the
+    next prompt's notice), and what each checker session was given
+    (`checker_runs`, written by `SessionStore.create` with the session's row).
 
   The list of sessions is read from `SessionStore` too (`listChanged`). Each
   session has a `revision`: its place in the order in which the summaries of all
@@ -262,11 +264,48 @@ its client (client decision 0002). Settings come from `Config`
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
+- **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,
+  0009): each ordinary session has a local boundary snapshot with HEAD and a
+  transcript cursor. The worker uses the preceding boundary for the evidence
+  diff, prepares commits and test runs outside the session lock, and keeps the
+  exact body of any unconfirmed write for retry. Decision attempts recorded
+  after capture are due at the next boundary.
+- **Pointer entries** (`src/PointerActions.ts`, `src/Pointers.ts`,
+  evidence-pointers-jira 0004, 0012): read successful shell and known MCP calls
+  from the ordinary turn's transcript. Corroborate pushes with moved
+  remote-tracking refs since prompt dispatch and the pushing checkout's HEAD.
+  Replace the dispatch baseline with pending actions in the boundary
+  transaction. The worker binds the current workstream before the first write
+  and retries the same action and key in session order, including after restart.
+- **Stale** (`src/StaleOverlap.ts`, evidence-pointers-jira 0003, 0010, 0011):
+  decided at the boundary, from the Agent Manager's own records, with no
+  Coordinator call. The boundary's transaction keeps each workstream whose
+  decisions it evidences, with the files its turn changed (two trees compared
+  under the lock at every boundary), and the touches: earlier such boundaries of
+  the project whose files this turn changed too, the changed paths driving the
+  query through the path index. With the checker on at that boundary, each
+  workstream touched has the turn due for a check, marked as due for touches
+  alone unless the turn wrote decisions there. A touch is resolved by the
+  touched boundary's evidence entry, in its own workstream: the decisions it
+  lists, still approved (`deriveDecisionStates`), never the session's own of the
+  touching turn or later. Until that entry is written the touch waits; a check
+  due for the turn's own decisions never waits for one, and one due for touches
+  alone waits only while all of them do. A touch is judged once a check given it
+  is written (`checker_runs.touches`); written evidence makes its unjudged
+  touches due again. Never infer a boundary's decisions.
+  - The notice goes in the manager's context of the next prompt dispatched,
+    queued ones included (`notices` in `makeSessionActors`), the same path for
+    both agents. Each workstream's lookup has its own `noticeWait` (3 s),
+    outside the lock; decisions outside the session's workstream are marked for
+    the agent to report rather than supersede; a touch without an answer waits
+    for the prompt after, and a cancel meanwhile settles the turn unsent.
+    Touches are marked told once the agent confirms the prompt. It never queues
+    or resumes anything, and leaves the prompt's origin, so trust, as it was.
 - **The checker** (`src/Checker.ts`, decision-review 0011–0013, 0025, 0028): the
-  manager captures evidence before dispatching another prompt when the turn
-  attempted a decision write and the checker is on. The MCP tool records its
-  attempt before contacting the Coordinator. The worker looks for uncovered
-  decisions through the turn in the Coordinator's log before starting a checker.
+  manager captures the boundary before dispatching another prompt. The MCP tool
+  records its decision attempt before contacting the Coordinator. With the
+  checker on, its worker looks for uncovered decisions through the boundary in
+  the Coordinator's log before starting a checker.
   - `Snapshots` writes a tree object through its own index with hooks and
     filters disabled. The session's start has a snapshot too, using HEAD's tree
     for a new worktree. The turn's snapshot and pending intervals are stored
@@ -282,9 +321,21 @@ its client (client decision 0002). Settings come from `Config`
     agent's untrusted account, tool calls from the Agent Manager log between the
     snapshots, and the diff between their trees. The diff, tool calls and
     reports are bounded. A missing snapshot is explained in the prompt.
-  - `write_check` takes one result for each decision the checker was given. The
-    manager stamps the check with its subject and writes with one Coordinator
-    key per run. A checker session cannot start another checker.
+  - It is also given the approved decisions the turns since the last check
+    touched, still approved when it starts, each with its evidence when written,
+    at most 100, longest without a verdict first; a turn that wrote no decision
+    is checked for those alone, with no results.
+  - `write_check` takes one result for each decision the checker was given, and
+    a stale verdict for each approved decision it was given. The manager stamps
+    the check with its subject and writes with one Coordinator key per run. A
+    verdict the Coordinator refuses as no longer approved is left out, and the
+    rest written under the same key; a check answered under that key whose
+    verdicts are among those submitted counts as written. A checker session
+    cannot start another checker.
+  - The checker's and the evidence worker take each session's first due item,
+    sessions without a failure first, then the earliest due retry
+    (`FairRetries.ts`): a failing session waits one second, doubling up to 30,
+    counted until it succeeds, while other sessions' work goes on.
   - A checker closes after its turn or if its agent cannot start. If it writes
     no check it leaves a notice. If it cannot be made, the checked session gets
     a notice. Later checks in the same session and workstream wait for the
@@ -642,6 +693,11 @@ its client (client decision 0002). Settings come from `Config`
   (decision-review). 0.8.0 is raised once for epic 5a (events-integrations). It
   adds the reconnecting Coordinator event stream, the session subscription tools
   and closure cleanup, and flags decisions prompted by unvouched forge events.
+  0.9.0 is raised once for epic 5b (evidence-pointers-jira): the `stale` status
+  in the tools' output, the `decision_stale` event, turn evidence (outlined,
+  with no patch or hunks, in `get_workstream`), stale verdicts in `write_check`,
+  the stale notice, and pointer entries for what an agent opened, pushed,
+  commented on or merged.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -675,17 +731,19 @@ its client (client decision 0002). Settings come from `Config`
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `ask`, `run <command>`, `recall`, or `mcp <tool> <json>`, which calls a tool
-    of the MCP server in its thread config, with its headers, and answers with
-    what the tool said. A tool that writes is first asked about, as Codex does
-    with approval mode `writes`; under the approval policy `never` it is refused
-    in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
-    refuses a thread without that server, starts it as Codex does, and reports
-    whether it did. It answers an event with its kind, and refuses one in a
-    thread whose history lacks the rule for events. It plays a checker too:
-    given a checker's prompt, it writes a result for each named decision, and
-    refuses a checker's thread that could change something or ask. It lists two
-    models. A request that it does not know, or one that the driver must not
+    `ask`, `run <command>`, `run_then_mcp <json>` (a command and, once it
+    succeeds, one tool call in the same turn), `recall`, or `mcp <tool> <json>`,
+    which calls a tool of the MCP server in its thread config, with its headers,
+    and answers with what the tool said. A tool that writes is first asked
+    about, as Codex does with approval mode `writes`; under the approval policy
+    `never` it is refused in a sandbox and runs unasked with full access, as in
+    Codex 0.177.4. It refuses a thread without that server, starts it as Codex
+    does, and reports whether it did. It answers an event with its kind, and
+    refuses one in a thread whose history lacks the rule for events. It plays a
+    checker too: given a checker's prompt, it writes a result for each named
+    decision and an `upended` verdict for each approved decision given to it,
+    and refuses a checker's thread that could change something or ask. It lists
+    two models. A request that it does not know, or one that the driver must not
     make (`forbid`), fails the test. When `CodexDriver` comes to use more of the
     protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
@@ -704,17 +762,21 @@ its client (client decision 0002). Settings come from `Config`
   runs the drivers, one short journey per agent through the built server, and
   one note per agent through the MCP server into a built Coordinator, one
   checked turn, events during busy and idle turns, subscription tools for each
-  agent, and a canary in an MCP server's instructions per agent, against the
-  installed CLIs. The drivers' own tests give the agent an MCP server with no
-  tools (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or
-  `-t "name"` for a part. They spend model capacity and run the engineer's
-  hooks, so they take minutes: keep them out of CI and `pnpm test`. Run the part
-  that fits after changing a driver, the process code or how the server
-  recovers, and when an agent's CLI has a new version.
+  agent, a canary in an MCP server's instructions per agent, and one journey per
+  agent through turn evidence, the stale notice, the checker's stale verdict and
+  a pointer for a push to a local bare repository, against the installed CLIs.
+  The drivers' own tests give the agent an MCP server with no tools
+  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
+  for a part. They spend model capacity and run the engineer's hooks, so they
+  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
+  after changing a driver, the process code or how the server recovers, and when
+  an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a
-    title. The exceptions:
+    title. When the engineer's own allow rules permit a call without a request,
+    accept it only if the transcript shows the exact command named by the test.
+    The exceptions:
     - The tests of "allow always" allow later calls of that command as well,
       with Claude also with arguments, until the session ends.
     - In `auto` and with full access nobody is asked, so nothing can be

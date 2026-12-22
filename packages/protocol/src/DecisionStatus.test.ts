@@ -50,6 +50,24 @@ const check = (target: Entry, result = "unsupported", author: Entry["author"] = 
     undeclared: ""
   })
 
+const verdict = (
+  target: Entry,
+  outcome = "upended",
+  author: Entry["author"] = agent,
+  results: ReadonlyArray<Entry> = []
+) =>
+  entry(author, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 4 },
+    results: results.map((decided) => ({
+      decisionId: decided.id,
+      result: "corroborated",
+      reason: "Seen."
+    })),
+    stale: [{ decisionId: target.id, verdict: outcome, reason: "The turn replaced it." }],
+    undeclared: ""
+  })
+
 const state = (overrides: Partial<DecisionState>): DecisionState => ({
   status: "declared",
   supersededBy: [],
@@ -282,6 +300,122 @@ describe("deriveDecisionStates", () => {
         reviewReasons: [{ type: "agent_supersede", decisionId: approved.id }]
       })
     )
+  })
+
+  describe("stale", () => {
+    it("makes an approved decision stale on an upended verdict, until a person acts", () => {
+      const byPerson = decision(person)
+      const byAgent = decision(agent)
+      const approve = review(person, "approve", byAgent)
+      const upendPerson = verdict(byPerson)
+      const upendAgent = verdict(byAgent)
+      const stale = (checkId: EntryId, reviewedBy: ReadonlyArray<EntryId> = []) =>
+        state({
+          status: "stale",
+          reviewedBy,
+          needsReview: true,
+          reviewReasons: [{ type: "stale", checkId }]
+        })
+      const before = [byPerson, byAgent, approve, upendPerson, upendAgent]
+      const states = deriveDecisionStates(before)
+      assert.deepStrictEqual(states.get(byPerson.id), stale(upendPerson.id))
+      assert.deepStrictEqual(states.get(byAgent.id), stale(upendAgent.id, [approve.id]))
+
+      // A person approving it again, disputing it or superseding it clears it.
+      const reapprove = review(person, "approve", byPerson)
+      const dispute = review(person, "dispute", byAgent)
+      const after = deriveDecisionStates([...before, reapprove, dispute])
+      assert.deepStrictEqual(
+        after.get(byPerson.id),
+        state({ status: "approved", reviewedBy: [reapprove.id] })
+      )
+      assert.deepStrictEqual(
+        after.get(byAgent.id),
+        state({ status: "disputed", reviewedBy: [approve.id, dispute.id] })
+      )
+      const replacement = decision(person, { supersedes: [byPerson.id] })
+      assert.deepStrictEqual(
+        deriveDecisionStates([...before, replacement]).get(byPerson.id),
+        state({ status: "superseded", supersededBy: [replacement.id] })
+      )
+    })
+
+    it("upends only an approved decision: precedence to superseded and disputed", () => {
+      const declared = decision(agent)
+      const disputed = decision(agent)
+      const superseded = decision(person)
+      const replacement = decision(person, { supersedes: [superseded.id] })
+      const dispute = review(person, "dispute", disputed)
+      const checks = [declared, disputed, superseded].map((target) => verdict(target))
+      const states = deriveDecisionStates([
+        declared,
+        disputed,
+        superseded,
+        replacement,
+        dispute,
+        ...checks
+      ])
+      assert.deepStrictEqual(states.get(declared.id), state({}))
+      assert.deepStrictEqual(
+        states.get(disputed.id),
+        state({ status: "disputed", reviewedBy: [dispute.id] })
+      )
+      assert.deepStrictEqual(
+        states.get(superseded.id),
+        state({ status: "superseded", supersededBy: [replacement.id] })
+      )
+      // Stale before a dispute or a supersede: those win.
+      const approved = decision(person)
+      const upend = verdict(approved)
+      const later = review(person, "dispute", approved)
+      assert.strictEqual(
+        deriveDecisionStates([approved, upend, later]).get(approved.id)?.status,
+        "disputed"
+      )
+    })
+
+    it("changes nothing for holds, a verdict it does not know, or a check by no agent", () => {
+      const approved = decision(person)
+      for (const written of [
+        verdict(approved, "holds"),
+        verdict(approved, "unclear"),
+        verdict(approved, "upended", person)
+      ]) {
+        assert.deepStrictEqual(
+          deriveDecisionStates([approved, written]).get(approved.id),
+          state({ status: "approved" })
+        )
+      }
+    })
+
+    it("keeps a check's own results beside its verdicts", () => {
+      const approved = decision(person)
+      const own = decision(agent)
+      const both = verdict(approved, "upended", agent, [own])
+      const states = deriveDecisionStates([approved, own, both])
+      assert.strictEqual(states.get(approved.id)?.status, "stale")
+      assert.deepStrictEqual(states.get(own.id), state({}))
+    })
+
+    it("clears only the stale reason when an agent supersedes and opens review on the replacement", () => {
+      const approved = decision(person)
+      const unsupported = check(approved)
+      const upend = verdict(approved)
+      const replacement = decision(agent, { supersedes: [approved.id] })
+      const states = deriveDecisionStates([approved, unsupported, upend, replacement])
+      assert.deepStrictEqual(states.get(replacement.id)?.reviewReasons, [
+        { type: "agent_supersede", decisionId: approved.id }
+      ])
+      assert.deepStrictEqual(
+        states.get(approved.id),
+        state({
+          status: "superseded",
+          supersededBy: [replacement.id],
+          needsReview: true,
+          reviewReasons: [{ type: "check", checkId: unsupported.id }]
+        })
+      )
+    })
   })
 
   it("skips references to anything but an earlier decision, and unknown kinds", () => {

@@ -32,6 +32,8 @@ import {
   requestTo,
   urlOf
 } from "./support/BuiltServer.ts"
+import { openFakeJira } from "./support/FakeJiraServer.ts"
+import { credentials } from "../src/test/FakeJira.ts"
 
 // Use the same production client transport while the public CoordinatorClient
 // still awaits proof support in step 6.
@@ -328,4 +330,183 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
       assert.strictEqual(page.headCursor, 7)
     }).pipe(Effect.provide(rpcOn(server, "/rpc/client")), Effect.scoped)
   })
+)
+
+/** Whether the changes keep metadata of the item at `url`. */
+const metadataOf = (url: string) => (changes: ReadonlyArray<unknown>) =>
+  changes.find(
+    (change) =>
+      (change as { type: string }).type === "forge_item" &&
+      (change as { metadata: { item: { url: string } } }).metadata.item.url === url
+  )
+
+it.live(
+  "polls Jira sites through loopback origins, and tells their status changes and comments",
+  () =>
+    Effect.gen(function* () {
+      const { origin, jira } = yield* openFakeJira
+      const email = "ada@example.test"
+      const token = "ATATT-e2e-token"
+      const ada = { accountId: "557058:ada", displayName: "Ada", accountType: "atlassian" }
+      const lead = { accountId: "557058:lead", displayName: "Lead", accountType: "atlassian" }
+      jira.accounts.set(credentials(email, token), ada)
+      jira.assignable.add(`OPS ${lead.accountId}`)
+      const toDo = { id: "1", name: "To Do", category: "new" }
+      const done = { id: "3", name: "Done", category: "done" }
+      const issueAt = (key: string, id: string) => ({
+        id,
+        key,
+        summary: `Issue ${key}`,
+        status: toDo,
+        comments: [],
+        updatedAt: Date.now(),
+        history: []
+      })
+      jira.setIssue(issueAt("OPS-1", "10001"))
+      jira.setIssue(issueAt("OPS-2", "10002"))
+      const root = yield* tempRoot
+      const server = yield* start(root, "", {
+        KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({
+          "team.atlassian.net": origin,
+          "jira.example.test": origin,
+          "api.atlassian.com": origin
+        }),
+        KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
+      })
+      const cloudIssue = "https://team.atlassian.net/browse/OPS-1"
+      const addedIssue = "https://jira.example.test/browse/OPS-2"
+      yield* Effect.gen(function* () {
+        const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+        return yield* Effect.gen(function* () {
+          const manager = yield* RpcClient.make(ManagerCoordinatorRpcs)
+          const sessionId = SessionId.make("01a27717-87aa-77b9-b018-a0168c7e8aaa")
+          const { workstream } = yield* client.CreateWorkstream({
+            title: "Jira",
+            idempotencyKey: "jira-workstream"
+          })
+          yield* manager.AttachStartedSession({
+            sessionId,
+            workstreamId: workstream.id,
+            idempotencyKey: "jira-start"
+          })
+          const follow = (url: string, idempotencyKey: string) =>
+            client.Subscribe({
+              sessionId,
+              target: { type: "forge_item", workstreamId: workstream.id, url },
+              idempotencyKey
+            })
+          yield* follow(cloudIssue, "follow-cloud")
+          // Not a site until its token is set.
+          const refused = yield* follow(addedIssue, "follow-added-early").pipe(Effect.flip)
+          assert.strictEqual(refused._tag, "ForgeItemNotRecognised")
+          const cloud = yield* client.SetForgeToken({
+            provider: "jira",
+            host: "team.atlassian.net",
+            email,
+            token: Redacted.make(token)
+          })
+          assert.strictEqual(cloud.integration.login, "Ada")
+          for (const kept of [email, token, "11111111-2222-4333-8444-555555555555"]) {
+            assert.notInclude(JSON.stringify(cloud.integration), kept)
+          }
+          jira.state.tenantInfoFails = true
+          const needed = yield* client
+            .SetForgeToken({
+              provider: "jira",
+              host: "jira.example.test",
+              email,
+              token: Redacted.make(token)
+            })
+            .pipe(Effect.flip)
+          assert.deepInclude(needed, { problem: "cloud_id_needed" })
+          yield* client.SetForgeToken({
+            provider: "jira",
+            host: "jira.example.test",
+            email,
+            token: Redacted.make(token),
+            cloudId: "11111111-2222-4333-8444-555555555555"
+          })
+          yield* follow(addedIssue, "follow-added")
+          const { integrations } = yield* client.ListIntegrations({})
+          assert.sameMembers(
+            integrations.map(({ provider, host }) => `${provider} ${host}`),
+            ["jira team.atlassian.net", "jira jira.example.test"]
+          )
+          for (const kept of [email, token, "11111111-2222-4333-8444-555555555555"]) {
+            assert.notInclude(JSON.stringify(integrations), kept)
+          }
+
+          // Waits for the log to show what `found` looks for, a round at a time.
+          const waitFor = <A>(
+            what: string,
+            found: (changes: ReadonlyArray<unknown>) => A | undefined
+          ) =>
+            Effect.gen(function* () {
+              for (let tries = 0; tries < 120; tries++) {
+                const { changes } = yield* client.ReadChanges({ limit: 1000 })
+                const result = found(changes.map(({ change }) => change))
+                if (result !== undefined) return result
+                yield* Effect.sleep("500 millis")
+              }
+              return assert.fail(`Never saw ${what}`)
+            })
+          yield* waitFor("the cloud issue read", metadataOf(cloudIssue))
+          yield* waitFor("the added site's issue read", metadataOf(addedIssue))
+
+          const now = Date.now()
+          jira.setIssue({
+            ...issueAt("OPS-1", "10001"),
+            status: done,
+            updatedAt: now,
+            history: [{ at: now, to: done.id, author: lead }],
+            comments: [{ id: "500", author: lead, text: "Shipped.", createdAt: now }]
+          })
+          const told = yield* waitFor("the change told", (changes) => {
+            const events = changes.flatMap((change) => {
+              const found = change as { type: string; record?: { event: { type: string } } }
+              return found.type === "event" && found.record !== undefined
+                ? [found.record.event]
+                : []
+            })
+            return events.length >= 2 ? events : undefined
+          })
+          assert.deepStrictEqual(
+            told.map((event) => {
+              const { type, author, ...rest } = event as {
+                type: string
+                author: unknown
+                state?: string
+                status?: string
+                body?: string
+              }
+              return [type, author, rest.state ?? rest.body, rest.status]
+            }),
+            [
+              [
+                "forge_comment_added",
+                { provider: "jira", login: "Lead", trust: "vouched" },
+                "Shipped.",
+                undefined
+              ],
+              [
+                "forge_state_changed",
+                { provider: "jira", login: "Lead", trust: "vouched" },
+                "closed",
+                "Done"
+              ]
+            ]
+          )
+          // Every request with credentials went to the gateway's path, by Basic auth.
+          for (const asked of jira.asked) {
+            if (asked.authorization === undefined) {
+              assert.strictEqual(new URL(asked.url).pathname, "/_edge/tenant_info")
+            } else {
+              assert.match(new URL(asked.url).pathname, /^\/ex\/jira\/11111111-/)
+              assert.match(asked.authorization, /^Basic /)
+            }
+          }
+        }).pipe(Effect.provide(rpcOn(server, "/rpc/manager")))
+      }).pipe(Effect.provide(rpcOn(server, "/rpc/client")))
+    }).pipe(Effect.scoped),
+  90_000
 )

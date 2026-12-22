@@ -3,6 +3,7 @@ import {
   type DecisionState,
   type Entry,
   type EntryBody,
+  type EntryId,
   type SessionId,
   type SessionSummary
 } from "@kunkodo/protocol"
@@ -27,11 +28,9 @@ interface DecisionGroup {
   readonly decisions: readonly InboxDecision[]
   readonly cursor: number
   readonly turn: number
-  readonly after: string
 }
 
-export type DecisionInboxItem = DecisionGroup &
-  (
+type DecisionInterval = DecisionGroup & { readonly after: string } & (
     | {
         readonly type: "checked"
         readonly reports: readonly Row<"report">[]
@@ -40,10 +39,16 @@ export type DecisionInboxItem = DecisionGroup &
     | { readonly type: "unchecked" }
   )
 
-/** The open interval and the check that closes it share this key. */
-export const inboxItemKey = (
-  item: Pick<DecisionInboxItem, "sessionId" | "workstreamId" | "after">
-) => `${item.workstreamId}:${item.sessionId}:after:${item.after}`
+export type DecisionInboxItem =
+  | DecisionInterval
+  | (DecisionGroup & { readonly type: "stale"; readonly checks: readonly Row<"check">[] })
+
+type InboxKey = Pick<DecisionGroup, "sessionId" | "workstreamId"> &
+  ({ readonly after: string } | { readonly turn: number })
+
+/** An interval keeps its key when checked. Stale reviews have a key for their causing turn. */
+export const inboxItemKey = (item: InboxKey) =>
+  `${item.workstreamId}:${item.sessionId}:${"after" in item ? `after:${item.after}` : `stale:${item.turn}`}`
 
 export interface SessionInboxItem {
   readonly id: string
@@ -62,6 +67,7 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
     readonly checks: Map<number, Row<"check">[]>
   }
   const groups = new Map<string, Group>()
+  const checksById = new Map<EntryId, Row<"check">>()
   const groupOf = (workstreamId: Entry["workstreamId"], sessionId: SessionId): Group => {
     const key = `${workstreamId}:${sessionId}`
     const found = groups.get(key)
@@ -73,6 +79,9 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
 
   for (const entry of orderedRows) {
     if (hasBody(entry, "check")) {
+      checksById.set(entry.id, entry)
+      // A check that only revisited earlier approvals does not close a decision interval.
+      if (entry.body.results.length === 0 && (entry.body.stale?.length ?? 0) > 0) continue
       const { id, turn } = entry.body.checkedTurn
       const { checks } = groupOf(entry.workstreamId, id)
       const at = checks.get(turn)
@@ -90,6 +99,46 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
   }
 
   const items: DecisionInboxItem[] = []
+  const staleDecisions = new Set<EntryId>()
+  type StaleGroup = Pick<DecisionGroup, "sessionId" | "workstreamId" | "turn"> & {
+    cursor: number
+    readonly decisions: InboxDecision[]
+    readonly checks: Map<EntryId, Row<"check">>
+  }
+  const staleGroups = new Map<string, StaleGroup>()
+  for (const entry of orderedRows) {
+    if (!hasBody(entry, "decision")) continue
+    const state = states.get(entry.id)
+    const staleReason = state?.reviewReasons.find((reason) => reason.type === "stale")
+    if (state === undefined || staleReason === undefined) continue
+    const check = checksById.get(staleReason.checkId)
+    if (check === undefined) continue
+    const { id: sessionId, turn } = check.body.checkedTurn
+    const { workstreamId } = check
+    const id = inboxItemKey({ sessionId, workstreamId, turn })
+    const group: StaleGroup = staleGroups.get(id) ?? {
+      sessionId,
+      workstreamId,
+      turn,
+      cursor: check.cursor,
+      decisions: [],
+      checks: new Map()
+    }
+    group.decisions.push({ entry, state })
+    group.cursor = Math.max(group.cursor, check.cursor)
+    for (const reason of state.reviewReasons) {
+      if (reason.type !== "check" && reason.type !== "stale") continue
+      const source = checksById.get(reason.checkId)
+      if (source !== undefined) group.checks.set(source.id, source)
+    }
+    staleGroups.set(id, group)
+    staleDecisions.add(entry.id)
+  }
+  for (const [id, group] of staleGroups) {
+    const checks = [...group.checks.values()].toSorted((a, b) => a.cursor - b.cursor)
+    items.push({ ...group, id, type: "stale", checks })
+  }
+
   for (const {
     workstreamId,
     sessionId,
@@ -105,7 +154,9 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
       const ordered = interval.toSorted((a, b) => a.cursor - b.cursor)
       const decisions = ordered.flatMap((entry) => {
         const state = states.get(entry.id)
-        return hasBody(entry, "decision") && state?.needsReview ? [{ entry, state }] : []
+        return hasBody(entry, "decision") && state?.needsReview && !staleDecisions.has(entry.id)
+          ? [{ entry, state }]
+          : []
       })
       if (decisions.length === 0) return
       const group = {

@@ -1,10 +1,23 @@
 import { assert, layer } from "@effect/vitest"
 import {
   ChangeEnvelope,
+  type Entry,
   EntryId,
+  maxEvidenceCommits,
+  maxEvidenceDiffLength,
+  maxEvidenceFileHunks,
+  maxEvidenceFiles,
+  maxEvidenceHunks,
+  maxEvidencePathLength,
+  maxEvidenceSubjectLength,
+  maxEvidenceTests,
   maxListLength,
+  maxTestCommandLength,
   maxTextLength,
+  maxToolCallIdLength,
+  ProjectId,
   SessionId,
+  ToolCallId,
   type Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -39,6 +52,69 @@ const largestWorkstream: Workstream = {
   createdAt: Number.MAX_SAFE_INTEGER,
   updatedAt: Number.MAX_SAFE_INTEGER
 }
+
+const session = {
+  id: SessionId.make("01a27717-87aa-77b9-b018-a0168c7e899e"),
+  turn: Number.MAX_SAFE_INTEGER
+}
+const managerEntry = (body: Entry["body"]): Entry => ({
+  id: ids[0]!,
+  workstreamId,
+  author: { type: "agent", name: worst(200) },
+  session,
+  createdAt: Number.MAX_SAFE_INTEGER,
+  body
+})
+const most = Number.MAX_SAFE_INTEGER
+const hunk = { oldStart: most, oldLines: most, newStart: most, newLines: most }
+const withHunks = maxEvidenceHunks / maxEvidenceFileHunks
+
+// The largest evidence: every list full, every text the longest it may be.
+const largestEvidence = managerEntry({
+  type: "evidence",
+  turn: session,
+  decisions: ids,
+  lateDecisions: ids.map((id) => EntryId.make(id.replace(/^01a27717/, "01a27718"))),
+  project: ProjectId.make("01a27717-87aa-7c2e-9d1a-2b3c4d5e6f70"),
+  commits: Array.from({ length: maxEvidenceCommits }, () => ({
+    sha: "f".repeat(64),
+    subject: worst(maxEvidenceSubjectLength)
+  })),
+  files: Array.from({ length: maxEvidenceFiles }, (_, n) => ({
+    path: worst(maxEvidencePathLength),
+    previousPath: worst(maxEvidencePathLength),
+    status: "type_changed",
+    added: most,
+    removed: most,
+    binary: true,
+    hunks: n < withHunks ? Array.from({ length: maxEvidenceFileHunks }, () => hunk) : []
+  })),
+  diff: worst(maxEvidenceDiffLength),
+  cut: true,
+  tests: Array.from({ length: maxEvidenceTests }, () => ({
+    command: worst(maxTestCommandLength),
+    result: "unknown",
+    toolCallId: ToolCallId.make(worst(maxToolCallIdLength))
+  })),
+  span: { fromCursor: most, toCursor: most }
+})
+
+const largestPointer = managerEntry({
+  type: "pointer",
+  turn: session,
+  action: "pull_request_opened",
+  link: { kind: worst(100), target: worst(2048), label: worst(200) },
+  toolCallId: ToolCallId.make(worst(maxToolCallIdLength))
+})
+
+const verdict = (decisionId: EntryId) => ({ decisionId, reason: worst(500) })
+const largestCheck = managerEntry({
+  type: "check",
+  checkedTurn: session,
+  results: ids.map((id) => ({ ...verdict(id), result: "unsupported" })),
+  stale: ids.map((id) => ({ ...verdict(id), verdict: "upended" })),
+  undeclared: worst(maxTextLength)
+})
 
 let keys = 0
 const key = () => ({ scope: { client: true }, key: `log-${++keys}` }) as const
@@ -76,7 +152,7 @@ for (const [name, client] of dialects) {
       60_000
     )
 
-    it.effect("keeps the largest entry and workstream the protocol allows under the limit", () =>
+    it.effect("keeps the largest entries and workstream the protocol allows under the limit", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore
         const changes = [
@@ -104,7 +180,10 @@ for (const [name, client] of dialects) {
                 links
               }
             }
-          }
+          },
+          { type: "entry", entry: largestEvidence },
+          { type: "entry", entry: largestPointer },
+          { type: "entry", entry: largestCheck }
         ] as const
         for (const change of changes) {
           const encoded = yield* Schema.encodeEffect(ChangeEnvelope)({

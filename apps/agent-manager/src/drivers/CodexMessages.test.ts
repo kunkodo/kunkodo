@@ -127,3 +127,56 @@ it("shows every streamed text whole and in order, however it is cut up", () => {
     assert.strictEqual(shown("why"), ids.text(thought.join("\n\n")), why)
   }
 })
+
+it("cancels a Codex command or file change the agent declined", () => {
+  const updates: DriverUpdate[] = []
+  const messages = new CodexMessages(
+    "/repo",
+    new NativeIds(),
+    (update) => updates.push(update),
+    () => false
+  )
+  messages.receive("item/completed", commandItem(1, { status: "declined", exitCode: 1 }))
+  const update = updates.at(-1)
+  assert(update?.sessionUpdate === "tool_call_update")
+  assert.strictEqual(update.status, "cancelled")
+  assert.isUndefined(update.rawOutput)
+
+  messages.receive("item/completed", {
+    item: { type: "fileChange", id: "change", status: "declined", changes: [] }
+  })
+  const change = updates.at(-1)
+  assert(change?.sessionUpdate === "tool_call_update")
+  assert.strictEqual(change.status, "cancelled")
+})
+
+it("keeps structured MCP output and marks an MCP result error as a failed call", () => {
+  const updates: DriverUpdate[] = []
+  const messages = new CodexMessages(
+    "/repo",
+    new NativeIds(),
+    (update) => updates.push(update),
+    () => false
+  )
+  const structuredContent = { issue: { url: "https://github.com/team/project/issues/1" } }
+  for (const isError of [true, false]) {
+    messages.receive("item/completed", {
+      item: {
+        id: isError ? "failed" : "succeeded",
+        type: "mcpToolCall",
+        server: "github",
+        tool: "create_issue",
+        status: "completed",
+        arguments: {},
+        result: { isError, content: [], structuredContent }
+      }
+    })
+  }
+  const completed = updates.flatMap((update) =>
+    update.sessionUpdate === "tool_call_update" ? [[update.status, update.rawOutput]] : []
+  )
+  assert.deepStrictEqual(completed, [
+    ["failed", JSON.stringify(structuredContent)],
+    ["completed", JSON.stringify(structuredContent)]
+  ])
+})

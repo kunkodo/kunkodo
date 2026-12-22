@@ -1,6 +1,14 @@
 // The built app, as the engineer runs it: it starts its own Agent Manager on a
 // data directory of the test's own, its page connects, proves the token and
 // reads the session list, and the Agent Manager outlives the app.
+import {
+  changeProof,
+  makeEvidenceRepository,
+  proofFile,
+  testCommand
+} from "../../agent-manager/e2e/support/EvidenceRepository.ts"
+import { openFakeJira } from "../../workstream-coordinator/e2e/support/FakeJiraServer.ts"
+import { credentials, jiraCloudId } from "../../workstream-coordinator/src/test/FakeJira.ts"
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
 import { Attachment, makeLink, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
@@ -924,7 +932,13 @@ e2e(
       yield* tool("write_decision", { ...decision("Keep the cache"), idempotencyKey: "keep" })
       yield* tool("write_decision", { ...decision("Drop the poller"), idempotencyKey: "drop" })
 
-      const entry = (text: string) => main.locator("article").filter({ hasText: text })
+      // An entry by its text, apart from the evidence entry the Agent Manager
+      // writes for its turn, which names the same decisions once it lands.
+      const entry = (text: string) =>
+        main
+          .locator("article")
+          .filter({ hasText: text })
+          .filter({ hasNot: page.getByRole("heading", { name: "Evidence", exact: true }) })
       yield* attempt("see the agent's entries with their session and turn", async () => {
         await bar.getByRole("link", { name: "Acceptance workstream" }).click()
         await main.getByRole("heading", { name: "Acceptance workstream", level: 1 }).waitFor()
@@ -1059,4 +1073,239 @@ e2e(
       assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
     }),
   240_000
+)
+
+e2e("shows a followed Jira comment with its author's trust", (place) =>
+  Effect.gen(function* () {
+    const { jira, origin } = yield* openFakeJira
+    const host = "jira.example.test"
+    const email = "engineer@example.test"
+    const token = "e2e-jira-token"
+    const author = {
+      accountId: "maintainer-1",
+      displayName: "Jira Maintainer",
+      accountType: "atlassian"
+    }
+    jira.accounts.set(credentials(email, token), {
+      accountId: "engineer-1",
+      displayName: "Jira Engineer",
+      accountType: "atlassian"
+    })
+    jira.assignable.add(`SORT ${author.accountId}`)
+    const issue = {
+      id: "10031",
+      key: "SORT-31",
+      summary: "Sort the Jira results",
+      status: { id: "1", name: "In Progress", category: "indeterminate" },
+      comments: [],
+      updatedAt: Date.now(),
+      history: []
+    }
+    jira.setIssue(issue)
+    const url = `https://${host}/browse/${issue.key}`
+    const fake = installFakeCodex(place.folder)
+    const opened = yield* openApp(place, {
+      ...fake.environment,
+      KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({
+        [host]: origin,
+        "api.atlassian.com": origin
+      }),
+      KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
+    })
+    yield* live(opened)
+    yield* coordinatorLive(place)
+    const { page } = opened
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    const main = page.getByRole("main")
+    yield* attempt("add the custom Jira site through Integrations", async () => {
+      await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
+      const integrations = main.getByRole("region", { name: "Integrations" })
+      const form = integrations.getByRole("form", { name: "Add a token" })
+      await form.getByRole("textbox", { name: "Host", exact: true }).fill(host)
+      await form.getByRole("radio", { name: "A Jira site" }).check()
+      await form.getByRole("textbox", { name: "Email", exact: true }).fill(email)
+      await form.getByRole("textbox", { name: "cloudId (optional)", exact: true }).fill(jiraCloudId)
+      await form.getByLabel("API token", { exact: true }).fill(token)
+      await form.getByRole("button", { name: "Save token", exact: true }).click()
+      await integrations
+        .getByRole("list", { name: "Hosts with a token" })
+        .getByText(host, { exact: true })
+        .waitFor()
+      await integrations.getByText(`Saved. Kunkodo reads ${host} as Jira Engineer.`).waitFor()
+    })
+
+    const manager = yield* connect(place)
+    const coordinator = yield* connectCoordinator(place)
+    const repository = join(place.folder, "jira-repository")
+    execFileSync("git", ["init", "--quiet", repository], {
+      env: { PATH: process.env["PATH"], HOME: place.home }
+    })
+    const project = yield* manager.RegisterProject({ name: "Jira", path: repository })
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Sort the results",
+      idempotencyKey: "jira-workstream"
+    })
+    const session = yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: [{ type: "text", text: "say Ready for Jira" }],
+        idempotencyKey: "jira-session",
+        workstream: { type: "existing", workstreamId: workstream.id }
+      }
+    })
+    const { entry } = yield* coordinator.WriteEntry({
+      workstreamId: workstream.id,
+      entry: {
+        type: "decision",
+        ...decision("Track the sorting issue"),
+        links: [makeLink({ target: url, kind: "issue" })],
+        supersedes: []
+      },
+      idempotencyKey: "jira-decision"
+    })
+    const sessionLink = sidebar.locator(`a[href$="/sessions/${session.id}"]`)
+    yield* attempt(
+      "follow the Jira issue and see its title and status on the decision",
+      async () => {
+        await sessionLink.click()
+        await main.getByText("Ready for Jira", { exact: true }).waitFor()
+        const following = main.getByRole("group", { name: "Following" })
+        await following.getByRole("button", { name: "Follow…" }).click()
+        const form = following.getByRole("form", { name: "Follow for the session" })
+        await form.getByRole("textbox", { name: "Address" }).fill(url)
+        await form.getByRole("button", { name: "Follow", exact: true }).click()
+        await following.getByRole("button", { name: "Show", exact: true }).waitFor()
+        await main
+          .getByRole("group", { name: "Workstream" })
+          .getByRole("link", { name: workstream.title, exact: true })
+          .click()
+        const card = main.locator(`#entry-${entry.id}`)
+        await card.getByRole("button", { name: issue.summary, exact: true }).waitFor()
+        await card.getByText(`Status: ${issue.status.name}`, { exact: true }).waitFor()
+      }
+    )
+
+    const comment = "The sorting fixture now covers ties."
+    const now = Date.now()
+    jira.setIssue({
+      ...issue,
+      updatedAt: now,
+      comments: [{ id: "73", author, text: comment, createdAt: now }]
+    })
+    yield* attempt("show the Jira comment and its vouched author in the transcript", async () => {
+      await sessionLink.click()
+      const card = main.getByRole("article", { name: "New comment", exact: true })
+      await card.getByRole("button", { name: issue.summary, exact: true }).waitFor()
+      await card.getByText(comment, { exact: true }).waitFor()
+      await card.getByText(author.displayName, { exact: true }).waitFor()
+      await card.getByText("Vouched for", { exact: true }).waitFor()
+      await main.getByText("event forge_comment_added", { exact: true }).waitFor()
+    })
+    assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+  })
+)
+
+e2e("shows turn evidence, stale review and a local push in the log and chat", (place) =>
+  Effect.gen(function* () {
+    const fake = installFakeCodex(place.folder)
+    const repository = makeEvidenceRepository(place.folder)
+    const opened = yield* openApp(place, { ...fake.environment, GIT_ALLOW_PROTOCOL: "file" })
+    yield* live(opened)
+    yield* coordinatorLive(place)
+    const manager = yield* connect(place)
+    const coordinator = yield* connectCoordinator(place)
+    const project = yield* manager.RegisterProject({ name: "Evidence", path: repository.path })
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Record turn evidence",
+      idempotencyKey: "evidence-workstream"
+    })
+    const choice = "Keep the original turn proof"
+    const firstPrompt = {
+      command: testCommand,
+      tool: "write_decision",
+      args: { ...decision(choice), workstreamId: workstream.id }
+    }
+    const session = yield* manager.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      mode: "full-access",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: [{ type: "text", text: `run_then_mcp ${JSON.stringify(firstPrompt)}` }],
+        idempotencyKey: "evidence-first-turn",
+        workstream: { type: "existing", workstreamId: workstream.id }
+      }
+    })
+    const { page } = opened
+    const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+    const main = page.getByRole("main")
+    const sessionLink = sidebar.locator(`a[href$="/sessions/${session.id}"]`)
+    const workstreamLink = main
+      .getByRole("group", { name: "Workstream" })
+      .getByRole("link", { name: workstream.title, exact: true })
+    const card = main
+      .getByRole("article", { name: "Decision", exact: true })
+      .filter({ hasText: choice })
+    const allow = main.getByRole("button", { name: "Allow once", exact: true })
+    const prompt = page.getByRole("textbox", { name: "Prompt" })
+    yield* attempt(
+      "record the decision, see its file and passing test, then approve it",
+      async () => {
+        await sessionLink.click()
+        await allow.click()
+        await workstreamLink.click()
+        const evidence = card.getByRole("group", { name: "What turn 1 did" })
+        await evidence.getByRole("link", { name: "Open in session at turn 1" }).waitFor()
+        await evidence.getByText(/1 file .*1 test run/).click()
+        await evidence.getByRole("list", { name: "Files changed" }).getByText(proofFile).waitFor()
+        await evidence.getByText(testCommand, { exact: true }).waitFor()
+        await evidence.getByText("Passed", { exact: true }).waitFor()
+        await card.getByRole("button", { name: "Review…" }).click()
+        await card.getByRole("button", { name: /^Approve/ }).click()
+        await card.getByText("Approved", { exact: true }).waitFor()
+      }
+    )
+
+    yield* manager.SetCheckerSettings({ enabled: true })
+    yield* attempt("change the proof and see the verdict in the stale inbox item", async () => {
+      await sessionLink.click()
+      await prompt.fill(`run ${changeProof}`)
+      await prompt.press("Enter")
+      await allow.click()
+      await sidebar.getByRole("link", { name: /Inbox/ }).click()
+      const stale = main.getByRole("article", { name: "Upended by turn 2" })
+      const verdicts = stale.getByRole("list", { name: "Verdicts on approved decisions" })
+      await verdicts.getByRole("link", { name: choice, exact: true }).waitFor()
+      await verdicts.getByText("Upended", { exact: true }).waitFor()
+      await stale.getByText("Stale", { exact: true }).waitFor()
+      await stale.getByRole("checkbox", { name: choice, exact: true }).waitFor()
+    })
+    yield* attempt("show the stale decision and check in the workstream log", async () => {
+      await sessionLink.click()
+      await main.getByText("event decision_stale", { exact: true }).waitFor()
+      await workstreamLink.click()
+      await card.getByText("Stale", { exact: true }).waitFor()
+      await card.getByText(/found that turn 2 .* upended/).waitFor()
+    })
+
+    const commit = { name: new RegExp(repository.sha.slice(0, 7)) }
+    yield* attempt("push to the fixture and follow its chat pointer to the log", async () => {
+      await sessionLink.click()
+      await prompt.fill(`run ${repository.pushCommand(repository.path)}`)
+      await prompt.press("Enter")
+      await allow.click()
+      const pointer = main.getByRole("article", { name: "Pushed", exact: true })
+      await pointer.getByRole("button", commit).waitFor()
+      await pointer.getByRole("link", { name: "In the workstream's log" }).click()
+      await main
+        .getByRole("list", { name: "Log" })
+        .getByRole("article", { name: "Pushed", exact: true })
+        .getByRole("button", commit)
+        .waitFor()
+    })
+    assert.strictEqual(repository.pushedHead(), repository.sha)
+    assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+  })
 )

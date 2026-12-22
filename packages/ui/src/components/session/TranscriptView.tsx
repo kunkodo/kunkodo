@@ -1,4 +1,4 @@
-import type { PendingAction, TranscriptEntry, TranscriptStatus } from "@kunkodo/client"
+import type { PendingAction, PointerRow, TranscriptEntry, TranscriptStatus } from "@kunkodo/client"
 import type {
   AgentKind,
   AgentOptions,
@@ -14,12 +14,57 @@ import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts
 import { Button } from "../ui/button.tsx"
 import type { ForgeItemLookup } from "../../hooks/useForge.ts"
 import { EventCard } from "./EventCard.tsx"
+import { PointerCard } from "./PointerCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { PermissionCard, QuestionCard } from "./RequestCard.tsx"
 import { PlainContent, ToolCard } from "./ToolCard.tsx"
 
+/** A recorded outside action, shown after the tool call it was read from. */
+interface PointerItem {
+  readonly type: "pointer"
+  readonly id: string
+  readonly pointer: PointerRow
+}
+
+type Row = TranscriptEntry | PointerItem
+
+/**
+ * The transcript with each outside action after the tool call it was read
+ * from (evidence-pointers-jira 0004), or at the end where that call is not in
+ * the transcript, in the order the log recorded them.
+ */
+const withPointers = (
+  items: readonly TranscriptEntry[],
+  pointers: ReadonlyArray<PointerRow>
+): readonly Row[] => {
+  if (pointers.length === 0) return items
+  const after = new Map<string, PointerItem[]>()
+  const loose: PointerItem[] = []
+  const calls = new Set(
+    items.flatMap((entry) => (entry.type === "tool_call" ? [entry.toolCallId as string] : []))
+  )
+  for (const pointer of pointers) {
+    const item: PointerItem = { type: "pointer", id: `pointer:${pointer.id}`, pointer }
+    const call = pointer.body.toolCallId as string
+    if (!calls.has(call)) loose.push(item)
+    else after.set(call, [...(after.get(call) ?? []), item])
+  }
+  return [
+    ...items.flatMap((entry): Row[] =>
+      entry.type === "tool_call" ? [entry, ...(after.get(entry.toolCallId) ?? [])] : [entry]
+    ),
+    ...loose
+  ]
+}
+
 interface TranscriptViewProps {
   readonly items: readonly TranscriptEntry[]
+  /** The outside actions recorded for the session, in log order. */
+  readonly pointers?: ReadonlyArray<PointerRow> | undefined
+  /** The session's id, to say an event about one of its own turns as this session's. */
+  readonly sessionId?: string | undefined
+  /** A cursor of the session's log to open the transcript at, rather than at its end. */
+  readonly startAt?: number | undefined
   readonly live?: boolean | undefined
   readonly flowing: ReadonlySet<string>
   readonly transcript: TranscriptStatus
@@ -98,15 +143,18 @@ function TranscriptRow({
   agent,
   decisionName,
   forgeItem,
+  sessionId,
   disabled,
   blocked,
   onPermission,
   onQuestion
-}: Omit<TranscriptViewProps, "items"> & {
-  readonly entry: TranscriptEntry
+}: Omit<TranscriptViewProps, "items" | "pointers" | "startAt"> & {
+  readonly entry: Row
   readonly waiting: ReadonlySet<UserMessageId>
 }) {
   switch (entry.type) {
+    case "pointer":
+      return <PointerCard pointer={entry.pointer} />
     case "pending_prompt":
     case "user_message": {
       const label =
@@ -137,6 +185,7 @@ function TranscriptRow({
           label={waiting.has(entry.messageId) ? "Waiting for its turn" : undefined}
           decisionName={decisionName}
           forgeItem={forgeItem}
+          sessionId={sessionId}
         />
       )
     case "agent_message":
@@ -251,10 +300,12 @@ function TranscriptRow({
   }
 }
 
+const noPointers: ReadonlyArray<PointerRow> = []
+
 const stickWithin = 20
 const estimateRow = () => 95
 
-function announcement(entry: TranscriptEntry, flowing: ReadonlySet<string>): string | undefined {
+function announcement(entry: Row, flowing: ReadonlySet<string>): string | undefined {
   switch (entry.type) {
     case "agent_message": {
       if (flowing.has(entry.id)) return undefined
@@ -275,7 +326,7 @@ function TranscriptAnnouncements({
   live,
   items,
   flowing
-}: Pick<TranscriptViewProps, "live" | "items" | "flowing">) {
+}: Pick<TranscriptViewProps, "live" | "flowing"> & { readonly items: readonly Row[] }) {
   const seen = useRef<Set<string> | undefined>(undefined)
   const [spoken, setSpoken] = useState({ sequence: 0, text: "" })
   useEffect(() => {
@@ -306,7 +357,14 @@ function TranscriptAnnouncements({
   )
 }
 
-export function TranscriptView({ items, live = true, ...rowProps }: TranscriptViewProps) {
+export function TranscriptView({
+  items: entries,
+  pointers = noPointers,
+  startAt,
+  live = true,
+  ...rowProps
+}: TranscriptViewProps) {
+  const items = useMemo(() => withPointers(entries, pointers), [entries, pointers])
   const scroll = useRef<HTMLDivElement>(null)
   const initial = useRef(false)
   const [focused, setFocused] = useState<string>()
@@ -360,12 +418,50 @@ export function TranscriptView({ items, live = true, ...rowProps }: TranscriptVi
     followOnAppend: true,
     scrollEndThreshold: stickWithin
   })
+  // Opened at a turn ("Open in session", evidence-pointers-jira 0002): at the
+  // first row from its cursor, with the keyboard there, once it is loaded;
+  // unless the engineer went on meanwhile (a pointer, a key or input
+  // anywhere, their own and so trusted), which a late transcript never takes
+  // from them.
+  const interrupted = useRef(false)
+  useEffect(() => {
+    if (startAt === undefined) return
+    // Only the engineer's own: an event a script dispatches is not trusted.
+    const stop = (event: Event) => {
+      if (event.isTrusted) interrupted.current = true
+    }
+    const events = ["pointerdown", "keydown", "input"] as const
+    for (const event of events) document.addEventListener(event, stop, true)
+    return () => {
+      for (const event of events) document.removeEventListener(event, stop, true)
+    }
+  }, [startAt])
+  const startIndex =
+    startAt === undefined
+      ? -1
+      : items.findIndex(
+          (entry) =>
+            entry.type !== "pointer" && entry.type !== "pending_prompt" && entry.cursor >= startAt
+        )
   useLayoutEffect(() => {
-    if (items.length !== 0 && !initial.current) {
+    if (items.length === 0 || initial.current) return
+    if (startAt === undefined || interrupted.current) {
       initial.current = true
       virtualizer.scrollToEnd()
+      return
     }
-  }, [items.length, virtualizer])
+    if (startIndex < 0) return
+    initial.current = true
+    virtualizer.scrollToIndex(startIndex, {
+      align: "start",
+      onSettled: () => {
+        if (interrupted.current) return
+        scroll.current
+          ?.querySelector<HTMLElement>(`[data-index="${startIndex}"]`)
+          ?.focus({ preventScroll: true })
+      }
+    })
+  }, [items.length, virtualizer, startAt, startIndex])
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">

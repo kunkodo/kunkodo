@@ -68,8 +68,11 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
           .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
       DismissEvent: ({ eventId, idempotencyKey }) =>
         events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
-      SetForgeToken: ({ token, ...key }) =>
-        Effect.map(integrations.setToken(key, token), (integration) => ({ integration })),
+      SetForgeToken: ({ provider, host, token, email, cloudId }) =>
+        Effect.map(
+          integrations.setToken({ provider, host }, token, { email, cloudId }),
+          (integration) => ({ integration })
+        ),
       RemoveForgeToken: (key) => Effect.as(integrations.removeToken(key), {}),
       ListIntegrations: () => integrations.list,
       ReadChanges: ({ limit, ...range }) =>
@@ -104,6 +107,10 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         store.writeSessionEntry(idempotencyKey, { session, agent, workstreamId, body: entry }),
       WriteSessionCheck: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
         store.writeSessionCheck(idempotencyKey, { session, agent, workstreamId, body: entry }),
+      WriteSessionEvidence: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
+        store.writeSessionEvidence(idempotencyKey, { session, agent, workstreamId, body: entry }),
+      WriteSessionPointer: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
+        store.writeSessionPointer(idempotencyKey, { session, agent, workstreamId, body: entry }),
       CreateSessionWorkstream: ({ sessionId, idempotencyKey, ...input }) =>
         store.createSessionWorkstream(idempotencyKey, sessionId, input),
       AttachStartedSession: ({ sessionId, workstreamId, role, idempotencyKey }) =>

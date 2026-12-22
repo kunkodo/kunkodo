@@ -7,29 +7,39 @@ import {
   CheckerWriteForbidden,
   type CheckEntryInput,
   decisionSourceTrustProblem,
+  deriveDecisionStates,
   type DisplayName,
   Entry,
   EntryId,
   EntrySession,
   type EntrySessionStamp,
+  type EvidenceEntryInput,
+  forgeItemRefOf,
   type IdempotencyKey,
   type IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
   type KnownAgentEvent,
   type KnownWorkstreamStage,
+  type KnownPointerAction,
   Link,
+  NotSessionTurn,
   NotSessionWorkstream,
   type PersonEntryInput,
+  PointerEntryInput,
   ReviewConflict,
   SessionAlreadyAttached,
   SessionId,
   SessionNotAttached,
   SessionNotChecker,
-  type StoreError,
+  StoreError,
+  TurnEvidenceExists,
   Workstream,
   WorkstreamId,
-  WorkstreamNotFound
+  WorkstreamNotFound,
+  ForgeItemNotRecognised,
+  type JiraSites as JiraSitesSet,
+  recogniseLinksAt
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -37,6 +47,7 @@ import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
 import { decisionTargetKey, makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
@@ -51,7 +62,10 @@ interface SessionEntry<Body> {
   readonly body: Body
 }
 
-const authored = <Body extends AgentEntryInput | CheckEntryInput>({
+/** What the Agent Manager writes for a session, apart from what its agent writes. */
+type ManagerEntryInput = CheckEntryInput | EvidenceEntryInput | PointerEntryInput
+
+const authored = <Body extends AgentEntryInput | ManagerEntryInput>({
   session,
   agent,
   workstreamId,
@@ -62,6 +76,16 @@ const authored = <Body extends AgentEntryInput | CheckEntryInput>({
   session,
   body
 })
+
+/**
+ * The pointer actions whose item the session follows: what it opened or
+ * commented on (evidence-pointers-jira 0004), so replies reach it.
+ */
+const followedActions: ReadonlySet<KnownPointerAction> = new Set([
+  "pull_request_opened",
+  "issue_opened",
+  "commented"
+])
 
 export interface NewWorkstream {
   readonly title: Workstream["title"]
@@ -211,7 +235,13 @@ export class WorkstreamStore extends Context.Service<
       | IdempotencyKeyReused
       | StoreError
     >
-    /** A check from a session the Agent Manager declared a checker at startup. */
+    /**
+     * A check from a session the Agent Manager declared a checker at startup.
+     * Its stale verdicts name approved decisions of the workstream that are
+     * not stale, and each `upended` one records a `decision_stale` event for
+     * every live follower of the decision, in the same transaction
+     * (evidence-pointers-jira 0003); the cursor is the last change's.
+     */
     writeSessionCheck(
       key: IdempotencyKey,
       entry: SessionEntry<CheckEntryInput>
@@ -221,6 +251,47 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /**
+     * The evidence of a turn of an ordinary session, written by the Agent
+     * Manager in its name, to the workstream the session is in now (0002).
+     * Its turn is the session's, not after the stamp's, and has no other
+     * evidence; its decisions are every one the session wrote in that
+     * workstream in that turn, and its late ones the session's of earlier
+     * turns, which no evidence lists yet.
+     */
+    writeSessionEvidence(
+      key: IdempotencyKey,
+      entry: SessionEntry<EvidenceEntryInput>
+    ): Effect.Effect<
+      WrittenEntry,
+      | CheckerWriteForbidden
+      | SessionNotAttached
+      | NotSessionWorkstream
+      | NotSessionTurn
+      | TurnEvidenceExists
+      | InvalidDecisionReference
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /**
+     * An outside action of an ordinary session's agent, written by the Agent
+     * Manager in its name, as `writeSessionEvidence` is (0004). The session
+     * follows the item it links in the same transaction, unless it closed;
+     * the cursor is that subscription's when it is new.
+     */
+    writeSessionPointer(
+      key: IdempotencyKey,
+      entry: SessionEntry<PointerEntryInput>
+    ): Effect.Effect<
+      WrittenEntry,
+      | CheckerWriteForbidden
+      | ForgeItemNotRecognised
+      | SessionNotAttached
+      | NotSessionWorkstream
+      | NotSessionTurn
       | IdempotencyKeyReused
       | StoreError
     >
@@ -275,6 +346,9 @@ export class WorkstreamStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
+      // Links are recognised at their write with the Jira sites known then
+      // (evidence-pointers-jira 0013); what was written stays as it was.
+      const jiraSites = yield* JiraSites
       const { keyed } = makeWrites("WorkstreamStore", sql, feed)
       const appendChange = makeAppendChange(sql)
       const events = makeEventRows(sql, appendChange, ids)
@@ -321,6 +395,74 @@ export class WorkstreamStore extends Context.Service<
             SELECT id, entry_json AS entry FROM entries
             WHERE workstream_id = ${workstreamId}
             ORDER BY cursor
+          `
+      })
+
+      // What a decision's status rests on (`deriveDecisionStates`), in log
+      // order, each with the kind it was indexed as. A row that cannot be
+      // read fails the read.
+      const findStatusEntries = SqlSchema.findAll({
+        Request: WorkstreamId,
+        Result: Schema.Struct({ id: EntryId, kind: Schema.String, entry: StoredEntry }),
+        execute: (workstreamId) =>
+          sql`
+            SELECT id, kind, entry_json AS entry FROM entries
+            WHERE workstream_id = ${workstreamId} AND kind IN ('decision', 'review', 'check')
+            ORDER BY cursor
+          `
+      })
+
+      // The decisions of a workstream and the session and turn each was
+      // written in. A row that cannot be read fails the read.
+      const findDecisionTurns = SqlSchema.findAll({
+        Request: WorkstreamId,
+        Result: Schema.Struct({
+          id: EntryId,
+          entry: Schema.fromJsonString(Schema.Struct({ session: Schema.optionalKey(EntrySession) }))
+        }),
+        execute: (workstreamId) =>
+          sql`
+            SELECT id, entry_json AS entry FROM entries
+            WHERE workstream_id = ${workstreamId} AND kind = 'decision'
+            ORDER BY cursor
+          `
+      })
+
+      const findTurnEvidence = SqlSchema.findOneOption({
+        Request: EntrySession,
+        Result: Schema.Struct({ entryId: EntryId }),
+        execute: ({ id, turn }) =>
+          sql`
+            SELECT entry_id AS "entryId" FROM evidence_turns
+            WHERE session_id = ${id} AND turn = ${turn}
+          `
+      })
+
+      const findEvidenced = SqlSchema.findAll({
+        Request: Schema.NonEmptyArray(EntryId),
+        Result: Schema.Struct({ decisionId: EntryId }),
+        execute: (decisionIds) =>
+          sql`
+            SELECT decision_id AS "decisionId" FROM evidenced_decisions
+            WHERE decision_id IN ${sql.in(decisionIds)}
+          `
+      })
+
+      const insertTurnEvidence = SqlSchema.void({
+        Request: Schema.Struct({ turn: EntrySession, entryId: EntryId }),
+        execute: ({ turn, entryId }) =>
+          sql`
+            INSERT INTO evidence_turns (session_id, turn, entry_id)
+            VALUES (${turn.id}, ${turn.turn}, ${entryId})
+          `
+      })
+
+      const insertEvidenced = SqlSchema.void({
+        Request: Schema.Struct({ decisionId: EntryId, entryId: EntryId }),
+        execute: ({ decisionId, entryId }) =>
+          sql`
+            INSERT INTO evidenced_decisions (decision_id, entry_id)
+            VALUES (${decisionId}, ${entryId})
           `
       })
 
@@ -473,7 +615,7 @@ export class WorkstreamStore extends Context.Service<
           title: input.title,
           brief: input.brief ?? "",
           stage,
-          links: input.links ?? [],
+          links: recogniseLinksAt(input.links ?? [], yield* jiraSites.current),
           createdAt: now,
           updatedAt: now
         }
@@ -498,11 +640,17 @@ export class WorkstreamStore extends Context.Service<
         return { attachment, cursor }
       })
 
-      // A decision of this workstream, already in the log, for each id.
+      // A decision of this workstream, already in the log, for each id; with
+      // `within`, one that session wrote in a turn it takes, or the problem
+      // given.
       const checkReferences = Effect.fnUntraced(function* (
         workstreamId: WorkstreamId,
         entryIds: ReadonlyArray<EntryId>,
-        checkedTurn?: EntrySession
+        within?: {
+          readonly sessionId: SessionId
+          readonly takes: (turn: number) => boolean
+          readonly problem: "outside_checked_turn" | "outside_turn"
+        }
       ) {
         const [first, ...rest] = entryIds
         if (first === undefined) return
@@ -516,10 +664,10 @@ export class WorkstreamStore extends Context.Service<
                 ? "not_a_decision"
                 : row.workstreamId !== workstreamId
                   ? "other_workstream"
-                  : checkedTurn !== undefined &&
-                      (row.entry.session?.id !== checkedTurn.id ||
-                        row.entry.session.turn > checkedTurn.turn)
-                    ? "outside_checked_turn"
+                  : within !== undefined &&
+                      (row.entry.session?.id !== within.sessionId ||
+                        !within.takes(row.entry.session.turn))
+                    ? within.problem
                     : undefined
           if (problem !== undefined) {
             return yield* new InvalidDecisionReference({ entryId, problem })
@@ -527,26 +675,96 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const appendEntry = Effect.fnUntraced(function* (entry: {
-        readonly workstreamId: WorkstreamId
-        readonly author: Author
-        readonly session?: EntrySessionStamp
-        readonly body: PersonEntryInput | AgentEntryInput | CheckEntryInput
-      }) {
-        const { body } = entry
+      // A stale verdict names a decision that the checked turn could have
+      // upended, written before it, and that is approved and not stale yet,
+      // as the log has it now, in this write's transaction (0003, 0008).
+      const checkVerdicts = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        checkedTurn: EntrySession,
+        verdicts: ReadonlyArray<{ readonly decisionId: EntryId }>
+      ) {
+        if (verdicts.length === 0) return
+        yield* checkReferences(
+          workstreamId,
+          verdicts.map(({ decisionId }) => decisionId)
+        )
+        // Every entry a status rests on, read whole: one that cannot be read,
+        // or whose body is not the kind it was written as, fails the write
+        // rather than being passed over, which could hide a dispute. Values
+        // open on read, such as a verdict a later version adds, are kept.
+        // Evidence and the other kinds are not read.
+        const entries: Array<Entry> = []
+        for (const { id, kind, entry } of yield* findStatusEntries(workstreamId)) {
+          if (entry.body.type !== kind) {
+            yield* Effect.logError(`Entry ${id}, written as a ${kind}, no longer reads as one`)
+            return yield* new StoreError({
+              message: "WorkstreamStore.WriteSessionCheck: an entry does not match its kind"
+            })
+          }
+          entries.push(entry)
+        }
+        const states = deriveDecisionStates(entries)
+        const written = new Map(entries.map((entry) => [entry.id, entry.session]))
+        for (const { decisionId: entryId } of verdicts) {
+          const session = written.get(entryId)
+          // A turn upends only what came before it.
+          if (session?.id === checkedTurn.id && session.turn >= checkedTurn.turn) {
+            return yield* new InvalidDecisionReference({
+              entryId,
+              problem: "not_before_checked_turn"
+            })
+          }
+          const status = states.get(entryId)?.status
+          if (status === "approved") continue
+          return yield* new InvalidDecisionReference({
+            entryId,
+            problem: status === "stale" ? "stale" : "not_approved"
+          })
+        }
+      })
+
+      /**
+       * Appends an entry. Its links are recognised, and the items it links
+       * kept, with one reading of the Jira sites: the caller's, when it read
+       * them for the same write.
+       */
+      const appendEntry = Effect.fnUntraced(function* (
+        entry: {
+          readonly workstreamId: WorkstreamId
+          readonly author: Author
+          readonly session?: EntrySessionStamp
+          readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
+        },
+        given?: JiraSitesSet
+      ) {
+        const sites = given ?? (yield* jiraSites.current)
+        let { body } = entry
         if (body.type === "decision") {
           // The write schema is shared by person and session decisions. Entry
-          // deliberately accepts older decisions without source trust.
-          yield* Schema.decodeEffect(AgentEntryInput)(body)
-          yield* checkReferences(entry.workstreamId, body.supersedes)
+          // deliberately accepts older decisions without source trust. Through
+          // it as the RPC decodes it, whoever calls: each link's forge item is
+          // read from its target here, and the stored body is this one.
+          const decision = yield* Schema.decodeEffect(AgentEntryInput)(
+            yield* Schema.encodeEffect(AgentEntryInput)(body)
+          )
+          if (decision.type !== "decision")
+            return yield* Effect.die("A decision decoded as another kind")
+          body = { ...decision, links: recogniseLinksAt(decision.links, sites) }
+          yield* checkReferences(entry.workstreamId, decision.supersedes)
         }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
         if (body.type === "check") {
+          const { checkedTurn } = body
           yield* checkReferences(
             entry.workstreamId,
             body.results.map(({ decisionId }) => decisionId),
-            body.checkedTurn
+            {
+              sessionId: checkedTurn.id,
+              takes: (turn) => turn <= checkedTurn.turn,
+              problem: "outside_checked_turn"
+            }
           )
+          yield* checkVerdicts(entry.workstreamId, checkedTurn, body.stale ?? [])
         }
         const now = yield* Clock.currentTimeMillis
         const written: Entry = {
@@ -568,6 +786,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
+        yield* events.keepLinks(stored.id, stored.body, sites)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -651,7 +870,10 @@ export class WorkstreamStore extends Context.Service<
               title: edit.title ?? current.title,
               brief: edit.brief ?? current.brief,
               stage: edit.stage ?? current.stage,
-              links: edit.links ?? current.links,
+              links:
+                edit.links === undefined
+                  ? current.links
+                  : recogniseLinksAt(edit.links, yield* jiraSites.current),
               updatedAt: now
             }
             yield* updateWorkstreamRow(workstream)
@@ -802,6 +1024,39 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
 
+      // Each decision the check found upended goes stale: every live follower
+      // is told (0003), the session whose turn upended it included. The
+      // cursor of the last event, or none.
+      const tellStale = Effect.fnUntraced(function* ({
+        id,
+        workstreamId,
+        author,
+        body,
+        createdAt
+      }: Entry) {
+        if (body.type !== "check") return undefined
+        let last: number | undefined
+        for (const { decisionId, verdict, reason } of body.stale ?? []) {
+          if (verdict !== "upended") continue
+          const cursor = yield* events.notify(
+            decisionTargetKey(decisionId),
+            () => ({
+              type: "decision_stale",
+              workstreamId,
+              decisionId,
+              author,
+              checkId: id,
+              turn: body.checkedTurn,
+              reason
+            }),
+            createdAt,
+            id
+          )
+          if (cursor !== undefined) last = cursor
+        }
+        return last
+      })
+
       const writeSessionCheck = (key: IdempotencyKey, entry: SessionEntry<CheckEntryInput>) =>
         keyed(
           "WriteSessionCheck",
@@ -813,9 +1068,137 @@ export class WorkstreamStore extends Context.Service<
               return yield* new SessionNotChecker({ sessionId: session.id })
             }
             yield* requireSessionWorkstream(session.id, workstreamId)
-            return yield* appendEntry(authored(entry))
+            const written = yield* appendEntry(authored(entry))
+            const last = yield* tellStale(written.entry)
+            return last === undefined ? written : { ...written, cursor: last }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionCheck")))
+
+      // What the Agent Manager writes of a session's turn names that turn:
+      // the session's own, and not one after the turn it is written in.
+      const requireSessionTurn = Effect.fnUntraced(function* (
+        session: EntrySessionStamp,
+        turn: EntrySession
+      ) {
+        if (turn.id !== session.id || turn.turn > session.turn) {
+          return yield* new NotSessionTurn({ sessionId: session.id, turn })
+        }
+      })
+
+      // An ordinary session's own record, in the workstream it is in now.
+      const requireManagerWrite = Effect.fnUntraced(function* (
+        entry: SessionEntry<EvidenceEntryInput | PointerEntryInput>
+      ) {
+        yield* requireOrdinarySession(entry.session.id)
+        yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
+        yield* requireSessionTurn(entry.session, entry.body.turn)
+      })
+
+      // One evidence entry for a session's turn, and each decision in one at
+      // most, as the log has it now, in this write's transaction (0007).
+      const checkEvidence = Effect.fnUntraced(function* (
+        workstreamId: WorkstreamId,
+        body: EvidenceEntryInput
+      ) {
+        const { turn: covered } = body
+        const existing = yield* findTurnEvidence(covered)
+        if (Option.isSome(existing)) {
+          return yield* new TurnEvidenceExists({ turn: covered, entryId: existing.value.entryId })
+        }
+        // The turn's own decisions are of exactly that turn, and late ones of
+        // an earlier one.
+        yield* checkReferences(workstreamId, body.decisions, {
+          sessionId: covered.id,
+          takes: (turn) => turn === covered.turn,
+          problem: "outside_turn"
+        })
+        yield* checkReferences(workstreamId, body.lateDecisions, {
+          sessionId: covered.id,
+          takes: (turn) => turn < covered.turn,
+          problem: "outside_turn"
+        })
+        // And every one of the turn's: none is left without evidence.
+        const listed = new Set<EntryId>(body.decisions)
+        for (const { id, entry } of yield* findDecisionTurns(workstreamId)) {
+          if (entry.session?.id !== covered.id || entry.session.turn !== covered.turn) continue
+          if (!listed.has(id)) {
+            return yield* new InvalidDecisionReference({ entryId: id, problem: "unlisted" })
+          }
+        }
+        const [first, ...rest] = [...body.decisions, ...body.lateDecisions]
+        if (first === undefined) return
+        const [evidenced] = yield* findEvidenced([first, ...rest])
+        if (evidenced !== undefined) {
+          return yield* new InvalidDecisionReference({
+            entryId: evidenced.decisionId,
+            problem: "already_evidenced"
+          })
+        }
+      })
+
+      const writeSessionEvidence = (key: IdempotencyKey, entry: SessionEntry<EvidenceEntryInput>) =>
+        keyed(
+          "WriteSessionEvidence",
+          WrittenEntry,
+          { scope: { session: entry.session.id }, key },
+          Effect.gen(function* () {
+            yield* requireManagerWrite(entry)
+            yield* checkEvidence(entry.workstreamId, entry.body)
+            const written = yield* appendEntry(authored(entry))
+            const entryId = written.entry.id
+            yield* insertTurnEvidence({ turn: entry.body.turn, entryId })
+            for (const decisionId of [...entry.body.decisions, ...entry.body.lateDecisions]) {
+              yield* insertEvidenced({ decisionId, entryId })
+            }
+            return written
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEvidence")))
+
+      const writeSessionPointer = (key: IdempotencyKey, input: SessionEntry<PointerEntryInput>) =>
+        keyed(
+          "WriteSessionPointer",
+          WrittenEntry,
+          { scope: { session: input.session.id }, key },
+          Effect.gen(function* () {
+            // Through the input's schema, as the RPC decodes it, whoever
+            // calls: its forge item is read from the target here, never
+            // taken from the caller, and everything after uses this body.
+            const decoded = yield* Schema.decodeEffect(PointerEntryInput)(
+              yield* Schema.encodeEffect(PointerEntryInput)(input.body)
+            )
+            // Read again with the Jira sites, once for the whole write
+            // (evidence-pointers-jira 0013): the item kept, followed and
+            // polled is one, or the pointer is refused.
+            const sites = yield* jiraSites.current
+            const [link] = recogniseLinksAt([decoded.link], sites)
+            const item = forgeItemRefOf(decoded.link.target, sites)
+            if (link?.forge === undefined || item === undefined || item.kind !== link.kind) {
+              return yield* new ForgeItemNotRecognised({ url: decoded.link.target })
+            }
+            const body = { ...decoded, link }
+            const entry = { ...input, body }
+            yield* requireManagerWrite(entry)
+            // A pointer names no decision.
+            const written = yield* appendEntry(authored(entry), sites).pipe(
+              Effect.catchTag("InvalidDecisionReference", Effect.die)
+            )
+            // The session follows an item it opened or commented on (0004),
+            // so replies reach it; a push or a merge is recorded, and its
+            // item polled, without following it (0007).
+            if (!followedActions.has(body.action)) return written
+            // A closed session follows nothing again (events-integrations 0007).
+            if (yield* events.isClosed(entry.session.id)) return written
+            // From its workstream.
+            const followed = yield* events.subscribe(
+              entry.session.id,
+              { type: "forge_item", workstreamId: written.entry.workstreamId, item },
+              written.entry.author,
+              written.entry.createdAt
+            )
+            // Followed already: the entry is the last change.
+            return { ...written, cursor: Math.max(written.cursor, followed.cursor) }
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionPointer")))
 
       const attachSession = (
         idempotency: Idempotency,
@@ -931,6 +1314,8 @@ export class WorkstreamStore extends Context.Service<
         writeEntry,
         writeSessionEntry,
         writeSessionCheck,
+        writeSessionEvidence,
+        writeSessionPointer,
         attachSession,
         detachSession,
         createSessionWorkstream,

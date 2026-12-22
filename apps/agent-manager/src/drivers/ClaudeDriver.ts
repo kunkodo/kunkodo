@@ -565,21 +565,25 @@ const open = (sdk: ClaudeSdk) =>
     }
 
     const canUseTool: CanUseTool = async (...request) => {
-      // Nothing of a checker's ever reaches the engineer.
-      if (options.checker)
-        return {
-          behavior: "deny",
-          message: "This checker session is read-only: it cannot ask for permission."
-        }
-      const denied = { behavior: "deny", message: "No active turn." } as const
       let answer: ReturnType<CanUseTool> | undefined
-      await inOrder(() =>
-        Effect.sync(() => {
-          if (turn && isOurs(turn) && !turn.cancelled && !closed && !stopped)
-            answer = permissions.ask(...request)
-        })
-      )
-      return answer ?? denied
+      // Nothing of a checker's ever reaches the engineer.
+      if (!options.checker)
+        await inOrder(() =>
+          Effect.sync(() => {
+            if (turn && isOurs(turn) && !turn.cancelled && !closed && !stopped)
+              answer = permissions.ask(...request)
+          })
+        )
+      const result = (await answer) ?? {
+        behavior: "deny" as const,
+        message: options.checker
+          ? "This checker session is read-only: it cannot ask for permission."
+          : "No active turn."
+      }
+      // Remember the denial before the SDK can send its tool result.
+      const { toolUseID } = request[2]
+      if (result.behavior === "deny" && toolUseID) messages.denied(toolUseID)
+      return result
     }
 
     // ── The process ─────────────────────────────────────────────────────────

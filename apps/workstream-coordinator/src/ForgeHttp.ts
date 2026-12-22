@@ -8,7 +8,8 @@ import {
 
 // How the Coordinator asks a forge for something (events-integrations 0004,
 // 0010): read-only GETs with the host's token, conditional on what was read
-// before, minding what the forge says of its limits. Nothing the forge answers
+// before, and the read-only searches Jira takes as a POST
+// (evidence-pointers-jira 0013), minding what the forge says of its limits. Nothing the forge answers
 // is logged or passed on as it is: a failure says, in Kunkodo's words, what
 // went wrong.
 
@@ -26,7 +27,9 @@ export class ForgeRateLimited extends Schema.TaggedError<ForgeRateLimited>()("Fo
 /**
  * A request to the forge did not give what was asked: `refused`, the token
  * was not accepted; `not_found`, the item is not there or the token cannot
- * read it; `unreachable`, no answer from the host at all; `server_error`, the
+ * read it; `invalid`, the forge refused what was asked as malformed (a 400,
+ * as Jira answers a search naming an issue it cannot find); `unreachable`,
+ * no answer from the host at all; `server_error`, the
  * forge's own error for what was asked; `unexpected`, an answer Kunkodo does
  * not read; `incomplete`, a list that could not be read whole. `message` is
  * Kunkodo's words, from fixed text and values Kunkodo chose (the provider,
@@ -38,6 +41,7 @@ export class ForgeRequestFailed extends Schema.TaggedError<ForgeRequestFailed>()
     problem: Schema.Literals([
       "refused",
       "not_found",
+      "invalid",
       "unreachable",
       "server_error",
       "unexpected",
@@ -89,12 +93,12 @@ export const makeForgeMeter = () => {
     read: () => meter,
     note: (headers: Readonly<Record<string, string | undefined>>, now: number) => {
       const remaining = wholeNumber(headers["x-ratelimit-remaining"])
-      const reset = wholeNumber(headers["x-ratelimit-reset"])
+      const reset = resetAtOf(headers["x-ratelimit-reset"])
       const poll = wholeNumber(headers["x-poll-interval"])
       const retryAt = retryAtOf(headers["retry-after"], now)
       meter = {
         remaining: remaining ?? meter.remaining,
-        resetAt: reset === null ? meter.resetAt : reset * 1000,
+        resetAt: reset ?? meter.resetAt,
         pollIntervalMillis: poll === null ? meter.pollIntervalMillis : poll * 1000,
         retryAt: retryAt ?? meter.retryAt
       }
@@ -125,9 +129,13 @@ export interface ForgeApi {
   readonly base: string
   /** How the forge is named in a message, such as `GitHub`. */
   readonly name: string
-  readonly token: Redacted.Redacted<string>
-  /** The scheme of the `Authorization` header: `Bearer` or `token`. */
-  readonly scheme: "Bearer" | "token"
+  /** None for a public address, which is sent no credentials (a Jira site's `tenant_info`). */
+  readonly token: Redacted.Redacted<string> | undefined
+  /**
+   * The scheme of the `Authorization` header: `Bearer` or `token`, with the
+   * token; or `Basic`, with the token as Basic auth's encoded credentials.
+   */
+  readonly scheme: "Bearer" | "token" | "Basic"
   readonly headers: Readonly<Record<string, string>>
 }
 
@@ -143,6 +151,18 @@ export const secondaryWait = 60_000
 function wholeNumber(text: string | undefined) {
   if (text === undefined || !/^[0-9]{1,15}$/.test(text.trim())) return null
   return Number(text.trim())
+}
+
+/**
+ * `X-RateLimit-Reset` as a time: seconds since the epoch (GitHub, Gitea), or
+ * a date (Jira).
+ */
+function resetAtOf(reset: string | undefined) {
+  if (reset === undefined) return null
+  const seconds = wholeNumber(reset)
+  if (seconds !== null) return seconds * 1000
+  const date = Date.parse(reset)
+  return Number.isNaN(date) ? null : date
 }
 
 /** `Retry-After`, in seconds or as a date, as a time. */
@@ -179,19 +199,29 @@ const readBody = (response: HttpClientResponse.HttpClientResponse) =>
 
 const RateLimitMessage = Schema.Struct({ message: Schema.String })
 
+/** What a request sends: a GET, or a POST of a JSON body. */
+type Ask = { readonly method: "GET" } | { readonly method: "POST"; readonly body: unknown }
+
+const get: Ask = { method: "GET" }
+
 /**
  * The requests of one connection to a forge, metered by its host's meter.
  * A single object's answer is kept with its ETag and asked again with
  * `If-None-Match`: an unchanged answer (304) costs nothing on GitHub's limit,
  * and is used as a fresh one. Lists are always read whole, never from the
- * cache. The cache is this connection's, so a new token starts it afresh.
+ * cache. The cache is this connection's, so a new token starts it afresh;
+ * each answer in it is kept for the items it was read for, and dropped once
+ * none of them is polled (`forgetAllBut`).
  */
 export const makeForgeRequests = (
   http: HttpClient.HttpClient,
   api: ForgeApi,
   meter: ForgeMeterHolder
 ) => {
-  const cache = new Map<string, { readonly etag: string; readonly body: unknown }>()
+  const cache = new Map<
+    string,
+    { readonly etag: string; readonly body: unknown; readonly items: Set<string> }
+  >()
   const root = new URL(`${api.base}/`)
 
   /**
@@ -199,14 +229,14 @@ export const makeForgeRequests = (
    * timeout. Not sent while the meter says to wait; the meter is updated as
    * soon as the answer's headers arrive, before its body is read.
    */
-  const send = (path: string, etag: string | undefined, what: string) =>
+  const send = (path: string, etag: string | undefined, what: string, ask: Ask = get) =>
     meter.oneAtATime(
       Effect.gen(function* () {
         const blocked = meter.blockedUntil(yield* Clock.currentTimeMillis)
         if (blocked !== undefined) {
           return yield* new ForgeRateLimited({ until: blocked, secondary: false })
         }
-        return yield* request(path, etag, what)
+        return yield* request(path, etag, what, ask)
       })
     )
 
@@ -215,11 +245,18 @@ export const makeForgeRequests = (
    * host's trouble (`unreachable`); a body that does not finish in time is
    * the item's (`server_error`), and its headers have counted already.
    */
-  const request = (path: string, etag: string | undefined, what: string) =>
-    HttpClientRequest.get(`${api.base}${path}`).pipe(
+  const request = (path: string, etag: string | undefined, what: string, ask: Ask) =>
+    (ask.method === "GET"
+      ? HttpClientRequest.get(`${api.base}${path}`)
+      : HttpClientRequest.post(`${api.base}${path}`).pipe(
+          HttpClientRequest.bodyJsonUnsafe(ask.body)
+        )
+    ).pipe(
       HttpClientRequest.setHeaders({
         ...api.headers,
-        authorization: `${api.scheme} ${Redacted.value(api.token)}`,
+        ...(api.token === undefined
+          ? {}
+          : { authorization: `${api.scheme} ${Redacted.value(api.token)}` }),
         "user-agent": "Kunkodo-Workstream-Coordinator",
         ...(etag === undefined ? {} : { "if-none-match": etag })
       }),
@@ -264,26 +301,27 @@ export const makeForgeRequests = (
     if (status !== 403 && status !== 429) return undefined
     const now = yield* Clock.currentTimeMillis
     const retryAt = retryAtOf(headers["retry-after"], now) ?? undefined
-    if (wholeNumber(headers["x-ratelimit-remaining"]) === 0) {
-      const reset = wholeNumber(headers["x-ratelimit-reset"])
-      const until =
-        retryAt ?? (reset !== null && reset * 1000 > now ? reset * 1000 : now + secondaryWait)
-      return new ForgeRateLimited({ until, secondary: false })
-    }
-    if (retryAt !== undefined) return new ForgeRateLimited({ until: retryAt, secondary: true })
+    const remaining = wholeNumber(headers["x-ratelimit-remaining"])
+    const resetAt = resetAtOf(headers["x-ratelimit-reset"])
+    const reset = resetAt !== null && resetAt > now ? resetAt : undefined
     const said = Schema.decodeUnknownOption(RateLimitMessage)(exchange.body)
     const speaksOfLimit = said._tag === "Some" && /rate limit/i.test(said.value.message)
-    if (status === 429 || speaksOfLimit) {
-      meter.holdUntil(now + secondaryWait)
-      return new ForgeRateLimited({ until: now + secondaryWait, secondary: true })
-    }
-    return undefined
+    // The limit is spent: none remaining, or, where the forge counts none
+    // (Jira), a 429 that says when it resets.
+    const spent = remaining === 0 || (remaining === null && status === 429 && reset !== undefined)
+    if (!spent && retryAt === undefined && status !== 429 && !speaksOfLimit) return undefined
+    // One deadline, for the error and the meter alike.
+    const until = retryAt ?? (spent ? reset : undefined) ?? now + secondaryWait
+    meter.holdUntil(until)
+    return new ForgeRateLimited({ until, secondary: !spent })
   })
 
   /** Fails with what a status other than success or 304 means. */
   const refusal = Effect.fnUntraced(function* (exchange: Exchange, what: string) {
     const { status } = exchange
     if (status === 401) return yield* failed("refused", `${api.name} did not accept the token`)
+    if (status === 400)
+      return yield* failed("invalid", `${api.name} refused what was asked of ${what}`)
     const limit = yield* limitOf(exchange)
     if (limit !== undefined) return yield* limit
     if (status === 403) return yield* failed("not_found", `${what} cannot be read with the token`)
@@ -327,22 +365,59 @@ export const makeForgeRequests = (
       Effect.mapError(() => unreadable(what))
     )
 
-  /** The JSON of one object at `path`, from the forge, or from the cache on a 304. */
+  /**
+   * The JSON of one object at `path`, from the forge, or from the cache on a
+   * 304. `item` is the address of the item it is read for, which keeps its
+   * answer in the cache while that item is polled.
+   */
   const getJson = Effect.fnUntraced(function* <A, I>(
     path: string,
     schema: Schema.Codec<A, I>,
-    what: string
+    what: string,
+    item?: string
   ) {
     const cached = cache.get(path)
     const exchange = yield* send(path, cached?.etag, what)
     if (exchange.status === 304 && cached !== undefined) {
+      if (item !== undefined) cached.items.add(item)
       return yield* decode(schema, cached.body, what)
     }
     if (exchange.status < 200 || exchange.status >= 300) return yield* refusal(exchange, what)
     if (exchange.body === undefined) return yield* unreadable(what)
     const etag = exchange.headers["etag"]
-    if (etag === undefined) cache.delete(path)
-    else cache.set(path, { etag, body: exchange.body })
+    if (etag === undefined || item === undefined) cache.delete(path)
+    else cache.set(path, { etag, body: exchange.body, items: new Set([item]) })
+    return yield* decode(schema, exchange.body, what)
+  })
+
+  /**
+   * Drops every cached answer read for no item in `polled`: an answer is
+   * kept only while an item it was read for is polled (evidence-pointers-jira
+   * 0013, the backlog of events-integrations 0010).
+   */
+  const forgetAllBut = (polled: ReadonlySet<string>) => {
+    for (const [path, cached] of cache) {
+      for (const item of cached.items) if (!polled.has(item)) cached.items.delete(item)
+      if (cached.items.size === 0) cache.delete(path)
+    }
+  }
+
+  /** How many answers the cache holds: for tests. */
+  const cached = () => cache.size
+
+  /**
+   * The JSON answer to a POST of `body` at `path`: a read that takes its
+   * question as a body, as Jira's searches do. Never cached.
+   */
+  const postJson = Effect.fnUntraced(function* <A, I>(
+    path: string,
+    body: unknown,
+    schema: Schema.Codec<A, I>,
+    what: string
+  ) {
+    const exchange = yield* send(path, undefined, what, { method: "POST", body })
+    if (exchange.status < 200 || exchange.status >= 300) return yield* refusal(exchange, what)
+    if (exchange.body === undefined) return yield* unreadable(what)
     return yield* decode(schema, exchange.body, what)
   })
 
@@ -396,7 +471,7 @@ export const makeForgeRequests = (
     return yield* refusal(exchange, what)
   })
 
-  return { getJson, getAll, exists }
+  return { getJson, postJson, getAll, exists, forgetAllBut, cached }
 }
 
 export type ForgeRequests = ReturnType<typeof makeForgeRequests>

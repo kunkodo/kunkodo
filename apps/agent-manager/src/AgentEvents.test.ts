@@ -4,6 +4,7 @@ import {
   EntryId,
   forgeItemRefOf,
   maxTextLength,
+  SessionId,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -45,6 +46,22 @@ describe("An event's element", () => {
     )
   })
 
+  it("names the check and the turn that upended a stale decision", () => {
+    const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-0000000000d1")
+    assert.strictEqual(
+      eventPrompt({
+        type: "decision_stale",
+        workstreamId,
+        decisionId,
+        author: { type: "agent", name: "Codex" },
+        checkId: newDecisionId,
+        turn: { id: sessionId, turn: 4 },
+        reason: "The turn moved the store to <Postgres>."
+      }),
+      `<kunkodo-event kind="decision_stale" workstream="${workstreamId}" decision="${decisionId}" author="Codex" check="${newDecisionId}" session="${sessionId}" turn="4">\n\nThe turn moved the store to &lt;Postgres&gt;.\n\n</kunkodo-event>`
+    )
+  })
+
   it("keeps a body as long as the protocol takes, whole", () => {
     const reason = "a".repeat(maxTextLength)
     assert.include(eventPrompt({ ...disputed, reason }), `\n\n${reason}\n\n`)
@@ -69,6 +86,19 @@ describe("An event's element", () => {
     assert.include(
       eventPrompt({ ...base, type: "forge_state_changed", state: "merged" }),
       "\n\nmerged\n\n"
+    )
+    const jira = forgeItemRefOf("https://team.atlassian.net/browse/OPS-1")
+    assert(jira !== undefined)
+    assert.strictEqual(
+      eventPrompt({
+        ...base,
+        item: jira,
+        author: { provider: "jira", login: "Lead", trust: "vouched" },
+        type: "forge_state_changed",
+        state: "open",
+        status: "In Review"
+      }),
+      `<kunkodo-event kind="forge_state_changed" workstream="${workstreamId}" item="${jira.url}" author="Lead" author-trust="vouched" status="In Review">\n\nopen\n\n</kunkodo-event>`
     )
     const headSha = "a".repeat(40)
     assert.include(
@@ -159,7 +189,9 @@ layer(TestManager, { buildPerTest: true })("SessionManager event acceptance", (t
           turn: 1,
           reportingSessionId: reporting.id,
           workstreamId,
-          decisionIds: []
+          decisionIds: [],
+          staleIds: [],
+          touches: []
         }
       )
       const refused = yield* manager.sendEvent(checker.id, disputed, "x").pipe(Effect.flip)

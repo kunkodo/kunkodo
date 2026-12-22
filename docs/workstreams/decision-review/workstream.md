@@ -151,9 +151,11 @@ Settled with the operator during the epic:
   (0012), so a provider chosen only in their user settings is not there, and the
   checker fails to start. Passing the provider choice to it explicitly would let
   it run.
-- **Snapshots that git prunes** after two weeks leave a later check without a
+- ~~**Snapshots that git prunes** after two weeks leave a later check without a
   diff (0011); a ref of Kunkodo's own would keep them, at the cost of a ref in
-  the engineer's repository.
+  the engineer's repository.~~ Won't do: each turn's diff is kept in its
+  evidence entry instead, and no ref goes in the engineer's repository
+  (evidence-pointers-jira 0001, 0002).
 
 - **Delivery across a client restart.** An in-flight event or one waiting for
   confirmation or retry lives in the app's memory (0018). Epic 5's subscriptions

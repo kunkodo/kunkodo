@@ -13,7 +13,17 @@ import {
   SessionId,
   SessionNotAttached,
   type Workstream,
-  WorkstreamId
+  WorkstreamId,
+  InvalidDecisionReference,
+  maxEvidenceCommits,
+  maxEvidenceDiffLength,
+  maxEvidenceFiles,
+  maxEvidenceHunks,
+  maxEvidenceTests,
+  type OutlinedEntry,
+  ProjectId,
+  StoreError,
+  ToolCallId
 } from "@kunkodo/protocol"
 import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
@@ -100,17 +110,32 @@ const client = (
     CheckerStore.of({
       settings: Effect.die("not used"),
       setSettings: () => Effect.die("not used"),
+      savePushBaseline: () => Effect.die("not used"),
+      pushBaseline: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
       withDecisionWrites,
       recordDecisionWrite: (interval) =>
         Effect.sync(() => {
           decisionWrites.push(interval)
         }),
-      hasDecisionWrites: () => Effect.die("not used"),
       recordTurn: () => Effect.die("not used"),
+      duePointers: Effect.die("not used"),
+      pointersChanged: Latch.makeUnsafe(),
+      bindPointers: () => Effect.die("not used"),
+      advancePointers: () => Effect.die("not used"),
+      clearPointers: () => Effect.die("not used"),
       nextPending: Effect.die("not used"),
-      clearTurn: () => Effect.die("not used"),
+      duePending: Effect.die("not used"),
+      dueEvidence: Effect.die("not used"),
+      nextEvidence: Effect.die("not used"),
+      evidenceChanged: Latch.makeUnsafe(),
+      saveEvidence: () => Effect.die("not used"),
+      clearEvidence: () => Effect.die("not used"),
       pendingChanged: Latch.makeUnsafe(),
+      touches: () => Effect.die("not used"),
+      notices: () => Effect.die("not used"),
+      markJudged: () => Effect.die("not used"),
+      clearNotices: () => Effect.die("not used"),
       clearPending: () => Effect.die("not used"),
       snapshot: () => Effect.die("not used"),
       run: () => Effect.succeed(Option.fromNullishOr(run)),
@@ -390,6 +415,88 @@ describe("Kunkodo's MCP tools", () => {
         reviewReasons: [{ type: "check", checkId: check.id }]
       })
       assert.isUndefined(read.entries[2]?.decision)
+    })
+  )
+
+  // evidence-pointers-jira 0017: a patch of 200,000 characters is the checker's, not the agent's.
+  it.effect("reads evidence without its patch and hunks, so a full-size entry stays small", () =>
+    Effect.gen(function* () {
+      const declared = entryOf(
+        {
+          type: "decision",
+          choice: "Use MCP",
+          optionsRejected: "",
+          rationale: "Both agents speak it",
+          authority: "own-call",
+          needsReview: true,
+          supersedes: [],
+          links: []
+        },
+        agent
+      )
+      const hunk = { oldStart: 10, oldLines: 2, newStart: 10, newLines: 4 }
+      // Every bound the outline drops at its largest, the lists at theirs.
+      const evidence = entryOf(
+        {
+          type: "evidence",
+          turn: { id: sessionId, turn: 2 },
+          decisions: [declared.id],
+          lateDecisions: [],
+          project: ProjectId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf99"),
+          commits: Array.from({ length: maxEvidenceCommits }, (_, index) => ({
+            sha: index.toString(16).padStart(40, "0"),
+            subject: `Change part ${index} of the store`
+          })),
+          files: Array.from({ length: maxEvidenceFiles }, (_, index) => ({
+            path: `src/module-${index}/Store.ts`,
+            status: "modified",
+            added: 12,
+            removed: 3,
+            hunks: Array.from({ length: maxEvidenceHunks / maxEvidenceFiles }, () => hunk)
+          })),
+          diff: "x".repeat(maxEvidenceDiffLength),
+          cut: true,
+          tests: Array.from({ length: maxEvidenceTests }, (_, index) => ({
+            command: "pnpm test",
+            result: "passed",
+            toolCallId: ToolCallId.make(`call_${index}`)
+          })),
+          span: { fromCursor: 10, toCursor: 42 }
+        },
+        agent
+      )
+      const mcp = yield* client({
+        GetWorkstream: () => Effect.succeed({ workstream, sessions: [] }),
+        ListEntries: () => Effect.succeed({ entries: [declared, evidence] })
+      })
+      const result = yield* mcp.callTool({
+        name: "get_workstream",
+        arguments: { workstreamId: own }
+      })
+      assert.isFalse(result.isError)
+      const read = result.structuredContent as {
+        readonly entries: ReadonlyArray<{ readonly entry: OutlinedEntry }>
+      }
+      const outlined = read.entries[1]?.entry.body
+      assert(outlined?.type === "evidence")
+      assert.notProperty(outlined, "diff")
+      assert.isTrue(outlined.files.every((file) => !("hunks" in file)))
+      assert.deepStrictEqual(outlined.files[0], {
+        path: "src/module-0/Store.ts",
+        status: "modified",
+        added: 12,
+        removed: 3
+      })
+      assert.lengthOf(outlined.commits, maxEvidenceCommits)
+      assert.lengthOf(outlined.tests, maxEvidenceTests)
+      assert.isTrue(outlined.cut)
+      assert.deepStrictEqual(outlined.span, { fromCursor: 10, toCursor: 42 })
+      // The patch alone was 200,000 characters.
+      for (const text of [
+        JSON.stringify(result.structuredContent),
+        ...result.content.map((part) => (part.type === "text" ? part.text : ""))
+      ])
+        assert.isBelow(text.length, 60_000)
     })
   )
 
@@ -784,6 +891,7 @@ describe("Kunkodo's MCP tools", () => {
     reportingSessionId: SessionId.make("01a28d6d-51b4-7691-9683-0000000000cc"),
     workstreamId: own,
     decisionIds,
+    staleIds: [],
     attached: true,
     checkId: null
   }
@@ -895,6 +1003,217 @@ describe("Kunkodo's MCP tools", () => {
         { results: [results[0], results[0], results[1]], undeclared: "" },
         "Expected distinct decision ids"
       )
+      assert.deepStrictEqual(writes, [])
+    })
+  )
+
+  const approved = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b3")
+  const staleRun: CheckerRun = { ...run, decisionIds: [], staleIds: [approved] }
+  const verdicts = [
+    { decisionId: approved, verdict: "upended", reason: "SQLite is gone." }
+  ] as const
+
+  it.effect("writes a check with a stale verdict on each approved decision it was given", () =>
+    Effect.gen(function* () {
+      const writes: Array<Parameters<NonNullable<ManagerHandlers["WriteSessionCheck"]>>[0]> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.sync(() => {
+              writes.push(payload)
+              const { body: _, ...rest } = entryOf(payload.entry, agent)
+              return {
+                entry: { ...rest, body: payload.entry, session: payload.session },
+                cursor: 1
+              }
+            })
+        },
+        { run: staleRun, turn: 1, kind: "codex" }
+      )
+      // A turn that wrote no decision: no results, only verdicts.
+      const result = yield* mcp.callTool({
+        name: "write_check",
+        arguments: { results: [], stale: verdicts, undeclared: "" }
+      })
+      assert.isFalse(result.isError)
+      assert.deepStrictEqual(
+        writes.map(({ entry }) => entry),
+        [
+          {
+            type: "check",
+            checkedTurn: { id: run.reportingSessionId, turn: 6 },
+            results: [],
+            stale: verdicts,
+            undeclared: ""
+          }
+        ]
+      )
+    })
+  )
+
+  it.effect(
+    "leaves out a verdict the Coordinator refuses as no longer approved, and keeps the rest",
+    () =>
+      Effect.gen(function* () {
+        const reviewed = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b4")
+        const sent: Array<Parameters<NonNullable<ManagerHandlers["WriteSessionCheck"]>>[0]> = []
+        const checked: Array<string> = []
+        const mcp = yield* client(
+          {
+            WriteSessionCheck: (payload) =>
+              Effect.suspend(() => {
+                sent.push(payload)
+                const refused = payload.entry.stale?.find(
+                  ({ decisionId }) => decisionId === reviewed
+                )
+                if (refused !== undefined)
+                  return Effect.fail(
+                    new InvalidDecisionReference({ entryId: reviewed, problem: "not_approved" })
+                  )
+                const { body: _, ...rest } = entryOf(payload.entry, agent)
+                return Effect.succeed({
+                  entry: { ...rest, body: payload.entry, session: payload.session },
+                  cursor: 1
+                })
+              })
+          },
+          { run: { ...staleRun, decisionIds, staleIds: [approved, reviewed] }, checked }
+        )
+        const both = [
+          ...verdicts,
+          { decisionId: reviewed, verdict: "holds", reason: "Still holds." }
+        ] as const
+        const result = yield* mcp.callTool({
+          name: "write_check",
+          arguments: { results, stale: both, undeclared: "" }
+        })
+        assert.isFalse(result.isError)
+        assert.deepStrictEqual(
+          sent.map(({ entry }) => entry.stale),
+          [both, verdicts]
+        )
+        // The same key, and the turn's own results kept.
+        assert.deepStrictEqual(new Set(sent.map(({ idempotencyKey }) => idempotencyKey)).size, 1)
+        assert.deepStrictEqual(sent[1]?.entry.results, results)
+        assert.strictEqual(checked.length, 1)
+      })
+  )
+
+  it.effect("accepts on a repeat the check written with a refused verdict left out", () =>
+    Effect.gen(function* () {
+      const reviewed = EntryId.make("01a28d6d-51b4-7691-9683-0000000000b5")
+      // As the Coordinator keeps keys: a key it has answers as the first
+      // write did, before anything is checked. The answer to the reduced
+      // write is lost.
+      const kept = new Map<string, { readonly entry: Entry; readonly cursor: number }>()
+      const checked: Array<string> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.gen(function* () {
+              const before = kept.get(payload.idempotencyKey)
+              if (before !== undefined) return before
+              if (payload.entry.stale?.some(({ decisionId }) => decisionId === reviewed))
+                return yield* new InvalidDecisionReference({ entryId: reviewed, problem: "stale" })
+              const { body: _, ...rest } = entryOf(payload.entry, agent)
+              kept.set(payload.idempotencyKey, {
+                entry: { ...rest, body: payload.entry, session: payload.session },
+                cursor: 1
+              })
+              return yield* new StoreError({ message: "The answer was lost" })
+            })
+        },
+        { run: { ...staleRun, decisionIds, staleIds: [approved, reviewed] }, checked }
+      )
+      const asked = {
+        results,
+        stale: [...verdicts, { decisionId: reviewed, verdict: "holds", reason: "Still holds." }],
+        undeclared: ""
+      }
+      const lost = yield* mcp.callTool({ name: "write_check", arguments: asked })
+      assert.isTrue(lost.isError)
+      assert.strictEqual(checked.length, 0)
+      const repeated = yield* mcp.callTool({ name: "write_check", arguments: asked })
+      assert.isFalse(repeated.isError)
+      assert.strictEqual(checked.length, 1)
+      assert.deepStrictEqual([...kept.values()][0]?.entry.body, {
+        type: "check",
+        checkedTurn: { id: run.reportingSessionId, turn: 6 },
+        results,
+        stale: verdicts,
+        undeclared: ""
+      })
+    })
+  )
+
+  it.effect("keeps a refusal that is not about a verdict's decision", () =>
+    Effect.gen(function* () {
+      const sent: Array<unknown> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.suspend(() => {
+              sent.push(payload)
+              return Effect.fail(
+                new InvalidDecisionReference({ entryId: first, problem: "outside_checked_turn" })
+              )
+            })
+        },
+        { run: { ...staleRun, decisionIds } }
+      )
+      const result = yield* mcp.callTool({
+        name: "write_check",
+        arguments: { results, stale: verdicts, undeclared: "" }
+      })
+      assert.isTrue(result.isError)
+      assert.strictEqual(sent.length, 1)
+    })
+  )
+
+  it.effect("refuses a stale verdict on a decision it was not given, or one left out", () =>
+    Effect.gen(function* () {
+      const writes: Array<unknown> = []
+      const mcp = yield* client(
+        {
+          WriteSessionCheck: (payload) =>
+            Effect.sync(() => {
+              writes.push(payload)
+              return Effect.die("not written")
+            }).pipe(Effect.flatten)
+        },
+        { run: { ...staleRun, decisionIds } }
+      )
+      const refused = (arguments_: object, said: string) =>
+        Effect.gen(function* () {
+          const result = yield* mcp.callTool({ name: "write_check", arguments: arguments_ })
+          assert.isTrue(result.isError)
+          assert.include(textOf(result), said)
+        })
+      // A decision of its own turn is not one it judges as stale.
+      yield* refused(
+        {
+          results,
+          stale: [...verdicts, { decisionId: first, verdict: "holds", reason: "Still." }],
+          undeclared: ""
+        },
+        `you were not given ${first} to judge as stale`
+      )
+      yield* refused({ results, undeclared: "" }, `there is no stale verdict for ${approved}`)
+      const unknown = yield* mcp
+        .callTool({
+          name: "write_check",
+          arguments: { results, stale: [{ ...verdicts[0], verdict: "gone" }], undeclared: "" }
+        })
+        .pipe(Effect.flip)
+      assert.include(unknown.message, '"upended" | "holds"')
+      // An ordinary checker, given no approved decision, takes no verdict.
+      const plain = yield* client(undefined, { run })
+      const extra = yield* plain.callTool({
+        name: "write_check",
+        arguments: { results, stale: verdicts, undeclared: "" }
+      })
+      assert.isTrue(extra.isError)
+      assert.include(textOf(extra), `you were not given ${approved} to judge as stale`)
       assert.deepStrictEqual(writes, [])
     })
   )

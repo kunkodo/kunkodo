@@ -5,6 +5,7 @@ import {
   checksLabel,
   itemAddressName,
   itemStateLabel,
+  statusNameLabel,
   trustText,
   trustWarns
 } from "../../lib/forge.ts"
@@ -26,18 +27,25 @@ const checksStyle = (checks: string) =>
       : "border-destructive/50 text-destructive"
 
 /**
- * What the Coordinator last read of a forge item, as badges: its state (open,
+ * What the Coordinator last read of a forge item, as badges: a Jira issue's
+ * status by its own name (evidence-pointers-jira 0013), its state (open,
  * closed or merged) and its checks, each only when the forge said.
  */
 export function ForgeItemBadges({
   metadata
 }: {
-  readonly metadata: Pick<ForgeItemMetadata, "state" | "checks"> | undefined
+  readonly metadata: Pick<ForgeItemMetadata, "state" | "status" | "checks"> | undefined
 }) {
-  if (metadata === undefined || (metadata.state === undefined && metadata.checks === undefined))
+  if (
+    metadata === undefined ||
+    (metadata.state === undefined && metadata.status === undefined && metadata.checks === undefined)
+  )
     return null
   return (
     <span className="inline-flex flex-wrap items-center gap-1 self-center">
+      {metadata.status === undefined ? null : (
+        <Badge className="border-border text-foreground">{statusNameLabel(metadata.status)}</Badge>
+      )}
       {metadata.state === undefined ? null : (
         <Badge className={stateStyle(metadata.state)}>{itemStateLabel(metadata.state)}</Badge>
       )}
@@ -86,6 +94,7 @@ export function ForgeAuthorLine({
   author
 }: {
   readonly author: {
+    readonly provider?: string
     readonly login: string | null
     readonly trust: string
   }
@@ -97,7 +106,11 @@ export function ForgeAuthorLine({
     <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
       <span className="text-muted-foreground">By</span>
       {author.login === null ? (
-        <span className="italic">someone the forge doesn't name</span>
+        <span className="italic">
+          {author.provider === "jira"
+            ? "someone Jira doesn't name"
+            : "someone the forge doesn't name"}
+        </span>
       ) : (
         <span className="font-medium">{author.login}</span>
       )}

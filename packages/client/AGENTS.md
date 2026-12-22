@@ -98,12 +98,17 @@ backoff), so the package runs in browsers, Electron and Node alike.
   permitting an explicit attachment.
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
   keyed to the action, including the submitted `tellAgent` choice. Read delivery
-  from events with the matching source entry id. **IntegrationsClient.ts** reads
-  status on open and reconnect and keeps only provider and host in pending
-  actions. Keep a forge token redacted in the in-flight call and send it once.
-  **Inbox.ts** derives checked intervals and session requests from the existing
-  feeds. **CheckerSettingsClient.ts** saves changed fields in order and keeps
-  the last confirmed settings visible.
+  from events with the matching source entry id. Read a checker's stale
+  deliveries through `staleEventsForDecision`. **IntegrationsClient.ts** reads
+  status at start, on reconnect, when a view opens, and after token changes. The
+  started client retries with backoff until it has a listing. Until then,
+  `recogniseLink` and `forgeItemRefOf` return `sites-unknown` for addresses
+  whose classification depends on the sites, and `subscribe` refuses those
+  addresses. Pending token actions keep the operation, provider and host. Keep a
+  forge token redacted in the in-flight call and send it once. **Inbox.ts**
+  derives checked intervals and session requests from the existing feeds.
+  **CheckerSettingsClient.ts** saves changed fields in order and keeps the last
+  confirmed settings visible.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the

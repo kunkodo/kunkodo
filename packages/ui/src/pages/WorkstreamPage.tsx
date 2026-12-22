@@ -39,7 +39,7 @@ function WorkstreamContent({
   readonly unavailable: string | undefined
 }) {
   const workstreamId = workstream.id
-  const { entries, decisions, ready } = useWorkstreamHistory(workstreamId)
+  const { entries, decisions, evidenceByDecision, ready } = useWorkstreamHistory(workstreamId)
   const attached = useWorkstreamSessions(workstreamId)
   const { sessions } = useSessionSummaries()
   const blocked = useWorkstreamsBlocked()
@@ -83,6 +83,7 @@ function WorkstreamContent({
           <EntryLog
             entries={entries}
             decisions={decisions}
+            evidence={evidenceByDecision}
             sessions={sessions}
             workstreamId={workstreamId}
             unavailable={blocked}

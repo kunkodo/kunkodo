@@ -1,7 +1,12 @@
 import {
+  anyJiraSite,
   ClientCoordinatorRpcs,
+  forgeItemRefOf,
+  ForgeTokenInput,
   ForgeTokenRejected,
   type IntegrationKey,
+  type JiraSites,
+  recogniseLink,
   StoreError
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
@@ -13,53 +18,106 @@ type SetToken = Parameters<Coordinator["SetForgeToken"]>[0]
 type IntegrationList = Effect.Success<ReturnType<Coordinator["ListIntegrations"]>>
 
 export type IntegrationAction = IntegrationKey & { readonly type: "set-token" | "remove-token" }
+const problems = Schema.Literals([
+  "refused",
+  "unreachable",
+  "unexpected",
+  "rate_limited",
+  "cloud_id_needed",
+  "other_provider"
+])
 
 export interface IntegrationsState {
   readonly snapshot?: IntegrationList
   readonly status: "idle" | "loading" | "ready" | "failed"
 }
 
+/** Only a listing from the Coordinator establishes an added Jira site. */
+export const listedJiraSites = (
+  snapshot: IntegrationsState["snapshot"]
+): ReadonlySet<string> | undefined =>
+  snapshot &&
+  new Set(
+    snapshot.integrations.filter(({ provider }) => provider === "jira").map(({ host }) => host)
+  )
+
+export type JiraSiteRecognition<A> =
+  | { readonly type: "known"; readonly value: A }
+  | { readonly type: "sites-unknown" }
+
 export class IntegrationActionFailed extends Schema.TaggedError<
   IntegrationActionFailed,
   { readonly brand: unique symbol }
 >()("IntegrationActionFailed", {
   outcome: Schema.Literals(["busy", "invalid", "rejected", "reply-unconfirmed"]),
-  problem: Schema.optionalKey(
-    Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
-  )
+  problem: Schema.optionalKey(problems)
 }) {}
 
 const isRefusal = Schema.is(ForgeTokenRejected)
 const isStoreError = Schema.is(StoreError)
-const knownProblem = Schema.is(
-  Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
-)
+const knownProblem = Schema.is(problems)
 
 export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Store<number>) {
   const state = store<IntegrationsState>({ status: "idle" })
   const pending = store<readonly IntegrationAction[]>([])
   const writes = new Map<string, IntegrationAction>()
   const readers = new Set<object>()
+  let started = false
+  let generation = 0
   let unwatch: (() => void) | undefined
   let currentRead: AbortController | undefined
+  let retryWait: AbortController | undefined
+
+  function recognise<A>(
+    target: string,
+    read: (target: string, sites?: JiraSites) => A
+  ): JiraSiteRecognition<A> {
+    const sites = listedJiraSites(state.view.getSnapshot().snapshot)
+    if (sites === undefined) {
+      const item = forgeItemRefOf(target)
+      // A site configuration can add a Jira item or replace Gitea recognition.
+      if (
+        item?.forge.provider === "gitea" ||
+        (item === undefined && forgeItemRefOf(target, anyJiraSite) !== undefined)
+      ) {
+        return { type: "sites-unknown" }
+      }
+    }
+    return { type: "known", value: read(target, sites) }
+  }
 
   const listIntegrations = (signal?: AbortSignal) =>
     runtime.runPromise(
       Effect.gen(function* () {
         const rpc = yield* CoordinatorClient
         return yield* rpc.ListIntegrations({})
-      }),
+      }).pipe(Effect.timeout("10 seconds")),
       { signal }
     )
 
   function cancelRead() {
     currentRead?.abort()
     currentRead = undefined
+    retryWait?.abort()
+    retryWait = undefined
   }
 
-  function refresh() {
+  function retryInitialRead(delay: number) {
+    const wait = new AbortController()
+    retryWait = wait
+    void runtime.runPromise(Effect.sleep(delay), { signal: wait.signal }).then(
+      () => {
+        if (retryWait === wait) refresh(false, Math.min(delay * 2, 30_000))
+      },
+      () => {
+        if (retryWait === wait) retryWait = undefined
+      }
+    )
+  }
+
+  function refresh(afterWrite = false, retryDelay = 1_000) {
     cancelRead()
-    if (readers.size === 0) return
+    if (!started && readers.size === 0 && !afterWrite) return
     const read = new AbortController()
     currentRead = read
     state.set({ ...state.view.getSnapshot(), status: "loading" })
@@ -73,8 +131,25 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         if (currentRead !== read) return
         currentRead = undefined
         state.set({ ...state.view.getSnapshot(), status: "failed" })
+        if (
+          started &&
+          currentRead === undefined &&
+          state.view.getSnapshot().snapshot === undefined
+        ) {
+          retryInitialRead(retryDelay)
+        }
       }
     )
+  }
+
+  function watchReconnect() {
+    unwatch ??= reconnect?.subscribe(() => refresh())
+  }
+
+  function stopReading() {
+    unwatch?.()
+    unwatch = undefined
+    cancelRead()
   }
 
   async function changeToken<A, E>(
@@ -82,9 +157,9 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     type: IntegrationAction["type"],
     send: (rpc: Coordinator) => Effect.Effect<A, E>
   ) {
-    const key = JSON.stringify([provider, host])
-    if (writes.has(key)) throw new IntegrationActionFailed({ outcome: "busy" })
-    writes.set(key, { provider, host, type })
+    if (writes.has(host)) throw new IntegrationActionFailed({ outcome: "busy" })
+    const submittedIn = generation
+    writes.set(host, { provider, host, type })
     cancelRead()
     pending.set([...writes.values()])
     try {
@@ -109,43 +184,50 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         outcome: isStoreError(cause) ? "rejected" : "reply-unconfirmed"
       })
     } finally {
-      writes.delete(key)
+      writes.delete(host)
       pending.set([...writes.values()])
-      refresh()
+      if (generation === submittedIn) refresh(true)
     }
   }
 
   return {
+    start() {
+      started = true
+      watchReconnect()
+      if (currentRead === undefined) refresh()
+    },
     client: {
       integrations: state.view,
       pendingIntegrations: pending.view,
+      recogniseLink: (target: string) => recognise(target, recogniseLink),
+      forgeItemRefOf: (target: string) => recognise(target, forgeItemRefOf),
       listIntegrations,
-      /** Read on open and after reconnect for as long as the view is open. */
+      /** Refresh the list on open, sharing a read already under way. */
       openIntegrations() {
-        if (readers.size === 0) unwatch = reconnect?.subscribe(refresh)
+        watchReconnect()
         const reader = {}
         readers.add(reader)
         // Views opened together share the read under way.
         if (currentRead === undefined) refresh()
         return () => {
-          if (readers.delete(reader) && readers.size === 0) {
-            unwatch?.()
-            unwatch = undefined
-            cancelRead()
-          }
+          if (readers.delete(reader) && readers.size === 0 && !started) stopReading()
         }
       },
-      /** Reads the list again, in place of any read under way, while a view is open. */
+      /** Reads the list again, in place of any read under way. */
       refreshIntegrations: () => refresh(),
-      setForgeToken({ provider, host, token }: SetToken) {
-        const input = { provider, host, token }
+      setForgeToken({ provider, host, token, email, cloudId }: SetToken) {
+        const input = {
+          provider,
+          host,
+          token,
+          ...(email === undefined ? {} : { email }),
+          ...(cloudId === undefined ? {} : { cloudId })
+        }
         return changeToken(input, "set-token", (rpc) =>
           Effect.gen(function* () {
             // Validate before sending and discard the encoded value and any
             // issue that includes the secret.
-            yield* Schema.encodeUnknownEffect(
-              ClientCoordinatorRpcs.requests.get("SetForgeToken")!.payloadSchema
-            )(input).pipe(
+            yield* Schema.encodeEffect(ForgeTokenInput)(input).pipe(
               Effect.mapError(() => new IntegrationActionFailed({ outcome: "invalid" }))
             )
             return yield* rpc.SetForgeToken(input)
@@ -167,10 +249,10 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
       }
     },
     cleanup() {
+      generation++
+      started = false
       readers.clear()
-      unwatch?.()
-      unwatch = undefined
-      cancelRead()
+      stopReading()
     }
   }
 }

@@ -228,6 +228,8 @@ export class UpdateLog extends Context.Service<
      * `SessionStore.close`.
      */
     dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
+    /** The running update that started this turn, when recorded at dispatch. */
+    turnStart(sessionId: SessionId, turn: number): Effect.Effect<Option.Option<number>, StoreError>
     /**
      * Drops undispatched prompts of the session and logs a notice saying
      * how many. A cancel or a close calls it before it interrupts the turn,
@@ -251,6 +253,12 @@ export class UpdateLog extends Context.Service<
       sessionId: SessionId,
       options: SessionUpdateRange
     ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
+    /** The tool updates in a turn, paged without decoding the rest of the log. */
+    readToolUpdates(
+      sessionId: SessionId,
+      afterCursor: number,
+      throughCursor: number
+    ): Effect.Effect<ReadonlyArray<SessionUpdateEnvelope>, StoreError>
     /**
      * Catch-up for ReadSessionUpdates: `read`, and the log's head, from one
      * snapshot.
@@ -273,10 +281,11 @@ export class UpdateLog extends Context.Service<
       const findRange = SqlSchema.findAll({
         Request: Schema.Struct({
           sessionId: SessionId,
-          ...SessionUpdateRange.fields
+          ...SessionUpdateRange.fields,
+          throughCursor: Schema.optionalKey(Schema.Natural)
         }),
         Result: RawRow,
-        execute: ({ sessionId, afterCursor, limit }) =>
+        execute: ({ sessionId, afterCursor, limit, throughCursor }) =>
           sql`
             SELECT cursor, timestamp, "update" FROM (
               SELECT *, SUM(LENGTH("update")) OVER before AS size, ROW_NUMBER() OVER before AS position
@@ -284,6 +293,18 @@ export class UpdateLog extends Context.Service<
                 SELECT cursor, timestamp, update_json AS "update"
                 FROM session_updates
                 WHERE session_id = ${sessionId} AND cursor > ${afterCursor ?? 0}
+                ${
+                  throughCursor === undefined
+                    ? sql``
+                    : sql`
+                  AND cursor <= ${throughCursor}
+                  AND CASE WHEN json_valid(update_json) THEN
+                    json_extract(update_json, '$.sessionUpdate') IN (
+                      'tool_call_update', 'tool_call_content_chunk'
+                    )
+                  END
+                `
+                }
                 ORDER BY cursor
                 LIMIT ${limit}
               )
@@ -358,14 +379,30 @@ export class UpdateLog extends Context.Service<
         Request: Schema.Struct({
           sessionId: SessionId,
           cursor: SessionUpdateEnvelope.fields.cursor,
+          dispatchCursor: SessionUpdateEnvelope.fields.cursor,
           at: Timestamp
         }),
-        execute: ({ sessionId, cursor, at }) =>
+        execute: ({ sessionId, cursor, dispatchCursor, at }) =>
           sql`
-            UPDATE prompts SET dispatched_at = ${at}
+            UPDATE prompts SET dispatched_at = ${at}, dispatch_cursor = ${dispatchCursor}
             WHERE session_id = ${sessionId} AND cursor = ${cursor}
           `
       })
+
+      const findTurnStart = SqlSchema.findOneOption({
+        Request: Schema.Struct({ sessionId: SessionId, offset: Schema.Natural }),
+        Result: Schema.Struct({ cursor: Schema.NullOr(SessionUpdateEnvelope.fields.cursor) }),
+        execute: ({ sessionId, offset }) =>
+          sql`SELECT dispatch_cursor AS cursor FROM prompts
+            WHERE session_id = ${sessionId} AND dispatched_at IS NOT NULL
+            ORDER BY cursor LIMIT 1 OFFSET ${offset}`
+      })
+
+      const turnStart = (sessionId: SessionId, turn: number) =>
+        findTurnStart({ sessionId, offset: turn - 1 }).pipe(
+          Effect.map(Option.flatMap(({ cursor }) => Option.fromNullishOr(cursor))),
+          Effect.catchTags(storeFailures("UpdateLog.turnStart"))
+        )
 
       const markDropped = SqlSchema.void({
         Request: Schema.Struct({
@@ -472,12 +509,12 @@ export class UpdateLog extends Context.Service<
               yield* log.appendExisting(sessionId, unreadablePromptNotice, at)
               continue
             }
-            yield* markDispatched({ sessionId, cursor, at })
             const envelope = yield* log.appendExisting(
               sessionId,
               { sessionUpdate: "state_update", state: "running" },
               at
             )
+            yield* markDispatched({ sessionId, cursor, dispatchCursor: envelope.cursor, at })
             const { origin } = prompt.value.message
             return Option.some<DispatchedPrompt>({
               ...toPrompt(prompt.value),
@@ -511,6 +548,14 @@ export class UpdateLog extends Context.Service<
         Effect.catchTags(storeFailures("UpdateLog.read"))
       )
 
+      const readToolUpdates = Effect.fn("UpdateLog.readToolUpdates")(
+        function* (sessionId: SessionId, afterCursor: number, throughCursor: number) {
+          const rows = yield* findRange({ sessionId, afterCursor, throughCursor, limit: 1000 })
+          return yield* Effect.forEach(rows, (row) => decodeRow(sessionId, row))
+        },
+        Effect.catchTags(storeFailures("UpdateLog.readToolUpdates"))
+      )
+
       const readPage = Effect.fn("UpdateLog.readPage")(
         function* (sessionId: SessionId, options: SessionUpdateRange) {
           const head = yield* findLatestCursor(sessionId)
@@ -536,8 +581,10 @@ export class UpdateLog extends Context.Service<
         listUndispatched,
         hasUndispatched,
         dispatchNext,
+        turnStart,
         dropUndispatched,
         read,
+        readToolUpdates,
         readPage,
         latestCursor
       })

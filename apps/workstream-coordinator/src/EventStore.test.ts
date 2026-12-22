@@ -6,8 +6,10 @@ import {
   EventId,
   forgeItemRefOf,
   makeLink,
+  type PointerEntryInput,
   type SessionId,
   SubscriptionId,
+  ToolCallId,
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Exit, Fiber, Stream } from "effect"
@@ -16,6 +18,7 @@ import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import type { ForgeActor, ForgeComment, ForgeReading } from "./ForgeReading.ts"
 import { EventStore } from "./EventStore.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { dialects } from "./test/Dialects.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
@@ -42,6 +45,8 @@ const decisionBody = (supersedes: ReadonlyArray<EntryId> = []) =>
 
 const pullRequest = "https://github.com/kunkodo/kunkodo/pull/8"
 const issueAt = (number: number) => `https://github.com/kunkodo/kunkodo/issues/${number}`
+const mergedPullRequest = "https://github.com/kunkodo/kunkodo/pull/11"
+const pushedCommit = `https://github.com/kunkodo/kunkodo/commit/${"a".repeat(40)}`
 const item = forgeItemRefOf(pullRequest)!
 
 /** A workstream with a session in it, and a decision of that session's. */
@@ -863,6 +868,229 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect("reads a Jira issue at atlassian.net, and at an added site only once added", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const cloud = "https://team.atlassian.net/jira/software/projects/OPS/issues/ops-3"
+        const added = "https://jira.example.test/browse/OPS-7"
+        const followed = yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, cloud),
+          createdBy: engineer
+        })
+        assert.deepStrictEqual(
+          followed.subscription.target.type === "forge_item"
+            ? followed.subscription.target.item
+            : undefined,
+          {
+            kind: "issue",
+            url: "https://team.atlassian.net/browse/OPS-3",
+            forge: { provider: "jira", repo: "OPS", number: 3 }
+          }
+        )
+        // Not a site yet: no item, and nothing written.
+        const head = yield* headOfLog
+        const refused = yield* events
+          .subscribe(fresh(), {
+            sessionId,
+            target: forge(workstreamId, added),
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "ForgeItemNotRecognised", url: added })
+        const unread = yield* events.refreshForgeItem(reading({ address: added })).pipe(Effect.flip)
+        assert.strictEqual(unread._tag, "ForgeItemNotRecognised")
+        assert.strictEqual(yield* headOfLog, head)
+        yield* sites.publish(["jira.example.test"])
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, added),
+          createdBy: engineer
+        })
+        assert.sameMembers(
+          [...(yield* events.followedForgeItems)],
+          ["https://team.atlassian.net/browse/OPS-3", added]
+        )
+        yield* sites.publish([])
+      })
+    )
+
+    it.effect("tells a Jira status change by its name, in a state or out of it", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const address = "https://team.atlassian.net/browse/OPS-3"
+        const issue = forgeItemRefOf(address)!
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, address),
+          createdBy: engineer
+        })
+        const first = yield* events.refreshForgeItem(
+          reading({ address, state: { value: "open", status: "To Do" } })
+        )
+        assert.strictEqual(first.metadata.status, "To Do")
+        const head = yield* headOfLog
+        const lead = { login: "Lead", trust: "vouched" } as const
+        yield* events.refreshForgeItem(
+          reading({
+            address,
+            state: { value: "open", status: "In Review", by: lead },
+            fetchedAt: 2,
+            basedOn: 1
+          })
+        )
+        yield* events.refreshForgeItem(
+          reading({ address, state: { value: "closed", status: "Done" }, fetchedAt: 3, basedOn: 2 })
+        )
+        // The same status again is no change.
+        const same = yield* events.refreshForgeItem(
+          reading({ address, state: { value: "closed", status: "Done" }, fetchedAt: 4, basedOn: 3 })
+        )
+        assert.strictEqual(same.cursor, null)
+        assert.deepStrictEqual(yield* eventsAfter(head), [
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item: issue,
+            author: { provider: "jira", ...lead },
+            state: "open",
+            status: "In Review"
+          },
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item: issue,
+            author: { provider: "jira", login: null, trust: "unvouched" },
+            state: "closed",
+            status: "Done"
+          }
+        ])
+      })
+    )
+
+    it.effect("recognises a link at an added site at its write, and never one written before", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const added = "https://jira.example.test/browse/OPS-7"
+        const decide = store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 2 },
+          agent: "Claude",
+          workstreamId,
+          body: { ...decisionBody(), links: [makeLink({ target: added, kind: "issue" })] }
+        })
+        const before = yield* decide
+        assert.deepStrictEqual(
+          before.entry.body.type === "decision" ? before.entry.body.links : undefined,
+          [{ kind: "issue", target: added }]
+        )
+        assert.notInclude([...(yield* events.followedForgeItems)], added)
+        yield* sites.publish(["jira.example.test"])
+        const after = yield* store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 3 },
+          agent: "Claude",
+          workstreamId,
+          body: { ...decisionBody(), links: [makeLink({ target: added, kind: "issue" })] }
+        })
+        assert.deepStrictEqual(
+          after.entry.body.type === "decision" ? after.entry.body.links : undefined,
+          [{ kind: "issue", target: added, forge: { provider: "jira", repo: "OPS", number: 7 } }]
+        )
+        const { workstream } = yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [makeLink({ target: added, kind: "issue" }), makeLink({ target: added })]
+        })
+        // A kind given is kept: a `url` stays a `url`.
+        assert.deepStrictEqual(workstream.links, [
+          { kind: "issue", target: added, forge: { provider: "jira", repo: "OPS", number: 7 } },
+          { kind: "url", target: added }
+        ])
+        assert.include([...(yield* events.followedForgeItems)], added)
+        // The decision written before the site stays as it was.
+        const entries = yield* store.listEntries(workstreamId)
+        const first = entries.find(({ id }) => id === before.entry.id)
+        assert.deepStrictEqual(first?.body.type === "decision" ? first.body.links : undefined, [
+          { kind: "issue", target: added }
+        ])
+        yield* sites.publish([])
+      })
+    )
+
+    it.effect("keeps and polls the one item the sites read, at a write and for a pointer", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const giteaShaped = "https://jira.example.test/team/app/issues/1?selectedIssue=OPS-4"
+        const giteaPull = "https://jira.example.test/team/app/pulls/2"
+        const decide = (turn: number) =>
+          store.writeSessionEntry(key(), {
+            session: { id: sessionId, turn },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              ...decisionBody(),
+              links: [makeLink({ target: giteaShaped }), makeLink({ target: giteaPull })]
+            }
+          })
+        // A Gitea's, while the host is no site.
+        const before = yield* decide(2)
+        assert.deepStrictEqual(
+          before.entry.body.type === "decision"
+            ? before.entry.body.links.map((link) => link.forge?.provider)
+            : undefined,
+          ["gitea", "gitea"]
+        )
+        yield* sites.publish(["jira.example.test"])
+        // A site's now: the issue its address names, and no pull request.
+        const after = yield* decide(3)
+        assert.deepStrictEqual(
+          after.entry.body.type === "decision" ? after.entry.body.links : undefined,
+          [
+            {
+              kind: "issue",
+              target: giteaShaped,
+              forge: { provider: "jira", repo: "OPS", number: 4 }
+            },
+            { kind: "pull-request", target: giteaPull }
+          ]
+        )
+        // Each write keeps what it recognised: the first a Gitea's two, the
+        // second the site's issue, and nothing it did not recognise.
+        assert.sameMembers(
+          [...(yield* events.followedForgeItems)].filter((url) => url.includes("jira.example")),
+          [
+            "https://jira.example.test/team/app/issues/1",
+            "https://jira.example.test/team/app/pulls/2",
+            "https://jira.example.test/browse/OPS-4"
+          ]
+        )
+        // A pointer to a Gitea's item at the site is refused, and writes nothing.
+        const head = yield* headOfLog
+        const refused = yield* store
+          .writeSessionPointer(key(), {
+            session: { id: sessionId, turn: 3 },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              type: "pointer",
+              turn: { id: sessionId, turn: 3 },
+              action: "pull_request_opened",
+              link: makeLink({ target: giteaPull }),
+              toolCallId: ToolCallId.make("call_9")
+            }
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "ForgeItemNotRecognised", url: giteaPull })
+        assert.strictEqual(yield* headOfLog, head)
+        yield* sites.publish([])
+      })
+    )
+
     it.effect("tells a subscription of a comment made after it began, on a first reading too", () =>
       Effect.gen(function* () {
         const { sessionId, workstreamId } = yield* setup
@@ -983,6 +1211,180 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect(
+      "tells every follower of a decision a check upended, in the check's transaction",
+      () =>
+        Effect.gen(function* () {
+          const { store, sessionId, workstreamId, decision } = yield* setup
+          const events = yield* EventStore
+          // The session's own decision, which the engineer approved.
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { type: "review", verdict: "approve", targets: [decision.id], text: "" }
+          })
+          const other = newSessionId()
+          const gone = newSessionId()
+          const checker = newSessionId()
+          for (const follower of [other, gone]) {
+            yield* store.attachSession(fresh(), follower, workstreamId)
+            yield* events.subscribe(fresh(), {
+              sessionId: follower,
+              target: { type: "decision", workstreamId, decisionId: decision.id },
+              createdBy: engineer
+            })
+          }
+          yield* events.endSessionSubscriptions(key(), gone)
+          yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+          const check = (verdict: "holds" | "upended", turn: number) =>
+            store.writeSessionCheck(key(), {
+              session: { id: checker, turn: 1 },
+              agent: "Codex",
+              workstreamId,
+              body: {
+                type: "check",
+                checkedTurn: { id: sessionId, turn },
+                results: [],
+                stale: [{ decisionId: decision.id, verdict, reason: "It moved to Postgres." }],
+                undeclared: ""
+              }
+            })
+          const head = yield* headOfLog
+          const held = yield* check("holds", 2)
+          assert.strictEqual(held.cursor, head + 1)
+          assert.deepStrictEqual(yield* eventsAfter(head), [])
+
+          const upended = yield* check("upended", 3)
+          const changes = yield* changesAfter(held.cursor)
+          assert.deepStrictEqual(types(changes), ["entry", "event", "event"])
+          assert.strictEqual(upended.cursor, held.cursor + 3)
+          const records = changes.flatMap((change) =>
+            change.type === "event" ? [change.record] : []
+          )
+          // The session whose turn upended it, and the other follower; never
+          // one that closed.
+          assert.deepStrictEqual(
+            records.map(({ sessionId: told }) => told),
+            [sessionId, other]
+          )
+          for (const record of records) {
+            assert.strictEqual(record.sourceEntryId, upended.entry.id)
+            assert.deepStrictEqual(record.delivery, { type: "pending" })
+            assert.deepStrictEqual(record.event, {
+              type: "decision_stale",
+              workstreamId,
+              decisionId: decision.id,
+              author: { type: "agent", name: "Codex" },
+              checkId: upended.entry.id,
+              turn: { id: sessionId, turn: 3 },
+              reason: "It moved to Postgres."
+            })
+          }
+        })
+    )
+
+    it.effect("has a session follow what it opened or commented on, unless it closed", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const pointer = (
+          session: SessionId,
+          target: string,
+          action: PointerEntryInput["action"] = "commented"
+        ) =>
+          store.writeSessionPointer(key(), {
+            session: { id: session, turn: 2 },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              type: "pointer",
+              turn: { id: session, turn: 2 },
+              action,
+              link: makeLink({ target }),
+              toolCallId: ToolCallId.make("call_3")
+            }
+          })
+        const head = yield* headOfLog
+        const opened = yield* pointer(sessionId, pullRequest, "pull_request_opened")
+        const changes = yield* changesAfter(head)
+        assert.deepStrictEqual(types(changes), ["entry", "subscription"])
+        assert.strictEqual(opened.cursor, head + 2)
+        // After its own decision, which it follows from the setup.
+        const [, following] = yield* events.listSubscriptions(sessionId)
+        assert.deepInclude(following, {
+          target: { type: "forge_item", workstreamId, item },
+          createdBy: claude
+        })
+        assert.deepInclude(opened.entry.body, {
+          type: "pointer",
+          action: "pull_request_opened",
+          link: {
+            kind: "pull-request",
+            target: pullRequest,
+            forge: { provider: "github", repo: "kunkodo/kunkodo", number: 8 }
+          }
+        })
+        // Followed already: the entry is the last change.
+        const commented = yield* pointer(sessionId, `${pullRequest}#issuecomment-1`)
+        assert.strictEqual(commented.cursor, opened.cursor + 1)
+        assert.strictEqual((yield* events.listSubscriptions(sessionId)).length, 2)
+
+        // A merge and a push are recorded, and not followed (0004).
+        const merged = yield* pointer(sessionId, mergedPullRequest, "merged")
+        assert.deepStrictEqual(types(yield* changesAfter(merged.cursor - 1)), ["entry"])
+        const pushed = yield* pointer(sessionId, pushedCommit, "pushed")
+        assert.deepStrictEqual(types(yield* changesAfter(pushed.cursor - 1)), ["entry"])
+        assert.strictEqual((yield* events.listSubscriptions(sessionId)).length, 2)
+
+        // A closed session's pointer is kept, and follows nothing.
+        const closed = newSessionId()
+        yield* store.attachSession(fresh(), closed, workstreamId)
+        yield* events.endSessionSubscriptions(key(), closed)
+        const late = yield* pointer(closed, issueAt(7), "issue_opened")
+        assert.deepStrictEqual(types(yield* changesAfter(late.cursor - 1)), ["entry"])
+        assert.deepStrictEqual(yield* events.listSubscriptions(closed), [])
+
+        // Never a checker's.
+        const checker = newSessionId()
+        yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+        assert.deepInclude(yield* Effect.flip(pointer(checker, issueAt(8))), {
+          _tag: "CheckerWriteForbidden"
+        })
+
+        // A caller that leaves the item out, as the RPC's decoding would
+        // fill it: the store reads it from the target all the same.
+        const direct = newSessionId()
+        yield* store.attachSession(fresh(), direct, workstreamId)
+        const bare = yield* store.writeSessionPointer(key(), {
+          session: { id: direct, turn: 2 },
+          agent: "Claude",
+          workstreamId,
+          body: {
+            type: "pointer",
+            turn: { id: direct, turn: 2 },
+            action: "issue_opened",
+            link: { kind: "issue", target: `${issueAt(9)}#top` },
+            toolCallId: ToolCallId.make("call_4")
+          }
+        })
+        assert.deepInclude(bare.entry.body, {
+          link: {
+            kind: "issue",
+            target: `${issueAt(9)}#top`,
+            forge: { provider: "github", repo: "kunkodo/kunkodo", number: 9 }
+          }
+        })
+        yield* events.endSessionSubscriptions(key(), direct)
+
+        // Each pointer's item is polled, followed or not.
+        yield* events.unsubscribe(fresh(), following!.id)
+        assert.deepStrictEqual(
+          [...(yield* events.followedForgeItems)].toSorted(),
+          [issueAt(7), issueAt(9), pullRequest, mergedPullRequest, pushedCommit].toSorted()
+        )
+      })
+    )
+
     it.effect("names the items worth polling: followed, or linked from a live decision", () =>
       Effect.gen(function* () {
         const { store, sessionId, workstreamId } = yield* setup
@@ -1018,9 +1420,27 @@ for (const [name, client] of dialects) {
           })
         const old = yield* decide([issueAt(2), "https://example.com/not/an/item"])
         yield* decide([issueAt(3), issueAt(3)], [old.entry.id])
+        // A caller that leaves a link's item out, as the RPC's decoding would
+        // fill it: the store reads it from the target all the same.
+        const bare = yield* store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 2 },
+          agent: "Claude",
+          workstreamId: other,
+          body: { ...decisionBody(), links: [{ kind: "issue", target: issueAt(6) }] }
+        })
+        assert.deepInclude(bare.entry.body, {
+          links: [
+            {
+              kind: "issue",
+              target: issueAt(6),
+              forge: { provider: "github", repo: "kunkodo/kunkodo", number: 6 }
+            }
+          ]
+        })
         assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
           issueAt(1),
-          issueAt(3)
+          issueAt(3),
+          issueAt(6)
         ])
         assert.strictEqual(yield* events.readForgeItem(issueAt(1)), null)
         const kept = yield* events.refreshForgeItem({ ...reading(), address: issueAt(1) })

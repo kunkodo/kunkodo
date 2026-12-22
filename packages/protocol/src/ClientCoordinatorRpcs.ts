@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor, ChangeEnvelope, ChangePage, ChangeRange } from "./Change.ts"
 import {
   CheckerSubscriptionForbidden,
+  ForgeItemNotRecognised,
   EventDeliveryConflict,
   EventNotFound,
   IdempotencyKeyReused,
@@ -17,12 +18,11 @@ import {
 import { HealthStatus } from "./Health.ts"
 import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
 import {
-  ForgeToken,
+  ForgeTokenInput,
   ForgeTokenRejected,
   HostWithoutToken,
   Integration,
-  IntegrationKey,
-  providerFitsHost
+  IntegrationKey
 } from "./Integration.ts"
 import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
@@ -183,6 +183,7 @@ const SubscriptionRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([
       CheckerSubscriptionForbidden,
+      ForgeItemNotRecognised,
       SessionClosed,
       SessionNotAttached,
       NotSessionWorkstream,
@@ -206,7 +207,8 @@ const SubscriptionRpcs = RpcGroup.make(
   })
 )
 
-// The engineer's tokens for GitHub and Gitea (events-integrations 0004). A
+// The engineer's tokens for GitHub, Gitea and Jira sites (events-integrations
+// 0004, evidence-pointers-jira 0014). A
 // token is sent once, checked with the provider, and kept by the Coordinator
 // in its private data directory; no call returns it. They are not in the log.
 const IntegrationRpcs = RpcGroup.make(
@@ -214,7 +216,7 @@ const IntegrationRpcs = RpcGroup.make(
   // the login it names, in place of the host's last one, and polls the host
   // with it. A token the provider does not take is not kept.
   Rpc.make("SetForgeToken", {
-    payload: Schema.Struct({ ...IntegrationKey.fields, token: ForgeToken }).check(providerFitsHost),
+    payload: ForgeTokenInput,
     success: Schema.Struct({ integration: Integration }),
     error: Schema.Union([ForgeTokenRejected, StoreError])
   }),

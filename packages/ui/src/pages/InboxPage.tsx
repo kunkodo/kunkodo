@@ -1,12 +1,16 @@
-import type { DecisionInboxItem, EntryRow, SessionInboxItem } from "@kunkodo/client"
-import type { EntryId, SessionId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
+import {
+  isOutstanding,
+  type DecisionInboxItem,
+  type EntryRow,
+  type SessionInboxItem
+} from "@kunkodo/client"
+import type { EntryId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
-import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useId, useMemo } from "react"
-import { useApp } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import { Markdown } from "../components/session/Markdown.tsx"
+import { SessionName } from "../components/session/SessionName.tsx"
 import {
   Badge,
   CheckResults,
@@ -27,8 +31,7 @@ import { useInbox } from "../hooks/useInbox.ts"
 import { useSessionSummaries } from "../hooks/useLists.ts"
 import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { agentName } from "../lib/agents.ts"
-import { decisionName, isOutstanding, latestReview, reviewPending } from "../lib/decisionReview.ts"
-import { isTagged } from "../lib/errors.ts"
+import { decisionName, latestReview, reviewPending } from "../lib/decisionReview.ts"
 import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
 
@@ -60,44 +63,12 @@ interface SessionList {
   readonly ready: boolean
 }
 
-/**
- * A session by its title once the list has it. One the list, once read, lacks,
- * as when a decision arrives before its session's row, is asked of the Agent
- * Manager,
- * and is "not on this machine" only once it says it has no such session
- * (client 0019); until then it is "a session".
- */
-function SessionName({
-  sessionId,
-  list
-}: {
-  readonly sessionId: string
-  readonly list: SessionList
-}) {
-  const { client } = useApp()
-  const listed = list.sessions.find((session) => session.id === sessionId)
-  const asked = useQuery({
-    queryKey: ["session", sessionId],
-    queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
-    // Only once the list is read: until then, missing from it means nothing.
-    enabled: list.ready && listed === undefined,
-    retry: false
-  })
-  const known = listed ?? asked.data
-  const missing = isTagged(asked.error) && asked.error._tag === "SessionNotFound"
-  return known ? (
-    <Link to="/sessions/$sessionId" params={{ sessionId }} className={linkClass}>
-      {sessionTitle(known)}
-    </Link>
-  ) : (
-    <span title={sessionId}>{missing ? "a session not on this machine" : "a session"}</span>
-  )
-}
-
 const sessionName = (sessionId: string, { sessions }: SessionList) => {
   const known = sessions.find((session) => session.id === sessionId)
   return known === undefined ? "a session" : sessionTitle(known)
 }
+
+const sessionRef = (sessionId: string) => <SessionName sessionId={sessionId} />
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
@@ -141,7 +112,9 @@ function SessionRequests({ items }: { readonly items: ReadonlyArray<SessionInbox
 }
 
 /**
- * One checked or open interval of a session's decisions awaiting review. Each decision is selected unless the
+ * One checked or open interval of a session's decisions awaiting review, or
+ * the approved decisions a session's turn upended, as the checker found
+ * (evidence-pointers-jira 0015), under that turn. Each decision is selected unless the
  * engineer unticks it; one review covers the selection. A decision whose
  * review is under way is left out of the next until it is answered.
  */
@@ -179,7 +152,11 @@ function DecisionItem({
     unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined) ?? waiting
   const heading = `${id}-heading`
   const title =
-    item.type === "unchecked" ? "Decisions awaiting a check" : `Checked turn ${item.turn}`
+    item.type === "unchecked"
+      ? "Decisions awaiting a check"
+      : item.type === "stale"
+        ? `Upended by turn ${item.turn}`
+        : `Checked turn ${item.turn}`
   return (
     <article aria-labelledby={heading} className="flex flex-col gap-3 rounded-lg border p-3">
       <header className="flex flex-col gap-0.5">
@@ -187,9 +164,18 @@ function DecisionItem({
           {title}
         </h3>
         <p className="flex flex-wrap gap-x-1 text-xs text-muted-foreground">
-          <span>From</span>
-          <SessionName sessionId={item.sessionId} list={list} />
-          <span>in</span>
+          {item.type === "stale" ? (
+            <span>
+              The checker found that turn {item.turn} of <SessionName sessionId={item.sessionId} />{" "}
+              upended decisions you had approved, in
+            </span>
+          ) : (
+            <>
+              <span>From</span>
+              <SessionName sessionId={item.sessionId} />
+              <span>in</span>
+            </>
+          )}
           <Link
             to="/workstreams/$workstreamId"
             params={{ workstreamId: item.workstreamId }}
@@ -202,14 +188,14 @@ function DecisionItem({
       {item.type === "checked"
         ? item.reports.map((report) => <Markdown key={report.id} text={report.body.text} />)
         : null}
-      {item.type === "checked"
+      {item.type === "checked" || item.type === "stale"
         ? item.checks.map((check) => (
             <div key={check.id} className="flex flex-col gap-1 rounded-md bg-muted/50 px-3 py-2">
               <h4 className="text-xs font-medium">
                 Check{" "}
                 {check.session === undefined ? null : (
                   <span className="font-normal text-muted-foreground">
-                    by <SessionName sessionId={check.session.id} list={list} />
+                    by <SessionName sessionId={check.session.id} />
                   </span>
                 )}
               </h4>
@@ -246,14 +232,24 @@ function DecisionItem({
               <span className="text-xs">{entryRef(entry.id, "In the log")}</span>
             </div>
             <div className="flex flex-col gap-1 pl-5.5">
-              <ReviewReasons decisionId={entry.id} state={state} find={find} entryRef={entryRef} />
+              <ReviewReasons
+                decisionId={entry.id}
+                state={state}
+                find={find}
+                entryRef={entryRef}
+                sessionRef={sessionRef}
+              />
               <WriteStatus write={latest} unavailable={unavailable} />
             </div>
           </div>
         ))}
       </fieldset>
       <ReviewForm
-        label={`Review the decisions from ${sessionName(item.sessionId, list)} through turn ${item.turn}`}
+        label={
+          item.type === "stale"
+            ? `Review the decisions turn ${item.turn} of ${sessionName(item.sessionId, list)} upended`
+            : `Review the decisions from ${sessionName(item.sessionId, list)} through turn ${item.turn}`
+        }
         comment={draft.comment}
         onComment={draft.setComment}
         offer={offer}

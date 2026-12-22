@@ -1,7 +1,7 @@
 import type { EntryRow, EventRow, SubscriptionRow, WorkstreamAction } from "@kunkodo/client"
 import {
   type EntryId,
-  forgeItemRefOf,
+  type ForgeItemRef,
   type SessionId,
   type SubscriptionTarget,
   type WorkstreamId
@@ -12,7 +12,7 @@ import { Bell, CircleDot, ScrollText } from "lucide-react"
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
-import { useForgeItems } from "../../hooks/useForge.ts"
+import { useForgeItemRecogniser, useForgeItems } from "../../hooks/useForge.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   useCoordinator,
@@ -211,10 +211,12 @@ function FollowForm({
   /** The targets of follows sent and not settled, by `targetKey`. */
   readonly outstanding: ReadonlySet<string>
   readonly blocked: string | undefined
-  readonly onSubmit: (input: SubscribeInput) => void
+  /** With the item the address was recognised as, for a forge item's follow. */
+  readonly onSubmit: (input: SubscribeInput, item: ForgeItemRef | undefined) => void
   readonly onCancel: () => void
 }) {
   const id = useId()
+  const recognise = useForgeItemRecogniser()
   const [kind, setKind] = useState<"forge_item" | "decision">("forge_item")
   const [address, setAddress] = useState("")
   const [decision, setDecision] = useState<EntryId | null>(null)
@@ -263,12 +265,22 @@ function FollowForm({
       }
     ])
   }
+  // What the address is can wait on the Jira sites: Follow waits with it,
+  // and the form says so rather than refuse it (evidence-pointers-jira 0015).
+  const sitesWait =
+    kind === "forge_item" &&
+    address.trim() !== "" &&
+    recognise(address.trim()).type === "sites-unknown"
+      ? "Whether this is an issue at a Jira site you added is known once the Workstream Coordinator lists its Jira sites. Follow waits until then."
+      : undefined
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (blocked !== undefined || noChoice !== undefined) return
     if (kind === "forge_item") {
       const typed = address.trim()
-      const item = typed === "" ? undefined : forgeItemRefOf(typed)
+      const found = typed === "" ? undefined : recognise(typed)
+      if (found?.type === "sites-unknown") return
+      const item = found?.value
       if (item === undefined) {
         setProblems([
           {
@@ -276,7 +288,7 @@ function FollowForm({
             message:
               typed === ""
                 ? "Enter the address of a pull request, issue or commit."
-                : "That is not the address of a pull request, issue or commit at GitHub or a Gitea, such as https://github.com/owner/repo/pull/12."
+                : "That is not the address of a pull request, issue or commit at GitHub or a Gitea, or of an issue at a Jira site, such as https://github.com/owner/repo/pull/12."
           }
         ])
         return
@@ -293,7 +305,7 @@ function FollowForm({
         setProblems([{ field: "address", message: "The session follows this item already." }])
         return
       }
-      if (outstanding.has(targetKey(target))) {
+      if (outstanding.has(targetKey(target, item))) {
         setProblems([
           { field: "address", message: "A follow of this item is under way. See below." }
         ])
@@ -301,7 +313,7 @@ function FollowForm({
       }
       setProblems([])
       setAddress("")
-      onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
+      onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() }, item)
       return
     }
     if (chosen === null) {
@@ -310,7 +322,7 @@ function FollowForm({
       return
     }
     const target = { type: "decision", workstreamId, decisionId: chosen } as const
-    if (outstanding.has(targetKey(target))) {
+    if (outstanding.has(targetKey(target, undefined))) {
       setProblems([
         { field: "decision", message: "A follow of this decision is under way. See below." }
       ])
@@ -318,7 +330,7 @@ function FollowForm({
     }
     setProblems([])
     setDecision(null)
-    onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
+    onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() }, undefined)
   }
   const problem = (field: FollowProblem["field"]) =>
     problems.find((candidate) => candidate.field === field)
@@ -369,11 +381,16 @@ function FollowForm({
             placeholder="https://github.com/owner/repo/pull/12"
             aria-invalid={addressProblem !== undefined || undefined}
             aria-describedby={`${id}-address-help${addressProblem === undefined ? "" : ` ${id}-address-problem`}`}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) => {
+              setAddress(event.target.value)
+              // A problem with what was typed before goes with it.
+              setProblems((before) => before.filter((found) => found.field !== "address"))
+            }}
             className="h-7 text-xs md:text-xs"
           />
-          <p id={`${id}-address-help`} className="text-muted-foreground">
-            The agent is told when it changes: its state, comments, commits and checks.
+          <p id={`${id}-address-help`} role="status" className="text-muted-foreground">
+            {sitesWait ??
+              "The agent is told when it changes: its state, comments, commits and checks."}
           </p>
           {addressProblem === undefined ? null : (
             <p id={`${id}-address-problem`} className="text-destructive">
@@ -425,9 +442,9 @@ function FollowForm({
         <Button
           type="submit"
           size="xs"
-          disabled={blocked !== undefined || noChoice !== undefined}
+          disabled={blocked !== undefined || noChoice !== undefined || sitesWait !== undefined}
           focusableWhenDisabled
-          title={blocked ?? noChoice}
+          title={blocked ?? noChoice ?? sitesWait}
           aria-describedby={noChoice === undefined ? undefined : `${id}-decision-help`}
         >
           Follow
@@ -444,22 +461,29 @@ function FollowForm({
  * A follow's target by its parts: the workstream, and the decision or the
  * item's own address, so that two addresses of one item are one target.
  */
-const targetKey = (target: SubscribeInput["target"]): string =>
+const targetKey = (target: SubscribeInput["target"], item: ForgeItemRef | undefined): string =>
   JSON.stringify(
     target.type === "decision"
       ? [target.workstreamId, "decision", target.decisionId]
-      : [target.workstreamId, "forge_item", forgeItemRefOf(target.url)?.url ?? target.url]
+      : [target.workstreamId, "forge_item", item?.url ?? target.url]
   )
 
-/** A follow sent and not settled, kept in the page's memory under its target. */
-type FollowState =
-  | { readonly status: "sending"; readonly input: SubscribeInput }
+/**
+ * A follow sent and not settled, kept in the page's memory under its target,
+ * with the item its address was recognised as when it was sent: its key and
+ * its name for as long as it lives, whatever the Jira sites become.
+ */
+type FollowState = {
+  readonly input: SubscribeInput
+  readonly item: ForgeItemRef | undefined
+} & (
+  | { readonly status: "sending" }
   | {
       readonly status: "unconfirmed"
-      readonly input: SubscribeInput
       readonly answer: { readonly subscription: { readonly id: string }; readonly cursor: number }
     }
-  | { readonly status: "failed"; readonly input: SubscribeInput; readonly failure: ActionFailure }
+  | { readonly status: "failed"; readonly failure: ActionFailure }
+)
 
 /**
  * A follow, named from what was sent: a decision by its choice, an item by
@@ -467,7 +491,7 @@ type FollowState =
  * and its workstream when that is not the session's now.
  */
 function pendingName(
-  input: SubscribeInput,
+  { input, item }: FollowState,
   name: (id: EntryId) => string | undefined,
   elsewhere: (workstreamId: WorkstreamId) => string | undefined
 ): string {
@@ -475,7 +499,6 @@ function pendingName(
   const where = elsewhere(target.workstreamId)
   const suffix = where === undefined ? "" : ` in ${where}`
   if (target.type === "decision") return `“${name(target.decisionId) ?? "a decision"}”${suffix}`
-  const item = forgeItemRefOf(target.url)
   if (item === undefined) return `${target.url}${suffix}`
   return `the ${linkKindLabel(item.kind).toLowerCase()} ${new URL(item.url).host}/${itemAddressName(item)}${suffix}`
 }
@@ -562,6 +585,8 @@ function eventLabel(row: EventRow, name: (id: EntryId) => string | undefined): R
     return `${event.type === "decision_disputed" ? "Dispute" : "Supersede"} of “${
       name(event.decisionId) ?? "a decision"
     }”`
+  if (event.type === "decision_stale")
+    return `The checker's finding that “${name(event.decisionId) ?? "a decision"}” is stale`
   return "An event of a kind this version does not show"
 }
 
@@ -603,8 +628,10 @@ export function SessionFollowing({
     `following:${sessionId}:follows`,
     {}
   )
-  const runFollow = async (input: SubscribeInput) => {
-    const key = targetKey(input.target)
+  // A retry sends the input first sent, under the key and with the item it
+  // was first sent with: never a second attempt for one follow.
+  const runFollow = async (input: SubscribeInput, item: ForgeItemRef | undefined) => {
+    const key = targetKey(input.target, item)
     const mine = (state: FollowState | undefined) =>
       state?.input.idempotencyKey === input.idempotencyKey
     const settle = (next: FollowState | undefined) =>
@@ -613,12 +640,14 @@ export function SessionFollowing({
         const { [key]: _settled, ...rest } = previous
         return next === undefined ? rest : { ...rest, [key]: next }
       })
-    setFollows((previous) => ({ ...previous, [key]: { status: "sending", input } }))
+    setFollows((previous) => ({ ...previous, [key]: { status: "sending", input, item } }))
     try {
       const { confirmation, ...answer } = await coordinator.subscribe(input)
-      settle(confirmation === "confirmed" ? undefined : { status: "unconfirmed", input, answer })
+      settle(
+        confirmation === "confirmed" ? undefined : { status: "unconfirmed", input, item, answer }
+      )
     } catch (error) {
-      settle({ status: "failed", input, failure: actionFailure(error) })
+      settle({ status: "failed", input, item, failure: actionFailure(error) })
     }
   }
   const forget = (key: string) =>
@@ -775,10 +804,10 @@ export function SessionFollowing({
           followed={live.map(({ target }) => target)}
           outstanding={new Set(outstanding.map(([key]) => key))}
           blocked={blocked}
-          onSubmit={(input) => {
+          onSubmit={(input, item) => {
             setAdding(false)
             backToFollow()
-            void runFollow(input)
+            void runFollow(input, item)
           }}
           onCancel={() => {
             setAdding(false)
@@ -792,14 +821,14 @@ export function SessionFollowing({
             <FollowAttempt
               key={key}
               state={state}
-              label={pendingName(state.input, name, (target) =>
+              label={pendingName(state, name, (target) =>
                 // Named only against a workstream the feed confirms it is in now.
                 workstreamId === undefined || target === workstreamId
                   ? undefined
                   : (workstreamTitle(target) ?? "another workstream")
               )}
               blocked={blocked}
-              onRetry={() => void runFollow(state.input)}
+              onRetry={() => void runFollow(state.input, state.item)}
               onDismiss={() => forget(key)}
             />
           ))}

@@ -59,7 +59,9 @@ const LoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin).check(
  *   rounds of polling a forge's followed items, such as `60 seconds`
  *   (events-integrations 0010). At least 10 seconds; 60 by default.
  * - `KUNKODO_FORGE_LOOPBACK_ORIGINS`: JSON mapping a forge host to a literal
- *   loopback HTTP origin. Empty by default (events-integrations 0016).
+ *   loopback HTTP origin. Empty by default (events-integrations 0016). A Jira
+ *   site's host maps its `/_edge/tenant_info`, and `api.atlassian.com` the
+ *   gateway its API is read through (evidence-pointers-jira 0013).
  */
 export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,

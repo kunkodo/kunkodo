@@ -4,6 +4,8 @@ import { ForgeLogin } from "./Forge.ts"
 import {
   githubHost,
   integrationKeyOfHost,
+  isAtlassianSite,
+  type JiraSites,
   maxForgeHostLength,
   recogniseForgeItem
 } from "./LinkRecognition.ts"
@@ -12,10 +14,12 @@ import { ForgeProvider } from "./Workstream.ts"
 
 // The Coordinator's integrations (events-integrations 0004): a read-only token
 // per provider and host, which the Coordinator keeps and never returns, and
-// how polling the items followed at that host goes.
+// how polling the items followed at that host goes. A Jira site's token comes
+// with its account's email and the site's cloudId (evidence-pointers-jira
+// 0013, 0014).
 
 /** The providers this version reads. */
-export const KnownForgeProvider = Schema.Literals(["github", "gitea"])
+export const KnownForgeProvider = Schema.Literals(["github", "gitea", "jira"])
 export type KnownForgeProvider = typeof KnownForgeProvider.Type
 
 /**
@@ -31,16 +35,20 @@ export const ForgeHost = Schema.String.check(
 
 /**
  * The provider and host are those `integrationKeyOfHost` names: the host in
- * Kunkodo's one spelling, and GitHub at github.com only.
+ * Kunkodo's one spelling, GitHub at github.com only, and a host under
+ * atlassian.net a Jira site's only. Any other host may be a Gitea or a Jira
+ * site the engineer adds.
  */
 export const providerFitsHost = Schema.makeFilter(
   ({ provider, host }: { readonly provider: string; readonly host: string }) => {
     const key = integrationKeyOfHost(host)
     if (key?.host !== host)
       return `Expected a host as Kunkodo spells it${key === undefined ? "" : `: ${key.host}`}`
-    return provider === "github"
-      ? key.provider === "github" || `GitHub's host is ${githubHost}`
-      : key.provider !== "github" || "github.com is GitHub's"
+    if (provider === "github") return key.provider === "github" || `GitHub's host is ${githubHost}`
+    if (key.provider === "github") return "github.com is GitHub's"
+    return (
+      provider === "jira" || !isAtlassianSite(host) || "A host under atlassian.net is a Jira site's"
+    )
   }
 )
 
@@ -56,20 +64,45 @@ export type IntegrationKey = typeof IntegrationKey.Type
  * host as `integrationKeyOfHost` spells it. None when the address is not a
  * forge item's.
  */
-export const integrationKeyOf = (address: string): IntegrationKey | undefined => {
-  const found = recogniseForgeItem(address)
-  return found === undefined ? undefined : integrationKeyOfHost(new URL(found.url).host)
+export const integrationKeyOf = (
+  address: string,
+  sites?: JiraSites
+): IntegrationKey | undefined => {
+  const found = recogniseForgeItem(address, sites)
+  return found === undefined ? undefined : integrationKeyOfHost(new URL(found.url).host, sites)
 }
+
+/** The email of the Atlassian account a Jira site's token belongs to. */
+export const JiraEmail = Schema.NonEmptyString.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(/^[^\s@]+@[^\s@]+$/)
+)
+
+/**
+ * A Jira Cloud site's id, which Atlassian's gateway reads it by
+ * (`https://api.atlassian.com/ex/jira/{cloudId}`): read from the site's
+ * `/_edge/tenant_info`, or given by the engineer when that fails.
+ */
+export const JiraCloudId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,100}$/))
 
 /**
  * How polling at the host goes. `ok`: the last round read every item, or
  * none was polled yet since the token was checked. `failing`: why not, in
- * Kunkodo's words. `rate_limited`: the provider asked to wait until then.
- * Open when read.
+ * Kunkodo's words; with `catchingUp` when nothing failed in the round but
+ * `items` that failed before are left for later rounds, read a few each round
+ * (evidence-pointers-jira 0013), which a client shows as polling rather than
+ * as a failure. `rate_limited`: the provider asked to wait until then. Open
+ * when read: an older Coordinator sends no `catchingUp`.
  */
 const KnownIntegrationStatus = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ok") }),
-  Schema.Struct({ type: Schema.Literal("failing"), reason: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("failing"),
+    reason: Schema.String,
+    catchingUp: Schema.optionalKey(
+      Schema.Struct({ items: Schema.Int.check(Schema.isGreaterThan(0)) })
+    )
+  }),
   Schema.Struct({ type: Schema.Literal("rate_limited"), until: Timestamp })
 ])
 export const IntegrationStatus = Schema.Union([
@@ -80,9 +113,12 @@ export type IntegrationStatus = typeof IntegrationStatus.Type
 
 /**
  * An integration as a client sees it: never its token. `login` is the token's
- * own user, the engineer at that forge. `lastPolledAt` is when its last round
- * of polling ended, or null before the first; `rateLimitRemaining` is what
- * the provider said is left, or null when it said nothing.
+ * own user, the engineer at that forge (at a Jira site, the account's display
+ * name). `lastPolledAt` is when its last round of polling ended, or null
+ * before the first; `rateLimitRemaining` is what the provider said is left,
+ * or null when it said nothing. A Jira site's email and cloudId are kept
+ * with its token, and never answered, as the token is not
+ * (evidence-pointers-jira 0013).
  */
 export const Integration = Schema.Struct({
   provider: ForgeProvider,
@@ -104,10 +140,35 @@ export const ForgeToken = Schema.Redacted(
 )
 
 /**
+ * A token as `SetForgeToken` takes it: a provider at its host and the token;
+ * for a Jira site, also the account's email, which Basic auth needs, and the
+ * site's cloudId when the engineer gives it (evidence-pointers-jira 0013).
+ * Email and cloudId are a Jira site's only.
+ */
+export const ForgeTokenInput = Schema.Struct({
+  ...IntegrationKey.fields,
+  token: ForgeToken,
+  email: Schema.optionalKey(JiraEmail),
+  cloudId: Schema.optionalKey(JiraCloudId)
+}).check(
+  providerFitsHost,
+  Schema.makeFilter(({ provider, email, cloudId }) =>
+    provider === "jira"
+      ? email !== undefined || { path: ["email"], issue: "A Jira site's token needs its email" }
+      : (email === undefined && cloudId === undefined) ||
+        "Only a Jira site's token has an email and a cloudId"
+  )
+)
+export type ForgeTokenInput = typeof ForgeTokenInput.Type
+
+/**
  * The provider would not take the token, or could not be asked: `refused`,
  * the token was not accepted; `unreachable`, no answer; `unexpected`, an
- * answer Kunkodo does not read; `rate_limited`, asked to wait. `message` is
- * Kunkodo's own words, never the provider's. Nothing was kept.
+ * answer Kunkodo does not read; `rate_limited`, asked to wait;
+ * `cloud_id_needed`, a Jira site whose cloudId could not be read, which the
+ * engineer gives; `other_provider`, the host is another provider's
+ * integration already. `message` is Kunkodo's own words, never the
+ * provider's. Nothing was kept.
  */
 export class ForgeTokenRejected extends Schema.TaggedError<
   ForgeTokenRejected,
@@ -115,6 +176,13 @@ export class ForgeTokenRejected extends Schema.TaggedError<
 >()("ForgeTokenRejected", {
   provider: openEnum(KnownForgeProvider.literals),
   host: Schema.String,
-  problem: openEnum(["refused", "unreachable", "unexpected", "rate_limited"]),
+  problem: openEnum([
+    "refused",
+    "unreachable",
+    "unexpected",
+    "rate_limited",
+    "cloud_id_needed",
+    "other_provider"
+  ]),
   message: Schema.String
 }) {}

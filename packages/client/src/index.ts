@@ -37,6 +37,19 @@ export {
 } from "./WorkstreamClient.ts"
 export {
   workstreamHistory,
+  evidenceSessionTarget,
+  forgeItemUrlForLink,
+  sessionEvents,
+  decisionEvents,
+  staleEvents,
+  isDecisionEvent,
+  isOutstanding,
+  sessionPointers,
+  type DecisionEvidence,
+  type DecisionEventRow,
+  type StaleEventRow,
+  type PointerRow,
+  type StaleVerdict,
   type AttachmentRow,
   type EntryRow,
   type EventRow,
@@ -66,6 +79,8 @@ export {
 } from "./DecisionWrites.ts"
 export {
   IntegrationActionFailed,
+  listedJiraSites,
+  type JiraSiteRecognition,
   type IntegrationAction,
   type IntegrationsState
 } from "./IntegrationsClient.ts"

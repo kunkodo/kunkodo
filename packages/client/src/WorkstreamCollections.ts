@@ -2,9 +2,19 @@ import {
   type Attachment,
   type Change,
   ChangeEnvelope,
+  type CheckBody,
+  type DecisionEvent,
+  type DecisionStale,
   type Entry,
+  type EntryId,
   type EventRecord,
+  type EvidenceBody,
   type ForgeItemMetadata,
+  forgeItemRefOf,
+  anyJiraSite,
+  type Link,
+  type PointerBody,
+  type SessionId,
   type Subscription,
   type Workstream,
   type WorkstreamId,
@@ -21,7 +31,85 @@ export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
 export type SubscriptionRow = Subscription & { readonly cursor: number }
 export type EventRow = EventRecord & { readonly cursor: number }
+export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
+export type StaleEventRow = EventRow & { readonly event: DecisionStale }
 export type ForgeItemRow = ForgeItemMetadata & { readonly cursor: number }
+export type PointerRow = EntryRow & { readonly body: PointerBody }
+
+export type DecisionEvidence = Pick<
+  EvidenceBody,
+  "commits" | "files" | "cut" | "tests" | "span"
+> & {
+  readonly entryId: EntryId
+  readonly turn: EvidenceBody["turn"]
+  readonly late: boolean
+}
+
+export type StaleVerdict = NonNullable<CheckBody["stale"]>[number] & {
+  readonly checkId: EntryId
+  readonly turn: CheckBody["checkedTurn"]
+}
+
+/** The turn is openable when the Agent Manager on this machine knows the session. */
+export function evidenceSessionTarget(
+  evidence: DecisionEvidence,
+  hasSession: (sessionId: SessionId) => boolean
+) {
+  const { id: sessionId, turn } = evidence.turn
+  return hasSession(sessionId) ? { sessionId, turn } : undefined
+}
+
+const isPointer = (entry: EntryRow): entry is PointerRow => entry.body.type === "pointer"
+
+/** Use the recorded turn even if the session has since changed workstreams. */
+export function sessionPointers(sessionId: SessionId, rows: Iterable<EntryRow>) {
+  return Array.from(rows)
+    .filter(isPointer)
+    .filter(({ body }) => body.turn.id === sessionId)
+    .toSorted((left, right) => left.cursor - right.cursor)
+}
+
+/** Canonical metadata key for a stored link, whose provider was read at write time. */
+export function forgeItemUrlForLink({ kind, target, forge }: Link): string | undefined {
+  if (forge === undefined) return undefined
+  const item = forgeItemRefOf(target, forge.provider === "jira" ? anyJiraSite : undefined)
+  return item?.kind === kind && item.forge.provider === forge.provider ? item.url : undefined
+}
+
+export function sessionEvents(sessionId: SessionId, rows: Iterable<EventRow>) {
+  return Array.from(rows)
+    .filter((row) => row.sessionId === sessionId)
+    .toSorted(eventOrder)
+}
+
+const eventOrder = (a: EventRow, b: EventRow) =>
+  a.createdAt - b.createdAt || a.id.localeCompare(b.id)
+
+export const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
+  row.event.type === "decision_disputed" || row.event.type === "decision_superseded"
+
+export const isOutstanding = ({ delivery }: DecisionEventRow): boolean =>
+  delivery.type === "pending" || delivery.type === "undelivered"
+
+/** Outstanding dispute and supersede events alongside each session's latest. */
+export function decisionEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
+  const events = Array.from(rows)
+    .filter(isDecisionEvent)
+    .filter(({ event }) => event.decisionId === decisionId)
+    .toSorted(eventOrder)
+  const latest = new Map(events.map((row) => [row.sessionId, row.id]))
+  return events.filter((row) => isOutstanding(row) || latest.get(row.sessionId) === row.id)
+}
+
+/** The checker raised these events independently of the engineer's reviews. */
+export function staleEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
+  return Array.from(rows)
+    .filter(
+      (row): row is StaleEventRow =>
+        row.event.type === "decision_stale" && row.event.decisionId === decisionId
+    )
+    .toSorted(eventOrder)
+}
 /** A detach keeps the log position that removed the previous attachment. */
 export interface AttachmentRow {
   readonly sessionId: Attachment["sessionId"]
@@ -188,5 +276,29 @@ export function workstreamHistory(workstreamId: WorkstreamId, rows: Iterable<Ent
   const entries = Array.from(rows)
     .filter((entry) => entry.workstreamId === workstreamId)
     .toSorted((left, right) => left.cursor - right.cursor)
-  return { entries, decisions: deriveDecisionStates(entries) }
+  const evidenceByDecision = new Map<EntryId, DecisionEvidence>()
+  const staleVerdictsByDecision = new Map<EntryId, StaleVerdict[]>()
+  for (const { id, body } of entries) {
+    if (body.type === "evidence") {
+      const { commits, files, cut, tests, span, turn } = body
+      const evidence = { entryId: id, commits, files, cut, tests, span, turn, late: false }
+      for (const decisionId of body.decisions) evidenceByDecision.set(decisionId, evidence)
+      const lateEvidence = { ...evidence, late: true }
+      for (const decisionId of body.lateDecisions) evidenceByDecision.set(decisionId, lateEvidence)
+    } else if (body.type === "check") {
+      for (const verdict of body.stale ?? []) {
+        const reading = { ...verdict, checkId: id, turn: body.checkedTurn }
+        const earlier = staleVerdictsByDecision.get(verdict.decisionId)
+        if (earlier === undefined) staleVerdictsByDecision.set(verdict.decisionId, [reading])
+        else earlier.push(reading)
+      }
+    }
+  }
+  return {
+    entries,
+    decisions: deriveDecisionStates(entries),
+    evidenceByDecision,
+    staleVerdictsByDecision,
+    pointers: entries.filter(isPointer)
+  }
 }

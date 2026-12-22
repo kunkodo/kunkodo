@@ -3,49 +3,117 @@ import {
   ForgeHost,
   ForgeLogin,
   type IntegrationKey,
-  KnownForgeProvider,
+  JiraCloudId,
+  JiraEmail,
   StoreError
 } from "@kunkodo/protocol"
 import { Context, Effect, FileSystem, Layer, type Redacted, Schema, Semaphore } from "effect"
 import { join } from "node:path"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
+import { JiraSites } from "./JiraSites.ts"
 
 /** In the Coordinator's data directory: `<root>/workstream-coordinator/forge-tokens.json`. */
 export const forgeTokensFile = "forge-tokens.json"
 
-/** A host's token, and the account it belongs to: its login and stable id. */
-export interface StoredForgeToken {
+/** A GitHub or Gitea host's token, and the account it belongs to: its login and stable id. */
+export interface ForgeHostToken {
+  readonly type: "forge"
   readonly key: IntegrationKey
   readonly login: string
   readonly userId: number
   readonly token: Redacted.Redacted<string>
 }
 
+/**
+ * A Jira site's token (evidence-pointers-jira 0013, 0014): the account's
+ * display name and its account id, which Atlassian never gives another
+ * account; the email Basic auth pairs with the token; and the site's
+ * cloudId, which the gateway reads it by.
+ */
+export interface JiraSiteToken {
+  readonly type: "jira"
+  readonly key: IntegrationKey
+  readonly login: string
+  readonly accountId: string
+  readonly email: string
+  readonly cloudId: string
+  readonly token: Redacted.Redacted<string>
+}
+
+/** A host's token, and the account it belongs to. */
+export type StoredForgeToken = ForgeHostToken | JiraSiteToken
+
+/** An Atlassian account id, as Jira gives it. */
+export const JiraAccountId = Schema.NonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[\x21-\x7e]+$/)
+)
+
 const TokenFile = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     tokens: Schema.Array(
-      Schema.Struct({
-        provider: KnownForgeProvider,
-        host: ForgeHost,
-        login: ForgeLogin,
-        userId: Schema.Int,
-        token: Schema.RedactedFromValue(Schema.NonEmptyString)
-      })
+      Schema.Union([
+        Schema.Struct({
+          provider: Schema.Literals(["github", "gitea"]),
+          host: ForgeHost,
+          login: ForgeLogin,
+          userId: Schema.Int,
+          token: Schema.RedactedFromValue(Schema.NonEmptyString)
+        }),
+        Schema.Struct({
+          provider: Schema.Literal("jira"),
+          host: ForgeHost,
+          login: ForgeLogin,
+          accountId: JiraAccountId,
+          email: JiraEmail,
+          cloudId: JiraCloudId,
+          token: Schema.RedactedFromValue(Schema.NonEmptyString)
+        })
+      ])
     )
   })
 )
 
+type FileEntry = (typeof TokenFile.Type)["tokens"][number]
+
+const fromFile = (entry: FileEntry): StoredForgeToken => {
+  const key = { provider: entry.provider, host: entry.host }
+  if (entry.provider !== "jira") {
+    const { login, userId, token } = entry
+    return { type: "forge", key, login, userId, token }
+  }
+  const { login, accountId, email, cloudId, token } = entry
+  return { type: "jira", key, login, accountId, email, cloudId, token }
+}
+
+const toFile = (stored: StoredForgeToken): FileEntry => {
+  const { host } = stored.key
+  if (stored.type === "jira") {
+    const { login, accountId, email, cloudId, token } = stored
+    return { provider: "jira", host, login, accountId, email, cloudId, token }
+  }
+  const { login, userId, token } = stored
+  const provider = stored.key.provider === "github" ? "github" : "gitea"
+  return { provider, host, login, userId, token }
+}
+
+/** The Jira sites a set of tokens adds: the hosts of its Jira tokens. */
+export const jiraSitesOf = (tokens: Iterable<StoredForgeToken>) =>
+  [...tokens].flatMap((stored) => (stored.type === "jira" ? [stored.key.host] : []))
+
 const keyOf = ({ provider, host }: IntegrationKey) => `${provider} ${host}`
 
 /**
- * The engineer's tokens for GitHub and Gitea, one per provider and host
- * (events-integrations 0004): kept in a file of the Coordinator's private
+ * The engineer's tokens for GitHub, Gitea and Jira sites, one per provider
+ * and host (events-integrations 0004, evidence-pointers-jira 0014): kept in a
+ * file of the Coordinator's private
  * data directory that only the engineer's user can read (mode 0600), and
  * never logged. A file that cannot be read is left alone, logged without
  * what it holds, and the Coordinator starts with no token. A change is
  * written first and seen after: `list` never shows one that is not on disk.
- * Each runs whole, once started, even if interrupted.
+ * Each runs whole, once started, even if interrupted. The hosts of its Jira
+ * tokens are published to `JiraSites` as each change is seen.
  */
 export class ForgeTokens extends Context.Service<
   ForgeTokens,
@@ -60,6 +128,7 @@ export class ForgeTokens extends Context.Service<
     Effect.gen(function* () {
       const { dataDir } = yield* CoordinatorConfig
       const fs = yield* FileSystem.FileSystem
+      const sites = yield* JiraSites
       const path = join(dataDir, forgeTokensFile)
       let tokens: ReadonlyMap<string, StoredForgeToken> = new Map()
       const writes = yield* Semaphore.make(1)
@@ -79,23 +148,19 @@ export class ForgeTokens extends Context.Service<
           )
         )
         tokens = new Map(
-          (read?.tokens ?? []).map(({ provider, host, login, userId, token }) => [
-            keyOf({ provider, host }),
-            { key: { provider, host }, login, userId, token }
-          ])
+          (read?.tokens ?? []).map((entry) => {
+            const stored = fromFile(entry)
+            return [keyOf(stored.key), stored]
+          })
         )
       }
+      yield* sites.publish(jiraSitesOf(tokens.values()))
 
       const save = (staged: ReadonlyMap<string, StoredForgeToken>) =>
         Effect.gen(function* () {
           const encoded = yield* Schema.encodeEffect(TokenFile)({
             version: 1,
-            tokens: [...staged.values()].map(({ key, login, userId, token }) => ({
-              ...key,
-              login,
-              userId,
-              token
-            }))
+            tokens: [...staged.values()].map(toFile)
           })
           yield* writePrivateFile(dataDir, forgeTokensFile, `${encoded}\n`)
         }).pipe(
@@ -123,6 +188,7 @@ export class ForgeTokens extends Context.Service<
               apply(staged)
               yield* save(staged)
               tokens = staged
+              yield* sites.publish(jiraSitesOf(staged.values()))
             })
           )
           .pipe(Effect.uninterruptible)

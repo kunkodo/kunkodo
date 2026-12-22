@@ -217,8 +217,22 @@ describe("workstream client", () => {
   it.effect("confirms subscriptions and dismissal only through their committed rows", () =>
     Effect.gen(function* () {
       const log = coordinatorLog()
-      const undelivered = {
+      const checkId = EntryId.make("01960000-1111-7111-8111-111111111105")
+      const stale = {
         ...disputeEvent,
+        sourceEntryId: checkId,
+        event: {
+          type: "decision_stale",
+          workstreamId: workstream.id,
+          decisionId: decision.id,
+          author: decision.author,
+          checkId,
+          turn: { id: sessionId, turn: 3 },
+          reason: "The feature was removed"
+        }
+      } as const satisfies EventRecord
+      const undelivered = {
+        ...stale,
         delivery: { type: "undelivered", at: 20, reason: "session_closed" }
       } as const
       log.append({ type: "event", record: undelivered })
@@ -238,6 +252,11 @@ describe("workstream client", () => {
           client.eventState.getSnapshot().status === "live" &&
           client.subscriptionState.getSnapshot().status === "live"
       )
+      assert.deepStrictEqual(client.eventsForSession(sessionId), [{ ...undelivered, cursor: 1 }])
+      assert.deepStrictEqual(client.eventsForDecision(decision.id), [])
+      assert.deepStrictEqual(client.staleEventsForDecision(decision.id), [
+        { ...undelivered, cursor: 1 }
+      ])
       const add = yield* Effect.forkChild(
         Effect.tryPromise(() =>
           client.subscribe({
@@ -276,6 +295,7 @@ describe("workstream client", () => {
       log.append({ type: "event", record: dismissed })
       assert.strictEqual((yield* Fiber.join(dismiss)).confirmation, "confirmed")
       assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "dismissed")
+      assert.deepStrictEqual(client.eventsForEntry(checkId), [{ ...dismissed, cursor: 4 }])
       assert.deepStrictEqual(client.pending.getSnapshot(), [])
     })
   )
@@ -1449,3 +1469,130 @@ describe("decision writes", () => {
     })
   )
 })
+
+it.effect("uses one pending subscription slot for aliases of a Jira issue at an added site", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    const host = "issues.example"
+    const canonical = `https://${host}/browse/APP-9`
+    const alias = `https://${host}/jira/software/projects/APP/boards/1?selectedIssue=APP-9`
+    const followed: Subscription = {
+      ...subscription,
+      target: {
+        type: "forge_item",
+        workstreamId: workstream.id,
+        item: forgeItemRefOf(canonical, new Set([host]))!
+      }
+    }
+    const listing = yield* Deferred.make<void>()
+    const submitted: string[] = []
+    const client = yield* fakeCoordinator(log, {
+      ListIntegrations: () =>
+        Effect.gen(function* () {
+          yield* Deferred.await(listing)
+          return {
+            integrations: [
+              {
+                provider: "jira",
+                host,
+                login: "Engineer",
+                status: { type: "ok" },
+                lastPolledAt: null,
+                rateLimitRemaining: null
+              }
+            ],
+            hostsWithoutToken: []
+          }
+        }),
+      Subscribe: ({ target }) =>
+        Effect.sync(() => {
+          if (target.type === "forge_item") submitted.push(target.url)
+          return { subscription: followed, cursor: 1 }
+        })
+    })
+    client.start()
+    yield* until(() => client.subscriptionState.getSnapshot().status === "live")
+    const send = (url: string, idempotencyKey: string) =>
+      Effect.tryPromise(() =>
+        client.subscribe({
+          sessionId,
+          target: { type: "forge_item", workstreamId: workstream.id, url },
+          idempotencyKey
+        })
+      )
+    const beforeListing = yield* send(alias, "waiting").pipe(Effect.flip)
+    assert(beforeListing.cause instanceof FeedUnavailable)
+    assert.deepStrictEqual(submitted, [])
+    assert.deepStrictEqual(client.pending.getSnapshot(), [])
+    yield* Deferred.succeed(listing, undefined)
+    yield* until(() => client.integrations.getSnapshot().status === "ready")
+    const first = yield* Effect.forkChild(send(canonical, "first"))
+    yield* until(() => submitted.length === 1)
+    const second = yield* Effect.forkChild(send(alias, "second"))
+    yield* until(() => submitted.length === 2)
+    assert.deepStrictEqual(submitted, [canonical, alias])
+    assert.deepStrictEqual(
+      client.pending.getSnapshot().map(({ input }) => input.idempotencyKey),
+      ["second"]
+    )
+    log.append({ type: "subscription", subscription: followed })
+    assert.strictEqual((yield* Fiber.join(first)).confirmation, "confirmed")
+    assert.strictEqual((yield* Fiber.join(second)).confirmation, "confirmed")
+  })
+)
+
+it.effect(
+  "can follow Gitea after the first integrations listing recovers without opening a view",
+  () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      const url = "https://git.example/o/r/pulls/3"
+      const target = { type: "forge_item", workstreamId: workstream.id, url } as const
+      const followed: Subscription = {
+        ...subscription,
+        target: { type: "forge_item", workstreamId: workstream.id, item: forgeItemRefOf(url)! }
+      }
+      let reads = 0
+      const client = yield* fakeCoordinator(log, {
+        ListIntegrations: () =>
+          Effect.suspend(() =>
+            ++reads < 3
+              ? Effect.fail(new StoreError({ message: "Try again" }))
+              : Effect.succeed({ integrations: [], hostsWithoutToken: [] })
+          ),
+        Subscribe: ({ target: input }) =>
+          Effect.sync(() => {
+            assert.deepStrictEqual(input, target)
+            const cursor = log.append({ type: "subscription", subscription: followed })
+            return { subscription: followed, cursor }
+          })
+      })
+      const follow = () =>
+        Effect.tryPromise(() => client.subscribe({ sessionId, target, idempotencyKey: "follow" }))
+      client.start()
+      yield* until(
+        () =>
+          client.subscriptionState.getSnapshot().status === "live" &&
+          client.integrations.getSnapshot().status === "failed"
+      )
+      const waiting = yield* follow().pipe(Effect.flip)
+      assert(waiting.cause instanceof FeedUnavailable)
+
+      for (const [index, delay] of [1_000, 2_000].entries()) {
+        yield* until(
+          () => reads === index + 1 && client.integrations.getSnapshot().status === "failed"
+        )
+        yield* TestClock.adjust(delay - 1)
+        assert.strictEqual(reads, index + 1)
+        yield* TestClock.adjust(1)
+        yield* until(() => reads === index + 2)
+      }
+      yield* until(() => client.integrations.getSnapshot().status === "ready")
+      const result = yield* follow()
+      assert.deepStrictEqual(result, {
+        subscription: followed,
+        cursor: 1,
+        confirmation: "confirmed"
+      })
+    })
+)

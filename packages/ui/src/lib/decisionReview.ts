@@ -1,14 +1,9 @@
-import {
-  decisionFieldIssues,
-  type EntryRow,
-  type EventRow,
-  type DecisionWriteState
-} from "@kunkodo/client"
+import { decisionFieldIssues, type EntryRow, type DecisionWriteState } from "@kunkodo/client"
 import type {
-  DecisionEvent,
   DecisionReviewReason,
   Entry,
   EntryId,
+  EntrySession,
   Subscription,
   EventDelivery
 } from "@kunkodo/protocol"
@@ -36,6 +31,8 @@ export interface ReasonText {
   readonly source?: { readonly id: EntryId; readonly name: string }
   /** A check's own words on the decision. */
   readonly detail?: string
+  /** The turn the checker found upended an approved decision. */
+  readonly upendedBy?: EntrySession
 }
 
 /** Why a decision needs review, as the inbox and the workstream page say it (0010). */
@@ -71,8 +68,25 @@ export const reasonText = (
       return {
         text: "It was written in a turn that held an event from someone the forge does not vouch for."
       }
+    case "stale": {
+      const check = find(reason.checkId)
+      const verdict =
+        check?.body.type === "check"
+          ? check.body.stale?.find((candidate) => candidate.decisionId === decisionId)
+          : undefined
+      return {
+        text: "The checker found that a later turn upended it.",
+        source: { id: reason.checkId, name: "the check" },
+        ...(check?.body.type === "check" ? { upendedBy: check.body.checkedTurn } : {}),
+        ...(verdict === undefined ? {} : { detail: verdict.reason })
+      }
+    }
   }
 }
+
+/** A checker's stale verdict in words (0008); one this version does not know, by its name. */
+export const staleVerdictLabel = (verdict: string): string =>
+  verdict === "upended" ? "Upended" : verdict === "holds" ? "Still holds" : `Verdict: ${verdict}`
 
 /** A check's result for one decision, in words; one this version does not know, by its name. */
 export const checkResultLabel = (result: string): string =>
@@ -105,29 +119,6 @@ export const reviewPending = (
       write.input.entry.type === "review" &&
       write.input.entry.targets.includes(decisionId)
   )
-
-export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
-
-export const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
-  row.event.type === "decision_disputed" || row.event.type === "decision_superseded"
-
-export const isOutstanding = ({ delivery }: DecisionEventRow): boolean =>
-  delivery.type === "pending" || delivery.type === "undelivered"
-
-/**
- * What the decision shows of telling its agent: every event still
- * outstanding alongside each session's latest event.
- */
-export const decisionEventsShown = (
-  events: ReadonlyArray<DecisionEventRow>,
-  decisionId: EntryId
-): ReadonlyArray<DecisionEventRow> => {
-  const mine = events
-    .filter((row) => row.event.decisionId === decisionId)
-    .toSorted((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-  const latest = new Map(mine.map((row) => [row.sessionId, row]))
-  return mine.filter((row) => isOutstanding(row) || latest.get(row.sessionId) === row)
-}
 
 export function tellAgentOffer(
   decisions: readonly EntryRow[],
