@@ -50,6 +50,11 @@ export interface ForgeConnection {
   startRound(items: ReadonlyArray<ForgeItemRef>): Effect.Effect<void>
   /** The store kept the item's last reading. */
   kept(item: ForgeItemRef): Effect.Effect<void>
+  /**
+   * How many of the round's items it left for a later round, as a Jira site
+   * leaves the suspects past the round's turns: none at a forge.
+   */
+  readonly deferred: Effect.Effect<number>
 }
 
 /** Someone an answer names: their login, and their id where it gives one. */

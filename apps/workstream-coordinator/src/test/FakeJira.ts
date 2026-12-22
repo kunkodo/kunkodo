@@ -122,6 +122,13 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
   const state = {
     tenantInfoFails: false,
     assignableRefused: false,
+    /** Every so many assignable searches is refused with 429, if set. */
+    assignableLimitEvery: 0,
+    assignableAsked: 0,
+    /** The comment list refuses the token. */
+    commentsRefused: false,
+    /** Keys a search leaves out without an error, as an issue the token cannot see. */
+    hiddenKeys: new Set<string>(),
     /** A bulk changelog naming one of these issue ids answers 500. */
     failingChangelogIds: new Set<string>(),
     /** Requests refused with 429 and `Retry-After`, from the next on. */
@@ -185,6 +192,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
         if (issue === undefined) {
           return refused(400, `An issue with key '${key}' does not exist for field 'key'.`)
         }
+        if (state.hiddenKeys.has(key)) continue
         if (group.back !== undefined && issue.updatedAt < now - group.back * 60_000) continue
         found.push(issue)
       }
@@ -253,6 +261,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     if (method === "GET" && comments !== null) {
       const issue = issues.get(decodeURIComponent(comments[1]!))
       if (issue === undefined) return refused(404, "Issue does not exist")
+      if (state.commentsRefused) return refused(401, "Client must be authenticated")
       const startAt = state.commentsRepeat ? 0 : Number(url.searchParams.get("startAt") ?? "0")
       return ok({
         comments: issue.comments.slice(startAt, startAt + state.commentsPerPage).map(commentBody),
@@ -263,6 +272,17 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     }
     if (method === "GET" && path === "/rest/api/3/user/assignable/search") {
       if (state.assignableRefused) return refused(403, "You do not have permission")
+      state.assignableAsked += 1
+      if (
+        state.assignableLimitEvery > 0 &&
+        state.assignableAsked % state.assignableLimitEvery === 0
+      ) {
+        return {
+          status: 429,
+          headers: { "retry-after": String(state.retryAfter) },
+          body: { errorMessages: ["Rate limit exceeded."] }
+        }
+      }
       const accountId = url.searchParams.get("accountId") ?? ""
       const project = url.searchParams.get("project")
       if (project === null) return refused(400, "A project, issue key or issue id is required")

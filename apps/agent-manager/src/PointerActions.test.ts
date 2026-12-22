@@ -310,6 +310,13 @@ for (const driver of ["Claude", "Codex"]) {
     [
       "atlassian",
       "addOrEditJiraIssueComment",
+      { issueIdOrKey: jiraIssue, commentBody: "Shipped." },
+      { commentId: "10100", body: "Shipped. See https://test.atlassian.net/browse/ABC-99" },
+      "commented"
+    ],
+    [
+      "atlassian",
+      "addOrEditJiraIssueComment",
       { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12", commentBody: "Hi" },
       {
         id: "10101",
@@ -435,6 +442,20 @@ it.each([
     "mcp__atlassian__createJiraIssue",
     { cloudId: "https://alpha.atlassian.net" },
     { key: "ABC-12", self: "https://beta.atlassian.net/rest/api/3/issue/10001" },
+    "completed"
+  ],
+  // The request's issue address and the result's disagree.
+  [
+    "mcp__atlassian__addOrEditJiraIssueComment",
+    { issueIdOrKey: "https://test.atlassian.net/browse/ABC-12", commentBody: "Hi" },
+    { commentId: "10100", url: "https://test.atlassian.net/browse/ABC-99" },
+    "completed"
+  ],
+  // A same-site REST `self` of another issue.
+  [
+    "mcp__atlassian__addOrEditJiraIssueComment",
+    { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12" },
+    { id: "1", self: "https://test.atlassian.net/rest/api/3/issue/ABC-99/comment/1" },
     "completed"
   ],
   // An edit of a comment the call names is no new comment.

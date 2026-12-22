@@ -110,10 +110,18 @@ open:
   returned, fails otherwise (as Jira's 400 for a key it cannot find), each issue
   it was for becomes a suspect. Suspects are read alone, their own search and
   changelog, at most 16 a round, the oldest first, and one that fails again goes
-  behind the others, so every suspect is read in turn. A suspect that reads well
-  alone, found or unchanged, goes back to the batches; until then no batch names
-  it. A key Jira cannot find is a suspect like any other, and rejoins the
-  batches once it is found.
+  behind the others, so every suspect is read in turn. A suspect goes back to
+  the batches only once its whole reading is made, or it is found unchanged;
+  until then no batch names it. A key a successful search leaves out, and never
+  read, is a suspect too, as is a key Jira cannot find; each rejoins the batches
+  once it is read. A suspect left for a later round is not an unchanged one:
+  while any waits, the status is `failing`, "Catching up: N items at <host> that
+  failed before are read again a few each round", since the last round did not
+  read every item (no new status, so no client changes; the Integrations page
+  shows it as any reason).
+- **A limit, or another failure of the host's, met while reading the issues a
+  search found** keeps the readings already made; the issue it met and the rest
+  of the batch have it, and it ends the round through the meter.
 - **Pages are checked.** A search page that says more follow but names no next
   page, names the same page again, or repeats an issue fails the search as
   incomplete, so no issue it left out reads as unchanged and no issue's time
@@ -139,9 +147,11 @@ open:
   with no account id Jira hid them, and the event has no login. A person's
   account (`atlassian`) is vouched for when Jira's assignable search
   (`GET /rest/api/3/user/assignable/search?accountId=…&project=…`, the project's
-  key) returns it, asked once a round for each project and author, as GitHub's
-  collaborator check is. A check Jira refuses or that fails affirms nothing;
-  only a limit is the host's.
+  key) returns it. The answer is kept for an hour for each project and author,
+  across rounds, so that a round a limit cut short goes on from where it stopped
+  instead of asking the same authors again, while a role revoked is seen within
+  the hour. A check Jira refuses or that fails affirms nothing, and is kept as
+  such; only a limit is the host's.
 - **Limits** go through the host's one meter: a 429's `Retry-After`, and
   `X-RateLimit-Reset` read as a date as well as epoch seconds. A refusal for
   limits has one deadline, which both the error and the meter keep: the
@@ -167,15 +177,17 @@ open:
   `addOrEditJiraIssueComment`, the name Atlassian's supported tools give, and
   the older `addCommentToJiraIssue` give `commented`, under `atlassian`,
   `atlassian-mcp-server` and Claude's `claude_ai_Atlassian`. A call that names a
-  comment to edit (`commentId`) is no new comment, and no pointer. The issue is
-  the one an address field of the result names, or the key the result (created)
-  or the request (commented) gives at the site the request's `cloudId` names as
-  a host or address, or else its `self` address, once the result shows what was
-  made (an id, a key or a `self` address). A result with Jira's `errorMessages`
-  or `errors`, or an address at another site or of another issue than the
-  request's, a site's REST `self` included, gives no pointer; a gateway `self`
-  (`api.atlassian.com/ex/jira/<cloudId>`) names no site. The Agent Manager knows
-  only `*.atlassian.net`: a bare cloudId, or an added site, gives no pointer.
+  comment to edit (`commentId` in the request) is no new comment, and no
+  pointer. Every part of the call that names the issue is compared: the
+  request's `issueIdOrKey` (a key, an id or the issue's address) and `cloudId`,
+  the result's key (created), its addresses, and its `self` (a site's REST
+  address of the issue or one of its comments, by key or id; a gateway `self`,
+  `api.atlassian.com/ex/jira/<cloudId>`, names no site). Any two that disagree
+  on the site, the key or the id give no pointer; so does a result with Jira's
+  `errorMessages` or `errors`. The issue is the one site and key they agree on,
+  once the result shows something was made (an id, a key, a `commentId` or a
+  `self`) or names the issue's address. The Agent Manager knows only
+  `*.atlassian.net`: a bare cloudId, or an added site, gives no pointer.
 
 ## Options rejected
 
@@ -208,6 +220,11 @@ open:
 - **Reading a suspect's issue without the status's actor when its changelog
   fails.** The state change would be kept as nobody's, and never attributed once
   the actor could be read.
+- **Trust asked again each round,** as a forge's collaborator check is. A batch
+  with more authors than a limit allows would ask the same ones every round, and
+  never be read whole.
+- **A new status for catching up.** `failing` with a reason already says that
+  the last round did not read every item, and an older client shows it.
 - **Identifying a kept item by the sites known now.** A Gitea's item at a host
   later added as a site would be read, and polled, as another site's issue.
 - **Taking a search's last page from `isLast` alone, or a comment page as it

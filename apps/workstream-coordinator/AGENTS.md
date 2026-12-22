@@ -123,17 +123,18 @@ both groups. An authenticated client can ask the process to stop with
   (`updated >= "-Nm"`); one not returned is unchanged (`readItem` answers none).
   A batch is searched once a round; the issues of one whose search or changelog
   fails but for the host are suspects, read alone 16 a round, the oldest first,
-  and no batch names them until one reads well alone. Pages that contradict
-  themselves fail the search, and no issue's time moves on. Open or closed is
-  the status's category (`done` is closed), with the status's name kept in the
-  metadata and on `forge_state_changed`; who set the status is from the bulk
-  changelog. Trust: the token's account is the engineer; a person's account
-  (`atlassian`) that Jira's assignable search finds in the project, asked once a
-  round for each project and author, is vouched; anyone else, or any author when
-  the check is refused or fails, unvouched. A round's reason is a limit, else
-  the host's trouble, else the first item's. Unit tests use
-  `src/test/FakeJira.ts`, and `pnpm test:e2e` runs the built Coordinator against
-  it on a loopback listener.
+  and no batch names them until one's whole reading is made; while any wait, the
+  status says it is catching up. A limit met reading a search's issues keeps the
+  readings already made. Pages that contradict themselves fail the search, and
+  no issue's time moves on. Open or closed is the status's category (`done` is
+  closed), with the status's name kept in the metadata and on
+  `forge_state_changed`; who set the status is from the bulk changelog. Trust:
+  the token's account is the engineer; a person's account (`atlassian`) that
+  Jira's assignable search finds in the project, its answer kept an hour for
+  each project and author, is vouched; anyone else, or any author when the check
+  is refused or fails, unvouched. A round's reason is a limit, else the host's
+  trouble, else the first item's. Unit tests use `src/test/FakeJira.ts`, and
+  `pnpm test:e2e` runs the built Coordinator against it on a loopback listener.
 - **What is polled is kept with the write** (migration `0005_entry_indexes`).
   The forge items a decision or a pointer links go into `linked_items`, and the
   decisions a later one supersedes into `superseded_decisions`, in the entry's

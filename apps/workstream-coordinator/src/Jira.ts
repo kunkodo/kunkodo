@@ -319,7 +319,7 @@ export const jiraWhoAmI = Effect.fnUntraced(function* (
 type Found =
   | { readonly type: "reading"; readonly reading: ItemReading; readonly searchedAt: number }
   | { readonly type: "unchanged" }
-  | { readonly type: "failed"; readonly failure: ForgeRequestFailed }
+  | { readonly type: "failed"; readonly failure: ForgeFailure }
 
 /** An issue key, as the item names it. */
 const keyOf = (item: ForgeItemRef) => `${item.forge.repo}-${item.forge.number ?? 0}`
@@ -331,6 +331,13 @@ const minute = 60_000
  * changelog: the oldest first, so that every suspect is read in turn.
  */
 export const maxAlone = 16
+
+/**
+ * How long an author's assignability is kept, across rounds: a round cut
+ * short by a limit goes on from where it stopped, and a role revoked is seen
+ * within it.
+ */
+export const trustLifetime = 3_600_000
 
 /** A failure of the host's, not of an item's: it ends the round. */
 const hostWide = (failure: ForgeFailure) =>
@@ -373,7 +380,9 @@ export const connectJira = (
   let round: ReadonlyArray<ForgeItemRef> = []
   const searched = new Set<string>()
   const results = new Map<string, Found>()
-  const assignable = new Map<string, boolean>()
+  const assignable = new Map<string, { readonly answer: boolean; readonly at: number }>()
+  /** Suspects not read this round, for want of a turn. */
+  let deferred = 0
   /**
    * Issues of a batch that failed but for the host, oldest first: each is
    * read alone, never in a batch, until it reads well (evidence-pointers-jira
@@ -390,13 +399,14 @@ export const connectJira = (
 
   /**
    * Whether the account can be assigned issues in the project, by Jira's
-   * assignable search, which an ordinary token may ask (0014), once a round
-   * for each project and account. A check Jira refuses, or that fails, affirms
+   * assignable search, which an ordinary token may ask (0014), kept for
+   * `trustLifetime` for each project and account. A check Jira refuses, or that fails, affirms
    * nothing; only a limit is the host's.
    */
   const assignableIn = Effect.fnUntraced(function* (project: string, accountId: string) {
+    const now = yield* Clock.currentTimeMillis
     const cached = assignable.get(`${project} ${accountId}`)
-    if (cached !== undefined) return cached
+    if (cached !== undefined && now - cached.at < trustLifetime) return cached.answer
     const query = new URLSearchParams({ accountId, project })
     const answer = yield* requests
       .getJson(
@@ -408,7 +418,7 @@ export const connectJira = (
         Effect.map((users) => users.some((user) => user.accountId === accountId)),
         Effect.catchTag("ForgeRequestFailed", () => Effect.succeed(false))
       )
-    assignable.set(`${project} ${accountId}`, answer)
+    assignable.set(`${project} ${accountId}`, { answer, at: now })
     return answer
   })
 
@@ -682,22 +692,33 @@ export const connectJira = (
         )
       )
       const returned = new Set<string>()
+      // A failure of the host's while reading the issues found: the readings
+      // made before it are kept, and it is the rest's, ending the round.
+      let halted: ForgeFailure | undefined
       for (const { item, issue } of found) {
         returned.add(item.url)
+        if (halted !== undefined) {
+          results.set(item.url, { type: "failed", failure: halted })
+          continue
+        }
         if ("failure" in setters) {
           suspect(item.url)
           results.set(item.url, { type: "failed", failure: setters.failure })
           continue
         }
-        suspects.delete(item.url)
         const result = yield* readingOf(item, issue, setters.byIssue.get(issue.id)).pipe(
           Effect.map((reading): Found => ({ type: "reading", reading, searchedAt })),
           Effect.catchTag("ForgeRequestFailed", (failure) =>
-            hostWide(failure)
-              ? Effect.fail(failure)
-              : Effect.succeed<Found>({ type: "failed", failure })
+            Effect.succeed<Found>({ type: "failed", failure })
+          ),
+          Effect.catchTag("ForgeRateLimited", (failure) =>
+            Effect.succeed<Found>({ type: "failed", failure })
           )
         )
+        if (result.type === "failed" && hostWide(result.failure)) halted = result.failure
+        // A suspect is one no more once its whole reading is made.
+        if (result.type === "reading") suspects.delete(item.url)
+        else if (suspects.has(item.url) && halted === undefined) suspect(item.url)
         results.set(item.url, result)
       }
       for (const item of batch) {
@@ -708,8 +729,9 @@ export const connectJira = (
           suspects.delete(item.url)
           results.set(item.url, { type: "unchanged" })
         } else {
-          // Not found: a suspect stays one, behind the others.
-          if (suspects.has(item.url)) suspect(item.url)
+          // Never read, and not found: a suspect, behind the others, read
+          // alone from now on.
+          suspect(item.url)
           results.set(item.url, { type: "failed", failure: notFound(item) })
         }
       }
@@ -722,7 +744,10 @@ export const connectJira = (
     if (!results.has(item.url)) {
       if (suspects.has(item.url)) {
         // A suspect is read alone, in its turn; until then it is not read.
-        if (!turns.has(item.url)) return undefined
+        if (!turns.has(item.url)) {
+          deferred += 1
+          return undefined
+        }
         yield* search([item])
       } else {
         // This one and the next of the round not yet searched, but suspects.
@@ -742,13 +767,17 @@ export const connectJira = (
 
   return {
     readItem,
+    deferred: Effect.sync(() => deferred),
     startRound: (items) =>
-      Effect.sync(() => {
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        for (const [who, { at }] of assignable) {
+          if (now - at >= trustLifetime) assignable.delete(who)
+        }
         round = items.filter((item) => item.forge.number !== undefined)
         searched.clear()
         results.clear()
         handed.clear()
-        assignable.clear()
+        deferred = 0
         const polled = new Set(items.map((item) => item.url))
         for (const url of since.keys()) if (!polled.has(url)) since.delete(url)
         for (const url of suspects) if (!polled.has(url)) suspects.delete(url)

@@ -303,6 +303,7 @@ export const connectGitHub = (
         Effect.sync(() => requests.forgetAllBut(new Set(items.map((item) => item.url)))),
         trust.startRound
       ),
-    kept: () => Effect.void
+    kept: () => Effect.void,
+    deferred: Effect.succeed(0)
   }
 }

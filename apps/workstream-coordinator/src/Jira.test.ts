@@ -763,6 +763,127 @@ describe("Jira", () => {
       })
     )
 
+    it.effect(
+      "keeps each author's trust across rounds, so a round cut short by a limit goes on",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* harness()
+          const now = yield* Clock.currentTimeMillis
+          const commenters = Array.from({ length: 40 }, (_, n) => ({
+            accountId: `557058:c${n}`,
+            displayName: `C${n}`,
+            accountType: "atlassian"
+          }))
+          h.jira.setIssue(issue("OPS-1"))
+          h.jira.setIssue(
+            issue("OPS-2", {
+              comments: commenters.map((who, n) => ({
+                id: String(n + 1),
+                author: who,
+                text: `${n}`,
+                createdAt: now
+              }))
+            })
+          )
+          h.jira.state.assignableLimitEvery = 26
+          yield* following(h, browse(site, "OPS-1"), browse(site, "OPS-2"))
+          yield* setToken(h)
+          const first = yield* roundEnded(h)
+          assert.strictEqual(first.status.type, "rate_limited")
+          // The reading made before the limit is kept.
+          assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-1")))
+          for (let round = 0; round < 3; round++) {
+            if ((yield* h.events.readForgeItem(browse(site, "OPS-2"))) !== null) break
+            yield* anotherRound(h)
+          }
+          assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-2")))
+          // Each author asked once, but for the two the limit refused.
+          assert.isAtMost(h.jira.state.assignableAsked, commenters.length + 2)
+        })
+    )
+
+    it.effect("says it is catching up while suspects wait their turn", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const keysOf = Array.from({ length: maxAlone + 4 }, (_, n) => `OPS-${n + 1}`)
+        for (const issueKey of keysOf) {
+          h.jira.setIssue(issue(issueKey))
+          h.jira.state.failingKeys.set(issueKey, 500)
+        }
+        yield* following(h, ...keysOf.map((issueKey) => browse(site, issueKey)))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        h.jira.state.failingKeys.clear()
+        const catching = yield* anotherRound(h)
+        assert.deepStrictEqual(catching.status, {
+          type: "failing",
+          reason: `Catching up: 4 items at ${site} that failed before are read again a few each round`
+        })
+        const caught = yield* anotherRound(h)
+        assert.deepStrictEqual(caught.status, { type: "ok" })
+      })
+    )
+
+    it.effect("keeps a suspect one until its whole reading is made", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const now = yield* Clock.currentTimeMillis
+        h.jira.setIssue(
+          issue("OPS-1", {
+            comments: [1, 2, 3].map((n) => ({
+              id: String(n),
+              author: ada,
+              text: `${n}`,
+              createdAt: now
+            }))
+          })
+        )
+        h.jira.state.failingKeys.set("OPS-1", 500)
+        const { sessionId, workstreamId } = yield* following(h, browse(site, "OPS-1"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        // Alone, its search answers, and its comments refuse the token.
+        h.jira.state.failingKeys.clear()
+        h.jira.state.commentsRefused = true
+        yield* anotherRound(h)
+        h.jira.state.commentsRefused = false
+        h.jira.setIssue(issue("OPS-2"))
+        yield* h.events.subscribe(
+          { scope: { client: true }, key: key() },
+          {
+            sessionId,
+            target: { type: "forge_item", workstreamId, url: browse(site, "OPS-2") },
+            createdBy: engineer
+          }
+        )
+        const from = h.jira.asked.length
+        yield* anotherRound(h)
+        // Still alone, never in the new issue's batch.
+        assert.sameMembers(searches(h.jira, from), ['(key in ("OPS-1"))', '(key in ("OPS-2"))'])
+        assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-1")))
+      })
+    )
+
+    it.effect("reads alone a never-read key that a successful search left out", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-1"))
+        h.jira.setIssue(issue("HID-2"))
+        h.jira.state.hiddenKeys.add("HID-2")
+        h.jira.setIssue(issue("OPS-3"))
+        yield* following(h, browse(site, "OPS-1"), browse(site, "HID-2"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        h.jira.state.hiddenKeys.clear()
+        const from = h.jira.asked.length
+        yield* anotherRound(h)
+        const sent = searches(h.jira, from)
+        assert.include(sent, '(key in ("HID-2"))')
+        assert.isTrue(sent.every((jql) => jql === '(key in ("HID-2"))' || !jql.includes("HID-2")))
+        assert.isNotNull(yield* h.events.readForgeItem(browse(site, "HID-2")))
+      })
+    )
+
     it.effect("reads an issue's http: and https: addresses as one", () =>
       Effect.gen(function* () {
         const h = yield* harness()

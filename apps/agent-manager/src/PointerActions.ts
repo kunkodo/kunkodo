@@ -572,17 +572,61 @@ const jiraFailed = (record: Schema.JsonObject | undefined) => {
   )
 }
 
+/** What one part of a call or its result says of the issue: its site, key or id. */
+interface IssueClaim {
+  readonly site?: string
+  readonly key?: string
+  readonly id?: string
+}
+
+/**
+ * The issue an address names: a Jira issue's browse address, a site's REST
+ * address of an issue (or of one of its comments), or the gateway's, which
+ * names no site. Undefined when it names no Jira issue; null when it names
+ * something else at a forge, which contradicts the call.
+ */
+const claimOfAddress = (address: string): IssueClaim | null | undefined => {
+  if (!URL.canParse(address)) return undefined
+  const item = forgeItemRefOf(address)
+  if (item !== undefined) {
+    if (item.forge.provider !== "jira") return null
+    return { site: new URL(item.url).host, key: `${item.forge.repo}-${item.forge.number}` }
+  }
+  const url = new URL(address)
+  const rest = /^(?:\/ex\/jira\/[^/]+)?\/rest\/api\/[23]\/issue\/([^/]+)/.exec(url.pathname)
+  if (rest === null) return undefined
+  const host = url.host.toLowerCase()
+  const site = host === "api.atlassian.com" ? undefined : siteOf(host)
+  if (host !== "api.atlassian.com" && site === undefined) return null
+  const ref = decodeURIComponent(rest[1]!)
+  const key = jiraKey(ref)
+  return {
+    ...(site === undefined ? {} : { site }),
+    ...(key !== undefined ? { key } : /^\d+$/.test(ref) ? { id: ref } : {})
+  }
+}
+
+/** The issue a request names in `issueIdOrKey`: a key, an id, or an address. */
+const claimOfRequest = (value: unknown): IssueClaim | null | undefined => {
+  if (typeof value !== "string" || value.trim() === "") return undefined
+  const text = value.trim()
+  const key = jiraKey(text)
+  if (key !== undefined) return { key }
+  if (/^\d+$/.test(text)) return { id: text }
+  return claimOfAddress(text) ?? null
+}
+
 /**
  * A Jira issue opened or commented on through Atlassian's MCP server
- * (evidence-pointers-jira 0013): the issue the result's address names, as
- * `LinkRecognition` reads it, or the key the result (created) or the request
- * (commented) gives at the site the request's `cloudId` names, or its `self`
- * address. Nothing when the result reports a failure, when an address in it,
- * a site's REST `self` included, names another site or issue, when the call
- * edits a comment it names, or when the result shows no sign of what was
- * made: an id, a key or a `self` address. A gateway `self`
- * (`api.atlassian.com/ex/jira/<cloudId>`) names no site. Only an atlassian.net site: the sites the engineer added
- * are the Coordinator's.
+ * (evidence-pointers-jira 0013). Every part of the call and its result that
+ * names the issue is compared: the request's `issueIdOrKey` (a key, an id or
+ * an address) and `cloudId`, the result's key, its addresses and its `self`
+ * addresses (a site's REST address, or the gateway's, which names no site).
+ * Any two that disagree on the site, the key or the id give nothing; so does
+ * a result that reports a failure, a call that edits a comment it names, and
+ * a result that shows nothing was made (no id, key, `commentId` or `self`)
+ * and names no issue address. Only an atlassian.net site: the sites the
+ * engineer added are the Coordinator's.
  */
 function atlassianActions(tool: string, input: Schema.JsonObject, output: string) {
   const action = atlassianTools.get(tool)
@@ -592,47 +636,44 @@ function atlassianActions(tool: string, input: Schema.JsonObject, output: string
   const response = json.value
   const result = object(response.result) ? response.result : response
   if (jiraFailed(response) || jiraFailed(result)) return []
-  const made =
-    typeof result.id === "string" ||
-    typeof result.id === "number" ||
-    typeof result.key === "string" ||
-    typeof result.self === "string"
-  const key = action === "commented" ? jiraKey(input.issueIdOrKey) : jiraKey(result.key)
+  const made = ["id", "key", "self", "commentId"].some(
+    (field) => typeof result[field] === "string" || typeof result[field] === "number"
+  )
+  const claims: Array<IssueClaim> = []
   const asked = siteOf(input.cloudId)
-  // A `self` address names a site too, unless it is the gateway's.
-  const selves = new Set<string>()
-  for (const record of new Set([result, response])) {
-    const self = record.self
-    if (typeof self !== "string" || !URL.canParse(self)) continue
-    const host = new URL(self).host.toLowerCase()
-    if (host === "api.atlassian.com") continue
-    const selfSite = siteOf(host)
-    if (selfSite === undefined) return []
-    selves.add(selfSite)
+  if (asked !== undefined) claims.push({ site: asked })
+  if (action === "commented") {
+    const requested = claimOfRequest(input.issueIdOrKey)
+    if (requested === null) return []
+    if (requested !== undefined) claims.push(requested)
   }
-  if (selves.size > 1 || (asked !== undefined && selves.size === 1 && !selves.has(asked))) return []
-  const site = asked ?? [...selves][0]
-  const named: Array<Item> = []
+  let addressed = false
   for (const record of new Set([result, response])) {
-    for (const field of ["url", "webUrl", "browseUrl", "htmlUrl", "html_url"]) {
+    if (action === "issue_opened" && record.key !== undefined) {
+      const key = jiraKey(record.key)
+      if (key === undefined) return []
+      claims.push({ key })
+    }
+    for (const field of ["url", "webUrl", "browseUrl", "htmlUrl", "html_url", "self"]) {
       const target = record[field]
       if (typeof target !== "string") continue
-      const item = forgeItemRefOf(target)
-      if (item === undefined) continue
-      const host = new URL(item.url).host
-      // An address that contradicts the call: another site, or another issue.
-      if (
-        item.forge.provider !== "jira" ||
-        (site !== undefined && host !== site) ||
-        (key !== undefined && `${item.forge.repo}-${item.forge.number}` !== key)
-      )
-        return []
-      named.push(item)
+      const claim = claimOfAddress(target)
+      if (claim === null) return []
+      if (claim === undefined) continue
+      if (field !== "self" && claim.key !== undefined) addressed = true
+      claims.push(claim)
     }
   }
-  const printed = singleItem(named)
-  if (printed !== undefined) return [{ action, item: printed }]
-  if (named.length > 0 || !made || site === undefined || key === undefined) return []
+  const one = (part: keyof IssueClaim) => {
+    const values = new Set(
+      claims.flatMap((claim) => (claim[part] === undefined ? [] : [claim[part]]))
+    )
+    return values.size > 1 ? null : [...values][0]
+  }
+  const site = one("site")
+  const key = one("key")
+  if (site === null || key === null || one("id") === null) return []
+  if (site === undefined || key === undefined || (!made && !addressed)) return []
   const item = forgeItemRefOf(`https://${site}/browse/${key}`)
   return item === undefined ? [] : [{ action, item }]
 }

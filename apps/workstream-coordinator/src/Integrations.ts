@@ -321,12 +321,19 @@ export class Integrations extends Context.Service<
         // What the forge asks, whatever the outcome.
         wait = Math.max(wait, interval, meter.leastWait(now))
         const blocked = meter.blockedUntil(now)
+        // Items left for a later round: not every item was read, so not ok.
+        const behind = yield* connection.deferred
         state.status =
           trouble instanceof ForgeRateLimited || blocked !== undefined
             ? { type: "rate_limited", until: now + wait }
             : trouble !== undefined
               ? { type: "failing", reason: trouble.reason }
-              : { type: "ok" }
+              : behind > 0
+                ? {
+                    type: "failing",
+                    reason: `Catching up: ${behind} ${behind === 1 ? "item" : "items"} at ${key.host} that failed before ${behind === 1 ? "is" : "are"} read again a few each round`
+                  }
+                : { type: "ok" }
         return wait
       })
 
