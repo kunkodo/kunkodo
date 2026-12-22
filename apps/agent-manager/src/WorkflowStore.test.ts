@@ -10,7 +10,7 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Layer, Option, Stream } from "effect"
 import { SqlClient } from "effect/sql"
-import { WorkflowStore } from "./WorkflowStore.ts"
+import { shownRun, WorkflowStore } from "./WorkflowStore.ts"
 import { seedProject, TestStores } from "./test/TestStores.ts"
 
 const TestLive = WorkflowStore.layer.pipe(Layer.provideMerge(TestStores))
@@ -76,22 +76,43 @@ const step = (runId: WorkflowRunId, iteration: number) => ({
   iteration
 })
 
-it.effect(
-  "pages every run newest first with its steps, going on with a run that fills a page",
-  () =>
+const answer = (character: string, length: number) => ({
+  ended: "completed" as const,
+  decisions: [],
+  lastMessage: character.repeat(Math.floor(length / character.length))
+})
+const maxPage = 1_000_000
+const blank = {
+  state: "running",
+  currentStep: null,
+  createdAt: 0,
+  endedAt: null,
+  reason: null
+} as const
+const ended = { type: "agent", state: "completed", sessionId: null, startedAt: 0, endedAt: 0 }
+
+for (const [what, character] of [
+  ["ASCII", "x"],
+  ["supplementary characters", "😀"]
+] as const)
+  it.effect(`pages every run newest first with its steps, within a page's limit in ${what}`, () =>
     Effect.gen(function* () {
       const store = yield* WorkflowStore
       const run = yield* context
       for (let n = 1; n <= 102; n++) yield* store.reserve({ ...run, runId: id(n) }, definition)
       const { startStep, endStep } = store.projection
-      // More than a page of text: 60 answers of the longest there are.
+      // Of answers this long, 50 would fill a page to its last characters, with
+      // no room for the JSON around them.
+      const listed = [
+        shownRun({ ...run, ...blank, runId: id(102), state: "starting" }),
+        shownRun({ ...run, ...blank, runId: id(101), currentStep: step(id(101), 59) })
+      ]
+      const empty = { ...step(id(101), 10), ...ended, result: answer(character, 0) }
+      const length =
+        Math.floor((maxPage - JSON.stringify(listed).length) / 50) - JSON.stringify(empty).length
       for (let iteration = 0; iteration < 60; iteration++) {
         yield* startStep(step(id(101), iteration), "agent")
-        yield* endStep(step(id(101), iteration), {
-          ended: "completed",
-          decisions: [],
-          lastMessage: "x".repeat(20_000)
-        })
+        yield* endStep(step(id(101), iteration), answer(character, length))
       }
       yield* startStep(step(id(1), 0), "agent")
 
@@ -103,18 +124,21 @@ it.effect(
         after = page.next
       } while (after !== null)
       assert.deepStrictEqual(
-        pages.map(({ runs }) => [
-          runs.length,
-          runs[0]?.run.runId,
-          runs.at(-1)?.run.runId,
-          JSON.stringify(runs).length < 1_010_000
-        ]),
+        pages.map(({ runs }) => [runs.length, runs[0]?.run.runId, runs.at(-1)?.run.runId]),
         [
-          [2, id(102), id(101), true],
-          [100, id(101), id(2), true],
-          [1, id(1), id(1), true]
+          [2, id(102), id(101)],
+          [100, id(101), id(2)],
+          [1, id(1), id(1)]
         ]
       )
+      // As they are sent, with the longest store id there is.
+      const sent = pages.map(
+        ({ runs, cursor, next }) =>
+          JSON.stringify({ runs, position: { storeId: "s".repeat(100), cursor }, next }).length
+      )
+      assert.isAtMost(Math.max(...sent), maxPage)
+      // The first has all that fits: the next answer would have passed it.
+      assert.isAbove(sent[0]! + length, maxPage - 500)
       const steps = pages.flatMap(({ runs }) => runs.flatMap((found) => found.steps))
       assert.deepStrictEqual(
         steps.map(({ runId, iteration }) => [runId, iteration]),
@@ -129,4 +153,4 @@ it.effect(
       const answered = yield* store.answer(id(1))
       assert.deepStrictEqual([answered.run.currentStep, answered.cursor], [step(id(1), 0), cursor])
     }).pipe(Effect.provide(TestLive))
-)
+  )

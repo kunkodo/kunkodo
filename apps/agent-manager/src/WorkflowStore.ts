@@ -54,10 +54,15 @@ const StepRow = Schema.Struct({ value: StepJson, wait: Schema.NullOr(WaitJson) }
 const maxShownText = 2048
 const pageRows = 100
 /**
- * The most characters of JSON in one page of runs, well past a run's or a
- * step's own bound, so that every page holds at least one of each it has.
+ * The most characters of JSON in one page of runs, in UTF-16 units: well past a
+ * run's or a step's own bound, so that every page holds at least one of each it
+ * has.
  */
 const maxRunPage = 1_000_000
+/** What a page has around its runs: its position, whose store id has at most 100, and `next`. */
+const pageFrame = 300
+/** What it adds to its list, with the comma. */
+const sizeIn = (value: unknown) => JSON.stringify(value).length + 1
 const shorten = (value: unknown): unknown => {
   if (typeof value === "string")
     return (
@@ -92,9 +97,9 @@ const make = Effect.gen(function* () {
   })
   const readSteps = SqlSchema.findAll({
     Request: Schema.Struct({ runId: WorkflowRunId, afterCursor: Schema.Natural }),
-    Result: Schema.Struct({ cursor: Schema.Natural, size: Schema.Natural, value: StepJson }),
+    Result: Schema.Struct({ cursor: Schema.Natural, value: StepJson }),
     execute: ({ runId, afterCursor }) => sql`
-      SELECT rowid AS cursor, length(value) AS size, value FROM workflow_steps
+      SELECT rowid AS cursor, value FROM workflow_steps
       WHERE run_id = ${runId} AND rowid > ${afterCursor} ORDER BY rowid LIMIT ${pageRows}
     `
   })
@@ -379,18 +384,18 @@ const make = Effect.gen(function* () {
       const cursor = yield* headCursor
       const rows = yield* runPage(after)
       const runs: Array<WorkflowRunPage["runs"][number]> = []
-      let left = maxRunPage
+      let left = maxRunPage - pageFrame
       for (const row of rows) {
         const run = shownRun(row.value)
         let step = row.cursor === after?.run ? after.step : 0
-        left -= JSON.stringify(run).length
+        left -= sizeIn({ run, steps: [] })
         if (left < 0 && runs.length > 0) return { runs, cursor, next: { run: row.cursor, step } }
         const steps: Array<WorkflowStepRunWrite> = []
         runs.push({ run, steps })
         while (true) {
           const found = yield* readSteps({ runId: row.value.runId, afterCursor: step })
-          for (const { cursor: at, size, value } of found) {
-            left -= size
+          for (const { cursor: at, value } of found) {
+            left -= sizeIn(value)
             if (left < 0) return { runs, cursor, next: { run: row.cursor, step } }
             steps.push(value)
             step = at
