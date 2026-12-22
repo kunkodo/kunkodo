@@ -4,6 +4,7 @@ import {
   CheckEntryInput,
   type CheckerWriteForbidden,
   type CheckerSubscriptionForbidden,
+  type ForgeItemNotRecognised,
   type SessionClosed,
   type SubscriptionNotFound,
   type IdempotencyKeyReused,
@@ -90,7 +91,8 @@ const workstreamId = WorkstreamId.annotate({
 
 /**
  * A link as an agent gives it: its kind may be left to recognition, so a
- * GitHub or Gitea pull request, issue or commit address becomes that item.
+ * GitHub or Gitea pull request, issue or commit address, or a Jira issue's at
+ * `*.atlassian.net`, becomes that item.
  * The Coordinator reads the item's repository and number or sha from the
  * address (workstream-coordinator-core 0026).
  */
@@ -108,7 +110,7 @@ const ToolLinks = Schema.Array(
     kind: Schema.optionalKey(
       KnownLinkKind.annotate({
         description:
-          "Optional. url: a web page. path: a path in a repository. workstream or entry: a Kunkodo id as the target. pull-request, issue or commit: an item at a forge, by its address. Left out, it is recognised from the target: a GitHub or Gitea pull request, issue or commit address is that item, another http(s) address a url, anything else a path. Give workstream or entry yourself: an id alone is not recognised."
+          "Optional. url: a web page. path: a path in a repository. workstream or entry: a Kunkodo id as the target. pull-request, issue or commit: an item at a forge, by its address. Left out, it is recognised from the target: a GitHub or Gitea pull request, issue or commit address, or a Jira issue at an atlassian.net site, is that item, another http(s) address a url, anything else a path. For a Jira issue at another site the engineer added, give issue yourself. Give workstream or entry yourself: an id alone is not recognised."
       })
     )
   })
@@ -356,11 +358,11 @@ const WriteCheck = Tool.make("write_check", {
 const Subscribe = Tool.make("subscribe", {
   ...common(),
   description:
-    "Follow a decision or a GitHub or Gitea item in this session's workstream. Kunkodo sends its changes to this session as events.",
+    "Follow a decision, a GitHub or Gitea item, or a Jira issue in this session's workstream. Kunkodo sends its changes to this session as events.",
   parameters: Schema.Struct({
     target: SubscriptionTargetInput.annotate({
       description:
-        "A decision by id, or a GitHub or Gitea pull request, issue or commit by URL. Include this session's workstream id."
+        "A decision by id, a GitHub or Gitea pull request, issue or commit by URL, or a Jira issue by URL. Include this session's workstream id."
     }),
     idempotencyKey: AgentKey.annotate({
       description:
@@ -477,6 +479,7 @@ type ToolFailure =
   | CoordinatorConnectionError
   | CheckerWriteForbidden
   | CheckerSubscriptionForbidden
+  | ForgeItemNotRecognised
   | SessionClosed
   | SubscriptionNotFound
   | SessionNotChecker
@@ -546,6 +549,10 @@ const explain =
         )
       case "CheckerSubscriptionForbidden":
         return told("Checker sessions have no subscriptions.")
+      case "ForgeItemNotRecognised":
+        return told(
+          `${error.url} is not an item Kunkodo reads: a Jira issue there needs the engineer to add its site on the Integrations page.`
+        )
       case "SessionClosed":
         return told("This session is closed and cannot follow an item.")
       case "SubscriptionNotFound":

@@ -87,6 +87,19 @@ describe("An event's element", () => {
       eventPrompt({ ...base, type: "forge_state_changed", state: "merged" }),
       "\n\nmerged\n\n"
     )
+    const jira = forgeItemRefOf("https://team.atlassian.net/browse/OPS-1")
+    assert(jira !== undefined)
+    assert.strictEqual(
+      eventPrompt({
+        ...base,
+        item: jira,
+        author: { provider: "jira", login: "Lead", trust: "vouched" },
+        type: "forge_state_changed",
+        state: "open",
+        status: "In Review"
+      }),
+      `<kunkodo-event kind="forge_state_changed" workstream="${workstreamId}" item="${jira.url}" author="Lead" author-trust="vouched" status="In Review">\n\nopen\n\n</kunkodo-event>`
+    )
     const headSha = "a".repeat(40)
     assert.include(
       eventPrompt({ ...base, type: "forge_commits_pushed", headSha }),

@@ -2,7 +2,9 @@ import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
 import {
   forgeItemOf,
+  isForgeLinkKind,
   isWebAddress,
+  type JiraSites,
   knownLinkKinds,
   legacyLinkKind,
   maxForgeRepoLength,
@@ -65,14 +67,18 @@ export const LinkKind = openEnum(knownLinkKinds).check(
 )
 export type LinkKind = typeof LinkKind.Type
 
-/** Open: a later version may recognise another forge. */
-export const ForgeProvider = openEnum(["github", "gitea"])
+/**
+ * GitHub, a Gitea, or a Jira site (evidence-pointers-jira 0005). Open: a
+ * later version may recognise another forge.
+ */
+export const ForgeProvider = openEnum(["github", "gitea", "jira"])
 
 /**
  * The item at a forge that a link names, as read from its address: the
  * repository as `owner/name`, and the number of a pull request or issue, or
- * the sha of a commit. Never set by a client: the Coordinator reads it from
- * the target (`LinkInput`).
+ * the sha of a commit; for a Jira issue, its project's key and its number.
+ * Never set by a client: the Coordinator reads it from the target
+ * (`LinkInput`, and `recogniseLinksAt` with the Jira sites it knows).
  */
 export const ForgeItem = Schema.Struct({
   provider: ForgeProvider,
@@ -187,6 +193,22 @@ export const makeLink = (input: {
     ...(forge === undefined ? {} : { forge })
   }
 }
+
+/**
+ * The links as the Coordinator keeps them at a write: each of a forge kind
+ * that `LinkInput` found no item for, read again with the Jira sites the
+ * engineer added (evidence-pointers-jira 0013). A kind given is kept, as
+ * `LinkInput` keeps it: a `url` at a site stays a `url`.
+ */
+export const recogniseLinksAt = <L extends Link>(
+  links: ReadonlyArray<L>,
+  sites: JiraSites
+): ReadonlyArray<L> =>
+  links.map((link) => {
+    if (link.forge !== undefined || !isForgeLinkKind(link.kind)) return link
+    const forge = forgeItemOf(link.kind, link.target, sites)
+    return forge === undefined ? link : { ...link, forge }
+  })
 
 /** What a client may set a workstream's stage to. */
 export const KnownWorkstreamStage = Schema.Literals(["backlog", "active", "done"])

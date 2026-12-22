@@ -88,6 +88,15 @@ Recorded as the epic goes, for the operator's review at the end:
   actions. The delivery worker binds the attachment in turn order and retries
   each session alone (migration 0016): 0012.
 
+- **Jira in the Coordinator.** An issue as a forge item of today's shape, its
+  project's key and number at `/browse/KEY-N`; added sites the hosts of Jira
+  tokens, recognised by the Coordinator at each write and never retroactively; a
+  host one provider's; the cloudId from `tenant_info` or given; one search per
+  100 keys, each issue updated since its kept reading's search, in relative
+  minutes; status changes by name through `forge_state_changed`; the response
+  cache dropping items no longer polled; Atlassian MCP pointers at atlassian.net
+  only: 0013.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; decision-review's "Snapshots
@@ -155,6 +164,19 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   untold. It holds no other check (0010).
 - **A notice given twice.** A prompt the agent took but did not confirm in time
   leaves its stale notice for the next prompt as well (0011).
+- **A moved Jira issue.** Its old key still finds it, but the search answers
+  with the new key, which Kunkodo does not match: the item reads as unchanged
+  until it is linked by its new address (0013).
+- **A cloudId given by the engineer** is not checked to be the site's; a wrong
+  one reads another site's issues by the same keys (0013).
+- **Jira trust needs an administrator's token.** Jira documents its permission
+  search for project administrators, so with a read-only token every author but
+  the engineer is unvouched. Another affirmative source of Edit Issues would
+  vouch for them (0013).
+- **Added Jira sites outside the Coordinator.** The Agent Manager and the client
+  recognise `*.atlassian.net` only: an agent's pointer to an issue at an added
+  site, and the editor's "Detect" for one, wait until they are given the sites,
+  as step 7 can give the client (0013).
 - **Test calls the recogniser still misses.** A test inside a double-quoted
   `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
   does not know, such as `taskset` and `setsid` (0009).
@@ -171,8 +193,6 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **An inline diff viewer** for a decision's evidence (0001).
 - **GitLab's merge requests,** recognised and read (events-integrations 0001).
 
-- **Atlassian MCP pointer actions.** Recognise `createJiraIssue` and
-  `addCommentToJiraIssue` once step 6 can store Jira links (0012).
 - **More pointer sources.** Attribute actions in ambiguous shell lists or
   background jobs and resolve output that gives only an item number. Cover other
   MCP aliases and GraphQL mutations with known result shapes (0012).

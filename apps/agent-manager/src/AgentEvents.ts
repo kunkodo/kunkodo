@@ -42,7 +42,8 @@ export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): st
   }
   switch (event.type) {
     case "forge_state_changed":
-      return element("kunkodo-event", attributes, event.state)
+      // A Jira issue's status by its own name (evidence-pointers-jira 0013).
+      return element("kunkodo-event", { ...attributes, status: event.status }, event.state)
     case "forge_comment_added":
       return element("kunkodo-event", attributes, event.body)
     case "forge_commits_pushed":

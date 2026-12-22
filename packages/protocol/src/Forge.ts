@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { openEnum } from "./Extensible.ts"
-import { forgeLinkKinds, recogniseForgeItem } from "./LinkRecognition.ts"
+import { forgeLinkKinds, type JiraSites, recogniseForgeItem } from "./LinkRecognition.ts"
 import { Timestamp } from "./Session.ts"
 import { ForgeItem, maxLinkTargetLength, wellFormed } from "./Workstream.ts"
 
@@ -25,9 +25,12 @@ export const ForgeItemRef = Schema.Struct({
 })
 export type ForgeItemRef = typeof ForgeItemRef.Type
 
-/** The item at an address, or none when the address is not a forge item's. */
-export const forgeItemRefOf = (address: string): ForgeItemRef | undefined => {
-  const found = recogniseForgeItem(address)
+/**
+ * The item at an address, or none when the address is not a forge item's.
+ * `sites` are the Jira sites the engineer added, where the caller knows them.
+ */
+export const forgeItemRefOf = (address: string, sites?: JiraSites): ForgeItemRef | undefined => {
+  const found = recogniseForgeItem(address, sites)
   return found === undefined ? undefined : { kind: found.kind, url: found.url, forge: found.forge }
 }
 
@@ -47,11 +50,18 @@ export type ForgeTrust = typeof ForgeTrust.Type
 /** A login at a forge: GitHub's are at most 39 characters, Gitea's 40. */
 export const ForgeLogin = Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(255))
 
-/** A pull request's or issue's state. Open when read. */
+/**
+ * A pull request's or issue's state. Open when read. A Jira issue is open or
+ * closed by its status's category (`done` is closed), and keeps the status's
+ * own name beside it (`ForgeStatusName`).
+ */
 export const knownForgeItemStates = ["open", "closed", "merged"] as const
 export const KnownForgeItemState = Schema.Literals(knownForgeItemStates)
 export type KnownForgeItemState = typeof KnownForgeItemState.Type
 export const ForgeItemState = openEnum(knownForgeItemStates)
+
+/** A Jira status's own name, such as `In Review`, as the site names it. */
+export const ForgeStatusName = Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(255))
 
 /** The combined state of a commit's checks. Open when read. */
 export const knownForgeCheckStates = ["pending", "success", "failure", "error"] as const
@@ -61,14 +71,16 @@ export const ForgeCheckState = openEnum(knownForgeCheckStates)
 
 /**
  * What the Coordinator last read of a forge item (0004), kept beside the
- * entries, which never change: its title, its state, a pull request's head
- * commit and the combined state of its checks, each when the forge said, and
- * when it was read. A new reading replaces the last whole.
+ * entries, which never change: its title, its state (and a Jira issue's
+ * status name), a pull request's head commit and the combined state of its
+ * checks, each when the forge said, and when it was read. A new reading
+ * replaces the last whole.
  */
 export const ForgeItemMetadata = Schema.Struct({
   item: ForgeItemRef,
   title: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(1000))),
   state: Schema.optionalKey(ForgeItemState),
+  status: Schema.optionalKey(ForgeStatusName),
   headSha: Schema.optionalKey(CommitSha),
   checks: Schema.optionalKey(ForgeCheckState),
   fetchedAt: Timestamp

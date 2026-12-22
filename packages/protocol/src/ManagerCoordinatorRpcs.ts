@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor } from "./Change.ts"
 import {
   CheckerSubscriptionForbidden,
+  ForgeItemNotRecognised,
   CheckerWriteForbidden,
   EventDeliveryConflict,
   EventNotFound,
@@ -243,6 +244,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
     error: Schema.Union([
       CheckerSubscriptionForbidden,
+      ForgeItemNotRecognised,
       SessionClosed,
       SessionNotAttached,
       NotSessionWorkstream,

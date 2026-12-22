@@ -6,6 +6,7 @@ import {
   ForgeItemRef,
   ForgeItemState,
   ForgeLogin,
+  ForgeStatusName,
   ForgeTrust,
   KnownForgeCheckState,
   KnownForgeItemState,
@@ -102,8 +103,17 @@ const forgeEvents = <
   // address, and who did it.
   const fields = { workstreamId: WorkstreamId, item: ForgeItemRef, author }
   return [
-    /** A pull request or issue was opened, closed or merged. */
-    Schema.Struct({ type: Schema.Literal("forge_state_changed"), ...fields, state }),
+    /**
+     * A pull request or issue was opened, closed or merged; or a Jira issue's
+     * status changed, `status` naming the new one, its state open or closed
+     * by the status's category (evidence-pointers-jira 0013).
+     */
+    Schema.Struct({
+      type: Schema.Literal("forge_state_changed"),
+      ...fields,
+      state,
+      status: Schema.optionalKey(ForgeStatusName)
+    }),
     /** A comment was added; `body` is the author's. */
     Schema.Struct({
       type: Schema.Literal("forge_comment_added"),

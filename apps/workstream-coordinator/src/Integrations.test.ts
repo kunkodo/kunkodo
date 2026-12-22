@@ -35,6 +35,7 @@ import { EventStore } from "./EventStore.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens, forgeTokensFile } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
+import { JiraSites } from "./JiraSites.ts"
 import {
   fakeForge,
   type FakeForge,
@@ -282,12 +283,14 @@ describe("Integrations", () => {
           return yield* ForgeTokens
         }).pipe(
           Effect.provide(
-            ForgeTokens.layer.pipe(Layer.provide([configAt(h.dataDir), NodeServices.layer]))
+            ForgeTokens.layer.pipe(
+              Layer.provide([configAt(h.dataDir), JiraSites.layer, NodeServices.layer])
+            )
           )
         )
         const [kept] = yield* tokens.list
         assert.deepStrictEqual(kept?.key, github)
-        assert.strictEqual(kept?.userId, 1)
+        assert.strictEqual(kept?.type === "forge" ? kept.userId : undefined, 1)
         assert.strictEqual(kept && Redacted.value(kept.token), secret)
         assert.strictEqual(String(kept?.token), "<redacted>")
       })
@@ -420,6 +423,31 @@ describe("Integrations", () => {
         assert.strictEqual(h.forge.state.remaining, remaining - lists.length)
         assert.strictEqual(polled.rateLimitRemaining, remaining - lists.length)
         assert.strictEqual(yield* headOf(h), head)
+      })
+    )
+
+    it.effect("drops an item's cached answers once it is no longer polled", () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const { sessionId } = yield* following(h, pullUrl(repoName, 8))
+        setGitHubPull(h.forge, pull())
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const objects = (from: number) =>
+          asked(h.forge, from).filter(({ url }) => !url.includes("?"))
+        let from = h.forge.asked.length
+        yield* nextRound(h)
+        assert.isTrue(objects(from).every(({ conditional }) => conditional))
+        // Followed no more: a round reads nothing, and forgets what it read.
+        yield* h.events.endSessionSubscriptions(key(), sessionId)
+        from = h.forge.asked.length
+        yield* nextRound(h)
+        assert.deepStrictEqual(asked(h.forge, from), [])
+        yield* following(h, pullUrl(repoName, 8))
+        from = h.forge.asked.length
+        yield* nextRound(h)
+        assert.isAbove(objects(from).length, 0)
+        assert.isTrue(objects(from).every(({ conditional }) => !conditional))
       })
     )
 

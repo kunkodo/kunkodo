@@ -100,6 +100,82 @@ describe("Integration", () => {
     })
   )
 
+  it.effect("takes a Jira site's token with its email, and a cloudId if given", () =>
+    Effect.gen(function* () {
+      const rpc = ClientCoordinatorRpcs.requests.get("SetForgeToken")
+      assert.isDefined(rpc)
+      const codec = Schema.fromJsonString(Schema.toCodecJson(rpc.payloadSchema))
+      const jira = {
+        provider: "jira",
+        host: "team.atlassian.net",
+        email: "ada@example.test",
+        token: "ATATT-secret"
+      }
+      for (const right of [
+        jira,
+        { ...jira, cloudId: "11111111-2222-4333-8444-555555555555" },
+        { ...jira, host: "jira.example.test" }
+      ]) {
+        yield* Schema.decodeUnknownEffect(codec)(JSON.stringify(right))
+      }
+      for (const wrong of [
+        { ...jira, email: undefined },
+        { ...jira, email: "not an email" },
+        { ...jira, cloudId: "../other" },
+        { ...jira, host: "github.com" },
+        { provider: "gitea", host: "team.atlassian.net", token: "secret" },
+        { provider: "gitea", host: "gitea.example", token: "secret", email: "a@b.test" },
+        { provider: "github", host: "github.com", token: "secret", cloudId: "abc" }
+      ]) {
+        const refused = yield* Schema.decodeUnknownEffect(codec)(JSON.stringify(wrong)).pipe(
+          Effect.flip
+        )
+        assert.strictEqual(refused._tag, "SchemaError", JSON.stringify(wrong))
+      }
+      assert.deepStrictEqual(integrationKeyOf("https://team.atlassian.net/browse/OPS-1"), {
+        provider: "jira",
+        host: "team.atlassian.net"
+      })
+      assert.deepStrictEqual(
+        integrationKeyOf("https://jira.example.test/browse/OPS-1", new Set(["jira.example.test"])),
+        { provider: "jira", host: "jira.example.test" }
+      )
+    })
+  )
+
+  it.effect("shows a Jira site's email and cloudId, which an older client drops", () =>
+    Effect.gen(function* () {
+      const jira = {
+        provider: "jira",
+        host: "team.atlassian.net",
+        login: "Ada",
+        email: "ada@example.test",
+        cloudId: "11111111-2222-4333-8444-555555555555",
+        status: { type: "ok" },
+        lastPolledAt: null,
+        rateLimitRemaining: null
+      } as const
+      yield* assertRoundTrip(Integration, jira)
+      const rpc = ClientCoordinatorRpcs.requests.get("SetForgeToken")
+      assert.isDefined(rpc)
+      yield* assertRoundTrip(
+        rpc.errorSchema,
+        new ForgeTokenRejected({
+          provider: "jira",
+          host: "team.atlassian.net",
+          problem: "cloud_id_needed",
+          message: "The cloudId of team.atlassian.net could not be read: give it with the token"
+        })
+      )
+      // A Jira issue may be followed at a host only the Coordinator knows as a site.
+      yield* Schema.decodeUnknownEffect(SubscriptionTargetInput)({
+        type: "forge_item",
+        workstreamId: "01a28d6d-51b4-7691-9683-0000000000cc",
+        url: "https://jira.example.test/browse/OPS-7"
+      })
+    })
+  )
+
   it.effect("reads a status a later version adds, and never a token", () =>
     Effect.gen(function* () {
       const integration = {

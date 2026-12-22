@@ -68,8 +68,11 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
           .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
       DismissEvent: ({ eventId, idempotencyKey }) =>
         events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
-      SetForgeToken: ({ token, ...key }) =>
-        Effect.map(integrations.setToken(key, token), (integration) => ({ integration })),
+      SetForgeToken: ({ provider, host, token, email, cloudId }) =>
+        Effect.map(
+          integrations.setToken({ provider, host }, token, { email, cloudId }),
+          (integration) => ({ integration })
+        ),
       RemoveForgeToken: (key) => Effect.as(integrations.removeToken(key), {}),
       ListIntegrations: () => integrations.list,
       ReadChanges: ({ limit, ...range }) =>

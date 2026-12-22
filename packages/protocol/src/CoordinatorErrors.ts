@@ -127,6 +127,16 @@ export class CheckerSubscriptionForbidden extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("CheckerSubscriptionForbidden", { sessionId: SessionId }) {}
 
+/**
+ * The address is not an item the Coordinator reads: a Jira issue's form at a
+ * host that is not a Jira site it knows (evidence-pointers-jira 0013).
+ * Nothing was written.
+ */
+export class ForgeItemNotRecognised extends Schema.TaggedError<
+  ForgeItemNotRecognised,
+  { readonly brand: unique symbol }
+>()("ForgeItemNotRecognised", { url: Schema.String }) {}
+
 /** No such subscription: or, on the manager group, not the session's own. */
 export class SubscriptionNotFound extends Schema.TaggedError<
   SubscriptionNotFound,

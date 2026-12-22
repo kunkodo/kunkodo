@@ -5,38 +5,51 @@ import { HttpClient } from "effect/http"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { type ForgeFailure, type ForgeMeterHolder, ForgeRequestFailed } from "./ForgeHttp.ts"
 import { ForgeReading } from "./ForgeReading.ts"
+import type { ForgeHostToken, StoredForgeToken } from "./ForgeTokens.ts"
 import { connectGitea, giteaWhoAmI } from "./Gitea.ts"
 import { connectGitHub, githubWhoAmI } from "./GitHub.ts"
+import { atlassianGateway, connectJira, JiraCloudIdUnknown, jiraWhoAmI } from "./Jira.ts"
 
-/** What a poller needs to read a host: its token and the account it belongs to. */
-export interface ForgeAccess {
+/**
+ * What a poller needs to read a host: its token and the account it belongs
+ * to. At GitHub or a Gitea, the token's own user's id: an author with that id
+ * is the engineer (0005), and ids, unlike logins, are never given to another
+ * account. At a Jira site, the account id, the email and the cloudId
+ * (evidence-pointers-jira 0013).
+ */
+export type ForgeAccess = StoredForgeToken
+
+/** A token to check, as `SetForgeToken` gives it: a Jira site's with its email and cloudId. */
+export interface TokenRequest {
   readonly key: IntegrationKey
   readonly token: Redacted.Redacted<string>
-  readonly login: string
-  /**
-   * The token's own user's id at the forge: an author with that id is the
-   * engineer (0005). Ids, unlike logins, are never given to another account.
-   */
-  readonly userId: number
-}
-
-/** The token's own user. */
-export interface ForgeAccount {
-  readonly login: string
-  readonly id: number
+  readonly email?: string | undefined
+  readonly cloudId?: string | undefined
 }
 
 /** A reading of an item, without when it was read or what it is based on: the poller adds those. */
 export type ItemReading = Omit<ForgeReading, "fetchedAt" | "basedOn">
 
 /**
- * A connection to one host with one token. It keeps the ETags of what it
- * read, to spend less of the forge's limit; every reading is still whole.
+ * A connection to one host with one token. A forge's keeps the ETags of what
+ * it read, to spend less of the forge's limit; every reading is still whole.
+ * A Jira site's searches the round's issues together, and reads only those
+ * updated since each was last kept (evidence-pointers-jira 0013).
  */
 export interface ForgeConnection {
-  readItem(item: ForgeItemRef): Effect.Effect<ItemReading, ForgeFailure>
-  /** Starts a round of polling: what was learnt of who collaborates is asked again. */
-  readonly startRound: Effect.Effect<void>
+  /**
+   * The item's whole reading; or none when the connection knows it has not
+   * changed since its reading was last kept (`kept`), as a Jira search says.
+   */
+  readItem(item: ForgeItemRef): Effect.Effect<ItemReading | undefined, ForgeFailure>
+  /**
+   * Starts a round of polling over `items`: what was learnt of who
+   * collaborates is asked again, and what is cached for any other item is
+   * dropped.
+   */
+  startRound(items: ReadonlyArray<ForgeItemRef>): Effect.Effect<void>
+  /** The store kept the item's last reading. */
+  kept(item: ForgeItemRef): Effect.Effect<void>
 }
 
 /** Someone an answer names: their login, and their id where it gives one. */
@@ -113,20 +126,25 @@ export const repoPath = (repo: string) =>
 
 /**
  * The forges the Coordinator reads (events-integrations 0004): GitHub at
- * github.com, through api.github.com, and a Gitea at any other host, through
- * its `/api/v1`. The Coordinator's environment can explicitly route a host
- * to a literal loopback HTTP origin (0016). Item addresses never pick the API
- * scheme.
+ * github.com, through api.github.com; a Gitea at any other host, through its
+ * `/api/v1`; and a Jira Cloud site through Atlassian's gateway
+ * (evidence-pointers-jira 0005). The Coordinator's environment can explicitly
+ * route a host to a literal loopback HTTP origin (0016): a Jira site's own
+ * host for its `/_edge/tenant_info`, and `api.atlassian.com` for the gateway.
+ * Item addresses never pick the API scheme.
  */
 export class ForgeProvider extends Context.Service<
   ForgeProvider,
   {
-    /** The account the token belongs to: the provider's "who am I". */
+    /**
+     * The account the token belongs to, with the token, as it is kept: the
+     * provider's "who am I". A Jira site whose cloudId is neither given nor
+     * read fails with `JiraCloudIdUnknown`.
+     */
     whoAmI(
-      key: IntegrationKey,
-      token: Redacted.Redacted<string>,
+      request: TokenRequest,
       meter: ForgeMeterHolder
-    ): Effect.Effect<ForgeAccount, ForgeFailure>
+    ): Effect.Effect<StoredForgeToken, ForgeFailure | JiraCloudIdUnknown>
     /** A connection metered by the host's own meter. */
     connect(access: ForgeAccess, meter: ForgeMeterHolder): Effect.Effect<ForgeConnection>
   }
@@ -136,25 +154,54 @@ export class ForgeProvider extends Context.Service<
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient
       const { forgeLoopbackOrigins } = yield* CoordinatorConfig
-      const originOf = (key: IntegrationKey) =>
-        Object.hasOwn(forgeLoopbackOrigins, key.host) ? forgeLoopbackOrigins[key.host] : undefined
+      const loopback = (host: string) =>
+        Object.hasOwn(forgeLoopbackOrigins, host) ? forgeLoopbackOrigins[host] : undefined
+      const originOf = (key: IntegrationKey) => loopback(key.host)
+      const jiraOrigins = (key: IntegrationKey) => ({
+        site: originOf(key),
+        gateway: loopback(atlassianGateway)
+      })
 
       const whoAmI = Effect.fn("ForgeProvider.whoAmI")(function* (
-        key: IntegrationKey,
-        token: Redacted.Redacted<string>,
+        request: TokenRequest,
         meter: ForgeMeterHolder
       ) {
-        return key.provider === "github"
-          ? yield* githubWhoAmI(http, token, meter, originOf(key))
-          : yield* giteaWhoAmI(http, key.host, token, meter, originOf(key))
+        const { key, token } = request
+        if (key.provider === "jira") {
+          if (request.email === undefined) {
+            return yield* new ForgeRequestFailed({
+              problem: "refused",
+              message: `A token for ${key.host} needs its account's email`
+            })
+          }
+          return yield* jiraWhoAmI(
+            http,
+            { key, token, email: request.email, cloudId: request.cloudId },
+            meter,
+            jiraOrigins(key)
+          )
+        }
+        const account =
+          key.provider === "github"
+            ? yield* githubWhoAmI(http, token, meter, originOf(key))
+            : yield* giteaWhoAmI(http, key.host, token, meter, originOf(key))
+        return {
+          type: "forge",
+          key,
+          login: account.login,
+          userId: account.id,
+          token
+        } satisfies ForgeHostToken
       })
 
       const connect = (access: ForgeAccess, meter: ForgeMeterHolder) =>
         Effect.sync((): ForgeConnection => {
           const connection =
-            access.key.provider === "github"
-              ? connectGitHub(http, access, meter, originOf(access.key))
-              : connectGitea(http, access, meter, originOf(access.key))
+            access.type === "jira"
+              ? connectJira(http, access, meter, jiraOrigins(access.key))
+              : access.key.provider === "github"
+                ? connectGitHub(http, access, meter, originOf(access.key))
+                : connectGitea(http, access, meter, originOf(access.key))
           const unreadable = (item: ForgeItemRef) =>
             new ForgeRequestFailed({
               problem: "unexpected",
@@ -167,11 +214,13 @@ export class ForgeProvider extends Context.Service<
             readItem: (item: ForgeItemRef) =>
               connection.readItem(item).pipe(
                 Effect.tap((reading) =>
-                  Schema.decodeUnknownEffect(ForgeReading)({
-                    ...reading,
-                    fetchedAt: 0,
-                    basedOn: null
-                  }).pipe(Effect.mapError(() => unreadable(item)))
+                  reading === undefined
+                    ? Effect.void
+                    : Schema.decodeUnknownEffect(ForgeReading)({
+                        ...reading,
+                        fetchedAt: 0,
+                        basedOn: null
+                      }).pipe(Effect.mapError(() => unreadable(item)))
                 )
               )
           }

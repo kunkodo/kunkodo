@@ -1,8 +1,9 @@
 import { Schema } from "effect"
 import { AgentEvent } from "./AgentEvent.ts"
 import { openEnum, unknownType } from "./Extensible.ts"
-import { forgeItemRefOf, ForgeItemRef } from "./Forge.ts"
+import { ForgeItemRef } from "./Forge.ts"
 import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import { couldBeForgeItem } from "./LinkRecognition.ts"
 import { Timestamp } from "./Session.ts"
 import { Author, maxLinkTargetLength, wellFormed } from "./Workstream.ts"
 
@@ -48,8 +49,10 @@ export type SubscriptionTarget = typeof SubscriptionTarget.Type
 /**
  * A target as it is written: a decision by its id, or a forge item by its
  * address, which must be a pull request, issue or commit that typed links
- * recognise. The Coordinator reads the item from it (`forgeItemRefOf`), so
- * any address of the item names the same one.
+ * recognise, or a Jira issue's at a host that may be a site the engineer
+ * added. The Coordinator reads the item from it (`forgeItemRefOf`, with the
+ * sites it knows), so any address of the item names the same one, and
+ * refuses an address it does not read (`ForgeItemNotRecognised`).
  */
 export const SubscriptionTargetInput = Schema.Union([
   DecisionTarget,
@@ -61,8 +64,8 @@ export const SubscriptionTargetInput = Schema.Union([
       Schema.isMaxLength(maxLinkTargetLength),
       Schema.makeFilter(
         (url: string) =>
-          forgeItemRefOf(url) !== undefined ||
-          "Expected the address of a pull request, issue or commit at GitHub or a Gitea"
+          couldBeForgeItem(url) ||
+          "Expected the address of a pull request, issue or commit at GitHub or a Gitea, or of a Jira issue"
       )
     )
   })

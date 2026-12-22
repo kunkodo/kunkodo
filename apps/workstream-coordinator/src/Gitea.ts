@@ -7,8 +7,9 @@ import {
   ForgeRequestFailed,
   makeForgeRequests
 } from "./ForgeHttp.ts"
-import type { ForgeAccess, ForgeConnection, ForgeIdentity, ItemReading } from "./ForgeProvider.ts"
+import type { ForgeConnection, ForgeIdentity, ItemReading } from "./ForgeProvider.ts"
 import { makeTrust, repoPath } from "./ForgeProvider.ts"
+import type { ForgeHostToken } from "./ForgeTokens.ts"
 import type { ForgeComment } from "./ForgeReading.ts"
 import {
   combineChecks,
@@ -102,7 +103,7 @@ export const giteaWhoAmI = (
 
 export const connectGitea = (
   http: HttpClient.HttpClient,
-  access: ForgeAccess,
+  access: ForgeHostToken,
   meter: ForgeMeterHolder,
   origin?: string
 ): ForgeConnection => {
@@ -173,7 +174,8 @@ export const connectGitea = (
       const commit = yield* requests.getJson(
         `/repos/${repoPath(repo)}/git/commits/${item.forge.sha}`,
         Commit,
-        `commit ${item.forge.sha} of ${repo}`
+        `commit ${item.forge.sha} of ${repo}`,
+        item.url
       )
       const commitChecks = yield* checks(item, commit.sha)
       return {
@@ -195,7 +197,8 @@ export const connectGitea = (
     const issue = yield* requests.getJson(
       `/repos/${repoPath(repo)}/issues/${number}`,
       Issue,
-      `${repo}#${number}`
+      `${repo}#${number}`,
+      item.url
     )
     const said = yield* comments(item, number)
     const pull =
@@ -203,7 +206,8 @@ export const connectGitea = (
         ? yield* requests.getJson(
             `/repos/${repoPath(repo)}/pulls/${number}`,
             Pull,
-            `pull request ${repo}#${number}`
+            `pull request ${repo}#${number}`,
+            item.url
           )
         : undefined
     const merged = pull?.merged === true
@@ -240,5 +244,13 @@ export const connectGitea = (
     } satisfies ItemReading
   })
 
-  return { readItem, startRound: trust.startRound }
+  return {
+    readItem,
+    startRound: (items: ReadonlyArray<ForgeItemRef>) =>
+      Effect.andThen(
+        Effect.sync(() => requests.forgetAllBut(new Set(items.map((item) => item.url)))),
+        trust.startRound
+      ),
+    kept: () => Effect.void
+  }
 }

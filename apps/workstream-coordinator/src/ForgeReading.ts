@@ -1,7 +1,8 @@
 import {
   CommitSha,
+  couldBeForgeItem,
   ForgeLogin,
-  forgeItemRefOf,
+  ForgeStatusName,
   KnownForgeCheckState,
   KnownForgeItemState,
   KnownForgeTrust,
@@ -25,12 +26,14 @@ import { Schema } from "effect"
 export const ForgeActor = Schema.Struct({ login: ForgeLogin, trust: KnownForgeTrust })
 export type ForgeActor = typeof ForgeActor.Type
 
+// The store reads the item from it with the Jira sites it knows, and refuses
+// one it does not read.
 const address = Schema.NonEmptyString.check(
   wellFormed,
   Schema.isMaxLength(maxLinkTargetLength),
   Schema.makeFilter(
     (url: string) =>
-      forgeItemRefOf(url) !== undefined || "Expected the address of a pull request, issue or commit"
+      couldBeForgeItem(url) || "Expected the address of a pull request, issue or commit"
   )
 )
 
@@ -52,7 +55,7 @@ export type ForgeComment = typeof ForgeComment.Type
 /**
  * One reading of an item. Each of its state, head and checks names who last
  * changed it, where the forge says (who merged or closed it, the pusher, the
- * check's app). `comments` are those the poller saw; the store records each
+ * check's app). A Jira issue's state has its status's own name too. `comments` are those the poller saw; the store records each
  * id once. `basedOn` is the version of the stored reading the poller last
  * saw, or null when it saw none: a reading based on any other is stale.
  */
@@ -60,7 +63,11 @@ export const ForgeReading = Schema.Struct({
   address,
   title: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(1000))),
   state: Schema.optionalKey(
-    Schema.Struct({ value: KnownForgeItemState, by: Schema.optionalKey(ForgeActor) })
+    Schema.Struct({
+      value: KnownForgeItemState,
+      status: Schema.optionalKey(ForgeStatusName),
+      by: Schema.optionalKey(ForgeActor)
+    })
   ),
   head: Schema.optionalKey(Schema.Struct({ sha: CommitSha, by: Schema.optionalKey(ForgeActor) })),
   checks: Schema.optionalKey(

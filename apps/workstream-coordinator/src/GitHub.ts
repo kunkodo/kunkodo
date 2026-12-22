@@ -7,8 +7,9 @@ import {
   ForgeRequestFailed,
   makeForgeRequests
 } from "./ForgeHttp.ts"
-import type { ForgeAccess, ForgeConnection, ItemReading } from "./ForgeProvider.ts"
+import type { ForgeConnection, ItemReading } from "./ForgeProvider.ts"
 import { makeTrust, repoPath } from "./ForgeProvider.ts"
+import type { ForgeHostToken } from "./ForgeTokens.ts"
 import type { ForgeComment } from "./ForgeReading.ts"
 import {
   combineChecks,
@@ -121,7 +122,7 @@ export const githubWhoAmI = (
 
 export const connectGitHub = (
   http: HttpClient.HttpClient,
-  access: ForgeAccess,
+  access: ForgeHostToken,
   meter: ForgeMeterHolder,
   origin?: string
 ): ForgeConnection => {
@@ -221,7 +222,8 @@ export const connectGitHub = (
       const commit = yield* requests.getJson(
         `${repoAt}/commits/${item.forge.sha}`,
         Commit,
-        `commit ${item.forge.sha} of ${repo}`
+        `commit ${item.forge.sha} of ${repo}`,
+        item.url
       )
       const commitChecks = yield* checks(item, commit.sha)
       const said = yield* comments(
@@ -245,7 +247,12 @@ export const connectGitHub = (
         message: `${item.url} names no item Kunkodo reads`
       })
     }
-    const issue = yield* requests.getJson(`${repoAt}/issues/${number}`, Issue, `${repo}#${number}`)
+    const issue = yield* requests.getJson(
+      `${repoAt}/issues/${number}`,
+      Issue,
+      `${repo}#${number}`,
+      item.url
+    )
     const said = yield* comments(
       item,
       `${repoAt}/issues/${number}/comments`,
@@ -264,7 +271,8 @@ export const connectGitHub = (
     const pull = yield* requests.getJson(
       `${repoAt}/pulls/${number}`,
       Pull,
-      `pull request ${repo}#${number}`
+      `pull request ${repo}#${number}`,
+      item.url
     )
     // Only the actor of the state it is in now.
     const value: "open" | "closed" | "merged" = pull.merged ? "merged" : pull.state
@@ -288,5 +296,13 @@ export const connectGitHub = (
     } satisfies ItemReading
   })
 
-  return { readItem, startRound: trust.startRound }
+  return {
+    readItem,
+    startRound: (items: ReadonlyArray<ForgeItemRef>) =>
+      Effect.andThen(
+        Effect.sync(() => requests.forgetAllBut(new Set(items.map((item) => item.url)))),
+        trust.startRound
+      ),
+    kept: () => Effect.void
+  }
 }

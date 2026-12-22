@@ -4,6 +4,7 @@ import { Effect, Layer, Schema } from "effect"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { migrationSteps, runMigrations } from "./migrations.ts"
 import { StoresLive } from "./Stores.ts"
 import { dialects } from "./test/Dialects.ts"
@@ -188,7 +189,7 @@ for (const [name, client] of dialects) {
         }
         yield* runMigrations
 
-        const stores = yield* Layer.build(StoresLive)
+        const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         yield* Effect.gen(function* () {
           const log = yield* ChangeLog
           const page = yield* log.readPage({ afterCursor: 4, limit: 10 })
@@ -288,7 +289,7 @@ for (const [name, client] of dialects) {
         `
         assert.deepStrictEqual(yield* runMigrations, [[5, "entry_indexes"]])
 
-        const stores = yield* Layer.build(StoresLive)
+        const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         const followed = yield* Effect.gen(function* () {
           return yield* (yield* EventStore).followedForgeItems
         }).pipe(Effect.provideContext(stores))

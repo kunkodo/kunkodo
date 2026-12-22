@@ -21,7 +21,11 @@ const forgeKinds = new Set<string>(forgeLinkKinds)
 
 export const isForgeLinkKind = (kind: string): kind is ForgeLinkKind => forgeKinds.has(kind)
 
-/** A forge item, as read from its address. */
+/**
+ * A forge item, as read from its address. A Jira issue is its project's key
+ * as `repo` and its number: `KEY-12` is `{ repo: "KEY", number: 12 }`
+ * (evidence-pointers-jira 0013).
+ */
 export type RecognisedForgeItem =
   | { readonly provider: string; readonly repo: string; readonly number: number }
   | { readonly provider: string; readonly repo: string; readonly sha: string }
@@ -84,24 +88,55 @@ const segment = /^[A-Za-z0-9._-]+$/
 const itemNumber = /^[1-9][0-9]*$/
 const commitSha = /^[0-9a-f]{7,64}$/i
 
-/** GitHub is github.com; a Gitea is any other host. */
+/** GitHub is github.com; a Gitea is any other host, but a Jira site. */
 export const githubHost = "github.com"
+
+/**
+ * The hosts the engineer added as Jira sites, as `integrationKeyOfHost`
+ * spells them (evidence-pointers-jira 0005, 0013). Only the Coordinator knows
+ * them, from its tokens: a client or the Agent Manager that does not give
+ * them recognises Jira at `*.atlassian.net` alone.
+ */
+export interface JiraSites {
+  has(host: string): boolean
+}
+
+/** No site added: Jira only at `*.atlassian.net`. */
+export const noJiraSites: JiraSites = new Set<string>()
+
+/**
+ * Every host but GitHub's taken for a Jira site: what an address could be at
+ * a Coordinator whose sites are not known here. Only for checking that an
+ * address may be an item's, never for reading which.
+ */
+export const anyJiraSite: JiraSites = { has: () => true }
+
+// A Jira Cloud site's own host: a name under atlassian.net, with no port.
+const atlassianSite =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.atlassian\.net$/
+
+/** Whether the host, as Kunkodo spells it, is a Jira Cloud site's at atlassian.net. */
+export const isAtlassianSite = (host: string) => atlassianSite.test(host)
 
 /** The most characters in a forge's host, with its port (`ForgeHost`). */
 export const maxForgeHostLength = 260
+
+/** The providers an integration can be with. */
+export type IntegrationProvider = "github" | "gitea" | "jira"
 
 /**
  * The forge at a host, and the host in the one spelling Kunkodo keeps for it:
  * lower case, no final dot, and a port only when it is not HTTPS's, since a
  * forge's API is read over HTTPS. `www.github.com` is GitHub at github.com;
- * any other host is a Gitea. Both a forge item's address and a host the
- * engineer types are read through it, so that they name one integration.
- * None when it is not a plain host, its port is out of range or it is too
- * long to keep.
+ * a host under atlassian.net, or one of `sites`, is a Jira site; any other
+ * host is a Gitea. Both a forge item's address and a host the engineer types
+ * are read through it, so that they name one integration. None when it is
+ * not a plain host, its port is out of range or it is too long to keep.
  */
 export const integrationKeyOfHost = (
-  authority: string
-): { readonly provider: "github" | "gitea"; readonly host: string } | undefined => {
+  authority: string,
+  sites: JiraSites = noJiraSites
+): { readonly provider: IntegrationProvider; readonly host: string } | undefined => {
   if (!plainAuthority.test(authority)) return undefined
   const url = parseWebAddress(`https://${authority}/`)
   if (url === undefined || url.port === "0") return undefined
@@ -110,8 +145,49 @@ export const integrationKeyOfHost = (
   const plain = url.host.replace(/\.(?=:|$)/, "")
   const host = plain === "www.github.com" ? githubHost : plain
   if (host.length > maxForgeHostLength) return undefined
-  return { provider: host === githubHost ? "github" : "gitea", host }
+  const provider =
+    host === githubHost ? "github" : isAtlassianSite(host) || sites.has(host) ? "jira" : "gitea"
+  return { provider, host }
 }
+
+// A Jira issue's key, `KEY-12`, in any case: Jira opens `/browse/key-12` too.
+const jiraIssueKey = /^([A-Za-z][A-Za-z0-9_]*)-([1-9][0-9]*)$/
+
+/** The project's key, upper case, and the number of a Jira issue key; none if it is not one. */
+export const readJiraIssueKey = (
+  text: string
+): { readonly project: string; readonly number: number } | undefined => {
+  const found = jiraIssueKey.exec(text)
+  if (found === null) return undefined
+  const project = found[1]!.toUpperCase()
+  const number = Number(found[2])
+  return project.length <= maxForgeRepoLength && Number.isSafeInteger(number)
+    ? { project, number }
+    : undefined
+}
+
+/**
+ * The issue key a Jira site's address names (evidence-pointers-jira 0005):
+ * `/browse/KEY-1`; a project's issue view,
+ * `/jira/software/projects/KEY/issues/KEY-1` (and `software/c`, `core`);
+ * or, on any page, `?selectedIssue=KEY-1`, as a board names the issue it
+ * opens. The path is read first.
+ */
+const jiraIssueAt = (url: URL) => {
+  const parts = url.pathname.split("/").slice(1)
+  if (parts[0] === "browse" && parts[1] !== undefined) return readJiraIssueKey(parts[1])
+  if (parts[0] === "jira" && (parts[1] === "software" || parts[1] === "core")) {
+    const rest = parts[2] === "c" ? parts.slice(3) : parts.slice(2)
+    if (rest[0] === "projects" && rest[2] === "issues" && rest[3] !== undefined)
+      return readJiraIssueKey(rest[3])
+  }
+  const selected = url.searchParams.getAll("selectedIssue")
+  return selected.length === 1 ? readJiraIssueKey(selected[0]!) : undefined
+}
+
+/** A Jira issue's address by its parts alone: the site and `/browse/KEY-1`. */
+export const jiraIssueAddress = (scheme: string, host: string, project: string, number: number) =>
+  `${scheme}//${host}/browse/${project}-${number}`
 
 // The path segment after `owner/repo` that names each kind of item. Maps, so
 // that no name an object inherits, such as `constructor`, is found.
@@ -134,7 +210,8 @@ const giteaItems = new Map<string, ForgeLinkKind>([
  * a pull request's `files`.
  */
 const forgeItemAt = (
-  target: string
+  target: string,
+  sites: JiraSites = noJiraSites
 ):
   | {
       readonly kind: ForgeLinkKind
@@ -147,13 +224,22 @@ const forgeItemAt = (
   if (url === undefined) return undefined
   const host = forgeHost(target, url)
   if (host === undefined) return undefined
+  // Only an item that an integration can read: one at a host it can name.
+  const integration = integrationKeyOfHost(host, sites)
+  if (integration === undefined) return undefined
+  if (integration.provider === "jira") {
+    const issue = jiraIssueAt(url)
+    if (issue === undefined) return undefined
+    return {
+      kind: "issue",
+      forge: { provider: "jira", repo: issue.project, number: issue.number },
+      url: jiraIssueAddress(url.protocol, host, issue.project, issue.number)
+    }
+  }
   const [owner, repo, item, id] = url.pathname.split("/").slice(1)
   if (owner === undefined || repo === undefined || item === undefined || id === undefined)
     return undefined
   if (!segment.test(owner) || !segment.test(repo)) return undefined
-  // Only an item that an integration can read: one at a host it can name.
-  const integration = integrationKeyOfHost(host)
-  if (integration === undefined) return undefined
   const github = integration.provider === "github"
   const kind = (github ? githubItems : giteaItems).get(item)
   if (kind === undefined) return undefined
@@ -172,8 +258,8 @@ const forgeItemAt = (
     : undefined
 }
 
-const forgeItem = (target: string): RecognisedLink | undefined => {
-  const found = forgeItemAt(target)
+const forgeItem = (target: string, sites?: JiraSites): RecognisedLink | undefined => {
+  const found = forgeItemAt(target, sites)
   return found === undefined ? undefined : { kind: found.kind, forge: found.forge }
 }
 
@@ -184,19 +270,29 @@ const forgeItem = (target: string): RecognisedLink | undefined => {
  * after the item. Two addresses of one item have the same one, so it names
  * the item: what a subscription follows and what its metadata is kept under
  * (events-integrations 0002, 0004). None when the address is not a forge
- * item's, as `recogniseLink` reads it.
+ * item's, as `recogniseLink` reads it. `sites` are the Jira sites the
+ * engineer added, where the caller knows them.
  */
 export const recogniseForgeItem = forgeItemAt
 
 /**
+ * Whether the address could be a forge item's at some Coordinator: one this
+ * recogniser reads, or a Jira issue's at a host that may be an added site.
+ * What a schema checks before the Coordinator reads it with its own sites.
+ */
+export const couldBeForgeItem = (target: string) =>
+  forgeItemAt(target) !== undefined || forgeItemAt(target, anyJiraSite) !== undefined
+
+/**
  * What a link's target is, by its text: a pull request, an issue or a commit
  * at GitHub (github.com) or at a Gitea (any other host, with Gitea's paths:
- * `/owner/repo/pulls/1`, `/owner/repo/issues/1`, `/owner/repo/commit/<sha>`);
+ * `/owner/repo/pulls/1`, `/owner/repo/issues/1`, `/owner/repo/commit/<sha>`),
+ * or an issue at a Jira site (`*.atlassian.net`, or one of `sites`);
  * otherwise a web address is a `url`, and anything else a `path`. A workstream
  * or an entry is never recognised: its id alone does not say which it is.
  */
-export const recogniseLink = (target: string): RecognisedLink =>
-  forgeItem(target) ?? { kind: isWebAddress(target) ? "url" : "path" }
+export const recogniseLink = (target: string, sites?: JiraSites): RecognisedLink =>
+  forgeItem(target, sites) ?? { kind: isWebAddress(target) ? "url" : "path" }
 
 /**
  * The kind of a link written before links had one: a web address, or a path,
@@ -211,8 +307,12 @@ export const legacyLinkKind = (target: string): "url" | "path" =>
  * that same kind; otherwise none, and the link keeps its kind with only its
  * target.
  */
-export const forgeItemOf = (kind: string, target: string): RecognisedForgeItem | undefined => {
+export const forgeItemOf = (
+  kind: string,
+  target: string,
+  sites?: JiraSites
+): RecognisedForgeItem | undefined => {
   if (!isForgeLinkKind(kind)) return undefined
-  const recognised = forgeItem(target)
+  const recognised = forgeItem(target, sites)
   return recognised?.kind === kind ? recognised.forge : undefined
 }

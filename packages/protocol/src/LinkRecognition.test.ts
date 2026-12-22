@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
+  couldBeForgeItem,
   type ForgeLinkKind,
   forgeItemOf,
+  integrationKeyOfHost,
   isWebAddress,
   legacyLinkKind,
   type RecognisedLink,
@@ -188,5 +190,95 @@ describe("recogniseForgeItem", () => {
     })
     assert.strictEqual(recogniseForgeItem("https://github.com/a/b"), undefined)
     assert.strictEqual(recogniseForgeItem("docs/x.md"), undefined)
+  })
+})
+
+const issue = (number: number, project = "OPS"): RecognisedLink =>
+  item("issue", "jira", project, number)
+
+describe("Jira issues", () => {
+  it("reads an issue's forms at a site under atlassian.net, in one address", () => {
+    for (const [target, expected] of [
+      ["https://team.atlassian.net/browse/OPS-12", issue(12)],
+      ["https://Team.Atlassian.net/browse/ops-12?focusedCommentId=3#x", issue(12)],
+      ["https://team.atlassian.net/jira/software/projects/OPS/issues/OPS-12", issue(12)],
+      ["https://team.atlassian.net/jira/software/c/projects/OPS/issues/OPS-12", issue(12)],
+      ["https://team.atlassian.net/jira/core/projects/OPS/issues/OPS-12", issue(12)],
+      [
+        "https://team.atlassian.net/jira/software/projects/OPS/boards/1?selectedIssue=OPS-12",
+        issue(12)
+      ],
+      ["https://team.atlassian.net/issues/?jql=x&selectedIssue=MY_APP2-3", issue(3, "MY_APP2")],
+      ["https://a.b.atlassian.net/browse/OPS-1", issue(1)]
+    ] as const) {
+      assert.deepStrictEqual(recogniseLink(target), expected, target)
+    }
+    assert.strictEqual(
+      recogniseForgeItem("https://Team.Atlassian.net/jira/software/projects/OPS/issues/ops-12")
+        ?.url,
+      "https://team.atlassian.net/browse/OPS-12"
+    )
+  })
+
+  it("reads no issue from any other address at a site", () => {
+    for (const target of [
+      "https://team.atlassian.net/browse/OPS",
+      "https://team.atlassian.net/browse/OPS-0",
+      "https://team.atlassian.net/browse/1OPS-2",
+      "https://team.atlassian.net/browse/OPS-1-2",
+      "https://team.atlassian.net/wiki/spaces/OPS/pages/1",
+      "https://team.atlassian.net/jira/software/projects/OPS/boards/1",
+      "https://team.atlassian.net/jira/software/projects/OPS/boards/1?selectedIssue=A-1&selectedIssue=B-2",
+      // Gitea's paths are not a site's.
+      "https://team.atlassian.net/team/app/issues/1"
+    ]) {
+      assert.deepStrictEqual(recogniseLink(target), { kind: "url" }, target)
+    }
+    // With a port, it is no Jira Cloud site: as any other host, a Gitea.
+    assert.deepStrictEqual(recogniseLink("https://team.atlassian.net:8443/a/b/issues/1"), {
+      kind: "issue",
+      forge: { provider: "gitea", repo: "a/b", number: 1 }
+    })
+  })
+
+  it("reads an added site's issues only when given the site; any other host stays as it was", () => {
+    const sites = new Set(["jira.example.test"])
+    const target = "https://jira.example.test/browse/OPS-7"
+    assert.deepStrictEqual(recogniseLink(target), { kind: "url" })
+    assert.deepStrictEqual(recogniseLink(target, sites), issue(7))
+    assert.deepStrictEqual(forgeItemOf("issue", target, sites), {
+      provider: "jira",
+      repo: "OPS",
+      number: 7
+    })
+    assert.isUndefined(forgeItemOf("issue", target))
+    // A site has no Gitea's items, and other hosts keep theirs.
+    assert.deepStrictEqual(recogniseLink("https://jira.example.test/team/app/issues/1", sites), {
+      kind: "url"
+    })
+    assert.deepStrictEqual(recogniseLink("https://git.example.test/team/app/issues/1", sites), {
+      kind: "issue",
+      forge: { provider: "gitea", repo: "team/app", number: 1 }
+    })
+    assert.deepStrictEqual(integrationKeyOfHost("jira.example.test", sites), {
+      provider: "jira",
+      host: "jira.example.test"
+    })
+    assert.deepStrictEqual(integrationKeyOfHost("Team.atlassian.net."), {
+      provider: "jira",
+      host: "team.atlassian.net"
+    })
+    // github.com is GitHub's, whatever sites are given.
+    assert.deepStrictEqual(integrationKeyOfHost("github.com", new Set(["github.com"])), {
+      provider: "github",
+      host: "github.com"
+    })
+  })
+
+  it("says an address could be an item's at a site it does not know", () => {
+    assert.isTrue(couldBeForgeItem("https://jira.example.test/browse/OPS-7"))
+    assert.isTrue(couldBeForgeItem("https://git.example.test/team/app/pulls/1"))
+    assert.isFalse(couldBeForgeItem("https://github.com/browse/OPS-7"))
+    assert.isFalse(couldBeForgeItem("https://jira.example.test/wiki/OPS-7"))
   })
 })

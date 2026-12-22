@@ -14,6 +14,7 @@ import {
   type SubscriptionTarget,
   type EventId,
   forgeItemRefOf,
+  type JiraSites,
   type WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
@@ -41,15 +42,16 @@ export const targetKey = (target: KnownTarget) =>
  * The addresses of the forge items an entry links, which are polled while it
  * stands: a decision's links that the Coordinator recognised as forge items,
  * and a pointer's link (events-integrations 0010, evidence-pointers-jira
- * 0004). Each once.
+ * 0004). Each once. `sites` are the Jira sites the Coordinator knows at the
+ * write; the migration that filled these in for earlier entries knew none.
  */
-export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
+export const linkedItemUrls = (body: EntryBody, sites?: JiraSites): ReadonlyArray<string> => {
   const links = body.type === "decision" ? body.links : body.type === "pointer" ? [body.link] : []
   const urls = new Set<string>()
   for (const link of links) {
     // Only a link the Coordinator recognised as a forge item.
     if (link.forge === undefined) continue
-    const item = forgeItemRefOf(link.target)
+    const item = forgeItemRefOf(link.target, sites)
     if (item !== undefined) urls.add(item.url)
   }
   return [...urls]
@@ -543,8 +545,8 @@ export const makeEventRows = (
      * supersedes, which are polled no more: in its write's transaction, so
      * that the poller reads them without decoding the entries.
      */
-    keepLinks: Effect.fnUntraced(function* (entryId: EntryId, body: EntryBody) {
-      for (const url of linkedItemUrls(body)) yield* insertLinkedItem({ entryId, url })
+    keepLinks: Effect.fnUntraced(function* (entryId: EntryId, body: EntryBody, sites: JiraSites) {
+      for (const url of linkedItemUrls(body, sites)) yield* insertLinkedItem({ entryId, url })
       if (body.type !== "decision") return
       for (const decisionId of body.supersedes) yield* insertSuperseded(decisionId)
     }),

@@ -19,6 +19,7 @@ import { TestClock } from "effect/testing"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
@@ -1090,6 +1091,7 @@ for (const [name, client] of dialects) {
     Layer.provideMerge(CountedFeed),
     Layer.provideMerge(ChangeLog.layer),
     Layer.provideMerge(IdGenerator.layer),
+    Layer.provideMerge(JiraSites.layer),
     Layer.provideMerge(Layer.effectDiscard(runMigrations)),
     Layer.provideMerge(client)
   )

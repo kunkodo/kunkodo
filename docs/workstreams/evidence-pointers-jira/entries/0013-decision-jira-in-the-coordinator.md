@@ -1,0 +1,158 @@
+---
+id: 01a29b68-1ac9-75f1-84d9-fa29270e2ba2
+kind: decision
+workstream: 01a29999-ba48-7d6c-ab4a-afb3e3ffed6e
+created: 2026-12-22T01:40:18Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: 1ad5a161-9cf9-43e5-bae9-d39566d17e33,
+    thread: "mcp:d71fdb1d-4b7b-41bb-b25a-56518c8cf884",
+    turn: 6
+  }
+authority: externally-informed
+source_trust:
+  vendor docs (Jira Cloud's REST v3 OpenAPI description, swagger-v3.v3.json from
+  dac-static.atlassian.com, read 2026-12-22); the cloudId address and Atlassian
+  MCP's tool names and results from 0005's and 0012's sources only
+needs_review: true
+supersedes: []
+links:
+  - docs/workstreams/evidence-pointers-jira/entries/0005-decision-jira.md
+  - docs/workstreams/evidence-pointers-jira/entries/0012-decision-capture-and-deliver-pointers.md
+  - docs/workstreams/events-integrations/entries/0008-decision-forge-items-and-their-events.md
+  - docs/workstreams/events-integrations/entries/0010-decision-polling-github-and-gitea.md
+  - docs/workstreams/events-integrations/entries/0016-decision-loopback-forge-api-origins.md
+  - docs/workstreams/workstream-coordinator-core/entries/0026-decision-typed-links.md
+  - apps/workstream-coordinator/src/Jira.ts
+  - apps/workstream-coordinator/src/JiraSites.ts
+  - packages/protocol/src/LinkRecognition.ts
+  - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
+  - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-changelog-bulkfetch-post
+  - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-user-search/#api-rest-api-3-user-permission-search-get
+---
+
+## Choice
+
+How the Coordinator reads Jira Cloud, where 0005 leaves it open:
+
+- **An issue is a forge item of today's shape.** `ForgeItem` is
+  `{ provider: "jira", repo: <project key>, number }`, kind `issue`, and its
+  address, which names it (events-integrations 0008), is
+  `https://<site>/browse/KEY-N`, with the key upper case. The project key sits
+  where a forge's `owner/name` does; the host stays in the address, as it does
+  for a Gitea. `ForgeProvider` gains `jira`, open on read as before.
+- **Recognised forms.** On a site: `/browse/KEY-1`,
+  `/jira/software/projects/KEY/issues/KEY-1` (with `software/c` and `core`), and
+  `?selectedIssue=KEY-1` on any page, path first. A site is any host under
+  `atlassian.net` with no port, and any host the engineer added. github.com is
+  GitHub whatever is added, and every other host is a Gitea as before; a site
+  has no Gitea's paths.
+- **An added site is a host with a Jira token.** The protocol's recogniser
+  (`recogniseLink`, `recogniseForgeItem`, `forgeItemOf`, `forgeItemRefOf`,
+  `integrationKeyOfHost`, `integrationKeyOf`) takes an optional set of sites;
+  without one it knows `*.atlassian.net` alone. The Coordinator's `ForgeTokens`
+  publishes its Jira hosts to `JiraSites` when it reads its file and after each
+  change it writes, and the stores read them in each write's transaction:
+  - a decision's links and a workstream's of a forge kind that `LinkInput` found
+    no item for are read again with the sites (`recogniseLinksAt`); a kind given
+    is kept, so a `url` at a site stays a `url` and an agent writing such a link
+    gives `issue` (its tools say so);
+  - a subscription's address, and a reading's, are read with the sites; a schema
+    takes any address that could be an item at some site (`couldBeForgeItem`),
+    and the store refuses one it does not read with `ForgeItemNotRecognised`,
+    new on `Subscribe` in both groups;
+  - what was written before stays as it was: a link stored without an item is
+    never recognised later, and one stored with one keeps it.
+
+  Removing a site's token removes the site: new writes no longer recognise its
+  addresses, and a reading for one is refused.
+
+- **A host is one provider's.** Setting a Jira token where a Gitea token is
+  kept, or the reverse, is refused (`other_provider`), and a host under
+  atlassian.net takes only a Jira token (`providerFitsHost`).
+- **The token call.** `SetForgeToken` takes one struct, with `email` and
+  `cloudId` optional and a Jira site's only, the email required for one. The
+  cloudId, when not given, is read from `https://<site>/_edge/tenant_info`, sent
+  no credentials; when that fails the call is refused with `cloud_id_needed`.
+  The account is `GET /rest/api/3/myself`. The file keeps a Jira entry as
+  `{ provider: "jira", host, login, accountId, email, cloudId, token }` beside
+  the forges' entries, in the same version. `Integration` gains optional `email`
+  and `cloudId`, which an older client drops; its `login` is the account's
+  display name. Both new problems are open on read.
+- **One search per batch.** A round's issues at a site are searched 100 keys at
+  a time, as the first of each batch is read: `POST /rest/api/3/search/jql` with
+  `fields: summary, status, comment`, every page by `nextPageToken`. The date is
+  relative, `updated >= "-Nm"`, N the minutes since the search that read the
+  issue's kept reading, rounded up, plus one: JQL reads an absolute date in the
+  token user's time zone, and a relative one needs no clock shared with Jira. An
+  issue with no kept reading is searched with no date. An issue the search does
+  not return is unchanged as of that search; the connection says so (`readItem`
+  answers none) and nothing reaches the store. Each issue's time moves on only
+  once the store kept its reading, so one that failed is read again whole; a new
+  token or a restart reads every issue whole.
+- **A key Jira cannot find fails the whole search** with a 400. The batch is
+  then searched again one issue at a time, and that issue's failure is its own.
+- **Comments** are the search's when it returned them all, else the issue's
+  comment list, every page by `startAt` and `total`. The body, in Atlassian
+  Document Format, is kept as its text: text, line breaks, mentions, emoji and
+  card addresses, a block to a line. A comment's address is the issue's with
+  `?focusedCommentId=<id>`.
+- **State and its actor.** Open or closed by the status's category (`done` is
+  closed), the status's name kept on the metadata (`status`). A status change is
+  `forge_state_changed`, also within a category, with the optional `status`; the
+  Agent Manager's prompt gives it as an attribute. Its actor is the author of
+  the latest change to the current status in the bulk changelog
+  (`POST /rest/api/3/changelog/bulkfetch`, `fieldIds: [status]`), read for the
+  issues a search returned; with none, nobody, unvouched.
+- **Trust,** as 0005 says. An author is named by display name, else account id;
+  with no account id Jira hid them, and the event has no login. The permission
+  search is asked once a round for each project and author. Jira documents that
+  search for project administrators: a 403, 404 or 400 affirms nothing, so with
+  an ordinary read-only token everyone but the engineer is unvouched.
+- **Limits** go through the host's one meter: a 429's `Retry-After`, and
+  `X-RateLimit-Reset` read as a date as well as epoch seconds.
+- **The response cache** keeps each answer for the items it was read for, and a
+  round drops what no polled item holds (the leftover of events-integrations
+  0010).
+- **Loopback origins (0016)** map a site's host for its `tenant_info` and
+  `api.atlassian.com` for the gateway.
+- **Atlassian MCP pointers (0012).** `createJiraIssue` and
+  `addCommentToJiraIssue`, under `atlassian`, `atlassian-mcp-server` and
+  Claude's `claude_ai_Atlassian`, give `issue_opened` and `commented`. The issue
+  is the one an address field of the result names, or the key the result
+  (created) or the request (commented) gives at the site the request's `cloudId`
+  names as a host or address. The Agent Manager knows only `*.atlassian.net`: a
+  bare cloudId, or an added site, gives no pointer.
+
+## Options rejected
+
+- **A host on `ForgeItem`, or `repo` as `<site>/<key>`.** events-integrations
+  0008 rejected a host for the same reason: links stored and subscriptions would
+  differ in shape, and the address already names the site.
+- **Keeping the added sites in the database, or sending them to clients.** The
+  token file is the one record of which hosts are sites; a second copy could
+  disagree with it, and only the Coordinator needs them to recognise at a write
+  (0005). Step 7 can pass the listing's sites to the client's recogniser.
+- **Upgrading a `url` link at an added site to an issue.** It breaks
+  workstream-coordinator-core 0026's "a kind given is kept".
+- **A union payload for `SetForgeToken`.** One struct with optional fields
+  decodes the same for an older client's forge token and keeps the call's shape.
+- **An absolute date in the JQL.** It is read in the token user's profile time
+  zone and compared with Jira's clock, neither of which the Coordinator has.
+- **One search date per site,** the last round's. An issue whose reading the
+  store failed to keep would not be read again until it changed.
+- **`expand: changelog` on the search** for the status's actor. It returns
+  recent changes only, so an issue edited often loses the status change.
+- **Reading each issue on its own,** 0005's own rejection.
+- **Checking a given cloudId against the site** through `serverInfo`'s
+  `baseUrl`. A site under a custom domain answers with its atlassian.net
+  address; left to the backlog.
+
+## Rationale
+
+0005 settled Jira as a provider beside GitHub and Gitea; these choices keep its
+items in the shape 5a's subscriptions, metadata and events already have, so the
+store's diffing, routing and trust need no new kind. Recognising added sites
+only in the Coordinator, at the write, keeps the protocol's recogniser pure and
+the stored record as it was written.

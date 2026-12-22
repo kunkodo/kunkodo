@@ -7,7 +7,8 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 /**
  * The Coordinator's stores, its change log and the live feed of it. Needs a
- * migrated `SqlClient`.
+ * migrated `SqlClient`, and the Jira sites (`JiraSites`) it recognises
+ * addresses at.
  */
 export const StoresLive = Layer.mergeAll(WorkstreamStore.layer, EventStore.layer).pipe(
   Layer.provideMerge(ChangeFeed.layer),

@@ -1,6 +1,7 @@
 import {
   type ForgeItemRef,
   forgeItemRefOf,
+  type JiraSites as Sites,
   type ForgeToken,
   ForgeTokenRejected,
   type HostWithoutToken,
@@ -21,7 +22,13 @@ import {
   secondaryWait
 } from "./ForgeHttp.ts"
 import { type ForgeConnection, ForgeProvider } from "./ForgeProvider.ts"
-import { ForgeTokens, integrationKeyString, type StoredForgeToken } from "./ForgeTokens.ts"
+import {
+  ForgeTokens,
+  integrationKeyString,
+  jiraSitesOf,
+  type StoredForgeToken
+} from "./ForgeTokens.ts"
+import type { JiraCloudIdUnknown } from "./Jira.ts"
 
 /** How polling at a host goes, as the Integrations page shows it. */
 interface HostState {
@@ -46,8 +53,15 @@ const sameKey = (a: IntegrationKey | undefined, b: IntegrationKey) =>
   a !== undefined && a.provider === b.provider && a.host === b.host
 
 /** Why a token was not kept, in Kunkodo's words. */
-const rejected = (key: IntegrationKey) => (failure: ForgeFailure) => {
+const rejected = (key: IntegrationKey) => (failure: ForgeFailure | JiraCloudIdUnknown) => {
   const name = providerName(key)
+  if (failure._tag === "JiraCloudIdUnknown") {
+    return new ForgeTokenRejected({
+      ...key,
+      problem: "cloud_id_needed",
+      message: `The cloudId of ${key.host} could not be read: give it with the token`
+    })
+  }
   if (failure._tag === "ForgeRateLimited") {
     return new ForgeTokenRejected({
       ...key,
@@ -75,8 +89,10 @@ const doubling = (base: number, times: number, cap: number) =>
   Math.min(base * 2 ** Math.min(Math.max(times - 1, 0), 20), Math.max(cap, base))
 
 /**
- * The integrations with forges (events-integrations 0004, 0010): the engineer's
- * tokens, and a poller for each host that has one. Each host is polled by a
+ * The integrations with forges and Jira sites (events-integrations 0004, 0010;
+ * evidence-pointers-jira 0005, 0013): the engineer's tokens, and a poller for
+ * each host that has one. A host is one provider's: a Gitea's token and a Jira
+ * site's are never both kept for it. Each host is polled by a
  * fiber of its own, started with the Coordinator and with each token set,
  * and stopped when its token is removed or the Coordinator stops. A round
  * reads every item at the host worth polling (`followedForgeItems`), hands
@@ -88,9 +104,14 @@ const doubling = (base: number, times: number, cap: number) =>
 export class Integrations extends Context.Service<
   Integrations,
   {
+    /**
+     * A Jira site's token comes with its account's email, and its cloudId
+     * when the engineer gives one (evidence-pointers-jira 0013).
+     */
     setToken(
       key: IntegrationKey,
-      token: typeof ForgeToken.Type
+      token: typeof ForgeToken.Type,
+      jira?: { readonly email?: string | undefined; readonly cloudId?: string | undefined }
     ): Effect.Effect<Integration, ForgeTokenRejected | StoreError>
     removeToken(key: IntegrationKey): Effect.Effect<void, StoreError>
     readonly list: Effect.Effect<
@@ -111,6 +132,11 @@ export class Integrations extends Context.Service<
       const tokens = yield* ForgeTokens
       const provider = yield* ForgeProvider
       const pollers = yield* FiberMap.make<string>()
+      // The Jira sites the tokens add, as recognised at each round.
+      const jiraSites: Effect.Effect<Sites> = Effect.map(
+        tokens.list,
+        (stored) => new Set(jiraSitesOf(stored))
+      )
       const states = new Map<string, HostState>()
       // One meter of each host's limits, whatever token asks it.
       const meters = new Map<string, ForgeMeterHolder>()
@@ -155,6 +181,8 @@ export class Integrations extends Context.Service<
       ) {
         const basedOn = yield* storedVersion(item.url)
         const reading = yield* connection.readItem(item)
+        // Not changed since its reading was kept, as the connection knows.
+        if (reading === undefined) return
         yield* events
           .refreshForgeItem({ ...reading, fetchedAt: yield* Clock.currentTimeMillis, basedOn })
           .pipe(
@@ -162,6 +190,7 @@ export class Integrations extends Context.Service<
               Effect.gen(function* () {
                 const current = yield* storedVersion(item.url)
                 const again = yield* connection.readItem(item)
+                if (again === undefined) return
                 return yield* events.refreshForgeItem({
                   ...again,
                   fetchedAt: yield* Clock.currentTimeMillis,
@@ -170,6 +199,7 @@ export class Integrations extends Context.Service<
               })
             )
           )
+        yield* connection.kept(item)
       })
 
       /**
@@ -195,6 +225,8 @@ export class Integrations extends Context.Service<
                 reason: `Kunkodo could not keep what it read of ${item.url}`,
                 hostWide: false
               }),
+            // Its site's token was removed meanwhile: not an item now.
+            ForgeItemNotRecognised: () => Effect.succeed(undefined),
             // Another reading was kept meanwhile, twice: read again next round.
             StaleForgeReading: () => Effect.succeed(undefined)
           }),
@@ -223,13 +255,14 @@ export class Integrations extends Context.Service<
             return Effect.succeed([])
           })
         )
+        const sites = yield* jiraSites
         const items = followed
-          .filter((url) => sameKey(integrationKeyOf(url), key))
+          .filter((url) => sameKey(integrationKeyOf(url, sites), key))
           .flatMap((url) => {
-            const item = forgeItemRefOf(url)
+            const item = forgeItemRefOf(url, sites)
             return item === undefined ? [] : [item]
           })
-        yield* connection.startRound
+        yield* connection.startRound(items)
         for (const item of items) {
           const found = yield* itemTrouble(connection, item)
           if (found === undefined) continue
@@ -324,6 +357,7 @@ export class Integrations extends Context.Service<
         return {
           ...stored.key,
           login: stored.login,
+          ...(stored.type === "jira" ? { email: stored.email, cloudId: stored.cloudId } : {}),
           status: state.status,
           lastPolledAt: state.lastPolledAt,
           rateLimitRemaining: state.rateLimitRemaining
@@ -338,14 +372,25 @@ export class Integrations extends Context.Service<
        */
       const setToken = Effect.fn("Integrations.setToken")(function* (
         key: IntegrationKey,
-        token: typeof ForgeToken.Type
+        token: typeof ForgeToken.Type,
+        jira?: { readonly email?: string | undefined; readonly cloudId?: string | undefined }
       ) {
         return yield* changes.withPermits(1)(
           Effect.gen(function* () {
-            const account = yield* provider
-              .whoAmI(key, token, meterOf(key))
+            // A host is one provider's: a Gitea's or a Jira site's, not both.
+            const other = (yield* tokens.list).find(
+              (stored) => stored.key.host === key.host && stored.key.provider !== key.provider
+            )
+            if (other !== undefined) {
+              return yield* new ForgeTokenRejected({
+                ...key,
+                problem: "other_provider",
+                message: `${key.host} has a ${other.key.provider === "jira" ? "Jira site's" : "Gitea's"} token already: remove it first`
+              })
+            }
+            const stored = yield* provider
+              .whoAmI({ key, token, email: jira?.email, cloudId: jira?.cloudId }, meterOf(key))
               .pipe(Effect.mapError(rejected(key)))
-            const stored = { key, login: account.login, userId: account.id, token }
             return yield* Effect.uninterruptible(
               Effect.gen(function* () {
                 yield* tokens.set(stored)
@@ -375,8 +420,9 @@ export class Integrations extends Context.Service<
         const stored = yield* tokens.list
         const withToken = new Set(stored.map(({ key }) => integrationKeyString(key)))
         const without = new Map<string, HostWithoutToken>()
+        const sites = new Set(jiraSitesOf(stored))
         for (const url of yield* events.followedForgeItems) {
-          const key = integrationKeyOf(url)
+          const key = integrationKeyOf(url, sites)
           if (key === undefined || withToken.has(integrationKeyString(key))) continue
           without.set(integrationKeyString(key), key)
         }

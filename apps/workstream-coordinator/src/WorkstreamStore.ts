@@ -35,7 +35,8 @@ import {
   TurnEvidenceExists,
   Workstream,
   WorkstreamId,
-  WorkstreamNotFound
+  WorkstreamNotFound,
+  recogniseLinksAt
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -43,6 +44,7 @@ import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
 import { decisionTargetKey, makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
@@ -330,6 +332,9 @@ export class WorkstreamStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
+      // Links are recognised at their write with the Jira sites known then
+      // (evidence-pointers-jira 0013); what was written stays as it was.
+      const jiraSites = yield* JiraSites
       const { keyed } = makeWrites("WorkstreamStore", sql, feed)
       const appendChange = makeAppendChange(sql)
       const events = makeEventRows(sql, appendChange, ids)
@@ -596,7 +601,7 @@ export class WorkstreamStore extends Context.Service<
           title: input.title,
           brief: input.brief ?? "",
           stage,
-          links: input.links ?? [],
+          links: recogniseLinksAt(input.links ?? [], yield* jiraSites.current),
           createdAt: now,
           updatedAt: now
         }
@@ -721,7 +726,7 @@ export class WorkstreamStore extends Context.Service<
           )
           if (decision.type !== "decision")
             return yield* Effect.die("A decision decoded as another kind")
-          body = decision
+          body = { ...decision, links: recogniseLinksAt(decision.links, yield* jiraSites.current) }
           yield* checkReferences(entry.workstreamId, decision.supersedes)
         }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
@@ -758,7 +763,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
-        yield* events.keepLinks(stored.id, stored.body)
+        yield* events.keepLinks(stored.id, stored.body, yield* jiraSites.current)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -842,7 +847,10 @@ export class WorkstreamStore extends Context.Service<
               title: edit.title ?? current.title,
               brief: edit.brief ?? current.brief,
               stage: edit.stage ?? current.stage,
-              links: edit.links ?? current.links,
+              links:
+                edit.links === undefined
+                  ? current.links
+                  : recogniseLinksAt(edit.links, yield* jiraSites.current),
               updatedAt: now
             }
             yield* updateWorkstreamRow(workstream)
@@ -1143,7 +1151,7 @@ export class WorkstreamStore extends Context.Service<
             )
             // A closed session follows nothing again (events-integrations 0007).
             if (yield* events.isClosed(entry.session.id)) return written
-            const item = forgeItemRefOf(body.link.target)
+            const item = forgeItemRefOf(body.link.target, yield* jiraSites.current)
             // The input's schema takes only a forge item's address.
             if (item === undefined)
               return yield* Effect.die(new Error("Not a forge item's address"))

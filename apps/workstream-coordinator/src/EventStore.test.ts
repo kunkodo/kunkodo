@@ -18,6 +18,7 @@ import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import type { ForgeActor, ForgeComment, ForgeReading } from "./ForgeReading.ts"
 import { EventStore } from "./EventStore.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { dialects } from "./test/Dialects.ts"
 import { newSessionId, storesOn } from "./test/TestStores.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
@@ -862,6 +863,158 @@ for (const [name, client] of dialects) {
           assert.strictEqual(refused._tag, "StoreError")
         }
         assert.strictEqual(yield* headOfLog, head)
+      })
+    )
+
+    it.effect("reads a Jira issue at atlassian.net, and at an added site only once added", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const cloud = "https://team.atlassian.net/jira/software/projects/OPS/issues/ops-3"
+        const added = "https://jira.example.test/browse/OPS-7"
+        const followed = yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, cloud),
+          createdBy: engineer
+        })
+        assert.deepStrictEqual(
+          followed.subscription.target.type === "forge_item"
+            ? followed.subscription.target.item
+            : undefined,
+          {
+            kind: "issue",
+            url: "https://team.atlassian.net/browse/OPS-3",
+            forge: { provider: "jira", repo: "OPS", number: 3 }
+          }
+        )
+        // Not a site yet: no item, and nothing written.
+        const head = yield* headOfLog
+        const refused = yield* events
+          .subscribe(fresh(), {
+            sessionId,
+            target: forge(workstreamId, added),
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "ForgeItemNotRecognised", url: added })
+        const unread = yield* events.refreshForgeItem(reading({ address: added })).pipe(Effect.flip)
+        assert.strictEqual(unread._tag, "ForgeItemNotRecognised")
+        assert.strictEqual(yield* headOfLog, head)
+        yield* sites.publish(["jira.example.test"])
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, added),
+          createdBy: engineer
+        })
+        assert.sameMembers(
+          [...(yield* events.followedForgeItems)],
+          ["https://team.atlassian.net/browse/OPS-3", added]
+        )
+        yield* sites.publish([])
+      })
+    )
+
+    it.effect("tells a Jira status change by its name, in a state or out of it", () =>
+      Effect.gen(function* () {
+        const { sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const address = "https://team.atlassian.net/browse/OPS-3"
+        const issue = forgeItemRefOf(address)!
+        yield* events.subscribe(fresh(), {
+          sessionId,
+          target: forge(workstreamId, address),
+          createdBy: engineer
+        })
+        const first = yield* events.refreshForgeItem(
+          reading({ address, state: { value: "open", status: "To Do" } })
+        )
+        assert.strictEqual(first.metadata.status, "To Do")
+        const head = yield* headOfLog
+        const lead = { login: "Lead", trust: "vouched" } as const
+        yield* events.refreshForgeItem(
+          reading({
+            address,
+            state: { value: "open", status: "In Review", by: lead },
+            fetchedAt: 2,
+            basedOn: 1
+          })
+        )
+        yield* events.refreshForgeItem(
+          reading({ address, state: { value: "closed", status: "Done" }, fetchedAt: 3, basedOn: 2 })
+        )
+        // The same status again is no change.
+        const same = yield* events.refreshForgeItem(
+          reading({ address, state: { value: "closed", status: "Done" }, fetchedAt: 4, basedOn: 3 })
+        )
+        assert.strictEqual(same.cursor, null)
+        assert.deepStrictEqual(yield* eventsAfter(head), [
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item: issue,
+            author: { provider: "jira", ...lead },
+            state: "open",
+            status: "In Review"
+          },
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item: issue,
+            author: { provider: "jira", login: null, trust: "unvouched" },
+            state: "closed",
+            status: "Done"
+          }
+        ])
+      })
+    )
+
+    it.effect("recognises a link at an added site at its write, and never one written before", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const added = "https://jira.example.test/browse/OPS-7"
+        const decide = store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 2 },
+          agent: "Claude",
+          workstreamId,
+          body: { ...decisionBody(), links: [makeLink({ target: added, kind: "issue" })] }
+        })
+        const before = yield* decide
+        assert.deepStrictEqual(
+          before.entry.body.type === "decision" ? before.entry.body.links : undefined,
+          [{ kind: "issue", target: added }]
+        )
+        assert.notInclude([...(yield* events.followedForgeItems)], added)
+        yield* sites.publish(["jira.example.test"])
+        const after = yield* store.writeSessionEntry(key(), {
+          session: { id: sessionId, turn: 3 },
+          agent: "Claude",
+          workstreamId,
+          body: { ...decisionBody(), links: [makeLink({ target: added, kind: "issue" })] }
+        })
+        assert.deepStrictEqual(
+          after.entry.body.type === "decision" ? after.entry.body.links : undefined,
+          [{ kind: "issue", target: added, forge: { provider: "jira", repo: "OPS", number: 7 } }]
+        )
+        const { workstream } = yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [makeLink({ target: added, kind: "issue" }), makeLink({ target: added })]
+        })
+        // A kind given is kept: a `url` stays a `url`.
+        assert.deepStrictEqual(workstream.links, [
+          { kind: "issue", target: added, forge: { provider: "jira", repo: "OPS", number: 7 } },
+          { kind: "url", target: added }
+        ])
+        assert.include([...(yield* events.followedForgeItems)], added)
+        // The decision written before the site stays as it was.
+        const entries = yield* store.listEntries(workstreamId)
+        const first = entries.find(({ id }) => id === before.entry.id)
+        assert.deepStrictEqual(first?.body.type === "decision" ? first.body.links : undefined, [
+          { kind: "issue", target: added }
+        ])
+        yield* sites.publish([])
       })
     )
 

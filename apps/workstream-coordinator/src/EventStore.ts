@@ -12,6 +12,7 @@ import {
   type ForgeEvent,
   type ForgeAuthor,
   type ForgeItemRef,
+  ForgeItemNotRecognised,
   forgeItemRefOf,
   type IdempotencyKey,
   type IdempotencyKeyReused,
@@ -34,6 +35,7 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { type KnownTarget, makeEventRows, subscribedSession, SubscriptionRow } from "./EventRows.ts"
 import { type ForgeActor, ForgeReading, StaleForgeReading } from "./ForgeReading.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { JiraSites } from "./JiraSites.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
@@ -89,6 +91,7 @@ export class EventStore extends Context.Service<
     ): Effect.Effect<
       WrittenSubscription,
       | CheckerSubscriptionForbidden
+      | ForgeItemNotRecognised
       | SessionClosed
       | SessionNotAttached
       | NotSessionWorkstream
@@ -142,12 +145,16 @@ export class EventStore extends Context.Service<
      * Keeps a reading of a forge item as its next version, and records each
      * change from the reading kept before it as an event for the item's live
      * subscribers, in one transaction (0008). A reading based on another
-     * version is refused, and writes nothing. The cursor is the last
-     * change's, or null when nothing changed.
+     * version is refused, and writes nothing, as is one at an address that
+     * is no longer an item's, a Jira site's whose token was removed. The
+     * cursor is the last change's, or null when nothing changed.
      */
     refreshForgeItem(
       reading: ForgeReading
-    ): Effect.Effect<typeof KeptReading.Type, StaleForgeReading | StoreError>
+    ): Effect.Effect<
+      typeof KeptReading.Type,
+      StaleForgeReading | ForgeItemNotRecognised | StoreError
+    >
     /**
      * The events still pending, at the cursor that recorded each, after
      * `afterCursor`: those in the log, then each new one. Each as it is when
@@ -180,6 +187,7 @@ export class EventStore extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
+      const jiraSites = yield* JiraSites
       const { keyed, unkeyed } = makeWrites("EventStore", sql, feed)
       const rows = makeEventRows(sql, makeAppendChange(sql), ids)
 
@@ -216,9 +224,9 @@ export class EventStore extends Context.Service<
           yield* rows.requireDecision(target.workstreamId, target.decisionId)
           return target satisfies KnownTarget
         }
-        const item = forgeItemRefOf(target.url)
-        // The payload's schema refuses an address that is not an item's.
-        if (item === undefined) return yield* Effect.die(new Error("Not a forge item's address"))
+        // Read with the Jira sites known now (evidence-pointers-jira 0013).
+        const item = forgeItemRefOf(target.url, yield* jiraSites.current)
+        if (item === undefined) return yield* new ForgeItemNotRecognised({ url: target.url })
         return { type: "forge_item", workstreamId: target.workstreamId, item } as const
       })
 
@@ -397,13 +405,19 @@ export class EventStore extends Context.Service<
         }
         if (before === undefined) return changes
         const { state, head, checks } = reading
-        if (state !== undefined && state.value !== before.state) {
+        // A Jira issue's status can change in its state: that too.
+        if (
+          state !== undefined &&
+          (state.value !== before.state ||
+            (state.status !== undefined && state.status !== before.status))
+        ) {
           changes.push({
             change: {
               type: "forge_state_changed",
               item,
               author: author(state.by),
-              state: state.value
+              state: state.value,
+              ...(state.status === undefined ? {} : { status: state.status })
             }
           })
         }
@@ -440,10 +454,9 @@ export class EventStore extends Context.Service<
           Effect.gen(function* () {
             // Closed, as the poller must hand it over.
             const reading = yield* Schema.decodeUnknownEffect(ForgeReading)(input)
-            const item = forgeItemRefOf(reading.address)
-            // The schema refuses an address that is not an item's.
+            const item = forgeItemRefOf(reading.address, yield* jiraSites.current)
             if (item === undefined)
-              return yield* Effect.die(new Error("Not a forge item's address"))
+              return yield* new ForgeItemNotRecognised({ url: reading.address })
             const found = Option.getOrUndefined(yield* rows.findItem(item.url))
             const current = found?.version ?? null
             if (reading.basedOn !== current) {
@@ -456,6 +469,7 @@ export class EventStore extends Context.Service<
                 item,
                 ...(reading.title === undefined ? {} : { title: reading.title }),
                 ...(reading.state === undefined ? {} : { state: reading.state.value }),
+                ...(reading.state?.status === undefined ? {} : { status: reading.state.status }),
                 ...(reading.head === undefined ? {} : { headSha: reading.head.sha }),
                 ...(reading.checks === undefined ? {} : { checks: reading.checks.state }),
                 fetchedAt: reading.fetchedAt
