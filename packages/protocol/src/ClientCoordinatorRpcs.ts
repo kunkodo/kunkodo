@@ -208,7 +208,7 @@ const SubscriptionRpcs = RpcGroup.make(
 )
 
 // The engineer's tokens for GitHub, Gitea and Jira sites (events-integrations
-// 0004, evidence-pointers-jira 0005). A
+// 0004, evidence-pointers-jira 0014). A
 // token is sent once, checked with the provider, and kept by the Coordinator
 // in its private data directory; no call returns it. They are not in the log.
 const IntegrationRpcs = RpcGroup.make(

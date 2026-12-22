@@ -22,7 +22,7 @@ import { fitText } from "./ForgeText.ts"
 import { JiraAccountId, type JiraSiteToken } from "./ForgeTokens.ts"
 
 // Jira Cloud's REST API v3, read through Atlassian's gateway for the issues
-// at a site (evidence-pointers-jira 0005, 0013): Basic auth with the
+// at a site (evidence-pointers-jira 0013, 0014): Basic auth with the
 // account's email and a scoped API token, at
 // `https://api.atlassian.com/ex/jira/{cloudId}`. Read only: searches are
 // POSTs, but write nothing. Each shape asks only for what is read.
@@ -352,7 +352,7 @@ const notFound = (item: ForgeItemRef) =>
   })
 
 /**
- * A connection to a Jira site (evidence-pointers-jira 0005, 0013). Each round
+ * A connection to a Jira site (evidence-pointers-jira 0013, 0014). Each round
  * reads its issues by one JQL search for each batch of keys, as the first of
  * the batch is read: `key in (…)`, and, for an issue whose reading was kept,
  * `updated` since that reading's search, a minute earlier, since JQL dates

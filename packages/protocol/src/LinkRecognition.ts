@@ -93,7 +93,7 @@ export const githubHost = "github.com"
 
 /**
  * The hosts the engineer added as Jira sites, as `integrationKeyOfHost`
- * spells them (evidence-pointers-jira 0005, 0013). Only the Coordinator knows
+ * spells them (evidence-pointers-jira 0013, 0014). Only the Coordinator knows
  * them, from its tokens: a client or the Agent Manager that does not give
  * them recognises Jira at `*.atlassian.net` alone.
  */
@@ -167,7 +167,7 @@ export const readJiraIssueKey = (
 }
 
 /**
- * The issue key a Jira site's address names (evidence-pointers-jira 0005):
+ * The issue key a Jira site's address names (evidence-pointers-jira 0014):
  * `/browse/KEY-1`; a project's issue view,
  * `/jira/software/projects/KEY/issues/KEY-1` (and `software/c`, `core`);
  * or, on any page, `?selectedIssue=KEY-1`, as a board names the issue it

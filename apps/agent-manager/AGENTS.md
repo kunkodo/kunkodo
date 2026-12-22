@@ -694,8 +694,10 @@ its client (client decision 0002). Settings come from `Config`
   adds the reconnecting Coordinator event stream, the session subscription tools
   and closure cleanup, and flags decisions prompted by unvouched forge events.
   0.9.0 is raised once for epic 5b (evidence-pointers-jira): the `stale` status
-  in the tools' output, the `decision_stale` event, turn evidence, stale
-  verdicts in `write_check` and the stale notice so far.
+  in the tools' output, the `decision_stale` event, turn evidence (outlined,
+  with no patch or hunks, in `get_workstream`), stale verdicts in `write_check`,
+  the stale notice, and pointer entries for what an agent opened, pushed,
+  commented on or merged.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -729,17 +731,19 @@ its client (client decision 0002). Settings come from `Config`
   What one process can show belongs in `src/`. They run in CI.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
-    `ask`, `run <command>`, `recall`, or `mcp <tool> <json>`, which calls a tool
-    of the MCP server in its thread config, with its headers, and answers with
-    what the tool said. A tool that writes is first asked about, as Codex does
-    with approval mode `writes`; under the approval policy `never` it is refused
-    in a sandbox and runs unasked with full access, as in Codex 0.177.4. It
-    refuses a thread without that server, starts it as Codex does, and reports
-    whether it did. It answers an event with its kind, and refuses one in a
-    thread whose history lacks the rule for events. It plays a checker too:
-    given a checker's prompt, it writes a result for each named decision, and
-    refuses a checker's thread that could change something or ask. It lists two
-    models. A request that it does not know, or one that the driver must not
+    `ask`, `run <command>`, `run_then_mcp <json>` (a command and, once it
+    succeeds, one tool call in the same turn), `recall`, or `mcp <tool> <json>`,
+    which calls a tool of the MCP server in its thread config, with its headers,
+    and answers with what the tool said. A tool that writes is first asked
+    about, as Codex does with approval mode `writes`; under the approval policy
+    `never` it is refused in a sandbox and runs unasked with full access, as in
+    Codex 0.177.4. It refuses a thread without that server, starts it as Codex
+    does, and reports whether it did. It answers an event with its kind, and
+    refuses one in a thread whose history lacks the rule for events. It plays a
+    checker too: given a checker's prompt, it writes a result for each named
+    decision and an `upended` verdict for each approved decision given to it,
+    and refuses a checker's thread that could change something or ask. It lists
+    two models. A request that it does not know, or one that the driver must not
     make (`forbid`), fails the test. When `CodexDriver` comes to use more of the
     protocol, add that to the fake too.
   - Find processes with `processesIn` (`e2e/support/Processes.ts`), which goes
@@ -758,13 +762,15 @@ its client (client decision 0002). Settings come from `Config`
   runs the drivers, one short journey per agent through the built server, and
   one note per agent through the MCP server into a built Coordinator, one
   checked turn, events during busy and idle turns, subscription tools for each
-  agent, and a canary in an MCP server's instructions per agent, against the
-  installed CLIs. The drivers' own tests give the agent an MCP server with no
-  tools (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or
-  `-t "name"` for a part. They spend model capacity and run the engineer's
-  hooks, so they take minutes: keep them out of CI and `pnpm test`. Run the part
-  that fits after changing a driver, the process code or how the server
-  recovers, and when an agent's CLI has a new version.
+  agent, a canary in an MCP server's instructions per agent, and one journey per
+  agent through turn evidence, the stale notice, the checker's stale verdict and
+  a pointer for a push to a local bare repository, against the installed CLIs.
+  The drivers' own tests give the agent an MCP server with no tools
+  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
+  for a part. They spend model capacity and run the engineer's hooks, so they
+  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
+  after changing a driver, the process code or how the server recovers, and when
+  an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a

@@ -56,9 +56,10 @@ Recorded as the epic goes, for the operator's review at the end:
   authored as the session's agent; the turn in the body; the project as the
   Agent Manager's id; one evidence entry per turn, listing every decision of the
   turn and, apart, late ones no evidence lists yet, each decision in one entry
-  ever; one `cut` flag and bounds that keep the largest entry in one change; a
-  pointer's item followed in its write's transaction; the polled items kept with
-  each write (migration 0005): 0007.
+  ever; one `cut` flag and bounds that keep the largest entry in one change; the
+  item of a pointer to what the session opened or commented on followed in its
+  write's transaction, a push's or a merge's only polled; the polled items kept
+  with each write (migration 0005): 0007.
 - **Stale verdicts in the store.** An optional `stale` list in the check; only
   on decisions approved at the write and not written by the checked session in
   the checked turn or later, read strictly; `upended` makes an approved decision
@@ -113,6 +114,11 @@ Recorded as the epic goes, for the operator's review at the end:
   token form's draft keyed by host and provider; the email cleared once saved;
   "Catching up" as a status, by the Coordinator's mark; stored link kinds kept;
   Detect and Follow waiting for the sites: 0016.
+
+- **Evidence outlined for agents.** `get_workstream` gives evidence without its
+  patch and its files' hunks, keeping the decisions, commits, files with their
+  counts, test runs, `cut` and the span; no other agent-facing read carries
+  evidence; the checker's touched files named ten to a decision: 0017.
 
 Settled with the operator during the epic:
 
@@ -214,6 +220,13 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   on rerun. The first failure recorded only the mismatch, so the tool could not
   be identified. Future failures record known tool names and whether the input
   matched an expected call, without printing arguments.
+
+- **Follow pushed commits' checks too?** A session follows only what it opened
+  or commented on (0004, 0007): a push's commit is polled, but what happens to
+  it, such as its checks, does not reach the session that pushed it.
+- **`get_workstream` reads the whole log.** Evidence is outlined (0017), but an
+  agent still gets every entry of a long workstream in one answer; a page or a
+  filter by kind would bound it.
 
 ## Left to later epics
 

@@ -133,7 +133,7 @@ export const repoPath = (repo: string) =>
  * The forges the Coordinator reads (events-integrations 0004): GitHub at
  * github.com, through api.github.com; a Gitea at any other host, through its
  * `/api/v1`; and a Jira Cloud site through Atlassian's gateway
- * (evidence-pointers-jira 0005). The Coordinator's environment can explicitly
+ * (evidence-pointers-jira 0014). The Coordinator's environment can explicitly
  * route a host to a literal loopback HTTP origin (0016): a Jira site's own
  * host for its `/_edge/tenant_info`, and `api.atlassian.com` for the gateway.
  * Item addresses never pick the API scheme.

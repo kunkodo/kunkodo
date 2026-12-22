@@ -3,7 +3,7 @@ import { Context, Effect, Layer } from "effect"
 
 /**
  * The hosts the engineer added as Jira sites, by setting a Jira token there
- * (evidence-pointers-jira 0005, 0013): what the Coordinator recognises a Jira
+ * (evidence-pointers-jira 0013, 0014): what the Coordinator recognises a Jira
  * address at, besides `*.atlassian.net`, whenever it reads an item from an
  * address at a write or a refresh. Only the Coordinator knows them. Kept in
  * memory: `ForgeTokens` publishes its Jira hosts here when it reads its file

@@ -25,7 +25,7 @@ export interface ForgeHostToken {
 }
 
 /**
- * A Jira site's token (evidence-pointers-jira 0005, 0013): the account's
+ * A Jira site's token (evidence-pointers-jira 0013, 0014): the account's
  * display name and its account id, which Atlassian never gives another
  * account; the email Basic auth pairs with the token; and the site's
  * cloudId, which the gateway reads it by.
@@ -106,7 +106,7 @@ const keyOf = ({ provider, host }: IntegrationKey) => `${provider} ${host}`
 
 /**
  * The engineer's tokens for GitHub, Gitea and Jira sites, one per provider
- * and host (events-integrations 0004, evidence-pointers-jira 0005): kept in a
+ * and host (events-integrations 0004, evidence-pointers-jira 0014): kept in a
  * file of the Coordinator's private
  * data directory that only the engineer's user can read (mode 0600), and
  * never logged. A file that cannot be read is left alone, logged without

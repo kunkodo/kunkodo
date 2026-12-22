@@ -1056,12 +1056,14 @@ describe.concurrent("turn evidence, stale decisions and pushes, with the install
           yield* client.PromptSession({
             sessionId,
             prompt: text(
-              `${runs(reviseProof)}Use no other tools. Read the kunkodo-touched-decision element in the context accompanying this prompt. Reply with just its id attribute, or 'missing' if there is no such element.`
+              `${runs(reviseProof)}Use no other tools. Read the kunkodo-touched-decision element in the context accompanying this prompt. Reply with just its turns attribute, or 'missing' if there is no such element.`
             )
           })
           const third = yield* evidenceTurn(client, sessionId, second.cursor, [shell(reviseProof)])
+          // Only the notice says which turn touched the decision: turn 2.
+          const told = textOf(third.log)
           assert.isTrue(
-            textOf(third.log).includes(decision.id),
+            /(^|\D)2(\D|$)/.test(told) && !told.includes("missing"),
             "the next prompt lacked the notice"
           )
 

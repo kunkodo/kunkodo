@@ -44,7 +44,9 @@ to the checker (0003), where 0003 and 0008 leave it open:
   - **the checker's setting at this boundary:** with it on, each workstream
     touched has the turn due for a check, marked as due for touches alone unless
     the turn wrote decisions there, and each touch keeps that setting. A change
-    of the setting afterwards changes nothing for that turn.
+    of the setting afterwards changes nothing for that turn. Only a touch made
+    with the checker on is ever given to a check, then or later; one made with
+    it off is told in the notice alone (`check_due`, as `findTouches` reads it).
 - **The turn's changed files** are the paths that differ between the previous
   boundary's tree (the session's start for turn 1) and this one, both sides of a
   rename or copy (`git diff-tree --name-status`): two trees, no files read, at

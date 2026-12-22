@@ -154,6 +154,14 @@ open:
   instead of asking the same authors again, while a role revoked is seen within
   the hour. A check Jira refuses or that fails affirms nothing, and is kept as
   such; only a limit is the host's.
+- **The hour refines 0014,** for the operator's review: 0014 says the check is
+  made "once per project and author", and Kunkodo makes it once per project and
+  author an hour (`trustLifetime`). Once for good would keep an author vouched
+  for after their role in the project was taken away, for as long as the
+  Coordinator runs, and a check that failed would never be made again; asking
+  every round would ask the same authors again after each round a limit cut
+  short (below). An hour does neither, at one search per author and project an
+  hour.
 - **Limits** go through the host's one meter: a 429's `Retry-After`, and
   `X-RateLimit-Reset` read as a date as well as epoch seconds. A refusal for
   limits has one deadline, which both the error and the meter keep: the

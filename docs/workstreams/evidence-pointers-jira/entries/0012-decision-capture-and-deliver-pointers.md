@@ -78,7 +78,9 @@ links:
   `add_issue_comment`, `merge_pull_request`, and submitted
   `pull_request_review_write` calls. Use the result's address or creation
   number, or a merge or review confirmation with the request's repository and
-  number. Atlassian actions wait for step 6, when Jira links can be stored.
+  number. The Atlassian MCP server's actions came with step 6, once Jira links
+  could be stored: 0013 says which calls give a pointer and how the issue is
+  read from them.
 - The actions and their order are committed with the boundary. The worker
   handles the session's oldest turn first, observes its attachment once and
   binds that workstream before any write. An unattached session's batch is

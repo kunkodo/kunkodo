@@ -93,13 +93,15 @@ both groups. An authenticated client can ask the process to stop with
   (`outside_turn`), each decision in one evidence entry ever
   (`already_evidenced`, kept in `evidenced_decisions`). A pointer goes through
   `PointerEntryInput` in the store, so its item is read from the target whoever
-  calls, and the session follows it in the same transaction, unless the session
-  closed. A check's stale verdicts name approved decisions that are not stale
-  (`not_approved`, `stale`) and that the checked session did not write in the
-  checked turn or after it (`not_before_checked_turn`), read from the
-  workstream's decisions, reviews and checks, decoded strictly, in the write's
-  transaction; each `upended` one records a `decision_stale` event for every
-  live follower of the decision.
+  calls, and kept and polled; for what the session opened or commented on
+  (`pull_request_opened`, `issue_opened`, `commented`) the session follows it in
+  the same transaction, unless the session closed, and a push's or a merge's it
+  does not follow (0004, 0007). A check's stale verdicts name approved decisions
+  that are not stale (`not_approved`, `stale`) and that the checked session did
+  not write in the checked turn or after it (`not_before_checked_turn`), read
+  from the workstream's decisions, reviews and checks, decoded strictly, in the
+  write's transaction; each `upended` one records a `decision_stale` event for
+  every live follower of the decision.
 - **Jira** (evidence-pointers-jira 0013, 0014; `src/Jira.ts`,
   `src/JiraSites.ts`). A third provider, Jira Cloud, read only: a token per site
   with its account's email and the site's cloudId (from the site's
@@ -152,7 +154,11 @@ both groups. An authenticated client can ask the process to stop with
   items' metadata, `tellAgent`, a session's `unvouchedEvent` stamp and the
   integrations calls (events-integrations). 0.7.0 is raised once for epic 5b
   (evidence-pointers-jira): evidence and pointer entries and their calls, stale
-  verdicts and the `decision_stale` event.
+  verdicts and the `decision_stale` event, and Jira Cloud sites:
+  `SetForgeToken`'s `email` and `cloudId` for a Jira token,
+  `ForgeItemNotRecognised` from `WriteSessionPointer` and `Subscribe` for an
+  address the Coordinator's sites read otherwise, and a `failing` status's
+  `catchingUp`, for items left to later rounds.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

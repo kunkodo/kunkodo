@@ -19,7 +19,8 @@
 // - An event (decision-review 0014): it answers with the event's kind. It
 //   refuses one in a thread whose history lacks the rule for events, which
 //   only a developer message gives it (decision-review 0015).
-// - A checker's prompt: it writes a result for each named decision. It refuses a
+// - A checker's prompt: it writes a result for each named decision, and an
+//   `upended` verdict for each approved decision it is given. It refuses a
 //   checker's thread that is not read-only, never asking, with no questions,
 //   hooks or plugins.
 //
