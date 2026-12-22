@@ -47,22 +47,27 @@ leave it open:
 - **A step's mode is checked by the Agent Manager,** against the modes its
   driver for that agent has, before the Coordinator is asked. The refusal lists
   the modes. A model is not checked.
-- **Each call is a save of its own,** with a new key, and the agent gives none.
-  Repeating a call after a lost answer writes nothing twice all the same: a new
-  workflow finds its name taken, and a new version finds a newer one. Both
-  refusals say that it may be the agent's own save, and an unconfirmed save
-  tells the agent to look.
-- **Every answer fits what an agent is shown.** Codex 0.178.0 cuts the middle
-  out of an answer over 12,000 bytes of UTF-8, measured against a local fake
-  model, so the three tools answer with at most 11,000 bytes of JSON, refusals
-  included.
+- **Each call is a save of its own,** with a new key: asking for the same again
+  can be meant, as after a rename. When the Coordinator does not confirm a save,
+  the answer gives a `retry`, and the same call with it is that save again, made
+  once whatever has happened since. A `retry` with other arguments is refused.
+  It holds what it needs, the call's id and a digest of its arguments, so
+  nothing is stored for it. An answer lost between the Agent Manager and the
+  agent leaves no `retry`: the same call again is then a new save, which only a
+  taken name or a newer version stops.
+- **What a tool answers fits what an agent is shown.** Codex 0.178.0 cuts the
+  middle out of an answer over 12,000 bytes of UTF-8, measured against a local
+  fake model, so the results and the refusals of the three tools have at most
+  11,000 bytes of JSON. The MCP server's own errors, for a call whose parameters
+  it refuses before a tool runs, are not bounded.
 - **`get_workflow`** takes an `id` or a `name`, compared as the library compares
   names, and a version, the latest unless one is given. A definition that fits
-  comes whole, and says so. A longer one comes as an outline: its steps in
-  order, each text over 200 characters cut to its start and its length, in pages
-  of whole steps. One step is then read in full by its id, its prompt or comment
-  in parts. A cut text is an object where the format has a text, so an outline
-  sent back is refused rather than saved.
+  comes whole, as `definition`. A longer one comes as an `outline`: its steps
+  numbered in order, each text over 200 characters cut to its start and its
+  length, in pages of whole steps. One step is then read in full by its id, its
+  prompt or comment in parts. An outline has a shape of its own that
+  `write_workflow` refuses, so one that leaves steps out never replaces the
+  workflow.
 - **`list_workflows`** gives as many as fit, at most 50, in the order they were
   made, each with its id, name, latest version and times, and the id to go on
   after. An id never changes, so a workflow renamed or added between two pages
@@ -98,8 +103,10 @@ leave it open:
   first chose. After a rename, creating a workflow again with the first call's
   words answered with the old save and wrote nothing. With the turn in it, the
   same happens within one turn.
-- **An optional key from the agent.** It adds a way to go wrong, and nothing
-  that the name and the version do not already give.
+- **A new key for every call, a repeat too.** A save that was made without an
+  answer, and renamed before the repeat, would be made twice.
+- **A key of the agent's own.** It has to think of one before anything goes
+  wrong, and would use it again for another save.
 - **Pages of the list by name.** A workflow renamed to an earlier name between
   two pages would be missed.
 - **One selector for an id or a name.** A name can look like an id.

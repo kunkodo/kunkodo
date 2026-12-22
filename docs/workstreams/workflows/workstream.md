@@ -74,8 +74,9 @@ Recorded as the epic goes, for the operator's review at the end:
   description, with no other call for it; the reader's problems as the answer; a
   step's mode checked by the Agent Manager; every answer small enough for Codex
   to show whole, a long definition as an outline and its steps in parts; each
-  call a save of its own; a definition of at most 60,000 characters; nothing of
-  workflows in the guidance text.
+  call a save of its own, with a `retry` for one that was not confirmed; a
+  definition of at most 60,000 characters; nothing of workflows in the guidance
+  text.
 - **What a step is told** (0015): what started the run, as a `<kunkodo-event>`
   in the first prompt of each session it makes, with the trust rule, the
   `unvouched_event` flag and the event's card.

@@ -65,12 +65,14 @@ links:
   disconnected event streams use capped exponential backoff.
 - **Page the client views.** The enablement list shows active rows by default
   and returns up to 100 per page. Version offers share successful library
-  lookups for 30 seconds. Before storing a run's trigger event, cap each string
-  value, including nested values, at 2,048 UTF-16 units. The engine input and
-  the run feed use that snapshot. The feed publishes the trigger once and status
-  changes thereafter. The Agent Manager keeps the latest 2,048 updates. A
-  `reset` at the head tells an older cursor to reload run and step snapshots and
-  resume the feed from that head.
+  lookups for 30 seconds. A run's stored inputs, and the engine's, are the whole
+  event as the protocol bounds it, since an agent step is told it (0015). What
+  clients are shown of a run, in the feed and in the lists alike, is a snapshot
+  with each string value of the trigger, including nested values, cut to 2,048
+  UTF-16 units. The feed publishes the trigger once and status changes
+  thereafter. The Agent Manager keeps the latest 2,048 updates. A `reset` at the
+  head tells an older cursor to reload run and step snapshots and resume the
+  feed from that head.
 - **Validate at admission.** The Coordinator has already checked added Jira
   sites, so the Agent Manager accepts their Jira issue addresses while the
   actual site list waits for step 5. The interpreter uses the pinned, decoded

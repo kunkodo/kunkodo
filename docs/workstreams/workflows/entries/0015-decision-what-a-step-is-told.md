@@ -33,9 +33,8 @@ An agent step is told what started its run, the same way for Claude and Codex:
   that session was told when it was made.
 - **For an event,** the element is the one any session gets for it
   (decision-review 0014): its kind, the item or the decision, the author with
-  their trust, and their words, escaped. A run keeps at most 2,048 characters of
-  each text of its trigger (0011); a cut one ends in `…`, and the element says
-  `cut="true"`.
+  their trust, and their words, escaped and never cut. So a run's inputs are the
+  whole event, and only what clients are shown of a run is cut (0011).
 - **For a turn that wrote decisions,** `kind="decisions_written"` with the
   session and the turn, and the decisions' ids, at most 100, as its body.
 - **For a start by hand,** `kind="manual"`, saying that the engineer started it.
@@ -64,6 +63,8 @@ Agent Manager without the agent's help.
 - **The event as a prompt of its own,** before the step's. It would be a turn of
   its own, which the agent would answer before it knew what the step wants, and
   the step's own turn would then hold no event and flag nothing.
+- **The event cut to a bound of the run's own.** The end of a comment can take
+  back its start, which is why decision-review 0014 cuts nothing.
 - **The trigger with every step's prompt.** A continued session has it already,
   and would read one event as several.
 - **Manager context instead of the prompt,** as the stale notice is given. The
@@ -77,7 +78,6 @@ rule that flags what rests on an untrusted author. Giving a run's trigger in
 that form makes all three apply to workflows, with nothing new for an agent to
 learn.
 
-**Known limits.** The flag is on the turn that held the event, as
+**Known limit.** The flag is on the turn that held the event, as
 events-integrations 0005 has it. A decision that a later step writes in the same
-session is not flagged, though the comment is still in its history. A comment
-over 2,048 characters is cut, and the agent has to open the item for the rest.
+session is not flagged, though the comment is still in its history.
