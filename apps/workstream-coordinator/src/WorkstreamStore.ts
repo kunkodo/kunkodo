@@ -21,6 +21,7 @@ import {
   InvalidDecisionSourceTrust,
   type KnownAgentEvent,
   type KnownWorkstreamStage,
+  type KnownPointerAction,
   Link,
   NotSessionTurn,
   NotSessionWorkstream,
@@ -75,6 +76,16 @@ const authored = <Body extends AgentEntryInput | ManagerEntryInput>({
   session,
   body
 })
+
+/**
+ * The pointer actions whose item the session follows: what it opened or
+ * commented on (evidence-pointers-jira 0004), so replies reach it.
+ */
+const followedActions: ReadonlySet<KnownPointerAction> = new Set([
+  "pull_request_opened",
+  "issue_opened",
+  "commented"
+])
 
 export interface NewWorkstream {
   readonly title: Workstream["title"]
@@ -1171,9 +1182,13 @@ export class WorkstreamStore extends Context.Service<
             const written = yield* appendEntry(authored(entry), sites).pipe(
               Effect.catchTag("InvalidDecisionReference", Effect.die)
             )
+            // The session follows an item it opened or commented on (0004),
+            // so replies reach it; a push or a merge is recorded, and its
+            // item polled, without following it (0007).
+            if (!followedActions.has(body.action)) return written
             // A closed session follows nothing again (events-integrations 0007).
             if (yield* events.isClosed(entry.session.id)) return written
-            // The session follows what it acted on (0004), from its workstream.
+            // From its workstream.
             const followed = yield* events.subscribe(
               entry.session.id,
               { type: "forge_item", workstreamId: written.entry.workstreamId, item },

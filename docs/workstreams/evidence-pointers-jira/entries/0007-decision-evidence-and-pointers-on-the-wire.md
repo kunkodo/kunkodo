@@ -85,11 +85,15 @@ entries leave it open:
   issue on an issue, a push on a commit, a comment on any of the three. The item
   is read from the target, so a writer may leave `forge` out: the Coordinator
   puts every pointer through its input's schema before anything is written,
-  whoever calls, and keeps, follows and polls the item read there.
-- **The session follows the pointer's item** in the write's transaction, as the
-  session that writes a decision follows it (events-integrations 0007), unless
-  it closed. The answer's cursor is the new subscription's, or the entry's when
-  the session followed the item already.
+  whoever calls, and keeps and polls the item read there, and follows it as
+  below.
+- **The session follows the item of a pointer to what it opened or commented
+  on,** as 0004 has it (`pull_request_opened`, `issue_opened`, `commented`), in
+  the write's transaction, as the session that writes a decision follows it
+  (events-integrations 0007), unless it closed. The answer's cursor is the new
+  subscription's, or the entry's when the session followed the item already. A
+  push or a merge is recorded, and its item kept and polled as any linked item
+  is, but the session does not follow it: the answer's cursor is the entry's.
 - **What is polled is kept with the write.** Migration `0005_entry_indexes` adds
   `linked_items` (an entry and the address of each forge item it links) and
   `superseded_decisions`, filled in the transaction of each decision or pointer,
@@ -135,6 +139,11 @@ entries leave it open:
   every decision every round (the backlog item 0001 took). A flag updated on the
   decision's row is refused: entries are never changed
   (workstream-coordinator-core 0012).
+- **Following every pointer's item,** pushed commits and merged pull requests
+  included, as this step first did (the whole branch's review). 0004 has the
+  session follow what it opened or commented on, so that replies reach it; a
+  merged pull request's conversation is over, and a pushed commit's events are
+  its checks, which 0004 did not ask for (backlog).
 - **Polling a pointer's item only while the session follows it.** The record
   keeps the item's state for whoever reads the log later, as for a decision.
 

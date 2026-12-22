@@ -45,6 +45,8 @@ const decisionBody = (supersedes: ReadonlyArray<EntryId> = []) =>
 
 const pullRequest = "https://github.com/kunkodo/kunkodo/pull/8"
 const issueAt = (number: number) => `https://github.com/kunkodo/kunkodo/issues/${number}`
+const mergedPullRequest = "https://github.com/kunkodo/kunkodo/pull/11"
+const pushedCommit = `https://github.com/kunkodo/kunkodo/commit/${"a".repeat(40)}`
 const item = forgeItemRefOf(pullRequest)!
 
 /** A workstream with a session in it, and a decision of that session's. */
@@ -1281,7 +1283,7 @@ for (const [name, client] of dialects) {
         })
     )
 
-    it.effect("has a session follow what its pointer links, unless it closed", () =>
+    it.effect("has a session follow what it opened or commented on, unless it closed", () =>
       Effect.gen(function* () {
         const { store, sessionId, workstreamId } = yield* setup
         const events = yield* EventStore
@@ -1327,6 +1329,13 @@ for (const [name, client] of dialects) {
         assert.strictEqual(commented.cursor, opened.cursor + 1)
         assert.strictEqual((yield* events.listSubscriptions(sessionId)).length, 2)
 
+        // A merge and a push are recorded, and not followed (0004).
+        const merged = yield* pointer(sessionId, mergedPullRequest, "merged")
+        assert.deepStrictEqual(types(yield* changesAfter(merged.cursor - 1)), ["entry"])
+        const pushed = yield* pointer(sessionId, pushedCommit, "pushed")
+        assert.deepStrictEqual(types(yield* changesAfter(pushed.cursor - 1)), ["entry"])
+        assert.strictEqual((yield* events.listSubscriptions(sessionId)).length, 2)
+
         // A closed session's pointer is kept, and follows nothing.
         const closed = newSessionId()
         yield* store.attachSession(fresh(), closed, workstreamId)
@@ -1369,11 +1378,10 @@ for (const [name, client] of dialects) {
 
         // Each pointer's item is polled, followed or not.
         yield* events.unsubscribe(fresh(), following!.id)
-        assert.deepStrictEqual([...(yield* events.followedForgeItems)].toSorted(), [
-          issueAt(7),
-          issueAt(9),
-          pullRequest
-        ])
+        assert.deepStrictEqual(
+          [...(yield* events.followedForgeItems)].toSorted(),
+          [issueAt(7), issueAt(9), pullRequest, mergedPullRequest, pushedCommit].toSorted()
+        )
       })
     )
 
