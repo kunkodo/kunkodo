@@ -283,6 +283,63 @@ for (const driver of ["Claude", "Codex"]) {
   })
 }
 
+const jiraIssue = "https://test.atlassian.net/browse/ABC-12"
+const jiraCloud = "11111111-2222-4333-8444-555555555555"
+
+for (const driver of ["Claude", "Codex"]) {
+  it.each([
+    ["atlassian", "createJiraIssue", {}, { url: jiraIssue }, "issue_opened"],
+    [
+      "claude_ai_Atlassian",
+      "createJiraIssue",
+      { cloudId: "https://test.atlassian.net", projectKey: "ABC" },
+      {
+        id: "10012",
+        key: "ABC-12",
+        self: `https://api.atlassian.com/ex/jira/${jiraCloud}/rest/api/3/issue/10012`
+      },
+      "issue_opened"
+    ],
+    [
+      "atlassian",
+      "addCommentToJiraIssue",
+      { cloudId: "test.atlassian.net", issueIdOrKey: "abc-12" },
+      { id: "10100", body: "See https://test.atlassian.net/browse/ABC-99" },
+      "commented"
+    ],
+    [
+      "atlassian-mcp-server",
+      "addCommentToJiraIssue",
+      { cloudId: jiraCloud, issueIdOrKey: "ABC-12" },
+      { result: { webUrl: `${jiraIssue}?focusedCommentId=10100` } },
+      "commented"
+    ]
+  ] as const)(
+    `${driver} recognizes Atlassian MCP %s %s on an atlassian.net site`,
+    (server, tool, args, result, action) => {
+      const actions = new PointerActions()
+      const call = { toolCallId, name: `mcp__${server}__${tool}`, rawInput: args }
+      actions.add({ ...call, status: "in_progress" })
+      actions.add({
+        ...(driver === "Claude" ? { toolCallId } : call),
+        status: "completed",
+        rawOutput: JSON.stringify(result)
+      })
+      expect(actions.result).toEqual([
+        {
+          action,
+          toolCallId,
+          link: {
+            kind: "issue",
+            target: jiraIssue,
+            forge: { provider: "jira", repo: "ABC", number: 12 }
+          }
+        }
+      ])
+    }
+  )
+}
+
 it("uses the GitHub MCP review confirmation with the request's pull number", () => {
   const actions = new PointerActions()
   actions.add({
@@ -303,16 +360,35 @@ it("uses the GitHub MCP review confirmation with the request's pull number", () 
 
 it.each([
   ["mcp__unknown__create_pull_request", {}, { url: pr }, "completed"],
+  ["mcp__unknown__createJiraIssue", {}, { url: jiraIssue }, "completed"],
+  // A cloudId alone names no site the Agent Manager knows.
+  ["mcp__atlassian__createJiraIssue", { cloudId: jiraCloud }, { key: "ABC-12" }, "completed"],
+  // A site the engineer added is the Coordinator's to know.
   [
     "mcp__atlassian__createJiraIssue",
-    {},
-    { url: "https://test.atlassian.net/browse/ABC-12" },
+    { cloudId: "jira.example.test" },
+    { key: "ABC-12" },
     "completed"
   ],
   [
     "mcp__atlassian__addCommentToJiraIssue",
-    {},
-    { url: "https://test.atlassian.net/browse/ABC-12" },
+    { cloudId: "test.atlassian.net", issueIdOrKey: "10012" },
+    { id: "1" },
+    "completed"
+  ],
+  // Another issue's address.
+  [
+    "mcp__atlassian__addCommentToJiraIssue",
+    { issueIdOrKey: "ABC-13" },
+    { url: jiraIssue },
+    "completed"
+  ],
+  ["mcp__atlassian__createJiraIssue", {}, { url: jiraIssue, isError: true }, "completed"],
+  ["mcp__atlassian__createJiraIssue", {}, { url: jiraIssue }, "failed"],
+  [
+    "mcp__atlassian__getJiraIssue",
+    { cloudId: "test.atlassian.net" },
+    { key: "ABC-12" },
     "completed"
   ],
   ["mcp__github__create_pull_request", {}, { url: pr }, "cancelled"],

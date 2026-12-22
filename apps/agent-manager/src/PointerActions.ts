@@ -5,6 +5,7 @@ import {
   integrationKeyOfHost,
   maxToolCallIdLength,
   PointerEntryInput,
+  readJiraIssueKey,
   type ToolCallContent,
   type ToolCallId,
   type ToolCallUpdate
@@ -69,6 +70,19 @@ const tools = new Map<string, Action>([
 ])
 
 const isMcp = (name: string) => /^mcp__(?:github|github-mcp-server)__(\w+)$/.exec(name)?.[1]
+
+// Atlassian's MCP server, under the names it is installed by (Claude's
+// connector included), and the Jira actions it writes with
+// (evidence-pointers-jira 0013).
+const isAtlassianMcp = (name: string) =>
+  /^mcp__(?:atlassian|atlassian-mcp-server|claude_ai_atlassian)__(\w+)$/i.exec(name)?.[1]
+
+const atlassianTools = new Map<string, Action>([
+  ["createJiraIssue", "issue_opened"],
+  ["addCommentToJiraIssue", "commented"]
+])
+
+const isKnownMcp = (name: string) => isMcp(name) !== undefined || isAtlassianMcp(name) !== undefined
 
 const valueOptions = new Set([
   "--repo",
@@ -515,7 +529,69 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
   )
 }
 
+/** A Jira issue's key, as `KEY-12`, upper case; none if it is not one. */
+const jiraKey = (value: unknown) => {
+  if (typeof value !== "string") return undefined
+  const found = readJiraIssueKey(value.trim())
+  return found === undefined ? undefined : `${found.project}-${found.number}`
+}
+
+/**
+ * The site a call names in its `cloudId`, which Atlassian's server also takes
+ * as the site's host or address: only one under atlassian.net, the sites the
+ * Agent Manager knows. A cloudId alone names none.
+ */
+const siteOf = (cloudId: unknown) => {
+  if (typeof cloudId !== "string") return undefined
+  const text = cloudId.trim()
+  const host = /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).host : text
+  const key = integrationKeyOfHost(host)
+  return key?.provider === "jira" ? key.host : undefined
+}
+
+/**
+ * A Jira issue opened or commented on through Atlassian's MCP server: the
+ * issue an address in the result names, as `LinkRecognition` reads it, or the
+ * key the result or request gives at the site its `cloudId` names. Only an
+ * atlassian.net site: the sites the engineer added are the Coordinator's.
+ */
+function atlassianActions(tool: string, input: Schema.JsonObject, output: string) {
+  const action = atlassianTools.get(tool)
+  if (action === undefined || output.trim() === "") return []
+  const json = jsonObject(output.trim())
+  const response = json._tag === "Some" ? json.value : undefined
+  const result = object(response?.result) ? response.result : response
+  if (
+    response?.error ||
+    response?.isError === true ||
+    result?.error ||
+    result?.isError === true ||
+    /^(?:error\b|failed\b|This call was not allowed|Codex could not complete)/i.test(output.trim())
+  )
+    return []
+  const key = action === "commented" ? jiraKey(input.issueIdOrKey) : jiraKey(result?.key)
+  const printed = singleItem(
+    [result, response].filter(object).flatMap((record) =>
+      ["url", "webUrl", "browseUrl", "htmlUrl", "html_url"].flatMap((field) => {
+        const target = record[field]
+        const item = typeof target === "string" ? forgeItemRefOf(target) : undefined
+        return item?.forge.provider === "jira" &&
+          (key === undefined || `${item.forge.repo}-${item.forge.number}` === key)
+          ? [item]
+          : []
+      })
+    )
+  )
+  if (printed !== undefined) return [{ action, item: printed }]
+  const site = siteOf(input.cloudId)
+  if (site === undefined || key === undefined) return []
+  const item = forgeItemRefOf(`https://${site}/browse/${key}`)
+  return item === undefined ? [] : [{ action, item }]
+}
+
 function mcpActions(name: string, input: Schema.JsonObject, output: string) {
+  const atlassian = isAtlassianMcp(name)
+  if (atlassian !== undefined) return atlassianActions(atlassian, input, output)
   const tool = isMcp(name) ?? ""
   const action =
     tool === "issue_write" && input.method === "create" ? "issue_opened" : tools.get(tool)
@@ -587,7 +663,7 @@ export class PointerActions {
   add(update: ToolCallUpdate) {
     const prior = this.calls.get(update.toolCallId)
     const name = update.name ?? prior?.update.name
-    if (name !== "Bash" && name !== "shell" && (name == null || isMcp(name) === undefined)) return
+    if (name !== "Bash" && name !== "shell" && (name == null || !isKnownMcp(name))) return
     this.calls.set(update.toolCallId, {
       update: { ...prior?.update, ...update },
       output: update.content?.map(contentText).join("") ?? prior?.output ?? ""
