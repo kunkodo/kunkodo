@@ -118,7 +118,8 @@ leaves it open:
   from before name only their session, and read as its.
 - **Delivery** is reported with `ReportWorkflowEventDelivery`: `delivered` once
   a run is durably started, or `undelivered` as `workflow_disabled`,
-  `workflow_moved`, or `own_write`, for an event the workflow's own run caused.
+  `workflow_moved`, or `own_write`. `own_write` covers an event the workflow's
+  own run caused and any comment whose author has `engineer` trust (0011).
 
 Until the engine is in the Agent Manager (step 3), it gives no `managerId` and
 so gets no workflow's event. They would stay pending, but its cursor would pass

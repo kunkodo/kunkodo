@@ -146,6 +146,38 @@ describe("A workflow's definition", () => {
     })
   )
 
+  it.effect("explains how to target the end when there is no step called end", () =>
+    Effect.gen(function* () {
+      const skip = branch("skip", "a", "end")
+      assert.deepStrictEqual(yield* problemsOf(manual(agent("a"), skip)), [
+        'Step "skip" goes to the step "end", which is not in the workflow. To end the run, use { "type": "end" }'
+      ])
+      yield* readWorkflowDefinition(manual(agent("a"), skip, agent("end")))
+    })
+  )
+
+  it.effect("explains the allowed branch target types", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* problemsOf(
+          manual(agent("a"), branch("skip", "a", "end", { goto: { type: "finish" } }))
+        ),
+        ["steps[1].goto: Expected a step id or an object whose type is one of: end"]
+      )
+    })
+  )
+
+  it.effect("refuses a loop cap on a branch to the end", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* problemsOf(
+          manual(agent("a"), branch("skip", "a", "end", { goto: { type: "end" }, cap: 1 }))
+        ),
+        ["steps[1].cap: Remove the cap from a branch that ends the run"]
+      )
+    })
+  )
+
   it.effect("bounds the definition and the problems it answers with", () =>
     Effect.gen(function* () {
       const steps = Array.from({ length: 50 }, (_, n) => agent(`s${n}`, { prompt: "" }))

@@ -50,7 +50,7 @@ const branch = {
   goto: "agent",
   cap: 1
 } as const
-const finish = { ...branch, goto: { type: "end" } } as const
+const finish = { type: "branch", id: branch.id, when: branch.when, goto: { type: "end" } } as const
 const write = {
   type: "write",
   id: "write",

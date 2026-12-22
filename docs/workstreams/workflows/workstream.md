@@ -68,8 +68,8 @@ Recorded as the epic goes, for the operator's review at the end:
   from before workflows.
 - **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
 - **Run delivery and recovery** (0011): pin the definition at reservation,
-  settle an agent step by its prompt's turn, serialize subscription changes and
-  suppress a workflow's own writes.
+  settle an agent step by its prompt's turn, and serialize subscription changes.
+  A comment the engineer writes never starts a workflow run, narrowing 0004.
 
 Settled with the operator during the epic:
 

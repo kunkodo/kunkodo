@@ -1,7 +1,28 @@
-import { type AgentEvent, EventId, WorkflowId, WorkstreamId } from "@kunkodo/protocol"
+import {
+  type AgentEvent,
+  EventId,
+  type ManagerId,
+  WorkflowId,
+  type WorkflowStepOrigin,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
+
+/** The marker step 5 stores on the comment itself, including across retries. */
+export const workflowCommentMarker = (
+  managerId: ManagerId,
+  workflowId: WorkflowId,
+  step: WorkflowStepOrigin
+) =>
+  `<!-- kunkodo-workflow:${managerId}:${workflowId}:${step.runId}:${step.stepId}:${step.iteration} -->`
+
+const commentMarker =
+  /<!-- kunkodo-workflow:[a-z0-9_-]+:([a-f0-9-]+):[a-z0-9_:.-]+:[a-z0-9_-]+:[0-9]+ -->/gi
+
+export const hasOwnWorkflowComment = (body: string, workflowId: WorkflowId) =>
+  Array.from(body.matchAll(commentMarker)).some((match) => match[1] === workflowId)
 
 /** Labels currently produce no event. State changes and transitions need a receipt. */
 export type WorkflowStateWrite = {

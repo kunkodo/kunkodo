@@ -618,7 +618,7 @@ it.live(
 )
 
 it.live(
-  "backs off when the Coordinator refuses the workflow event stream",
+  "backs off after refused and immediately closed workflow event streams",
   () =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
@@ -649,9 +649,11 @@ it.live(
               : Stream.unwrap(
                   Effect.gen(function* () {
                     yield* Queue.offer(connects, yield* Clock.currentTimeMillis)
-                    return ++attempts < 3
-                      ? Stream.fail(new StoreError({ message: "Coordinator unavailable" }))
-                      : Stream.fromEffect(Effect.sleep("100 millis")).pipe(Stream.drain)
+                    attempts++
+                    if (attempts === 1)
+                      return Stream.fail(new StoreError({ message: "Coordinator unavailable" }))
+                    if (attempts <= 3) return Stream.empty
+                    return Stream.fromEffect(Effect.sleep("1200 millis")).pipe(Stream.drain)
                   })
                 )
         }
@@ -671,7 +673,9 @@ it.live(
         const third = yield* Queue.take(connects)
         assert.isAbove(third - second, (second - first) * 1.5)
         const fourth = yield* Queue.take(connects)
-        assert.isBelow(fourth - third, third - second)
+        assert.isAbove(fourth - third, (third - second) * 1.5)
+        const fifth = yield* Queue.take(connects)
+        assert.isBelow(fifth - fourth, fourth - third)
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 15_000 }
@@ -768,24 +772,41 @@ it.live(
           idempotencyKey: "enable"
         })
         const subscriber = yield* Queue.take(fixture.subscribed)
-        const comment = (commentId: string, trust: "engineer" | "vouched"): AgentEvent => ({
+        const comment = (
+          commentId: string,
+          trust: "engineer" | "vouched" | "unvouched",
+          body = "Comment."
+        ): AgentEvent => ({
           type: "forge_comment_added",
           item,
           workstreamId,
           commentId,
-          body: "Comment.",
+          body,
           author: { provider: "github", login: "poster", trust }
         })
         yield* fixture.send(subscriber, comment("1", "vouched"))
         const first = yield* driver.nextSession
         yield* first.nextTurn
         assert.strictEqual(yield* Queue.take(fixture.reports), "delivered")
-        // Keep the first turn open until both subsequent comments are handled.
-        yield* fixture.send(subscriber, comment("2", "vouched"))
+        // Keep the first turn open while the other comments are handled.
+        const marker = (id: WorkflowId) =>
+          `<!-- kunkodo-workflow:${subscriber.managerId}:${id}:manual:example:write:0 -->`
+        const other = WorkflowId.make("01a29e15-8a35-7399-a92d-bd877c493735")
+        yield* fixture.send(subscriber, comment("2", "vouched", marker(other)))
         yield* fixture.send(subscriber, comment("3", "engineer"))
+        yield* fixture.send(subscriber, comment("4", "vouched", marker(workflowId)))
+        yield* fixture.send(subscriber, comment("5", "unvouched", marker(workflowId)))
         assert.strictEqual(
           yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
           "delivered"
+        )
+        assert.strictEqual(
+          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
+          "own_write"
+        )
+        assert.strictEqual(
+          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
+          "own_write"
         )
         assert.strictEqual(
           yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),

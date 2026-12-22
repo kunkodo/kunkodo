@@ -50,7 +50,9 @@ const tagged = <Type extends string, Fields extends Schema.Struct.Fields>(
 
 /** An end target is distinct from a step whose id happens to be "end". */
 const EndBranchTarget = tagged("end", {})
-export const WorkflowBranchTarget = Schema.Union([WorkflowStepId, EndBranchTarget])
+export const WorkflowBranchTarget = Schema.Union([WorkflowStepId, EndBranchTarget]).annotate({
+  message: "Expected a step id or an object whose type is one of: end"
+})
 
 // As it is read.
 
@@ -211,8 +213,8 @@ const WriteStep = tagged("write", {
 
 /**
  * Goes to the target step or ends the run when an earlier result matches,
- * and goes on to the next step otherwise. `cap` is how many times a run
- * may take it, required to go back; taking it once more fails the run (0003).
+ * and goes on to the next step otherwise. `cap` limits how many times a run
+ * may take a branch to a named step. It is required when going backward (0012).
  */
 const BranchStep = tagged("branch", {
   id: WorkflowStepId,
@@ -223,7 +225,13 @@ const BranchStep = tagged("branch", {
   }),
   goto: WorkflowBranchTarget,
   cap: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxBranchCap })))
-})
+}).check(
+  Schema.makeFilter(({ goto, cap }) =>
+    typeof goto === "string" || cap === undefined
+      ? undefined
+      : { path: ["cap"], issue: "Remove the cap from a branch that ends the run" }
+  )
+)
 
 /**
  * The shape of a definition as it is written. `readWorkflowDefinition` also
@@ -444,8 +452,10 @@ const relationProblems = (
       }
       if (typeof goto !== "string") continue
       const target = indexOf.get(goto)
-      if (target === undefined) problem(`goes to the step "${goto}", which is not in the workflow`)
-      else if (target === index) problem("goes to itself, and would test the same result again")
+      if (target === undefined) {
+        const hint = goto === "end" ? '. To end the run, use { "type": "end" }' : ""
+        problem(`goes to the step "${goto}", which is not in the workflow${hint}`)
+      } else if (target === index) problem("goes to itself, and would test the same result again")
       else if (target < index && cap === undefined)
         problem(
           `goes back to "${goto}", so it needs a cap: how many times a run may go back, from 1 to ${maxBranchCap}`

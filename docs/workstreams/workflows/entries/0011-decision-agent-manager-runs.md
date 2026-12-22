@@ -14,9 +14,10 @@ authority: own-call
 needs_review: true
 supersedes: []
 links:
-  - docs/workstreams/workflows/entries/0003-decision-workflow-runs.md
-  - docs/workstreams/workflows/entries/0004-decision-workflow-triggers.md
+  - docs/workstreams/workflows/entries/0003-decision-runs-and-steps.md
+  - docs/workstreams/workflows/entries/0004-decision-triggers-and-subscriptions.md
   - docs/workstreams/workflows/entries/0009-decision-workflow-subscriptions-and-events.md
+  - docs/workstreams/workflows/entries/0012-decision-runs-and-steps-restated.md
   - apps/agent-manager/src/WorkflowManager.ts
   - apps/agent-manager/src/WorkflowEventOrigin.ts
 ---
@@ -78,16 +79,21 @@ links:
 - **No cascades.** A workflow session never starts `decisions_written` runs. A
   `forge_comment_added` event with `author.trust` set to `engineer` is
   immediately undelivered as `own_write`, including a comment written by hand.
-  Comments from other authors can trigger a run while an agent turn is active.
-  Outside writes in step 5 carry a marker naming the manager, workflow, run,
-  step and iteration for deduplicating posts. For a state or Jira status change,
-  match one pending receipt of this workflow and workstream for the same item
-  and destination, within ten minutes of recording it. Bind the receipt to the
-  event id so a retry still suppresses it and a later change reaching the same
-  state can run. Step 5 supplies the receipts for its writes. Label changes have
-  no event in the protocol. State receipts belong to the Agent Manager that made
-  the write. An independent change to the same destination during the receipt's
-  lifetime can claim the receipt, including one made by an engineer.
+  This narrows the comment trigger in 0004. Other authors' comments can start a
+  run while an agent turn is active. Outside writes in step 5 carry a marker
+  naming the manager, workflow, run, step and iteration. The marker deduplicates
+  posts and suppresses comment events for the named workflow even when the write
+  token uses another account. An agent's own comment through `gh` carries no
+  marker. It is suppressed only when that login is the Coordinator read token's
+  account. For a state or Jira status change, match one pending receipt of this
+  workflow and workstream for the same item and destination, within ten minutes
+  of recording it. Bind the receipt to the event id so a retry still suppresses
+  it and a later change reaching the same state can run. In step 5, record the
+  receipt under the canonical item address (`canonicalItemUrl`) before making
+  the write. Label changes have no event in the protocol. State receipts belong
+  to the Agent Manager that made the write. An independent change to the same
+  destination during the receipt's lifetime can claim the receipt, including one
+  made by an engineer.
 - **Keep engine history when a run ends** (0012). The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
   activities of a run that is still waiting. `clearAddress` deletes completed

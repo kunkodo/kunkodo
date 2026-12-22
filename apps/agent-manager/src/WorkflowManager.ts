@@ -17,7 +17,7 @@ import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
-import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
+import { hasOwnWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 
 const retryDelay = 1000
@@ -164,7 +164,10 @@ const make = Effect.gen(function* () {
       value.workstreamId !== event.workstreamId
     )
       return { type: "undelivered", reason: "workflow_moved" }
-    if (event.type === "forge_comment_added" && event.author.trust === "engineer")
+    if (
+      event.type === "forge_comment_added" &&
+      (event.author.trust === "engineer" || hasOwnWorkflowComment(event.body, value.workflowId))
+    )
       return { type: "undelivered", reason: "own_write" }
     if (yield* origins.ownWrite(record, value.workflowId))
       return { type: "undelivered", reason: "own_write" }
@@ -217,11 +220,10 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Stream.runForEach((envelope) => deliver(envelope).pipe(Effect.tap(() => resetEventDelay))),
-        Effect.tap(() => resetEventDelay),
         Effect.ensuring(
           Effect.gen(function* () {
-            // Health proves the connection. Events can still refuse the stream
-            // immediately, so allow quiet connections a retry interval to qualify.
+            // A quiet stream can refuse or close immediately after Health.
+            // Require one retry interval before treating it as healthy.
             if (
               connectedAt !== undefined &&
               (yield* Clock.currentTimeMillis) - connectedAt >= retryDelay
