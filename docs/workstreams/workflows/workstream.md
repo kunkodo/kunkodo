@@ -41,7 +41,7 @@ Settled at the start, and approved in 0007:
   the owner only; read-only in the app: 0002.
 - **Runs and steps.** On the Agent Manager's engine (repo-scaffolding 0023);
   agent, write and branch steps with capped loops; no pausing for a person; a
-  derived run and step table; cancel: 0003.
+  derived run and step table; cancel: 0003, superseded by 0012.
 - **Triggers and subscriptions.** One trigger per enabled workflow: a workstream
   event, an agent turn that wrote decisions, or by hand; one run per trigger; an
   enabled workflow as a subscriber that alone can follow a whole workstream.
@@ -71,6 +71,12 @@ Recorded as the epic goes, for the operator's review at the end:
   settle an agent step by its prompt's turn, serialize subscription changes and
   suppress a workflow's own writes.
 
+Settled with the operator during the epic:
+
+- **Runs and steps, restated.** 0003 as it was, with a branch able to go to the
+  run's end, and a run's engine rows kept rather than pruned. Supersedes 0003;
+  approved in 0013: 0012.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the other workstreams' lines on
@@ -85,11 +91,11 @@ Recorded as the epic goes, for the operator's review at the end:
    `@kunkodo/workflow` and the interpreter on it (agent, write and branch steps,
    loop caps), with a test using every step kind from code; the engine started
    on the Agent Manager's SQLite with its own table prefix; the run and step
-   table, pruning and the Agent Manager migration 0017; enabling, version
-   updates and triggers (the subscription, a run per event, a turn that wrote
-   decisions, by hand); agent steps for Claude and Codex, resumed across a
-   restart; cancelling; the calls the client needs; the store error on accepting
-   an event no longer treated as permanent.
+   table and the Agent Manager migration 0017; branches to the run's end (0012);
+   enabling, version updates and triggers (the subscription, a run per event, a
+   turn that wrote decisions, by hand); agent steps for Claude and Codex,
+   resumed across a restart; cancelling; the calls the client needs; the store
+   error on accepting an event no longer treated as permanent.
 4. **Authoring by chat,** for Claude and Codex: `write_workflow`, `get_workflow`
    and `list_workflows` on Kunkodo's MCP server, with problems in plain words.
 5. **Outside writes:** the Agent Manager's write tokens and their calls; Jira
@@ -112,8 +118,9 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 
 ## Backlog
 
-- **Pruning engine history** (0011): wait for a supported terminal-run pruning
-  API or public workflow address lookup for maintenance before runner startup.
+- **A retention policy for engine history,** if one is ever wanted: a run's
+  engine rows are kept after it ends (0012), so the Agent Manager's database
+  grows with runs.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
@@ -131,9 +138,6 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **Editing the step list in the app** (0002).
 - **A workflow that creates its workstream,** or spans several (0004).
 - **A library of ready-made workflows** (design doc, "Backlog").
-- **A branch that ends the run** (0003): a branch goes to a named step, so a
-  workflow cannot skip its last step, such as a comment that is only for a run
-  whose agent finished. Needs an end to go to.
 - **An event for an agent's supersede** (0009): only a person's supersede
   records one today, for sessions and workflows alike.
 - **Removing or archiving a workflow** from the library (0008).
