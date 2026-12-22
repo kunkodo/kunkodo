@@ -15,6 +15,9 @@ test.each([
   ["https://user:password@gitea.example:443/team/repo.git", "https://gitea.example/team/repo"],
   ["https://gitlab.com/team/repo.git", undefined],
   ["git@bitbucket.org:team/repo.git", undefined],
+  ["git@github-work:team/repo.git", undefined],
+  ["git@10.0.0.5:team/repo.git", undefined],
+  ["ssh://git@[::1]:2222/team/repo.git", undefined],
   ["/tmp/team/repo.git", undefined]
 ])("uses the forge address of %s", (remote, target) => {
   expect(pushedCommit(remote, sha)?.url).toBe(

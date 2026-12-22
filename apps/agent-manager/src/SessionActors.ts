@@ -248,7 +248,9 @@ export const makeSessionActors = (
    * marks it given once the agent has that prompt: the stale notice
    * (evidence-pointers-jira 0003). Never fails.
    */
-  notices: (id: SessionId) => Effect.Effect<Notice | undefined> = () => Effect.undefined
+  notices: (id: SessionId) => Effect.Effect<Notice | undefined> = () => Effect.undefined,
+  /** Keeps the ordinary turn's push baseline before the prompt reaches the agent. */
+  startTurn: (id: SessionId) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore
@@ -378,6 +380,7 @@ export const makeSessionActors = (
         yield* actor.work.close
         return undefined
       }
+      yield* startTurn(actor.id)
       const turn: Turn = {
         stopping: false,
         stop: yield* Deferred.make<void>(),

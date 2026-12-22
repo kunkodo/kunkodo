@@ -29,9 +29,11 @@ links:
 - Use the test-run tokenizer for both agents. A forge CLI write needs a
   completed Claude Bash result or a completed Codex shell call with exit code
   zero. In a list or pipeline, recognise one supported `gh` or `tea` creation or
-  comment when its printed address identifies the item. An address echoed by
-  another command in the list, multiple forge commands, and a creation reporting
-  that the item already exists leave the result ambiguous.
+  comment when its printed address identifies the item and matches the kind,
+  host, and repository of the command's explicit target or checkout remote. The
+  checkout defaults to origin, or the only configured remote. An address echoed
+  by another command in the list, multiple forge commands, and a creation
+  reporting that the item already exists leave the result ambiguous.
 - Recognise `gh pr create|merge|comment|review`, `gh issue create|comment`,
   simple `gh api` REST creates, comments, submitted reviews and merges,
   `tea pulls create`, `tea issues create`, and `tea comment`. Published reviews
@@ -44,22 +46,26 @@ links:
   concrete REST endpoint. An endpoint with `{owner}/{repo}` needs a result
   address to supply those parts. A bare number cannot identify a repository. An
   issue comment can point to a pull request when the result names one.
-- Keep the full SHA of each remote-tracking ref at session start and at each
-  ordinary turn boundary (migration 0016). A successful or unknown-status
-  `git push` command in the current turn can corroborate a moved ref of the
-  session's repository. This includes a push inside a command list or pipeline,
-  and literal `git -C` in the same repository. An explicitly named remote must
-  match the ref's remote. The new SHA must be reachable from a local branch or
-  the captured HEAD. A reflog indicating a fetch or pull rules out a fetched
-  commit the engineer already had. Record one pointer for each distinct remote
-  commit and associate it with a matching push call. Without two ref readings or
-  a tracking ref update, a push cannot be confirmed.
-- Read the pushed repository from `git remote get-url --push` before leaving the
-  boundary, stripping transport credentials and mapping GitHub's alternate SSH
-  host to github.com. GitLab and Bitbucket's known hosts are excluded. For other
-  hosts, keep 5a's Gitea recognition rule. The Manager RPC group cannot tell
-  which integrations have credentials, and inventing an integration allowlist
-  here could exclude a team's Gitea.
+- Keep the full SHA of each remote-tracking ref at prompt dispatch, under the
+  session lock and before the agent receives the prompt. Migration 0016 keeps
+  only the current baseline. At the boundary, read the refs again for turns with
+  push candidates and clear the baseline in the boundary transaction. A
+  successful or unknown-status push inside this turn can corroborate a moved
+  ref. Its new SHA must be reachable from the session checkout's captured HEAD,
+  or from the HEAD of a literal `git -C` in the same repository. A shell
+  directory change without a resolvable absolute `-C` leaves the push ambiguous.
+  Check the explicit remote against the names at the boundary. A reflog
+  indicating a fetch or pull rules out a fetched commit. The worker keeps one
+  pointer per distinct remote commit.
+- Check reachability against a batch of recent commits, with individual ancestor
+  checks for older candidates. Examine at most 50 candidate changed refs and log
+  the cut. A ref reading over four million characters is unavailable.
+- Read the pushed repository from `git remote get-url --push` at the boundary,
+  stripping transport credentials and mapping GitHub's alternate SSH host to
+  github.com. Skip single-label and IP-address SSH hosts, since shell SSH config
+  can map them elsewhere. Exclude the known GitLab and Bitbucket hosts. For
+  other hosts, keep 5a's Gitea recognition rule. The Manager RPC group cannot
+  tell which integrations have credentials.
 - Recognise the GitHub MCP tools under `github` and `github-mcp-server`:
   `create_pull_request`, `create_issue` or `issue_write` with method `create`,
   `add_issue_comment`, `merge_pull_request`, and submitted
@@ -85,6 +91,10 @@ links:
   push outputs contained both the `To` line and a commit range. A first push, a
   quiet push and output piped to a filter can all update tracked refs without
   such a line.
+- **Compare against the previous boundary and check every local branch.** This
+  included refs moved by the engineer while the session was idle and commits
+  pushed from a second worktree. Dispatch narrows the time window, and a
+  checkout's HEAD narrows which commits can corroborate a push.
 - **Resolve a bare CLI number from Git or the forge later.** A remote or
   checkout may have changed, and a later lookup could link a different item.
 - **Send from inside the turn boundary.** A Coordinator outage would hold the
@@ -98,7 +108,7 @@ links:
 
 ## Rationale
 
-The boundary records the session's observable actions and the Git state needed
-to check pushes. A push that updates no tracking ref, such as a push to an
-explicit URL, remains outside this observation. The Coordinator owns the
-attachment check and subscription in the write's transaction.
+The dispatch and boundary reads put the ref changes in the turn's window. A push
+that updates no tracking ref, such as a push to an explicit URL, remains outside
+this observation. The Coordinator owns the attachment check and subscription in
+the write's transaction.

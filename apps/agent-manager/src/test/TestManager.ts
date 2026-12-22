@@ -22,6 +22,7 @@ import { fakeSnapshots } from "./FakeSnapshots.ts"
 import { McpEndpoint } from "../KunkodoMcp.ts"
 import { SessionCheckouts } from "../SessionCheckouts.ts"
 import { type CreateSession, SessionManager } from "../SessionManager.ts"
+import type { Snapshots } from "../Snapshots.ts"
 import { SessionSettings } from "../SessionSettings.ts"
 import { seedProject, storesAt, TestStores } from "./TestStores.ts"
 import { UpdateFeed } from "../UpdateFeed.ts"
@@ -40,16 +41,17 @@ const Settings = Layer.succeed(
 export const testMcpUrl = "http://127.0.0.1:9/mcp"
 
 // Claude alone, so that Codex is a kind without a driver.
-const fakesFor = (
+const fakesFor = <SnapshotError = never>(
   kind: AgentKind,
   changed: ReadonlyArray<string> = [],
-  hooks: Parameters<typeof fakeSnapshots>[1] = {}
+  hooks: Parameters<typeof fakeSnapshots>[1] = {},
+  snapshots?: Layer.Layer<Snapshots, SnapshotError>
 ) =>
   Layer.mergeAll(
     Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver]))),
     Layer.effect(SessionCheckouts, FakeCheckouts),
     Layer.succeed(McpEndpoint, McpEndpoint.of({ url: testMcpUrl })),
-    fakeSnapshots(changed, hooks),
+    snapshots ?? fakeSnapshots(changed, hooks),
     Settings
   ).pipe(Layer.provideMerge(Layer.merge(FakeDriver.layerTest(kind), FakeCheckouts.layer)))
 
@@ -102,17 +104,18 @@ export const checkerAt = (dataDir: string, coordinator = fakeCoordinator()) =>
  * manager starts, to script the fakes or to change the database. Between
  * any two snapshots, the `changed` paths changed.
  */
-export const managerAt = <E = never>(
+export const managerAt = <E = never, SnapshotError = never>(
   dataDir: string,
   prepare: Effect.Effect<void, E, FakeDriver | SqlClient.SqlClient> = Effect.void,
   coordinator = fakeCoordinator(),
   kind: AgentKind = "claude",
-  changed: ReadonlyArray<string> = []
+  changed: ReadonlyArray<string> = [],
+  snapshots?: Layer.Layer<Snapshots, SnapshotError>
 ) =>
   Manager.pipe(
     Layer.provide(coordinator),
     Layer.provide(Layer.effectDiscard(prepare)),
-    Layer.provideMerge(fakesFor(kind, changed)),
+    Layer.provideMerge(fakesFor(kind, changed, {}, snapshots)),
     Layer.provideMerge(storesAt(dataDir))
   )
 

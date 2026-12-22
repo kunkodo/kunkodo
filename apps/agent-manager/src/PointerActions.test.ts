@@ -13,7 +13,12 @@ const teaIssue = "https://gitea.test/team/project/issues/12"
 
 const cases = [
   ["gh pr create --title New --body-file - <<'EOF'\nignored\nEOF", pr, "pull_request_opened", pr],
-  ["cd repo && env GH_PROMPT_DISABLED=1 gh issue create", issue, "issue_opened", issue],
+  [
+    "cd repo && env GH_PROMPT_DISABLED=1 gh issue create -R team/project",
+    issue,
+    "issue_opened",
+    issue
+  ],
   ["gh pr merge 12 --repo team/project --squash", "", "merged", pr],
   [
     "gh pr merge 12 --squash",
@@ -21,14 +26,19 @@ const cases = [
     "merged",
     pr
   ],
-  ["git push && gh pr create --fill", pr, "pull_request_opened", pr],
+  ["git push && gh pr create --fill -R team/project", pr, "pull_request_opened", pr],
   [
-    "cat > body.md <<'EOF'\nIssue body\nEOF\ngh issue create --body-file body.md | tail -1",
+    "cat > body.md <<'EOF'\nIssue body\nEOF\ngh issue create -R team/project --body-file body.md | tail -1",
     issue,
     "issue_opened",
     issue
   ],
-  ["cat body.md && tea pulls create --title New", `URL: ${teaPr}`, "pull_request_opened", teaPr],
+  [
+    "cat body.md && tea pulls create --repo gitea.test/team/project --title New",
+    `URL: ${teaPr}`,
+    "pull_request_opened",
+    teaPr
+  ],
   ["gh issue comment 12 --body done", `${pr}#issuecomment-2`, "commented", pr],
   [
     "gh api repos/{owner}/{repo}/issues --input body.json",
@@ -140,7 +150,11 @@ for (const name of ["Bash", "shell"] as const) {
   it.each([
     ["git commit -m x && git push origin main", [], "origin"],
     ["git push 2>&1 | tail -2", [], undefined],
-    ["cd repo && git -C inner push -u origin main", ["repo", "inner"], "origin"]
+    ["git -C inner push -u origin main", ["inner"], "origin"],
+    ["git push -f origin main", [], "origin"],
+    ["git push -q origin main", [], "origin"],
+    ["git push -d origin main", [], "origin"],
+    ["git push -o notice origin main", [], "origin"]
   ] as const)(`${name} finds a push candidate in %s`, (command, directories, remote) => {
     const actions = shell(name, command, "")
     expect(actions.result).toEqual([])
@@ -155,6 +169,27 @@ for (const name of ["Bash", "shell"] as const) {
 
   it.each(["-n", "-nf", "-fn", "-un", "--dry-run"])(`${name} excludes a push with %s`, (flag) => {
     expect(shell(name, `git push ${flag} origin main`, "").observations).toEqual([])
+  })
+
+  it.each([
+    "cd ../other || exit 1; git push",
+    "pushd ../other && git push",
+    'cd "$ROOT" && git push'
+  ])(`${name} leaves a shell directory change unresolved in %s`, (command) =>
+    expect(shell(name, command, "").observations).toEqual([])
+  )
+  it(`${name} rejects unrelated result addresses in compound writes`, () => {
+    expect(
+      shell(name, "git push && gh pr create -R team/project", pr.replace("team/", "other/")).result
+    ).toEqual([])
+    expect(
+      shell(
+        name,
+        "git push && gh pr create -R team/project",
+        pr.replace("github.com", "elsewhere.test").replace("/pull/", "/pulls/")
+      ).result
+    ).toEqual([])
+    expect(shell(name, "git push && gh pr create -R team/project", issue).result).toEqual([])
   })
 
   it(`${name} excludes failed and cancelled pushes`, () => {

@@ -13,6 +13,7 @@ import {
   type ConfigId,
   type CreatedSession,
   type FirstPrompt,
+  forgeItemRefOf,
   type IdempotencyKey,
   type InvalidConfigOption,
   type InvalidPermissionOption,
@@ -68,6 +69,7 @@ import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { matchesRepository } from "./PointerActions.ts"
 import { pointersBetween } from "./Pointers.ts"
 import { PermissionStore } from "./PermissionStore.ts"
 import { QuestionStore } from "./QuestionStore.ts"
@@ -409,6 +411,17 @@ export class SessionManager extends Context.Service<
           )
         )
 
+      const startTurn = Effect.fnUntraced(
+        function* (sessionId: SessionId) {
+          const { checker, checkout } = yield* sessions.get(sessionId)
+          if (checker !== undefined || checkout.type === "unknown") return
+          const turn = yield* tokens.turnOf(sessionId)
+          const refs = yield* captureRefs(checkout.path)
+          if (refs !== null) yield* checkerStore.savePushBaseline({ sessionId, turn }, refs)
+        },
+        Effect.ignore({ log: true })
+      )
+
       /**
        * The files the turn changed since the previous boundary
        * (evidence-pointers-jira 0010): two trees, no files read. Never fails:
@@ -470,26 +483,26 @@ export class SessionManager extends Context.Service<
                   )
                 )
               )
-              const refs =
-                session.checkout.type === "unknown"
-                  ? null
-                  : yield* captureRefs(session.checkout.path)
               const pushes = observations.flatMap((observation) =>
-                "action" in observation ? [] : [observation]
+                "directories" in observation ? [observation] : []
               )
               const before =
-                refs === null || pushes.length === 0
+                pushes.length === 0
                   ? null
                   : yield* checkerStore
-                      .snapshotRefs(sessionId, turn === 1 ? "start" : turnPoint(turn - 1))
+                      .pushBaseline({ sessionId, turn })
                       .pipe(
                         Effect.catch((error) =>
                           Effect.logWarning(
-                            "The previous remote-tracking refs could not be read",
+                            "The turn's push baseline could not be read",
                             error
                           ).pipe(Effect.as(null))
                         )
                       )
+              const refs =
+                before === null || session.checkout.type === "unknown"
+                  ? null
+                  : yield* captureRefs(session.checkout.path)
               const confirmed =
                 before === null || refs === null || session.checkout.type === "unknown"
                   ? undefined
@@ -505,9 +518,32 @@ export class SessionManager extends Context.Service<
                           )
                         )
                       )
-              const pointers = observations.flatMap((observation) =>
-                "action" in observation ? [observation] : (confirmed?.get(observation) ?? [])
-              )
+              const repository =
+                session.checkout.type === "unknown" ||
+                !observations.some((observation) => "checkoutCandidate" in observation)
+                  ? undefined
+                  : yield* snapshots.checkoutRepository(session.checkout.path).pipe(
+                      Effect.interruptible,
+                      Effect.timeoutOption(snapshotTime),
+                      Effect.map(Option.getOrUndefined),
+                      Effect.orElseSucceed(() => undefined)
+                    )
+              const pointers = observations.flatMap((observation) => {
+                if ("action" in observation) return [observation]
+                if ("directories" in observation) return confirmed?.get(observation) ?? []
+                if (
+                  observation.cwd !== undefined &&
+                  (session.checkout.type === "unknown" || observation.cwd !== session.checkout.path)
+                )
+                  return []
+                const pointer = observation.checkoutCandidate
+                const item = forgeItemRefOf(pointer.link.target)
+                return item !== undefined &&
+                  repository !== undefined &&
+                  matchesRepository(item, repository)
+                  ? [pointer]
+                  : []
+              })
               yield* checkerStore.recordTurn(
                 sessionId,
                 turn,
@@ -518,8 +554,7 @@ export class SessionManager extends Context.Service<
                 },
                 enabled,
                 changed,
-                pointers,
-                refs
+                pointers
               )
             })
           )
@@ -604,7 +639,7 @@ export class SessionManager extends Context.Service<
           )
       )
 
-      const actors = yield* makeSessionActors(prepare, checkTurn, notices)
+      const actors = yield* makeSessionActors(prepare, checkTurn, notices, startTurn)
       const creating = yield* RcMap.make({ lookup: (_key: IdempotencyKey) => Semaphore.make(1) })
       const creatingCheckers = yield* RcMap.make({
         lookup: (_interval: string) => Semaphore.make(1)
@@ -736,17 +771,11 @@ export class SessionManager extends Context.Service<
             "start",
             checkout.type === "worktree"
           )
-          const refs = yield* captureRefs(checkout.path)
-          yield* checkerStore.recordSnapshot(
-            sessionId,
-            "start",
-            {
-              tree: captured?.tree ?? null,
-              head: captured?.head ?? null,
-              logCursor: 0
-            },
-            refs
-          )
+          yield* checkerStore.recordSnapshot(sessionId, "start", {
+            tree: captured?.tree ?? null,
+            head: captured?.head ?? null,
+            logCursor: 0
+          })
         },
         Effect.ignore({ log: true })
       )

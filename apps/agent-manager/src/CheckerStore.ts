@@ -59,11 +59,10 @@ export type PendingEvidence = typeof PendingEvidence.Type
 export const SessionTurn = Schema.Struct({ sessionId: SessionId, turn: Turn })
 export type SessionTurn = typeof SessionTurn.Type
 
-const SnapshotRefs = Schema.NullOr(Schema.fromJsonString(RemoteRefs))
+const StoredRefs = Schema.fromJsonString(RemoteRefs)
 
 const PendingPointers = Schema.Struct({
   ...SessionTurn.fields,
-  capturedAt: Timestamp,
   workstreamId: Schema.NullOr(WorkstreamId),
   actions: Schema.fromJsonString(Schema.NonEmptyArray(PointerAction)),
   next: Schema.Natural
@@ -142,14 +141,14 @@ export class CheckerStore extends Context.Service<
     recordSnapshot(
       sessionId: SessionId,
       point: string,
-      snapshot: Snapshot,
-      refs?: RemoteRefs | null
+      snapshot: Snapshot
     ): Effect.Effect<boolean, StoreError>
     snapshot(
       sessionId: SessionId,
       point: string
     ): Effect.Effect<Option.Option<Snapshot>, StoreError>
-    snapshotRefs(sessionId: SessionId, point: string): Effect.Effect<RemoteRefs | null, StoreError>
+    savePushBaseline(turn: SessionTurn, refs: RemoteRefs): Effect.Effect<void, StoreError>
+    pushBaseline(turn: SessionTurn): Effect.Effect<RemoteRefs | null, StoreError>
     /** Serialize a session's decision writes with the capture of turn-end evidence. */
     withDecisionWrites<A, E, R>(
       sessionId: SessionId,
@@ -172,8 +171,7 @@ export class CheckerStore extends Context.Service<
       snapshot: Snapshot,
       check?: boolean,
       changed?: ReadonlySet<string>,
-      pointers?: readonly PointerAction[],
-      refs?: RemoteRefs | null
+      pointers?: readonly PointerAction[]
     ): Effect.Effect<void, StoreError>
     /**
      * The checks due now, each session's first, oldest turn first: a turn
@@ -270,15 +268,14 @@ export class CheckerStore extends Context.Service<
           tree: Schema.NullOr(Schema.String),
           head: Snapshot.fields.head,
           logCursor: Schema.Natural,
-          refs: SnapshotRefs,
           at: Timestamp
         }),
         Result: Schema.Struct({ point: Schema.String }),
-        execute: ({ sessionId, point, tree, head, logCursor, refs, at }) =>
+        execute: ({ sessionId, point, tree, head, logCursor, at }) =>
           sql`
             INSERT INTO checker_snapshots
-              (session_id, point, tree, head, log_cursor, remote_refs, created_at)
-            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${refs}, ${at})
+              (session_id, point, tree, head, log_cursor, created_at)
+            VALUES (${sessionId}, ${point}, ${tree}, ${head}, ${logCursor}, ${at})
             ON CONFLICT (session_id, point) DO NOTHING
             RETURNING point
           `
@@ -294,21 +291,27 @@ export class CheckerStore extends Context.Service<
           `
       })
 
-      const findSnapshotRefs = SqlSchema.findOneOption({
-        Request: Schema.Struct({ sessionId: SessionId, point: Schema.String }),
-        Result: Schema.Struct({ refs: SnapshotRefs }),
-        execute: ({ sessionId, point }) => sql`
-          SELECT remote_refs AS refs FROM checker_snapshots
-          WHERE session_id = ${sessionId} AND point = ${point}
+      const upsertPushBaseline = SqlSchema.void({
+        Request: Schema.Struct({ ...SessionTurn.fields, refs: StoredRefs }),
+        execute: ({ sessionId, turn, refs }) => sql`
+          INSERT INTO pointer_baselines (session_id, turn, refs)
+          VALUES (${sessionId}, ${turn}, ${refs})
+          ON CONFLICT(session_id) DO UPDATE SET turn = excluded.turn, refs = excluded.refs
         `
       })
-      const snapshotRefs = Effect.fn("CheckerStore.snapshotRefs")(
-        function* (sessionId: SessionId, point: string) {
-          const row = yield* findSnapshotRefs({ sessionId, point })
-          return Option.getOrUndefined(row)?.refs ?? null
-        },
-        Effect.catchTags(storeFailures("CheckerStore.snapshotRefs"))
-      )
+      const findPushBaseline = SqlSchema.findOneOption({
+        Request: SessionTurn,
+        Result: Schema.Struct({ refs: StoredRefs }),
+        execute: ({ sessionId, turn }) => sql`
+          SELECT refs FROM pointer_baselines WHERE session_id = ${sessionId} AND turn = ${turn}
+        `
+      })
+      const deletePushBaseline = SqlSchema.void({
+        Request: SessionTurn,
+        execute: ({ sessionId, turn }) => sql`
+          DELETE FROM pointer_baselines WHERE session_id = ${sessionId} AND turn <= ${turn}
+        `
+      })
 
       const insertDecisionWrite = SqlSchema.void({
         Request: CheckedInterval,
@@ -343,25 +346,24 @@ export class CheckerStore extends Context.Service<
       const insertPointers = SqlSchema.void({
         Request: Schema.Struct({
           ...SessionTurn.fields,
-          capturedAt: PendingPointers.fields.capturedAt,
           actions: PendingPointers.fields.actions
         }),
-        execute: ({ sessionId, turn, capturedAt, actions }) => sql`
-          INSERT INTO pointer_pending (session_id, turn, captured_at, actions)
-          VALUES (${sessionId}, ${turn}, ${capturedAt}, ${actions})
+        execute: ({ sessionId, turn, actions }) => sql`
+          INSERT INTO pointer_pending (session_id, turn, actions)
+          VALUES (${sessionId}, ${turn}, ${actions})
         `
       })
       const findPointers = SqlSchema.findAll({
         Request: Schema.Void,
         Result: PendingPointers,
         execute: () => sql`
-          SELECT p.session_id AS "sessionId", p.turn, p.captured_at AS "capturedAt",
+          SELECT p.session_id AS "sessionId", p.turn,
                  p.workstream_id AS "workstreamId", p.actions, p.next
           FROM pointer_pending p
           WHERE p.turn = (
             SELECT MIN(turn) FROM pointer_pending WHERE session_id = p.session_id
           )
-          ORDER BY p.captured_at, p.session_id
+          ORDER BY p.sequence
         `
       })
       const bindPointers = SqlSchema.void({
@@ -722,19 +724,13 @@ export class CheckerStore extends Context.Service<
       )
 
       const recordSnapshot = Effect.fn("CheckerStore.recordSnapshot")(
-        function* (
-          sessionId: SessionId,
-          point: string,
-          { tree, head, logCursor }: Snapshot,
-          refs: RemoteRefs | null = null
-        ) {
+        function* (sessionId: SessionId, point: string, { tree, head, logCursor }: Snapshot) {
           const inserted = yield* insertSnapshot({
             sessionId,
             point,
             tree,
             head,
             logCursor,
-            refs,
             at: yield* Clock.currentTimeMillis
           })
           return inserted.length > 0
@@ -792,16 +788,15 @@ export class CheckerStore extends Context.Service<
           atEnd: Snapshot,
           check = true,
           changed: ReadonlySet<string> = new Set(),
-          pointers: readonly PointerAction[] = [],
-          refs: RemoteRefs | null = null
+          pointers: readonly PointerAction[] = []
         ) {
-          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd, refs))) return
+          if (!(yield* recordSnapshot(sessionId, turnPoint(turn), atEnd))) return
+          yield* deletePushBaseline({ sessionId, turn })
           const [first, ...remaining] = pointers
           if (first !== undefined)
             yield* insertPointers({
               sessionId,
               turn,
-              capturedAt: yield* Clock.currentTimeMillis,
               actions: [first, ...remaining]
             })
           if (check) yield* markPending({ sessionId, turn })
@@ -893,7 +888,15 @@ export class CheckerStore extends Context.Service<
         settings,
         setSettings,
         recordSnapshot,
-        snapshotRefs,
+        savePushBaseline: (turn, refs) =>
+          upsertPushBaseline({ ...turn, refs }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.savePushBaseline"))
+          ),
+        pushBaseline: (turn) =>
+          findPushBaseline(turn).pipe(
+            Effect.map((row) => Option.getOrUndefined(row)?.refs ?? null),
+            Effect.catchTags(storeFailures("CheckerStore.pushBaseline"))
+          ),
         withDecisionWrites,
         recordDecisionWrite,
         recordTurn,

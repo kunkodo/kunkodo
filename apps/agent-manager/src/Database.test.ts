@@ -91,6 +91,7 @@ describe("Agent Manager database", () => {
         "evidence_pending",
         "mcp_tokens",
         "permission_requests",
+        "pointer_baselines",
         "pointer_pending",
         "projects",
         "prompts",

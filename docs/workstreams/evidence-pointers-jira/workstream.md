@@ -83,7 +83,8 @@ Recorded as the epic goes, for the operator's review at the end:
 
 - **Capture and delivery of pointers.** Shared parsing recognises shell and
   GitHub MCP writes, including unambiguous output in lists. A push needs a
-  matching call and a moved remote-tracking ref. The boundary keeps the refs and
+  matching call, a ref moved since dispatch and a commit reachable from the
+  checkout's HEAD. The boundary discards the dispatch baseline and keeps the
   actions. The delivery worker binds the attachment in turn order and retries
   each session alone (migration 0016): 0012.
 
@@ -178,6 +179,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Pushes without tracking refs.** Cover a push that does not update a
   remote-tracking ref, such as `git push <url> branch`. A push in another
   repository needs that repository's earlier ref baseline (0012).
+- **Other push forms.** Resolve a non-literal directory change such as
+  `cd "$ROOT"`, multiple push URLs, and SSH hosts that could be aliases.
+  Separate a push from an intervening push and fetch in the same turn, and
+  recognise a successful push followed by a failure in the list (0012).
 - **Credentials for inferred push hosts.** Let the Manager check whether the
   engineer configured an integration for an inferred non-GitHub push host. The
   Manager group does not expose this today (0012).

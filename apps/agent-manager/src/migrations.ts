@@ -363,17 +363,23 @@ export const migrations = Migrator.fromRecord({
 
   "0016_pointer_pending": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    yield* sql`ALTER TABLE checker_snapshots ADD COLUMN remote_refs TEXT`
+    yield* sql`
+      CREATE TABLE pointer_baselines (
+        session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        refs TEXT NOT NULL
+      ) STRICT, WITHOUT ROWID
+    `
     yield* sql`
       CREATE TABLE pointer_pending (
+        sequence INTEGER PRIMARY KEY,
         session_id TEXT NOT NULL REFERENCES sessions (id),
         turn INTEGER NOT NULL,
-        captured_at INTEGER NOT NULL,
         workstream_id TEXT,
         actions TEXT NOT NULL,
         next INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (session_id, turn)
-      ) STRICT, WITHOUT ROWID
+        UNIQUE (session_id, turn)
+      ) STRICT
     `
   })
 })

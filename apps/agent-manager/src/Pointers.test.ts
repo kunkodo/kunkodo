@@ -12,6 +12,10 @@ import { TestClock } from "effect/testing"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import type { PointerAction } from "./PointerActions.ts"
+import { Git } from "./Git.ts"
+import { SessionManager } from "./SessionManager.ts"
+import { Snapshots } from "./Snapshots.ts"
+import { commitFile, seedRepository, tempFolder, testGit } from "./test/TestGit.ts"
 import { PointersLive } from "./Pointers.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { workstreamOf } from "./test/StaleEntries.ts"
@@ -56,11 +60,6 @@ it.effect("captures the turn's tool calls before idle and writes their session a
     const sent = yield* Deferred.make<Write>()
     const coordinator = fakeCoordinator(undefined, {
       FindSessionWorkstream: () => Effect.succeed({ workstream }),
-      GetWorkstream: ({ sessionId }) =>
-        Effect.succeed({
-          workstream,
-          sessions: [{ sessionId, workstreamId, attachedAt: 0 }]
-        }),
       WriteSessionPointer: (write) => Deferred.succeed(sent, write).pipe(Effect.as(written(write)))
     })
     yield* Effect.gen(function* () {
@@ -90,8 +89,7 @@ it.effect("captures the turn's tool calls before idle and writes their session a
       agent.emit(ended)
       yield* logged(session.id, "idle: end_turn")
       const store = yield* CheckerStore
-      assert.deepStrictEqual(yield* store.snapshotRefs(session.id, "start"), {})
-      assert.deepStrictEqual(yield* store.snapshotRefs(session.id, "turn:1"), {})
+      assert.isNull(yield* store.pushBaseline({ sessionId: session.id, turn: 1 }))
       const write = yield* Deferred.await(sent)
       assert.deepStrictEqual(write.session, { id: session.id, turn: 1 })
       assert.strictEqual(write.entry.toolCallId, toolCallId)
@@ -124,9 +122,7 @@ it.effect(
           Effect.sync(() => {
             finds++
             return { workstream }
-          }),
-        GetWorkstream: ({ sessionId }: { sessionId: Write["session"]["id"] }) =>
-          Effect.succeed({ workstream, sessions: [{ sessionId, workstreamId, attachedAt: 0 }] })
+          })
       } satisfies ManagerHandlers
       const connection = fakeCoordinator(undefined, {
         ...Attachments,
@@ -243,4 +239,97 @@ it.effect(
         assert.deepStrictEqual(yield* store.duePointers, [])
       }).pipe(Effect.provide(PointersLive.pipe(Layer.provide(connection))))
     }).pipe(Effect.provide(TestStores))
+)
+
+it.effect("stores a real quiet push while excluding idle and concurrent worktree pushes", () =>
+  Effect.gen(function* () {
+    const git = yield* Git
+    const repo = yield* seedRepository
+    const bare = yield* tempFolder
+    const other = yield* tempFolder
+    yield* git.run(bare, ["init", "--bare"])
+    yield* git.run(repo, ["remote", "add", "origin", "git@github.com:team/repo.git"])
+    yield* git.run(repo, ["worktree", "add", "-b", "another-session", other])
+    const push = (folder: string, remote: string, branch: string) =>
+      git.run(folder, [
+        "-c",
+        `remote.${remote}.pushurl=${bare}`,
+        "push",
+        "-q",
+        remote,
+        `HEAD:refs/heads/${branch}`
+      ])
+    const sent = yield* Deferred.make<void>()
+    const writes: Write[] = []
+    const coordinator = fakeCoordinator(undefined, {
+      FindSessionWorkstream: () => Effect.succeed({ workstream }),
+      WriteSessionPointer: (write) =>
+        Effect.gen(function* () {
+          writes.push(write)
+          if (write.entry.toolCallId === "sentinel") yield* Deferred.succeed(sent, undefined)
+          return written(write)
+        })
+    })
+    const dataDir = yield* tempDataDir
+    const snapshots = Snapshots.layerNoDeps.pipe(Layer.provide(testGit()))
+    yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const project = yield* seedProject(repo)
+      const session = yield* manager.create({
+        projectId: project.id,
+        checkout: "shared",
+        agent: "claude"
+      })
+      const store = yield* CheckerStore
+      const idleHead = yield* commitFile(repo, "idle.txt")
+      yield* push(repo, "origin", "engineer")
+      const agent = yield* startTurn(session.id)
+      assert.deepStrictEqual(yield* store.pushBaseline({ sessionId: session.id, turn: 1 }), {
+        "origin/engineer": idleHead
+      })
+
+      // The second worktree moves the same repository's tracking refs
+      // during the active turn. Neither that SHA nor the idle update belongs here.
+      yield* commitFile(other, "other.txt")
+      yield* git.run(repo, ["remote", "rename", "origin", "delivery"])
+      yield* push(other, "delivery", "another-session")
+      const head = yield* commitFile(repo, "mine.txt")
+      yield* push(repo, "delivery", "mine")
+      const completed = (id: string, command: string, output: string) =>
+        agent.emit({
+          type: "update",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: ToolCallId.make(id),
+            name: "Bash",
+            status: "completed",
+            rawInput: { command },
+            rawOutput: output
+          }
+        })
+      completed("push", "git remote rename origin delivery && git push -q delivery HEAD:mine", "")
+      completed("unrelated", "git status && gh pr create", target.replace("/team/", "/unrelated/"))
+      completed("matched", "git status && gh pr create", target)
+      completed("sentinel", "gh pr comment 12", `${target}#issuecomment-1`)
+      agent.emit(ended)
+      yield* logged(session.id, "idle: end_turn")
+      yield* Deferred.await(sent)
+      assert.isNull(yield* store.pushBaseline({ sessionId: session.id, turn: 1 }))
+      assert.deepStrictEqual(
+        writes.map(({ entry }) => [entry.toolCallId, entry.action, entry.link.target]),
+        [
+          ["push", "pushed", `https://github.com/team/repo/commit/${head}`],
+          ["matched", "pull_request_opened", target],
+          ["sentinel", "commented", target]
+        ]
+      )
+    }).pipe(
+      Effect.provide(
+        PointersLive.pipe(
+          Layer.provideMerge(managerAt(dataDir, Effect.void, coordinator, "claude", [], snapshots)),
+          Layer.provide(coordinator)
+        )
+      )
+    )
+  }).pipe(Effect.provide(testGit()))
 )

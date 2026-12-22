@@ -10,6 +10,7 @@ import {
   type ToolCallUpdate
 } from "@kunkodo/protocol"
 import { Schema } from "effect"
+import { isAbsolute } from "node:path"
 import { shownCommand } from "./drivers/CodexMessages.ts"
 import { base, simpleCommands, withoutPrefixes } from "./ShellCommand.ts"
 import { shellExitCode } from "./TestRuns.ts"
@@ -32,8 +33,21 @@ export interface PushObservation {
   readonly toolCallId: ToolCallId
   readonly directories: readonly string[]
   readonly remote?: string
+  readonly cwd?: string
 }
-export type PointerObservation = PointerAction | PushObservation
+export type PointerObservation =
+  | PointerAction
+  | PushObservation
+  | { readonly checkoutCandidate: PointerAction; readonly cwd?: string }
+
+export interface ForgeRepository {
+  readonly host: string
+  readonly repo: string
+}
+
+export const matchesRepository = (item: Item, repository: ForgeRepository) =>
+  integrationKeyOfHost(new URL(item.url).host)?.host === repository.host &&
+  item.forge.repo.toLowerCase() === repository.repo.toLowerCase()
 
 const itemKinds: Record<Action, readonly string[]> = {
   pull_request_opened: ["pull-request"],
@@ -97,14 +111,10 @@ const valueOptions = new Set([
   "-o",
   "--description",
   "-d",
-  "--remote",
-  "--push-option",
-  "--receive-pack",
-  "--exec",
-  "--recurse-submodules"
+  "--remote"
 ])
 
-function options(args: readonly string[]) {
+function options(args: readonly string[], takingValue = valueOptions) {
   const values = new Map<string, string>()
   const flags = new Set<string>()
   const positionals: string[] = []
@@ -127,7 +137,7 @@ function options(args: readonly string[]) {
     const key = equal === -1 ? arg : arg.slice(0, equal)
     flags.add(key)
     if (equal !== -1) values.set(key, arg.slice(equal + 1))
-    else if (valueOptions.has(key)) values.set(key, args[++index] ?? "")
+    else if (takingValue.has(key)) values.set(key, args[++index] ?? "")
   }
   return { values, flags, positionals }
 }
@@ -248,25 +258,39 @@ function apiAction(args: readonly string[], output: string) {
 
 // Shell spelling alone is a candidate. A changed remote-tracking ref must
 // corroborate it before this becomes a pointer.
-function pushInvocation(args: readonly string[], directories: readonly string[]) {
+const pushValueOptions = new Set(["--repo", "-o", "--push-option", "--receive-pack", "--exec"])
+
+function pushInvocation(args: readonly string[], changedDirectory: boolean, cwd?: string) {
   if (base(args[0]) !== "git") return
-  const folders = [...directories]
+  const folders: string[] = []
   let index = 1
   while (args[index] === "-C" || args[index] === "-c") {
     const option = args[index++]
     const value = args[index++]
     if (value === undefined) return
-    if (option === "-C" && value !== "") folders.push(value)
+    if (option === "-C" && value !== "") {
+      if (/[$`~*?]/.test(value)) return
+      folders.push(value)
+    }
   }
-  if (args[index] !== "push") return
+  if (args[index] !== "push" || (changedDirectory && !folders.some(isAbsolute))) return
   const rest = args.slice(index + 1)
   if (rest.some((arg) => arg === "--dry-run" || /^-[^-]*n/.test(arg))) return
-  const { values, positionals } = options(rest)
+  const { values, positionals } = options(rest, pushValueOptions)
   const remote = values.get("--repo") ?? positionals[0]
-  return { directories: folders, ...(remote === undefined ? {} : { remote }) }
+  return {
+    directories: folders,
+    ...(remote === undefined ? {} : { remote }),
+    ...(cwd === undefined ? {} : { cwd })
+  }
 }
 
-function cliAction(program: string, args: readonly string[], output: string, direct: boolean) {
+function cliAction(
+  program: string,
+  args: readonly string[],
+  output: string,
+  direct: boolean
+): { action: Action; item: Item | undefined; needsCheckout?: boolean } | undefined {
   const [group, verb] = args
   const gh = program === "gh"
   const kind =
@@ -330,9 +354,14 @@ function cliAction(program: string, args: readonly string[], output: string, dir
   const number = selector !== undefined && numberPattern.test(selector) ? selector : undefined
   if (!gh && comment && explicit === undefined && number === undefined) return
   const repoOption = values.get("--repo") ?? values.get("-R")
-  const repoParts = repoOption?.split("/")
+  const repoParts = repoOption
+    ?.replace(/^https?:\/\//i, "")
+    .replace(/\/$/, "")
+    .split("/")
   const repo = repoParts?.slice(-2).join("/")
   const host = repoParts?.length === 3 ? repoParts[0] : gh ? githubHost : undefined
+  const explicitHost =
+    repo === undefined || host === undefined ? undefined : integrationKeyOfHost(host)?.host
   const printed = singleItem(
     resultItems(output).filter(
       (item) =>
@@ -340,12 +369,19 @@ function cliAction(program: string, args: readonly string[], output: string, dir
           item.kind === kind ||
           (gh && group === "issue" && comment && item.kind === "pull-request")) &&
         (explicit === undefined || explicit.url === item.url) &&
+        (direct ||
+          explicitHost === undefined ||
+          integrationKeyOfHost(new URL(item.url).host)?.host === explicitHost) &&
         (number === undefined || item.forge.number === Number(number)) &&
         (repo === undefined || item.forge.repo.toLowerCase() === repo.toLowerCase())
     )
   )
   if (printed !== undefined || (direct && explicit !== undefined))
-    return { action, item: printed ?? explicit }
+    return {
+      action,
+      item: printed ?? explicit,
+      needsCheckout: !direct && explicit === undefined && explicitHost === undefined
+    }
   if (!direct || !gh || kind === undefined || create) return
   const named = [...output.matchAll(/(?:^|\s)([\w.-]+\/[\w.-]+)#([1-9]\d*)\b/g)].flatMap(
     ([, name, id]) => {
@@ -377,25 +413,19 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
     commands
       .slice(0, -1)
       .every(({ args, separator }) => args[0] === "cd" && args.length === 2 && separator === "&&")
-  const directories: string[] = cwd === undefined ? [] : [cwd]
+  let sawDirectoryChange = false
   const candidates = commands.flatMap(({ args: words, separator }, index) => {
-    if (
-      base(words[0]) === "cd" &&
-      words.length === 2 &&
-      words[1] !== undefined &&
-      ["&&", ";", "\n"].includes(separator)
-    )
-      directories.push(words[1])
+    const { args } = withoutPrefixes(words)
+    const program = base(args[0])
+    if (["cd", "pushd", "popd"].includes(program)) sawDirectoryChange = true
     if (
       separator === "&" ||
       words.some((arg) => ["!", "--help", "-h", "--version", "-V", "--dry-run"].includes(arg))
     )
       return []
-    const { args } = withoutPrefixes(words)
-    const program = base(args[0])
-    const push = pushInvocation(args, directories)
+    const push = pushInvocation(args, sawDirectoryChange, cwd)
     return push !== undefined || program === "gh" || program === "tea"
-      ? [{ program, args: args.slice(1), push, index }]
+      ? [{ program, args: args.slice(1), push, index, changedDirectory: sawDirectoryChange }]
       : []
   })
   // One forge CLI command can own its printed address. A second forge read
@@ -406,9 +436,15 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
       program,
       args,
       push,
-      index
+      index,
+      changedDirectory
     }): Array<
-      { push: Omit<PushObservation, "toolCallId"> } | { action: Action; item: Item | undefined }
+      | { push: Omit<PushObservation, "toolCallId"> }
+      | {
+          action: Action
+          item: Item | undefined
+          needsCheckout?: boolean
+        }
     > => {
       if (push !== undefined) return [{ push }]
       if (!succeeded || forge.length !== 1 || (program === "gh" && args[0] === "api" && !direct))
@@ -416,8 +452,12 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
       const found =
         program === "gh" && args[0] === "api"
           ? apiAction(args.slice(1), output)
-          : cliAction(program, args, output, direct)
-      if (found === undefined) return []
+          : cliAction(program, args, output, direct && commands.length === 1)
+      if (
+        found === undefined ||
+        ("needsCheckout" in found && found.needsCheckout && changedDirectory)
+      )
+        return []
       if (
         !direct &&
         found.item !== undefined &&
@@ -552,12 +592,21 @@ export class PointerActions {
         if ("push" in result) found.push({ toolCallId, ...result.push })
         else {
           const { action, item } = result
-          if (item !== undefined && itemKinds[action].includes(item.kind))
-            found.push({
+          if (item !== undefined && itemKinds[action].includes(item.kind)) {
+            const pointer = {
               action,
               toolCallId,
               link: { kind: item.kind, target: item.url, forge: item.forge }
-            })
+            }
+            found.push(
+              "needsCheckout" in result && result.needsCheckout === true
+                ? {
+                    checkoutCandidate: pointer,
+                    ...(typeof rawInput.cwd === "string" ? { cwd: rawInput.cwd } : {})
+                  }
+                : pointer
+            )
+          }
         }
       }
     }
