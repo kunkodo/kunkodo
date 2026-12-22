@@ -57,7 +57,8 @@ Still open:
     0001);
   - ~~the TanStack DB adapter in `packages/client`.~~ Done in client 0013;
   - starting the workflow engine inside the Agent Manager, and a custom table
-    prefix for its tables;
+    prefix for its tables: now epic 6's
+    ([workflows](../workflows/workstream.md), 0003);
   - desktop spawning the services: the Agent Manager is done in client 0014; the
     Coordinator is now epic 3's (workstream-coordinator-core 0004);
   - ~~the browser bootstrap's `?coordinator=` stopgap.~~ Done in client 0002.

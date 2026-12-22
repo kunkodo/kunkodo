@@ -32,8 +32,9 @@ Settled at the start, and approved in 0007:
 
 - **Scope.** The inbox, the review queue grouped by session work, review of
   several decisions with a comment, the engineer's own decisions and supersedes,
-  the checker, and events to the agent; stale and flagging after the fact
-  wait: 0001.
+  the checker, and events to the agent; stale and flagging after the fact wait:
+  0001, superseded by workflows 0001, which restates it and moves approval
+  gating to that workstream's backlog.
 - **The records.** Markdown in this folder, as before; the one-off import of
   epic 3 (workstream-coordinator-core 0002) covers it later: 0002.
 - **The checker.** A read-only session per checked turn, for Claude and Codex,
@@ -213,6 +214,8 @@ Settled with the operator during the epic:
   decision changed; subscriptions, so the Agent Manager sends events itself and
   events come from more than the desktop page; the evidence the Agent Manager
   attaches to a decision (commits, diff hunks, test runs) (0001, 0006).
-- **Epic 6:** approval gating later work, through the workflow (0001).
+- **Epic 6:** approval gating later work, through the workflow (0001). Epic 6's
+  kickoff superseded 0001 and moved it to the backlog of
+  [workflows](../workflows/workstream.md) (workflows 0001).
 - **Epic 7:** a reviewer's own agent checking on the reviewer's login, and
   delegating requests to teammates (0001).

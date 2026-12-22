@@ -35,7 +35,9 @@ Settled at the start, and approved in 0006:
 - **Scope.** Evidence, then stale, pointer entries, Jira Cloud and the client;
   no ref in the engineer's repository; the transcript span kept as evidence;
   handoff entries dropped, as finding was; three leftovers from the backlogs.
-  Supersedes events-integrations 0001, restating 5a's part: 0001.
+  Supersedes events-integrations 0001, restating 5a's part: 0001, superseded by
+  workflows 0001, which restates it and moves gates to that workstream's
+  backlog.
 - **Evidence.** A snapshot at the end of every turn with HEAD's commit; an
   `evidence` entry per turn that wrote decisions, with its commits, capped diff,
   test runs and transcript span, written by the Agent Manager: 0002.
@@ -241,8 +243,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 
 ## Left to later epics
 
-- **Epic 6:** what a workflow does with an event; writes to outside systems,
-  Jira's included; gates an outside reply can satisfy (0001).
+- **Epic 6,** in [workflows](../workflows/workstream.md): what a workflow does
+  with an event; writes to outside systems, Jira's included. Its kickoff
+  superseded 0001 and moved gates an outside reply can satisfy to its backlog
+  (workflows 0001).
 - **Epic 7:** webhooks; routing events to another machine's Agent Manager; stale
   found by another machine's sessions; a transcript span opened from another
   machine (0001, 0002).
