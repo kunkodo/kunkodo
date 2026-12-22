@@ -139,6 +139,9 @@ const modes: Record<Mode, Omit<AgentMode, "id">> = {
     loosens: true
   }
 }
+/** What a client is offered: each mode, as it is shown. */
+export const offeredModes = Mode.literals.map((id): AgentMode => ({ id, ...modes[id] }))
+
 /**
  * A checker session's mode (decision-review 0003): it asks nobody, and with
  * only the tools that read (`claudeCheckerTools`), Kunkodo's MCP server alone
@@ -1313,7 +1316,7 @@ export class ClaudeDriver extends Context.Service<ClaudeDriver, AgentDriver>()(
         defaultConfig: { mode: "default" },
         checkerMode,
         validateConfig,
-        modes: Mode.literals.map((id) => ({ id, ...modes[id] })),
+        modes: offeredModes,
         listModels: listModels(sdk, (model) => validateConfig({ mode: "default", model })),
         fallbackModels,
         status: sdk.status,

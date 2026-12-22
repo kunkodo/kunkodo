@@ -10,6 +10,7 @@ import {
   type StoreError,
   Workflow,
   WorkflowId,
+  workflowNameKey,
   WorkflowNameTaken,
   WorkflowNotFound,
   WorkflowVersion,
@@ -43,10 +44,6 @@ export interface NewWorkflowVersion {
   /** As the agent gave it. */
   readonly definition: unknown
 }
-
-// Names that differ only in case are one name to a person: in lower case, not
-// folded, so a few that Unicode folds together stay two (0008).
-const nameKey = (name: string) => name.normalize("NFC").toLowerCase()
 
 /**
  * The library of workflows (workflows 0002, 0008): each workflow, by a name no
@@ -197,7 +194,7 @@ export class WorkflowStore extends Context.Service<
                 latestVersion: current.latestVersion
               })
             }
-            const named = yield* findNamed(nameKey(name))
+            const named = yield* findNamed(workflowNameKey(name))
             if (Option.isSome(named) && named.value.id !== current?.id) {
               return yield* new WorkflowNameTaken({
                 workflowName: name,
@@ -231,7 +228,7 @@ export class WorkflowStore extends Context.Service<
               return yield* Effect.die("The log changed the change's type")
             }
             // As it was stored: exactly what a reader of the log gets.
-            yield* upsertWorkflow({ ...change.workflow, nameKey: nameKey(name) })
+            yield* upsertWorkflow({ ...change.workflow, nameKey: workflowNameKey(name) })
             yield* insertVersion({
               workflowId: workflow.id,
               number: workflow.latestVersion,

@@ -217,7 +217,8 @@ its client (client decision 0002). Settings come from `Config`
     else in the workstream record: the Coordinator also refuses reviews, stage
     changes and attachments by agents. An ordinary session can `subscribe` to a
     decision or forge item in its workstream, `unsubscribe` by subscription id
-    and read `list_subscriptions`. A checker sees the workstream reads and
+    and read `list_subscriptions`. It can also save, read and list workflows
+    (see **Workflows by chat**). A checker sees the workstream reads and
     `write_check` alone. Other sessions do not see `write_check`
     (`KunkodoToolVisibility`, Effect's `McpServer.visibility`): a hidden tool
     fails as one that does not exist. Each is annotated. Writes name the
@@ -264,6 +265,18 @@ its client (client decision 0002). Settings come from `Config`
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
+  - **Workflows by chat** (`src/WorkflowTools.ts`, workflows 0014):
+    `write_workflow` is a write and goes by the session's mode; `get_workflow`
+    and `list_workflows` are approved reads. No tool enables a workflow: never
+    add one. The whole format of a definition is in the description of the
+    `definition` parameter (`definitionGuide`), short, in every session: change
+    it with the protocol's reader. The parameter itself is any JSON object, so
+    that what is wrong comes back in the reader's words and not as a protocol
+    error. The Coordinator reads the definition; only a step's mode is checked
+    here, against the driver's `modes`. `Tool.Strict` refuses a misspelled
+    parameter, which would otherwise be dropped.
+  - Keep a tool's description under 4,096 characters, where Claude Code cuts it,
+    and bound what a tool answers with: a list comes in pages.
 - **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,
   0009): each ordinary session has a local boundary snapshot with HEAD and a
   transcript cursor. The worker uses the preceding boundary for the evidence
@@ -699,7 +712,8 @@ its client (client decision 0002). Settings come from `Config`
   in the tools' output, the `decision_stale` event, turn evidence (outlined,
   with no patch or hunks, in `get_workstream`), stale verdicts in `write_check`,
   the stale notice, and pointer entries for what an agent opened, pushed,
-  commented on or merged.
+  commented on or merged. 0.10.0 is raised once for epic 6 (workflows): enabled
+  workflows and their runs, and the agents' tools for the library.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -764,10 +778,11 @@ its client (client decision 0002). Settings come from `Config`
   runs the drivers, one short journey per agent through the built server, and
   one note per agent through the MCP server into a built Coordinator, one
   checked turn, events during busy and idle turns, subscription tools for each
-  agent, a canary in an MCP server's instructions per agent, and one journey per
-  agent through turn evidence, the stale notice, the checker's stale verdict and
-  a pointer for a push to a local bare repository, against the installed CLIs.
-  The drivers' own tests give the agent an MCP server with no tools
+  agent, a workflow written and then changed by chat with each agent, a canary
+  in an MCP server's instructions per agent, and one journey per agent through
+  turn evidence, the stale notice, the checker's stale verdict and a pointer for
+  a push to a local bare repository, against the installed CLIs. The drivers'
+  own tests give the agent an MCP server with no tools
   (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
   for a part. They spend model capacity and run the engineer's hooks, so they
   take minutes: keep them out of CI and `pnpm test`. Run the part that fits

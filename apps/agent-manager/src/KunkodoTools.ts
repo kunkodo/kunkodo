@@ -1,6 +1,7 @@
 import {
   AgentEntryInput,
   AgentKind,
+  anyJiraSite,
   CheckEntryInput,
   type CheckerWriteForbidden,
   type CheckerSubscriptionForbidden,
@@ -8,6 +9,7 @@ import {
   type SessionClosed,
   type SubscriptionNotFound,
   type IdempotencyKeyReused,
+  type InvalidWorkflowDefinition,
   type InvalidDecisionReference,
   type InvalidDecisionSourceTrust,
   type NotSessionWorkstream,
@@ -15,8 +17,12 @@ import {
   type SessionNotAttached,
   type SessionNotChecker,
   type StoreError,
+  type WorkflowNameTaken,
+  type WorkflowNotFound,
+  type WorkflowVersionConflict,
   type WorkstreamNotFound,
   Attachment,
+  Author,
   CoordinatorIdempotencyKey,
   DecisionReviewReason,
   DecisionStatus,
@@ -25,6 +31,7 @@ import {
   OutlinedEntry,
   outlineEntry,
   EntryId,
+  EntrySessionStamp,
   KnownLinkKind,
   LinkInputs,
   Markdown,
@@ -33,12 +40,19 @@ import {
   knownStaleVerdicts,
   maxListLength,
   NonEmptyMarkdown,
+  readWorkflowDefinition,
   SessionId,
   Subscription,
   SubscriptionId,
   SubscriptionTargetInput,
   type SessionWorkstreamStart,
   sourceTrustRequired,
+  Timestamp,
+  Workflow,
+  WorkflowDefinition,
+  WorkflowId,
+  workflowNameKey,
+  WorkflowVersionNumber,
   Workstream,
   WorkstreamId,
   WorkstreamTitle,
@@ -47,11 +61,19 @@ import {
 import { Context, Effect, Option, Schema } from "effect"
 import { McpServer, Tool, Toolkit } from "effect/ai"
 import { createHash } from "node:crypto"
-import { authorNames } from "./AgentDrivers.ts"
+import { AgentDrivers, authorNames } from "./AgentDrivers.ts"
 import { kunkodoCheckerTools } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { McpTokens } from "./McpTokens.ts"
+import {
+  definitionGuide,
+  libraryPage,
+  libraryPageSize,
+  modeProblems,
+  refusedDefinition,
+  stepAgents
+} from "./WorkflowTools.ts"
 
 // The tools of Kunkodo's MCP server (workstream-coordinator-core 0003, 0018).
 // Every call is on behalf of the session whose token came with it, which the
@@ -400,6 +422,78 @@ const ListSubscriptions = Tool.make("list_subscriptions", {
   .annotate(Tool.Title, "List subscriptions")
   .annotateMerge(readOnly)
 
+const WriteWorkflow = Tool.make("write_workflow", {
+  ...common(),
+  description:
+    "Saves a workflow in Kunkodo's library: steps that run by themselves when something happens in a workstream, such as an agent's turn and then a comment on the pull request. Only when the engineer asks for a workflow or a change to one. Each save is a new version, and saving runs nothing: only the engineer enables a version, on the Workflows page. To change a workflow, read it with get_workflow and send its whole changed definition with `basedOn`. A refusal says what to change. Once it is saved, tell the engineer what it does, what it writes outside Kunkodo, and that it is theirs to enable.",
+  parameters: Schema.Struct({
+    name: Schema.String.annotate({
+      description:
+        "The workflow's name, which no other in the library has: one line, at most 100 characters. Another name with `basedOn` renames it."
+    }),
+    definition: Schema.JsonObject.annotate({ description: definitionGuide }),
+    basedOn: Schema.optionalKey(
+      Schema.Struct({ workflowId: WorkflowId, version: WorkflowVersionNumber }).annotate({
+        description:
+          "Leave it out for a new workflow. For a new version of one: its id and the version you changed, its latest, as get_workflow gives them."
+      })
+    )
+  }),
+  success: Schema.Struct({
+    workflowId: WorkflowId,
+    name: Schema.String,
+    version: WorkflowVersionNumber,
+    nextStep: Schema.String
+  })
+})
+  .annotate(Tool.Title, "Save a workflow")
+  .annotateMerge(appends)
+  // A misspelled `basedOn` would otherwise be dropped, and make a new workflow.
+  .annotate(Tool.Strict, true)
+
+const GetWorkflow = Tool.make("get_workflow", {
+  ...common(),
+  description:
+    "Reads one workflow of Kunkodo's library: a version's definition, as write_workflow takes it, with who wrote it and when, and the workflow's latest version.",
+  parameters: Schema.Struct({
+    workflow: Schema.NonEmptyString.annotate({ description: "Its id, or its name." }),
+    version: Schema.optionalKey(
+      WorkflowVersionNumber.annotate({ description: "Optional. Left out, the latest." })
+    )
+  }),
+  success: Schema.Struct({
+    workflow: Workflow,
+    version: Schema.Struct({
+      version: WorkflowVersionNumber,
+      name: Schema.String,
+      author: Author,
+      session: EntrySessionStamp,
+      createdAt: Timestamp
+    }),
+    definition: Schema.JsonObject
+  })
+})
+  .annotate(Tool.Title, "Read a workflow")
+  .annotateMerge(readOnly)
+
+const ListWorkflows = Tool.make("list_workflows", {
+  ...common(),
+  description: `Lists the workflows in Kunkodo's library by name, at most ${libraryPageSize} at a time, each with its id and latest version. get_workflow reads what one does.`,
+  parameters: Schema.Struct({
+    after: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "For the next page: `next` of the page before, which the last page lacks."
+      })
+    )
+  }),
+  success: Schema.Struct({
+    workflows: Schema.Array(Workflow),
+    next: Schema.optionalKey(Schema.String)
+  })
+})
+  .annotate(Tool.Title, "List workflows")
+  .annotateMerge(readOnly)
+
 export const KunkodoTools = Toolkit.make(
   ListWorkstreams,
   GetWorkstream,
@@ -411,6 +505,9 @@ export const KunkodoTools = Toolkit.make(
   Subscribe,
   Unsubscribe,
   ListSubscriptions,
+  WriteWorkflow,
+  GetWorkflow,
+  ListWorkflows,
   WriteCheck
 )
 
@@ -498,6 +595,10 @@ type ToolFailure =
   | InvalidDecisionReference
   | InvalidDecisionSourceTrust
   | IdempotencyKeyReused
+  | InvalidWorkflowDefinition
+  | WorkflowNameTaken
+  | WorkflowNotFound
+  | WorkflowVersionConflict
   | StoreError
 
 // Each says first that the Coordinator is unavailable, then why: sessions go
@@ -581,6 +682,20 @@ const explain =
         return told(
           "That idempotencyKey was used before, for another write in this session. Use a new one."
         )
+      case "InvalidWorkflowDefinition":
+        return told(refusedDefinition(error.problems))
+      case "WorkflowNameTaken":
+        return told(
+          `Nothing was saved: the workflow ${error.workflowId} has the name ${JSON.stringify(error.workflowName)} already. If that is the one to change, read it with get_workflow and give \`basedOn\`; otherwise choose another name.`
+        )
+      case "WorkflowNotFound":
+        return told(
+          `${writes ? "Nothing was saved: there" : "There"} is no workflow with the id ${error.workflowId}${error.version === undefined ? "" : ` that has a version ${error.version}`}. list_workflows gives each workflow's id and latest version.`
+        )
+      case "WorkflowVersionConflict":
+        return told(
+          `Nothing was saved: the workflow ${error.workflowId} has a newer version, ${error.latestVersion}, whose changes yours would drop. Read that version with get_workflow, make your change to its definition, and save it with \`basedOn\` naming version ${error.latestVersion}.`
+        )
       case "StoreError":
         return told(
           writes
@@ -623,6 +738,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
     const coordinator = yield* CoordinatorConnection
     const tokens = yield* McpTokens
     const checkerStore = yield* CheckerStore
+    const drivers = yield* AgentDrivers
 
     const detail = (sessionId: SessionId, id: WorkstreamId) =>
       coordinator.manager((client) =>
@@ -696,6 +812,40 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
         return yield* checkerStore.withDecisionWrites(sessionId, send)
       })
 
+    /**
+     * The definition under its name, unless an agent step names a mode its
+     * agent does not have: the Coordinator, which knows no agent, would save
+     * it, and the run would fail once enabled (workflows 0014).
+     */
+    const namedDefinition = Effect.fn("KunkodoTools.namedDefinition")(function* (
+      name: string,
+      { name: inner, ...rest }: Schema.JsonObject
+    ) {
+      // An agent may copy the name into the definition; two say nothing sure.
+      if (inner !== undefined && inner !== name)
+        return yield* fail(
+          "Nothing was saved: the definition has a name of its own, which is not `name`. Leave it out of the definition."
+        )
+      const definition = { name, ...rest }
+      const modes = new Map<string, ReadonlyArray<string>>()
+      for (const agent of stepAgents) {
+        const driver = yield* Effect.option(drivers.get(agent))
+        if (Option.isSome(driver))
+          modes.set(
+            agent,
+            driver.value.modes.map(({ id }) => id)
+          )
+      }
+      const wrongModes = modeProblems(definition, (agent) => modes.get(agent))
+      if (wrongModes.length === 0) return definition
+      // With what else can be said without the Coordinator, to be put right at once.
+      const others = yield* readWorkflowDefinition(definition, anyJiraSite).pipe(
+        Effect.as([]),
+        Effect.catchTag("InvalidWorkflowDefinition", ({ problems }) => Effect.succeed(problems))
+      )
+      return yield* fail(refusedDefinition([...others, ...wrongModes]))
+    })
+
     return KunkodoTools.of({
       list_workstreams: () =>
         read(
@@ -762,6 +912,89 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const { sessionId } = yield* McpCaller
             return yield* coordinator.manager((client) => client.ListSubscriptions({ sessionId }))
           })
+        ),
+      write_workflow: (input) =>
+        write(
+          Effect.gen(function* () {
+            const { sessionId, agent } = yield* McpCaller
+            const { name, basedOn } = input
+            const definition = yield* namedDefinition(name, input.definition)
+            const { turn, unvouchedEvent } = yield* tokens.decisionTurn(sessionId)
+            if (turn === 0)
+              return yield* fail("This session has had no prompt yet, so nothing is written.")
+            const { workflow, version } = yield* coordinator.manager((client) =>
+              client.WriteWorkflowVersion({
+                session: { id: sessionId, turn, ...(unvouchedEvent ? { unvouchedEvent } : {}) },
+                agent: authorNames[agent] ?? agent,
+                ...(basedOn === undefined
+                  ? {}
+                  : { versionOf: { workflowId: basedOn.workflowId, basedOn: basedOn.version } }),
+                definition,
+                // The agent gives no key of its own: no two saves are alike,
+                // as each names another version it is based on.
+                idempotencyKey: writeKey("write_workflow", input)
+              })
+            )
+            return {
+              workflowId: workflow.id,
+              name: workflow.name,
+              version: version.version,
+              nextStep:
+                version.version === 1
+                  ? "It is saved and runs nothing yet. The engineer can enable it from the Workflows page; no agent can."
+                  : `It is saved. Where an earlier version is enabled, that one goes on running until the engineer accepts version ${version.version} on the Workflows page. They can also enable it from there; no agent can.`
+            }
+          })
+        ),
+      get_workflow: ({ workflow: named, version: wanted }) =>
+        read(
+          Effect.gen(function* () {
+            const { workflow, version } = yield* coordinator.manager((client) =>
+              Effect.gen(function* () {
+                let workflowId: WorkflowId | undefined
+                if (Schema.is(WorkflowId)(named)) workflowId = named
+                else {
+                  const { workflows } = yield* client.ListWorkflows({})
+                  const key = workflowNameKey(named)
+                  workflowId = workflows.find(({ name }) => workflowNameKey(name) === key)?.id
+                }
+                if (workflowId === undefined)
+                  return yield* fail(
+                    `There is no workflow named ${JSON.stringify(named.slice(0, 200))}. list_workflows gives the names there are.`
+                  )
+                return yield* client.GetWorkflow({
+                  workflowId,
+                  ...(wanted === undefined ? {} : { version: wanted })
+                })
+              })
+            )
+            const { body } = version
+            if (body.type !== "data")
+              return yield* fail(
+                `Version ${version.version} of ${workflow.name} is of a kind this Agent Manager cannot read.`
+              )
+            // As the Coordinator sent it, with any part this build does not know.
+            const { name, trigger, steps } = yield* Schema.encodeEffect(WorkflowDefinition)(
+              body.definition
+            ).pipe(Effect.orDie)
+            return {
+              workflow,
+              version: {
+                version: version.version,
+                name,
+                author: version.author,
+                session: version.session,
+                createdAt: version.createdAt
+              },
+              definition: { trigger, steps }
+            }
+          })
+        ),
+      list_workflows: ({ after }) =>
+        read(
+          coordinator
+            .manager((client) => client.ListWorkflows({}))
+            .pipe(Effect.map(({ workflows }) => libraryPage(workflows, after)))
         ),
       write_note: (input) =>
         write(

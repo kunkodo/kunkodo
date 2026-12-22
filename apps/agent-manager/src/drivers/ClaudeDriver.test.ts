@@ -2129,7 +2129,9 @@ test("gives Claude Kunkodo's MCP server and allows its reads, in this process al
       "mcp__kunkodo__list_workstreams",
       "mcp__kunkodo__get_workstream",
       "mcp__kunkodo__get_session_workstream",
-      "mcp__kunkodo__list_subscriptions"
+      "mcp__kunkodo__list_subscriptions",
+      "mcp__kunkodo__get_workflow",
+      "mcp__kunkodo__list_workflows"
     ])
     // The engineer's own servers load as before: nothing is made strict, and
     // no settings file is named.

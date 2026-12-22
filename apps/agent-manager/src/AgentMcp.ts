@@ -56,6 +56,9 @@ export const kunkodoToolNames = [
   "subscribe",
   "unsubscribe",
   "list_subscriptions",
+  "write_workflow",
+  "get_workflow",
+  "list_workflows",
   "write_check"
 ] as const
 export type KunkodoToolName = (typeof kunkodoToolNames)[number]
@@ -71,7 +74,12 @@ const workstreamReadTools = [
   "get_session_workstream"
 ] as const satisfies ReadonlyArray<KunkodoToolName>
 
-export const kunkodoReadTools = [...workstreamReadTools, "list_subscriptions"] as const
+export const kunkodoReadTools = [
+  ...workstreamReadTools,
+  "list_subscriptions",
+  "get_workflow",
+  "list_workflows"
+] as const satisfies ReadonlyArray<KunkodoToolName>
 
 /**
  * A checker session's tools (decision-review 0003): the reads and
@@ -95,7 +103,8 @@ const writeTitles: Record<string, string> = {
   write_decision: "Record a decision in this session's workstream?",
   create_workstream: "Create a workstream for this session?",
   subscribe: "Follow an item in this session's workstream?",
-  unsubscribe: "End a subscription for this session?"
+  unsubscribe: "End a subscription for this session?",
+  write_workflow: "Save a workflow in the library?"
 }
 
 const excerpt = (text: unknown, length = 400) => {
@@ -126,6 +135,21 @@ export const kunkodoApproval = (
           ? excerpt(target.url)
           : excerpt(fields.subscriptionId)
     return { title, description: detail === undefined ? "" : `The agent named ${detail}.` }
+  }
+  if (tool === "write_workflow") {
+    const name = excerpt(fields.name, 100)
+    const { basedOn } = fields
+    const based =
+      typeof basedOn === "object" && basedOn !== null && "version" in basedOn
+        ? basedOn.version
+        : undefined
+    return {
+      title,
+      description: [
+        `The agent ${based === undefined ? "wrote a new workflow" : `changed version ${String(based)} of a workflow`}${name === undefined ? "." : `: ${name}`}`,
+        "Saving it runs nothing. It runs only once you enable it on the Workflows page."
+      ].join("\n\n")
+    }
   }
   const said = excerpt(fields.text ?? fields.choice ?? fields.title)
   const trust = excerpt(fields.sourceTrust)

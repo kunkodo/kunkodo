@@ -8,6 +8,7 @@ export const mcpSources = [
   "src/AgentMcp.ts",
   "src/KunkodoMcp.ts",
   "src/KunkodoTools.ts",
+  "src/WorkflowTools.ts",
   "src/drivers/ClaudeDriver.ts",
   "src/drivers/CodexDriver.ts"
 ] as const

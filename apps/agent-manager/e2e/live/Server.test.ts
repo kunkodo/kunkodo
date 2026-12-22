@@ -1144,3 +1144,108 @@ describe.concurrent("turn evidence, stale decisions and pushes, with the install
     )
   }
 })
+
+// A workflow asked for in the engineer's words: whether the tools' descriptions
+// teach an agent to write one that is right the first time (workflows 0014). The
+// words settle every field, so only that very definition may be saved, in the
+// test's own Coordinator. Saving it runs nothing.
+describe.concurrent("workflows written by chat, with the installed agents", () => {
+  const modes = { claude: "default", codex: "workspace" } as const
+  for (const journey of journeys) {
+    const { agent } = journey
+    it.live(`has ${agent} write a workflow by chat, and then change it`, () =>
+      Effect.gen(function* () {
+        const { client, coordinator, sessionId, ready, clean } = yield* following(journey)
+        const name = `Live ${word()}`
+        const definition = (cap: number) => ({
+          trigger: { type: "event", kinds: ["forge_checks_changed"] },
+          steps: [
+            {
+              id: "fix",
+              type: "agent",
+              agent,
+              mode: modes[agent],
+              prompt: "Reply with just ok.",
+              session: "new"
+            },
+            {
+              id: "stop",
+              type: "branch",
+              when: { step: "fix", field: "ended", equals: "cancelled" },
+              goto: { type: "end" }
+            },
+            {
+              id: "again",
+              type: "branch",
+              when: { step: "fix", field: "ended", equals: "failed" },
+              goto: "fix",
+              cap
+            },
+            {
+              id: "report",
+              type: "write",
+              target: { type: "trigger_item" },
+              action: { type: "comment", fromStep: "fix" }
+            }
+          ]
+        })
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Save a new workflow named "${name}" in Kunkodo's library. It starts when the checks of a linked item change. It has four steps, with these ids and in this order. "fix": ${agent} takes a turn in a new session, in the mode ${modes[agent]}, with exactly this prompt: "Reply with just ok." "stop": if "fix" was cancelled, the run ends. "again": if "fix" failed, the run goes back to it, at most 3 times. "report": comments the last message of "fix" on the item that started the run. Set nothing that I did not ask for. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
+          )
+        })
+        const first = yield* allowWrite(client, sessionId, ready.cursor, "write_workflow", {
+          name,
+          definition: definition(3)
+        })
+        yield* answer(client, first.request, first.optionId)
+        const saved = (yield* followQuietly(client, sessionId, first.cursor, isEnd)).at(-1)
+        assert.isTrue(
+          saved?.update.sessionUpdate === "state_update" && saved.update.stopReason === "end_turn",
+          "the turn that saved it did not end well"
+        )
+        const { workflows } = yield* coordinator.ListWorkflows({})
+        const [workflow] = workflows
+        assert.isTrue(workflows.length === 1 && workflow?.name === name, "not one was saved")
+        assert(workflow !== undefined)
+
+        // Only the id and the version that get_workflow gives make the next version.
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Now change that workflow, so that "again" goes back at most 5 times. Read it with get_workflow first. Change nothing else. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
+          )
+        })
+        const second = yield* allowWrite(
+          client,
+          sessionId,
+          saved?.cursor ?? first.cursor,
+          "write_workflow",
+          {
+            name,
+            definition: definition(5),
+            basedOn: { workflowId: workflow.id, version: 1 }
+          }
+        )
+        yield* answer(client, second.request, second.optionId)
+        const changed = (yield* followQuietly(client, sessionId, second.cursor, isEnd)).at(
+          -1
+        )?.update
+        assert.isTrue(
+          changed?.sessionUpdate === "state_update" && changed.stopReason === "end_turn",
+          "the turn that changed it did not end well"
+        )
+        const { version } = yield* coordinator.GetWorkflow({ workflowId: workflow.id })
+        assert.isTrue(
+          version.version === 2 && version.session.id === sessionId && version.session.turn === 3,
+          "the second version is not stamped with the session and its third turn"
+        )
+        assert.isTrue(version.author.type === "agent", "the version is not the agent's")
+        const { enablements } = yield* client.ListWorkflowEnablements({ includeDisabled: true })
+        assert.isTrue(enablements.length === 0, "a workflow was enabled")
+        yield* clean
+      })
+    )
+  }
+})

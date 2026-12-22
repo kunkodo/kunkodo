@@ -20,6 +20,13 @@ export const Workflow = Schema.Struct({
 })
 export type Workflow = typeof Workflow.Type
 
+/**
+ * What two workflows' names are compared by: in lower case after NFC
+ * normalisation, not folded, so a few that Unicode folds together stay two
+ * (0008).
+ */
+export const workflowNameKey = (name: string) => name.normalize("NFC").toLowerCase()
+
 const DataWorkflowBody = Schema.Struct({
   type: Schema.Literal("data"),
   definition: WorkflowDefinition

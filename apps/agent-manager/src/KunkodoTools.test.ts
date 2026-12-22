@@ -15,6 +15,13 @@ import {
   type Workstream,
   WorkstreamId,
   InvalidDecisionReference,
+  readWorkflowDefinition,
+  type Workflow,
+  WorkflowId,
+  WorkflowNameTaken,
+  WorkflowNotFound,
+  type WorkflowVersion,
+  WorkflowVersionConflict,
   maxEvidenceCommits,
   maxEvidenceDiffLength,
   maxEvidenceFiles,
@@ -27,6 +34,8 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
+import type { AgentDriver } from "./AgentDriver.ts"
+import { AgentDrivers } from "./AgentDrivers.ts"
 import { kunkodoCheckerTools, kunkodoToolNames } from "./AgentMcp.ts"
 import { type CheckedInterval, type CheckerRun, CheckerStore } from "./CheckerStore.ts"
 import {
@@ -39,7 +48,10 @@ import {
   writeKey
 } from "./KunkodoTools.ts"
 import { McpTokens } from "./McpTokens.ts"
+import { offeredModes as claudeModes } from "./drivers/ClaudeDriver.ts"
+import { offeredModes as codexModes } from "./drivers/CodexDriver.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
+import { exampleDefinition, libraryPageSize } from "./WorkflowTools.ts"
 
 const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf35")
 const own = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
@@ -68,6 +80,11 @@ const person = { type: "person", name: "Engineer" } as const
 
 /** What the fake Coordinator was asked to write. */
 type Written = Parameters<NonNullable<ManagerHandlers["WriteSessionEntry"]>>[0]
+
+// The tools ask a driver for its modes alone.
+const driver = (named: AgentKind): Partial<AgentDriver> => ({
+  modes: named === "claude" ? claudeModes : codexModes
+})
 
 /**
  * The tools as an agent reaches them, through Effect's MCP server, for a
@@ -162,12 +179,16 @@ const client = (
       startOf: () => Effect.succeed(start)
     })
   )
+  const drivers = Layer.succeed(
+    AgentDrivers,
+    AgentDrivers.of({ get: (named) => Effect.succeed(driver(named) as AgentDriver) })
+  )
   return McpTest.makeClient(
     McpServer.toolkit(KunkodoTools).pipe(
       Layer.provide(KunkodoToolVisibility.layer),
       Layer.provide(Caller.layer),
       Layer.provide(KunkodoToolsLive),
-      Layer.provide([fakeCoordinator(undefined, handlers), tokens, checkerStore])
+      Layer.provide([fakeCoordinator(undefined, handlers), tokens, checkerStore, drivers])
     ),
     { protocols: [McpProtocol.v2025_06_18] }
   )
@@ -206,7 +227,9 @@ describe("Kunkodo's MCP tools", () => {
         tools.map(({ name }) => name),
         kunkodoToolNames.filter((name) => name !== "write_check")
       )
-      for (const { name, annotations } of tools) {
+      for (const { name, description, annotations } of tools) {
+        // Claude Code cuts a longer one off.
+        assert.isAtMost(description?.length ?? 0, 4096, name)
         const reads = name.startsWith("get_") || name.startsWith("list_")
         assert.deepStrictEqual(
           annotations && {
@@ -914,7 +937,14 @@ describe("Kunkodo's MCP tools", () => {
         .pipe(Effect.flip)
       assert.match(write.message, /not found/i)
 
-      for (const name of ["subscribe", "unsubscribe", "list_subscriptions"]) {
+      for (const name of [
+        "subscribe",
+        "unsubscribe",
+        "list_subscriptions",
+        "write_workflow",
+        "get_workflow",
+        "list_workflows"
+      ]) {
         const hidden = yield* checker.callTool({ name, arguments: {} }).pipe(Effect.flip)
         assert.match(hidden.message, /not found/i)
       }
@@ -1263,6 +1293,312 @@ describe("Kunkodo's MCP tools", () => {
         arguments: { results, undeclared: "" }
       })
       assert.include(textOf(refused), "written your check already")
+    })
+  )
+})
+
+const workflowId = (n: number) =>
+  WorkflowId.make(`01a29e15-8a34-7be1-a519-${String(n).padStart(12, "0")}`)
+const named = (name: string, over: object = {}) => ({
+  name: "write_workflow",
+  arguments: { name, definition: exampleDefinition, ...over }
+})
+
+describe("Kunkodo's workflow tools", () => {
+  type Saved = Parameters<NonNullable<ManagerHandlers["WriteWorkflowVersion"]>>[0]
+
+  /** A Coordinator with a library, refusing what the real one does. */
+  const library = () => {
+    const saves: Array<Saved> = []
+    const workflows: Array<Workflow> = []
+    const versions: Array<WorkflowVersion> = []
+    const handlers: ManagerHandlers = {
+      ListWorkflows: () => Effect.succeed({ workflows }),
+      GetWorkflow: ({ workflowId: id, version: wanted }) =>
+        Effect.gen(function* () {
+          const workflow = workflows.find((one) => one.id === id)
+          if (workflow === undefined) return yield* new WorkflowNotFound({ workflowId: id })
+          const number = wanted ?? workflow.latestVersion
+          const version = versions.find((one) => one.workflowId === id && one.version === number)
+          if (version === undefined)
+            return yield* new WorkflowNotFound({ workflowId: id, version: number })
+          return { workflow, version }
+        }),
+      WriteWorkflowVersion: (payload) =>
+        Effect.gen(function* () {
+          saves.push(payload)
+          const definition = yield* readWorkflowDefinition(payload.definition)
+          const { versionOf } = payload
+          const at = workflows.findIndex(({ id }) => id === versionOf?.workflowId)
+          const current = workflows[at]
+          if (versionOf !== undefined) {
+            if (current === undefined)
+              return yield* new WorkflowNotFound({ workflowId: versionOf.workflowId })
+            if (current.latestVersion !== versionOf.basedOn)
+              return yield* new WorkflowVersionConflict({
+                workflowId: current.id,
+                latestVersion: current.latestVersion
+              })
+          }
+          const holder = workflows.find(({ name }) => name === definition.name)
+          if (holder !== undefined && holder !== current)
+            return yield* new WorkflowNameTaken({
+              workflowName: definition.name,
+              workflowId: holder.id
+            })
+          const workflow: Workflow = {
+            id: current?.id ?? workflowId(workflows.length + 1),
+            name: definition.name,
+            latestVersion: (current?.latestVersion ?? 0) + 1,
+            createdAt: 1,
+            updatedAt: 1
+          }
+          const version: WorkflowVersion = {
+            workflowId: workflow.id,
+            version: workflow.latestVersion,
+            author: { type: "agent", name: payload.agent },
+            session: payload.session,
+            createdAt: 1,
+            body: { type: "data", definition }
+          }
+          if (current === undefined) workflows.push(workflow)
+          else workflows[at] = workflow
+          versions.push(version)
+          return { workflow, version, cursor: versions.length }
+        })
+    }
+    return { saves, workflows, versions, handlers }
+  }
+
+  it.effect("save a workflow as the session, in its turn, and say who can enable it", () =>
+    Effect.gen(function* () {
+      const { saves, handlers } = library()
+      const mcp = yield* client(handlers, { turn: 4, kind: "claude", unvouchedEvent: true })
+      const saved = yield* mcp.callTool(named("Review decisions"))
+      assert.isFalse(saved.isError)
+      assert.deepInclude(saved.structuredContent, {
+        workflowId: workflowId(1),
+        name: "Review decisions",
+        version: 1
+      })
+      assert.include(textOf(saved), "The engineer can enable it from the Workflows page")
+      const [save] = saves
+      assert.deepStrictEqual(save, {
+        session: { id: sessionId, turn: 4, unvouchedEvent: true },
+        agent: "Claude",
+        definition: { name: "Review decisions", ...exampleDefinition },
+        idempotencyKey: writeKey("write_workflow", {
+          name: "Review decisions",
+          definition: exampleDefinition
+        })
+      })
+
+      // An agent that copies the name into the definition means the same.
+      const copied = yield* client(library().handlers)
+      const twice = yield* copied.callTool(
+        named("Review decisions", {
+          definition: { name: "Review decisions", ...exampleDefinition }
+        })
+      )
+      assert.isFalse(twice.isError)
+    })
+  )
+
+  it.effect("read a workflow by id or name, ready to be sent back as its next version", () =>
+    Effect.gen(function* () {
+      const { saves, handlers } = library()
+      const mcp = yield* client(handlers)
+      yield* mcp.callTool(named("Review decisions"))
+      for (const workflow of [workflowId(1), "Review decisions", "REVIEW decisions"]) {
+        const read = yield* mcp.callTool({ name: "get_workflow", arguments: { workflow } })
+        assert.isFalse(read.isError)
+        assert.deepStrictEqual<unknown>(read.structuredContent, {
+          workflow: {
+            id: workflowId(1),
+            name: "Review decisions",
+            latestVersion: 1,
+            createdAt: 1,
+            updatedAt: 1
+          },
+          version: {
+            version: 1,
+            name: "Review decisions",
+            author: agent,
+            session: { id: sessionId, turn: 3 },
+            createdAt: 1
+          },
+          definition: exampleDefinition
+        })
+      }
+
+      // Renamed by its second version, it is found by the new name.
+      const next = yield* mcp.callTool(
+        named("Check decisions", { basedOn: { workflowId: workflowId(1), version: 1 } })
+      )
+      assert.isFalse(next.isError)
+      assert.include(textOf(next), "until the engineer accepts version 2")
+      assert.deepStrictEqual(saves.at(-1)?.versionOf, { workflowId: workflowId(1), basedOn: 1 })
+      const first = yield* mcp.callTool({
+        name: "get_workflow",
+        arguments: { workflow: "Check decisions", version: 1 }
+      })
+      assert.deepNestedInclude(first.structuredContent, {
+        "workflow.latestVersion": 2,
+        "version.name": "Review decisions"
+      })
+    })
+  )
+
+  it.effect("say what to change when a workflow is refused", () =>
+    Effect.gen(function* () {
+      const { workflows, handlers } = library()
+      const mcp = yield* client(handlers)
+      yield* mcp.callTool(named("Review decisions"))
+      yield* mcp.callTool(named("Another"))
+      yield* mcp.callTool(named("Another", { basedOn: { workflowId: workflowId(2), version: 1 } }))
+      const [review, retry] = exampleDefinition.steps
+      const manual = { type: "manual" }
+      const uncapped = { ...retry, cap: undefined }
+      const refusals: ReadonlyArray<readonly [object, ReadonlyArray<string>]> = [
+        // The reader's, of the shape and of the paths through the steps.
+        [
+          named("New", { definition: { trigger: { type: "webhook" }, steps: [review] } }),
+          ["Nothing was saved.", "- trigger: Expected an object whose type is one of: event"]
+        ],
+        [
+          named("New", { definition: { trigger: manual, steps: [review, uncapped] } }),
+          ['- Step "retry" goes back to "review", so it needs a cap']
+        ],
+        [named(" Padded "), ["- name: Expected one line with no space before or after it"]],
+        [
+          named("Review decisions"),
+          [`the workflow ${workflowId(1)} has the name "Review decisions" already`, "`basedOn`"]
+        ],
+        [
+          named("Another", { basedOn: { workflowId: workflowId(2), version: 1 } }),
+          ["has a newer version, 2, whose changes yours would drop", "get_workflow"]
+        ],
+        [
+          named("New", { basedOn: { workflowId: workflowId(9), version: 1 } }),
+          ["Nothing was saved: there is no workflow with the id"]
+        ],
+        [
+          named("New", { definition: { name: "Old", ...exampleDefinition } }),
+          ["the definition has a name of its own"]
+        ],
+        // The mode is refused here, with the rest that is wrong.
+        [
+          named("New", {
+            definition: { trigger: manual, steps: [{ ...review, mode: "default" }, uncapped] }
+          }),
+          [
+            'steps[0].mode: "default" is not a mode of codex. Its modes: read-only, read-only-never-ask, workspace,',
+            "it needs a cap"
+          ]
+        ]
+      ]
+      for (const [call, said] of refusals) {
+        const refused = yield* mcp.callTool(call as ReturnType<typeof named>)
+        assert.isTrue(refused.isError)
+        for (const words of said) assert.include(textOf(refused), words)
+      }
+      // A misspelled field is refused, not dropped to make a new workflow.
+      const misspelled = yield* mcp
+        .callTool(named("New", { based_on: { workflowId: workflowId(2), version: 2 } }))
+        .pipe(Effect.flip)
+      assert.include(misspelled.message, "based_on")
+      const text = yield* mcp
+        .callTool(named("New", { definition: JSON.stringify(exampleDefinition) }))
+        .pipe(Effect.flip)
+      assert.match(text.message, /object/i)
+      assert.lengthOf(workflows, 2)
+    })
+  )
+
+  it.effect("save nothing before the session's first turn, or without the Coordinator", () =>
+    Effect.gen(function* () {
+      const { saves, handlers } = library()
+      const early = yield* client(handlers, { turn: 0 })
+      assert.isTrue((yield* early.callTool(named("Early"))).isError)
+      assert.deepStrictEqual(saves, [])
+      const down = yield* client(undefined)
+      const lost = yield* down.callTool(named("Lost"))
+      assert.include(textOf(lost), "it is not running, so nothing was written")
+      const read = yield* down.callTool({ name: "list_workflows", arguments: {} })
+      assert.include(textOf(read), "so nothing was read")
+    })
+  )
+
+  it.effect("say which workflow or version there is not", () =>
+    Effect.gen(function* () {
+      const mcp = yield* client(library().handlers)
+      yield* mcp.callTool(named("Review decisions"))
+      for (const [arguments_, said] of [
+        [{ workflow: "Reviews" }, 'There is no workflow named "Reviews". list_workflows'],
+        [{ workflow: workflowId(7) }, `There is no workflow with the id ${workflowId(7)}.`],
+        [{ workflow: "Review decisions", version: 3 }, "that has a version 3"]
+      ] as const) {
+        const missing = yield* mcp.callTool({ name: "get_workflow", arguments: arguments_ })
+        assert.isTrue(missing.isError)
+        assert.include(textOf(missing), said)
+      }
+    })
+  )
+
+  it.effect("read a later version's step as it was sent, and refuse a later kind in words", () =>
+    Effect.gen(function* () {
+      const { versions, handlers } = library()
+      const mcp = yield* client(handlers)
+      yield* mcp.callTool(named("Later"))
+      const wait = { type: "wait", id: "pause", for: "a day" } as const
+      const [version] = versions
+      assert(version?.body.type === "data")
+      const { definition } = version.body
+      versions[0] = {
+        ...version,
+        body: {
+          type: "data",
+          definition: { ...definition, steps: [{ type: "unknown", raw: wait }] }
+        }
+      }
+      const read = { name: "get_workflow", arguments: { workflow: "Later" } }
+      assert.deepNestedInclude((yield* mcp.callTool(read)).structuredContent, {
+        "definition.steps": [wait]
+      })
+      versions[0] = { ...version, body: { type: "unknown", raw: { type: "code" } } }
+      const refused = yield* mcp.callTool(read)
+      assert.isTrue(refused.isError)
+      assert.include(textOf(refused), "of a kind this Agent Manager cannot read")
+    })
+  )
+
+  it.effect("list the library in bounded pages", () =>
+    Effect.gen(function* () {
+      const { workflows, handlers } = library()
+      const names = Array.from(
+        { length: libraryPageSize * 2 + 1 },
+        (_, n) => `${String(n).padStart(3, "0")}${"\u0101".repeat(97)}`
+      )
+      for (const [n, name] of names.entries())
+        workflows.push({ id: workflowId(n), name, latestVersion: 1, createdAt: 1, updatedAt: 1 })
+      const mcp = yield* client(handlers)
+      const listed: Array<string> = []
+      let after: string | undefined
+      for (let page = 0; page < 3; page++) {
+        const result = yield* mcp.callTool({
+          name: "list_workflows",
+          arguments: after === undefined ? {} : { after }
+        })
+        assert.isBelow(textOf(result).length, 20_000)
+        const content = result.structuredContent as {
+          readonly workflows: ReadonlyArray<Workflow>
+          readonly next?: string
+        }
+        listed.push(...content.workflows.map(({ name }) => name))
+        after = content.next
+      }
+      assert.isUndefined(after)
+      assert.deepStrictEqual(listed, names)
     })
   )
 })

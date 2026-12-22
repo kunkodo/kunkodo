@@ -23,6 +23,7 @@ import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
 import { isolatedGit } from "../src/test/TestGit.ts"
 import { statelessRequest } from "../src/test/McpHttp.ts"
 import { brief, text } from "../src/test/TestManager.ts"
+import { exampleDefinition } from "../src/WorkflowTools.ts"
 import {
   type Client,
   connect,
@@ -567,6 +568,87 @@ e2e(
       assert.strictEqual(yield* status(headers), 403)
       assert.notInclude(place.log(), Object.values(headers)[0] ?? "no token")
     })
+)
+
+e2e("lets the fake Codex save a workflow in the library through MCP and read it back", (place) =>
+  Effect.gen(function* () {
+    const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
+    const client = yield* connect(yield* place.start)
+    const { sessionId } = yield* newSession(client, place)
+    let cursor = 0
+    /** Calls one tool in a turn of its own, allowing it if that is asked. */
+    const mcp = Effect.fnUntraced(function* (tool: string, input: object, asks = false) {
+      const { cursor: sent } = yield* prompt(
+        client,
+        sessionId,
+        `mcp ${tool} ${JSON.stringify(input)}`
+      )
+      let log = yield* follow(client, sessionId, Math.max(cursor, sent - 1), isRequestOrEnd)
+      const last = log.at(-1)?.update
+      assert.strictEqual(last?.sessionUpdate === "permission_request", asks, tool)
+      if (last?.sessionUpdate === "permission_request") {
+        assert.strictEqual(last.request.title, "Save a workflow in the library?")
+        assert.include(last.request.description ?? "", "Saving it runs nothing.")
+        yield* allow(client, last.request)
+        log = yield* follow(client, sessionId, log.at(-1)?.cursor ?? 0, isEnd)
+      }
+      cursor = log.at(-1)?.cursor ?? cursor
+      return textOf(log)
+    })
+
+    // Turn 1: a wrong one is refused with what to change, and nothing is saved.
+    const { trigger, steps } = exampleDefinition
+    const wrong = yield* mcp(
+      "write_workflow",
+      { name: "Review decisions", definition: { trigger, steps: steps.slice(1) } },
+      true
+    )
+    assert.match(wrong, /^error: Nothing was saved\. Change this in the workflow/)
+    assert.include(wrong, 'names the step "review", which is not in the workflow')
+    assert.deepStrictEqual((yield* coordinator.ListWorkflows({})).workflows, [])
+
+    // Turn 2: the session is in no workstream, which the library does not need.
+    const saved = JSON.parse(
+      yield* mcp(
+        "write_workflow",
+        { name: "Review decisions", definition: exampleDefinition },
+        true
+      )
+    )
+    assert.strictEqual(saved.version, 1)
+    const { workflow, version } = yield* coordinator.GetWorkflow({ workflowId: saved.workflowId })
+    assert.strictEqual(workflow.name, "Review decisions")
+    assert.deepStrictEqual(version.author, { type: "agent", name: "Codex" })
+    assert.deepStrictEqual(version.session, { id: sessionId, turn: 2 })
+    assert.deepStrictEqual<unknown>(version.body, {
+      type: "data",
+      definition: { name: "Review decisions", ...exampleDefinition }
+    })
+    // Saved is not enabled.
+    assert.deepStrictEqual((yield* client.ListWorkflowEnablements({})).enablements, [])
+
+    // It is listed and read without asking, and what is read makes the next version.
+    const listed = JSON.parse(yield* mcp("list_workflows", {}))
+    assert.deepStrictEqual(listed, { workflows: [workflow] })
+    const read = JSON.parse(yield* mcp("get_workflow", { workflow: "review decisions" }))
+    assert.deepStrictEqual(read.definition, exampleDefinition)
+    const next = {
+      name: "Review decisions",
+      definition: { ...read.definition, trigger: { type: "manual" } },
+      basedOn: { workflowId: read.workflow.id, version: read.version.version }
+    }
+    assert.strictEqual(JSON.parse(yield* mcp("write_workflow", next, true)).version, 2)
+    // The same call again is the same save, and a change to the old version is refused.
+    assert.strictEqual(JSON.parse(yield* mcp("write_workflow", next, true)).version, 2)
+    assert.include(
+      yield* mcp("write_workflow", { ...next, definition: exampleDefinition }, true),
+      "has a newer version, 2"
+    )
+    const latest = yield* coordinator.GetWorkflow({ workflowId: workflow.id })
+    assert.strictEqual(latest.workflow.latestVersion, 2)
+    assert(latest.version.body.type === "data")
+    assert.deepStrictEqual(latest.version.body.definition.trigger, { type: "manual" })
+  })
 )
 
 e2e("reports a replayed dispute as undelivered after its session closed offline", (place) =>
