@@ -47,9 +47,10 @@ How the app shows what 0002–0004 and 0014 list for the client, where they and
   transcript row, the first at or after the span's `fromCursor`, by the address
   `#cursor-<n>`. That row takes the keyboard, unless the engineer used a
   pointer, a key or input anywhere before the row arrived: then the transcript
-  opens at its end and the keyboard stays where they put it. A decision with no
-  evidence shows nothing. The evidence entry is in the log as well, under
-  "Evidence", with the decisions it covers and the same box.
+  opens at its end and the keyboard stays where they put it. Only their own
+  events count, the browser's trusted ones; an event a script dispatches does
+  not. A decision with no evidence shows nothing. The evidence entry is in the
+  log as well, under "Evidence", with the decisions it covers and the same box.
 - **A session named in the log** (who wrote an entry, the turn that upended a
   decision, a pointer's turn) is named as the inbox names it: by its title as a
   link once the session list has it, "a session" until then, and "a session not
@@ -90,20 +91,25 @@ How the app shows what 0002–0004 and 0014 list for the client, where they and
   The default is how the host, as Kunkodo spells it, is listed already
   (`jira.example.com:443` is `jira.example.com`), else a Gitea. A Jira site asks
   for the email, an optional cloudId and the API token, with Jira's scopes as
-  help. The email is an uncontrolled field, as the token is, and the cloudId a
-  draft. The cloudId is sent only when typed.
+  help. The cloudId is sent only when typed.
+  - **The credentials are the form's own.** The email and the token are
+    uncontrolled fields, and the cloudId and the field problems the form's own
+    state, never the app's drafts: they go when the form goes, as when the
+    engineer leaves Settings, and the token never outlives its call. The host
+    and what it was chosen to be stay drafts.
   - **The form's draft is one host as one provider,** keyed by both. Another
     host, or another provider, starts afresh: no email, cloudId, token or field
     problem of the last, the "Add a token" shortcut for a waiting host included.
+    What was typed is dropped for good: changing back starts afresh too.
   - **What the host is, is pinned once credentials are typed** for it, so that a
     list read again meanwhile, one that no longer lists the site, never changes
     what is sent. Typing another host starts the choice over.
   - **An answer changes the form only while it holds what was sent**: the same
-    draft, unedited since. Then a saved Jira token clears the email and the
-    cloudId, and `cloud_id_needed` marks the cloudId field and takes the
-    keyboard there, the email kept for the next save. Otherwise the answer is
-    said under its host alone, and the form the engineer has gone on with is
-    left as it is.
+    form, still on the page, and the same draft, unedited since. Then a saved
+    Jira token clears the email and the cloudId, and `cloud_id_needed` marks the
+    cloudId field and takes the keyboard there, the email kept for the next
+    save. Otherwise the answer is said under its host alone, and the form the
+    engineer has gone on with is left as it is.
   - `other_provider` says the host has a token as another kind of host, to
     remove first.
   - A change waits on any change under way for the same host, whatever its
@@ -122,9 +128,12 @@ How the app shows what 0002–0004 and 0014 list for the client, where they and
   issue at an added site is sent as an `issue`.
 - **A stored link keeps its kind** unless the engineer changes its target or
   kind. Opened in the editor, it shows Detect where recognising it with the
-  sites as known now gives its kind, else its kind; while its target is as
-  recorded, it is saved with its recorded kind whatever recognition says. So a
-  `url` at an added site stays a `url` when only its label changes.
+  sites as known now gives its kind, else its kind; while neither its target nor
+  its kind control was touched, it is saved with its recorded kind whatever
+  recognition says. So a `url` at an added site stays a `url` when only its
+  label changes. The Detect option always says what recognising the target as it
+  is now gives, whichever kind is selected, and choosing it saves that: a `url`
+  at an added site, detected, becomes the issue it is.
 - **A follow under way keeps its identity.** It is keyed and named by the item
   its address was recognised as when it was sent, and Retry sends what was sent
   under that key, whatever the Jira sites have become since.
@@ -134,9 +143,15 @@ How the app shows what 0002–0004 and 0014 list for the client, where they and
 - **The token form's fields kept across hosts and providers.** One site's email
   and cloudId would be sent with another's token, and an explicit cloudId would
   tie that host to the wrong tenant.
+- **The credentials kept in the app's drafts,** as the host is. They outlived
+  the form: a late answer to an earlier save cleared what was typed in a later
+  form, and changing back restored a discarded cloudId to send with a new token.
 - **An answer applied to the form as it is when it comes.** A save held for one
   site would clear, or mark, the credentials the engineer has since typed for
   another.
+- **Detect shown as the kind a row would be saved with.** A stored link's
+  recorded kind would stand behind Detect, so choosing Detect could never
+  reclassify it, and a kind chosen and left would show under Detect.
 - **A stored link's kind recognised afresh on every save.** A `url` the engineer
   chose, at a host later added as a Jira site, would become an issue when only
   its label changed.

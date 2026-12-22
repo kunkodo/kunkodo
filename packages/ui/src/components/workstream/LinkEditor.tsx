@@ -3,6 +3,7 @@ import { Plus, X } from "lucide-react"
 import {
   detectedKind,
   emptyLinkDraft,
+  recognisedKind,
   isKnownLinkKind,
   type LinkDraft,
   linkKindLabel,
@@ -39,7 +40,8 @@ function KindSelect({
   readonly recognise: LinkRecogniser
   readonly onChange: (kind: string | undefined) => void
 }) {
-  const kind = draft.target.trim() === "" ? undefined : detectedKind(draft, recognise)
+  // What Detect gives for the target as it is now, whichever kind is selected.
+  const kind = draft.target.trim() === "" ? undefined : recognisedKind(draft.target, recognise)
   const detected =
     draft.target.trim() === ""
       ? "Detect"
@@ -140,7 +142,7 @@ export function LinkEditor({
                 index={index}
                 draft={link}
                 recognise={recognise}
-                onChange={(kind) => setLink(index, { kind })}
+                onChange={(kind) => setLink(index, { kind, kindChosen: true })}
               />
               <Input
                 aria-label={`Link ${index + 1}: label`}

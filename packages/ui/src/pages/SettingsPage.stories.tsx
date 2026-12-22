@@ -1,5 +1,6 @@
 import {
   type CheckerSettingsState,
+  type CoordinatorClient,
   IntegrationActionFailed,
   type IntegrationsState
 } from "@kunkodo/client"
@@ -17,6 +18,7 @@ import { expect, fn, mocked, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { claudeOptions, codexOptions, defaults, now, readyStatus } from "../test/fixtures.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
+import { holdReplies } from "../test/fakeCoordinator.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import type { IntegrationsSectionProps } from "../components/integrations/IntegrationsSection.tsx"
 import { failingGitea, githubIntegration, rateLimitedGitea } from "../test/forgeFixtures.ts"
@@ -1440,5 +1442,109 @@ IntegrationsInApp.test(
     await expect(coordinator.integrations.getSnapshot().snapshot?.integrations).toMatchObject([
       { provider: "jira", host: "jira.example.com" }
     ])
+  }
+)
+
+JiraSiteChosen.test(
+  "drops what was typed when the provider changes and changes back",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.type(region.getByRole("textbox", { name: "Email" }), "ana@example.com")
+    await userEvent.type(region.getByRole("textbox", { name: "cloudId (optional)" }), "old-1")
+    await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0example")
+    await userEvent.click(region.getByRole("radio", { name: "A Gitea" }))
+    await userEvent.click(region.getByRole("radio", { name: "A Jira site" }))
+    await expect(region.getByRole("textbox", { name: "Email" })).toHaveValue("")
+    await expect(region.getByRole("textbox", { name: "cloudId (optional)" })).toHaveValue("")
+    await expect(region.getByLabelText("API token")).toHaveValue("")
+  }
+)
+
+JiraSiteForm.test(
+  "drops what was typed, and its problems, when the host changes and changes back",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    const cloudId = region.getByRole("textbox", { name: "cloudId (optional)" })
+    await userEvent.type(cloudId, "not a cloud id")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await expect(cloudId).toHaveAttribute("aria-invalid", "true")
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "beta.atlassian.net")
+    await userEvent.clear(host)
+    await userEvent.type(host, "acme.atlassian.net")
+    const again = region.getByRole("textbox", { name: "cloudId (optional)" })
+    await expect(again).toHaveValue("")
+    await expect(again).not.toHaveAttribute("aria-invalid", "true")
+    await expect(region.getByRole("textbox", { name: "Email" })).not.toHaveAttribute(
+      "aria-invalid",
+      "true"
+    )
+    await expect(args.integrations!.onSetToken).not.toHaveBeenCalled()
+  }
+)
+
+type CoordinatorService = typeof CoordinatorClient.Service
+
+const heldToken = holdReplies(["SetForgeToken"])
+let tokenCalls: Array<Record<string, unknown>> = []
+const recordHeldTokens = (rpc: CoordinatorService): Partial<CoordinatorService> => {
+  tokenCalls = []
+  const held = heldToken.intercept(rpc)
+  return {
+    SetForgeToken: ((input, options) => {
+      tokenCalls.push({ ...input })
+      return held.SetForgeToken!(input, options)
+    }) as CoordinatorService["SetForgeToken"]
+  }
+}
+
+IntegrationsInApp.test(
+  "a reply that comes after leaving Settings changes nothing typed since",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        path: "/settings",
+        client: () => ({
+          coordinator: {
+            hostsWithoutToken: [{ provider: "github", host: "github.com" }],
+            intercept: recordHeldTokens
+          }
+        })
+      } satisfies AppParameters
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    await typeJiraToken(canvas, userEvent, { host: "b.atlassian.net" })
+    await waitFor(() => expect(tokenCalls).toHaveLength(1))
+    // Away and back: a new form.
+    const pages = within(canvas.getByRole("navigation", { name: "Pages" }))
+    await userEvent.click(pages.getByRole("link", { name: /Projects/ }))
+    await userEvent.click(await pages.findByRole("link", { name: /Settings/ }))
+    const region = within(
+      await canvas.findByRole("region", { name: "Integrations" }, { timeout: 5000 })
+    )
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "c.atlassian.net")
+    await userEvent.type(region.getByRole("textbox", { name: "Email" }), "cy@example.com")
+    const cloudId = region.getByRole("textbox", { name: "cloudId (optional)" })
+    await userEvent.type(cloudId, "c-cloud")
+    await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0c")
+    heldToken.release()
+    await region.findByText(/Saved. Kunkodo reads b.atlassian.net as/)
+    await expect(cloudId).toHaveValue("c-cloud")
+    await expect(region.getByRole("textbox", { name: "Email" })).toHaveValue("cy@example.com")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await waitFor(() => expect(tokenCalls).toHaveLength(2))
+    await expect(tokenCalls[1]).toMatchObject({
+      host: "c.atlassian.net",
+      email: "cy@example.com",
+      cloudId: "c-cloud"
+    })
   }
 )

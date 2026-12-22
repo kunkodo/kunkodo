@@ -1,7 +1,7 @@
 import type { IntegrationAction, IntegrationsState } from "@kunkodo/client"
 import { type Integration, type IntegrationKey, JiraCloudId, JiraEmail } from "@kunkodo/protocol"
 import { Redacted, Schema } from "effect"
-import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
+import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { isTagged } from "../../lib/errors.ts"
 import {
@@ -243,19 +243,34 @@ export function IntegrationsSection({
   const [chosen, setChosen] = useDraft<
     { readonly host: string; readonly provider: ChosenProvider } | undefined
   >("integrations:provider", undefined)
-  const [cloudIdDraft, setCloudIdDraft] = useDraft("integrations:cloud-id", {
-    key: "",
-    value: ""
-  })
   const [outcomes, setOutcomes] = useDraft<Readonly<Record<string, Outcome>>>(
     "integrations:outcomes",
     {}
   )
-  const [problemsDraft, setProblemsDraft] = useState<{
+  // The credentials typed: this form's own, never the app's drafts, so that
+  // they go with the form, and with any change of host or provider (0016).
+  const [credentials, setCredentials] = useState<{
     readonly key: string
-    readonly list: ReadonlyArray<FieldProblem>
-  }>({ key: "", list: [] })
+    readonly cloudId: string
+    readonly problems: ReadonlyArray<FieldProblem>
+  }>({ key: "", cloudId: "", problems: [] })
   const token = useRef<HTMLInputElement>(null)
+  // Whether this form is still the one on the page: a reply after it went
+  // changes nothing in a later one.
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  // The token field takes the keyboard once it is there, after "Add a token".
+  const focusToken = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusToken.current) return
+    focusToken.current = false
+    token.current?.focus()
+  })
   // The account's email, as uncontrolled as the token: it goes with the
   // token, and is cleared once it is saved.
   const email = useRef<HTMLInputElement>(null)
@@ -280,10 +295,12 @@ export function IntegrationsSection({
   // The form's draft is for one host as one provider: another starts afresh,
   // with no email, cloudId, token or problem of the last (0016).
   const draftKey = JSON.stringify([provider, canonicalHost])
-  const cloudId = cloudIdDraft.key === draftKey ? cloudIdDraft.value : ""
-  const problems = problemsDraft.key === draftKey ? problemsDraft.list : []
+  // Another host or provider drops what was typed for the last, for good.
+  if (credentials.key !== draftKey) setCredentials({ key: draftKey, cloudId: "", problems: [] })
+  const cloudId = credentials.key === draftKey ? credentials.cloudId : ""
+  const problems = credentials.key === draftKey ? credentials.problems : []
   const setProblems = (list: ReadonlyArray<FieldProblem>) =>
-    setProblemsDraft({ key: draftKey, list })
+    setCredentials((before) => ({ ...before, key: draftKey, problems: list }))
   // Every edit of the draft counts, so that an answer to what was sent
   // changes the form only while it still holds exactly what was sent.
   const revision = useRef(0)
@@ -317,6 +334,7 @@ export function IntegrationsSection({
     // otherwise the answer is the host's row's alone.
     const unchanged = () =>
       submitted !== undefined &&
+      mounted.current &&
       draftAt.current === submitted.key &&
       revision.current === submitted.revision
     const slot = key.host
@@ -341,21 +359,23 @@ export function IntegrationsSection({
       // Kept by the Coordinator, never shown again: the email goes, and the cloudId with it.
       if (!removing && key.provider === "jira" && unchanged()) {
         if (email.current) email.current.value = ""
-        setCloudIdDraft({ key: submitted!.key, value: "" })
+        setCredentials((before) =>
+          before.key === submitted!.key ? { ...before, cloudId: "" } : before
+        )
       }
     } catch (cause) {
       record(failureOutcome(cause, key, removing))
       // A cloudId Jira's site would not give is asked for where it is typed.
       if (isTagged(cause) && cause["problem"] === "cloud_id_needed" && unchanged()) {
-        setProblemsDraft({
-          key: submitted!.key,
-          list: [
+        setCredentials((before) => ({
+          ...before,
+          problems: [
             {
               field: "cloudId",
               message: `Give the cloudId of ${key.host}: Kunkodo could not read it from the site.`
             }
           ]
-        })
+        }))
         cloudIdField.current?.focus()
       }
     }
@@ -542,7 +562,7 @@ export function IntegrationsSection({
                         // A token typed for another host is never sent to this one.
                         if (token.current) token.current.value = ""
                         setProblems([])
-                        token.current?.focus()
+                        focusToken.current = true
                       }}
                     >
                       Add a token
@@ -666,7 +686,8 @@ export function IntegrationsSection({
                 value={cloudId}
                 onChange={(event) => {
                   typing()
-                  setCloudIdDraft({ key: draftKey, value: event.target.value })
+                  const value = event.target.value
+                  setCredentials((before) => ({ ...before, key: draftKey, cloudId: value }))
                 }}
                 autoComplete="off"
                 spellCheck={false}
@@ -691,6 +712,8 @@ export function IntegrationsSection({
             {jira ? "API token" : "Token"}
           </label>
           <Input
+            // Another draft's token is never this one's.
+            key={draftKey}
             id={`${id}-token`}
             ref={token}
             onInput={typing}

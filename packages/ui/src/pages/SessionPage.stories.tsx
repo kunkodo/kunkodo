@@ -1722,10 +1722,31 @@ const openedAtTurn = (chat: () => FakeChatControls): Partial<AppParameters> => (
   chats: () => ({ [sessionId(1)]: chat() })
 })
 
+/**
+ * Typed into a field as the browser does for the engineer: a trusted input
+ * event, which a page can make itself through the editing commands. A
+ * testing library's typing dispatches untrusted events, which the app takes
+ * for a script's (`TranscriptView`).
+ */
+const typeTrusted = (field: HTMLTextAreaElement, text: string) => {
+  field.focus()
+  field.ownerDocument.execCommand("insertText", false, text)
+}
+
+/**
+ * Opened at a turn from its evidence ("Open in session at turn N"), its
+ * transcript arriving after the page: the transcript at the turn's first row,
+ * which has the keyboard, rather than at its end. A script's event meanwhile
+ * changes nothing.
+ */
 export const OpenedAtTurn = meta.story({
   ...appStory,
-  parameters: { app: openedAtTurn(() => fakeChat(turnRows())) },
-  async play({ canvas }) {
+  parameters: { app: openedAtTurn(() => fakeChat([])) },
+  async play({ canvas, canvasElement, loaded }) {
+    await canvas.findByRole("textbox", { name: "Prompt" }, { timeout: 5000 })
+    canvasElement.ownerDocument.dispatchEvent(new Event("input", { bubbles: true }))
+    const chat = loadedApp(loaded).chats[sessionId(1)]!
+    for (const row of turnRows()) chat.putEntry(row)
     await canvas.findByText("Derive each decision's status.", {}, { timeout: 5000 })
     // The row as it is now: the list renders it afresh as it is measured.
     await waitFor(
@@ -1742,9 +1763,14 @@ export const OpenedAtTurn = meta.story({
 export const OpenedAtTurnAfterTyping = meta.story({
   ...appStory,
   parameters: { app: openedAtTurn(() => fakeChat([])) },
-  async play({ canvas, loaded, userEvent }) {
-    const prompt = await canvas.findByRole("textbox", { name: "Prompt" }, { timeout: 5000 })
-    await userEvent.type(prompt, "Meanwhile")
+  async play({ canvas, loaded }) {
+    const prompt = await canvas.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "Prompt" },
+      { timeout: 5000 }
+    )
+    typeTrusted(prompt, "Meanwhile")
+    await waitFor(() => expect(prompt).toHaveValue("Meanwhile"))
     const chat = loadedApp(loaded).chats[sessionId(1)]!
     for (const row of turnRows()) chat.putEntry(row)
     // At the transcript's end, never scrolled back to the turn, and the keyboard stays.

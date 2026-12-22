@@ -421,12 +421,14 @@ export function TranscriptView({
   // Opened at a turn ("Open in session", evidence-pointers-jira 0002): at the
   // first row from its cursor, with the keyboard there, once it is loaded;
   // unless the engineer went on meanwhile (a pointer, a key or input
-  // anywhere), which a late transcript never takes from them.
+  // anywhere, their own and so trusted), which a late transcript never takes
+  // from them.
   const interrupted = useRef(false)
   useEffect(() => {
     if (startAt === undefined) return
-    const stop = () => {
-      interrupted.current = true
+    // Only the engineer's own: an event a script dispatches is not trusted.
+    const stop = (event: Event) => {
+      if (event.isTrusted) interrupted.current = true
     }
     const events = ["pointerdown", "keydown", "input"] as const
     for (const event of events) document.addEventListener(event, stop, true)

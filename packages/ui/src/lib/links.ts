@@ -130,6 +130,8 @@ export interface LinkDraft {
    * now (evidence-pointers-jira 0016).
    */
   readonly recorded?: { readonly target: string; readonly kind: string }
+  /** Whether the engineer chose a kind, Detect included: then the recorded one no longer counts. */
+  readonly kindChosen?: boolean
 }
 
 /** A link the editor adds: no address yet, its kind to be recognised. */
@@ -170,9 +172,10 @@ export const linkDraft = (
 }
 
 /**
- * The kind a row is saved with: the one chosen; the recorded one while the
- * target is as recorded; else what recognising the target gives, or
- * `waiting` while that depends on the Jira sites.
+ * The kind a row is saved with: the one chosen; the recorded one while
+ * neither the target nor the kind was touched; else what recognising the
+ * target gives, Detect chosen included, or `waiting` while that depends on
+ * the Jira sites.
  */
 const draftKind = (
   draft: LinkDraft,
@@ -180,15 +183,28 @@ const draftKind = (
 ): { readonly type: "known"; readonly kind: string } | { readonly type: "waiting" } => {
   if (draft.kind !== undefined) return { type: "known", kind: draft.kind }
   const target = draft.target.trim()
-  if (draft.recorded !== undefined && draft.recorded.target === target)
+  if (draft.kindChosen !== true && draft.recorded?.target === target)
     return { type: "known", kind: draft.recorded.kind }
   const found = recognise(target)
   return found.type === "known" ? { type: "known", kind: found.value.kind } : { type: "waiting" }
 }
 
 /**
- * What the editor's Detect shows for a row: the kind it would be saved
- * with, or none while it waits for the Jira sites.
+ * What Detect would make of a target: what recognising it with the sites
+ * gives, whatever kind the row has now, or none while it waits for the Jira
+ * sites. The Detect option shows it.
+ */
+export const recognisedKind = (
+  target: string,
+  recognise: LinkRecogniser = withoutAddedSites
+): string | undefined => {
+  const found = recognise(target.trim())
+  return found.type === "known" ? found.value.kind : undefined
+}
+
+/**
+ * The kind a row would be saved with, or none while it waits for the Jira
+ * sites.
  */
 export const detectedKind = (
   draft: LinkDraft,

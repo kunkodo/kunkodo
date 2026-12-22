@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   detectedKind,
   forgeItemName,
+  recognisedKind,
   type LinkRecogniser,
   linkDraft,
   linkKindLabel,
@@ -136,5 +137,22 @@ describe("links", () => {
       { kind: "url", target: "https://example.com/notes" }
     ])
     expect(detectedKind({ ...issue, target: site }, unknown)).toBe("issue")
+  })
+
+  it("detects afresh when the engineer chooses Detect, whatever the kind recorded", () => {
+    const site = "https://jira.example.com/browse/OPS-42"
+    expect(recognisedKind(site, known)).toBe("issue")
+    const page = linkDraft({ kind: "url", target: site }, known)
+    expect(linksFromDrafts([{ ...page, kind: undefined, kindChosen: true }], known)).toEqual([
+      { kind: "issue", target: site }
+    ])
+    const issue = linkDraft({ kind: "issue", target: site }, known)
+    const asPath = { ...issue, kind: "path", kindChosen: true }
+    expect(recognisedKind(asPath.target, known)).toBe("issue")
+    expect(linksFromDrafts([{ ...asPath, kind: undefined }], known)).toEqual([
+      { kind: "issue", target: site }
+    ])
+    // Untouched, it keeps what was recorded.
+    expect(linksFromDrafts([page], unknown)).toEqual([{ kind: "url", target: site }])
   })
 })

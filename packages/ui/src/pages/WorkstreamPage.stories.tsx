@@ -3023,3 +3023,47 @@ VerdictStillHolds.test(
     await expect(kept.queryByText("Needs review")).toBeNull()
   }
 )
+
+Editing.test(
+  "Detect, chosen, recognises the address afresh, whatever kind the link had",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        integrations: [jiraSiteListed],
+        workstreams: [
+          {
+            ...coreWorkstream,
+            links: [{ kind: "url", target: addedSiteIssue.target }, addedSiteIssue]
+          },
+          ...workstreams.slice(1)
+        ]
+      })
+    }
+  },
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
+    const choose = async (row: number, option: string | RegExp) => {
+      const select = canvas.getByRole("combobox", { name: `Link ${row}: kind` })
+      await userEvent.click(select)
+      await userEvent.click(await findOption(canvasElement, option))
+      return select
+    }
+    // The web page, detected: an issue at the site.
+    const first = await choose(1, /^Detect/)
+    await waitFor(() => expect(first).toHaveTextContent("Detect: Issue"))
+    // The issue, made a path: Detect still offers what the address is.
+    const second = await choose(2, "Path")
+    await userEvent.click(second)
+    await findOption(canvasElement, "Detect: Issue")
+    await userEvent.click(await findOption(canvasElement, "Detect: Issue"))
+    await waitFor(() => expect(second).toHaveTextContent("Detect: Issue"))
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull())
+    const saved = loadedApp(loaded).client.coordinator.workstreams.get(coreWorkstream.id)
+    await expect(saved?.links).toMatchObject([
+      { kind: "issue", target: addedSiteIssue.target },
+      { kind: "issue", target: addedSiteIssue.target }
+    ])
+  }
+)
