@@ -196,12 +196,15 @@ function SessionChat({
   const activity = activityOf(header)
   const { usage } = transcript
   const waitingIds = closed ? [] : (transcript.waitingPrompts ?? [])
-  // A cancel drops only the engineer's own prompts: events stay waiting.
+  // A cancel drops only the engineer's own prompts: events and the prompts of
+  // a workflow's steps stay waiting.
   const waitingEvents = useMemo(
     () =>
       new Set(
         [...(data ?? empty), ...position.inFlight].flatMap((entry) =>
-          entry.type === "event" ? [entry.messageId] : []
+          entry.type === "event" || (entry.type === "user_message" && entry.workflow !== undefined)
+            ? [entry.messageId]
+            : []
         )
       ),
     [data, position.inFlight]

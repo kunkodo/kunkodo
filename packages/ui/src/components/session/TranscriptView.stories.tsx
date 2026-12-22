@@ -1,11 +1,21 @@
 import type { TranscriptEntry } from "@kunkodo/client"
 import { pendingPrompt } from "@kunkodo/client"
-import type { AgentEvent, EntryId, MessageId, PlanId, UserMessageId } from "@kunkodo/protocol"
+import {
+  type AgentEvent,
+  type EntryId,
+  forgeItemRefOf,
+  type MessageId,
+  type PlanId,
+  type UserMessageId,
+  WorkflowRunId,
+  type WorkflowTriggerInput
+} from "@kunkodo/protocol"
 import { useState } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { permission, question, stamp } from "../../test/chatFixtures.ts"
 import { entryId, workstreamId } from "../../test/fakeCoordinator.ts"
+import { sessionId } from "../../test/fixtures.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { TranscriptView } from "./TranscriptView.tsx"
@@ -291,5 +301,101 @@ EventCards.test(
     await expect(canvas.queryByText(/^You/)).toBeNull()
     await expect(canvas.getByText(/Waiting for its turn/)).toBeVisible()
     await expect(canvas.getByText("No reason given.")).toBeVisible()
+  }
+)
+
+const stepPrompt = (
+  n: number,
+  trigger: WorkflowTriggerInput | undefined,
+  prompt: string
+): TranscriptEntry => ({
+  ...stamp(`step:${n}`, n),
+  type: "user_message",
+  messageId: `step-${n}` as UserMessageId,
+  content: [{ type: "text", text: prompt }],
+  workflow: {
+    step: { runId: WorkflowRunId.make("run"), stepId: "answer", iteration: 0 },
+    ...(trigger === undefined ? {} : { trigger })
+  }
+})
+
+/**
+ * A run that an unvouched author's comment started: the comment as an event's
+ * card, then the step's prompt, which is not the engineer's message. A later
+ * step of the same session was told nothing again.
+ */
+export const WorkflowStepFromEvent = meta.story({
+  loaders: [loadRouter],
+  decorators: [withRouter],
+  args: {
+    items: [
+      stepPrompt(
+        1,
+        {
+          type: "event",
+          event: {
+            type: "forge_comment_added",
+            workstreamId: workstreamId(1),
+            item: forgeItemRefOf("https://github.com/kunkodo/kunkodo/pull/8")!,
+            author: { provider: "github", login: "passer-by", trust: "unvouched" },
+            commentId: "1",
+            body: "Does this work on Windows?"
+          }
+        },
+        "Answer the comment."
+      ),
+      stepPrompt(4, undefined, "Now shorten it.")
+    ],
+    transcript: { plans: {}, waitingPrompts: ["step-4" as UserMessageId] }
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("article")
+  }
+})
+
+WorkflowStepFromEvent.test(
+  "shows the event and marks the prompts as the workflow's",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("article")).toHaveTextContent("Does this work on Windows?")
+    await expect(canvas.getByText("Workflow step")).toBeVisible()
+    await expect(canvas.getByText("Workflow step · Waiting for its turn")).toBeVisible()
+    await expect(canvas.queryByText(/^You/)).toBeNull()
+  }
+)
+
+/** Runs that no event started: another session's decisions, and the engineer. */
+export const WorkflowStepStarts = meta.story({
+  loaders: [loadRouter],
+  decorators: [withRouter],
+  args: {
+    items: [
+      stepPrompt(
+        2,
+        {
+          type: "decisions_written",
+          sessionId: sessionId(1),
+          turn: 3,
+          decisions: [entryId(1), entryId(2)]
+        },
+        "Compare the decisions with the code."
+      ),
+      stepPrompt(3, { type: "manual" }, "Summarise the open questions.")
+    ]
+  },
+  async play({ canvas }) {
+    await canvas.findByText("You started this run by hand.")
+  }
+})
+
+WorkflowStepStarts.test(
+  "links to the session whose decisions started the run",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: "another session" })).toHaveAttribute(
+      "href",
+      `/sessions/${sessionId(1)}`
+    )
+    await expect(canvas.getByText(/which recorded 2 decisions/)).toBeVisible()
   }
 )

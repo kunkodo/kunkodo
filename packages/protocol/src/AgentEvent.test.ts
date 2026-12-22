@@ -6,10 +6,12 @@ import {
   DecisionEvent,
   ForgeEvent,
   KnownAgentEvent,
-  PromptOrigin
+  promptEvent,
+  PromptOrigin,
+  type WorkflowTriggerInput
 } from "./AgentEvent.ts"
 import { forgeItemRefOf } from "./Forge.ts"
-import { EntryId, SessionId, UserMessageId, WorkstreamId } from "./Ids.ts"
+import { EntryId, SessionId, UserMessageId, WorkflowRunId, WorkstreamId } from "./Ids.ts"
 import { SessionUpdate } from "./SessionUpdate.ts"
 
 const workstreamId = WorkstreamId.make("01a27717-87aa-78f6-b04f-0728457e899e")
@@ -78,6 +80,28 @@ describe("Events for an agent", () => {
       assert.deepStrictEqual(yield* Schema.decodeUnknownEffect(PromptOrigin)(other), {
         type: "unknown",
         raw: other
+      })
+    })
+  )
+
+  it.effect("start a workflow's run, which its step's origin says", () =>
+    Effect.gen(function* () {
+      const step = { runId: WorkflowRunId.make("run"), stepId: "answer", iteration: 0 }
+      const started = (trigger: WorkflowTriggerInput): PromptOrigin => ({
+        type: "workflow",
+        step,
+        trigger
+      })
+      const byEvent = started({ type: "event", event: disputed })
+      yield* assertRoundTrip(PromptOrigin, byEvent)
+      assert.deepStrictEqual(promptEvent(byEvent), disputed)
+      assert.deepStrictEqual(promptEvent({ type: "event", event: disputed }), disputed)
+      for (const origin of [undefined, { type: "workflow", step }, started({ type: "manual" })])
+        assert.isUndefined(promptEvent(origin as PromptOrigin | undefined))
+      const later = { type: "workflow", step, trigger: { type: "schedule", at: 1 } }
+      assert.deepStrictEqual<unknown>(yield* Schema.decodeUnknownEffect(PromptOrigin)(later), {
+        ...later,
+        trigger: { type: "unknown", raw: later.trigger }
       })
     })
   )

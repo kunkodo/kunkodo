@@ -1,4 +1,5 @@
 import {
+  type WorkflowRunContext,
   type WorkflowStepOrigin,
   type AgentEvent,
   AgentCliMissing,
@@ -66,7 +67,7 @@ import { resolve } from "node:path"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
-import { eventPrompt } from "./AgentEvents.ts"
+import { eventPrompt, triggerPrompt } from "./AgentEvents.ts"
 import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
@@ -101,8 +102,12 @@ export interface CreateSession {
    * session's folder, which it shares, in the driver's `checkerMode`, and
    * attached to the workstream as a checker.
    */
-  readonly workflow?: WorkflowStepOrigin
   readonly checker?: NewChecker
+  /**
+   * Makes the session a run's, for its step. Its first prompt begins with
+   * what started the run (workflows 0015).
+   */
+  readonly workflow?: { readonly step: WorkflowStepOrigin; readonly run: WorkflowRunContext }
 }
 
 /** What a checker session checks, and the folder it reads. */
@@ -858,7 +863,12 @@ export class SessionManager extends Context.Service<
           firstPrompt === undefined
             ? undefined
             : {
-                prompt: firstPrompt.prompt,
+                prompt: (workflow === undefined
+                  ? firstPrompt.prompt
+                  : [
+                      { type: "text", text: triggerPrompt(workflow.run) },
+                      ...firstPrompt.prompt
+                    ]) satisfies Prompt,
                 idempotencyKey: firstPrompt.idempotencyKey,
                 messageId: yield* ids.userMessageId,
                 workstream: wantsWorkstream ? unconfirmed : null
@@ -885,7 +895,7 @@ export class SessionManager extends Context.Service<
               },
               first,
               checker,
-              workflow
+              workflow && { step: workflow.step, trigger: workflow.run.trigger }
             )
             .pipe(Effect.onError(() => discard))
           yield* feed.wake(id)
@@ -957,10 +967,10 @@ export class SessionManager extends Context.Service<
         if (workflow !== undefined) {
           return yield* Effect.scoped(
             Effect.gen(function* () {
-              const lock = yield* RcMap.get(creating, JSON.stringify(workflow))
+              const lock = yield* RcMap.get(creating, JSON.stringify(workflow.step))
               return yield* lock.withPermit(
                 Effect.gen(function* () {
-                  const prior = yield* sessions.findWorkflowCreation(workflow)
+                  const prior = yield* sessions.findWorkflowCreation(workflow.step)
                   return Option.isSome(prior) ? prior.value : yield* createNew(options)
                 })
               )

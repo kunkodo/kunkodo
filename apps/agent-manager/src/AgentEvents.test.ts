@@ -5,10 +5,11 @@ import {
   forgeItemRefOf,
   maxTextLength,
   SessionId,
+  type WorkflowTriggerInput,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect } from "effect"
-import { eventPrompt } from "./AgentEvents.ts"
+import { eventPrompt, triggerPrompt, triggerText } from "./AgentEvents.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -66,6 +67,38 @@ describe("An event's element", () => {
     const reason = "a".repeat(maxTextLength)
     assert.include(eventPrompt({ ...disputed, reason }), `\n\n${reason}\n\n`)
   })
+
+  it("tells a run's session what started the run", () => {
+    const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-0000000000d1")
+    const told = (trigger: WorkflowTriggerInput) => triggerPrompt({ trigger, workstreamId })
+    assert.strictEqual(told({ type: "event", event: disputed }), eventPrompt(disputed))
+    assert.strictEqual(
+      told({
+        type: "decisions_written",
+        sessionId,
+        turn: 4,
+        decisions: [decisionId, newDecisionId]
+      }),
+      `<kunkodo-event kind="decisions_written" workstream="${workstreamId}" session="${sessionId}" turn="4">\n\n${decisionId}\n${newDecisionId}\n\n</kunkodo-event>`
+    )
+    assert.strictEqual(
+      told({ type: "manual" }),
+      `<kunkodo-event kind="manual" workstream="${workstreamId}">\n\nThe engineer started this run by hand.\n\n</kunkodo-event>`
+    )
+  })
+
+  it("says when a run kept only the start of its author's words", () => {
+    const told = (reason: string) =>
+      triggerPrompt({
+        trigger: { type: "event", event: { ...disputed, reason: triggerText(reason) } },
+        workstreamId
+      })
+    assert.notInclude(told("a".repeat(2048)), "cut=")
+    const cut = told("a".repeat(2049))
+    assert.include(cut, `workstream="${workstreamId}" cut="true"`)
+    assert.include(cut, `\n\n${"a".repeat(2047)}…\n\n`)
+  })
+
   it("renders each forge change with its address and trust and escapes the entire comment", () => {
     const item = forgeItemRefOf("https://github.com/example/project/pull/1")
     assert(item !== undefined)

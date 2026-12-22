@@ -453,12 +453,15 @@ function checkOf(prompt: string) {
   return { results, stale, undeclared: "" }
 }
 
-function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
+function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>): void {
   if (prompt.startsWith("<kunkodo-event ")) {
     const told = earlier.some(
       ({ kind, text }) => kind === "notice" && text.includes("<kunkodo-event>")
     )
     if (!told) throw forbid("an event in a thread never given the rule for events")
+    // A workflow's step comes after what started its run: do as it says.
+    const [, step] = /^<kunkodo-event .*?<\/kunkodo-event>\n(.+)$/s.exec(prompt) ?? []
+    if (step !== undefined) return follow(current, step, earlier)
     answer(current, `event ${/ kind="([^"]+)"/.exec(prompt)?.[1] ?? "of no kind"}`)
     return endTurn("completed")
   }

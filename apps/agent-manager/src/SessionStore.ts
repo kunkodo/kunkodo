@@ -1,6 +1,7 @@
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   WorkflowStepOrigin,
+  type WorkflowTriggerInput,
   AgentKind,
   Checkout,
   type CreatedSession,
@@ -57,6 +58,12 @@ interface InitialMessage {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
   readonly workstream: SessionWorkstreamStart | null
+}
+
+/** The step whose session a new one is, and what started its run (workflows 0015). */
+export interface WorkflowPrompt {
+  readonly step: WorkflowStepOrigin
+  readonly trigger: WorkflowTriggerInput
 }
 
 /** What makes a new session a checker (`CheckerStore.run` reads it back). */
@@ -237,7 +244,7 @@ export class SessionStore extends Context.Service<
       session: NewSession,
       first?: InitialMessage,
       checker?: NewCheckerRun,
-      workflow?: WorkflowStepOrigin
+      workflow?: WorkflowPrompt
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
     readable(sessionId: SessionId): Effect.Effect<boolean, StoreError>
@@ -709,7 +716,7 @@ export class SessionStore extends Context.Service<
           input: NewSession,
           first?: InitialMessage,
           checker?: NewCheckerRun,
-          workflow?: WorkflowStepOrigin
+          workflow?: WorkflowPrompt
         ) {
           // Read once, so that the project checked is the one inserted.
           const { projectId } = input
@@ -727,7 +734,7 @@ export class SessionStore extends Context.Service<
             headCursor: 0,
             config: input.config,
             checker: null,
-            workflow: workflow ?? null,
+            workflow: workflow?.step ?? null,
             createdAt: now,
             updatedAt: now
             // An insert that succeeds returns its row.
@@ -755,7 +762,7 @@ export class SessionStore extends Context.Service<
               first.prompt,
               first.idempotencyKey,
               now,
-              workflow === undefined ? undefined : { type: "workflow", step: workflow }
+              workflow === undefined ? undefined : { type: "workflow", ...workflow }
             )
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
           // A checker is found by its checked interval, never by a key that a client

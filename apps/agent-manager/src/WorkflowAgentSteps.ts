@@ -232,7 +232,7 @@ const make = Effect.gen(function* () {
               agent: step.agent,
               mode: step.mode,
               ...(step.model === undefined ? {} : { model: step.model }),
-              workflow: origin,
+              workflow: { step: origin, run },
               firstPrompt: {
                 prompt,
                 idempotencyKey: key,

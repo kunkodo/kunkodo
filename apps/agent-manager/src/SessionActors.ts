@@ -9,6 +9,7 @@ import {
   type PermissionOutcome,
   type PermissionRequestId,
   type Prompt,
+  promptEvent,
   type PromptOrigin,
   type QuestionOutcome,
   type QuestionRequestId,
@@ -745,7 +746,7 @@ export const makeSessionActors = (
       agent: Agent,
       { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
     ) {
-      const event = prompt.origin?.type === "event" ? prompt.origin.event : undefined
+      const event = promptEvent(prompt.origin)
       // The stale notice: given with this prompt, and then never again
       // (0003). It does not change the prompt's origin, so it counts for
       // nothing in trust and flags no decision.

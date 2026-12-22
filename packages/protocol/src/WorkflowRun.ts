@@ -1,6 +1,6 @@
 import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
-import { AgentEvent } from "./AgentEvent.ts"
+import { WorkflowTrigger, WorkflowTriggerInput } from "./AgentEvent.ts"
 import {
   EnablementId,
   EntryId,
@@ -14,18 +14,6 @@ import {
 } from "./Ids.ts"
 import { WorkflowBranchTarget } from "./WorkflowDefinition.ts"
 import { WorkflowName, WorkflowVersionNumber } from "./Workstream.ts"
-
-export const WorkflowTriggerInput = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("event"), event: AgentEvent }),
-  Schema.Struct({
-    type: Schema.Literal("decisions_written"),
-    sessionId: SessionId,
-    turn: Schema.Natural,
-    decisions: Schema.Array(EntryId)
-  }),
-  Schema.Struct({ type: Schema.Literal("manual") })
-])
-export type WorkflowTriggerInput = typeof WorkflowTriggerInput.Type
 
 export const WorkflowRunContext = Schema.Struct({
   runId: WorkflowRunId,
@@ -79,10 +67,7 @@ export const WorkflowRunWrite = Schema.Struct({
 export const WorkflowRun = WorkflowRunWrite.mapFields((fields) => ({
   ...fields,
   state: openEnum(runStates),
-  trigger: Schema.Union([
-    WorkflowTriggerInput,
-    unknownType(["event", "decisions_written", "manual"])
-  ])
+  trigger: WorkflowTrigger
 }))
 export type WorkflowRun = typeof WorkflowRun.Type
 export type WorkflowRunWrite = typeof WorkflowRunWrite.Type

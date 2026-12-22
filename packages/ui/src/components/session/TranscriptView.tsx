@@ -5,8 +5,10 @@ import type {
   EntryId,
   PermissionOutcome,
   QuestionOutcome,
-  UserMessageId
+  UserMessageId,
+  WorkflowTrigger
 } from "@kunkodo/protocol"
+import { Link } from "@tanstack/react-router"
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { modeName, modelName } from "../../lib/options.ts"
@@ -132,6 +134,36 @@ function PlanRow({
   )
 }
 
+/** What started the run whose step this session is, where it was no event. */
+function RunStart({
+  trigger
+}: {
+  readonly trigger: Exclude<WorkflowTrigger, { readonly type: "event" }>
+}) {
+  if (trigger.type === "manual")
+    return <p className="text-xs text-muted-foreground">You started this run by hand.</p>
+  if (trigger.type === "unknown")
+    return (
+      <p className="text-xs text-muted-foreground">
+        This run was started in a way this version of Kunkodo does not show.
+      </p>
+    )
+  const { sessionId, turn, decisions } = trigger
+  return (
+    <p className="text-xs text-muted-foreground">
+      Started by turn {turn} of{" "}
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId }}
+        className="underline underline-offset-2 hover:text-foreground"
+      >
+        another session
+      </Link>
+      , which recorded {decisions.length === 1 ? "a decision" : `${decisions.length} decisions`}.
+    </p>
+  )
+}
+
 function TranscriptRow({
   entry,
   flowing,
@@ -157,15 +189,20 @@ function TranscriptRow({
       return <PointerCard pointer={entry.pointer} />
     case "pending_prompt":
     case "user_message": {
+      const step = entry.type === "user_message" && entry.workflow !== undefined
+      const trigger = entry.type === "user_message" ? entry.workflow?.trigger : undefined
       const label =
         entry.type === "pending_prompt"
           ? "Sending…"
           : waiting.has(entry.messageId)
             ? "Waiting for its turn"
             : undefined
-      return (
+      const said = (
         <div className="ml-auto w-fit max-w-full space-y-1 rounded-lg bg-muted px-3 py-2">
-          <p className="text-xs font-medium text-muted-foreground">You{label && ` · ${label}`}</p>
+          <p className="text-xs font-medium text-muted-foreground">
+            {step ? "Workflow step" : "You"}
+            {label && ` · ${label}`}
+          </p>
           {entry.content === null ? (
             <p className="text-xs text-muted-foreground">Prompt text unavailable</p>
           ) : (
@@ -175,6 +212,22 @@ function TranscriptRow({
               </div>
             ))
           )}
+        </div>
+      )
+      if (trigger === undefined) return said
+      return (
+        <div className="space-y-2">
+          {trigger.type === "event" ? (
+            <EventCard
+              event={trigger.event}
+              decisionName={decisionName}
+              forgeItem={forgeItem}
+              sessionId={sessionId}
+            />
+          ) : (
+            <RunStart trigger={trigger} />
+          )}
+          {said}
         </div>
       )
     }

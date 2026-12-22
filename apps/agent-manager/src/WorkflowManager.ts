@@ -14,6 +14,7 @@ import {
 } from "@kunkodo/protocol"
 import { DataWorkflow, DataWorkflowLayer, OutsideWrites, WorkflowEngine } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { triggerText } from "./AgentEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
@@ -26,9 +27,8 @@ const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
 
 // Event input is durable. Preserve its shape and bound all strings, including
 // open enum values from a Coordinator with newer event metadata.
-const maxTriggerText = 2048
 const boundTriggerText = (value: Schema.Json): Schema.Json => {
-  if (typeof value === "string") return value.slice(0, maxTriggerText).toWellFormed()
+  if (typeof value === "string") return triggerText(value)
   if (Array.isArray(value)) return value.map(boundTriggerText)
   if (value !== null && typeof value === "object")
     return Object.fromEntries(

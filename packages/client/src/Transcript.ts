@@ -48,6 +48,7 @@ import type {
   PermissionRequest,
   Plan,
   Prompt,
+  PromptOrigin,
   QuestionOutcome,
   QuestionRequest,
   QuestionRequestId,
@@ -99,6 +100,12 @@ export interface UserMessageEntry extends Stamp {
   readonly messageId: UserMessageId
   /** Null when the log has the message without what it said. */
   readonly content: ReadonlyArray<ContentBlock> | null
+  /**
+   * The workflow step whose prompt it is, and what started the run where the
+   * agent was told that with it (workflows 0015). `content` is then the
+   * step's prompt alone.
+   */
+  readonly workflow?: Omit<Extract<PromptOrigin, { readonly type: "workflow" }>, "type">
 }
 
 export interface EventEntry extends Stamp {
@@ -491,14 +498,26 @@ export class Transcript {
           })
           break
         }
+        const known = before?.type === "user_message" ? before : undefined
+        const { origin } = update
+        const workflow =
+          origin?.type === "workflow"
+            ? {
+                step: origin.step,
+                ...(origin.trigger === undefined ? {} : { trigger: origin.trigger })
+              }
+            : known?.workflow
+        // The first block is the trigger as the agent reads it.
+        const told = workflow?.trigger === undefined ? 0 : 1
         this.keep({
           id,
           type: "user_message",
           messageId: update.messageId,
           content:
-            update.content === undefined && before?.type === "user_message"
-              ? before.content
-              : (update.content ?? null),
+            update.content === undefined && known !== undefined
+              ? known.content
+              : (update.content?.slice(told) ?? null),
+          ...(workflow === undefined ? {} : { workflow }),
           ...this.stamp(before, at)
         })
         break

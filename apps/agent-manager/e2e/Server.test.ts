@@ -630,7 +630,7 @@ e2e("lets the fake Codex save a workflow in the library through MCP and read it 
     // It is listed and read without asking, and what is read makes the next version.
     const listed = JSON.parse(yield* mcp("list_workflows", {}))
     assert.deepStrictEqual(listed, { workflows: [workflow] })
-    const read = JSON.parse(yield* mcp("get_workflow", { workflow: "review decisions" }))
+    const read = JSON.parse(yield* mcp("get_workflow", { name: "review decisions" }))
     assert.deepStrictEqual(read.definition, exampleDefinition)
     const next = {
       name: "Review decisions",
@@ -638,16 +638,53 @@ e2e("lets the fake Codex save a workflow in the library through MCP and read it 
       basedOn: { workflowId: read.workflow.id, version: read.version.version }
     }
     assert.strictEqual(JSON.parse(yield* mcp("write_workflow", next, true)).version, 2)
-    // The same call again is the same save, and a change to the old version is refused.
-    assert.strictEqual(JSON.parse(yield* mcp("write_workflow", next, true)).version, 2)
-    assert.include(
-      yield* mcp("write_workflow", { ...next, definition: exampleDefinition }, true),
-      "has a newer version, 2"
-    )
+    // The same call again saves nothing twice.
+    assert.include(yield* mcp("write_workflow", next, true), "has a newer version, 2")
     const latest = yield* coordinator.GetWorkflow({ workflowId: workflow.id })
     assert.strictEqual(latest.workflow.latestVersion, 2)
     assert(latest.version.body.type === "data")
     assert.deepStrictEqual(latest.version.body.definition.trigger, { type: "manual" })
+
+    // Enabled by the engineer, its step is told what started the run, by the
+    // rule for events, and then does as its prompt says.
+    const step = { ...exampleDefinition.steps[0], mode: "workspace", prompt: "say done" }
+    yield* mcp(
+      "write_workflow",
+      {
+        ...next,
+        definition: { trigger: { type: "manual" }, steps: [step] },
+        basedOn: { workflowId: workflow.id, version: 2 }
+      },
+      true
+    )
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Reviewed",
+      idempotencyKey: "reviewed"
+    })
+    const [project] = yield* client.ListProjects({})
+    assert(project !== undefined)
+    const enabled = yield* client.EnableWorkflow({
+      workflowId: workflow.id,
+      version: 3,
+      projectId: project.id,
+      workstreamId: workstream.id,
+      idempotencyKey: "enable"
+    })
+    const { runId } = yield* client.StartWorkflowRun({
+      enablementId: enabled.id,
+      idempotencyKey: "start"
+    })
+    yield* client.WorkflowRunUpdates({ afterCursor: 0 }).pipe(
+      Stream.filter(({ change }) => change.type === "run_status" && change.status.endedAt !== null),
+      Stream.take(1),
+      Stream.runDrain
+    )
+    const { run, steps: ran } = yield* client.GetWorkflowRun({ runId })
+    assert.strictEqual(run.state, "completed")
+    assert.deepStrictEqual<unknown>(
+      ran.map(({ result }) => result),
+      [{ ended: "completed", decisions: [], lastMessage: "done" }]
+    )
   })
 )
 

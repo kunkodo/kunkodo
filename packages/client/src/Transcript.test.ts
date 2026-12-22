@@ -9,7 +9,8 @@ import {
   PlanId,
   ToolCallId,
   type SessionUpdate,
-  type ToolCallContent
+  type ToolCallContent,
+  type WorkflowStepOrigin
 } from "@kunkodo/protocol"
 import { Transcript, type TranscriptEntry, compareEntries, pendingPrompt } from "./Transcript.ts"
 import {
@@ -368,6 +369,26 @@ describe("waiting prompts", () => {
     })
     restored.apply(event(3, { sessionUpdate: "state_update", state: "running" }))
     expect(restored.status.waitingPrompts).toEqual([])
+  })
+
+  it("keeps a workflow step's prompt apart from what started its run", () => {
+    const step = { runId: "run", stepId: "answer", iteration: 0 } as WorkflowStepOrigin
+    const trigger = { type: "manual" } as const
+    const [told, asked] = [text("<kunkodo-event>"), text("Answer it.")]
+    const log = fold({
+      ...user,
+      content: [told, asked],
+      origin: { type: "workflow", step, trigger }
+    })
+    const entry = { type: "user_message", content: [asked], workflow: { step, trigger } }
+    expect(log.entries()[0]).toMatchObject(entry)
+    // A later step of the same session is told nothing again.
+    const next = fold({ ...user, content: [asked], origin: { type: "workflow", step } })
+    expect(next.entries()[0]).toMatchObject({ content: [asked], workflow: { step } })
+    const restored = Transcript.from(log.checkpoint(), log.entries())
+    const { content: _, ...again } = user
+    restored.apply(event(2, again))
+    expect(restored.entries()[0]).toMatchObject(entry)
   })
 
   it("rebuilds the queue across a checkpoint and does not dequeue when a turn resumes", () => {
