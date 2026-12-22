@@ -1,0 +1,120 @@
+---
+id: 01a29e15-8a34-7be1-a519-8866e1bab628
+title: Workflows
+stage: active
+epic: 6 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../evidence-pointers-jira/workstream.md
+  - ../events-integrations/workstream.md
+  - ../decision-review/workstream.md
+  - ../repo-scaffolding/workstream.md
+  - ../agent-manager-core/workstream.md
+  - ../client/workstream.md
+sessions:
+  - id: a3b1ed38-6d1b-4848-860b-1602b5db9d8f
+    thread: "mcp:5c2c454e-5e74-4a3f-a7a4-5cb5d5a74ca4"
+---
+
+Epic 6: workflows do something with a workstream's events (design doc,
+"Workflows" and "Integrations"), on epic 5b's evidence, stale, pointers and
+Jira. Today an event can only prompt a session that follows it; after this epic
+the engineer enables a workflow, written by chat and kept in the Coordinator's
+library, that starts on a workstream's events, runs agents, and writes the
+result to GitHub, Gitea or Jira as the engineer.
+
+The epic runs as 5a and 5b did: the agent works through it without stopping for
+sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end. The work is pushed as it
+goes, in a draft pull request on top of 5b's, and the epic ends with the pull
+request ready for review, CI passing and the Chromatic build for the final
+commit finished with nothing broken. The records stay markdown in this folder.
+
+Settled at the start, and approved in 0007:
+
+- **Scope.** Definitions, runs, triggers, outside writes and the client, with no
+  gates; two leftovers from the backlogs; gates, code workflows and editing in
+  the app wait. Supersedes decision-review 0001 and evidence-pointers-jira 0001,
+  restating them: 0001.
+- **Definitions.** Data now and code later, data a thin layer over one typed
+  step API so it can be ejected; versions that never change in the Coordinator's
+  library; written through MCP tools; enabled at a version for a workstream by
+  the owner only; read-only in the app: 0002.
+- **Runs and steps.** On the Agent Manager's engine (repo-scaffolding 0023);
+  agent, write and branch steps with capped loops; no pausing for a person; a
+  derived run and step table; cancel: 0003.
+- **Triggers and subscriptions.** One trigger per enabled workflow: a workstream
+  event, an agent turn that wrote decisions, or by hand; one run per trigger; an
+  enabled workflow as a subscriber that alone can follow a whole workstream.
+  Supersedes events-integrations 0002, restating it: 0004.
+- **Outside writes.** Comments, labels, closing and reopening, and Jira
+  transitions; write tokens kept by the Agent Manager, the Coordinator's staying
+  read-only; read before every write; one at a time per host; a footer and a
+  pointer entry for each: 0005.
+- **Screens.** The Workflows page with the step list, enabling and updates; the
+  run view; runs on the workstream page; write tokens on the Integrations page;
+  the inbox unchanged: 0006.
+
+Recorded as the epic goes, for the operator's review at the end:
+
+(none yet)
+
+## Steps
+
+1. **Records and housekeeping:** these records; the other workstreams' lines on
+   epic 6 pointed here, and repo-scaffolding's "starting the workflow engine"
+   follow-up; the shared brief for the subagents; the draft pull request.
+2. **Protocol and Coordinator:** the library (workflows and their versions, with
+   calls for the client and for the Agent Manager) and the Coordinator migration
+   0006; an enabled workflow as a subscriber, a workstream as a target for it
+   alone, and events recorded and streamed for a subscriber that is not a
+   session; pointer entries written for a workflow run.
+3. **The engine in the Agent Manager:** the typed step API in
+   `@kunkodo/workflow` and the interpreter on it (agent, write and branch steps,
+   loop caps), with a test using every step kind from code; the engine started
+   on the Agent Manager's SQLite with its own table prefix; the run and step
+   table, pruning and the Agent Manager migration 0017; enabling, version
+   updates and triggers (the subscription, a run per event, a turn that wrote
+   decisions, by hand); agent steps for Claude and Codex, resumed across a
+   restart; cancelling; the calls the client needs; the store error on accepting
+   an event no longer treated as permanent.
+4. **Authoring by chat,** for Claude and Codex: `write_workflow`, `get_workflow`
+   and `list_workflows` on Kunkodo's MCP server, with problems in plain words.
+5. **Outside writes:** the Agent Manager's write tokens and their calls; Jira
+   sites given to the Agent Manager; comments, labels, state and Jira
+   transitions for GitHub, Gitea and Jira, each reading first, one at a time per
+   host; the footer; the pointer entry; the loopback origins reaching the Agent
+   Manager; the fakes accepting writes.
+6. **Client layer:** the library, enabled workflows, runs and their steps, and
+   write tokens, from the feeds and calls.
+7. **The UI:** the Workflows page, the step list, enabling and updates, the run
+   view, runs on the workstream page and on a run's sessions, write tokens on
+   the Integrations page; a story for every state.
+8. **Finish:** live runs of a workflow's agent step and of authoring by chat for
+   both agents; end-to-end tests of a trigger, an agent step and a write against
+   fake providers; a review of the whole branch; the pull request ready, CI
+   passing and the Chromatic build finished with nothing broken.
+
+Each service's version is raised once for the epic: the Agent Manager from 0.9.0
+to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
+
+## Backlog
+
+- **Gates** (0001): approval gating later work (decision-review 0001), a
+  yes-or-no approval request on a run, and gates an outside reply can satisfy,
+  with a rule for which authors' replies count (only the design doc says "only
+  if vouched for"); each with an expiry, in the inbox.
+- **Waiting for an event in a run,** and a workflow run as a subscriber (0001,
+  0004).
+- **Code workflows,** and the one-way conversion of a data workflow to code
+  (0002).
+- **Editing the step list in the app** (0002).
+- **A workflow that creates its workstream,** or spans several (0004).
+- **A library of ready-made workflows** (design doc, "Backlog").
+
+## Left to later epics
+
+- **Epic 7:** runs caused by a teammate's event; writes attributed on a shared
+  team Agent Manager; the library shared by a team; webhooks; routing events to
+  another machine's Agent Manager.
+- **Epic 8:** reading workflows and their runs on the phone; building them there
+  is ruled out.
