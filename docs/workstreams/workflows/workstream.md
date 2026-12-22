@@ -84,6 +84,14 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Delivering outside writes** (0016): the write token file, Jira sites from
   the Coordinator, Jira's ADF marker, and how a write and its pointer settle
   after a lost reply or cancellation.
+- **Following workflows in the client** (0019): enablements in the runs' feed; a
+  reset read again in pages, newest first with steps; a run and its steps in one
+  row; the library from the change log; a newer version offered by the client,
+  once both feeds have caught up.
+- **Workflow actions in the client** (0020): the latest action per slot,
+  confirmed by its receipt and the feed; only a refusal fails one; the same
+  request again is the same action; write tokens by the rules of the
+  Coordinator's.
 
 Settled with the operator during the epic:
 
@@ -121,10 +129,8 @@ Settled with the operator during the epic:
    host; the footer; the pointer entry; the loopback origins reaching the Agent
    Manager; the fakes accepting writes.
 6. **Client layer:** the library, enabled workflows, runs and their steps, and
-   write tokens, from the feeds and calls. For a run feed reset, add a
-   newest-first snapshot page that includes the steps of the runs on the page
-   within a response size bound. Recovery currently needs a separate step read
-   per run.
+   write tokens, from the feeds and calls; for a run feed reset, pages of runs,
+   newest first with their steps, within a response size bound (0019).
 7. **The UI:** the Workflows page, the step list, enabling and updates, the run
    view, runs on the workstream page and on a run's sessions, write tokens on
    the Integrations page; a story for every state.
@@ -141,6 +147,10 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **A retention policy for engine history,** if one is ever wanted: a run's
   engine rows are kept after it ends (0012), so the Agent Manager's database
   grows with runs.
+- **Older runs on demand** (0019): a client holds every run its Agent Manager
+  has, with the steps, which a long history makes slow to read again.
+- **A run that names the request that started it** (0020), so that a start whose
+  reply was lost settles without a retry.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **Outside writes that land after cancellation's read-back** (0016): record a
