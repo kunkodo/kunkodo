@@ -49,7 +49,7 @@ Settled at the start, and approved in 0007:
 - **Outside writes.** Comments, labels, closing and reopening, and Jira
   transitions; write tokens kept by the Agent Manager, the Coordinator's staying
   read-only; read before every write; one at a time per host; a footer and a
-  pointer entry for each: 0005.
+  pointer entry for each: 0005, superseded by 0017.
 - **Screens.** The Workflows page with the step list, enabling and updates; the
   run view; runs on the workstream page; write tokens on the Integrations page;
   the inbox unchanged: 0006.
@@ -81,11 +81,18 @@ Recorded as the epic goes, for the operator's review at the end:
   in the first prompt of each session it makes, with the trust rule, the
   `unvouched_event` flag and the event's card.
 
+- **Delivering outside writes** (0016): the write token file, Jira sites from
+  the Coordinator, Jira's ADF marker, and how a write and its pointer settle
+  after a lost reply.
+
 Settled with the operator during the epic:
 
 - **Runs and steps, restated.** 0003 as it was, with a branch able to go to the
   run's end, and a run's engine rows kept rather than pruned. Supersedes 0003;
   approved in 0013: 0012.
+- **Outside writes, restated.** 0005 as it was, with `read:jira-user` added to a
+  Jira write token so that saving it can name its account. Supersedes 0005;
+  approved in 0018: 0017.
 
 ## Steps
 
@@ -136,6 +143,9 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   grows with runs.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
+- **An outside write cancelled while unconfirmed** (0016): reconcile that write
+  after cancellation if the provider later reveals it. A confirmed pointer
+  already has a delivery worker of its own.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
   a workflow's trigger and agent result. A replay of the same tool call records
   the id when the Coordinator confirms it.
