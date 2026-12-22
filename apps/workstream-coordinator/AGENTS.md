@@ -61,17 +61,23 @@ both groups. An authenticated client can ask the process to stop with
   on one that is no longer the latest, and logs one `workflow_version` change.
   An enabled workflow (`workflow:<enablement id>`) has one live subscription, to
   a workstream, for the kinds of its version's trigger; a new version changes it
-  in place. A disabled enablement is kept in `disabled_enablements` and follows
+  in place. `workflow_enablements` keeps its Agent Manager, workflow, revision
+  and since when it follows each kind, whether it follows anything or not; every
+  move and end checks the revision in its transaction, and one disabled follows
   nothing again. `notify` records a decision's event for the sessions that
   follow it, when they are to be told, and for each workflow that follows the
-  workstream. `refreshForgeItem` tells a workflow of an item linked by a
-  standing entry of its workstream, followed there by a session, or linked by
-  the workstream itself (`workstream_links`, kept with each write of its links,
-  and polled only while a workflow follows it for a forge's events), and of a
-  comment only since both the subscription and the link were there. Their events
-  are `workflow_event` changes, streamed only to their Agent Manager when
-  `Events` names it. `WriteWorkflowPointer` writes a run's `workflow_pointer`,
-  with the workflow's name from the library.
+  workstream. `refreshForgeItem` tells a workflow of an item in
+  `workstream_items`: one that a decision not superseded, or the workstream
+  itself (`workstream_links`), links now, with since when it has been linked
+  with no break. Every write that adds, removes or supersedes a link ends with
+  `keepWorkstreamItems`. A comment is told only when made since both the item
+  was linked and the kind followed: never work either out from the log. An item
+  is polled for a workflow only while one follows its workstream for a forge's
+  events. A stored link is read as its stored provider's (`itemUrlsOf`),
+  whatever Jira sites are known now. Their events are `workflow_event` changes,
+  streamed only to their Agent Manager when `Events` names it.
+  `WriteWorkflowPointer` writes a run's `workflow_pointer`, with the workflow's
+  name from the library.
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the

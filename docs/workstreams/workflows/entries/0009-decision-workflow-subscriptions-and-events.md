@@ -37,28 +37,45 @@ leaves it open:
   that could disagree. A version no event starts is refused. The subscription is
   created by the engineer, who enabled the workflow.
 - **One live subscription per enablement.** Moved to another version that events
-  start, it stays the same subscription with the new version and kinds, so
-  nothing is missed in between. Moved to a version no event starts, or to
-  another workstream, it ends as `workflow_moved`. Disabled, it ends as
-  `workflow_disabled` and the enablement follows nothing again
-  (`EnablementDisabled`), also when the Coordinator had never seen it: enabling
-  anew is another enablement. Only the Agent Manager that made it ends it; the
-  app's `Unsubscribe` does not find it.
+  start, it stays the same subscription with the new version and kinds. Moved to
+  a version no event starts, or to another workstream, it ends as
+  `workflow_moved`. Disabled, it ends as `workflow_disabled` and the enablement
+  follows nothing again (`EnablementDisabled`), also when the Coordinator had
+  never seen it: enabling anew is another enablement. The app's `Unsubscribe`
+  does not find it.
+- **An enablement is kept apart from its subscriptions,** which end: its Agent
+  Manager and its workflow, for good (`EnablementMismatch` for any other); a
+  revision; and since when it follows each kind.
+- **Every change of what it follows expects a revision.** The Coordinator adds
+  one with each change it applies, a move or an end, and answers with it. The
+  next must bring that number, 0 for the first, and is otherwise refused with
+  `EnablementRevisionConflict` and the revision as it is, in the write's
+  transaction. So a move that comes after a later one never undoes it. The Agent
+  Manager sends an enablement's changes one at a time, asks again with the same
+  key when an answer is lost, and on a conflict sends what it now wants from the
+  revision given. Disabling again answers as it is.
 - **Which decision events:** those a session could be told of, a dispute or a
   supersede by a person and a check's stale verdict, one per decision. **"Tell
   the agent" does not matter to a workflow:** it is about sessions, and the form
   does not even offer it when none follows the decision. An agent's supersede
   records no event, as for sessions.
-- **Which items:** those linked from an entry of the workstream that still
-  stands, those a session follows from it, and those the workstream itself
-  links. The last are polled only while an enabled workflow follows the
-  workstream for a forge's events: events-integrations 0010 left them out
-  because no one waited on them. A change is one event for a workflow, however
-  many links name the item.
-- **A comment is news** when it was made after the subscription began and after
-  the item was first linked or followed in the workstream, by the time the forge
-  gives. Without the second, linking an old pull request would start a run for
-  each comment since the workflow was enabled.
+- **Which items:** those a decision of the workstream links that is not
+  superseded, and those the workstream itself links. What only a session follows
+  is not a linked item (0004), nor is what only a pointer names: a session
+  follows whatever its agent comments on, by that same pointer. Both are polled
+  and told to sessions as before. The workstream's own links are polled only
+  while an enabled workflow follows it for a forge's events: events-integrations
+  0010 left them out because no one waited on them. A change is one event for a
+  workflow, however many links name the item.
+- **A comment is a workflow's event only if it was made after two things began,
+  each with no break since:** the item being linked in the workstream, by
+  whatever link, and the enablement following comments, by whatever version.
+  Both are kept as records with one time each, not worked out from the log:
+  `workstream_items`, set right at the end of every write that adds, removes or
+  supersedes a link, and the enablement's kinds, with every move. An item that
+  nothing links any more is forgotten, and linked again it starts anew; so does
+  a kind. Whether an item or a kind is there at all is decided when the change
+  is found, as is every other kind of change, which has no time of its own.
 - **Older readers** (agent-manager-core 0011). A client or an Agent Manager from
   before workflows requires `sessionId` on every event and fails on a record
   without one, for good. So a session's record keeps `sessionId` beside the new
@@ -71,7 +88,12 @@ leaves it open:
   `workflow_moved`, or `own_write`, for an event the workflow's own run caused.
 
 Until the engine is in the Agent Manager (step 3), it gives no `managerId` and
-so gets no workflow's event; they would stay pending.
+so gets no workflow's event. They would stay pending, but its cursor would pass
+them. So an Agent Manager that starts to deliver workflows' events keeps a
+cursor for them apart from its sessions': it starts at the one the enablement's
+first `SubscribeWorkflow` answered with, reads `Events` from there with its
+`managerId`, and passes over the sessions' events on it. Whatever is still
+pending comes again.
 
 ## Options rejected
 
@@ -85,6 +107,21 @@ so gets no workflow's event; they would stay pending.
   the issue the work is for, and 0004 says every linked item.
 - **Ending the subscription and making another at each version.** A comment made
   before the move and read after it would belong to neither.
+- **What a session follows, or a pointer names, as the workstream's items,** as
+  this entry first had it (round 1 of step 2's review). A session following an
+  unlinked issue would start workflows on it, which 0004 does not say.
+- **Working out since when an item is linked from the entries and what stands of
+  them,** as this entry first had it. A link that took over from another, or one
+  that came back after a gap, gave the wrong time: comments were lost, or
+  started runs they should not.
+- **One time for the whole subscription.** A version that adds comments would be
+  told of those made while nobody asked for them.
+- **The Agent Manager's own count, the highest winning,** in place of the
+  Coordinator's. A move that was skipped would leave a kind followed with no
+  break though a version without it had been enabled in between.
+- **The last call to arrive wins.** A delayed end would end the subscription of
+  a later version, and the retry of that version's call would answer that it
+  follows.
 - **`sessionId` with a made-up id for a workflow's event.** An older Agent
   Manager would take it for a session it does not know, and an older client
   would show it as one.

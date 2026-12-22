@@ -40,8 +40,10 @@ written by the Agent Manager with `WriteWorkflowPointer`:
   removed, `closed`, `reopened`, or `transitioned` with the status reached: what
   0005 lets a workflow write, and no more.
 - **The item** is a pull request, an issue or a Jira issue, read from its
-  address by the Coordinator, and polled from then on as any pointer's is. No
-  session follows it.
+  address by the Coordinator, and polled from then on as any pointer's is. What
+  was done must be something done to such an item, or the entry is refused
+  (`WorkflowActionNotOnItem`): a transition only at a Jira site, labels and a
+  state only at a forge. No session follows it.
 - **Not tied to the enablement being live.** A run that finishes after its
   workflow was disabled still made its write. The version and the workstream
   must exist. Its idempotency key is scoped to the enablement, as every call for

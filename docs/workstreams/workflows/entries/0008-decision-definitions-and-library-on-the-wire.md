@@ -43,8 +43,11 @@ leave it open:
 - **Checked when it is written, over every way a run can go:** a step whose
   result is used has surely run by then; `continue` finds a session, and one of
   the same agent; `trigger_item` only with a trigger whose every event is about
-  an item; labels and state only on a forge's item, a transition only on a Jira
-  issue, nothing on a commit, as far as the address says. The mode and the model
+  an item, and at least one of them about a kind of item the write can be made
+  to; labels and state only on a forge's item, a transition only on a Jira
+  issue, nothing on a commit, as far as the address says. The check takes every
+  branch both ways: two branches that test the same result, and so always go the
+  same way, are not recognised, and the refusal says so. The mode and the model
   are the agent's own names and are not checked here.
 - **Bounds:** 50 steps, a name of 100 characters on one line, a prompt of
   20,000, a comment of 30,000 (Jira takes 32,767, and the footer needs room), 20
@@ -80,6 +83,9 @@ leave it open:
 - **Checking only each step alone, or that what it names comes earlier in the
   list.** A forward branch can skip that step, and the run would fail after the
   engineer had enabled it.
+- **Following what each branch tests,** to rule out paths no run can take. It
+  would accept a few more definitions, at the price of rules an agent could not
+  predict; the same workflow can be written with one branch.
 - **A save under an existing name as its next version.** An agent that did not
   know of the workflow would replace it for whoever takes the next update.
 - **The last save wins.** Two sessions editing one workflow would silently drop

@@ -179,7 +179,8 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   for anyone else must never be an `event` change or reach an `Events` reader
   that gave no `managerId`: such a reader fails on it for good. It is a
   `workflow_event`. The manager group's calls for an enabled workflow name its
-  `managerId` and `enablementId` and act for the engineer.
+  `managerId` and `enablementId` and act for the engineer; those that change
+  what it follows also its `workflowId` and the `expectedRevision`.
 - **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
   workflows 0010), authored `{ type: "workflow", name }`.
 - **Tests:** each schema round-trips through JSON.
