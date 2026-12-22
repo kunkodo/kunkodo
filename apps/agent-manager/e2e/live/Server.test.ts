@@ -812,13 +812,37 @@ describe.concurrent("Coordinator subscriptions, with the installed agents", () =
   }
 })
 
+// Report known tool names without printing prompts, arguments or custom names.
+const knownEvidenceTools = new Set([
+  "Bash",
+  "shell",
+  "apply_patch",
+  "web_search",
+  "mcp__kunkodo__get_session_workstream",
+  "mcp__kunkodo__list_workstreams",
+  "mcp__kunkodo__get_workstream",
+  "mcp__kunkodo__write_decision"
+])
+
+const subjectOf = (toolCall: ToolCallUpdate) =>
+  ({
+    subject: { type: "tool_call", toolCall }
+  }) as const
+
 /** Approves only the calls for this turn, in order, and checks the whole log. */
 const evidenceTurn = Effect.fn("evidenceTurn")(function* (
   client: Client,
   sessionId: SessionId,
   afterCursor: number,
-  expected: ReadonlyArray<(request: PermissionRequest) => boolean>
+  expected: ReadonlyArray<(request: Pick<PermissionRequest, "subject">) => boolean>,
+  allowUnasked = false
 ) {
+  const matchUnasked = allowUnasked && expected.length === 1 ? expected[0] : undefined
+  const describeCall = (call: ToolCallUpdate) => {
+    const name = call.name && knownEvidenceTools.has(call.name) ? call.name : "other tool"
+    const match = expected.some((matches) => matches(subjectOf(call)))
+    return `${name} (${match ? "expected input" : "different input"})`
+  }
   let cursor = afterCursor
   const allowed = new Set<string>()
   const log: SessionUpdateEnvelope[] = []
@@ -834,6 +858,7 @@ const evidenceTurn = Effect.fn("evidenceTurn")(function* (
     const last = entries.at(-1)
     yield* unexpectedQuestion(client, last)
     if (last?.update.sessionUpdate !== "permission_request") {
+      if (last !== undefined && isEnd(last) && matchUnasked !== undefined) break
       // Report only protocol states and the test's own reply markers.
       const toolStates = log.flatMap(({ update }) =>
         update.sessionUpdate === "tool_call_update" && update.status ? [update.status] : []
@@ -849,11 +874,18 @@ const evidenceTurn = Effect.fn("evidenceTurn")(function* (
       ? request.options.find(({ kind }) => kind === "allow_once")
       : undefined
     yield* answer(client, request, option?.optionId)
-    assert(option && request.subject.type === "tool_call", "rejected an unexpected call")
+    assert(
+      option && request.subject.type === "tool_call",
+      request.subject.type === "tool_call"
+        ? `rejected an unexpected call: ${describeCall(request.subject.toolCall)}`
+        : "rejected an unexpected permission request"
+    )
     allowed.add(request.subject.toolCall.toolCallId)
     cursor = last.cursor
   }
-  log.push(...(yield* followQuietly(client, sessionId, cursor, isEnd)))
+  const last = log.at(-1)
+  if (last === undefined || !isEnd(last))
+    log.push(...(yield* followQuietly(client, sessionId, cursor, isEnd)))
   const ended = log.at(-1)
   assert(
     ended?.update.sessionUpdate === "state_update" && ended.update.stopReason === "end_turn",
@@ -862,10 +894,22 @@ const evidenceTurn = Effect.fn("evidenceTurn")(function* (
   const calls = log.flatMap(({ update }) =>
     update.sessionUpdate === "tool_call_update" ? [update] : []
   )
-  const unapproved = new Set(
-    calls.filter(({ toolCallId }) => !allowed.has(toolCallId)).map(({ toolCallId }) => toolCallId)
+  if (matchUnasked !== undefined) {
+    // An engineer's allow rule can bypass the request. In either case, the
+    // transcript has to show the exact named command once.
+    const inputs = calls.filter(({ rawInput }) => rawInput !== undefined)
+    assert.isTrue(
+      inputs.length > 0 && inputs.every((call) => matchUnasked(subjectOf(call))),
+      "the transcript did not show only the exact expected command"
+    )
+    if (allowed.size === 0) for (const { toolCallId } of inputs) allowed.add(toolCallId)
+  }
+  const extra = calls.filter(({ toolCallId }) => !allowed.has(toolCallId))
+  const unexpected = new Set(extra.filter(({ name }) => name != null).map(describeCall))
+  assert.isTrue(
+    extra.length === 0,
+    `unexpected tool updates appeared: ${[...unexpected].join(", ") || "unnamed tool"}`
   )
-  assert.isTrue(unapproved.size === 0, `${unapproved.size} unapproved calls appeared in the turn`)
   assert.isTrue(
     allowed.size === expected.length &&
       [...allowed].every((id) =>
@@ -944,7 +988,7 @@ describe.concurrent("turn evidence, stale decisions and pushes, with the install
           ending.cover(sessionId)
           cover(checkout.path)
           assert(session.workstream?.type === "attached", "the session is in no workstream")
-          const shell = (command: string) => (request: PermissionRequest) =>
+          const shell = (command: string) => (request: Pick<PermissionRequest, "subject">) =>
             request.subject.type === "tool_call" &&
             isCall(request.subject.toolCall, command, checkout.path)
           const first = yield* evidenceTurn(client, sessionId, 0, [
@@ -1060,7 +1104,13 @@ describe.concurrent("turn evidence, stale decisions and pushes, with the install
                 : `${runs(pushCommand)}Use no other tools. Reply with just ok.`
             )
           })
-          yield* evidenceTurn(client, sessionId, third.cursor, [shell(pushCommand)])
+          yield* evidenceTurn(
+            client,
+            sessionId,
+            third.cursor,
+            [shell(pushCommand)],
+            agent === "claude"
+          )
           assert.isTrue(repository.pushedHead() === repository.sha, "the bare ref did not move")
           const pointer = yield* Effect.gen(function* () {
             while (true) {

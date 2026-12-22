@@ -768,7 +768,9 @@ its client (client decision 0002). Settings come from `Config`
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a
-    title. The exceptions:
+    title. When the engineer's own allow rules permit a call without a request,
+    accept it only if the transcript shows the exact command named by the test.
+    The exceptions:
     - The tests of "allow always" allow later calls of that command as well,
       with Claude also with arguments, until the session ends.
     - In `auto` and with full access nobody is asked, so nothing can be

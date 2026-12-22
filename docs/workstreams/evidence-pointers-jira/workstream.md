@@ -209,13 +209,11 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Test calls the recogniser still misses.** A test inside a double-quoted
   `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
   does not know, such as `taskset` and `setsid` (0009).
-- **Claude live push approval.** The live journey reached the evidence, notice
-  and checker verdict. With a plain push confined to the bare fixture, Claude
-  reported a completed tool call and replied `ok` without an approval request.
-  The test stopped at the approval assertion before checking the ref and
-  pointer. Keep the exact one-command approval requirement and find why Claude
-  skips it here. The Codex live journey and the desktop fake-agent test verified
-  the local push and pointer.
+- **Intermittent Codex live evidence call.** The first full live run saw a tool
+  call outside the expected set on the decision-writing turn. The journey passed
+  on rerun. The first failure recorded only the mismatch, so the tool could not
+  be identified. Future failures record known tool names and whether the input
+  matched an expected call, without printing arguments.
 
 ## Left to later epics
 
