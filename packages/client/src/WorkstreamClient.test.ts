@@ -172,7 +172,8 @@ describe("workstream client", () => {
         client.attachmentState,
         client.subscriptionState,
         client.eventState,
-        client.forgeItemState
+        client.forgeItemState,
+        client.workflowVersionState
       ]
       yield* until(() => feeds.every((state) => state.getSnapshot().position?.last.cursor === 9))
       assert.deepInclude(client.events.get(disputeEvent.id), { delivery: { type: "pending" } })
@@ -183,8 +184,8 @@ describe("workstream client", () => {
       yield* until(retrying)
       assert.isUndefined(client.membership(sessionId))
       yield* TestClock.adjust(250)
-      yield* until(() => log.afters.length === 12)
-      assert.deepEqual(log.afters, [...Array(6).fill(0), ...Array(6).fill(9)])
+      yield* until(() => log.afters.length === feeds.length * 2)
+      assert.deepEqual(log.afters, [...feeds.map(() => 0), ...feeds.map(() => 9)])
       const merged = log.append({
         type: "forge_item",
         metadata: { item, title: "First", state: "merged", fetchedAt: 13 }

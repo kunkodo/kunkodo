@@ -37,6 +37,12 @@ export {
 } from "./WorkstreamClient.ts"
 export {
   workstreamHistory,
+  workflowLibrary,
+  workflowVersionKey,
+  runPointers,
+  type LibraryWorkflow,
+  type WorkflowPointerRow,
+  type WorkflowVersionRow,
   evidenceSessionTarget,
   forgeItemUrlForLink,
   sessionEvents,
@@ -77,11 +83,10 @@ export {
   type DecisionWriteResult,
   type DecisionWriteState
 } from "./DecisionWrites.ts"
+export { IntegrationActionFailed, type IntegrationAction, type ListingState } from "./HostTokens.ts"
 export {
-  IntegrationActionFailed,
   listedJiraSites,
   type JiraSiteRecognition,
-  type IntegrationAction,
   type IntegrationsState
 } from "./IntegrationsClient.ts"
 export {
@@ -90,3 +95,20 @@ export {
   type CheckerSettingsSaveState,
   type CheckerSettingsState
 } from "./CheckerSettingsClient.ts"
+export {
+  isUnderWay,
+  offeredVersion,
+  sessionRun,
+  workflowRuns,
+  workstreamRuns,
+  type EnablementRow,
+  type WorkflowRunRow
+} from "./WorkflowCollections.ts"
+export {
+  withPendingEnablement,
+  type ChooseWorkflowVersion,
+  type EnableWorkflow,
+  type WorkflowAction,
+  type WorkflowActionState,
+  type WorkflowReceipt
+} from "./WorkflowActions.ts"

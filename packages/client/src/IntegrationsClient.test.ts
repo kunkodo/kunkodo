@@ -3,7 +3,8 @@ import { ForgeTokenRejected, type Integration, StoreError } from "@kunkodo/proto
 import { Deferred, Effect, Fiber, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { store } from "./Feed.ts"
-import { IntegrationActionFailed, listedJiraSites } from "./IntegrationsClient.ts"
+import { IntegrationActionFailed } from "./HostTokens.ts"
+import { listedJiraSites } from "./IntegrationsClient.ts"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { until } from "./test/FakeManager.ts"
 

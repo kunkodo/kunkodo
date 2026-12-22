@@ -8,7 +8,8 @@ export const cacheSchemaVersion = 8
 
 /**
  * The ids of `@kunkodo/client`'s collections, which name the cache's tables:
- * the projects, session list, transcripts, and Coordinator projections.
+ * the projects, session list, transcripts, enabled workflows and their runs, and
+ * Coordinator projections.
  */
 export const isCollectionId = (id: unknown): boolean =>
   typeof id === "string" &&
@@ -20,4 +21,7 @@ export const isCollectionId = (id: unknown): boolean =>
     id === "subscriptions" ||
     id === "events" ||
     id === "forge-items" ||
+    id === "workflow-versions" ||
+    id === "workflow-enablements" ||
+    id === "workflow-runs" ||
     /^transcript:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))

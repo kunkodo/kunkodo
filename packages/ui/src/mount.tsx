@@ -39,6 +39,7 @@ export const clientFor = (config: HostConfig) =>
 export function mount(element: Element, config: HostConfig): () => Promise<void> {
   const client = clientFor(config)
   client.coordinator.start()
+  client.workflows.start()
   const root = createRoot(element)
   root.render(
     <StrictMode>

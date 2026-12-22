@@ -21,6 +21,8 @@ import {
   SessionNotAttached,
   StoreError,
   type SessionId,
+  type WorkflowId,
+  type WorkflowRunId,
   Workstream,
   type WorkstreamId,
   WorkstreamNotFound
@@ -44,6 +46,8 @@ import {
   workstreamCollections,
   workstreamHistory,
   forgeItemUrlForLink,
+  runPointers,
+  workflowVersionKey,
   sessionEvents,
   sessionPointers,
   decisionEvents,
@@ -161,9 +165,17 @@ export function workstreamClientFromRuntime(
   wrap?: WrapCollection,
   reconnect?: Store<number>
 ) {
-  const { workstreams, entries, attachments, subscriptions, events, forgeItems } =
+  const { workstreams, entries, attachments, subscriptions, events, forgeItems, workflowVersions } =
     workstreamCollections(runtime, wrap, reconnect)
-  const feeds = [workstreams, entries, attachments, subscriptions, events, forgeItems]
+  const feeds = [
+    workstreams,
+    entries,
+    attachments,
+    subscriptions,
+    events,
+    forgeItems,
+    workflowVersions
+  ]
   const integrations = integrationsClient(runtime, reconnect)
   let keepLive: Array<{ unsubscribe(): void }> = []
   let unwatchEntries: (() => void) | undefined
@@ -485,6 +497,13 @@ export function workstreamClientFromRuntime(
     eventState: events.state,
     forgeItems: forgeItems.collection,
     forgeItemState: forgeItems.state,
+    /** Every version of every workflow in the library: see `workflowLibrary`. */
+    workflowVersions: workflowVersions.collection,
+    workflowVersionState: workflowVersions.state,
+    /** The version a run or an enablement is pinned to, whose steps it runs. */
+    workflowVersion: (workflowId: WorkflowId, version: number) =>
+      workflowVersions.collection.base.get(workflowVersionKey(workflowId, version)),
+    pointersForRun: (runId: WorkflowRunId) => runPointers(runId, entries.collection.base.values()),
     /** The committed entries for a session, across the workstreams it has been in. */
     pointersForSession: (sessionId: SessionId) =>
       sessionPointers(sessionId, entries.collection.base.values()),
@@ -560,7 +579,8 @@ export function workstreamClientFromRuntime(
         attachments.collection.subscribeChanges(() => {}),
         subscriptions.collection.subscribeChanges(() => {}),
         events.collection.subscribeChanges(() => {}),
-        forgeItems.collection.subscribeChanges(() => {})
+        forgeItems.collection.subscribeChanges(() => {}),
+        workflowVersions.collection.subscribeChanges(() => {})
       ]
       integrations.start()
     },

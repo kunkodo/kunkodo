@@ -98,9 +98,10 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   (`agentManagerStatus`, `coordinatorStatus`), and the main process sends each
   change (`agentManagerStatusChanged`, `coordinatorStatusChanged`). The SQLite
   store's requests (`fromAppOnly`) are checked as far as concerns us: one of the
-  client's collection ids (`projects`, `sessions`, `transcript:<uuid>`, and the
-  Coordinator's `workstreams`, `workstream-entries`, `session-attachments`,
-  `subscriptions`, `events` and `forge-items`, `src/shared/collections.ts`), the
+  client's collection ids (`projects`, `sessions`, `transcript:<uuid>`,
+  `workflow-enablements`, `workflow-runs`, and the Coordinator's `workstreams`,
+  `workstream-entries`, `session-attachments`, `subscriptions`, `events`,
+  `forge-items` and `workflow-versions`, `src/shared/collections.ts`), the
   `sync-present` mode and the cache's version; the rest of them is TanStack's
   protocol, which its package checks. The window stays `contextIsolation: true`,
   `sandbox: true`; it navigates nowhere else, opens no windows, and is granted

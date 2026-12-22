@@ -3,7 +3,7 @@ import { Clock, Effect, Layer, ManagedRuntime, Stream } from "effect"
 import { type Rpc, type RpcGroup, RpcTest } from "effect/rpc"
 import { AgentManagerClient } from "../AgentManagerClient.ts"
 import { clientFromRuntime } from "../Client.ts"
-import type { WrapCollection } from "../Feed.ts"
+import type { Store, WrapCollection } from "../Feed.ts"
 import { sessionId } from "./Updates.ts"
 
 export const projectId = ProjectId.make("01960000-1111-7111-8111-111111111112")
@@ -22,12 +22,19 @@ export const summary: SessionSummary = {
 }
 export const offline = new StoreError({ message: "disconnected" })
 
-type Handlers = {
+export type ManagerHandlers = {
   [R in RpcGroup.Rpcs<typeof ClientManagerRpcs> as R["_tag"]]: Rpc.ToHandlerFn<R, never>
 }
 const unused = () => Effect.die("Unexpected RPC")
 
-export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Handlers> = {}) {
+type Manager = typeof AgentManagerClient.Service
+/** Client-side calls in place of the real ones, such as one whose reply is lost. */
+type Intercept = (rpc: Manager) => Partial<Manager>
+
+export const fakeLayer = Effect.fn("fakeLayer")(function* (
+  handlers: Partial<ManagerHandlers> = {},
+  intercept: Intercept = () => ({})
+) {
   const layer = ClientManagerRpcs.toLayer({
     Health: unused,
     Shutdown: unused,
@@ -72,18 +79,23 @@ export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Han
     ...handlers
   })
   const clock = yield* Clock.Clock
-  return Layer.effect(AgentManagerClient, RpcTest.makeClient(ClientManagerRpcs)).pipe(
-    Layer.provide(layer),
-    Layer.merge(Layer.succeed(Clock.Clock, clock))
-  )
+  return Layer.effect(
+    AgentManagerClient,
+    Effect.map(RpcTest.makeClient(ClientManagerRpcs), (rpc): Manager => ({
+      ...rpc,
+      ...intercept(rpc)
+    }))
+  ).pipe(Layer.provide(layer), Layer.merge(Layer.succeed(Clock.Clock, clock)))
 })
 export const fakeManager = Effect.fn("fakeManager")(function* (
-  handlers: Partial<Handlers> = {},
-  wrap?: WrapCollection
+  handlers: Partial<ManagerHandlers> = {},
+  wrap?: WrapCollection,
+  intercept?: Intercept,
+  reconnect?: Store<number>
 ) {
-  const runtime = ManagedRuntime.make(yield* fakeLayer(handlers))
+  const runtime = ManagedRuntime.make(yield* fakeLayer(handlers, intercept))
   yield* Effect.addFinalizer(() => runtime.disposeEffect)
-  const client = clientFromRuntime(runtime, wrap)
+  const client = clientFromRuntime(runtime, wrap, reconnect)
   const session = client.session(sessionId)
   yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
   return { runtime, client, session }
