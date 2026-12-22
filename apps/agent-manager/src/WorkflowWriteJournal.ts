@@ -1,5 +1,5 @@
 import { ForgeItemRef, type WorkflowRunContext, WriteWorkflowPointerInput } from "@kunkodo/protocol"
-import { Context, Effect, Latch, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 import { WorkflowEventOrigin, type WorkflowStateWrite } from "./WorkflowEventOrigin.ts"
@@ -7,6 +7,7 @@ import { WorkflowEventOrigin, type WorkflowStateWrite } from "./WorkflowEventOri
 const PointerJson = Schema.fromJsonString(WriteWorkflowPointerInput)
 const Row = Schema.Struct({
   pointer: PointerJson,
+  sentAt: Schema.NullOr(Schema.Finite),
   phase: Schema.Literals(["pending", "confirmed", "recorded", "refused"])
 })
 
@@ -17,7 +18,8 @@ const make = Effect.gen(function* () {
   const lookup = SqlSchema.findOneOption({
     Request: Schema.String,
     Result: Row,
-    execute: (key) => sql`SELECT pointer, phase FROM workflow_outside_writes WHERE key = ${key}`
+    execute: (key) =>
+      sql`SELECT pointer, phase, sent_at AS "sentAt" FROM workflow_outside_writes WHERE key = ${key}`
   })
 
   const ItemJson = Schema.fromJsonString(ForgeItemRef)
@@ -43,15 +45,15 @@ const make = Effect.gen(function* () {
   )
   const lookupPending = SqlSchema.findOneOption({
     Request: Schema.String,
-    Result: Schema.Struct({ key: Schema.String }),
-    execute: (prefix) => sql`SELECT key FROM workflow_outside_writes
+    Result: Row,
+    execute: (prefix) => sql`SELECT pointer, phase, sent_at AS "sentAt" FROM workflow_outside_writes
       WHERE key LIKE ${prefix + ":%"} AND phase = 'pending' LIMIT 1`
   })
-  const needsConfirmation = Effect.fn("WorkflowWriteJournal.needsConfirmation")(
+  const pendingWrite = Effect.fn("WorkflowWriteJournal.pendingWrite")(
     function* (key: string) {
-      return Option.isSome(yield* lookupPending(key))
+      return Option.getOrUndefined(yield* lookupPending(key))
     },
-    Effect.catchTags(storeFailures("WorkflowWriteJournal.needsConfirmation"))
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.pendingWrite"))
   )
 
   const get = Effect.fn("WorkflowWriteJournal.get")(
@@ -68,7 +70,8 @@ const make = Effect.gen(function* () {
       state?: WorkflowStateWrite
     ) {
       const encoded = yield* Schema.encodeEffect(PointerJson)(pointer)
-      yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase) VALUES (${key}, ${encoded}, 'pending')
+      const sentAt = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase, sent_at) VALUES (${key}, ${encoded}, 'pending', ${sentAt})
         ON CONFLICT (key) DO NOTHING`
       if (state !== undefined)
         yield* events.recordStateWrite(run.workflowId, run.workstreamId, key, state)
@@ -102,7 +105,7 @@ const make = Effect.gen(function* () {
   return {
     getTarget,
     pinTarget,
-    needsConfirmation,
+    pendingWrite,
     get,
     begin,
     discard,

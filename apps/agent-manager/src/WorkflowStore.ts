@@ -237,6 +237,16 @@ const make = Effect.gen(function* () {
     project
   )
 
+  const confirmWrite = Effect.fn("WorkflowStore.confirmWrite")(function* (
+    origin: WorkflowStepOrigin
+  ) {
+    const run = yield* writable(origin.runId)
+    const row = yield* readStep(origin)
+    if (Option.isNone(row) || row.value.value.state !== "running") return
+    yield* saveRun({ ...run, state: "confirming" })
+    yield* saveStep({ ...row.value.value, state: "confirming" })
+  }, project)
+
   const recordWait = Effect.fn("WorkflowStore.recordWait")(function* (wait: WorkflowWait) {
     const row = yield* readStep(wait.origin)
     if (Option.isNone(row))
@@ -386,6 +396,7 @@ const make = Effect.gen(function* () {
         Effect.catchTags(storeFailures("WorkflowStore.list"))
       ),
     wake,
+    confirmWrite,
     projection: RunProjection.of({ startStep, endStep, endRun })
   }
 })

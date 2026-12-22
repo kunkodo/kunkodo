@@ -1,4 +1,4 @@
-import { WorkflowOutsideWrites } from "./WorkflowOutsideWrites.ts"
+import { WorkflowOutsideWrites, WorkflowWriteRuntime } from "./WorkflowOutsideWrites.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
@@ -29,6 +29,7 @@ const make = Effect.gen(function* () {
   const store = yield* WorkflowStore
   const enablements = yield* WorkflowEnablements
   const agents = yield* WorkflowAgentSteps
+  const writes = yield* WorkflowWriteRuntime
   const coordinator = yield* CoordinatorConnection
   const origins = yield* WorkflowEventOrigin
   const signals = yield* WorkflowSignals
@@ -103,6 +104,7 @@ const make = Effect.gen(function* () {
         yield* store.requestCancel(runId)
         const row = yield* store.byId(runId)
         if (!row.cancelling) return
+        yield* writes.stop(runId, row.value.currentStep)
         yield* agents.cancel(row.value.currentStep)
         const executionId = yield* DataWorkflow.executionId({
           run: workflowRunContextFields(row.value),

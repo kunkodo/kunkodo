@@ -2,7 +2,7 @@ import { fakeForgeWriteProvider, writeSecret } from "./test/FakeForgeWriteProvid
 import { ForgeWriteFetch, ForgeWriteHttp } from "./ForgeWriteHttp.ts"
 import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
 import { testForgeWrites } from "./test/TestForgeWrites.ts"
-import { Statement } from "effect/sql"
+import { SqlClient, Statement } from "effect/sql"
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
@@ -1136,5 +1136,172 @@ it.live("does not start the same workflow from its posted comment or its state c
       assert.strictEqual(yield* Queue.take(events.reports), "own_write")
       assert.lengthOf(yield* workflows.list(0), 1)
     }).pipe(Effect.provide(at(dir, events.coordinator, "claude", forge.layer)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("stops a rate-limited comment before the next POST when its run is cancelled", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const forge = fakeForgeWriteProvider()
+    const prWrite = {
+      ...write,
+      target: { type: "address", url: "https://github.com/acme/tools/pull/31" }
+    } as const
+    const coordinator = library({ name: "Example", trigger: { type: "manual" }, steps: [prWrite] })
+    forge.state.refusals.push(new Response(null, { status: 429, headers: { "retry-after": "3" } }))
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({
+        provider: "github",
+        host: "github.com",
+        token: Redacted.make(writeSecret)
+      })
+      const { id: projectId } = yield* seedProject()
+      const enabled = yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const run = yield* workflows.manualStart(enabled.id, "start")
+      const countPosts = () => forge.asked.filter(({ method }) => method === "POST").length
+      yield* Effect.repeat(Effect.sleep(10), { until: () => countPosts() > 0 }).pipe(
+        Effect.timeout("5 seconds")
+      )
+      assert.strictEqual((yield* workflows.cancel(run.runId)).state, "cancelled")
+      yield* Effect.sleep("3500 millis")
+      assert.strictEqual(countPosts(), 1)
+      assert.lengthOf(forge.comments.github, 0)
+    }).pipe(Effect.provide(at(dir, coordinator, "claude", forge.layer)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("settles a sent write once when cancellation resumes after restart", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const forge = fakeForgeWriteProvider()
+    let visible = false
+    let settlementReads = 0
+    const recorded: WorkflowPointerInput[] = []
+    const fetch = Layer.succeed(ForgeWriteFetch, async (input, init) => {
+      if (init?.method === "GET" && new URL(String(input)).pathname.endsWith("/comments")) {
+        if (!visible) return Response.json([])
+        settlementReads++
+      }
+      return forge.fetcher(input, init)
+    })
+    const prWrite = {
+      ...write,
+      target: { type: "address", url: "https://github.com/acme/tools/pull/31" }
+    } as const
+    const coordinator = library(
+      { name: "Example", trigger: { type: "manual" }, steps: [prWrite] },
+      {
+        WriteWorkflowPointer: ({ workstreamId: pointerWorkstream, entry, version }) =>
+          Effect.sync(() => {
+            recorded.push(entry)
+            return {
+              cursor: 1,
+              entry: {
+                id: EntryId.make("01a29e15-8a35-7399-a92d-bd877c493739"),
+                workstreamId: pointerWorkstream,
+                createdAt: 1,
+                author: { type: "workflow", name: "Example" },
+                body: {
+                  type: "workflow_pointer",
+                  ...entry,
+                  workflow: { id: workflowId, name: "Example", version }
+                }
+              }
+            }
+          })
+      }
+    )
+    forge.state.lostComment = true
+    const runId = yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({
+        provider: "github",
+        host: "github.com",
+        token: Redacted.make(writeSecret)
+      })
+      const { id: projectId } = yield* seedProject()
+      const enabled = yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const run = yield* workflows.manualStart(enabled.id, "start")
+      yield* Effect.repeat(Effect.sleep(10), {
+        until: () => forge.comments.github.length === 1
+      }).pipe(Effect.timeout("5 seconds"))
+      // Simulate a process stopping just after persisting the cancel request.
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE workflow_runs SET cancelling = 1 WHERE id = ${run.runId}`
+      return run.runId
+    }).pipe(Effect.provide(at(dir, coordinator, "claude", fetch)), Effect.scoped)
+    forge.state.hiddenCommentReads = 0
+    visible = true
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      yield* waitForRun(workflows, runId).pipe(Effect.timeout("5 seconds"))
+      assert.strictEqual((yield* workflows.read(runId)).run.state, "cancelled")
+      const count = yield* Effect.repeat(
+        Effect.andThen(
+          Effect.sleep(10),
+          Effect.sync(() => recorded.length)
+        ),
+        { until: (length) => length > 0, times: 200 }
+      )
+      assert.strictEqual(count, 1)
+      assert.strictEqual(settlementReads, 1)
+      assert.lengthOf(
+        forge.asked.filter(({ method }) => method === "POST"),
+        1
+      )
+    }).pipe(Effect.provide(at(dir, coordinator, "claude", fetch)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("marks the bounded last message from an actual workflow agent step", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const coordinator = library({
+      name: "Example",
+      trigger: { type: "manual" },
+      steps: [agent("claude")]
+    })
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const driver = yield* FakeDriver
+      const { id: projectId } = yield* seedProject()
+      const enabled = yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const run = yield* workflows.manualStart(enabled.id, "start")
+      const session = yield* driver.nextSession
+      yield* session.nextTurn
+      session.emit(says("x".repeat(20_001)))
+      session.emit(ended)
+      yield* waitForRun(workflows, run.runId).pipe(Effect.timeout("5 seconds"))
+      const { steps } = yield* workflows.read(run.runId)
+      const result = steps[0]?.result
+      assert.isTrue(
+        result !== undefined &&
+          result !== null &&
+          "lastMessage" in result &&
+          result.lastMessage.endsWith("\n(cut)") &&
+          result.lastMessage.length <= 20_000
+      )
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
   }).pipe(Effect.provide(NodeServices.layer))
 )

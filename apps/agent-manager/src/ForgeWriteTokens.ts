@@ -58,12 +58,17 @@ const publicAccount = ({
 type WriteHttp = ForgeWriteHttp["Service"]
 type Credentials = Pick<ForgeTokenInput, "host" | "token"> & { provider: "github" | "gitea" }
 
-export const forgeWriteApi = (http: WriteHttp, { host, provider, token }: Credentials) =>
+export const forgeWriteApi = (
+  http: WriteHttp,
+  { host, provider, token }: Credentials,
+  meter = true
+) =>
   http.connect(
     { host, provider },
     {
       base:
         provider === "github" ? http.origin(host, "api.github.com") : `${http.origin(host)}/api/v1`,
+      meter,
       authorization: `${provider === "github" ? "Bearer" : "token"} ${Redacted.value(token)}`
     }
   )
@@ -75,12 +80,14 @@ export const jiraWriteApi = (
     token,
     email,
     cloudId
-  }: Pick<Extract<StoredWriteToken, { provider: "jira" }>, "host" | "token" | "email" | "cloudId">
+  }: Pick<Extract<StoredWriteToken, { provider: "jira" }>, "host" | "token" | "email" | "cloudId">,
+  meter = true
 ) =>
   http.connect(
     { host, provider: "jira" },
     {
       base: `${http.origin("api.atlassian.com")}/ex/jira/${encodeURIComponent(cloudId)}`,
+      meter,
       authorization: `Basic ${Buffer.from(`${email}:${Redacted.value(token)}`).toString("base64")}`
     }
   )
@@ -98,7 +105,7 @@ const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
   const id =
     cloudId ??
     (yield* http
-      .connect({ host, provider: "jira" }, { base: http.origin(host) })
+      .connect({ host, provider: "jira" }, { base: http.origin(host), meter: false })
       .get("/_edge/tenant_info", Schema.Struct({ cloudId: JiraCloudId }))
       .pipe(
         Effect.map((info) => info.cloudId),
@@ -107,7 +114,7 @@ const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
         )
       ))
   const credentials = { host, email, token, cloudId: id }
-  const { displayName, accountId } = yield* jiraWriteApi(http, credentials)
+  const { displayName, accountId } = yield* jiraWriteApi(http, credentials, false)
     .get("/rest/api/3/myself", JiraAccount)
     .pipe(
       Effect.catchTag("ForgeWriteRefused", (error) =>
@@ -171,22 +178,39 @@ const make = Effect.gen(function* () {
       PrivateFileError: () =>
         Effect.fail(new StoreError({ message: "Kunkodo could not save the write tokens." }))
     }),
-    Effect.uninterruptible,
-    lock.withPermits(1)
+    Effect.uninterruptible
   )
 
   const identify = Effect.fn("ForgeWriteTokens.identify")(function* (input: ForgeTokenInput) {
     const { provider, host, token } = input
     if (provider === "jira") return yield* identifyJira(http, input)
     const credentials = { provider, host, token }
-    const { login } = yield* forgeWriteApi(http, credentials).get("/user", Account)
+    const { login } = yield* forgeWriteApi(http, credentials, false).get("/user", Account)
     return { ...credentials, login } satisfies StoredWriteToken
   })
 
   const set = Effect.fn("ForgeWriteTokens.set")(function* (input: ForgeTokenInput) {
     const { provider, host } = input
-    return yield* http.serialized(
-      host,
+    const token = yield* identify(input).pipe(
+      Effect.catchTag("ForgeWriteRefused", ({ status, message }) =>
+        Effect.fail(
+          new ForgeTokenRejected({
+            provider,
+            host,
+            message,
+            problem:
+              status === 401 || status === 403
+                ? "refused"
+                : status === 429
+                  ? "rate_limited"
+                  : status === undefined
+                    ? "unreachable"
+                    : "unexpected"
+          })
+        )
+      )
+    )
+    return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const prior = tokens.get(host)
         if (prior !== undefined && prior.provider !== provider)
@@ -196,25 +220,6 @@ const make = Effect.gen(function* () {
             problem: "other_provider",
             message: `Remove the existing write token for ${host} before changing its provider.`
           })
-        const token = yield* identify(input).pipe(
-          Effect.catchTag("ForgeWriteRefused", ({ status, message }) =>
-            Effect.fail(
-              new ForgeTokenRejected({
-                provider,
-                host,
-                message,
-                problem:
-                  status === 401 || status === 403
-                    ? "refused"
-                    : status === 429
-                      ? "rate_limited"
-                      : status === undefined
-                        ? "unreachable"
-                        : "unexpected"
-              })
-            )
-          )
-        )
         yield* change((staged) => staged.set(host, token))
         return publicAccount(token)
       })
@@ -224,8 +229,7 @@ const make = Effect.gen(function* () {
     provider,
     host
   }: IntegrationKey) {
-    yield* http.serialized(
-      host,
+    yield* lock.withPermits(1)(
       Effect.gen(function* () {
         if (tokens.get(host)?.provider === provider) yield* change((staged) => staged.delete(host))
       })

@@ -4,8 +4,8 @@ import {
   jiraWorkflowCommentLink,
   jiraWorkflowCommentMarker,
   type KnownWorkflowWrite,
-  type StoreError,
-  maxWorkflowCommentLength
+  workflowMessageCut,
+  type StoreError
 } from "@kunkodo/protocol"
 import type { WriteStep } from "@kunkodo/workflow"
 import { Effect, Schema } from "effect"
@@ -16,9 +16,10 @@ type Api = ReturnType<ForgeWriteHttp["Service"]["connect"]>
 type Mutation = {
   readonly action: KnownWorkflowWrite
   readonly state?: WorkflowStateWrite
-  readonly send: (
-    beforeSend: Effect.Effect<void, StoreError>
-  ) => Effect.Effect<"absent" | undefined, ForgeWriteRefused | ForgeWritePending | StoreError>
+  readonly send: (callbacks: {
+    readonly beforeSend: Effect.Effect<void, StoreError | ForgeWriteRefused>
+    readonly afterRefusal: Effect.Effect<void, StoreError>
+  }) => Effect.Effect<"absent" | undefined, ForgeWriteRefused | ForgeWritePending | StoreError>
 }
 export type ApplyWrite = (
   identity: string,
@@ -33,13 +34,18 @@ const startOfComments = (startedAt: number) => Math.max(0, startedAt - 120_000)
 const footer = "Posted by the Kunkodo workflow on the engineer's behalf."
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-const textOfComment = (source: string, marker: string) =>
-  source
-    .toWellFormed()
-    .replaceAll("\0", "\uFFFD")
-    .slice(0, maxWorkflowCommentLength - marker.length - footer.length - 4)
-    .toWellFormed()
-    .trim()
+const textOfComment = (
+  source: string,
+  marker: string,
+  action: Extract<WriteStep["action"], { type: "comment" }>
+) => {
+  if (action.text !== undefined) return action.text
+  const text = source.toWellFormed().replaceAll("\0", "\uFFFD").trim()
+  const bound = 30_000 - marker.length - footer.length - 4
+  return text.length <= bound
+    ? text
+    : text.slice(0, bound - workflowMessageCut.length).toWellFormed() + workflowMessageCut
+}
 
 const ForgeComment = Schema.Struct({ body: Schema.String })
 const Label = Schema.Struct({ name: Schema.String, id: Schema.Int })
@@ -117,23 +123,24 @@ export const writeForge = Effect.fn("WorkflowWriteActions.writeForge")(function*
   const { action } = step
   switch (action.type) {
     case "comment": {
-      const text = textOfComment(comment ?? "", marker)
-      if (text === "") return yield* refused("There is no text to post for this workflow comment.")
       const exists = forgeComments(api, issue, since, marker, github)
       yield* apply(
         "comment",
         () => exists,
         Effect.gen(function* () {
           if (yield* exists) return undefined
+          const text = textOfComment(comment ?? "", marker, action)
+          if (text.trim() === "")
+            return yield* refused("There is no text to post for this workflow comment.")
           return {
             action: { type: "commented" },
-            send: (beforeSend) =>
+            send: (callbacks) =>
               api
                 .request(
                   "POST",
                   `${issue}/comments`,
                   { body: `${marker}\n\n${text}\n\n${footer}` },
-                  { beforeSend }
+                  callbacks
                 )
                 .pipe(Effect.as(undefined))
           }
@@ -157,8 +164,8 @@ export const writeForge = Effect.fn("WorkflowWriteActions.writeForge")(function*
           return {
             action: { type: state === "closed" ? "closed" : "reopened" },
             state: { itemUrl: canonicalItemUrl(item.url), state },
-            send: (beforeSend) =>
-              api.request("PATCH", path, { state }, { beforeSend }).pipe(Effect.as(undefined))
+            send: (callbacks) =>
+              api.request("PATCH", path, { state }, callbacks).pipe(Effect.as(undefined))
           }
         })
       )
@@ -200,14 +207,9 @@ export const writeForge = Effect.fn("WorkflowWriteActions.writeForge")(function*
             }
             return {
               action: { type: "labels_changed", added, removed: [] },
-              send: (beforeSend) =>
+              send: (callbacks) =>
                 api
-                  .request(
-                    "POST",
-                    `${issue}/labels`,
-                    { labels: github ? added : ids },
-                    { beforeSend }
-                  )
+                  .request("POST", `${issue}/labels`, { labels: github ? added : ids }, callbacks)
                   .pipe(Effect.as(undefined))
             }
           })
@@ -224,10 +226,10 @@ export const writeForge = Effect.fn("WorkflowWriteActions.writeForge")(function*
             const endpoint = `${issue}/labels/${github ? encodeURIComponent(label.name) : label.id}`
             return {
               action: { type: "labels_changed", added: [], removed: [label.name] },
-              send: (beforeSend) =>
+              send: (callbacks) =>
                 Effect.gen(function* () {
                   const response = yield* api.request("DELETE", endpoint, undefined, {
-                    beforeSend,
+                    ...callbacks,
                     allowMissing: github
                   })
                   if (response.status !== 404) return undefined
@@ -366,23 +368,24 @@ export const writeJira = Effect.fn("WorkflowWriteActions.writeJira")(function* (
   const path = `/rest/api/3/issue/${encodeURIComponent(`${item.forge.repo}-${item.forge.number}`)}`
   const { action } = step
   if (action.type === "comment") {
-    const text = textOfComment(comment ?? "", marker)
-    if (text === "") return yield* refused("There is no text to post for this workflow comment.")
     const exists = jiraComments(api, path, since, marker)
     yield* apply(
       "comment",
       () => exists,
       Effect.gen(function* () {
         if (yield* exists) return undefined
+        const text = textOfComment(comment ?? "", marker, action)
+        if (text.trim() === "")
+          return yield* refused("There is no text to post for this workflow comment.")
         return {
           action: { type: "commented" },
-          send: (beforeSend) =>
+          send: (callbacks) =>
             api
               .request(
                 "POST",
                 `${path}/comment`,
                 { body: jiraComment(item.url, marker, text) },
-                { beforeSend }
+                callbacks
               )
               .pipe(Effect.as(undefined))
         }
@@ -426,13 +429,13 @@ export const writeJira = Effect.fn("WorkflowWriteActions.writeJira")(function* (
           state: to.statusCategory.key === "done" ? "closed" : "open",
           status: to.name
         },
-        send: (beforeSend) =>
+        send: (callbacks) =>
           api
             .request(
               "POST",
               `${path}/transitions`,
               { transition: { id: transition.id } },
-              { beforeSend }
+              callbacks
             )
             .pipe(Effect.as(undefined))
       }

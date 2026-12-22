@@ -182,5 +182,5 @@ export const fakeForgeWriteProvider = () => {
     return json({}, 404)
   }
 
-  return { state, comments, labels, asked, layer: Layer.succeed(ForgeWriteFetch, fetcher) }
+  return { state, comments, labels, asked, fetcher, layer: Layer.succeed(ForgeWriteFetch, fetcher) }
 }

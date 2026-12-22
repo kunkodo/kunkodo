@@ -52,7 +52,9 @@ it.effect("waits a bounded number of times for repeated rate limiting", () =>
     yield* Effect.gen(function* () {
       const http = yield* ForgeWriteHttp
       const api = http.connect(key, { base: http.origin(key.host, "api.github.com") })
-      const writing = yield* Effect.forkChild(api.request("POST", "/test", {}).pipe(Effect.flip))
+      const writing = yield* Effect.forkChild(
+        http.serialized(key.host, api.request("POST", "/test", {})).pipe(Effect.flip)
+      )
       yield* TestClock.adjust("10 seconds")
       assert.strictEqual((yield* Fiber.join(writing))._tag, "ForgeWriteRefused")
       assert.strictEqual(count, 3)
@@ -86,5 +88,37 @@ it.effect("uses only the configured loopback origin and refuses redirects", () =
         ForgeWriteHttp.layer.pipe(Layer.provide(fake), Layer.provide(ConfigProvider.layer(config)))
       )
     )
+  })
+)
+
+it.effect("starts the next GitHub mutation a second after the first response", () =>
+  Effect.gen(function* () {
+    const clock = yield* Clock.clockWith(Effect.succeed)
+    const reply = Promise.withResolvers<void>()
+    let answeredAt = 0
+    let secondAt = 0
+    const fake = Layer.succeed(ForgeWriteFetch, async (input) => {
+      if (String(input).endsWith("/first")) {
+        await reply.promise
+        answeredAt = clock.currentTimeMillisUnsafe()
+      } else secondAt = clock.currentTimeMillisUnsafe()
+      return new Response(null, { status: 204 })
+    })
+    yield* Effect.gen(function* () {
+      const http = yield* ForgeWriteHttp
+      const api = http.connect(key, { base: http.origin(key.host, "api.github.com") })
+      const first = yield* Effect.forkChild(
+        http.serialized(key.host, api.request("POST", "/first", {}))
+      )
+      yield* TestClock.adjust("300 millis")
+      reply.resolve()
+      yield* Fiber.join(first)
+      const second = yield* Effect.forkChild(
+        http.serialized(key.host, api.request("POST", "/second", {}))
+      )
+      yield* TestClock.adjust("1 second")
+      yield* Fiber.join(second)
+      assert.strictEqual(secondAt - answeredAt, 1000)
+    }).pipe(Effect.provide(ForgeWriteHttp.layer.pipe(Layer.provide(fake))))
   })
 )

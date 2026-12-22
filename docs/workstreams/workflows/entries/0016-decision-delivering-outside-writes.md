@@ -48,16 +48,27 @@ links:
   under the run, step and iteration. A batch adding labels is one mutation, and
   each removal is a mutation of its own. An already satisfied action has no
   pointer. The run view can use the workstream feed's workflow pointers.
-- The Agent Manager records a mutation in SQLite just before sending it,
-  together with any state-change receipt. An explicit rate refusal can be
-  retried twice, respecting the host's deadline and refreshing the receipt when
-  the next request is sent. After a lost or ambiguous reply, the step keeps
-  reading for positive confirmation on a capped backoff. An absent comment
-  marker alone cannot authorize a second post. The step can be cancelled while
-  it is waiting. A confirmed mutation's pointer payload is kept in SQLite until
-  the Coordinator settles it, with the same key for every attempt. A worker
-  resumes confirmed pointers after restart and can deliver them after a run is
-  cancelled.
+- The Agent Manager records a mutation and any state-change receipt in SQLite
+  immediately before sending it. A connection failure before sending or an
+  explicit rate refusal clears both. The next send records them again. A rate
+  refusal can be retried twice. Waits release the host permit, and a deadline
+  more than 15 minutes away gives a refusal that names when the limit resets.
+  GitHub mutations are spaced from the previous answer. Token settings use their
+  own file permit.
+- After an ambiguous reply, the run and step show `confirming`. The step reads
+  for positive confirmation on capped backoff for up to one hour from sending,
+  including across restart. After an hour it fails with the item's address so
+  the engineer can check it. A missing comment marker never authorizes another
+  post.
+- Cancelling interrupts the run's current writer. A recorded cancel request
+  survives restart. Before settling cancellation, Kunkodo tries one read-back of
+  an unconfirmed write with a 15-second budget. It keeps the pointer if that
+  read confirms the write. A confirmed mutation's pointer payload stays in
+  SQLite until the Coordinator settles it, with the same key for every attempt.
+  The pointer worker can deliver it after restart or cancellation.
+- Literal comments can hold 29,500 UTF-16 units. The rendered comment budget
+  leaves room for the longest marker and footer. Truncated agent messages have a
+  visible `(cut)` line within their bound.
 
 ## Options rejected
 
@@ -68,6 +79,9 @@ links:
 - Repeating a mutation after a single reading that showed its effect absent
   could duplicate a comment if the provider finished the first request after
   answering the read.
+- Waiting forever leaves the step running if the target never confirms the
+  change. Failing immediately could tell the engineer a write failed before the
+  provider made its effect visible.
 
 ## Rationale
 

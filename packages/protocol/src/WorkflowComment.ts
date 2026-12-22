@@ -1,6 +1,8 @@
 import { Schema } from "effect"
 import type { ManagerId, WorkflowId, WorkflowStepOrigin } from "./Ids.ts"
 
+export const workflowMessageCut = "\n(cut)"
+
 const markerContents = "kunkodo-workflow:[a-z0-9_-]+:([a-f0-9-]+):[a-z0-9_:.-]+:[a-z0-9_-]+:[0-9]+"
 const commentMarker = new RegExp(`<!-- ${markerContents} -->`, "gi")
 const jiraFragment = new RegExp(`^#${markerContents}$`, "i")

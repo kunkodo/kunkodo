@@ -493,5 +493,10 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE INDEX workflow_pending_pointers ON workflow_outside_writes (key) WHERE phase = 'confirmed'
     `
+  }),
+
+  "0019_workflow_write_sent_at": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE workflow_outside_writes ADD COLUMN sent_at INTEGER`
   })
 })

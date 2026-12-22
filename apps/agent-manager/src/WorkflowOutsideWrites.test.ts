@@ -10,6 +10,7 @@ import {
   type WorkflowRunContext,
   WorkstreamId,
   type IntegrationKey,
+  maxWorkflowCommentLength,
   hasOwnWorkflowComment
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep } from "@kunkodo/workflow"
@@ -17,7 +18,7 @@ import { Effect, Fiber, FileSystem, Layer, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
-import { ForgeWriteHttp } from "./ForgeWriteHttp.ts"
+import { ForgeWriteFetch, ForgeWriteHttp } from "./ForgeWriteHttp.ts"
 import { ForgeWriteTokens, forgeWriteTokensFile } from "./ForgeWriteTokens.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { fakeForgeWriteProvider, jiraEmail, writeSecret } from "./test/FakeForgeWriteProvider.ts"
@@ -76,7 +77,7 @@ const writeStep = Effect.fn("writeStep")(function* (
   )
 })
 
-const fixture = () => {
+const fixture = (wrap?: (fetcher: typeof fetch) => typeof fetch) => {
   const forge = fakeForgeWriteProvider()
   const pointers = new Map<string, WorkflowPointerInput>()
   const controls = { losePointer: false, linked: true }
@@ -85,7 +86,9 @@ const fixture = () => {
     Layer.provideMerge(WorkflowStore.layer),
     Layer.provideMerge(ForgeWriteTokens.layer),
     Layer.provideMerge(ForgeWriteHttp.layer),
-    Layer.provide(forge.layer),
+    Layer.provide(
+      wrap === undefined ? forge.layer : Layer.succeed(ForgeWriteFetch, wrap(forge.fetcher))
+    ),
     Layer.provide(
       fakeCoordinator(undefined, {
         ListJiraSites: () => Effect.succeed({ hosts: [keys.jira.host] }),
@@ -276,7 +279,7 @@ it.effect("reports missing tokens and 403 and 404 in Kunkodo's words", () => {
     controls.linked = true
     assert.deepStrictEqual(yield* writeStep(comment), {
       outcome: "failed",
-      reason: "No github write token is set for github.com."
+      reason: "No GitHub write token for github.com."
     })
     yield* setToken("github")
     forge.state.forbidden = true
@@ -287,7 +290,7 @@ it.effect("reports missing tokens and 403 and 404 in Kunkodo's words", () => {
     forge.state.missing = true
     assert.deepStrictEqual(yield* writeStep(comment, 2), {
       outcome: "failed",
-      reason: "The item could not be found at github.com."
+      reason: "The item could not be found at github.com, or the write token cannot see it."
     })
   }).pipe(Effect.provide(at))
 })
@@ -343,3 +346,136 @@ it.effect(
     }).pipe(Effect.provide(at))
   }
 )
+
+it.live("lets tokens be removed during a rate-limit wait", () => {
+  const { forge, at, reserve } = fixture()
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("github")
+    forge.state.refusals.push(
+      new Response(null, { status: 429, headers: { "retry-after": "600" } })
+    )
+    const comment = step("github", { type: "comment", text: "Only once." })
+    const writing = yield* Effect.forkChild(writeStep(comment))
+    yield* Effect.repeat(Effect.sleep(10), {
+      until: () => forge.asked.some(({ method }) => method === "POST")
+    }).pipe(Effect.timeout("2 seconds"))
+    const tokens = yield* ForgeWriteTokens
+    yield* tokens.remove(keys.github).pipe(Effect.timeout("2 seconds"))
+    assert.deepStrictEqual(yield* tokens.list, [])
+    yield* Fiber.interrupt(writing)
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("replays a rate-refused write after interruption", () => {
+  const { forge, at, reserve } = fixture()
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("github")
+    forge.state.refusals.push(
+      new Response(null, { status: 429, headers: { "retry-after": "600" } })
+    )
+    const comment = step("github", { type: "comment", text: "Only once." })
+    const writing = yield* Effect.forkChild(writeStep(comment))
+    yield* TestClock.adjust("2 seconds")
+    assert.lengthOf(
+      forge.asked.filter(({ method }) => method === "POST"),
+      1
+    )
+    yield* Fiber.interrupt(writing)
+    const replay = yield* Effect.forkChild(writeStep(comment))
+    yield* TestClock.adjust("11 minutes")
+    assert.lengthOf(forge.comments.github, 1)
+    assert.deepStrictEqual(yield* Fiber.join(replay), { outcome: "done" })
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("returns an explicit refusal for a rate limit more than fifteen minutes away", () => {
+  const { forge, at, reserve } = fixture()
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("github")
+    forge.state.refusals.push(
+      new Response(null, { status: 429, headers: { "retry-after": "3600" } })
+    )
+    const writing = yield* Effect.forkChild(
+      writeStep(step("github", { type: "comment", text: "Wait." }))
+    )
+    yield* TestClock.adjust("2 seconds")
+    const result = yield* Fiber.join(writing).pipe(Effect.timeoutOption(100)).pipe(Effect.forkChild)
+    yield* TestClock.adjust("1 second")
+    const finished = yield* Fiber.join(result)
+    assert.strictEqual(finished._tag, "Some")
+    if (finished._tag === "Some") {
+      assert.strictEqual(finished.value.outcome, "failed")
+      if (finished.value.outcome === "failed")
+        assert.include(finished.value.reason, "1970-01-01T01:00:00")
+    }
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("treats a connection refusal before sending as a definite failure", () => {
+  const { forge, at, reserve } = fixture((fetcher) => async (input, init) => {
+    if (init?.method === "POST")
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })
+      })
+    return fetcher(input, init)
+  })
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("github")
+    const writing = yield* Effect.forkChild(
+      writeStep(step("github", { type: "comment", text: "Unsent." })).pipe(
+        Effect.timeoutOption(100)
+      )
+    )
+    yield* TestClock.adjust("1 second")
+    const finished = yield* Fiber.join(writing)
+    assert.strictEqual(finished._tag, "Some")
+    if (finished._tag === "Some") assert.strictEqual(finished.value.outcome, "failed")
+    assert.lengthOf(forge.comments.github, 0)
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("publishes confirming and ends an unconfirmed write after one hour", () => {
+  const { forge, at, reserve } = fixture((fetcher) => async (input, init) => {
+    if (init?.method === "POST") {
+      await fetcher(input, init)
+      throw new Error("reply lost")
+    }
+    if (new URL(String(input)).pathname.endsWith("/comments")) return Response.json([])
+    return fetcher(input, init)
+  })
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("github")
+    const store = yield* WorkflowStore
+    yield* store.projection.startStep({ runId: run.runId, stepId: "write", iteration: 0 }, "write")
+    const writing = yield* Effect.forkChild(
+      writeStep(step("github", { type: "comment", text: "Maybe." }))
+    )
+    yield* TestClock.adjust("59 minutes")
+    const shown = yield* store.read(run.runId)
+    assert.strictEqual(shown.run.state, "confirming")
+    assert.strictEqual(shown.steps[0]?.state, "confirming")
+    yield* TestClock.adjust("1 minute")
+    const result = yield* Fiber.join(writing)
+    assert.strictEqual(result.outcome, "failed")
+    if (result.outcome === "failed") assert.include(result.reason, targets.github)
+    assert.lengthOf(forge.comments.github, 1)
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("preserves the full accepted literal and marks an agent comment that was cut", () => {
+  const { forge, at, reserve } = fixture()
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* setToken("gitea")
+    const text = "a".repeat(maxWorkflowCommentLength)
+    yield* writeStep(step("gitea", { type: "comment", text }, "literal"))
+    yield* writeStep(step("gitea", { type: "comment", fromStep: "agent" }), 0, "b".repeat(40_000))
+    assert.include(forge.comments.gitea[0], text)
+    assert.include(forge.comments.gitea[1], "\n(cut)\n")
+  }).pipe(Effect.provide(at))
+})

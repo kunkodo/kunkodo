@@ -2,14 +2,17 @@ import {
   type ForgeItemRef,
   forgeItemRefOf,
   integrationKeyOfHost,
+  KnownForgeProvider,
   ManagerId,
   type WorkflowRunContext,
+  type WorkflowRunId,
+  type WorkflowWriteResult,
   type WorkflowStepOrigin,
   workflowCommentMarker,
   type WriteWorkflowPointerInput
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep, WorkflowStepError } from "@kunkodo/workflow"
-import { Effect, Layer } from "effect"
+import { Clock, Context, Effect, Fiber, FiberMap, Layer, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { ForgeWriteHttp, ForgeWritePending, ForgeWriteRefused } from "./ForgeWriteHttp.ts"
@@ -22,6 +25,13 @@ import { WorkflowWriteJournal } from "./WorkflowWriteJournal.ts"
 
 const refused = (message: string) => new ForgeWriteRefused({ message })
 const pending = () => new ForgeWritePending()
+const confirmationTime = 60 * 60_000
+const settlementTime = "15 seconds"
+const providerName = { github: "GitHub", gitea: "Gitea", jira: "Jira" } as const
+
+const notConfirmed = (item: ForgeItemRef) =>
+  refused(`Kunkodo could not confirm the write. Check ${item.url} to see whether it landed.`)
+
 const stepKey = ({ runId, stepId, iteration }: WorkflowStepOrigin) =>
   `workflow-write:${createHash("sha256")
     .update(JSON.stringify([runId, stepId, iteration]))
@@ -36,6 +46,7 @@ const make = Effect.gen(function* () {
   const pointers = yield* WorkflowWritePointers
   const http = yield* ForgeWriteHttp
   const managerId = ManagerId.make(yield* sessions.storeId)
+  const active = yield* FiberMap.make<WorkflowRunId, WorkflowWriteResult, WorkflowStepError>()
 
   const target = Effect.fn("WorkflowOutsideWrites.target")(
     function* (key: string, run: WorkflowRunContext, step: WriteStep) {
@@ -69,6 +80,11 @@ const make = Effect.gen(function* () {
     )
   )
 
+  // The durable worker repeats an unconfirmed Coordinator call. The
+  // provider write is already confirmed, including when the activity replays.
+  const recordPointer = (key: string) =>
+    pointers.awaitPointer(key).pipe(Effect.catchTag("ForgeWritePending", () => Effect.void))
+
   const applyWrite = (
     key: string,
     run: WorkflowRunContext,
@@ -80,7 +96,7 @@ const make = Effect.gen(function* () {
       const prior = yield* journal.get(idempotencyKey)
       if (prior?.phase === "recorded") return
       if (prior?.phase === "refused" || prior?.phase === "confirmed")
-        return yield* pointers.awaitPointer(idempotencyKey)
+        return yield* recordPointer(idempotencyKey)
       if (prior?.phase === "pending") {
         // Only a positive reading settles a mutation whose reply was lost.
         const confirmed = yield* verify(prior.pointer.entry.action).pipe(
@@ -103,24 +119,25 @@ const make = Effect.gen(function* () {
             link: { kind: item.kind, target: item.url, forge: item.forge }
           }
         }
-        const beforeSend = journal.begin(idempotencyKey, run, pointer, mutation.state)
-        const result = yield* mutation
-          .send(beforeSend)
+        const beforeSend = runs
+          .writable(run.runId)
           .pipe(
-            Effect.catchTag("ForgeWriteRefused", (failure) =>
-              Effect.andThen(journal.discard(idempotencyKey, run), Effect.fail(failure))
+            Effect.mapError((error) =>
+              error._tag === "StoreError" ? error : refused("This workflow run has stopped.")
             )
           )
-        if (result === "absent") {
-          yield* journal.discard(idempotencyKey, run)
-          return
-        }
+        const discard = journal.discard(idempotencyKey, run)
+        const result = yield* mutation.send({
+          beforeSend: Effect.andThen(
+            beforeSend,
+            journal.begin(idempotencyKey, run, pointer, mutation.state)
+          ),
+          afterRefusal: discard
+        })
+        if (result === "absent") return
       }
       yield* journal.advance(idempotencyKey, "confirmed").pipe(Effect.uninterruptible)
-      yield* pointers.awaitPointer(idempotencyKey).pipe(
-        // The durable pointer worker repeats an unconfirmed Coordinator call.
-        Effect.catchTag("ForgeWritePending", () => Effect.void)
-      )
+      yield* recordPointer(idempotencyKey)
     })
 
   const write = Effect.fn("WorkflowOutsideWrites.write")(
@@ -130,6 +147,7 @@ const make = Effect.gen(function* () {
       step: WriteStep,
       comment: string | undefined
     ) {
+      yield* runs.writable(run.runId)
       const key = stepKey(origin)
       const item = yield* target(key, run, step)
       const host = integrationKeyOfHost(new URL(item.url).host)?.host
@@ -146,8 +164,13 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const token = yield* tokens.find(host)
           if (token === undefined || token.provider !== item.forge.provider) {
-            if (yield* journal.needsConfirmation(key)) return yield* pending()
-            return yield* refused(`No ${item.forge.provider} write token is set for ${host}.`)
+            if ((yield* journal.pendingWrite(key)) !== undefined) return yield* pending()
+            const provider = item.forge.provider
+            return yield* refused(
+              Schema.is(KnownForgeProvider)(provider)
+                ? `No ${providerName[provider]} write token for ${host}.`
+                : `No write token for ${host}.`
+            )
           }
           if (token.provider === "jira")
             yield* writeJira(
@@ -175,12 +198,32 @@ const make = Effect.gen(function* () {
       // Waiting for confirmation is cancellable. Release the host between
       // readings so that uncertainty on one item does not block others.
       for (let delay = 1000; ; delay = Math.min(60_000, delay * 2)) {
-        const done = yield* attempt.pipe(
+        const prior = yield* journal.pendingWrite(key)
+        const deadline =
+          prior === undefined ? undefined : (prior.sentAt ?? createdAt) + confirmationTime
+        const remaining =
+          deadline === undefined ? undefined : deadline - (yield* Clock.currentTimeMillis)
+        if (remaining !== undefined && remaining <= 0) return yield* notConfirmed(item)
+        const bounded =
+          remaining === undefined
+            ? attempt
+            : attempt.pipe(
+                Effect.timeoutOrElse({
+                  duration: remaining,
+                  orElse: () => Effect.fail(notConfirmed(item))
+                })
+              )
+        const done = yield* bounded.pipe(
           Effect.as(true),
           Effect.catchTag("ForgeWritePending", () => Effect.succeed(false))
         )
         if (done) return { outcome: "done" } as const
-        yield* Effect.sleep(delay)
+        yield* runs.confirmWrite(origin)
+        const sent = yield* journal.pendingWrite(key)
+        const left =
+          (sent?.sentAt ?? createdAt) + confirmationTime - (yield* Clock.currentTimeMillis)
+        if (left <= 0) return yield* notConfirmed(item)
+        yield* Effect.sleep(Math.min(delay, left))
       }
     },
     Effect.catchTags({
@@ -199,10 +242,93 @@ const make = Effect.gen(function* () {
     })
   )
 
-  return OutsideWrites.of({ write })
+  const ownedWrite: OutsideWrites["Service"]["write"] = Effect.fn(
+    "WorkflowOutsideWrites.ownedWrite"
+  )(function* (run, origin, step, comment) {
+    const fiber = yield* FiberMap.run(active, run.runId, write(run, origin, step, comment), {
+      onlyIfMissing: true
+    })
+    return yield* Fiber.join(fiber).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))
+  })
+
+  const stop = Effect.fn("WorkflowOutsideWrites.stop")(function* (
+    runId: WorkflowRunId,
+    origin: WorkflowStepOrigin | null
+  ) {
+    yield* FiberMap.remove(active, runId)
+    if (origin === null) return
+    const key = stepKey(origin)
+    const sent = yield* journal.pendingWrite(key)
+    if (sent === undefined) return
+    const { idempotencyKey, entry } = sent.pointer
+    const { value, definition } = yield* runs.byId(runId)
+    const item = yield* journal.getTarget(key)
+    const step = definition.steps.find((candidate) => candidate.id === origin.stepId)
+    if (item === undefined || step?.type !== "write") {
+      yield* journal.advance(idempotencyKey, "refused")
+      return
+    }
+    const host = new URL(item.url).host
+    const marker = workflowCommentMarker(managerId, value.workflowId, origin)
+    let landed = false
+    const verifyOnly: ApplyWrite = Effect.fn("WorkflowOutsideWrites.verifyCancelled")(
+      function* (identity, verify) {
+        if (`${key}:${identity}` === idempotencyKey) landed = yield* verify(entry.action)
+      }
+    )
+    const read = http.serialized(
+      host,
+      Effect.gen(function* () {
+        const token = yield* tokens.find(host)
+        if (token === undefined || token.provider !== item.forge.provider) return
+        if (token.provider === "jira")
+          yield* writeJira(
+            jiraWriteApi(http, token),
+            item,
+            step,
+            undefined,
+            marker,
+            value.createdAt,
+            verifyOnly
+          )
+        else
+          yield* writeForge(
+            forgeWriteApi(http, token),
+            item,
+            step,
+            undefined,
+            marker,
+            value.createdAt,
+            verifyOnly
+          )
+      }),
+      false
+    )
+    yield* read.pipe(
+      Effect.catchTags({
+        ForgeWriteRefused: () => Effect.void,
+        ForgeWritePending: () => Effect.void
+      }),
+      Effect.timeoutOption(settlementTime)
+    )
+    // Keep the own-write receipt if the provider reveals the change later.
+    yield* journal.advance(idempotencyKey, landed ? "confirmed" : "refused")
+  })
+
+  return { write: ownedWrite, stop }
 })
 
-export const WorkflowOutsideWrites = Layer.effect(OutsideWrites, make).pipe(
-  Layer.provide(WorkflowWritePointers.layer),
-  Layer.provide(WorkflowWriteJournal.layer)
-)
+export class WorkflowWriteRuntime extends Context.Service<
+  WorkflowWriteRuntime,
+  Effect.Success<typeof make>
+>()("kunkodo/agent-manager/WorkflowWriteRuntime") {
+  static readonly layer = Layer.effect(this, make).pipe(
+    Layer.provide(WorkflowWritePointers.layer),
+    Layer.provide(WorkflowWriteJournal.layer)
+  )
+}
+
+export const WorkflowOutsideWrites = Layer.effect(
+  OutsideWrites,
+  Effect.map(WorkflowWriteRuntime, ({ write }) => OutsideWrites.of({ write }))
+).pipe(Layer.provideMerge(WorkflowWriteRuntime.layer))

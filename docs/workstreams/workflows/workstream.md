@@ -83,7 +83,7 @@ Recorded as the epic goes, for the operator's review at the end:
 
 - **Delivering outside writes** (0016): the write token file, Jira sites from
   the Coordinator, Jira's ADF marker, and how a write and its pointer settle
-  after a lost reply.
+  after a lost reply or cancellation.
 
 Settled with the operator during the epic:
 
@@ -143,9 +143,6 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   grows with runs.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
-- **An outside write cancelled while unconfirmed** (0016): reconcile that write
-  after cancellation if the provider later reveals it. A confirmed pointer
-  already has a delivery worker of its own.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
   a workflow's trigger and agent result. A replay of the same tool call records
   the id when the Coordinator confirms it.

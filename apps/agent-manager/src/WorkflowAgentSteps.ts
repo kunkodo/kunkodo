@@ -1,4 +1,5 @@
 import {
+  workflowMessageCut,
   type Prompt,
   SessionId,
   UserMessageId,
@@ -114,6 +115,7 @@ const make = Effect.gen(function* () {
 
       let messageIdOfLast: string | undefined
       let lastMessage = ""
+      let cut = false
       let ended: WorkflowAgentResult["ended"] = "failed"
       for (let after = dispatch; after < endedAt;) {
         const { updates } = yield* sessions.readUpdates(sessionId, {
@@ -128,8 +130,11 @@ const make = Effect.gen(function* () {
             if (messageIdOfLast !== update.messageId) {
               messageIdOfLast = update.messageId
               lastMessage = ""
+              cut = false
             }
-            lastMessage = (lastMessage + update.content.text).slice(0, maxLastMessage)
+            const available = maxLastMessage - lastMessage.length
+            if (update.content.text.length > available) cut = true
+            lastMessage += update.content.text.slice(0, available)
           }
           if (cursor === endedAt && update.sessionUpdate === "state_update")
             ended =
@@ -141,12 +146,13 @@ const make = Effect.gen(function* () {
         }
       }
       // Keep trimming and the truncation boundary deterministic across replays.
+      if (cut) lastMessage = lastMessage.slice(0, maxLastMessage - workflowMessageCut.length)
       lastMessage = lastMessage.trim().replace(/[\uD800-\uDFFF]/gu, "�")
       const decisions = yield* decisionsIn({ sessionId, turn })
       return Option.some<WorkflowAgentResult>({
         ended,
         decisions: decisions.map(({ id }) => id),
-        lastMessage
+        lastMessage: cut ? lastMessage + workflowMessageCut : lastMessage
       })
     },
     Effect.catchTags(storeFailures("WorkflowAgentSteps.readResult"))

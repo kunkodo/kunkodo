@@ -22,7 +22,8 @@ export const maxWorkflowSteps = 50
 /** The most UTF-16 code units in an agent step's prompt. */
 export const maxWorkflowPromptLength = 20_000
 /** Of a comment's own text: under Jira's limit of 32,767 with Kunkodo's footer. */
-export const maxWorkflowCommentLength = 30_000
+// Reserve room within 30,000 units for the longest marker and attribution.
+export const maxWorkflowCommentLength = 29_500
 /** Of a value an agent's last message is compared with. */
 export const maxWorkflowLiteralLength = 1000
 /** GitHub's and Gitea's limit on a label's name. */

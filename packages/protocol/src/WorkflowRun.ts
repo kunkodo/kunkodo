@@ -52,9 +52,17 @@ export const WorkflowStepResult = Schema.Union([
 ])
 export type WorkflowStepResult = typeof WorkflowStepResult.Type
 
-const runStates = ["starting", "running", "cancelling", "completed", "cancelled", "failed"] as const
+const runStates = [
+  "starting",
+  "running",
+  "confirming",
+  "cancelling",
+  "completed",
+  "cancelled",
+  "failed"
+] as const
 const stepKinds = ["agent", "write", "branch"] as const
-const stepStates = ["running", "completed", "cancelled", "failed"] as const
+const stepStates = ["running", "confirming", "completed", "cancelled", "failed"] as const
 
 export const WorkflowRunWrite = Schema.Struct({
   ...WorkflowRunContext.fields,
