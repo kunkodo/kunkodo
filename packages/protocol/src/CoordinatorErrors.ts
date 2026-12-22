@@ -213,8 +213,32 @@ export class EnablementDisabled extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("EnablementDisabled", { enablementId: EnablementId }) {}
 
-/** The enablement is another Agent Manager's. Nothing was written. */
-export class NotManagersEnablement extends Schema.TaggedError<
-  NotManagersEnablement,
+/**
+ * The enablement is another Agent Manager's, or of another workflow: it keeps
+ * both for good. Nothing was written.
+ */
+export class EnablementMismatch extends Schema.TaggedError<
+  EnablementMismatch,
   { readonly brand: unique symbol }
->()("NotManagersEnablement", { enablementId: EnablementId }) {}
+>()("EnablementMismatch", {
+  enablementId: EnablementId,
+  problem: Schema.Literals(["other_manager", "other_workflow"])
+}) {}
+
+/**
+ * The enablement moved meanwhile, or the call came late: `revision` is where
+ * it is now, 0 when the Coordinator has not seen it. Nothing was written.
+ */
+export class EnablementRevisionConflict extends Schema.TaggedError<
+  EnablementRevisionConflict,
+  { readonly brand: unique symbol }
+>()("EnablementRevisionConflict", { enablementId: EnablementId, revision: Schema.Natural }) {}
+
+/**
+ * A run's pointer says it did what cannot be done to the item, such as a Jira
+ * transition of a GitHub issue (workflows 0010). Nothing was written.
+ */
+export class WorkflowActionNotOnItem extends Schema.TaggedError<
+  WorkflowActionNotOnItem,
+  { readonly brand: unique symbol }
+>()("WorkflowActionNotOnItem", { action: Schema.String, url: Schema.String }) {}

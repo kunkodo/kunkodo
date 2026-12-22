@@ -442,11 +442,12 @@ describe("Coordinator RPC handlers", () => {
         const workstreamId = started.workstream.id
         const enablement = {
           managerId: ManagerId.make("0f".repeat(16)),
-          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001")
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+          workflowId: workflow.id
         }
         const followed = yield* manager.SubscribeWorkflow({
           ...enablement,
-          workflowId: workflow.id,
+          expectedRevision: 0,
           version: 1,
           workstreamId,
           idempotencyKey: "follow"
@@ -476,7 +477,8 @@ describe("Coordinator RPC handlers", () => {
           .pipe(Stream.take(1), Stream.runCollect)
         assert.strictEqual(pending?.cursor, dispute.cursor)
         const reported = yield* manager.ReportWorkflowEventDelivery({
-          ...enablement,
+          managerId: enablement.managerId,
+          enablementId: enablement.enablementId,
           eventId: pending!.record.id,
           outcome: { type: "delivered" },
           idempotencyKey: "report"
@@ -503,6 +505,7 @@ describe("Coordinator RPC handlers", () => {
         assert.deepStrictEqual(pointer.entry.author, { type: "workflow", name: "Answer" })
         const ended = yield* manager.EndWorkflowSubscription({
           ...enablement,
+          expectedRevision: followed.revision,
           reason: "workflow_disabled",
           idempotencyKey: "end"
         })

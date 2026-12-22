@@ -1,10 +1,14 @@
 import {
+  type AgentEventKind,
+  agentEventKinds,
   type Author,
   ChangeCursor,
   CheckerSubscriptionForbidden,
   type DeliveryOutcome,
   EnablementDisabled,
   type EnablementId,
+  EnablementMismatch,
+  EnablementRevisionConflict,
   EventDeliveryConflict,
   type EventEnvelope,
   type EventId,
@@ -20,7 +24,6 @@ import {
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   type ManagerId,
-  NotManagersEnablement,
   NotSessionWorkstream,
   SessionId,
   SessionClosed,
@@ -49,7 +52,7 @@ import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
-import { makeWorkflowRows } from "./WorkflowRows.ts"
+import { type Enablement, makeWorkflowRows } from "./WorkflowRows.ts"
 
 /** A subscription as written, and the cursor of its last change. */
 export const WrittenSubscription = Schema.Struct({
@@ -67,11 +70,35 @@ export const EndedSubscriptions = Schema.Struct({
 })
 export type EndedSubscriptions = typeof EndedSubscriptions.Type
 
+/** What an enablement follows, and its revision, after a change of it. */
+export const WrittenWorkflowSubscription = Schema.Struct({
+  subscription: Subscription,
+  revision: Schema.Natural,
+  cursor: ChangeCursor
+})
+export type WrittenWorkflowSubscription = typeof WrittenWorkflowSubscription.Type
+
 export const EndedWorkflowSubscription = Schema.Struct({
+  revision: Schema.Natural,
   subscription: Schema.NullOr(Subscription),
   cursor: Schema.NullOr(ChangeCursor)
 })
 export type EndedWorkflowSubscription = typeof EndedWorkflowSubscription.Type
+
+/** Who changes what an enablement follows, and the revision they last had. */
+interface EnablementChange {
+  readonly managerId: ManagerId
+  readonly enablementId: EnablementId
+  readonly workflowId: WorkflowId
+  readonly expectedRevision: number
+}
+
+type EnablementChangeError =
+  | EnablementDisabled
+  | EnablementMismatch
+  | EnablementRevisionConflict
+  | IdempotencyKeyReused
+  | StoreError
 
 /** A reading kept: the item's metadata, its new version, and the last change, if any. */
 const KeptReading = Schema.Struct({
@@ -154,40 +181,28 @@ export class EventStore extends Context.Service<
     /**
      * Has an enabled workflow follow the workstream, for the event kinds that
      * start the version in the library. The enablement's live subscription
-     * becomes the version's; one of another workstream ends as moved.
+     * becomes the version's; one of another workstream ends as moved. Only
+     * from the revision expected: a change that comes late changes nothing.
      */
     subscribeWorkflow(
       key: IdempotencyKey,
-      input: {
-        readonly managerId: ManagerId
-        readonly enablementId: EnablementId
-        readonly workflowId: WorkflowId
+      input: EnablementChange & {
         readonly version: number
         readonly workstreamId: WorkstreamId
         readonly createdBy: Author
       }
     ): Effect.Effect<
-      WrittenSubscription,
-      | EnablementDisabled
-      | NotManagersEnablement
-      | WorkflowFollowsNothing
-      | WorkflowNotFound
-      | WorkstreamNotFound
-      | IdempotencyKeyReused
-      | StoreError
+      WrittenWorkflowSubscription,
+      EnablementChangeError | WorkflowFollowsNothing | WorkflowNotFound | WorkstreamNotFound
     >
-    /** Ends what the enabled workflow follows; for good, when it was disabled. */
+    /**
+     * Ends what the enabled workflow follows, from the revision expected; for
+     * good, when it was disabled.
+     */
     endWorkflowSubscription(
       key: IdempotencyKey,
-      input: {
-        readonly managerId: ManagerId
-        readonly enablementId: EnablementId
-        readonly reason: WorkflowSubscriptionEndReason
-      }
-    ): Effect.Effect<
-      EndedWorkflowSubscription,
-      NotManagersEnablement | IdempotencyKeyReused | StoreError
-    >
+      input: EnablementChange & { readonly reason: WorkflowSubscriptionEndReason }
+    ): Effect.Effect<EndedWorkflowSubscription, EnablementChangeError>
     /** The Agent Manager's report of an event for the enabled workflow. */
     reportWorkflowDelivery(
       key: IdempotencyKey,
@@ -214,7 +229,7 @@ export class EventStore extends Context.Service<
      * Keeps a reading of a forge item as its next version, and records each
      * change from the reading kept before it as an event for the item's live
      * subscribers, and for the enabled workflows that follow a workstream it
-     * is linked or followed in, in one transaction (0008, workflows 0009). A reading based on another
+     * is linked in, in one transaction (0008, workflows 0009). A reading based on another
      * version is refused, and writes nothing, as is one at an address that
      * is no longer an item's, a Jira site's whose token was removed. The
      * cursor is the last change's, or null when nothing changed.
@@ -266,7 +281,7 @@ export class EventStore extends Context.Service<
       const jiraSites = yield* JiraSites
       const { keyed, unkeyed } = makeWrites("EventStore", sql, feed)
       const rows = makeEventRows(sql, makeAppendChange(sql), ids)
-      const { requireVersion } = makeWorkflowRows(sql)
+      const { requireVersion, findEnablement, saveEnablement } = makeWorkflowRows(sql)
 
       const findAttachment = SqlSchema.findOneOption({
         Request: SessionId,
@@ -386,25 +401,38 @@ export class EventStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.EndSessionSubscriptions")))
 
-      // The live subscription of an enablement, which must be the manager's.
-      const findEnabled = Effect.fnUntraced(function* (
-        managerId: ManagerId,
-        enablementId: EnablementId
-      ) {
-        const live = yield* rows.findLiveOfEnablement(enablementId)
-        const subscriber = live?.subscription.subscriber
-        if (subscriber?.type === "workflow" && subscriber.managerId !== managerId) {
-          return yield* new NotManagersEnablement({ enablementId })
+      // The enablement a change is for, as it is before the change: a new one
+      // if the Coordinator has not seen it. The caller applies the change in
+      // this transaction, from the revision the Agent Manager expected.
+      const requireEnablement = Effect.fnUntraced(function* (change: EnablementChange) {
+        const { managerId, enablementId, workflowId, expectedRevision } = change
+        const found = yield* findEnablement(enablementId)
+        const enablement: Enablement = Option.getOrElse(found, () => ({
+          enablementId,
+          managerId,
+          workflowId,
+          revision: 0,
+          kinds: [],
+          disabledAt: null
+        }))
+        if (enablement.managerId !== managerId) {
+          return yield* new EnablementMismatch({ enablementId, problem: "other_manager" })
         }
-        return live
+        if (enablement.workflowId !== workflowId) {
+          return yield* new EnablementMismatch({ enablementId, problem: "other_workflow" })
+        }
+        if (enablement.disabledAt === null && enablement.revision !== expectedRevision) {
+          return yield* new EnablementRevisionConflict({
+            enablementId,
+            revision: enablement.revision
+          })
+        }
+        return enablement
       })
 
       const subscribeWorkflow = (
         key: IdempotencyKey,
-        input: {
-          readonly managerId: ManagerId
-          readonly enablementId: EnablementId
-          readonly workflowId: WorkflowId
+        input: EnablementChange & {
           readonly version: number
           readonly workstreamId: WorkstreamId
           readonly createdBy: Author
@@ -412,14 +440,14 @@ export class EventStore extends Context.Service<
       ) =>
         keyed(
           "SubscribeWorkflow",
-          WrittenSubscription,
+          WrittenWorkflowSubscription,
           { scope: { enablement: input.enablementId }, key },
           Effect.gen(function* () {
             const { managerId, enablementId, workflowId, version, workstreamId } = input
-            if (yield* rows.isDisabled(enablementId)) {
+            const enablement = yield* requireEnablement(input)
+            if (enablement.disabledAt !== null) {
               return yield* new EnablementDisabled({ enablementId })
             }
-            const live = yield* findEnabled(managerId, enablementId)
             // The kinds are the version's own, never the caller's.
             const { body } = yield* requireVersion(workflowId, version)
             const trigger = body.type === "data" ? body.definition.trigger : undefined
@@ -429,6 +457,31 @@ export class EventStore extends Context.Service<
             if (Option.isNone(yield* findWorkstream(workstreamId))) {
               return yield* new WorkstreamNotFound({ workstreamId })
             }
+            const live = yield* rows.findLiveOfEnablement(enablementId)
+            const { subscriber: before, target: followed } = live?.subscription ?? {}
+            const stays = followed?.type === "workstream" && followed.workstreamId === workstreamId
+            if (
+              live !== undefined &&
+              stays &&
+              before?.type === "workflow" &&
+              before.version === version
+            ) {
+              return { ...live, revision: enablement.revision }
+            }
+            const now = yield* Clock.currentTimeMillis
+            const revision = enablement.revision + 1
+            // A kind it goes on following is followed since it was; any other,
+            // and every kind in another workstream, since now.
+            const since = new Map(
+              stays ? enablement.kinds.map((known) => [known.kind, known.since]) : []
+            )
+            yield* saveEnablement({
+              ...enablement,
+              revision,
+              kinds: agentEventKinds
+                .filter((kind) => trigger.kinds.includes(kind))
+                .map((kind) => ({ kind, since: since.get(kind) ?? now }))
+            })
             const subscriber = {
               type: "workflow",
               managerId,
@@ -437,50 +490,46 @@ export class EventStore extends Context.Service<
               version
             } as const
             const target = { type: "workstream", workstreamId, kinds: trigger.kinds } as const
-            const now = yield* Clock.currentTimeMillis
-            if (live !== undefined) {
-              const { subscription } = live
-              const same =
-                subscription.target.type === "workstream" &&
-                subscription.target.workstreamId === workstreamId
-              if (same) {
-                const { subscriber: before } = subscription
-                return before.type === "workflow" &&
-                  before.workflowId === workflowId &&
-                  before.version === version
-                  ? live
-                  : yield* rows.moveToVersion(live, subscriber, target, now)
-              }
-              yield* rows.end(live, "workflow_moved", now)
+            if (live !== undefined && stays) {
+              return { ...(yield* rows.moveToVersion(live, subscriber, target, now)), revision }
             }
-            return yield* rows.follow(subscriber, target, input.createdBy, now)
+            if (live !== undefined) yield* rows.end(live, "workflow_moved", now)
+            return {
+              ...(yield* rows.follow(subscriber, target, input.createdBy, now)),
+              revision
+            }
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.SubscribeWorkflow")))
 
       const endWorkflowSubscription = (
         key: IdempotencyKey,
-        {
-          managerId,
-          enablementId,
-          reason
-        }: {
-          readonly managerId: ManagerId
-          readonly enablementId: EnablementId
-          readonly reason: WorkflowSubscriptionEndReason
-        }
+        input: EnablementChange & { readonly reason: WorkflowSubscriptionEndReason }
       ) =>
         keyed(
           "EndWorkflowSubscription",
           EndedWorkflowSubscription,
-          { scope: { enablement: enablementId }, key },
+          { scope: { enablement: input.enablementId }, key },
           Effect.gen(function* () {
-            const live = yield* findEnabled(managerId, enablementId)
+            const { enablementId, reason } = input
+            const enablement = yield* requireEnablement(input)
+            if (enablement.disabledAt !== null) {
+              if (reason !== "workflow_disabled") {
+                return yield* new EnablementDisabled({ enablementId })
+              }
+              return { revision: enablement.revision, subscription: null, cursor: null }
+            }
             const now = yield* Clock.currentTimeMillis
-            // Kept, so that a call to follow that comes late follows nothing.
-            if (reason === "workflow_disabled") yield* rows.recordDisabled(enablementId, now)
+            const revision = enablement.revision + 1
+            yield* saveEnablement({
+              ...enablement,
+              revision,
+              kinds: [],
+              disabledAt: reason === "workflow_disabled" ? now : null
+            })
+            const live = yield* rows.findLiveOfEnablement(enablementId)
             return live === undefined
-              ? { subscription: null, cursor: null }
-              : yield* rows.end(live, reason, now)
+              ? { revision, subscription: null, cursor: null }
+              : { revision, ...(yield* rows.end(live, reason, now)) }
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.EndWorkflowSubscription")))
 
@@ -665,6 +714,24 @@ export class EventStore extends Context.Service<
         return changes
       })
 
+      // Since when an enabled workflow's live subscription follows the kind.
+      // Both are written together, so one without the other is a bug.
+      const followedSince = Effect.fnUntraced(function* (
+        { subscriber }: Subscription,
+        kind: AgentEventKind
+      ) {
+        const found =
+          subscriber.type === "workflow"
+            ? yield* findEnablement(subscriber.enablementId)
+            : Option.none<Enablement>()
+        const known = Option.isSome(found)
+          ? found.value.kinds.find((followed) => followed.kind === kind)
+          : undefined
+        return known === undefined
+          ? yield* Effect.die(new Error("An enablement does not keep what it follows"))
+          : known.since
+      })
+
       const refreshForgeItem = (input: ForgeReading) =>
         unkeyed(
           "refreshForgeItem",
@@ -699,30 +766,26 @@ export class EventStore extends Context.Service<
               return { metadata: kept.metadata, version: kept.version, cursor }
             }
             const followers = yield* rows.findLiveOfItem(item.url)
-            // Where the item is linked or followed, and since when.
             const places = yield* rows.findLinkingWorkstreams(item.url)
-            for (const { subscription } of followers) {
-              const { target, createdAt } = subscription
-              if (target.type !== "forge_item") continue
-              const since = places.get(target.workstreamId) ?? createdAt
-              places.set(target.workstreamId, Math.min(since, createdAt))
-            }
             for (const { change, madeAt } of changes) {
               const told = followers.map(({ subscription }) => ({
                 subscription,
                 since: subscription.createdAt
               }))
-              for (const [workstreamId, linked] of places) {
+              // A workflow hears of a comment made since the item is linked
+              // where it follows and since it follows comments, both with no
+              // break: the later of the two (workflows 0009).
+              for (const { workstreamId, since } of places) {
                 for (const row of yield* rows.findWorkflowsFollowing(workstreamId, change.type)) {
                   const { subscription } = row
-                  told.push({ subscription, since: Math.max(subscription.createdAt, linked) })
+                  const followed = yield* followedSince(subscription, change.type)
+                  told.push({ subscription, since: Math.max(followed, since) })
                 }
               }
               for (const { subscription, since } of told) {
                 const { id: subscriptionId, subscriber, target } = subscription
                 if (subscriber.type === "unknown" || target.type === "unknown") continue
-                // A comment made before the subscription began, or before the
-                // item was the workstream's, is not its news.
+                // A comment made before that is not its news.
                 if (madeAt !== undefined && madeAt < since) continue
                 const event: ForgeEvent = { ...change, workstreamId: target.workstreamId }
                 const recorded = yield* rows.recordEvent({ subscriber, subscriptionId, event }, now)

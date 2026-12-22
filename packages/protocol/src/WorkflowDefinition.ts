@@ -1,5 +1,5 @@
 import { Effect, Schema, SchemaIssue } from "effect"
-import { agentEventKinds } from "./AgentEvent.ts"
+import { type AgentEventKind, agentEventKinds } from "./AgentEvent.ts"
 import { openEnum, unknownType } from "./Extensible.ts"
 import { ForgeStatusName } from "./Forge.ts"
 import {
@@ -284,7 +284,11 @@ interface Arrival {
   readonly sessions: ReadonlySet<"claude" | "codex" | "none">
 }
 
-/** `Arrival` at each step, from the first one on, over every branch. */
+/**
+ * `Arrival` at each step, from the first one on, taking every branch both
+ * ways. Conservative: that two branches test the same result, and so go the
+ * same way, is not seen (0008).
+ */
 const arrivals = (
   steps: ReadonlyArray<WorkflowStepInput>,
   indexOf: ReadonlyMap<string, number>
@@ -318,6 +322,25 @@ const arrivals = (
   return at
 }
 
+type WriteAction = Extract<WorkflowStepInput, { readonly type: "write" }>["action"]["type"]
+type ItemKind = "pull-request" | "issue" | "commit" | "jira-issue"
+
+/** What each kind of event at a forge can be about. */
+const eventItems: Partial<Record<AgentEventKind, ReadonlyArray<ItemKind>>> = {
+  forge_state_changed: ["pull-request", "issue", "jira-issue"],
+  forge_comment_added: ["pull-request", "issue", "commit", "jira-issue"],
+  forge_commits_pushed: ["pull-request"],
+  forge_checks_changed: ["pull-request", "commit"]
+}
+
+/** What each write can be made to (0005). */
+const actionItems: Record<WriteAction, ReadonlyArray<ItemKind>> = {
+  comment: ["pull-request", "issue", "jira-issue"],
+  labels: ["pull-request", "issue"],
+  state: ["pull-request", "issue"],
+  jira_transition: ["jira-issue"]
+}
+
 const writeProblem = (
   { target, action }: Extract<WorkflowStepInput, { readonly type: "write" }>,
   trigger: WorkflowDefinitionInput["trigger"],
@@ -327,9 +350,12 @@ const writeProblem = (
     if (trigger.type !== "event")
       return "writes to the item the trigger is about, but only an event trigger has one. Give the item's address instead"
     const about = trigger.kinds.filter((kind) => !kind.startsWith("forge_"))
-    return about.length === 0
+    if (about.length > 0)
+      return `writes to the item the trigger is about, but ${about.join(" and ")} events are about a decision, not an item. Give the item's address instead, or trigger on forge events only`
+    const takes = actionItems[action.type]
+    return trigger.kinds.some((kind) => eventItems[kind]?.some((item) => takes.includes(item)))
       ? undefined
-      : `writes to the item the trigger is about, but ${about.join(" and ")} events are about a decision, not an item. Give the item's address instead, or trigger on forge events only`
+      : `makes a ${action.type} write to the item the trigger is about, but ${trigger.kinds.join(" and ")} events are never about an item that takes one`
   }
   const item = recogniseForgeItem(target.url, sites)
   if (item === undefined || item.kind === "commit")
@@ -340,6 +366,9 @@ const writeProblem = (
     return "changes the labels or the state of a Jira issue. Use jira_transition for a Jira issue's status; its labels cannot be changed"
   return undefined
 }
+
+// So that an agent whose branches rule a path out knows why it is refused.
+const bothWays = " (each branch is taken to go either way)"
 
 /** What is wrong between the parts of a definition whose shape is right. */
 const relationProblems = (
@@ -364,14 +393,16 @@ const relationProblems = (
         ? `names the step "${id}", which is not in the workflow`
         : ran.has(id)
           ? undefined
-          : `needs the result of "${id}", but a run can reach it without having run "${id}"`
+          : `needs the result of "${id}", but a run can reach it without having run "${id}"${bothWays}`
     if (step.type === "agent" && step.session === "continue") {
       const others = [...sessions].filter((session) => session !== step.agent)
       if (others.includes("none"))
-        problem("continues the run's session, but a run can reach it with no agent step before it")
+        problem(
+          `continues the run's session, but a run can reach it with no agent step before it${bothWays}`
+        )
       else if (others.length > 0)
         problem(
-          `continues the run's session as ${step.agent}, but a run can reach it with a session of ${others[0]}`
+          `continues the run's session as ${step.agent}, but a run can reach it with a session of ${others[0]}${bothWays}`
         )
     }
     if (step.type === "write") {

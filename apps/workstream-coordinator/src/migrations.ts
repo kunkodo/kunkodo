@@ -2,7 +2,7 @@ import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import { linkedItemUrls, workstreamItemUrls } from "./EventRows.ts"
+import { itemUrlsOf, linkedItemUrls } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -373,12 +373,18 @@ export const migrationSteps = {
           `
         })
     })
-    // The enablements the Agent Manager said were disabled: they follow
-    // nothing again. One the Coordinator never saw may be among them.
+    // What is kept of each enablement for good, a disabled one included
+    // (`Enablement`): `revision` counts the changes of what it follows, so
+    // that one that comes late is refused, and `kinds_json` says since when it
+    // follows each kind.
     yield* sql`
-      CREATE TABLE disabled_enablements (
+      CREATE TABLE workflow_enablements (
         enablement_id TEXT PRIMARY KEY NOT NULL,
-        disabled_at BIGINT NOT NULL
+        manager_id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        revision BIGINT NOT NULL,
+        kinds_json TEXT NOT NULL,
+        disabled_at BIGINT
       )
     `
     // An event is for a subscriber, `session:<id>` or `workflow:<enablement
@@ -407,44 +413,66 @@ export const migrationSteps = {
     yield* sql`DROP TABLE events`
     yield* sql`ALTER TABLE subscriber_events RENAME TO events`
     yield* sql`CREATE INDEX events_subscriber ON events (subscriber_key, created_cursor)`
-    // Which workstreams link an item: read for each item that changed.
     yield* sql`CREATE INDEX linked_items_url ON linked_items (url)`
-    // The forge items a workstream links itself, and since when: an enabled
-    // workflow that follows it hears of them too. Filled in for the
-    // workstreams before it, whose links are as old as their last edit.
+    // The forge items a workstream links itself.
     yield* sql`
       CREATE TABLE workstream_links (
         workstream_id TEXT NOT NULL REFERENCES workstreams (id),
         url TEXT NOT NULL,
-        linked_at BIGINT NOT NULL,
         PRIMARY KEY (workstream_id, url)
       )
     `
-    yield* sql`CREATE INDEX workstream_links_url ON workstream_links (url)`
-    yield* keepWorkstreamLinks
+    // The items linked in a workstream now, by itself or by a decision that is
+    // not superseded, and since when with no break: what an enabled workflow
+    // that follows the workstream hears of.
+    yield* sql`
+      CREATE TABLE workstream_items (
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        url TEXT NOT NULL,
+        linked_since BIGINT NOT NULL,
+        PRIMARY KEY (workstream_id, url)
+      )
+    `
+    yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
+    yield* keepLinkedNow
   })
 }
 
-/** What each workstream links now, but for links that cannot be read. */
-const keepWorkstreamLinks = Effect.gen(function* () {
+/**
+ * What each workstream links as the migration runs, but for links that cannot
+ * be read. Since now: no workflow was enabled before, so since when before
+ * that changes nothing.
+ */
+const keepLinkedNow = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const now = yield* Clock.currentTimeMillis
   const rows = yield* SqlSchema.findAll({
     Request: Schema.Void,
-    Result: Schema.Struct({ id: Schema.String, updatedAt: Schema.Int, json: Schema.String }),
-    execute: () =>
-      sql`SELECT id, updated_at AS "updatedAt", links_json AS json FROM workstreams ORDER BY id`
+    Result: Schema.Struct({ id: Schema.String, json: Schema.String }),
+    execute: () => sql`SELECT id, links_json AS json FROM workstreams ORDER BY id`
   })(undefined)
   const readLinks = Schema.decodeUnknownOption(Schema.fromJsonString(Links))
-  for (const { id, updatedAt, json } of rows) {
+  for (const { id, json } of rows) {
     const links = readLinks(json)
     if (Option.isNone(links)) continue
-    for (const url of workstreamItemUrls(links.value)) {
-      yield* sql`
-        INSERT INTO workstream_links (workstream_id, url, linked_at)
-        VALUES (${id}, ${url}, ${updatedAt})
-      `
+    for (const url of itemUrlsOf(links.value)) {
+      yield* sql`INSERT INTO workstream_links (workstream_id, url) VALUES (${id}, ${url})`
     }
   }
+  yield* sql`
+    INSERT INTO workstream_items (workstream_id, url, linked_since)
+    SELECT linked.workstream_id, linked.url, CAST(${now} AS BIGINT) FROM (
+      SELECT workstream_id, url FROM workstream_links
+      UNION
+      SELECT entries.workstream_id, items.url FROM linked_items AS items
+      JOIN entries ON entries.id = items.entry_id
+      WHERE entries.kind = 'decision'
+        AND NOT EXISTS (
+          SELECT 1 FROM superseded_decisions AS superseded
+          WHERE superseded.decision_id = items.entry_id
+        )
+    ) AS linked
+  `
 })
 
 /**

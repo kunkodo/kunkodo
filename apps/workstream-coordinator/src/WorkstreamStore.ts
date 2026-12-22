@@ -41,6 +41,7 @@ import {
   ForgeItemNotRecognised,
   type JiraSites as JiraSitesSet,
   recogniseLinksAt,
+  WorkflowActionNotOnItem,
   type WorkflowId,
   type WorkflowNotFound,
   type WorkflowPointerBody,
@@ -319,6 +320,7 @@ export class WorkstreamStore extends Context.Service<
     ): Effect.Effect<
       WrittenEntry,
       | ForgeItemNotRecognised
+      | WorkflowActionNotOnItem
       | WorkflowNotFound
       | WorkstreamNotFound
       | IdempotencyKeyReused
@@ -651,7 +653,7 @@ export class WorkstreamStore extends Context.Service<
           updatedAt: now
         }
         yield* insertWorkstream(workstream)
-        yield* events.keepWorkstreamLinks(workstream, sites, now)
+        yield* events.keepWorkstreamLinks(workstream, now)
         const { cursor } = yield* logWorkstream(workstream, now)
         return { workstream, cursor }
       })
@@ -822,7 +824,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
-        yield* events.keepLinks(stored.id, stored.body, sites)
+        yield* events.keepLinks(stored)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -911,7 +913,7 @@ export class WorkstreamStore extends Context.Service<
               updatedAt: now
             }
             yield* updateWorkstreamRow(workstream)
-            if (edit.links !== undefined) yield* events.keepWorkstreamLinks(workstream, sites, now)
+            if (edit.links !== undefined) yield* events.keepWorkstreamLinks(workstream, now)
             const { cursor } = yield* logWorkstream(workstream, now)
             return { workstream, cursor }
           })
@@ -1258,6 +1260,15 @@ export class WorkstreamStore extends Context.Service<
             )
             const sites = yield* jiraSites.current
             const recognised = yield* recogniseItem(link, sites)
+            // A comment is made on any of them; a transition only at a Jira
+            // site, and labels and a state are only a forge's (0005).
+            const jira = recognised.item.forge.provider === "jira"
+            if (action.type !== "commented" && (action.type === "transitioned") !== jira) {
+              return yield* new WorkflowActionNotOnItem({
+                action: action.type,
+                url: recognised.item.url
+              })
+            }
             // It names no decision, and nobody follows its item for it.
             return yield* appendEntry(
               {

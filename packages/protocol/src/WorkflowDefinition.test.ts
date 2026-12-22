@@ -182,7 +182,7 @@ describe("A workflow's definition", () => {
           )
         ),
         [
-          'Step "b1" needs the result of "later", but a run can reach it without having run "later"',
+          'Step "b1" needs the result of "later", but a run can reach it without having run "later" (each branch is taken to go either way)',
           'Step "b2" names the step "nothing", which is not in the workflow',
           'Step "b3" tests "b1", a branch, which has no result',
           'Step "b4" tests "decisions" of "a". Its result has: ended, lastMessage',
@@ -207,7 +207,9 @@ describe("A workflow's definition", () => {
             comment("reply", { fromStep: "b" })
           )
         ),
-        ['Step "reply" needs the result of "b", but a run can reach it without having run "b"']
+        [
+          'Step "reply" needs the result of "b", but a run can reach it without having run "b" (each branch is taken to go either way)'
+        ]
       )
       // A loop back does not make a later step's result an earlier one's.
       assert.deepStrictEqual(
@@ -219,7 +221,9 @@ describe("A workflow's definition", () => {
             branch("again", "b", "reply", { cap: 2 })
           )
         ),
-        ['Step "reply" needs the result of "b", but a run can reach it without having run "b"']
+        [
+          'Step "reply" needs the result of "b", but a run can reach it without having run "b" (each branch is taken to go either way)'
+        ]
       )
       assert.deepStrictEqual(
         yield* problemsOf(manual(comment("w"), comment("reply", { fromStep: "w" }))),
@@ -228,11 +232,34 @@ describe("A workflow's definition", () => {
     })
   )
 
+  // Both branches go the same way, so "b" has always run by "reply": not seen
+  // (workflows 0008), and the refusal says why.
+  it.effect("takes each branch to go either way, also one that repeats another's test", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* problemsOf(
+          manual(
+            agent("a"),
+            branch("skip-b", "a", "after"),
+            agent("b"),
+            comment("after"),
+            branch("skip-reply", "a", "last"),
+            comment("reply", { fromStep: "b" }),
+            comment("last")
+          )
+        ),
+        [
+          'Step "reply" needs the result of "b", but a run can reach it without having run "b" (each branch is taken to go either way)'
+        ]
+      )
+    })
+  )
+
   it.effect("continues only a session that is there and that agent's, whichever way", () =>
     Effect.gen(function* () {
       const go = { session: "continue" }
       assert.deepStrictEqual(yield* problemsOf(manual(agent("a", go))), [
-        'Step "a" continues the run\'s session, but a run can reach it with no agent step before it'
+        'Step "a" continues the run\'s session, but a run can reach it with no agent step before it (each branch is taken to go either way)'
       ])
       // Codex's session, when the branch is not taken.
       assert.deepStrictEqual(
@@ -245,7 +272,7 @@ describe("A workflow's definition", () => {
           )
         ),
         [
-          'Step "c" continues the run\'s session as claude, but a run can reach it with a session of codex'
+          'Step "c" continues the run\'s session as claude, but a run can reach it with a session of codex (each branch is taken to go either way)'
         ]
       )
       // The loop back brings Codex's session to a step that Claude's reached first.
@@ -259,7 +286,7 @@ describe("A workflow's definition", () => {
           )
         ),
         [
-          'Step "b" continues the run\'s session as claude, but a run can reach it with a session of codex'
+          'Step "b" continues the run\'s session as claude, but a run can reach it with a session of codex (each branch is taken to go either way)'
         ]
       )
     })
@@ -280,9 +307,22 @@ describe("A workflow's definition", () => {
           'Step "w" writes to the item the trigger is about, but decision_disputed events are about a decision, not an item. Give the item\'s address instead, or trigger on forge events only'
         ]
       )
+      // A push is only ever to a pull request; a state change can be a Jira issue's.
+      const move = { type: "jira_transition", status: "Done" }
+      assert.deepStrictEqual(
+        yield* problemsOf(
+          onEvents(["forge_commits_pushed", "forge_checks_changed"], write("w", move, item))
+        ),
+        [
+          'Step "w" makes a jira_transition write to the item the trigger is about, but forge_commits_pushed and forge_checks_changed events are never about an item that takes one'
+        ]
+      )
+      yield* readWorkflowDefinition(
+        onEvents(["forge_commits_pushed", "forge_state_changed"], write("w", move, item))
+      )
+      yield* readWorkflowDefinition(onEvents(["forge_checks_changed"], write("w", text, item)))
       const noItem =
         "writes to an address that is not a pull request's or an issue's at GitHub, a Gitea or a Jira site the engineer added"
-      const move = { type: "jira_transition", status: "Done" }
       const site = "https://jira.acme.example/browse/OPS-4"
       assert.deepStrictEqual(
         yield* problemsOf(

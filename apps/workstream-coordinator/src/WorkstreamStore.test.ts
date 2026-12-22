@@ -1167,6 +1167,68 @@ for (const [name, client] of dialects) {
           })
         })
     )
+
+    it.effect("takes a run's pointer only for what is done to such an item", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const library = yield* WorkflowStore
+        const sites = yield* JiraSites
+        yield* sites.publish(["jira.acme.example"])
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+        const { workflow } = yield* library.writeVersion(newKey(), {
+          session: { id: newSessionId(), turn: 1 },
+          agent: "Codex",
+          definition: workflowDefinition("Move it")
+        })
+        const write = (action: WorkflowPointerInput["action"], target: string) =>
+          store.writeWorkflowPointer(newKey(), {
+            enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+            workflowId: workflow.id,
+            version: 1,
+            workstreamId: workstream.id,
+            body: {
+              run: {
+                managerId: ManagerId.make("manager"),
+                runId: WorkflowRunId.make("run"),
+                stepId: "write",
+                iteration: 0
+              },
+              action,
+              link: { kind: "issue", target }
+            }
+          })
+        const forge = "https://github.com/a/b/issues/1"
+        // Known as a Jira site only from the engineer's token.
+        const jira = "https://jira.acme.example/browse/OPS-4"
+        const commented = { type: "commented" } as const
+        const closed = { type: "closed" } as const
+        const reopened = { type: "reopened" } as const
+        const transitioned = { type: "transitioned", status: "Done" } as const
+        const labels = { type: "labels_changed", added: ["x"], removed: [] } as const
+        const fits = [
+          [commented, forge],
+          [commented, jira],
+          [transitioned, jira],
+          [labels, forge],
+          [closed, forge],
+          [reopened, forge]
+        ] as const
+        for (const [action, target] of fits) yield* write(action, target)
+        for (const [action, url] of [
+          [transitioned, forge],
+          [labels, jira],
+          [closed, jira],
+          [reopened, jira]
+        ] as const) {
+          assert.deepInclude(yield* Effect.flip(write(action, url)), {
+            _tag: "WorkflowActionNotOnItem",
+            action: action.type,
+            url
+          })
+        }
+        assert.lengthOf(yield* store.listEntries(workstream.id), fits.length)
+      })
+    )
   })
 }
 

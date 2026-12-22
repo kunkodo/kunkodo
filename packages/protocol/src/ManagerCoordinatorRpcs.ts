@@ -7,11 +7,12 @@ import {
   CheckerWriteForbidden,
   EventDeliveryConflict,
   EnablementDisabled,
+  EnablementMismatch,
+  EnablementRevisionConflict,
   EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
-  NotManagersEnablement,
   NotSessionTurn,
   NotSessionWorkstream,
   SessionAlreadyAttached,
@@ -19,6 +20,7 @@ import {
   SessionNotChecker,
   SubscriptionNotFound,
   TurnEvidenceExists,
+  WorkflowActionNotOnItem,
   WorkflowFollowsNothing,
   WorkflowNameTaken,
   WorkflowNotFound,
@@ -105,6 +107,23 @@ const enablementFields = {
   enablementId: EnablementId,
   idempotencyKey: CoordinatorIdempotencyKey
 }
+// A change of what an enablement follows. The Coordinator counts them: each
+// one applied answers with the enablement's new `revision`, and takes the one
+// the Agent Manager last had, 0 before the first. One that comes late, after
+// another, is refused with `EnablementRevisionConflict` and changes nothing
+// (workflows 0009). A lost answer is asked for again with the same key.
+const enablementChangeFields = {
+  ...enablementFields,
+  workflowId: WorkflowId,
+  expectedRevision: Schema.Natural
+}
+const enablementErrors = [
+  EnablementDisabled,
+  EnablementMismatch,
+  EnablementRevisionConflict,
+  IdempotencyKeyReused,
+  StoreError
+] as const
 const sessionWriteFields = {
   session: EntrySessionStamp,
   agent: AgentName,
@@ -404,36 +423,38 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // library (workflows 0004). An enablement follows one workstream: called
   // again for another version, its live subscription becomes that version's;
   // for another workstream, it ends as `workflow_moved` and a new one is made.
-  // For what it follows already, it answers with that subscription and its
-  // last cursor.
+  // For what it follows already, it answers with that subscription, its last
+  // cursor and the revision as it is. An enablement keeps its Agent Manager
+  // and its workflow for good.
   Rpc.make("SubscribeWorkflow", {
     payload: {
-      ...enablementFields,
-      workflowId: WorkflowId,
+      ...enablementChangeFields,
       version: WorkflowVersionNumber,
       workstreamId: WorkstreamId
     },
-    success: Schema.Struct({ subscription: Subscription, ...Logged }),
+    success: Schema.Struct({
+      subscription: Subscription,
+      revision: Schema.Natural,
+      ...Logged
+    }),
     error: Schema.Union([
-      EnablementDisabled,
-      NotManagersEnablement,
+      ...enablementErrors,
       WorkflowFollowsNothing,
       WorkflowNotFound,
-      WorkstreamNotFound,
-      IdempotencyKeyReused,
-      StoreError
+      WorkstreamNotFound
     ])
   }),
   // Ends the enablement's live subscription and answers with it, or null when
   // it has none. A disabled enablement follows nothing again, one the
-  // Coordinator has not seen included.
+  // Coordinator has not seen included; disabling it again answers as it is.
   Rpc.make("EndWorkflowSubscription", {
-    payload: { ...enablementFields, reason: WorkflowSubscriptionEndReason },
+    payload: { ...enablementChangeFields, reason: WorkflowSubscriptionEndReason },
     success: Schema.Struct({
+      revision: Schema.Natural,
       subscription: Schema.NullOr(Subscription),
       cursor: Schema.NullOr(ChangeCursor)
     }),
-    error: Schema.Union([NotManagersEnablement, IdempotencyKeyReused, StoreError])
+    error: Schema.Union(enablementErrors)
   }),
   // What became of an event for the enabled workflow: a run was durably
   // started, or none was and why. As `ReportEventDelivery` otherwise.
@@ -445,7 +466,8 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // What a run of the enabled workflow wrote outside (workflows 0005), as an
   // entry of the workstream the run is for, authored as the workflow. The
   // enablement may have been disabled meanwhile, or follow nothing: the write
-  // was made all the same.
+  // was made all the same. What was done must be something that is done to
+  // such an item (`WorkflowActionNotOnItem`).
   Rpc.make("WriteWorkflowPointer", {
     payload: {
       enablementId: EnablementId,
@@ -458,6 +480,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Written,
     error: Schema.Union([
       ForgeItemNotRecognised,
+      WorkflowActionNotOnItem,
       WorkflowNotFound,
       WorkstreamNotFound,
       IdempotencyKeyReused,

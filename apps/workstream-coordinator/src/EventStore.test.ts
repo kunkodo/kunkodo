@@ -181,8 +181,11 @@ const enableOn = Effect.fnUntraced(function* (
     workstreamId,
     createdBy: engineer
   }
-  const { subscription } = yield* events.subscribeWorkflow(key(), enablement)
-  return { ...enablement, subscription }
+  const { subscription, revision } = yield* events.subscribeWorkflow(key(), {
+    ...enablement,
+    expectedRevision: 0
+  })
+  return { ...enablement, expectedRevision: revision, subscription }
 })
 
 /** The events recorded for enabled workflows after a cursor: who for, and what. */
@@ -1526,24 +1529,24 @@ for (const [name, client] of dialects) {
           onEvents("forge_state_changed"),
           { type: "manual" }
         )
-        const enablement = { managerId, enablementId: newEnablement() }
-        const follow = (version: number, workstream = workstreamId, manager = managerId) =>
+        const enablement = { managerId, enablementId: newEnablement(), workflowId }
+        const follow = (version: number, expectedRevision: number, workstream = workstreamId) =>
           events.subscribeWorkflow(key(), {
             ...enablement,
-            managerId: manager,
-            workflowId,
+            expectedRevision,
             version,
             workstreamId: workstream,
             createdBy: engineer
           })
         yield* TestClock.adjust(5)
         const head = yield* headOfLog
-        const first = yield* follow(1)
+        const first = yield* follow(1, 0)
         assert.deepStrictEqual(first, {
           cursor: head + 1,
+          revision: 1,
           subscription: {
             id: first.subscription.id,
-            subscriber: { type: "workflow", ...enablement, workflowId, version: 1 },
+            subscriber: { type: "workflow", ...enablement, version: 1 },
             target: {
               type: "workstream",
               workstreamId,
@@ -1554,46 +1557,39 @@ for (const [name, client] of dialects) {
           }
         })
         // As it is: it follows that already.
-        assert.deepStrictEqual(yield* follow(1), first)
+        assert.deepStrictEqual(yield* follow(1, 1), first)
 
-        // Another version that events start: the same subscription, since
-        // when it was.
+        // Another version that events start: the same subscription.
         yield* TestClock.adjust(5)
-        const second = yield* follow(2)
+        const second = yield* follow(2, 1)
         assert.deepStrictEqual(second, {
           cursor: head + 2,
+          revision: 2,
           subscription: {
             ...first.subscription,
-            subscriber: { type: "workflow", ...enablement, workflowId, version: 2 },
+            subscriber: { type: "workflow", ...enablement, version: 2 },
             target: { type: "workstream", workstreamId, kinds: ["forge_state_changed"] }
           }
         })
-        assert.deepInclude(yield* Effect.flip(follow(3)), {
+        assert.deepInclude(yield* Effect.flip(follow(3, 2)), {
           _tag: "WorkflowFollowsNothing",
           version: 3
         })
-        assert.deepInclude(yield* Effect.flip(follow(4)), { _tag: "WorkflowNotFound", version: 4 })
-        const other = ManagerId.make("another")
-        assert.strictEqual(
-          (yield* Effect.flip(follow(1, workstreamId, other)))._tag,
-          "NotManagersEnablement"
-        )
+        assert.deepInclude(yield* Effect.flip(follow(4, 2)), {
+          _tag: "WorkflowNotFound",
+          version: 4
+        })
         // Only its Agent Manager ends it, with the workflow.
         assert.strictEqual(
           (yield* Effect.flip(events.unsubscribe(fresh(), first.subscription.id)))._tag,
           "SubscriptionNotFound"
         )
-        const end = (reason: "workflow_disabled" | "workflow_moved", manager = managerId) =>
-          events.endWorkflowSubscription(key(), { ...enablement, managerId: manager, reason })
-        assert.strictEqual(
-          (yield* Effect.flip(end("workflow_disabled", other)))._tag,
-          "NotManagersEnablement"
-        )
         assert.strictEqual(yield* headOfLog, head + 2)
 
         // Another workstream: what it followed ends.
         const { workstream } = yield* store.createWorkstream(fresh(), { title: "Other" })
-        const moved = yield* follow(2, workstream.id)
+        const moved = yield* follow(2, 2, workstream.id)
+        assert.strictEqual(moved.revision, 3)
         const [, ended, made] = yield* changesAfter(head + 2)
         assert.deepStrictEqual(ended, {
           type: "subscription",
@@ -1603,39 +1599,197 @@ for (const [name, client] of dialects) {
         assert.deepInclude(moved.subscription.target, { workstreamId: workstream.id })
 
         // Moved to a version no event starts, it can follow again.
-        const stopped = yield* end("workflow_moved")
+        const end = (reason: "workflow_disabled" | "workflow_moved", expectedRevision: number) =>
+          events.endWorkflowSubscription(key(), { ...enablement, expectedRevision, reason })
+        const stopped = yield* end("workflow_moved", 3)
         assert.deepInclude(stopped.subscription?.ended, { reason: "workflow_moved" })
-        assert.deepStrictEqual(yield* end("workflow_moved"), { subscription: null, cursor: null })
-        const again = yield* follow(1)
+        assert.deepStrictEqual(yield* end("workflow_moved", 4), {
+          revision: 5,
+          subscription: null,
+          cursor: null
+        })
+        const again = yield* follow(1, 5)
         assert.notStrictEqual(again.subscription.id, first.subscription.id)
 
         // Disabled, never again: nor one disabled before it was ever seen.
-        const disabled = yield* end("workflow_disabled")
-        assert.deepStrictEqual(disabled, {
+        assert.deepStrictEqual(yield* end("workflow_disabled", 6), {
+          revision: 7,
           subscription: { ...again.subscription, ended: { at: 10, reason: "workflow_disabled" } },
           cursor: again.cursor + 1
         })
-        assert.strictEqual((yield* Effect.flip(follow(1)))._tag, "EnablementDisabled")
-        const unseen = newEnablement()
+        assert.strictEqual((yield* Effect.flip(follow(1, 7)))._tag, "EnablementDisabled")
+        assert.strictEqual(
+          (yield* Effect.flip(end("workflow_moved", 7)))._tag,
+          "EnablementDisabled"
+        )
+        assert.deepStrictEqual(yield* end("workflow_disabled", 6), {
+          revision: 7,
+          subscription: null,
+          cursor: null
+        })
+        const unseen = { ...enablement, enablementId: newEnablement(), expectedRevision: 0 }
         assert.deepStrictEqual(
-          yield* events.endWorkflowSubscription(key(), {
-            managerId,
-            enablementId: unseen,
-            reason: "workflow_disabled"
-          }),
-          { subscription: null, cursor: null }
+          yield* events.endWorkflowSubscription(key(), { ...unseen, reason: "workflow_disabled" }),
+          { revision: 1, subscription: null, cursor: null }
         )
         const late = yield* events
+          .subscribeWorkflow(key(), { ...unseen, version: 1, workstreamId, createdBy: engineer })
+          .pipe(Effect.flip)
+        assert.strictEqual(late._tag, "EnablementDisabled")
+      })
+    )
+
+    it.effect("refuses a change of an enablement that comes after a later one", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [makeLink({ target: pullRequest })]
+        })
+        const workflowId = yield* libraryWorkflow(
+          onEvents("forge_comment_added"),
+          { type: "manual" },
+          onEvents("forge_comment_added", "forge_state_changed")
+        )
+        const enablement = { managerId, enablementId: newEnablement(), workflowId }
+        const follow = (version: number, expectedRevision: number, idempotencyKey = key()) =>
+          events.subscribeWorkflow(idempotencyKey, {
+            ...enablement,
+            expectedRevision,
+            version,
+            workstreamId,
+            createdBy: engineer
+          })
+        yield* follow(1, 0)
+        // The move to version 2 is on its way as version 3's arrives.
+        const retried = key()
+        const third = yield* follow(3, 1, retried)
+        const head = yield* headOfLog
+        const delayed = yield* events
+          .endWorkflowSubscription(key(), {
+            ...enablement,
+            expectedRevision: 1,
+            reason: "workflow_moved"
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(delayed, {
+          _tag: "EnablementRevisionConflict",
+          enablementId: enablement.enablementId,
+          revision: 2
+        })
+        assert.deepInclude(yield* Effect.flip(follow(1, 1)), {
+          _tag: "EnablementRevisionConflict",
+          revision: 2
+        })
+        // Sent out of order, it waits for the one before it.
+        assert.deepInclude(yield* Effect.flip(follow(1, 3)), {
+          _tag: "EnablementRevisionConflict",
+          revision: 2
+        })
+        assert.strictEqual(yield* headOfLog, head)
+        assert.deepStrictEqual(yield* follow(3, 1, retried), third)
+        assert.deepStrictEqual(yield* events.followedForgeItems, [pullRequest])
+        // One the Coordinator has never seen has no revision yet.
+        const unseen = yield* events
           .subscribeWorkflow(key(), {
-            managerId,
-            enablementId: unseen,
-            workflowId,
+            ...enablement,
+            enablementId: newEnablement(),
+            expectedRevision: 1,
             version: 1,
             workstreamId,
             createdBy: engineer
           })
           .pipe(Effect.flip)
-        assert.strictEqual(late._tag, "EnablementDisabled")
+        assert.deepInclude(unseen, { _tag: "EnablementRevisionConflict", revision: 0 })
+      })
+    )
+
+    it.effect("keeps an enablement its Agent Manager's and its workflow's, following or not", () =>
+      Effect.gen(function* () {
+        const { workstreamId } = yield* setup
+        const events = yield* EventStore
+        const enabled = yield* enableOn(workstreamId, "decision_disputed")
+        const another = {
+          managerId: ManagerId.make("another"),
+          workflowId: yield* libraryWorkflow(onEvents("decision_disputed"))
+        }
+        const others = [
+          [{ managerId: another.managerId }, "other_manager"],
+          [{ workflowId: another.workflowId }, "other_workflow"]
+        ] as const
+        const refused = Effect.fnUntraced(function* (expectedRevision: number) {
+          const head = yield* headOfLog
+          for (const [over, problem] of others) {
+            const change = { ...enabled, ...over, expectedRevision }
+            for (const call of [
+              events.subscribeWorkflow(key(), change),
+              events.endWorkflowSubscription(key(), { ...change, reason: "workflow_disabled" })
+            ]) {
+              assert.deepInclude(yield* Effect.flip(call), { _tag: "EnablementMismatch", problem })
+            }
+          }
+          assert.strictEqual(yield* headOfLog, head)
+        })
+        yield* refused(1)
+        yield* events.endWorkflowSubscription(key(), { ...enabled, reason: "workflow_moved" })
+        yield* refused(2)
+      })
+    )
+
+    it.effect("tells a workflow of a kind's comments only since it follows that kind", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [1, 2, 3].map((n) => makeLink({ target: issueAt(n) }))
+        })
+        const workflowId = yield* libraryWorkflow(
+          onEvents("decision_disputed"),
+          onEvents("decision_disputed", "forge_comment_added"),
+          onEvents("forge_comment_added"),
+          { type: "manual" }
+        )
+        const enablement = { managerId, enablementId: newEnablement(), workflowId }
+        const follow = (version: number, expectedRevision: number) =>
+          events.subscribeWorkflow(key(), {
+            ...enablement,
+            expectedRevision,
+            version,
+            workstreamId,
+            createdBy: engineer
+          })
+        const read = (address: string, ...times: ReadonlyArray<number>) =>
+          events.refreshForgeItem(
+            reading({
+              address,
+              comments: times.map((createdAt) => ({ ...commentBy(`at-${createdAt}`), createdAt }))
+            })
+          )
+        yield* follow(1, 0)
+        yield* TestClock.adjust(10)
+        yield* follow(2, 1)
+        let head = yield* headOfLog
+        yield* read(issueAt(1), 5, 15)
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-15"])
+        // A version that goes on following it: since it was.
+        yield* TestClock.adjust(10)
+        yield* follow(3, 2)
+        head = yield* headOfLog
+        yield* read(issueAt(2), 6, 16, 26)
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-16", "at-26"])
+        // Not while a version that follows nothing was enabled.
+        yield* events.endWorkflowSubscription(key(), {
+          ...enablement,
+          expectedRevision: 3,
+          reason: "workflow_moved"
+        })
+        yield* TestClock.adjust(10)
+        yield* follow(3, 4)
+        head = yield* headOfLog
+        yield* read(issueAt(3), 17, 27, 37)
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-37"])
       })
     )
 
@@ -1752,7 +1906,7 @@ for (const [name, client] of dialects) {
         })
     )
 
-    it.effect("tells a workflow once of each change to an item linked or followed there", () =>
+    it.effect("tells a workflow once of each change to an item linked there", () =>
       Effect.gen(function* () {
         const { store, sessionId, workstreamId } = yield* setup
         const events = yield* EventStore
@@ -1775,12 +1929,25 @@ for (const [name, client] of dialects) {
           target: forge(workstreamId, pullRequest),
           createdBy: engineer
         })
-        // Followed only; linked by the workstream itself; linked only by a
+        // Followed only, by hand and through a pointer to what its agent
+        // commented on; linked by the workstream itself; linked only by a
         // decision superseded since; and one another workstream links.
         yield* events.subscribe(fresh(), {
           sessionId,
           target: forge(workstreamId, issueAt(1)),
           createdBy: engineer
+        })
+        yield* store.writeSessionPointer(key(), {
+          session: { id: sessionId, turn: 1 },
+          agent: "Claude",
+          workstreamId,
+          body: {
+            type: "pointer",
+            turn: { id: sessionId, turn: 1 },
+            toolCallId: ToolCallId.make("call_1"),
+            action: "commented",
+            link: { kind: "issue", target: issueAt(5) }
+          }
         })
         yield* store.updateWorkstream(fresh(), {
           workstreamId,
@@ -1800,7 +1967,7 @@ for (const [name, client] of dialects) {
           events.refreshForgeItem(
             reading({ address, state: { value }, head: { sha: "abcdef1" }, basedOn })
           )
-        const all = [pullRequest, ...[1, 2, 3, 4].map(issueAt)]
+        const all = [pullRequest, ...[1, 2, 3, 4, 5].map(issueAt)]
         for (const address of all) yield* read(address, "open", null)
         const head = yield* headOfLog
         for (const address of all) yield* read(address, "closed", 1)
@@ -1812,15 +1979,18 @@ for (const [name, client] of dialects) {
             event.type === "forge_state_changed" ? event.item.url : "",
             event.type === "forge_state_changed" ? event.workstreamId : ""
           ]),
-          [pullRequest, issueAt(1), issueAt(2)].map((url) => [
+          [pullRequest, issueAt(2)].map((url) => [
             enablementId,
             "forge_state_changed",
             url,
             workstreamId
           ])
         )
-        // The session's own are as they were, beside it.
-        assert.lengthOf(yield* eventsAfter(head), 2)
+        // The session is told of what it follows, as before.
+        assert.deepStrictEqual(
+          (yield* eventsAfter(head)).map((event) => ("item" in event ? event.item.url : "")),
+          [pullRequest, issueAt(1), issueAt(5)]
+        )
       })
     )
 
@@ -1873,6 +2043,90 @@ for (const [name, client] of dialects) {
             "at-35"
           ])
         })
+    )
+
+    it.effect(
+      "tells a workflow of a comment made while the item was linked, whatever links it",
+      () =>
+        Effect.gen(function* () {
+          const { store, workstreamId } = yield* setup
+          const events = yield* EventStore
+          yield* enableOn(workstreamId, "forge_comment_added")
+          const linkItself = (...urls: ReadonlyArray<string>) =>
+            store.updateWorkstream(fresh(), {
+              workstreamId,
+              links: urls.map((target) => makeLink({ target }))
+            })
+          const decide = (url: string, supersedes: ReadonlyArray<EntryId> = []) =>
+            store.writeEntry(fresh(), {
+              workstreamId,
+              author: engineer,
+              body: { ...decisionBody(supersedes), links: [makeLink({ target: url })] }
+            })
+          // Linked by the workstream, then by a decision too, then by it alone.
+          yield* linkItself(issueAt(1))
+          yield* TestClock.adjust(10)
+          yield* decide(issueAt(1))
+          yield* linkItself()
+          // And the other way: the decision goes, the workstream's link stays.
+          const replaced = yield* decide(issueAt(2))
+          yield* TestClock.adjust(10)
+          yield* linkItself(issueAt(2))
+          yield* decide(pullRequest, [replaced.entry.id])
+          const head = yield* headOfLog
+          for (const [address, createdAt] of [
+            [issueAt(1), 5],
+            [issueAt(2), 15]
+          ] as const) {
+            yield* events.refreshForgeItem(
+              reading({ address, comments: [{ ...commentBy(`at-${createdAt}`), createdAt }] })
+            )
+          }
+          assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-5", "at-15"])
+        })
+    )
+
+    it.effect("tells a workflow of no comment made while nothing linked the item", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* enableOn(workstreamId, "forge_comment_added")
+        const decide = (urls: ReadonlyArray<string>, supersedes: ReadonlyArray<EntryId> = []) =>
+          store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: {
+              ...decisionBody(supersedes),
+              links: urls.map((target) => makeLink({ target }))
+            }
+          })
+        const linkItself = (...urls: ReadonlyArray<string>) =>
+          store.updateWorkstream(fresh(), {
+            workstreamId,
+            links: urls.map((target) => makeLink({ target }))
+          })
+        const first = yield* decide([issueAt(1)])
+        yield* linkItself(issueAt(2))
+        yield* TestClock.adjust(10)
+        const second = yield* decide([], [first.entry.id])
+        yield* linkItself()
+        yield* TestClock.adjust(10)
+        yield* decide([issueAt(1)], [second.entry.id])
+        yield* linkItself(issueAt(2))
+        const head = yield* headOfLog
+        for (const address of [issueAt(1), issueAt(2)]) {
+          yield* events.refreshForgeItem(
+            reading({
+              address,
+              comments: [15, 25].map((createdAt) => ({
+                ...commentBy(`at-${createdAt}`),
+                createdAt
+              }))
+            })
+          )
+        }
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-25", "at-25"])
+      })
     )
 
     it.effect("polls what a workstream itself links only for a workflow that hears of it", () =>

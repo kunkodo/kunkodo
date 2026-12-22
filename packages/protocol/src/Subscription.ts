@@ -134,7 +134,8 @@ export const SubscriptionEndReason = openEnum(knownSubscriptionEndReasons)
  * agent whose decision it follows, made with the decision. `ended` once it was
  * removed or its subscriber follows nothing more: it is kept, and an ended one
  * is never live again. A workflow's stays the same one when its enablement
- * moves to another version that events start.
+ * moves to another version that events start, so `createdAt` does not say
+ * since when it hears of a kind the version added (workflows 0009).
  */
 export const Subscription = Schema.Struct({
   id: SubscriptionId,
