@@ -104,6 +104,15 @@ Recorded as the epic goes, for the operator's review at the end:
   by the turn that upended them; recorded pointer metadata and added Jira site
   recognition from the existing feeds: 0015.
 
+- **Screens for evidence, stale, pointers and Jira.** A decision's evidence
+  folded under one summary line, with cut and late said apart and "Open in
+  session" at the turn's first row where this machine has the session; the stale
+  reason by its turn and session; stale deliveries apart from the engineer's;
+  pointer cards after the tool call they were read from; Jira items by key with
+  their status; a provider chosen for a host that does not name one; the email
+  cleared once saved; "Catching up" as a status; Detect and Follow waiting for
+  the sites: 0016.
+
 Settled with the operator during the epic:
 
 - **Jira, restated.** 0005 as it was, with an outside author vouched for when
@@ -189,6 +198,16 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer to
   an issue at an added site waits until the Manager is given the sites (0013).
   The client can read the sites from the integrations listing (0015).
+- **Pointers whose call is not in the transcript.** The chat shows them at its
+  end, not at their turn: the transcript does not number turns (0016).
+- **Catching up read from words.** The Integrations page shows a site catching
+  up as polling by the Coordinator's reason starting "Catching up". A reworded
+  reason would read as failing (0016).
+- **The checker's findings not told, in the inbox.** "Agents not told yet" lists
+  the engineer's disputes and supersedes only; a stale event not delivered is
+  shown on its decision and its session's bar (0016).
+- **A turn's end in the transcript.** "Open in session" opens the turn at its
+  first row; the span's end is not marked (0016).
 - **Test calls the recogniser still misses.** A test inside a double-quoted
   `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
   does not know, such as `taskset` and `setsid` (0009).
