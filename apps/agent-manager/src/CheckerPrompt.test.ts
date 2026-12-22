@@ -15,6 +15,7 @@ import {
   type CheckerInput,
   maxDiffLength,
   maxStaleDiffLength,
+  maxTouchedFiles,
   maxToolCalls,
   ToolCalls,
   toolCallsOf
@@ -230,6 +231,18 @@ describe("The checker's prompt", () => {
     expect(prompt).toContain("Its evidence was cut to fit its bounds.")
     expect(prompt).toContain("2 more touched approved decisions are left out")
     expect(checkerPrompt(input)).not.toContain("kunkodo-approved-decision id")
+  })
+
+  it("names at most ten touched files of each approved decision, and counts the rest", () => {
+    const one = approvedOf("c1", "+line\n")
+    const files = Array.from({ length: 5_000 }, (_, index) => `src/common/file-${index}.ts`)
+    const stale = Array.from({ length: 100 }, () => ({ ...one, files }))
+    const prompt = checkerPrompt({ ...input, decisions: [], stale, staleLeftOut: 0 })
+    const named = files.slice(0, maxTouchedFiles).join(", ")
+    expect(prompt).toContain(`touched-files="${named} and ${5_000 - maxTouchedFiles} more"`)
+    expect(prompt).not.toContain(files[maxTouchedFiles])
+    // 100 decisions with 5,000 files each made 26 MB.
+    expect(prompt.length).toBeLessThan(500_000)
   })
 
   it("shares the room for the approved decisions' patches among them", () => {

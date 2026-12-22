@@ -528,13 +528,15 @@ export class CheckerStore extends Context.Service<
         t.source_turn AS "sourceTurn", t.files, ${sourcePending} AS pending
       `
 
+      // Only touches made with the checker on at their boundary (0010): one
+      // made with it off is told in the notice and never checked.
       const findTouches = SqlSchema.findAll({
         Request: CheckedInterval,
         Result: TouchRow,
         execute: ({ sessionId, turn, workstreamId }) => sql`
           SELECT ${touchColumns} FROM stale_touches t
           WHERE t.session_id = ${sessionId} AND t.workstream_id = ${workstreamId}
-            AND t.turn <= ${turn} AND t.judged = 0
+            AND t.turn <= ${turn} AND t.check_due = 1 AND t.judged = 0
           ORDER BY t.turn, t.source_session_id, t.source_turn
         `
       })
@@ -572,29 +574,7 @@ export class CheckerStore extends Context.Service<
       // due (`insertDueOfJudging`).
       const insertDueOfSource = SqlSchema.void({
         Request: CheckedInterval,
-        execute: ({ sessionId, turn, workstreamId }) => sql`
-          INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
-          SELECT DISTINCT x.session_id, x.latest, x.workstream_id, 1, 0 FROM (
-            SELECT t.session_id, t.workstream_id, (
-              SELECT MAX(CAST(substr(s.point, 6) AS INTEGER)) FROM checker_snapshots s
-              WHERE s.session_id = t.session_id AND s.point LIKE 'turn:%'
-            ) AS latest
-            FROM stale_touches t
-            WHERE t.source_session_id = ${sessionId} AND t.source_turn = ${turn}
-              AND t.workstream_id = ${workstreamId} AND t.check_due = 1 AND t.judged = 0
-              AND NOT EXISTS (
-                SELECT 1 FROM decision_turns d
-                WHERE d.session_id = t.session_id AND d.workstream_id = t.workstream_id
-                  AND d.turn >= t.turn AND d.pending = 1
-              )
-          ) x
-          WHERE x.latest IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM checker_runs c
-            WHERE c.reporting_session_id = x.session_id AND c.workstream_id = x.workstream_id
-              AND c.checked_turn = x.latest
-          )
-          ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
-        `
+        execute: (interval) => dueOfSourceStatement(sql, interval)
       })
 
       // At a boundary with the checker on, the session's touches that no
@@ -978,4 +958,36 @@ export const touchesStatement = (
   GROUP BY b.session_id, b.turn, b.workstream_id
   ON CONFLICT DO NOTHING
   RETURNING workstream_id AS "workstreamId"
+`
+
+/**
+ * Makes the checks of a boundary's touches due once its evidence is written
+ * (`insertDueOfSource`). It finds the touches by their source, through the
+ * `stale_touches_source` index. Exported for the test of that plan.
+ */
+export const dueOfSourceStatement = (
+  sql: SqlClient.SqlClient,
+  { sessionId, turn, workstreamId }: { sessionId: string; turn: number; workstreamId: string }
+) => sql`
+  INSERT INTO decision_turns (session_id, turn, workstream_id, pending, own)
+  SELECT DISTINCT x.session_id, x.latest, x.workstream_id, 1, 0 FROM (
+    SELECT t.session_id, t.workstream_id, (
+      SELECT MAX(CAST(substr(s.point, 6) AS INTEGER)) FROM checker_snapshots s
+      WHERE s.session_id = t.session_id AND s.point LIKE 'turn:%'
+    ) AS latest
+    FROM stale_touches t
+    WHERE t.source_session_id = ${sessionId} AND t.source_turn = ${turn}
+      AND t.workstream_id = ${workstreamId} AND t.check_due = 1 AND t.judged = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM decision_turns d
+        WHERE d.session_id = t.session_id AND d.workstream_id = t.workstream_id
+          AND d.turn >= t.turn AND d.pending = 1
+      )
+  ) x
+  WHERE x.latest IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM checker_runs c
+    WHERE c.reporting_session_id = x.session_id AND c.workstream_id = x.workstream_id
+      AND c.checked_turn = x.latest
+  )
+  ON CONFLICT (session_id, turn, workstream_id) DO UPDATE SET pending = 1
 `

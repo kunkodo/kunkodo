@@ -21,6 +21,8 @@ export const maxDiffLength = 200_000
 export const maxStaleDiffLength = 60_000
 /** The most files of an approved decision's evidence named in a prompt. */
 const maxStaleFiles = 50
+/** The most files the session touched of one approved decision named, as the notice names them. */
+export const maxTouchedFiles = 10
 /** The most characters of the tool calls in a prompt. */
 export const maxToolCallsLength = 100_000
 /** The most of one tool call's input, and of its output. */
@@ -250,7 +252,9 @@ const approvedElement = ({ decision, evidence, files }: Touched, room: number) =
       {
         id: decision.id,
         authority: decision.body.authority,
-        "touched-files": files.join(", ")
+        "touched-files":
+          files.slice(0, maxTouchedFiles).join(", ") +
+          (files.length > maxTouchedFiles ? ` and ${files.length - maxTouchedFiles} more` : "")
       },
       `${decisionText(decision.body)}\n\n${evidenceText}`
     )

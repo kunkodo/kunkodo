@@ -352,6 +352,11 @@ export const migrations = Migrator.fromRecord({
         PRIMARY KEY (session_id, turn, workstream_id, source_session_id, source_turn)
       ) STRICT, WITHOUT ROWID
     `
+    // The touches of a boundary, once its evidence is written.
+    yield* sql`
+      CREATE INDEX stale_touches_source
+      ON stale_touches (source_session_id, source_turn, workstream_id)
+    `
     yield* sql`ALTER TABLE checker_runs ADD COLUMN stale_ids TEXT NOT NULL DEFAULT '[]'`
     // The touches a checker was given, judged once it writes its check.
     yield* sql`ALTER TABLE checker_runs ADD COLUMN touches TEXT NOT NULL DEFAULT '[]'`

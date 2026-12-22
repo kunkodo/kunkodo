@@ -6,6 +6,7 @@ import {
   CheckerStore,
   defaultCheckerSettings,
   touchesStatement,
+  dueOfSourceStatement,
   turnPoint
 } from "./CheckerStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -204,12 +205,11 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
       yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId })
       yield* store.clearEvidence({ sessionId: writer.id, turn: 1, workstreamId: other })
       const written = { ...from, pending: false }
+      // Turn 1 touched with the checker off: told in the notice, and given
+      // to no later check.
       assert.deepStrictEqual(
         yield* store.touches({ sessionId: toucher.id, turn: 2, workstreamId }),
-        [
-          { turn: 1, workstreamId, ...written, files: ["a.ts"] },
-          { turn: 2, workstreamId, ...written, files: ["b.ts"] }
-        ]
+        [{ turn: 2, workstreamId, ...written, files: ["b.ts"] }]
       )
       // Turn 2 of each, with the checker on, one per session, and only of
       // touches; none for turn 1, with it off.
@@ -267,6 +267,32 @@ layer(TestStores, { buildPerTest: true })("CheckerStore", (it) => {
         /^SEARCH f USING (COVERING )?INDEX decision_boundary_files_path \(path=\?\)/
       )
       assert.match(steps[2] ?? "", /^SEARCH b USING .*session_id=\? AND turn=\?/)
+    })
+  )
+
+  it.effect("finds a boundary's touches by their source, through its index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN ${dueOfSourceStatement(sql, {
+          sessionId: "session",
+          turn: 1,
+          workstreamId
+        })}
+      `
+      const details = plan.map(({ detail }) => detail)
+      assert.isTrue(
+        details.some((detail) =>
+          detail.startsWith(
+            "SEARCH t USING INDEX stale_touches_source (source_session_id=? AND source_turn=? AND workstream_id=?)"
+          )
+        ),
+        details.join("\n")
+      )
+      assert.isFalse(
+        details.some((detail) => /^SCAN t\b/.test(detail)),
+        details.join("\n")
+      )
     })
   )
 
