@@ -419,7 +419,21 @@ export function TranscriptView({
     scrollEndThreshold: stickWithin
   })
   // Opened at a turn ("Open in session", evidence-pointers-jira 0002): at the
-  // first row from its cursor, with the keyboard there, once it is loaded.
+  // first row from its cursor, with the keyboard there, once it is loaded;
+  // unless the engineer went on meanwhile (a pointer, a key or input
+  // anywhere), which a late transcript never takes from them.
+  const interrupted = useRef(false)
+  useEffect(() => {
+    if (startAt === undefined) return
+    const stop = () => {
+      interrupted.current = true
+    }
+    const events = ["pointerdown", "keydown", "input"] as const
+    for (const event of events) document.addEventListener(event, stop, true)
+    return () => {
+      for (const event of events) document.removeEventListener(event, stop, true)
+    }
+  }, [startAt])
   const startIndex =
     startAt === undefined
       ? -1
@@ -429,7 +443,7 @@ export function TranscriptView({
         )
   useLayoutEffect(() => {
     if (items.length === 0 || initial.current) return
-    if (startAt === undefined) {
+    if (startAt === undefined || interrupted.current) {
       initial.current = true
       virtualizer.scrollToEnd()
       return
@@ -439,6 +453,7 @@ export function TranscriptView({
     virtualizer.scrollToIndex(startIndex, {
       align: "start",
       onSettled: () => {
+        if (interrupted.current) return
         scroll.current
           ?.querySelector<HTMLElement>(`[data-index="${startIndex}"]`)
           ?.focus({ preventScroll: true })

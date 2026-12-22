@@ -4,14 +4,13 @@ import {
   type EntryRow,
   type SessionInboxItem
 } from "@kunkodo/client"
-import type { EntryId, SessionId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
+import type { EntryId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
-import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useId, useMemo } from "react"
-import { useApp } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import { Markdown } from "../components/session/Markdown.tsx"
+import { SessionName } from "../components/session/SessionName.tsx"
 import {
   Badge,
   CheckResults,
@@ -33,7 +32,6 @@ import { useSessionSummaries } from "../hooks/useLists.ts"
 import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { agentName } from "../lib/agents.ts"
 import { decisionName, latestReview, reviewPending } from "../lib/decisionReview.ts"
-import { isTagged } from "../lib/errors.ts"
 import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
 
@@ -65,44 +63,12 @@ interface SessionList {
   readonly ready: boolean
 }
 
-/**
- * A session by its title once the list has it. One the list, once read, lacks,
- * as when a decision arrives before its session's row, is asked of the Agent
- * Manager,
- * and is "not on this machine" only once it says it has no such session
- * (client 0019); until then it is "a session".
- */
-function SessionName({
-  sessionId,
-  list
-}: {
-  readonly sessionId: string
-  readonly list: SessionList
-}) {
-  const { client } = useApp()
-  const listed = list.sessions.find((session) => session.id === sessionId)
-  const asked = useQuery({
-    queryKey: ["session", sessionId],
-    queryFn: ({ signal }) => client.getSession({ sessionId: sessionId as SessionId }, signal),
-    // Only once the list is read: until then, missing from it means nothing.
-    enabled: list.ready && listed === undefined,
-    retry: false
-  })
-  const known = listed ?? asked.data
-  const missing = isTagged(asked.error) && asked.error._tag === "SessionNotFound"
-  return known ? (
-    <Link to="/sessions/$sessionId" params={{ sessionId }} className={linkClass}>
-      {sessionTitle(known)}
-    </Link>
-  ) : (
-    <span title={sessionId}>{missing ? "a session not on this machine" : "a session"}</span>
-  )
-}
-
 const sessionName = (sessionId: string, { sessions }: SessionList) => {
   const known = sessions.find((session) => session.id === sessionId)
   return known === undefined ? "a session" : sessionTitle(known)
 }
+
+const sessionRef = (sessionId: string) => <SessionName sessionId={sessionId} />
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
@@ -191,7 +157,6 @@ function DecisionItem({
       : item.type === "stale"
         ? `Upended by turn ${item.turn}`
         : `Checked turn ${item.turn}`
-  const sessionRef = (sessionId: string) => <SessionName sessionId={sessionId} list={list} />
   return (
     <article aria-labelledby={heading} className="flex flex-col gap-3 rounded-lg border p-3">
       <header className="flex flex-col gap-0.5">
@@ -201,14 +166,13 @@ function DecisionItem({
         <p className="flex flex-wrap gap-x-1 text-xs text-muted-foreground">
           {item.type === "stale" ? (
             <span>
-              The checker found that turn {item.turn} of{" "}
-              <SessionName sessionId={item.sessionId} list={list} /> upended decisions you had
-              approved, in
+              The checker found that turn {item.turn} of <SessionName sessionId={item.sessionId} />{" "}
+              upended decisions you had approved, in
             </span>
           ) : (
             <>
               <span>From</span>
-              <SessionName sessionId={item.sessionId} list={list} />
+              <SessionName sessionId={item.sessionId} />
               <span>in</span>
             </>
           )}
@@ -231,7 +195,7 @@ function DecisionItem({
                 Check{" "}
                 {check.session === undefined ? null : (
                   <span className="font-normal text-muted-foreground">
-                    by <SessionName sessionId={check.session.id} list={list} />
+                    by <SessionName sessionId={check.session.id} />
                   </span>
                 )}
               </h4>

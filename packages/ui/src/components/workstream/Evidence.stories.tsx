@@ -84,11 +84,24 @@ export const SessionElsewhere = meta.story({
   }
 })
 
-/** Some of what the turn did was left out to fit the record: it says the lists may be short. */
+/** Part of the turn's record is missing: it says so, and sums only what was recorded. */
 export const Cut = meta.story({
   args: { evidence: decisionEvidence({ cut: true }) },
   async play({ canvas }) {
-    await canvas.findByText(/Not everything the turn did is here/)
+    await canvas.findByText(/Part of this turn's record is missing/)
+    await canvas.findByText(/^Recorded: 2 commits · 4 files/)
+  }
+})
+
+/**
+ * Nothing of the turn's changes recorded, as when Git's objects were gone at
+ * capture: it never says that nothing changed.
+ */
+export const CutWithNothingRecorded = meta.story({
+  args: { evidence: decisionEvidence({ cut: true, commits: [], files: [], tests: [] }) },
+  async play({ canvas }) {
+    await canvas.findByText("Nothing recorded")
+    await expect(canvas.queryByText(/no file changed/)).toBeNull()
   }
 })
 

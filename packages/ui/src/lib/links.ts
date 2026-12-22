@@ -124,21 +124,16 @@ export interface LinkDraft {
    * version names `detect`, stays as it is.
    */
   readonly kind: string | undefined
+  /**
+   * A stored link's target and kind as recorded: while its target is as
+   * recorded, the kind saved is the recorded one, whatever recognition says
+   * now (evidence-pointers-jira 0016).
+   */
+  readonly recorded?: { readonly target: string; readonly kind: string }
 }
 
 /** A link the editor adds: no address yet, its kind to be recognised. */
 export const emptyLinkDraft: LinkDraft = { target: "", label: "", kind: undefined }
-
-/**
- * A stored link in the editor: its kind recognised when recognising its
- * target gives the kind it has, so that a changed address is recognised
- * again; else its own kind, kept.
- */
-export const linkDraft = ({ target, label, kind }: Link): LinkDraft => ({
-  target,
-  label: label ?? "",
-  kind: recogniseLink(target).kind === kind ? undefined : kind
-})
 
 /**
  * How a link's target is recognised: as the client does, with the Jira sites
@@ -155,15 +150,52 @@ export const withoutAddedSites: LinkRecogniser = (target) => ({
 })
 
 /**
- * What recognising the target would make of it, for the editor to show; none
- * while it waits for the Jira sites.
+ * A stored link in the editor, recognised as it is saved: Detect where
+ * recognising its target, with the sites as known now, gives the kind it
+ * has; else its own kind, shown and kept, also while the sites are not known.
+ * Either way, its recorded kind is kept until the engineer changes its target
+ * or its kind.
+ */
+export const linkDraft = (
+  { target, label, kind }: Link,
+  recognise: LinkRecogniser = withoutAddedSites
+): LinkDraft => {
+  const found = recognise(target)
+  return {
+    target,
+    label: label ?? "",
+    kind: found.type === "known" && found.value.kind === kind ? undefined : kind,
+    recorded: { target, kind }
+  }
+}
+
+/**
+ * The kind a row is saved with: the one chosen; the recorded one while the
+ * target is as recorded; else what recognising the target gives, or
+ * `waiting` while that depends on the Jira sites.
+ */
+const draftKind = (
+  draft: LinkDraft,
+  recognise: LinkRecogniser
+): { readonly type: "known"; readonly kind: string } | { readonly type: "waiting" } => {
+  if (draft.kind !== undefined) return { type: "known", kind: draft.kind }
+  const target = draft.target.trim()
+  if (draft.recorded !== undefined && draft.recorded.target === target)
+    return { type: "known", kind: draft.recorded.kind }
+  const found = recognise(target)
+  return found.type === "known" ? { type: "known", kind: found.value.kind } : { type: "waiting" }
+}
+
+/**
+ * What the editor's Detect shows for a row: the kind it would be saved
+ * with, or none while it waits for the Jira sites.
  */
 export const detectedKind = (
-  target: string,
+  draft: LinkDraft,
   recognise: LinkRecogniser = withoutAddedSites
-): KnownLinkKind | undefined => {
-  const found = recognise(target.trim())
-  return found.type === "known" ? found.value.kind : undefined
+): string | undefined => {
+  const found = draftKind(draft, recognise)
+  return found.type === "known" ? found.kind : undefined
 }
 
 /**
@@ -175,18 +207,14 @@ export const linksWaitingForSites = (
   recognise: LinkRecogniser
 ): ReadonlyArray<number> =>
   drafts.flatMap((draft, row) =>
-    draft.kind === undefined &&
-    draft.target.trim() !== "" &&
-    recognise(draft.target.trim()).type === "sites-unknown"
-      ? [row]
-      : []
+    draft.target.trim() !== "" && draftKind(draft, recognise).type === "waiting" ? [row] : []
   )
 
 /**
  * The links the editor saves: empty rows dropped, the rest trimmed and their
- * kinds resolved, a kind to detect by `recognise`, so that an issue at an
- * added Jira site is sent as an issue. A row still waiting for the sites is
- * resolved as the protocol would; the forms wait until none is.
+ * kinds resolved (`draftKind`), so that an issue at an added Jira site is
+ * sent as an issue and a stored link keeps its kind. A row still waiting for
+ * the sites is resolved as the protocol would; the forms wait until none is.
  */
 export const linksFromDrafts = (
   drafts: ReadonlyArray<LinkDraft>,
@@ -194,13 +222,11 @@ export const linksFromDrafts = (
 ): ReadonlyArray<Link> =>
   drafts
     .filter((draft) => draft.target.trim() !== "")
-    .map(({ target, label, kind }) => {
-      const trimmed = target.trim()
-      const found = kind === undefined ? recognise(trimmed) : undefined
-      const resolved = kind ?? (found?.type === "known" ? found.value.kind : undefined)
+    .map((draft) => {
+      const found = draftKind(draft, recognise)
       return makeLink({
-        target: trimmed,
-        ...(label.trim() === "" ? {} : { label: label.trim() }),
-        ...(resolved === undefined ? {} : { kind: resolved })
+        target: draft.target.trim(),
+        ...(draft.label.trim() === "" ? {} : { label: draft.label.trim() }),
+        ...(found.type === "known" ? { kind: found.kind } : {})
       })
     })

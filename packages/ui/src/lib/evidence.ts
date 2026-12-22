@@ -59,20 +59,28 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 /**
  * The evidence in a line, for its summary: how many commits, files with the
- * lines added and removed, and test runs, with the failed ones.
+ * lines added and removed, and test runs, with the failed ones. Evidence that
+ * was cut (evidence-pointers-jira 0007, 0009) is partial, for whatever reason:
+ * it says only what was recorded, never that nothing changed.
  */
-export const evidenceSummary = ({ commits, files, tests }: DecisionEvidence): string => {
+export const evidenceSummary = ({ commits, files, tests, cut }: DecisionEvidence): string => {
   const added = files.reduce((sum, file) => sum + file.added, 0)
   const removed = files.reduce((sum, file) => sum + file.removed, 0)
   const failed = tests.filter(({ result }) => result === "failed").length
-  const parts = [
-    count(commits.length, "commit", "commits"),
-    files.length === 0
-      ? "no file changed"
-      : `${count(files.length, "file", "files")} (+${added} −${removed})`,
-    tests.length === 0
-      ? "no test run"
-      : `${count(tests.length, "test run", "test runs")}${failed === 0 ? "" : `, ${failed} failed`}`
-  ]
-  return parts.join(" · ")
+  const commitsPart = count(commits.length, "commit", "commits")
+  const filesPart = `${count(files.length, "file", "files")} (+${added} −${removed})`
+  const testsPart = `${count(tests.length, "test run", "test runs")}${failed === 0 ? "" : `, ${failed} failed`}`
+  if (cut) {
+    const recorded = [
+      commits.length === 0 ? undefined : commitsPart,
+      files.length === 0 ? undefined : filesPart,
+      tests.length === 0 ? undefined : testsPart
+    ].filter((part) => part !== undefined)
+    return recorded.length === 0 ? "Nothing recorded" : `Recorded: ${recorded.join(" · ")}`
+  }
+  return [
+    commitsPart,
+    files.length === 0 ? "no file changed" : filesPart,
+    tests.length === 0 ? "no test run" : testsPart
+  ].join(" · ")
 }

@@ -65,11 +65,12 @@ describe("links", () => {
     expect(linkDraft(makeLink({ target: "https://github.com/a/b/pull/3" }))).toEqual({
       target: "https://github.com/a/b/pull/3",
       label: "",
-      kind: undefined
+      kind: undefined,
+      recorded: { target: "https://github.com/a/b/pull/3", kind: "pull-request" }
     })
     // An old link of a pull request stays a web page until the engineer says otherwise.
     expect(linkDraft({ kind: "url", target: "https://github.com/a/b/pull/3" }).kind).toBe("url")
-    expect(linkDraft({ kind: "dataset", target: "s3://x", label: "X" })).toEqual({
+    expect(linkDraft({ kind: "dataset", target: "s3://x", label: "X" })).toMatchObject({
       target: "s3://x",
       label: "X",
       kind: "dataset"
@@ -99,8 +100,9 @@ describe("links", () => {
 
   it("detects a link's kind with the added Jira sites, and waits while they are unknown", () => {
     const site = "https://jira.example.com/browse/OPS-7"
-    expect(detectedKind(site, known)).toBe("issue")
-    expect(detectedKind(site, unknown)).toBeUndefined()
+    const typed = { target: site, label: "", kind: undefined }
+    expect(detectedKind(typed, known)).toBe("issue")
+    expect(detectedKind(typed, unknown)).toBeUndefined()
     expect(linksFromDrafts([{ target: site, label: "", kind: undefined }], known)).toEqual([
       { kind: "issue", target: site }
     ])
@@ -111,5 +113,28 @@ describe("links", () => {
     ]
     expect(linksWaitingForSites(drafts, unknown)).toEqual([0])
     expect(linksWaitingForSites(drafts, known)).toEqual([])
+  })
+
+  it("never changes a stored link's kind unless the engineer does", () => {
+    const site = "https://jira.example.com/browse/OPS-42"
+    // A web page there stays one when only its label changes, whatever the sites say now.
+    const page = linkDraft({ kind: "url", target: site }, known)
+    expect(page.kind).toBe("url")
+    expect(linksFromDrafts([{ ...page, label: "Ops" }], known)).toEqual([
+      { kind: "url", target: site, label: "Ops" }
+    ])
+    // An issue there opens as Detect once the sites are known, and saves as an issue.
+    const issue = linkDraft({ kind: "issue", target: site }, known)
+    expect(issue.kind).toBeUndefined()
+    expect(linksFromDrafts([issue], unknown)).toEqual([{ kind: "issue", target: site }])
+    expect(linksWaitingForSites([issue], unknown)).toEqual([])
+    // While the sites are not known, it shows its own kind.
+    expect(linkDraft({ kind: "issue", target: site }, unknown).kind).toBe("issue")
+    // A target the engineer changed is recognised again.
+    const moved = { ...issue, target: "https://example.com/notes" }
+    expect(linksFromDrafts([moved], known)).toEqual([
+      { kind: "url", target: "https://example.com/notes" }
+    ])
+    expect(detectedKind({ ...issue, target: site }, unknown)).toBe("issue")
   })
 })

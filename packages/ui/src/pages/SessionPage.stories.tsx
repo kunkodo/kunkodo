@@ -7,7 +7,12 @@ import preview from "../../.storybook/preview.ts"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
-import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
+import {
+  appStory,
+  type FakeChatControls,
+  loadedApp,
+  type AppParameters
+} from "../test/appStory.tsx"
 import { permission, question, stamp, tool } from "../test/chatFixtures.ts"
 import { pointerEntries } from "../test/evidenceFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
@@ -1695,35 +1700,63 @@ export const OutsideActionsInChatByClaude = meta.story({
  * transcript at the turn's first row, which has the keyboard, rather than at
  * its end.
  */
+const turnRows = (): TranscriptEntry[] =>
+  Array.from({ length: 60 }, (_, index) => {
+    const cursor = (index + 1) * 4
+    return cursor === 40
+      ? {
+          ...stamp("turn-3", cursor),
+          type: "user_message" as const,
+          messageId: "turn-3" as UserMessageId,
+          content: [{ type: "text" as const, text: "Derive each decision's status." }]
+        }
+      : agentText(`Step ${cursor} of the work.`, cursor)
+  })
+
+const openedAtTurn = (chat: () => FakeChatControls): Partial<AppParameters> => ({
+  path: `/sessions/${sessionId(1)}#cursor-40`,
+  client: () => ({
+    projects: [project(1, { name: "kunkodo" })],
+    sessions: [session(1, { title: "Build the store", agent: "codex" })]
+  }),
+  chats: () => ({ [sessionId(1)]: chat() })
+})
+
 export const OpenedAtTurn = meta.story({
   ...appStory,
-  parameters: {
-    app: {
-      path: `/sessions/${sessionId(1)}#cursor-40`,
-      client: () => ({
-        projects: [project(1, { name: "kunkodo" })],
-        sessions: [session(1, { title: "Build the store", agent: "codex" })]
-      }),
-      chats: () => ({
-        [sessionId(1)]: fakeChat(
-          Array.from({ length: 30 }, (_, index) => {
-            const cursor = (index + 1) * 4
-            return cursor === 40
-              ? {
-                  ...stamp("turn-3", cursor),
-                  type: "user_message" as const,
-                  messageId: "turn-3" as UserMessageId,
-                  content: [{ type: "text" as const, text: "Derive each decision's status." }]
-                }
-              : agentText(`Step ${cursor} of the work.`, cursor)
-          })
-        )
-      })
-    } satisfies Partial<AppParameters>
-  },
+  parameters: { app: openedAtTurn(() => fakeChat(turnRows())) },
   async play({ canvas }) {
-    const prompt = await canvas.findByText("Derive each decision's status.", {}, { timeout: 5000 })
-    await waitFor(() => expect(prompt.closest("li")).toHaveFocus())
+    await canvas.findByText("Derive each decision's status.", {}, { timeout: 5000 })
+    // The row as it is now: the list renders it afresh as it is measured.
+    await waitFor(
+      () => expect(canvas.getByText("Derive each decision's status.").closest("li")).toHaveFocus(),
+      { timeout: 3000 }
+    )
+  }
+})
+
+/**
+ * Opened at a turn whose transcript came only after the engineer began a
+ * prompt: the transcript at its end, and the keyboard left in the prompt.
+ */
+export const OpenedAtTurnAfterTyping = meta.story({
+  ...appStory,
+  parameters: { app: openedAtTurn(() => fakeChat([])) },
+  async play({ canvas, loaded, userEvent }) {
+    const prompt = await canvas.findByRole("textbox", { name: "Prompt" }, { timeout: 5000 })
+    await userEvent.type(prompt, "Meanwhile")
+    const chat = loadedApp(loaded).chats[sessionId(1)]!
+    for (const row of turnRows()) chat.putEntry(row)
+    // At the transcript's end, never scrolled back to the turn, and the keyboard stays.
+    const transcript = canvas.getByRole("region", { name: "Transcript" })
+    await waitFor(() => expect(canvas.getByText("Step 240 of the work.")).toBeVisible())
+    await waitFor(() =>
+      expect(transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight).toBeLessThan(
+        25
+      )
+    )
+    await expect(transcript.scrollTop).toBeGreaterThan(0)
+    await expect(prompt).toHaveFocus()
   }
 })
 
@@ -1827,5 +1860,80 @@ FollowForm.test(
       type: "forge_item",
       item: { url: "https://jira.example.com/browse/INFRA-7", forge: { provider: "jira" } }
     })
+  }
+)
+
+const jiraSiteListed = {
+  provider: "jira",
+  host: "jira.example.com",
+  login: "Ana Engineer",
+  status: { type: "ok" },
+  lastPolledAt: null,
+  rateLimitRemaining: null
+} as const
+
+/**
+ * A follow of an issue at an added Jira site, by a board's address, whose
+ * request was lost: named and keyed by the issue it was sent as.
+ */
+export const FollowJiraReplyLost = meta.story({
+  ...appStory,
+  parameters: {
+    app: following({ intercept: recordFollows, integrations: [jiraSiteListed] })
+  },
+  async play({ canvas, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://jira.example.com/jira/software/c/projects/OPS/boards/3?selectedIssue=OPS-42"
+    )
+    const follow = bar.getByRole("button", { name: "Follow" })
+    await waitFor(() => expect(follow).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(follow)
+    await bar.findByRole("button", { name: "Retry following the issue jira.example.com/OPS-42" })
+  }
+})
+
+FollowJiraReplyLost.test(
+  "keeps one attempt, by its name and key, when the site's token goes before Retry",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    const coordinator = loadedApp(loaded).client.coordinator
+    await coordinator.removeForgeToken({ provider: "jira", host: "jira.example.com" })
+    await waitFor(() =>
+      expect(coordinator.integrations.getSnapshot().snapshot?.integrations).toEqual([])
+    )
+    await userEvent.click(
+      bar.getByRole("button", { name: "Retry following the issue jira.example.com/OPS-42" })
+    )
+    await waitFor(() => expect(subscribeCalls).toHaveLength(2))
+    await expect(subscribeCalls[1]).toEqual(subscribeCalls[0])
+    const attempts = within(bar.getByRole("list", { name: "Follows under way" }))
+    await waitFor(() =>
+      expect(attempts.getByText(/^The issue jira.example.com\/OPS-42/)).toBeVisible()
+    )
+    await expect(attempts.getAllByRole("listitem")).toHaveLength(1)
+  }
+)
+
+FollowAddressProblem.test(
+  "drops the address's problem once it is edited",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: following({ handlers: { ListIntegrations: () => Effect.never } })
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    const address = bar.getByRole("textbox", { name: "Address" })
+    await userEvent.clear(address)
+    await userEvent.type(address, "https://jira.example.com/browse/INFRA-7")
+    await bar.findByText(/Follow waits until then/)
+    await expect(address).not.toHaveAttribute("aria-invalid", "true")
+    await expect(bar.queryByText(/is not the address of a pull request/)).toBeNull()
   }
 )

@@ -74,20 +74,20 @@ describe("forge", () => {
     )
   })
 
-  it("says a site catching up as polling, not as a failure", () => {
+  it("says a site catching up as polling, by the Coordinator's mark, not its words", () => {
+    const reason =
+      "Catching up: 4 items at acme.atlassian.net that failed before are read again a few each round"
     expect(
-      integrationStatusText(
-        {
-          type: "failing",
-          reason:
-            "Catching up: 4 items at acme.atlassian.net that failed before are read again a few each round"
-        },
-        at
-      )
-    ).toEqual({
-      text: "Catching up: 4 items at acme.atlassian.net that failed before are read again a few each round.",
-      problem: false
+      integrationStatusText({ type: "failing", reason, catchingUp: { items: 4 } }, at)
+    ).toEqual({ text: `${reason}.`, problem: false })
+    // Unmarked, the same words are a failure, and a mark reads whatever the words.
+    expect(integrationStatusText({ type: "failing", reason: "Catching up failed" }, at)).toEqual({
+      text: "Failing: Catching up failed",
+      problem: true
     })
+    expect(
+      integrationStatusText({ type: "failing", reason: "Rattrapage", catchingUp: { items: 1 } }, at)
+    ).toEqual({ text: "Rattrapage.", problem: false })
   })
 
   it("never shows a trust level it does not know as trusted", () => {

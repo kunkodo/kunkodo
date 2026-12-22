@@ -123,9 +123,9 @@ export function EvidenceDetails({
         </p>
       ) : null}
       {cut ? (
+        // Cut to fit, or Git's objects missing at capture (0009): the cause is left open.
         <p className="text-amber-800 dark:text-amber-400">
-          Not everything the turn did is here: some was left out to keep the record within its
-          bounds, so the lists may be incomplete.
+          Part of this turn's record is missing: what is here is what was recorded.
         </p>
       ) : null}
       <details className="group">

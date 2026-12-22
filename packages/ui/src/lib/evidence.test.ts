@@ -4,7 +4,7 @@ import { evidenceSummary, fileChangeLabel, hunkRange, testResultLabel } from "./
 import { pointerActionPhrase, pointerActionTitle } from "./pointers.ts"
 
 const evidence = (fields: Partial<DecisionEvidence>): DecisionEvidence =>
-  ({ commits: [], files: [], tests: [], ...fields }) as DecisionEvidence
+  ({ commits: [], files: [], tests: [], cut: false, ...fields }) as DecisionEvidence
 
 describe("evidence", () => {
   it("says a hunk as the lines it covers, and where they were", () => {
@@ -42,5 +42,12 @@ describe("evidence", () => {
         })
       )
     ).toBe("1 commit · 2 files (+13 −1) · 2 test runs, 1 failed")
+  })
+
+  it("says only what cut evidence recorded, never that nothing changed", () => {
+    expect(evidenceSummary(evidence({ cut: true }))).toBe("Nothing recorded")
+    expect(
+      evidenceSummary(evidence({ cut: true, commits: [{ sha: "a".repeat(40), subject: "One" }] }))
+    ).toBe("Recorded: 1 commit")
   })
 })

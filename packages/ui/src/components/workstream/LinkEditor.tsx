@@ -39,12 +39,12 @@ function KindSelect({
   readonly recognise: LinkRecogniser
   readonly onChange: (kind: string | undefined) => void
 }) {
-  const kind = draft.target.trim() === "" ? undefined : detectedKind(draft.target, recognise)
+  const kind = draft.target.trim() === "" ? undefined : detectedKind(draft, recognise)
   const detected =
     draft.target.trim() === ""
       ? "Detect"
       : kind === undefined
-        ? "Detect: waiting for Jira sites"
+        ? "Detect: waiting"
         : `Detect: ${linkKindLabel(kind)}`
   const kinds = [
     ...linkKindOptions,
@@ -119,7 +119,7 @@ export function LinkEditor({
         const waiting =
           link.kind === undefined &&
           link.target.trim() !== "" &&
-          detectedKind(link.target, recognise) === undefined
+          detectedKind(link, recognise) === undefined
         return (
           <div key={index} className="flex flex-col gap-1">
             <div className="flex items-center gap-2">

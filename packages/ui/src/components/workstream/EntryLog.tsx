@@ -7,16 +7,15 @@ import type {
   SessionSummary,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { MoreHorizontal } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 import { useDecisionWrites, useReviewDraft, useTellAgentOffer } from "../../hooks/useDecisions.ts"
 import { decisionName, latestReview, reviewPending } from "../../lib/decisionReview.ts"
-import { sessionTitle } from "../../lib/sessions.ts"
 import { pointerActionTitle } from "../../lib/pointers.ts"
 import { authorityLabel, entryKindLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
+import { SessionName } from "../session/SessionName.tsx"
 import { Button, buttonVariants } from "../ui/button.tsx"
 import {
   DropdownMenu,
@@ -83,23 +82,8 @@ function EntryRef({ id, children }: { readonly id: string; readonly children: Re
 
 const entryRef: EntryRefRender = (id, children) => <EntryRef id={id}>{children}</EntryRef>
 
-/** A session by its title, to its page, where this machine has it. */
-const sessionRefIn =
-  (sessions: ReadonlyArray<SessionSummary>): SessionRefRender =>
-  (id) => {
-    const known = sessions.find((candidate) => candidate.id === id)
-    return known === undefined ? (
-      <span title={id}>a session not on this machine</span>
-    ) : (
-      <Link
-        to="/sessions/$sessionId"
-        params={{ sessionId: id }}
-        className="underline underline-offset-2 hover:text-foreground"
-      >
-        {sessionTitle(known)}
-      </Link>
-    )
-  }
+/** A session by its title, to its page, once known; remote only once the Agent Manager says so. */
+const sessionRef: SessionRefRender = (id) => <SessionName sessionId={id} />
 
 /** The turn of an evidence entry to open, where this machine has its session. */
 const evidenceTarget = (
@@ -264,7 +248,7 @@ function DecisionBody({
           state={state}
           find={(id) => byId.get(id)}
           entryRef={entryRef}
-          sessionRef={sessionRefIn(sessions)}
+          sessionRef={sessionRef}
         />
       ) : null}
       {state !== undefined && state.supersededBy.length > 0 ? (
@@ -383,7 +367,7 @@ function EntryBody({
         <div className="flex flex-col gap-1">
           <PointerAction body={body} author={entry.author.name} />
           <p className="text-xs text-muted-foreground">
-            In turn {body.turn.turn} of {sessionRefIn(sessions)(body.turn.id)}.
+            In turn {body.turn.turn} of {sessionRef(body.turn.id)}.
           </p>
         </div>
       )
@@ -396,15 +380,8 @@ function EntryBody({
   }
 }
 
-function Written({
-  entry,
-  sessions
-}: {
-  readonly entry: Entry
-  readonly sessions: ReadonlyArray<SessionSummary>
-}) {
+function Written({ entry }: { readonly entry: Entry }) {
   const { author, recordedBy, session } = entry
-  const known = session && sessions.find((candidate) => candidate.id === session.id)
   return (
     <p className="flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
       <span className="font-medium text-foreground">{author.name}</span>
@@ -416,19 +393,7 @@ function Written({
         <>
           <span>·</span>
           <span>
-            in{" "}
-            {known ? (
-              <Link
-                to="/sessions/$sessionId"
-                params={{ sessionId: session.id }}
-                className="underline underline-offset-2 hover:text-foreground"
-              >
-                {sessionTitle(known)}
-              </Link>
-            ) : (
-              <span title={session.id}>a session not on this machine</span>
-            )}
-            , turn {session.turn}
+            in <SessionName sessionId={session.id} />, turn {session.turn}
           </span>
         </>
       )}
@@ -478,7 +443,7 @@ export function EntryLog({
                     ? pointerActionTitle(entry.body.action)
                     : entryKindLabel(entry.body)}
                 </h3>
-                <Written entry={entry} sessions={sessions} />
+                <Written entry={entry} />
               </header>
               {entry.body.type === "decision" ? (
                 <DecisionBody

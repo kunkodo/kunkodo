@@ -1,7 +1,7 @@
 import type { IntegrationAction, IntegrationsState } from "@kunkodo/client"
 import { type Integration, type IntegrationKey, JiraCloudId, JiraEmail } from "@kunkodo/protocol"
 import { Redacted, Schema } from "effect"
-import { type FormEvent, useId, useRef, useState } from "react"
+import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { isTagged } from "../../lib/errors.ts"
 import {
@@ -237,16 +237,24 @@ export function IntegrationsSection({
 }: IntegrationsSectionProps) {
   const id = useId()
   const [host, setHost] = useDraft("integrations:host", "github.com")
-  const [chosen, setChosen] = useDraft<ChosenProvider | undefined>(
-    "integrations:provider",
-    undefined
-  )
-  const [cloudId, setCloudId] = useDraft("integrations:cloud-id", "")
+  // What the engineer chose a host to be, for that host as Kunkodo spells it:
+  // by a choice, or pinned once they started typing its credentials, so that
+  // a list read again meanwhile never changes it.
+  const [chosen, setChosen] = useDraft<
+    { readonly host: string; readonly provider: ChosenProvider } | undefined
+  >("integrations:provider", undefined)
+  const [cloudIdDraft, setCloudIdDraft] = useDraft("integrations:cloud-id", {
+    key: "",
+    value: ""
+  })
   const [outcomes, setOutcomes] = useDraft<Readonly<Record<string, Outcome>>>(
     "integrations:outcomes",
     {}
   )
-  const [problems, setProblems] = useState<ReadonlyArray<FieldProblem>>([])
+  const [problemsDraft, setProblemsDraft] = useState<{
+    readonly key: string
+    readonly list: ReadonlyArray<FieldProblem>
+  }>({ key: "", list: [] })
   const token = useRef<HTMLInputElement>(null)
   // The account's email, as uncontrolled as the token: it goes with the
   // token, and is cleared once it is saved.
@@ -256,15 +264,45 @@ export function IntegrationsSection({
   const latest = useRef(new Map<string, string>())
   const typedHost = normaliseHost(host)
   const { snapshot, status } = state
+  // The host as Kunkodo spells it, whatever the provider: `jira.example.com:443`
+  // is `jira.example.com`.
+  const canonicalHost = typedIntegrationKey(host, "gitea")?.host ?? typedHost
   // A host the host itself does not name a provider for is what the engineer
-  // chooses, else what it is listed as already, else a Gitea.
-  const listedAs = snapshot?.integrations.find((row) => row.host === typedHost)?.provider
-  const choice: ChosenProvider = chosen ?? (listedAs === "jira" ? "jira" : "gitea")
+  // chose, else what it is listed as already, else a Gitea.
+  const listedAs = snapshot?.integrations.find((row) => row.host === canonicalHost)?.provider
+  const choice: ChosenProvider =
+    chosen?.host === canonicalHost ? chosen.provider : listedAs === "jira" ? "jira" : "gitea"
   const choosing = typedHost !== "" && !hostDecidesProvider(host)
   // The integration polling would name for it: one spelling of each host.
   const typedKey = typedIntegrationKey(host, choice)
   const provider = typedKey?.provider ?? choice
   const jira = provider === "jira"
+  // The form's draft is for one host as one provider: another starts afresh,
+  // with no email, cloudId, token or problem of the last (0016).
+  const draftKey = JSON.stringify([provider, canonicalHost])
+  const cloudId = cloudIdDraft.key === draftKey ? cloudIdDraft.value : ""
+  const problems = problemsDraft.key === draftKey ? problemsDraft.list : []
+  const setProblems = (list: ReadonlyArray<FieldProblem>) =>
+    setProblemsDraft({ key: draftKey, list })
+  // Every edit of the draft counts, so that an answer to what was sent
+  // changes the form only while it still holds exactly what was sent.
+  const revision = useRef(0)
+  const draftAt = useRef(draftKey)
+  // After each render: a draft for another host or provider is a change too.
+  useLayoutEffect(() => {
+    if (draftAt.current === draftKey) return
+    draftAt.current = draftKey
+    revision.current += 1
+  })
+  const edited = () => {
+    revision.current += 1
+  }
+  // Typing credentials pins what the host is, as it is now.
+  const typing = () => {
+    edited()
+    if (choosing && chosen?.host !== canonicalHost)
+      setChosen({ host: canonicalHost, provider: choice })
+  }
   // One change at a time for a host, whatever the provider (0015).
   const pendingFor = (key: { readonly host: string }) =>
     pending.find((action) => action.host === key.host)
@@ -272,8 +310,15 @@ export function IntegrationsSection({
   const settle = async (
     key: IntegrationKey,
     removing: boolean,
-    send: () => Promise<{ readonly integration?: Integration }>
+    send: () => Promise<{ readonly integration?: Integration }>,
+    submitted?: { readonly key: string; readonly revision: number }
   ) => {
+    // The form is changed by the answer only while it holds what was sent;
+    // otherwise the answer is the host's row's alone.
+    const unchanged = () =>
+      submitted !== undefined &&
+      draftAt.current === submitted.key &&
+      revision.current === submitted.revision
     const slot = key.host
     const call = crypto.randomUUID()
     latest.current.set(slot, call)
@@ -294,20 +339,23 @@ export function IntegrationsSection({
           : `Saved. Kunkodo reads ${key.host} as ${answer.integration?.login ?? "the token's account"}.`
       })
       // Kept by the Coordinator, never shown again: the email goes, and the cloudId with it.
-      if (!removing && key.provider === "jira" && latest.current.get(slot) === call) {
+      if (!removing && key.provider === "jira" && unchanged()) {
         if (email.current) email.current.value = ""
-        setCloudId("")
+        setCloudIdDraft({ key: submitted!.key, value: "" })
       }
     } catch (cause) {
       record(failureOutcome(cause, key, removing))
       // A cloudId Jira's site would not give is asked for where it is typed.
-      if (isTagged(cause) && cause["problem"] === "cloud_id_needed") {
-        setProblems([
-          {
-            field: "cloudId",
-            message: `Give the cloudId of ${key.host}: Kunkodo could not read it from the site.`
-          }
-        ])
+      if (isTagged(cause) && cause["problem"] === "cloud_id_needed" && unchanged()) {
+        setProblemsDraft({
+          key: submitted!.key,
+          list: [
+            {
+              field: "cloudId",
+              message: `Give the cloudId of ${key.host}: Kunkodo could not read it from the site.`
+            }
+          ]
+        })
         cloudIdField.current?.focus()
       }
     }
@@ -350,6 +398,7 @@ export function IntegrationsSection({
     if (key === undefined || pendingFor(key) !== undefined) return
     // Read once and cleared: the token lives only in the call.
     if (field) field.value = ""
+    const sent = { key: draftKey, revision: revision.current }
     // Only what this host takes, and a cloudId only where one was given.
     const input: TokenInput =
       key.provider === "jira"
@@ -360,7 +409,7 @@ export function IntegrationsSection({
             ...(typedCloudId === "" ? {} : { cloudId: typedCloudId })
           }
         : { ...key, token: Redacted.make(value) }
-    void settle(key, false, () => onSetToken(input))
+    void settle(key, false, () => onSetToken(input), sent)
   }
 
   const problem = (field: FieldProblem["field"]) =>
@@ -482,8 +531,14 @@ export function IntegrationsSection({
                       aria-label={`Add a token for ${waiting.host}`}
                       onClick={() => {
                         setHost(waiting.host)
-                        if (waiting.provider === "jira") setChosen("jira")
-                        else if (waiting.provider === "gitea") setChosen("gitea")
+                        edited()
+                        setChosen(
+                          waiting.provider === "jira"
+                            ? { host: waiting.host, provider: "jira" }
+                            : waiting.provider === "gitea"
+                              ? { host: waiting.host, provider: "gitea" }
+                              : undefined
+                        )
                         // A token typed for another host is never sent to this one.
                         if (token.current) token.current.value = ""
                         setProblems([])
@@ -518,10 +573,12 @@ export function IntegrationsSection({
             value={host}
             onChange={(event) => {
               setHost(event.target.value)
+              edited()
               // A token typed for another host is never sent to this one, and
               // what this host is starts from what it is listed as.
               if (token.current) token.current.value = ""
-              setChosen(undefined)
+              const next = typedIntegrationKey(event.target.value, "gitea")?.host
+              if (next !== canonicalHost) setChosen(undefined)
             }}
             aria-invalid={hostProblem !== undefined || undefined}
             aria-describedby={`${id}-provider${hostProblem === undefined ? "" : ` ${id}-host-problem`}`}
@@ -557,7 +614,8 @@ export function IntegrationsSection({
                     name={`${id}-provider-choice`}
                     checked={choice === option}
                     onChange={() => {
-                      setChosen(option)
+                      edited()
+                      setChosen({ host: canonicalHost, provider: option })
                       // A token typed for one kind of host is never sent as another's.
                       if (token.current) token.current.value = ""
                       setProblems([])
@@ -577,8 +635,11 @@ export function IntegrationsSection({
                 Email
               </label>
               <Input
+                // Another draft's email is never this one's.
+                key={draftKey}
                 id={`${id}-email`}
                 ref={email}
+                onInput={typing}
                 type="email"
                 autoComplete="off"
                 spellCheck={false}
@@ -603,7 +664,10 @@ export function IntegrationsSection({
                 id={`${id}-cloud-id`}
                 ref={cloudIdField}
                 value={cloudId}
-                onChange={(event) => setCloudId(event.target.value)}
+                onChange={(event) => {
+                  typing()
+                  setCloudIdDraft({ key: draftKey, value: event.target.value })
+                }}
                 autoComplete="off"
                 spellCheck={false}
                 aria-invalid={cloudIdProblem !== undefined || undefined}
@@ -629,6 +693,7 @@ export function IntegrationsSection({
           <Input
             id={`${id}-token`}
             ref={token}
+            onInput={typing}
             type="password"
             autoComplete="off"
             spellCheck={false}

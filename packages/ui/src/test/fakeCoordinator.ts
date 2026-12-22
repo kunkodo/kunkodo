@@ -20,6 +20,7 @@ import {
   EventDeliveryConflict,
   EventNotFound,
   type EventRecord,
+  ForgeItemNotRecognised,
   type ForgeItemMetadata,
   forgeItemRefOf,
   type SessionSummary,
@@ -247,25 +248,20 @@ export const coordinatorStore = (
     Shutdown: () => Effect.die("Not faked"),
     Subscribe: ({ sessionId, target, idempotencyKey }) =>
       once("Subscribe", idempotencyKey, () =>
-        Effect.sync(() =>
-          addSubscription(
+        Effect.gen(function* () {
+          if (target.type === "decision") return addSubscription(sessionId, target, engineer)
+          // Read with the Jira sites of its tokens, as the Coordinator reads it.
+          const item = forgeItemRefOf(target.url, {
+            has: (host) =>
+              [...integrations.values()].some((row) => row.provider === "jira" && row.host === host)
+          })
+          if (item === undefined) return yield* new ForgeItemNotRecognised({ url: target.url })
+          return addSubscription(
             sessionId,
-            target.type === "decision"
-              ? target
-              : {
-                  type: "forge_item",
-                  workstreamId: target.workstreamId,
-                  // Read with the Jira sites of its tokens, as the Coordinator reads it.
-                  item: forgeItemRefOf(target.url, {
-                    has: (host) =>
-                      [...integrations.values()].some(
-                        (row) => row.provider === "jira" && row.host === host
-                      )
-                  })!
-                },
+            { type: "forge_item", workstreamId: target.workstreamId, item },
             engineer
           )
-        )
+        })
       ),
     Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
       once("Unsubscribe", idempotencyKey, () =>

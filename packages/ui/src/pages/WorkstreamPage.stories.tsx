@@ -37,7 +37,13 @@ import {
   pullRequest,
   pullRequestRead
 } from "../test/forgeFixtures.ts"
-import { evidenceEntry, pointerEntries, staleCheck } from "../test/evidenceFixtures.ts"
+import {
+  evidenceEntry,
+  holdsCheck,
+  openedAndMerged,
+  pointerEntries,
+  staleCheck
+} from "../test/evidenceFixtures.ts"
 import { held } from "../test/held.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
@@ -2664,10 +2670,11 @@ export const OutsideActions = meta.story({
   },
   async play({ canvas, canvasElement }) {
     await heading(canvas)
-    const opened = await decision(canvasElement, 50).findByText(
-      "Keep subscriptions in the Coordinator"
-    )
-    opened.scrollIntoView({ block: "start" })
+    await decision(canvasElement, 50).findByText("Keep subscriptions in the Coordinator")
+    // The first action's whole entry, its heading included, in the snapshot.
+    canvasElement.ownerDocument
+      .getElementById(`entry-${entryId(50)}`)!
+      .scrollIntoView({ block: "center" })
   }
 })
 
@@ -2797,7 +2804,7 @@ export const DetectWaitingForSites = meta.story({
     await heading(canvas)
     const form = await linkTyped(canvas, userEvent, addedSiteIssue.target)
     const kind = await form.findByRole("combobox", { name: "Link 1: kind" })
-    await waitFor(() => expect(kind).toHaveTextContent("Detect: waiting for Jira sites"))
+    await waitFor(() => expect(kind).toHaveTextContent("Detect: waiting"))
     kind.scrollIntoView({ block: "center" })
   }
 })
@@ -2819,6 +2826,11 @@ DetectWaitingForSites.test(
     const field = form.getByRole("textbox", { name: "Link 1: address or path" })
     await expect(field).not.toHaveAttribute("aria-invalid")
     await expect(field).toHaveAccessibleDescription(/known once the Workstream Coordinator lists/)
+    // The kind's label fits its select, unclipped.
+    const value = form
+      .getByRole("combobox", { name: "Link 1: kind" })
+      .querySelector<HTMLElement>('[data-slot="select-value"]')!
+    await expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth)
   }
 )
 
@@ -2861,5 +2873,153 @@ DetectAddedJiraSite.test(
     await expect(entry?.body).toMatchObject({
       links: [{ kind: "issue", target: addedSiteIssue.target }]
     })
+  }
+)
+
+const jiraSiteListed = {
+  provider: "jira",
+  host: "jira.example.com",
+  login: "Ana Engineer",
+  status: { type: "ok" },
+  lastPolledAt: null,
+  rateLimitRemaining: null
+} as const
+
+Editing.test(
+  "keeps a stored link's kind when only its label changes, at an added Jira site too",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        integrations: [jiraSiteListed],
+        workstreams: [
+          {
+            ...coreWorkstream,
+            links: [
+              { kind: "url", target: "https://jira.example.com/browse/OPS-42" },
+              addedSiteIssue
+            ]
+          },
+          ...workstreams.slice(1)
+        ]
+      })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    const label = canvas.getByRole("textbox", { name: "Link 1: label" })
+    await userEvent.type(label, "Ops page")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull())
+    const saved = loadedApp(loaded).client.coordinator.workstreams.get(coreWorkstream.id)
+    await expect(saved?.links).toMatchObject([
+      { kind: "url", target: "https://jira.example.com/browse/OPS-42", label: "Ops page" },
+      { kind: "issue", target: addedSiteIssue.target }
+    ])
+  }
+)
+
+StaleDecision.test(
+  "calls the upending session remote only once the Agent Manager says so",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        path: `/workstreams/${coreWorkstream.id}`,
+        client: () => ({
+          projects,
+          // Not read yet: no row, and nothing known of any session.
+          sessions: [],
+          sessionsUnread: true,
+          coordinator: {
+            workstreams,
+            entries: [...coreEntries, staleCheck],
+            attachments: coreAttachments
+          }
+        })
+      } satisfies AppParameters
+    }
+  },
+  async ({ canvasElement }) => {
+    const reasons = within(
+      decision(canvasElement, 3).getByRole("list", { name: "Why it needs review" })
+    )
+    await expect(reasons.getByText(/The checker found that turn 8 of/)).toHaveTextContent(
+      "The checker found that turn 8 of a session upended it."
+    )
+    await expect(within(canvasElement).queryByText("a session not on this machine")).toBeNull()
+  }
+)
+
+/**
+ * The other outside actions: Codex opened an issue at a Gitea, and Claude
+ * merged a pull request, each by its title and state.
+ */
+export const OutsideActionsOpenedAndMerged = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/workstreams/${coreWorkstream.id}`,
+      client: () => ({
+        projects,
+        sessions: twoAgents,
+        coordinator: {
+          workstreams,
+          entries: [...coreEntries, ...openedAndMerged],
+          attachments: coreAttachments,
+          forgeItems: [pullRequestRead, giteaIssueRead]
+        }
+      })
+    } satisfies AppParameters
+  },
+  async play({ canvas, canvasElement }) {
+    await heading(canvas)
+    const merged = decision(canvasElement, 54)
+    await merged.findByText("Claude merged the pull request:")
+    canvasElement.ownerDocument
+      .getElementById(`entry-${entryId(53)}`)!
+      .scrollIntoView({ block: "start" })
+  }
+})
+
+OutsideActionsOpenedAndMerged.test(
+  "heads each by its action, with its item's state",
+  noSnapshot,
+  async ({ canvasElement }) => {
+    const opened = decision(canvasElement, 53)
+    await expect(opened.getByRole("heading", { name: "Issue opened" })).toBeVisible()
+    await expect(opened.getByText("Codex opened the issue:")).toBeVisible()
+    await expect(opened.getByText("Rotate the staging certificates")).toBeVisible()
+    const merged = decision(canvasElement, 54)
+    await expect(merged.getByRole("heading", { name: "Merged" })).toBeVisible()
+    await expect(merged.getByText("Merged", { selector: "span" })).toBeVisible()
+  }
+)
+
+/**
+ * A check whose verdict is that an approved decision still holds: the
+ * decision stays approved, and the check says why.
+ */
+export const VerdictStillHolds = meta.story({
+  ...appStory,
+  parameters: { app: at({ entries: [...coreEntries, holdsCheck] }) },
+  async play({ canvas, canvasElement }) {
+    await heading(canvas)
+    const verdicts = await decision(canvasElement, 31).findByRole("list", {
+      name: "Verdicts on approved decisions"
+    })
+    verdicts.scrollIntoView({ block: "center" })
+  }
+})
+
+VerdictStillHolds.test(
+  "keeps the decision approved, with no reason to review it",
+  noSnapshot,
+  async ({ canvasElement }) => {
+    await expect(decision(canvasElement, 31).getByText("Still holds")).toBeVisible()
+    const kept = decision(canvasElement, 3)
+    await expect(kept.getByText("Approved")).toBeVisible()
+    await expect(kept.queryByText("Needs review")).toBeNull()
   }
 )

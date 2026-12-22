@@ -2,7 +2,6 @@ import type { EntryRow, EventRow, SubscriptionRow, WorkstreamAction } from "@kun
 import {
   type EntryId,
   type ForgeItemRef,
-  forgeItemRefOf,
   type SessionId,
   type SubscriptionTarget,
   type WorkstreamId
@@ -13,11 +12,7 @@ import { Bell, CircleDot, ScrollText } from "lucide-react"
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
-import {
-  type ForgeItemRecogniser,
-  useForgeItemRecogniser,
-  useForgeItems
-} from "../../hooks/useForge.ts"
+import { useForgeItemRecogniser, useForgeItems } from "../../hooks/useForge.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   useCoordinator,
@@ -39,16 +34,6 @@ import { linkClass } from "./WebLink.tsx"
 import { EventStatus } from "./WriteStatus.tsx"
 
 type SubscribeInput = Extract<WorkstreamAction, { type: "subscribe" }>["input"]
-
-/** An address's item as far as the page can tell: with the sites once listed, else without. */
-type ItemOf = (address: string) => ForgeItemRef | undefined
-
-const itemOfWith =
-  (recognise: ForgeItemRecogniser): ItemOf =>
-  (address) => {
-    const found = recognise(address)
-    return found.type === "known" ? found.value : forgeItemRefOf(address)
-  }
 
 const none: ReadonlyArray<never> = []
 
@@ -226,7 +211,8 @@ function FollowForm({
   /** The targets of follows sent and not settled, by `targetKey`. */
   readonly outstanding: ReadonlySet<string>
   readonly blocked: string | undefined
-  readonly onSubmit: (input: SubscribeInput) => void
+  /** With the item the address was recognised as, for a forge item's follow. */
+  readonly onSubmit: (input: SubscribeInput, item: ForgeItemRef | undefined) => void
   readonly onCancel: () => void
 }) {
   const id = useId()
@@ -319,7 +305,7 @@ function FollowForm({
         setProblems([{ field: "address", message: "The session follows this item already." }])
         return
       }
-      if (outstanding.has(targetKey(target, itemOfWith(recognise)))) {
+      if (outstanding.has(targetKey(target, item))) {
         setProblems([
           { field: "address", message: "A follow of this item is under way. See below." }
         ])
@@ -327,7 +313,7 @@ function FollowForm({
       }
       setProblems([])
       setAddress("")
-      onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
+      onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() }, item)
       return
     }
     if (chosen === null) {
@@ -336,7 +322,7 @@ function FollowForm({
       return
     }
     const target = { type: "decision", workstreamId, decisionId: chosen } as const
-    if (outstanding.has(targetKey(target, itemOfWith(recognise)))) {
+    if (outstanding.has(targetKey(target, undefined))) {
       setProblems([
         { field: "decision", message: "A follow of this decision is under way. See below." }
       ])
@@ -344,7 +330,7 @@ function FollowForm({
     }
     setProblems([])
     setDecision(null)
-    onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() })
+    onSubmit({ sessionId, target, idempotencyKey: crypto.randomUUID() }, undefined)
   }
   const problem = (field: FollowProblem["field"]) =>
     problems.find((candidate) => candidate.field === field)
@@ -395,7 +381,11 @@ function FollowForm({
             placeholder="https://github.com/owner/repo/pull/12"
             aria-invalid={addressProblem !== undefined || undefined}
             aria-describedby={`${id}-address-help${addressProblem === undefined ? "" : ` ${id}-address-problem`}`}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) => {
+              setAddress(event.target.value)
+              // A problem with what was typed before goes with it.
+              setProblems((before) => before.filter((found) => found.field !== "address"))
+            }}
             className="h-7 text-xs md:text-xs"
           />
           <p id={`${id}-address-help`} role="status" className="text-muted-foreground">
@@ -471,22 +461,29 @@ function FollowForm({
  * A follow's target by its parts: the workstream, and the decision or the
  * item's own address, so that two addresses of one item are one target.
  */
-const targetKey = (target: SubscribeInput["target"], itemOf: ItemOf): string =>
+const targetKey = (target: SubscribeInput["target"], item: ForgeItemRef | undefined): string =>
   JSON.stringify(
     target.type === "decision"
       ? [target.workstreamId, "decision", target.decisionId]
-      : [target.workstreamId, "forge_item", itemOf(target.url)?.url ?? target.url]
+      : [target.workstreamId, "forge_item", item?.url ?? target.url]
   )
 
-/** A follow sent and not settled, kept in the page's memory under its target. */
-type FollowState =
-  | { readonly status: "sending"; readonly input: SubscribeInput }
+/**
+ * A follow sent and not settled, kept in the page's memory under its target,
+ * with the item its address was recognised as when it was sent: its key and
+ * its name for as long as it lives, whatever the Jira sites become.
+ */
+type FollowState = {
+  readonly input: SubscribeInput
+  readonly item: ForgeItemRef | undefined
+} & (
+  | { readonly status: "sending" }
   | {
       readonly status: "unconfirmed"
-      readonly input: SubscribeInput
       readonly answer: { readonly subscription: { readonly id: string }; readonly cursor: number }
     }
-  | { readonly status: "failed"; readonly input: SubscribeInput; readonly failure: ActionFailure }
+  | { readonly status: "failed"; readonly failure: ActionFailure }
+)
 
 /**
  * A follow, named from what was sent: a decision by its choice, an item by
@@ -494,16 +491,14 @@ type FollowState =
  * and its workstream when that is not the session's now.
  */
 function pendingName(
-  input: SubscribeInput,
+  { input, item }: FollowState,
   name: (id: EntryId) => string | undefined,
-  elsewhere: (workstreamId: WorkstreamId) => string | undefined,
-  itemOf: ItemOf
+  elsewhere: (workstreamId: WorkstreamId) => string | undefined
 ): string {
   const { target } = input
   const where = elsewhere(target.workstreamId)
   const suffix = where === undefined ? "" : ` in ${where}`
   if (target.type === "decision") return `“${name(target.decisionId) ?? "a decision"}”${suffix}`
-  const item = itemOf(target.url)
   if (item === undefined) return `${target.url}${suffix}`
   return `the ${linkKindLabel(item.kind).toLowerCase()} ${new URL(item.url).host}/${itemAddressName(item)}${suffix}`
 }
@@ -619,7 +614,6 @@ export function SessionFollowing({
 }) {
   const id = useId()
   const coordinator = useCoordinator()
-  const itemOf = itemOfWith(useForgeItemRecogniser())
   const { data: subscriptionRows } = useLiveQuery(() => coordinator.subscriptions)
   const { data: eventRows } = useLiveQuery(() => coordinator.events)
   const { data: entryRows } = useLiveQuery(() => coordinator.entries)
@@ -634,8 +628,10 @@ export function SessionFollowing({
     `following:${sessionId}:follows`,
     {}
   )
-  const runFollow = async (input: SubscribeInput) => {
-    const key = targetKey(input.target, itemOf)
+  // A retry sends the input first sent, under the key and with the item it
+  // was first sent with: never a second attempt for one follow.
+  const runFollow = async (input: SubscribeInput, item: ForgeItemRef | undefined) => {
+    const key = targetKey(input.target, item)
     const mine = (state: FollowState | undefined) =>
       state?.input.idempotencyKey === input.idempotencyKey
     const settle = (next: FollowState | undefined) =>
@@ -644,12 +640,14 @@ export function SessionFollowing({
         const { [key]: _settled, ...rest } = previous
         return next === undefined ? rest : { ...rest, [key]: next }
       })
-    setFollows((previous) => ({ ...previous, [key]: { status: "sending", input } }))
+    setFollows((previous) => ({ ...previous, [key]: { status: "sending", input, item } }))
     try {
       const { confirmation, ...answer } = await coordinator.subscribe(input)
-      settle(confirmation === "confirmed" ? undefined : { status: "unconfirmed", input, answer })
+      settle(
+        confirmation === "confirmed" ? undefined : { status: "unconfirmed", input, item, answer }
+      )
     } catch (error) {
-      settle({ status: "failed", input, failure: actionFailure(error) })
+      settle({ status: "failed", input, item, failure: actionFailure(error) })
     }
   }
   const forget = (key: string) =>
@@ -806,10 +804,10 @@ export function SessionFollowing({
           followed={live.map(({ target }) => target)}
           outstanding={new Set(outstanding.map(([key]) => key))}
           blocked={blocked}
-          onSubmit={(input) => {
+          onSubmit={(input, item) => {
             setAdding(false)
             backToFollow()
-            void runFollow(input)
+            void runFollow(input, item)
           }}
           onCancel={() => {
             setAdding(false)
@@ -823,18 +821,14 @@ export function SessionFollowing({
             <FollowAttempt
               key={key}
               state={state}
-              label={pendingName(
-                state.input,
-                name,
-                (target) =>
-                  // Named only against a workstream the feed confirms it is in now.
-                  workstreamId === undefined || target === workstreamId
-                    ? undefined
-                    : (workstreamTitle(target) ?? "another workstream"),
-                itemOf
+              label={pendingName(state, name, (target) =>
+                // Named only against a workstream the feed confirms it is in now.
+                workstreamId === undefined || target === workstreamId
+                  ? undefined
+                  : (workstreamTitle(target) ?? "another workstream")
               )}
               blocked={blocked}
-              onRetry={() => void runFollow(state.input)}
+              onRetry={() => void runFollow(state.input, state.item)}
               onDismiss={() => forget(key)}
             />
           ))}

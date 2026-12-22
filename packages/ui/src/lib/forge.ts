@@ -214,9 +214,6 @@ export const forgeChange = (event: ForgeEvent): string => {
   }
 }
 
-// The Coordinator's own words for a site catching up (its `Integrations.ts`, 0013).
-const catchingUp = /^Catching up\b/
-
 /** An integration's status in words: polling normally, failing and why, or rate limited until when. */
 export const integrationStatusText = (
   status: IntegrationStatus,
@@ -226,14 +223,15 @@ export const integrationStatusText = (
     case "ok":
       return { text: "Polling normally.", problem: false }
     case "failing":
-      // A Jira site reading again, a few a round, issues that failed before
-      // (evidence-pointers-jira 0013): polling goes on, so it is no failure.
-      return catchingUp.test(status.reason)
-        ? {
+      // A site reading again, a few a round, items that failed before
+      // (evidence-pointers-jira 0013), as the Coordinator marks it: polling
+      // goes on, so it is no failure. Said in the Coordinator's words.
+      return status.catchingUp === undefined
+        ? { text: `Failing: ${status.reason}`, problem: true }
+        : {
             text: /[.!?]$/.test(status.reason) ? status.reason : `${status.reason}.`,
             problem: false
           }
-        : { text: `Failing: ${status.reason}`, problem: true }
     case "rate_limited":
       return { text: `Rate limited until ${time(status.until)}.`, problem: true }
     case "unknown":

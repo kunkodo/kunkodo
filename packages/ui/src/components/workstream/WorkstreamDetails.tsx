@@ -58,11 +58,11 @@ interface Draft {
   readonly links: ReadonlyArray<LinkDraft>
 }
 
-const draftOf = (workstream: Workstream): Draft => ({
+const draftOf = (workstream: Workstream, recognise: LinkRecogniser): Draft => ({
   touched: new Set(),
   title: workstream.title,
   brief: workstream.brief,
-  links: workstream.links.map(linkDraft)
+  links: workstream.links.map((link) => linkDraft(link, recognise))
 })
 
 /**
@@ -255,7 +255,7 @@ export function WorkstreamDetails({
   const open = () => {
     editorOpen.current = true
     setSavedEarlier(false)
-    setDraft(draftOf(workstream))
+    setDraft(draftOf(workstream, recognise))
   }
   const close = () => {
     editorOpen.current = false

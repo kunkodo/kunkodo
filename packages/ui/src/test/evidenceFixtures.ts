@@ -6,7 +6,7 @@ import type { Entry, EntryId, EvidenceBody, Link, ProjectId } from "@kunkodo/pro
 import { makeLink, ToolCallId } from "@kunkodo/protocol"
 import { entryId } from "./fakeCoordinator.ts"
 import { now, projectId, sessionId } from "./fixtures.ts"
-import { commit, jiraIssue, pullRequest } from "./forgeFixtures.ts"
+import { commit, giteaIssue, jiraIssue, pullRequest } from "./forgeFixtures.ts"
 import { coreWorkstream } from "./workstreamFixtures.ts"
 
 const codex = { type: "agent", name: "Codex" } as const
@@ -185,6 +185,41 @@ export const staleCheck: Entry = {
         decisionId: entryId(3),
         verdict: "upended",
         reason: "Turn 8 moved every timestamp to seconds: millisecond timestamps no longer hold."
+      }
+    ],
+    undeclared: ""
+  }
+}
+
+/** Codex opened an issue at a Gitea; Claude merged the pull request. */
+export const openedAndMerged: ReadonlyArray<Entry> = [
+  pointerEntry(53, {
+    action: "issue_opened",
+    link: makeLink({ target: giteaIssue.url }),
+    turn: { id: sessionId(1), turn: 6 }
+  }),
+  pointerEntry(54, {
+    action: "merged",
+    link: makeLink({ target: pullRequest.url }),
+    turn: { id: sessionId(2), turn: 5 },
+    author: claude
+  })
+]
+
+/** Codex's checker found that turn 8 of session 1 kept decision 3's choice. */
+export const holdsCheck: Entry = {
+  ...staleCheck,
+  id: entryId(31),
+  author: codex,
+  body: {
+    type: "check",
+    checkedTurn: { id: sessionId(1), turn: 8 },
+    results: [],
+    stale: [
+      {
+        decisionId: entryId(3),
+        verdict: "holds",
+        reason: "Turn 8 renamed the timestamp helper; it still stores milliseconds."
       }
     ],
     undeclared: ""
