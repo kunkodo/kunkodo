@@ -73,6 +73,17 @@ leaves it open:
   for a forge's events: events-integrations 0010 left them out because no one
   waited on them. A change is one event for a workflow, however many links name
   the item.
+- **One item, whatever its address.** Links of one workstream name the same item
+  when the poller would read the same one: the host as an integration names it,
+  so `www.github.com` is `github.com` and `http` is `https`; the repository,
+  whose letters' case neither forge tells apart; and the number, which a pull
+  request and an issue share, or the sha as written; for Jira, the issue's key.
+  Its changes are read for the workflows at one address only, the first it was
+  linked by, which stays the one while any link does. Another address of it,
+  polled for its own link or for a session that follows it, keeps its own
+  metadata and tells the workflows nothing, so nothing is found twice. A pull
+  request first linked as an issue is read as one, without its pushes and
+  checks, until it is unlinked and linked anew.
 - **A comment is a workflow's event only if it was made after two things began,
   each with no break since:** the item being linked in the workstream, by
   whatever link, and the enablement following comments, by whatever version.
@@ -82,6 +93,9 @@ leaves it open:
   nothing links any more is forgotten, and linked again it starts anew; so does
   a kind. Whether an item or a kind is there at all is decided when the change
   is found, as is every other kind of change, which has no time of its own.
+  Times are in milliseconds, and both bounds are inclusive: a comment of the
+  very millisecond counts as made since, as for a session (events-integrations
+  0008).
 - **Older readers** (agent-manager-core 0011). A client or an Agent Manager from
   before workflows requires `sessionId` on every event and fails on a record
   without one, for good. So a session's record keeps `sessionId` beside the new
@@ -123,6 +137,9 @@ pending comes again.
   them,** as this entry first had it. A link that took over from another, or one
   that came back after a gap, gave the wrong time: comments were lost, or
   started runs they should not.
+- **One reading for all addresses of an item,** sessions' too. Their
+  subscriptions and the metadata clients show are kept by address, and changing
+  that is not a workflow's concern.
 - **One time for the whole subscription.** A version that adds comments would be
   told of those made while nobody asked for them.
 - **The Agent Manager's own count, the highest winning,** in place of the

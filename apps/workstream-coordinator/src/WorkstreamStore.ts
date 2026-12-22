@@ -11,6 +11,7 @@ import {
   deriveDecisionStates,
   type DisplayName,
   type EnablementId,
+  type EnablementMismatch,
   Entry,
   EntryId,
   EntrySession,
@@ -306,7 +307,8 @@ export class WorkstreamStore extends Context.Service<
     /**
      * What a run of an enabled workflow wrote outside, by the workflow
      * (workflows 0005, 0010), to the workstream the run is for. Its key is in
-     * the enablement's scope.
+     * the enablement's scope, whose Agent Manager and workflow the run's must
+     * be: an enablement not seen before is theirs from then on.
      */
     writeWorkflowPointer(
       key: IdempotencyKey,
@@ -319,6 +321,7 @@ export class WorkstreamStore extends Context.Service<
       }
     ): Effect.Effect<
       WrittenEntry,
+      | EnablementMismatch
       | ForgeItemNotRecognised
       | WorkflowActionNotOnItem
       | WorkflowNotFound
@@ -383,7 +386,7 @@ export class WorkstreamStore extends Context.Service<
       const { keyed } = makeWrites("WorkstreamStore", sql, feed)
       const appendChange = makeAppendChange(sql)
       const events = makeEventRows(sql, appendChange, ids)
-      const { requireVersion } = makeWorkflowRows(sql)
+      const { requireVersion, requireEnablement, saveEnablement } = makeWorkflowRows(sql)
 
       const findWorkstreams = SqlSchema.findAll({
         Request: Schema.Void,
@@ -1246,7 +1249,7 @@ export class WorkstreamStore extends Context.Service<
         keyed(
           "WriteWorkflowPointer",
           WrittenEntry,
-          { scope: { enablement: enablementId }, key },
+          { scope: { enablement: enablementId, managerId: body.run.managerId }, key },
           Effect.gen(function* () {
             yield* requireWorkstream(workstreamId)
             const stored = yield* requireVersion(workflowId, version)
@@ -1269,6 +1272,11 @@ export class WorkstreamStore extends Context.Service<
                 url: recognised.item.url
               })
             }
+            // Live, disabled or following nothing, it is that Agent Manager's
+            // and of that workflow; saved, so that one seen first here, as one
+            // started by hand is, stays so.
+            const { managerId } = run
+            yield* saveEnablement(yield* requireEnablement({ managerId, enablementId, workflowId }))
             // It names no decision, and nobody follows its item for it.
             return yield* appendEntry(
               {

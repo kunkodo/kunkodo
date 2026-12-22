@@ -45,9 +45,15 @@ written by the Agent Manager with `WriteWorkflowPointer`:
   (`WorkflowActionNotOnItem`): a transition only at a Jira site, labels and a
   state only at a forge. No session follows it.
 - **Not tied to the enablement being live.** A run that finishes after its
-  workflow was disabled still made its write. The version and the workstream
-  must exist. Its idempotency key is scoped to the enablement, as every call for
-  an enabled workflow's is.
+  workflow was disabled still made its write. The version, any of the
+  workflow's, and the workstream must exist.
+- **Only from the enablement's Agent Manager, and for its workflow:** any other
+  is refused with `EnablementMismatch`, in the write's transaction. The
+  Coordinator never sees an enablement that no event starts until its first
+  run's pointer: that write binds it to its Agent Manager and workflow, with no
+  revision yet, as a first `SubscribeWorkflow` would (0009). The idempotency key
+  of every call for an enablement is scoped to it and to the Agent Manager that
+  names it, so no other gets its answers.
 
 ## Options rejected
 

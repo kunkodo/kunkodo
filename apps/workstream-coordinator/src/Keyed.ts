@@ -2,6 +2,7 @@ import {
   type EnablementId,
   IdempotencyKeyReused,
   type IdempotencyKey,
+  type ManagerId,
   type SessionId
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
@@ -12,12 +13,13 @@ import { ownTransaction } from "./ChangeLog.ts"
 /**
  * Where an idempotency key belongs: the engineer's writes, through the client
  * group, or those made for one session or one enabled workflow, through the
- * Agent Manager's.
+ * Agent Manager's: an enabled workflow's by the Agent Manager that names it
+ * too, so that no other gets its answers.
  */
 export type KeyScope =
   | { readonly client: true }
   | { readonly session: SessionId }
-  | { readonly enablement: EnablementId }
+  | { readonly enablement: EnablementId; readonly managerId: ManagerId }
 
 export interface Idempotency {
   readonly scope: KeyScope
@@ -28,7 +30,7 @@ const scopeName = (scope: KeyScope) =>
   "session" in scope
     ? `session:${scope.session}`
     : "enablement" in scope
-      ? `enablement:${scope.enablement}`
+      ? `enablement:${scope.enablement}:${scope.managerId}`
       : "client"
 
 /**

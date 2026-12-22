@@ -1168,6 +1168,121 @@ for (const [name, client] of dialects) {
         })
     )
 
+    it.effect("takes a run's pointer only from its enablement's Agent Manager and workflow", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const events = yield* EventStore
+        const library = yield* WorkflowStore
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+        const session = { id: newSessionId(), turn: 1 }
+        const definition = workflowDefinition("Answer")
+        const { workflow } = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition
+        })
+        const second = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition,
+          versionOf: { workflowId: workflow.id, basedOn: 1 }
+        })
+        const other = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition: workflowDefinition("Other")
+        })
+        const a = ManagerId.make("a")
+        const b = ManagerId.make("b")
+        const write = (
+          enablementId: EnablementId,
+          over: { managerId?: ManagerId; workflowId?: WorkflowId; version?: number } = {},
+          key = newKey()
+        ) =>
+          store.writeWorkflowPointer(key, {
+            enablementId,
+            workflowId: over.workflowId ?? workflow.id,
+            version: over.version ?? 1,
+            workstreamId: workstream.id,
+            body: {
+              run: {
+                managerId: over.managerId ?? a,
+                runId: WorkflowRunId.make("run"),
+                stepId: "write",
+                iteration: 0
+              },
+              action: { type: "commented" },
+              link: { kind: "issue", target: "https://github.com/a/b/issues/1" }
+            }
+          })
+        const followed = {
+          managerId: a,
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+          workflowId: workflow.id
+        }
+        // One that follows events, and one started by hand that the
+        // Coordinator first sees with a run's pointer.
+        yield* events.subscribeWorkflow(newKey(), {
+          ...followed,
+          expectedRevision: 0,
+          version: second.workflow.latestVersion,
+          workstreamId: workstream.id,
+          createdBy: engineer
+        })
+        const byHand = EnablementId.make("01a27717-87aa-7000-8001-000000000002")
+        yield* write(byHand)
+        for (const enablementId of [followed.enablementId, byHand]) {
+          const key = newKey()
+          const own = yield* write(enablementId, {}, key)
+          const count = (yield* store.listEntries(workstream.id)).length
+          // Nor does another get the answer to a key of the owner's.
+          assert.deepInclude(yield* Effect.flip(write(enablementId, { managerId: b }, key)), {
+            _tag: "EnablementMismatch",
+            enablementId,
+            problem: "other_manager"
+          })
+          assert.deepInclude(
+            yield* Effect.flip(write(enablementId, { workflowId: other.workflow.id })),
+            { _tag: "EnablementMismatch", problem: "other_workflow" }
+          )
+          assert.lengthOf(yield* store.listEntries(workstream.id), count)
+          assert.deepStrictEqual(yield* write(enablementId, {}, key), own)
+        }
+        const taken = yield* events
+          .subscribeWorkflow(newKey(), {
+            managerId: b,
+            enablementId: byHand,
+            workflowId: workflow.id,
+            expectedRevision: 0,
+            version: 1,
+            workstreamId: workstream.id,
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.strictEqual(taken._tag, "EnablementMismatch")
+        // Its owner may still have it follow, from its first revision.
+        const own = yield* events.subscribeWorkflow(newKey(), {
+          ...followed,
+          enablementId: byHand,
+          expectedRevision: 0,
+          version: 1,
+          workstreamId: workstream.id,
+          createdBy: engineer
+        })
+        assert.strictEqual(own.revision, 1)
+        // Disabled meanwhile, its last runs' writes are still recorded.
+        yield* events.endWorkflowSubscription(newKey(), {
+          ...followed,
+          expectedRevision: 1,
+          reason: "workflow_disabled"
+        })
+        yield* write(followed.enablementId)
+        assert.deepInclude(yield* Effect.flip(write(followed.enablementId, { managerId: b })), {
+          _tag: "EnablementMismatch"
+        })
+      })
+    )
+
     it.effect("takes a run's pointer only for what is done to such an item", () =>
       Effect.gen(function* () {
         const store = yield* WorkstreamStore

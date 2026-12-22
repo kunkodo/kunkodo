@@ -467,7 +467,9 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // entry of the workstream the run is for, authored as the workflow. The
   // enablement may have been disabled meanwhile, or follow nothing: the write
   // was made all the same. What was done must be something that is done to
-  // such an item (`WorkflowActionNotOnItem`).
+  // such an item (`WorkflowActionNotOnItem`), and the enablement the run's
+  // Agent Manager's and of the workflow (`EnablementMismatch`); one not seen
+  // before is theirs from then on.
   Rpc.make("WriteWorkflowPointer", {
     payload: {
       enablementId: EnablementId,
@@ -479,6 +481,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     },
     success: Written,
     error: Schema.Union([
+      EnablementMismatch,
       ForgeItemNotRecognised,
       WorkflowActionNotOnItem,
       WorkflowNotFound,

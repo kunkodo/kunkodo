@@ -64,8 +64,10 @@ leave it open:
   and is refused with `WorkflowVersionConflict` once that is no longer the
   latest.
 - **A workflow's name is its latest version's,** and no two workflows have the
-  same, whatever the case of its letters. A new version may rename it. A name
-  that is taken is refused with the id of the workflow that has it.
+  same, compared after Unicode NFC normalisation and in lower case (JavaScript's
+  `toLowerCase`, no locale). That is not full case folding: `ΟΣ` and `οσ` are
+  two names. A new version may rename it. A name that is taken is refused with
+  the id of the workflow that has it.
 - **Stamped as an entry is:** the agent as `author`, and its `session` with the
   turn and the `unvouchedEvent` mark (events-integrations 0005), so the engineer
   can be told before enabling a definition that an outside author may have

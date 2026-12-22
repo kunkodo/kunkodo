@@ -2198,6 +2198,134 @@ for (const [name, client] of dialects) {
       })
     )
 
+    // However it is linked, the poller reads it as one: at github.com, over
+    // HTTPS, and no forge tells the case of a repository's letters apart.
+    it.effect("tells a workflow once of a change to an item linked by several addresses", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* enableOn(
+          workstreamId,
+          "forge_comment_added",
+          "forge_state_changed",
+          "forge_commits_pushed",
+          "forge_checks_changed"
+        )
+        const spelled = [
+          [pullRequest, "https://www.github.com/Kunkodo/kunkodo/pull/8"],
+          ["https://git.example.test/a/b/pulls/2", "http://git.example.test/a/b/pulls/2"]
+        ] as const
+        for (const [plain, other] of spelled) {
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: {
+              ...decisionBody(),
+              links: [makeLink({ target: `${other}/files` }), makeLink({ target: plain })]
+            }
+          })
+          // A session's follow keeps the address it was made with.
+          yield* events.subscribe(fresh(), {
+            sessionId,
+            target: forge(workstreamId, plain),
+            createdBy: engineer
+          })
+        }
+        const all = spelled.flat()
+        assert.sameMembers([...(yield* events.followedForgeItems)], all)
+        const read = (address: string, basedOn: number | null) =>
+          events.refreshForgeItem(
+            reading({
+              address,
+              basedOn,
+              state: { value: basedOn === null ? "open" : "closed" },
+              head: { sha: basedOn === null ? "abcdef1" : "abcdef2" },
+              checks: { state: basedOn === null ? "pending" : "success" },
+              comments: basedOn === null ? [] : [commentBy("1")]
+            })
+          )
+        for (const address of all) yield* read(address, null)
+        const head = yield* headOfLog
+        for (const address of all) yield* read(address, 1)
+        const kinds = [
+          "forge_comment_added",
+          "forge_state_changed",
+          "forge_commits_pushed",
+          "forge_checks_changed"
+        ]
+        assert.deepStrictEqual(
+          (yield* workflowEventsAfter(head)).map(([, event]) => event.type),
+          [...kinds, ...kinds]
+        )
+        assert.deepStrictEqual(
+          (yield* eventsAfter(head)).map((event) => event.type),
+          [...kinds, ...kinds]
+        )
+      })
+    )
+
+    it.effect("keeps an item linked while one of its addresses takes over from another", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* enableOn(workstreamId, "forge_comment_added")
+        const link = (...targets: ReadonlyArray<string>) =>
+          store.updateWorkstream(fresh(), {
+            workstreamId,
+            links: targets.map((target) => makeLink({ target }))
+          })
+        yield* link("https://www.github.com/kunkodo/kunkodo/pull/8/files")
+        yield* TestClock.adjust(10)
+        yield* link(pullRequest)
+        const polled = yield* events.followedForgeItems
+        assert.lengthOf(polled, 1)
+        const head = yield* headOfLog
+        for (const address of polled) {
+          yield* events.refreshForgeItem(
+            reading({ address, comments: [{ ...commentBy("at-5"), createdAt: 5 }] })
+          )
+        }
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-5"])
+        // Linked by neither, it is polled for no one.
+        yield* link()
+        assert.deepStrictEqual(yield* events.followedForgeItems, [])
+      })
+    )
+
+    // Milliseconds, as the forge's time is read (events-integrations 0008).
+    it.effect("takes a comment of the very millisecond a link or a kind began as made since", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const link = (...numbers: ReadonlyArray<number>) =>
+          store.updateWorkstream(fresh(), {
+            workstreamId,
+            links: numbers.map((n) => makeLink({ target: issueAt(n) }))
+          })
+        yield* link(1)
+        yield* TestClock.adjust(10)
+        yield* enableOn(workstreamId, "forge_comment_added")
+        yield* TestClock.adjust(10)
+        yield* link(1, 2)
+        const head = yield* headOfLog
+        for (const [address, began] of [
+          [issueAt(1), 10],
+          [issueAt(2), 20]
+        ] as const) {
+          yield* events.refreshForgeItem(
+            reading({
+              address,
+              comments: [began - 1, began].map((createdAt) => ({
+                ...commentBy(`at-${createdAt}`),
+                createdAt
+              }))
+            })
+          )
+        }
+        assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-10", "at-20"])
+      })
+    )
+
     it.effect("polls what a workstream itself links only for a workflow that hears of it", () =>
       Effect.gen(function* () {
         const { store, workstreamId } = yield* setup

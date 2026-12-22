@@ -2,6 +2,7 @@ import {
   agentEventKinds,
   ChangeCursor,
   EnablementId,
+  EnablementMismatch,
   ManagerId,
   Timestamp,
   WorkflowId,
@@ -76,6 +77,36 @@ export const makeWorkflowRows = (sql: SqlClient.SqlClient) => {
   return {
     findEnablement,
     saveEnablement,
+    /**
+     * The enablement as it is, which keeps its Agent Manager and its workflow;
+     * a new one of theirs if the Coordinator has not seen it, which the caller
+     * saves.
+     */
+    requireEnablement: Effect.fnUntraced(function* ({
+      managerId,
+      enablementId,
+      workflowId
+    }: Pick<Enablement, "managerId" | "enablementId" | "workflowId">) {
+      const found = Option.getOrUndefined(yield* findEnablement(enablementId))
+      if (found === undefined) {
+        const enablement: Enablement = {
+          enablementId,
+          managerId,
+          workflowId,
+          revision: 0,
+          kinds: [],
+          disabledAt: null
+        }
+        return enablement
+      }
+      if (found.managerId !== managerId) {
+        return yield* new EnablementMismatch({ enablementId, problem: "other_manager" })
+      }
+      if (found.workflowId !== workflowId) {
+        return yield* new EnablementMismatch({ enablementId, problem: "other_workflow" })
+      }
+      return found
+    }),
     requireVersion: Effect.fnUntraced(function* (workflowId: WorkflowId, version: number) {
       const found = yield* findVersion({ workflowId, version })
       if (Option.isNone(found)) return yield* new WorkflowNotFound({ workflowId, version })

@@ -181,7 +181,7 @@ export class WorkflowNotFound extends Schema.TaggedError<
 }) {}
 
 /**
- * Another workflow has the name, whatever the case of its letters. Nothing
+ * Another workflow has the name, compared in lower case. Nothing
  * was written: a new version of it is written by its id.
  */
 export class WorkflowNameTaken extends Schema.TaggedError<

@@ -44,7 +44,8 @@ export interface NewWorkflowVersion {
   readonly definition: unknown
 }
 
-// Names that differ only in case are one name to a person.
+// Names that differ only in case are one name to a person: in lower case, not
+// folded, so a few that Unicode folds together stay two (0008).
 const nameKey = (name: string) => name.normalize("NFC").toLowerCase()
 
 /**

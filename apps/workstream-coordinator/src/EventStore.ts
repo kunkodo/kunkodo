@@ -7,7 +7,7 @@ import {
   type DeliveryOutcome,
   EnablementDisabled,
   type EnablementId,
-  EnablementMismatch,
+  type EnablementMismatch,
   EnablementRevisionConflict,
   EventDeliveryConflict,
   type EventEnvelope,
@@ -281,7 +281,8 @@ export class EventStore extends Context.Service<
       const jiraSites = yield* JiraSites
       const { keyed, unkeyed } = makeWrites("EventStore", sql, feed)
       const rows = makeEventRows(sql, makeAppendChange(sql), ids)
-      const { requireVersion, findEnablement, saveEnablement } = makeWorkflowRows(sql)
+      const { requireVersion, findEnablement, requireEnablement, saveEnablement } =
+        makeWorkflowRows(sql)
 
       const findAttachment = SqlSchema.findOneOption({
         Request: SessionId,
@@ -401,31 +402,14 @@ export class EventStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.EndSessionSubscriptions")))
 
-      // The enablement a change is for, as it is before the change: a new one
-      // if the Coordinator has not seen it. The caller applies the change in
-      // this transaction, from the revision the Agent Manager expected.
-      const requireEnablement = Effect.fnUntraced(function* (change: EnablementChange) {
-        const { managerId, enablementId, workflowId, expectedRevision } = change
-        const found = yield* findEnablement(enablementId)
-        const enablement: Enablement = Option.getOrElse(found, () => ({
-          enablementId,
-          managerId,
-          workflowId,
-          revision: 0,
-          kinds: [],
-          disabledAt: null
-        }))
-        if (enablement.managerId !== managerId) {
-          return yield* new EnablementMismatch({ enablementId, problem: "other_manager" })
-        }
-        if (enablement.workflowId !== workflowId) {
-          return yield* new EnablementMismatch({ enablementId, problem: "other_workflow" })
-        }
-        if (enablement.disabledAt === null && enablement.revision !== expectedRevision) {
-          return yield* new EnablementRevisionConflict({
-            enablementId,
-            revision: enablement.revision
-          })
+      // The enablement a change is for, as it is before the change, which the
+      // caller applies in this transaction, from the revision the Agent
+      // Manager expected.
+      const enablementAt = Effect.fnUntraced(function* (change: EnablementChange) {
+        const enablement = yield* requireEnablement(change)
+        const { enablementId, revision, disabledAt } = enablement
+        if (disabledAt === null && revision !== change.expectedRevision) {
+          return yield* new EnablementRevisionConflict({ enablementId, revision })
         }
         return enablement
       })
@@ -441,10 +425,10 @@ export class EventStore extends Context.Service<
         keyed(
           "SubscribeWorkflow",
           WrittenWorkflowSubscription,
-          { scope: { enablement: input.enablementId }, key },
+          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
           Effect.gen(function* () {
             const { managerId, enablementId, workflowId, version, workstreamId } = input
-            const enablement = yield* requireEnablement(input)
+            const enablement = yield* enablementAt(input)
             if (enablement.disabledAt !== null) {
               return yield* new EnablementDisabled({ enablementId })
             }
@@ -508,10 +492,10 @@ export class EventStore extends Context.Service<
         keyed(
           "EndWorkflowSubscription",
           EndedWorkflowSubscription,
-          { scope: { enablement: input.enablementId }, key },
+          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
           Effect.gen(function* () {
             const { enablementId, reason } = input
-            const enablement = yield* requireEnablement(input)
+            const enablement = yield* enablementAt(input)
             if (enablement.disabledAt !== null) {
               if (reason !== "workflow_disabled") {
                 return yield* new EnablementDisabled({ enablementId })
@@ -602,7 +586,7 @@ export class EventStore extends Context.Service<
         keyed(
           "ReportWorkflowEventDelivery",
           WrittenEvent,
-          { scope: { enablement: input.enablementId }, key },
+          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
           Effect.gen(function* () {
             const row = yield* requireEvent(
               input.eventId,

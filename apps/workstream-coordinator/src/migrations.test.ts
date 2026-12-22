@@ -372,7 +372,7 @@ for (const [name, client] of dialects) {
           execute: () =>
             sql`
               SELECT events.subscriber_key AS key, links.url
-              FROM events CROSS JOIN workstream_links AS links
+              FROM events CROSS JOIN workstream_items AS links
             `
         })
         assert.deepStrictEqual(yield* rows(undefined), [{ key: `session:${sessionId}`, url: pull }])
@@ -508,6 +508,34 @@ for (const [name, client] of dialects) {
           items,
           [pullAt(2), pullAt(5), jira.target].map((url) => ({ url, since: 9 }))
         )
+      })
+    )
+
+    it.effect("keeps an item linked by several addresses as one", () =>
+      Effect.gen(function* () {
+        const { "0006_workflows": _, ...before } = migrationSteps
+        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        const sql = yield* SqlClient.SqlClient
+        const links = [forgeLink("https://www.github.com/A/b/pull/1/files")]
+        yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES ('w', 'Before', '', 'active', ${JSON.stringify(links)}, 1, 1)
+        `
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 2, '{}')`
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES ('d', 'w', 'decision', 1, '{}')
+        `
+        for (const url of [pullAt(1), pullAt(1).replace("https:", "http:")]) {
+          yield* sql`INSERT INTO linked_items (entry_id, url) VALUES ('d', ${url})`
+        }
+        yield* runMigrations
+        const items = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ url: Schema.String }),
+          execute: () => sql`SELECT url FROM workstream_items`
+        })(undefined)
+        assert.deepStrictEqual(items, [{ url: "https://www.github.com/A/b/pull/1" }])
       })
     )
 

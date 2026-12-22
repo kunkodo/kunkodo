@@ -2,7 +2,7 @@ import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import { itemUrlsOf, linkedItemUrls, openedItemUrls } from "./EventRows.ts"
+import { itemKeyOf, linkedItemUrls, ownItemsOf, ownLinks, workstreamItemsOf } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -318,8 +318,8 @@ export const migrationSteps = {
   // 0002, 0004, 0008, 0009).
   "0006_workflows": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    // `name` is the latest version's, and `name_key` what two names that
-    // differ only in case share.
+    // `name` is the latest version's, and `name_key` what no two workflows
+    // share (`nameKey`).
     yield* sql`
       CREATE TABLE workflows (
         id TEXT PRIMARY KEY NOT NULL,
@@ -413,33 +413,28 @@ export const migrationSteps = {
     yield* sql`DROP TABLE events`
     yield* sql`ALTER TABLE subscriber_events RENAME TO events`
     yield* sql`CREATE INDEX events_subscriber ON events (subscriber_key, created_cursor)`
-    yield* sql`CREATE INDEX linked_items_url ON linked_items (url)`
-    // The forge items a workstream links itself.
+    // What links each forge item in a workstream now, for the workflows that
+    // follow it: the workstream itself, a pointer to what a session opened, or
+    // a decision that is not superseded, by the entry's id. `item_key` names
+    // the item whatever address links it (`itemKeyOf`).
     yield* sql`
       CREATE TABLE workstream_links (
         workstream_id TEXT NOT NULL REFERENCES workstreams (id),
-        url TEXT NOT NULL,
-        PRIMARY KEY (workstream_id, url)
+        source TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        PRIMARY KEY (workstream_id, source, item_key)
       )
     `
-    // The forge items the sessions of a workstream opened, as their pointers
-    // say.
-    yield* sql`
-      CREATE TABLE opened_items (
-        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
-        url TEXT NOT NULL,
-        PRIMARY KEY (workstream_id, url)
-      )
-    `
-    // The items linked in a workstream now, by itself, by a pointer to what a
-    // session opened or by a decision that is not superseded, and since when with no break: what an enabled workflow
-    // that follows the workstream hears of.
+    yield* sql`CREATE INDEX workstream_links_item ON workstream_links (workstream_id, item_key)`
+    // Each such item once, since when it is linked with no break, and the one
+    // address that its changes are read at for the workflows.
     yield* sql`
       CREATE TABLE workstream_items (
         workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        item_key TEXT NOT NULL,
         url TEXT NOT NULL,
         linked_since BIGINT NOT NULL,
-        PRIMARY KEY (workstream_id, url)
+        PRIMARY KEY (workstream_id, item_key)
       )
     `
     yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
@@ -448,13 +443,31 @@ export const migrationSteps = {
 }
 
 /**
- * What each workstream links as the migration runs, and what its sessions had
- * opened, but for links and pointers that cannot be read. Since now: no workflow was enabled before, so since when before
- * that changes nothing.
+ * What is linked in each workstream as the migration runs, but for links and
+ * pointers that cannot be read. Since now: no workflow was enabled before, so
+ * since when before that changes nothing.
  */
 const keepLinkedNow = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const now = yield* Clock.currentTimeMillis
+  const keep = Effect.fnUntraced(function* (
+    workstreamId: string,
+    source: string,
+    items: Iterable<readonly [string, string]>
+  ) {
+    for (const [itemKey, url] of items) {
+      yield* sql`
+        INSERT INTO workstream_links (workstream_id, source, item_key)
+        VALUES (${workstreamId}, ${source}, ${itemKey})
+        ON CONFLICT (workstream_id, source, item_key) DO NOTHING
+      `
+      yield* sql`
+        INSERT INTO workstream_items (workstream_id, item_key, url, linked_since)
+        VALUES (${workstreamId}, ${itemKey}, ${url}, ${now})
+        ON CONFLICT (workstream_id, item_key) DO NOTHING
+      `
+    }
+  })
   const rows = yield* SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ id: Schema.String, json: Schema.String }),
@@ -463,10 +476,26 @@ const keepLinkedNow = Effect.gen(function* () {
   const readLinks = Schema.decodeUnknownOption(Schema.fromJsonString(Links))
   for (const { id, json } of rows) {
     const links = readLinks(json)
-    if (Option.isNone(links)) continue
-    for (const url of itemUrlsOf(links.value)) {
-      yield* sql`INSERT INTO workstream_links (workstream_id, url) VALUES (${id}, ${url})`
-    }
+    if (Option.isSome(links)) yield* keep(id, ownLinks, ownItemsOf(links.value))
+  }
+  const decided = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ id: Schema.String, workstreamId: Schema.String, url: Schema.String }),
+    execute: () =>
+      sql`
+        SELECT entries.id, entries.workstream_id AS "workstreamId", items.url
+        FROM linked_items AS items
+        JOIN entries ON entries.id = items.entry_id
+        WHERE entries.kind = 'decision'
+          AND NOT EXISTS (
+            SELECT 1 FROM superseded_decisions AS superseded
+            WHERE superseded.decision_id = items.entry_id
+          )
+        ORDER BY entries.cursor, items.url
+      `
+  })(undefined)
+  for (const { id, workstreamId, url } of decided) {
+    yield* keep(workstreamId, id, [[itemKeyOf(url), url]])
   }
   const pointers = yield* SqlSchema.findAll({
     Request: Schema.Void,
@@ -478,30 +507,9 @@ const keepLinkedNow = Effect.gen(function* () {
   for (const { json } of pointers) {
     const entry = readEntry(json)
     if (Option.isNone(entry)) continue
-    const { workstreamId, body } = entry.value
-    for (const url of openedItemUrls(body)) {
-      yield* sql`
-        INSERT INTO opened_items (workstream_id, url) VALUES (${workstreamId}, ${url})
-        ON CONFLICT (workstream_id, url) DO NOTHING
-      `
-    }
+    const { id, workstreamId, body } = entry.value
+    yield* keep(workstreamId, id, workstreamItemsOf(body))
   }
-  yield* sql`
-    INSERT INTO workstream_items (workstream_id, url, linked_since)
-    SELECT linked.workstream_id, linked.url, CAST(${now} AS BIGINT) FROM (
-      SELECT workstream_id, url FROM workstream_links
-      UNION
-      SELECT workstream_id, url FROM opened_items
-      UNION
-      SELECT entries.workstream_id, items.url FROM linked_items AS items
-      JOIN entries ON entries.id = items.entry_id
-      WHERE entries.kind = 'decision'
-        AND NOT EXISTS (
-          SELECT 1 FROM superseded_decisions AS superseded
-          WHERE superseded.decision_id = items.entry_id
-        )
-    ) AS linked
-  `
 })
 
 /**

@@ -23,6 +23,7 @@ import {
   type EventId,
   anyJiraSite,
   forgeItemRefOf,
+  integrationKeyOfHost,
   noJiraSites,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -101,15 +102,49 @@ export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
   }
 }
 
+/**
+ * What names a forge item whatever address it was linked by, for what enabled
+ * workflows hear of (workflows 0009): its host as the poller resolves it,
+ * always over HTTPS, its repository, whose letters' case no forge tells apart,
+ * and its number, which a pull request and an issue share, or its sha; a Jira
+ * issue's key. `url` is an address as `forgeItemRefOf` writes it.
+ */
+export const itemKeyOf = (url: string): string => {
+  const { host, pathname } = new URL(url)
+  const at = integrationKeyOfHost(host)?.host ?? host
+  const [owner, repo, kind, id] = pathname.split("/").slice(1)
+  if (kind === undefined || id === undefined) return `${at}${pathname}`
+  return `${at}/${owner}/${repo}`.toLowerCase() + (kind === "commit" ? `@${id}` : `#${id}`)
+}
+
+/** Items by what names them, each at the first of the addresses that do. */
+const itemsAt = (urls: Iterable<string>): ReadonlyMap<string, string> => {
+  const items = new Map<string, string>()
+  for (const url of urls) {
+    const key = itemKeyOf(url)
+    if (!items.has(key)) items.set(key, url)
+  }
+  return items
+}
+
 const openingActions = new Set(["pull_request_opened", "issue_opened"])
 
 /**
- * The addresses of what an entry says a session of the workstream opened, its
- * own work: linked in the workstream from then on, as nothing supersedes a
- * pointer (workflows 0009). Not what it commented on, pushed or merged.
+ * The items an entry links in its workstream, for the workflows that follow
+ * it: a decision's, and what a pointer says a session of the workstream
+ * opened, its own work (workflows 0009). Not what it commented on, pushed or
+ * merged.
  */
-export const openedItemUrls = (body: EntryBody): ReadonlyArray<string> =>
-  body.type === "pointer" && openingActions.has(body.action) ? itemUrlsOf([body.link]) : []
+export const workstreamItemsOf = (body: EntryBody): ReadonlyMap<string, string> =>
+  body.type === "decision" || (body.type === "pointer" && openingActions.has(body.action))
+    ? itemsAt(linkedItemUrls(body))
+    : new Map()
+
+/** The items a workstream links itself. */
+export const ownItemsOf = (links: ReadonlyArray<Link>) => itemsAt(itemUrlsOf(links))
+
+/** The source of the links a workstream has itself; an entry's is its id. */
+export const ownLinks = "workstream"
 
 const StoredSubscription = Schema.fromJsonString(Subscription)
 const StoredRecord = Schema.fromJsonString(EventRecord)
@@ -383,79 +418,59 @@ export const makeEventRows = (
       sql`SELECT DISTINCT url FROM workstream_items WHERE workstream_id IN ${sql.in(workstreamIds)}`
   })
 
-  // What links the item in the workstream now: itself, a pointer to what a
-  // session of its opened, or a decision of its that is not superseded.
-  const findItemLink = SqlSchema.findAll({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
-    Result: Schema.Struct({ url: Schema.String }),
-    execute: ({ workstreamId, url }) =>
+  const insertWorkstreamItem = SqlSchema.void({
+    Request: Schema.Struct({
+      workstreamId: Schema.String,
+      itemKey: Schema.String,
+      url: Schema.String,
+      at: Schema.Int
+    }),
+    execute: ({ workstreamId, itemKey, url, at }) =>
       sql`
-        SELECT url FROM workstream_links WHERE workstream_id = ${workstreamId} AND url = ${url}
-        UNION
-        SELECT url FROM opened_items WHERE workstream_id = ${workstreamId} AND url = ${url}
-        UNION
-        SELECT linked.url FROM linked_items AS linked
-        JOIN entries ON entries.id = linked.entry_id
-        WHERE linked.url = ${url} AND entries.workstream_id = ${workstreamId}
-          AND entries.kind = 'decision'
+        INSERT INTO workstream_items (workstream_id, item_key, url, linked_since)
+        VALUES (${workstreamId}, ${itemKey}, ${url}, ${at})
+        ON CONFLICT (workstream_id, item_key) DO NOTHING
+      `
+  })
+
+  const deleteUnlinkedItem = SqlSchema.void({
+    Request: Schema.Struct({ workstreamId: Schema.String, itemKey: Schema.String }),
+    execute: ({ workstreamId, itemKey }) =>
+      sql`
+        DELETE FROM workstream_items
+        WHERE workstream_id = ${workstreamId} AND item_key = ${itemKey}
           AND NOT EXISTS (
-            SELECT 1 FROM superseded_decisions AS superseded
-            WHERE superseded.decision_id = linked.entry_id
+            SELECT 1 FROM workstream_links
+            WHERE workstream_id = ${workstreamId} AND item_key = ${itemKey}
           )
       `
   })
 
-  const insertWorkstreamItem = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String, at: Schema.Int }),
-    execute: ({ workstreamId, url, at }) =>
-      sql`
-        INSERT INTO workstream_items (workstream_id, url, linked_since)
-        VALUES (${workstreamId}, ${url}, ${at})
-        ON CONFLICT (workstream_id, url) DO NOTHING
-      `
-  })
-
-  const insertOpenedItem = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
-    execute: ({ workstreamId, url }) =>
-      sql`
-        INSERT INTO opened_items (workstream_id, url) VALUES (${workstreamId}, ${url})
-        ON CONFLICT (workstream_id, url) DO NOTHING
-      `
-  })
-
-  const deleteWorkstreamItem = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
-    execute: ({ workstreamId, url }) =>
-      sql`DELETE FROM workstream_items WHERE workstream_id = ${workstreamId} AND url = ${url}`
-  })
-
-  const findWorkstreamLinks = SqlSchema.findAll({
-    Request: Schema.String,
-    Result: Schema.Struct({ url: Schema.String }),
-    execute: (workstreamId) =>
-      sql`SELECT url FROM workstream_links WHERE workstream_id = ${workstreamId}`
-  })
-
-  const insertWorkstreamLink = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
-    execute: ({ workstreamId, url }) =>
-      sql`
-        INSERT INTO workstream_links (workstream_id, url) VALUES (${workstreamId}, ${url})
-        ON CONFLICT (workstream_id, url) DO NOTHING
-      `
-  })
-
-  const deleteWorkstreamLink = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
-    execute: ({ workstreamId, url }) =>
-      sql`DELETE FROM workstream_links WHERE workstream_id = ${workstreamId} AND url = ${url}`
-  })
+  const LinkSource = Schema.Struct({ workstreamId: Schema.String, source: Schema.String })
 
   const findLinksOf = SqlSchema.findAll({
-    Request: Schema.String,
-    Result: Schema.Struct({ url: Schema.String }),
-    execute: (entryId) => sql`SELECT url FROM linked_items WHERE entry_id = ${entryId}`
+    Request: LinkSource,
+    Result: Schema.Struct({ itemKey: Schema.String }),
+    execute: ({ workstreamId, source }) =>
+      sql`
+        SELECT item_key AS "itemKey" FROM workstream_links
+        WHERE workstream_id = ${workstreamId} AND source = ${source}
+      `
+  })
+
+  const deleteLinksOf = SqlSchema.void({
+    Request: LinkSource,
+    execute: ({ workstreamId, source }) =>
+      sql`DELETE FROM workstream_links WHERE workstream_id = ${workstreamId} AND source = ${source}`
+  })
+
+  const insertLinkOf = SqlSchema.void({
+    Request: Schema.Struct({ ...LinkSource.fields, itemKey: Schema.String }),
+    execute: ({ workstreamId, source, itemKey }) =>
+      sql`
+        INSERT INTO workstream_links (workstream_id, source, item_key)
+        VALUES (${workstreamId}, ${source}, ${itemKey})
+      `
   })
 
   const insertLinkedItem = SqlSchema.void({
@@ -704,23 +719,31 @@ export const makeEventRows = (
   })
 
   /**
-   * Keeps since when each item is linked in the workstream, once a write has
-   * changed what links it: one that nothing links any more is forgotten, and
-   * one linked before the write and after it is linked since it was (workflows
-   * 0009). Called at the end of every write that adds, removes or supersedes a
-   * link, in its transaction.
+   * Has a source link the items in the workstream in place of what the sources
+   * given linked, and keeps since when each item is linked there (workflows
+   * 0009): one that nothing links any more is forgotten, and one linked before
+   * and after is linked since it was, at the address it was first linked by.
+   * Every write that adds, removes or supersedes a link ends with it, in its
+   * transaction.
    */
   const keepWorkstreamItems = Effect.fnUntraced(function* (
     workstreamId: WorkstreamId,
-    urls: ReadonlySet<string>,
+    source: string,
+    items: ReadonlyMap<string, string>,
+    replaced: ReadonlyArray<string>,
     at: number
   ) {
-    for (const url of urls) {
-      const linked = (yield* findItemLink({ workstreamId, url })).length > 0
-      yield* linked
-        ? insertWorkstreamItem({ workstreamId, url, at })
-        : deleteWorkstreamItem({ workstreamId, url })
+    const before = new Set<string>()
+    for (const old of replaced) {
+      const links = yield* findLinksOf({ workstreamId, source: old })
+      for (const { itemKey } of links) before.add(itemKey)
+      yield* deleteLinksOf({ workstreamId, source: old })
     }
+    for (const [itemKey, url] of items) {
+      yield* insertLinkOf({ workstreamId, source, itemKey })
+      yield* insertWorkstreamItem({ workstreamId, itemKey, url, at })
+    }
+    for (const itemKey of before) yield* deleteUnlinkedItem({ workstreamId, itemKey })
   })
 
   return {
@@ -744,11 +767,16 @@ export const makeEventRows = (
       return row === undefined ? undefined : yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
     }),
     findWorkflowsFollowing,
-    /** The workstreams an item is linked in now, each since when with no break. */
+    /**
+     * The workstreams an item is linked in now, each since when with no break,
+     * by the address its changes are read at for them: another address of the
+     * item, polled for a session or for its link, finds the same changes again.
+     */
     findLinkingWorkstreams,
     /**
      * The items linked in a workstream that an enabled workflow follows for a
-     * forge's events: polled for it, those the workstream links itself too.
+     * forge's events: polled for it, those the workstream links itself too,
+     * each at the one address its changes are read at.
      */
     findWorkflowItemUrls: Effect.gen(function* () {
       const workstreams = new Set<string>()
@@ -766,13 +794,7 @@ export const makeEventRows = (
       { id, links }: { readonly id: WorkstreamId; readonly links: ReadonlyArray<Link> },
       at: number
     ) {
-      const urls = new Set(itemUrlsOf(links))
-      const before = (yield* findWorkstreamLinks(id)).map(({ url }) => url)
-      for (const url of before) {
-        if (!urls.has(url)) yield* deleteWorkstreamLink({ workstreamId: id, url })
-      }
-      for (const url of urls) yield* insertWorkstreamLink({ workstreamId: id, url })
-      yield* keepWorkstreamItems(id, new Set([...before, ...urls]), at)
+      yield* keepWorkstreamItems(id, ownLinks, ownItemsOf(links), [ownLinks], at)
     }),
     findLiveOfItem,
     findItem,
@@ -788,16 +810,10 @@ export const makeEventRows = (
      * that the poller reads them without decoding the entries.
      */
     keepLinks: Effect.fnUntraced(function* ({ id, workstreamId, body, createdAt }: Entry) {
-      const urls = new Set(linkedItemUrls(body))
-      for (const url of urls) yield* insertLinkedItem({ entryId: id, url })
-      for (const url of openedItemUrls(body)) yield* insertOpenedItem({ workstreamId, url })
-      if (body.type === "decision") {
-        for (const decisionId of body.supersedes) {
-          yield* insertSuperseded(decisionId)
-          for (const { url } of yield* findLinksOf(decisionId)) urls.add(url)
-        }
-      }
-      yield* keepWorkstreamItems(workstreamId, urls, createdAt)
+      for (const url of linkedItemUrls(body)) yield* insertLinkedItem({ entryId: id, url })
+      const superseded = body.type === "decision" ? body.supersedes : []
+      for (const decisionId of superseded) yield* insertSuperseded(decisionId)
+      yield* keepWorkstreamItems(workstreamId, id, workstreamItemsOf(body), superseded, createdAt)
     }),
     isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
     recordClosure: (sessionId: SessionId, closedAt: number) =>
