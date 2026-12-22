@@ -6,7 +6,8 @@ import {
   forgeItemRefOf,
   type IntegrationKey,
   type KnownAgentEvent,
-  makeLink
+  makeLink,
+  maxTextLength
 } from "@kunkodo/protocol"
 import { Clock, Context, Duration, Effect, FileSystem, Layer, Redacted } from "effect"
 import { TestClock } from "effect/testing"
@@ -17,7 +18,7 @@ import { EventStore } from "./EventStore.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens, forgeTokensFile } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
-import { documentText, searchBatch } from "./Jira.ts"
+import { documentText, maxNarrowing, searchBatch } from "./Jira.ts"
 import { JiraSites } from "./JiraSites.ts"
 import {
   credentials,
@@ -182,10 +183,13 @@ describe("Jira", () => {
           provider: "jira",
           host: site,
           login: "Ada",
-          email,
-          cloudId: jiraCloudId,
           status: { type: "ok" }
         })
+        // Kept with the token only: never answered.
+        for (const answer of [integration, yield* h.integrations.list]) {
+          assert.notInclude(JSON.stringify(answer), email)
+          assert.notInclude(JSON.stringify(answer), jiraCloudId)
+        }
         const [tenant, myself] = h.jira.asked
         assert.strictEqual(tenant?.url, `https://${site}/_edge/tenant_info`)
         assert.isUndefined(tenant?.authorization)
@@ -240,7 +244,7 @@ describe("Jira", () => {
         assert.deepStrictEqual((yield* h.integrations.list).integrations, [])
         const from = h.jira.asked.length
         const integration = yield* setToken(h, added, jiraCloudId)
-        assert.strictEqual(integration.cloudId, jiraCloudId)
+        assert.deepInclude(integration, { provider: "jira", host: addedHost })
         // A cloudId given is not asked of the site.
         assert.notInclude(
           h.jira.asked.slice(from).map(({ url }) => url),
@@ -367,7 +371,8 @@ describe("Jira", () => {
           h.jira.asked
             .filter(({ url }) => url.includes("/comment?"))
             .map(({ url }) => new URL(url).searchParams.get("startAt")),
-          ["0", "2", "4"]
+          // On from where the search's own page of comments ended.
+          ["2", "4"]
         )
       })
     )
@@ -551,6 +556,209 @@ describe("Jira", () => {
     )
   })
 
+  describe("review round 1", () => {
+    it.effect("reads the status's actor from a changelog with numeric times", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.state.numericChangelogTimes = true
+        h.jira.editors.add(`OPS ${lead.accountId}`)
+        const { workstreamId } = yield* following(h, browse(site, "OPS-1"))
+        h.jira.setIssue(issue("OPS-1"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const head = yield* headOf(h)
+        const now = yield* Clock.currentTimeMillis
+        h.jira.setIssue(
+          issue("OPS-1", {
+            status: done,
+            updatedAt: now,
+            history: [
+              { at: now - 120_000, to: inReview.id, author: visitor },
+              { at: now, to: done.id, author: lead }
+            ],
+            comments: [{ id: "9", author: ada, text: "Done.", createdAt: now }]
+          })
+        )
+        const integration = yield* nextRound(h)
+        assert.deepStrictEqual(integration.status, { type: "ok" })
+        const item = forgeItemRefOf(browse(site, "OPS-1"))!
+        assert.deepStrictEqual(yield* eventsAfter(h, head), [
+          {
+            type: "forge_comment_added",
+            workstreamId,
+            item,
+            author: author("Ada", "engineer"),
+            commentId: "9",
+            commentUrl: `${item.url}?focusedCommentId=9`,
+            body: "Done."
+          },
+          {
+            type: "forge_state_changed",
+            workstreamId,
+            item,
+            author: author("Lead", "vouched"),
+            state: "closed",
+            status: "Done"
+          }
+        ])
+      })
+    )
+
+    it.effect("searches a batch once when it keeps failing, within the round's narrowing", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const keysOf = Array.from({ length: searchBatch }, (_, n) => `OPS-${n + 1}`)
+        for (const issueKey of keysOf) {
+          h.jira.setIssue(issue(issueKey))
+          h.jira.state.failingKeys.set(issueKey, 500)
+        }
+        yield* following(h, ...keysOf.map((issueKey) => browse(site, issueKey)))
+        yield* setToken(h)
+        const integration = yield* roundEnded(h)
+        const sent = searches(h.jira)
+        assert.strictEqual(sent.length, 1 + maxNarrowing)
+        // Every key once, and once more in each narrowing level, at most.
+        const named = sent.reduce((sum, jql) => sum + jql.split(",").length, 0)
+        assert.isAtMost(named, searchBatch * 5)
+        assert.strictEqual(integration.status.type, "failing")
+      })
+    )
+
+    it.effect(
+      "keeps the readings a narrowed batch found, and fails only the issues that failed",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* harness()
+          for (const issueKey of ["OPS-1", "OPS-3", "OPS-4"]) h.jira.setIssue(issue(issueKey))
+          h.jira.state.failingKeys.set("OPS-3", 500)
+          const urls = ["OPS-1", "GONE-2", "OPS-3", "OPS-4"].map((issueKey) =>
+            browse(site, issueKey)
+          )
+          yield* following(h, ...urls)
+          yield* setToken(h)
+          yield* roundEnded(h)
+          for (const [url, kept] of urls.map(
+            (address, n) => [address, n === 0 || n === 3] as const
+          )) {
+            assert.strictEqual((yield* h.events.readForgeItem(url)) !== null, kept, url)
+          }
+          // The key Jira cannot find is searched alone from then on.
+          const from = h.jira.asked.length
+          h.jira.state.failingKeys.clear()
+          yield* nextRound(h)
+          const again = searches(h.jira, from)
+          assert.include(again, '(key in ("GONE-2"))')
+          assert.isTrue(
+            again.every((jql) => jql === '(key in ("GONE-2"))' || !jql.includes("GONE"))
+          )
+          assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-3")))
+        })
+    )
+
+    it.effect("reads an issue's http: and https: addresses as one", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-1"))
+        yield* following(h, browse(site, "OPS-1"), `http://${site}/browse/ops-1`)
+        yield* setToken(h)
+        const integration = yield* roundEnded(h)
+        assert.deepStrictEqual(searches(h.jira), ['(key in ("OPS-1"))'])
+        assert.deepStrictEqual(integration.status, { type: "ok" })
+      })
+    )
+
+    it.effect("never takes a search or comment list that contradicts itself as whole", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.state.issuesPerPage = 1
+        h.jira.setIssue(issue("OPS-1"))
+        h.jira.setIssue(issue("OPS-2"))
+        yield* following(h, browse(site, "OPS-1"), browse(site, "OPS-2"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const now = yield* Clock.currentTimeMillis
+        h.jira.setIssue(issue("OPS-1", { summary: "Renamed", updatedAt: now }))
+        h.jira.setIssue(issue("OPS-2", { status: done, updatedAt: now }))
+        const head = yield* headOf(h)
+        // More said to follow, and no next page named, even of each issue
+        // alone: nothing is taken as unchanged, and nothing is kept.
+        h.jira.state.searchEndsEarly = true
+        h.jira.state.issuesPerPage = 0
+        const broken = yield* nextRound(h)
+        assert.deepStrictEqual(broken.status, {
+          type: "failing",
+          reason: `${browse(site, "OPS-1")} named no next page`
+        })
+        assert.strictEqual(yield* headOf(h), head)
+        // Read again, from the search before the one that failed.
+        h.jira.state.searchEndsEarly = false
+        h.jira.state.issuesPerPage = 1
+        const from = h.jira.asked.length
+        yield* nextRound(h)
+        // Two pages of one search.
+        assert.deepStrictEqual(searches(h.jira, from), [
+          '(key in ("OPS-1", "OPS-2") AND updated >= "-3m")',
+          '(key in ("OPS-1", "OPS-2") AND updated >= "-3m")'
+        ])
+        assert.deepInclude((yield* h.events.readForgeItem(browse(site, "OPS-2")))?.metadata, {
+          state: "closed"
+        })
+        // A comment list that answers its first page again.
+        h.jira.state.commentsRepeat = true
+        const later = yield* Clock.currentTimeMillis
+        h.jira.setIssue(
+          issue("OPS-1", {
+            updatedAt: later,
+            comments: [1, 2, 3, 4].map((n) => ({
+              id: String(n),
+              author: ada,
+              text: `${n}`,
+              createdAt: later
+            }))
+          })
+        )
+        const repeated = yield* nextRound(h)
+        assert.deepStrictEqual(repeated.status, {
+          type: "failing",
+          reason: `The comments on ${browse(site, "OPS-1")} changed while they were read`
+        })
+      })
+    )
+
+    it.effect("lists an added site its followed issues need once its token is removed", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-9"))
+        yield* setToken(h, added, jiraCloudId)
+        yield* following(h, browse(addedHost, "OPS-9"), browse(site, "OPS-9"))
+        yield* h.integrations.removeToken(added)
+        const { hostsWithoutToken } = yield* h.integrations.list
+        assert.sameDeepMembers([...hostsWithoutToken], [added, cloud])
+      })
+    )
+
+    it.effect("waits until a 429's reset, as a date, with no count of what remains", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-8"))
+        yield* following(h, browse(site, "OPS-8"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        const now = yield* Clock.currentTimeMillis
+        const reset = now + interval.pipe(Duration.toMillis) + 600_000
+        h.jira.state.limited = 1
+        h.jira.state.limitedHeaders = { "x-ratelimit-reset": new Date(reset).toISOString() }
+        const limited = yield* nextRound(h)
+        assert.deepStrictEqual(limited.status, { type: "rate_limited", until: reset })
+        const asked = h.jira.asked.length
+        yield* TestClock.adjust(Duration.seconds(590))
+        assert.strictEqual(h.jira.asked.length, asked)
+        const after = yield* nextRound(h, cloud, Duration.seconds(10))
+        assert.deepStrictEqual(after.status, { type: "ok" })
+      })
+    )
+  })
+
   it("reads a comment's Atlassian Document Format as text", () => {
     assert.strictEqual(
       documentText({
@@ -582,6 +790,26 @@ describe("Jira", () => {
       "Hi @Lead\nseehttps://example.test/x\none\n\n:tada:"
     )
     assert.strictEqual(documentText(undefined), "")
+    // Whitespace costs time in proportion to its length, and the text is bounded.
+    const spaces = " ".repeat(20_000)
+    const started = performance.now()
+    const text = documentText({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: `${spaces}x${spaces}\n${spaces}` }] },
+        ...Array.from({ length: 100 }, () => ({
+          type: "paragraph",
+          content: [{ type: "text", text: "y".repeat(10_000) }]
+        }))
+      ]
+    })
+    assert.isBelow(performance.now() - started, 200)
+    assert.strictEqual(text.length, maxTextLength)
+    assert.isTrue(text.startsWith("x\n\ny"))
+    assert.strictEqual(
+      documentText({ type: "paragraph", content: [{ type: "text", text: "a \t\n\n\n\nb" }] }),
+      "a\n\nb"
+    )
     assert.strictEqual(documentText("plain"), "plain")
   })
 })

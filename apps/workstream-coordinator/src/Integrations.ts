@@ -1,7 +1,9 @@
 import {
   type ForgeItemRef,
   forgeItemRefOf,
-  type JiraSites as Sites,
+  anyJiraSite,
+  type JiraSites,
+  noJiraSites,
   type ForgeToken,
   ForgeTokenRejected,
   type HostWithoutToken,
@@ -51,6 +53,23 @@ const providerName = (key: IntegrationKey) => (key.provider === "github" ? "GitH
 
 const sameKey = (a: IntegrationKey | undefined, b: IntegrationKey) =>
   a !== undefined && a.provider === b.provider && a.host === b.host
+
+/**
+ * The integration that reads an item kept at `url`: as the sites known now
+ * read it; or, when they no longer do, as it was recognised when it was
+ * written, which its address by its parts alone says (events-integrations
+ * 0008, 0011): `https://<host>/browse/KEY-N` is only ever a Jira issue's,
+ * and `/<owner>/<repo>/<kind>/<id>` only ever a forge's. So a site whose
+ * token was removed is still listed as one its items need.
+ */
+const keptKeyOf = (url: string, sites: JiraSites): IntegrationKey | undefined => {
+  const now = integrationKeyOf(url, sites)
+  if (now !== undefined) return now
+  for (const then of [anyJiraSite, noJiraSites]) {
+    if (forgeItemRefOf(url, then)?.url === url) return integrationKeyOf(url, then)
+  }
+  return undefined
+}
 
 /** Why a token was not kept, in Kunkodo's words. */
 const rejected = (key: IntegrationKey) => (failure: ForgeFailure | JiraCloudIdUnknown) => {
@@ -133,7 +152,7 @@ export class Integrations extends Context.Service<
       const provider = yield* ForgeProvider
       const pollers = yield* FiberMap.make<string>()
       // The Jira sites the tokens add, as recognised at each round.
-      const jiraSites: Effect.Effect<Sites> = Effect.map(
+      const jiraSites: Effect.Effect<JiraSites> = Effect.map(
         tokens.list,
         (stored) => new Set(jiraSitesOf(stored))
       )
@@ -357,7 +376,6 @@ export class Integrations extends Context.Service<
         return {
           ...stored.key,
           login: stored.login,
-          ...(stored.type === "jira" ? { email: stored.email, cloudId: stored.cloudId } : {}),
           status: state.status,
           lastPolledAt: state.lastPolledAt,
           rateLimitRemaining: state.rateLimitRemaining
@@ -422,7 +440,7 @@ export class Integrations extends Context.Service<
         const without = new Map<string, HostWithoutToken>()
         const sites = new Set(jiraSitesOf(stored))
         for (const url of yield* events.followedForgeItems) {
-          const key = integrationKeyOf(url, sites)
+          const key = keptKeyOf(url, sites)
           if (key === undefined || withToken.has(integrationKeyString(key))) continue
           without.set(integrationKeyString(key), key)
         }

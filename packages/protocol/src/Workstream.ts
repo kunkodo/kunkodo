@@ -196,18 +196,21 @@ export const makeLink = (input: {
 
 /**
  * The links as the Coordinator keeps them at a write: each of a forge kind
- * that `LinkInput` found no item for, read again with the Jira sites the
- * engineer added (evidence-pointers-jira 0013). A kind given is kept, as
- * `LinkInput` keeps it: a `url` at a site stays a `url`.
+ * read again from its target with the Jira sites the engineer added
+ * (evidence-pointers-jira 0013), whatever `LinkInput` read without them, so
+ * that the item kept is the one the Coordinator follows and polls; none when
+ * the target is not an item of that kind with these sites. A kind given is
+ * kept, as `LinkInput` keeps it: a `url` at a site stays a `url`.
  */
-export const recogniseLinksAt = <L extends Link>(
-  links: ReadonlyArray<L>,
+export const recogniseLinksAt = (
+  links: ReadonlyArray<Link>,
   sites: JiraSites
-): ReadonlyArray<L> =>
+): ReadonlyArray<Link> =>
   links.map((link) => {
-    if (link.forge !== undefined || !isForgeLinkKind(link.kind)) return link
+    if (!isForgeLinkKind(link.kind)) return link
+    const { forge: _read, ...rest } = link
     const forge = forgeItemOf(link.kind, link.target, sites)
-    return forge === undefined ? link : { ...link, forge }
+    return forge === undefined ? rest : { ...rest, forge }
   })
 
 /** What a client may set a workstream's stage to. */

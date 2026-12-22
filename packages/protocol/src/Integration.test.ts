@@ -143,19 +143,25 @@ describe("Integration", () => {
     })
   )
 
-  it.effect("shows a Jira site's email and cloudId, which an older client drops", () =>
+  it.effect("shows a Jira site with neither its email nor its cloudId", () =>
     Effect.gen(function* () {
       const jira = {
         provider: "jira",
         host: "team.atlassian.net",
         login: "Ada",
-        email: "ada@example.test",
-        cloudId: "11111111-2222-4333-8444-555555555555",
         status: { type: "ok" },
         lastPolledAt: null,
         rateLimitRemaining: null
       } as const
       yield* assertRoundTrip(Integration, jira)
+      // Nothing the token was given with is ever part of what is answered.
+      const encoded = yield* Schema.encodeEffect(Integration)({
+        ...jira,
+        email: "ada@example.test",
+        cloudId: "11111111-2222-4333-8444-555555555555"
+      } as typeof Integration.Type)
+      assert.notProperty(encoded, "email")
+      assert.notProperty(encoded, "cloudId")
       const rpc = ClientCoordinatorRpcs.requests.get("SetForgeToken")
       assert.isDefined(rpc)
       yield* assertRoundTrip(

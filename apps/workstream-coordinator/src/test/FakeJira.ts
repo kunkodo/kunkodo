@@ -110,7 +110,9 @@ const commentBody = (comment: JiraCommentSpec) => ({
  * for each account with Edit Issues there. `state` sets faults: a tenant_info
  * that fails, a permission search the token may not ask (Jira documents it
  * for project administrators), requests refused with 429, and how many
- * comments and issues a page holds.
+ * comments and issues a page holds; searches naming a key that answer with
+ * an error; changelog times as epoch seconds, as Jira's own example has
+ * them; and pages that contradict themselves.
  */
 export const fakeJira = (cloudId: string = jiraCloudId) => {
   const accounts = new Map<string, JiraUser>()
@@ -123,9 +125,19 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     /** Requests refused with 429 and `Retry-After`, from the next on. */
     limited: 0,
     retryAfter: 30,
+    /** Headers of each 429 in place of `Retry-After`. */
+    limitedHeaders: undefined as Readonly<Record<string, string>> | undefined,
     commentsInSearch: 2,
     commentsPerPage: 2,
-    issuesPerPage: 50
+    issuesPerPage: 50,
+    /** Each search naming one of these keys answers with its status. */
+    failingKeys: new Map<string, number>(),
+    /** Changelog times as epoch seconds, as Jira's example has them. */
+    numericChangelogTimes: false,
+    /** A search page that says more follow but names no next page. */
+    searchEndsEarly: false,
+    /** The comment list answers its first page for every page. */
+    commentsRepeat: false
   }
 
   const signedIn = (authorization: string | undefined) => {
@@ -158,7 +170,14 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
   const search = (body: unknown, now: number): JiraAnswer => {
     const { jql, nextPageToken } = (body ?? {}) as { jql?: string; nextPageToken?: string }
     const found: Array<JiraIssueSpec> = []
-    for (const group of issueKeys(jql ?? "")) {
+    const groups = issueKeys(jql ?? "")
+    for (const group of groups) {
+      for (const key of group.keys) {
+        const failing = state.failingKeys.get(key)
+        if (failing !== undefined) return refused(failing, "Something went wrong")
+      }
+    }
+    for (const group of groups) {
       for (const key of group.keys) {
         const issue = issues.get(key)
         if (issue === undefined) {
@@ -171,6 +190,9 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     const start = nextPageToken === undefined ? 0 : Number(nextPageToken)
     const page = found.slice(start, start + state.issuesPerPage)
     const next = start + state.issuesPerPage
+    if (state.searchEndsEarly && next < found.length) {
+      return ok({ issues: page.map(issueBody), isLast: false })
+    }
     return ok({
       issues: page.map(issueBody),
       ...(next < found.length ? { nextPageToken: String(next), isLast: false } : { isLast: true })
@@ -186,7 +208,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
         changeHistories: issue.history.map((change, index) => ({
           id: String(index + 1),
           ...(change.author === undefined ? {} : { author: userDetails(change.author) }),
-          created: time(change.at),
+          created: state.numericChangelogTimes ? Math.floor(change.at / 1000) : time(change.at),
           items: [{ field: "status", fieldId: "status", fieldtype: "jira", to: change.to }]
         }))
       }))
@@ -204,7 +226,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
       state.limited -= 1
       return {
         status: 429,
-        headers: { "retry-after": String(state.retryAfter) },
+        headers: state.limitedHeaders ?? { "retry-after": String(state.retryAfter) },
         body: { errorMessages: ["Rate limit exceeded."] }
       }
     }
@@ -226,7 +248,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     if (method === "GET" && comments !== null) {
       const issue = issues.get(decodeURIComponent(comments[1]!))
       if (issue === undefined) return refused(404, "Issue does not exist")
-      const startAt = Number(url.searchParams.get("startAt") ?? "0")
+      const startAt = state.commentsRepeat ? 0 : Number(url.searchParams.get("startAt") ?? "0")
       return ok({
         comments: issue.comments.slice(startAt, startAt + state.commentsPerPage).map(commentBody),
         startAt,

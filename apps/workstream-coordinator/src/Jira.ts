@@ -1,6 +1,7 @@
 import {
   type ForgeItemRef,
   ForgeLogin,
+  maxTextLength,
   type IntegrationKey,
   JiraCloudId,
   type KnownForgeTrust
@@ -44,11 +45,20 @@ export class JiraCloudIdUnknown extends Schema.TaggedError<JiraCloudIdUnknown>()
   { host: Schema.String }
 ) {}
 
-/** A time as Jira writes it, `2026-12-21T10:00:00.000+0000`, as milliseconds. */
-const jiraTime = (text: string) => Date.parse(text.replace(/([+-]\d\d)(\d\d)$/, "$1:$2"))
+/**
+ * A time as Jira writes it, as milliseconds: `2026-12-21T10:00:00.000+0000`,
+ * or a number, as the bulk changelog's documented example has it, in
+ * seconds (`1492070429`) or milliseconds since the epoch.
+ */
+export const jiraTime = (value: string | number) =>
+  typeof value === "number"
+    ? Math.abs(value) < 1e11
+      ? value * 1000
+      : value
+    : Date.parse(value.replace(/([+-]\d\d)(\d\d)$/, "$1:$2"))
 
-const JiraTime = Schema.String.check(
-  Schema.makeFilter((text: string) => !Number.isNaN(jiraTime(text)) || "Expected a date")
+const JiraTime = Schema.Union([Schema.String, Schema.Finite]).check(
+  Schema.makeFilter((value: string | number) => !Number.isNaN(jiraTime(value)) || "Expected a date")
 )
 
 /** Someone as Jira names them; any part may be hidden by their privacy settings. */
@@ -154,20 +164,48 @@ const record = (value: unknown): Readonly<Record<string, unknown>> | undefined =
     : undefined
 
 /**
+ * Text with each line's trailing spaces and tabs dropped, at most one empty
+ * line in a row, and no blank lines at either end: in one pass, whatever the
+ * whitespace.
+ */
+const tidyLines = (text: string) => {
+  const lines: Array<string> = []
+  let empty = 0
+  for (const line of text.split("\n")) {
+    let end = line.length
+    while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--
+    if (end === 0) {
+      empty++
+      continue
+    }
+    if (lines.length > 0) lines.push(empty > 0 ? "\n\n" : "\n")
+    lines.push(line.slice(0, end))
+    empty = 0
+  }
+  return lines.join("").trim()
+}
+
+/**
  * The text of a comment's body, in Atlassian Document Format (REST v3): its
  * text, line breaks, mentions and emoji as Jira shows them, and the address
  * of a card, each block on a line of its own. Formatting is dropped. Nested
- * too deep, the rest is left out.
+ * too deep, the rest is left out; and the walk stops once it has twice what
+ * is kept, so a body costs time in proportion to what is kept.
  */
 export const documentText = (body: unknown): string => {
+  if (typeof body === "string") return fitText(tidyLines(body.slice(0, 2 * maxTextLength)))
   const parts: Array<string> = []
+  let length = 0
+  const said = (value: unknown) => {
+    if (typeof value !== "string" || length >= 2 * maxTextLength) return
+    const kept = value.slice(0, 2 * maxTextLength - length)
+    parts.push(kept)
+    length += kept.length
+  }
   const walk = (node: unknown, depth: number) => {
     const found = record(node)
-    if (found === undefined || depth > 64) return
+    if (found === undefined || depth > 64 || length >= 2 * maxTextLength) return
     const attrs = record(found.attrs)
-    const said = (value: unknown) => {
-      if (typeof value === "string") parts.push(value)
-    }
     switch (found.type) {
       case "text":
         return said(found.text)
@@ -188,17 +226,10 @@ export const documentText = (body: unknown): string => {
     if (Array.isArray(found.content)) {
       for (const child of found.content) walk(child, depth + 1)
     }
-    if (typeof found.type === "string" && blockNodes.has(found.type)) parts.push("\n")
+    if (typeof found.type === "string" && blockNodes.has(found.type)) said("\n")
   }
-  if (typeof body === "string") return fitText(body)
   walk(body, 0)
-  return fitText(
-    parts
-      .join("")
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim()
-  )
+  return fitText(tidyLines(parts.join("")))
 }
 
 /** The display name as a login: Jira's name for someone, kept as the forge's. */
@@ -293,6 +324,18 @@ const keyOf = (item: ForgeItemRef) => `${item.forge.repo}-${item.forge.number ??
 
 const minute = 60_000
 
+/**
+ * The most searches a round spends narrowing down batches that failed: a
+ * batch of 100 with one key Jira cannot find takes 14.
+ */
+export const maxNarrowing = 16
+
+/** A failure of the host's, not of an item's: it ends the round. */
+const hostWide = (failure: ForgeFailure) =>
+  failure._tag === "ForgeRateLimited" ||
+  failure.problem === "refused" ||
+  failure.problem === "unreachable"
+
 const notFound = (item: ForgeItemRef) =>
   new ForgeRequestFailed({
     problem: "not_found",
@@ -328,6 +371,10 @@ export const connectJira = (
   const searched = new Set<string>()
   const results = new Map<string, Found>()
   const permitted = new Map<string, boolean>()
+  /** Issues Jira could not find when searched alone: searched alone, never in a batch. */
+  const missing = new Set<string>()
+  /** Searches left in this round for narrowing down batches that failed. */
+  let narrowing = maxNarrowing
 
   /**
    * Whether the account may edit issues in the project, by Jira's permission
@@ -380,18 +427,34 @@ export const connectJira = (
     return { login, trust }
   })
 
-  /** Every comment of the issue: the search's, or its comment list read whole. */
+  /**
+   * Every comment of the issue: the search's, or its comment list read whole,
+   * page after page from where the last ended. A page that does not start
+   * there, a total that changes, or a comment twice fails the reading as
+   * incomplete.
+   */
   const commentsOf = Effect.fnUntraced(function* (item: ForgeItemRef, issue: Issue) {
     const first = issue.fields.comment
     if (first == null) return []
-    const total = first.total ?? first.comments.length
-    if (first.comments.length >= total && (first.startAt ?? 0) === 0) return first.comments
-    const all: Array<typeof Comment.Type> = []
     const changed = new ForgeRequestFailed({
       problem: "incomplete",
       message: `The comments on ${item.url} changed while they were read`
     })
-    for (let pages = 0; ; pages++) {
+    const total = first.total ?? first.comments.length
+    const ids = new Set<string>()
+    const all: Array<typeof Comment.Type> = []
+    const take = (page: typeof CommentPage.Type) => {
+      if ((page.startAt ?? all.length) !== all.length) return false
+      if (page.total !== undefined && page.total !== total) return false
+      for (const comment of page.comments) {
+        if (ids.has(comment.id)) return false
+        ids.add(comment.id)
+        all.push(comment)
+      }
+      return all.length <= total
+    }
+    if (!take(first)) return yield* changed
+    for (let pages = 1; all.length < total; pages++) {
       if (pages === maxPages) {
         return yield* new ForgeRequestFailed({
           problem: "incomplete",
@@ -403,12 +466,8 @@ export const connectJira = (
         CommentPage,
         `the comments on ${item.url}`
       )
-      if (page.total !== undefined && page.total !== total) return yield* changed
-      all.push(...page.comments)
-      if (all.length >= total) break
-      if (page.comments.length === 0) return yield* changed
+      if (page.comments.length === 0 || !take(page)) return yield* changed
     }
-    if (all.length !== total) return yield* changed
     return all
   })
 
@@ -456,7 +515,14 @@ export const connectJira = (
           }
         }
       }
-      next = page.nextPageToken ?? undefined
+      const after = page.nextPageToken ?? undefined
+      if (after !== undefined && after === next) {
+        return yield* new ForgeRequestFailed({
+          problem: "incomplete",
+          message: `The status changes at ${name} named the same page again`
+        })
+      }
+      next = after
       if (next === undefined) break
     }
     return setters
@@ -505,17 +571,19 @@ export const connectJira = (
     } satisfies ItemReading
   })
 
-  /** Every page of a search's issues. */
+  /**
+   * Every page of a search's issues. A page that says more follow but names
+   * none, names the same page again, or repeats an issue fails the search as
+   * incomplete: issues it left out would read as unchanged.
+   */
   const searchAll = Effect.fnUntraced(function* (jql: string, what: string) {
+    const incomplete = (why: string) =>
+      new ForgeRequestFailed({ problem: "incomplete", message: `${what} ${why}` })
     const issues: Array<Issue> = []
+    const ids = new Set<string>()
     let next: string | undefined
     for (let pages = 0; ; pages++) {
-      if (pages === maxPages) {
-        return yield* new ForgeRequestFailed({
-          problem: "incomplete",
-          message: `${what} has more pages than Kunkodo reads`
-        })
-      }
+      if (pages === maxPages) return yield* incomplete("has more pages than Kunkodo reads")
       const page = yield* requests.postJson(
         "/rest/api/3/search/jql",
         {
@@ -527,9 +595,19 @@ export const connectJira = (
         SearchPage,
         what
       )
-      issues.push(...page.issues)
-      next = page.nextPageToken ?? undefined
-      if (next === undefined || page.isLast === true) break
+      for (const issue of page.issues) {
+        if (ids.has(issue.id)) return yield* incomplete("changed while it was read")
+        ids.add(issue.id)
+        issues.push(issue)
+      }
+      if (page.isLast === true) break
+      const after = page.nextPageToken ?? undefined
+      if (after === undefined) {
+        if (page.isLast === false) return yield* incomplete("named no next page")
+        break
+      }
+      if (after === next) return yield* incomplete("named the same page again")
+      next = after
     }
     return issues
   })
@@ -555,42 +633,70 @@ export const connectJira = (
       .join(" OR ")
   }
 
-  /** Searches a batch of the round's items, and keeps what it found of each. */
+  /**
+   * Searches a batch of the round's items once, and keeps what it found of
+   * each: a reading, unchanged, or that item's failure. Only a failure of the
+   * host's (the token refused, no answer, a limit) fails the search. A batch
+   * that fails otherwise, as Jira's 400 for a key it cannot find, is split in
+   * two and each half searched, within the round's `narrowing`; past it, each
+   * of its issues has the batch's failure until the next round. An issue Jira
+   * cannot find alone is searched alone from then on.
+   */
   const search: (batch: ReadonlyArray<ForgeItemRef>) => Effect.Effect<void, ForgeFailure> =
     Effect.fnUntraced(function* (batch: ReadonlyArray<ForgeItemRef>) {
-      const searchedAt = yield* Clock.currentTimeMillis
-      const what = batch.length === 1 ? batch[0]!.url : `the issues at ${name}`
-      const issues = yield* searchAll(jqlOf(batch, searchedAt), what).pipe(
-        Effect.catchTag("ForgeRequestFailed", (failure) => {
-          if (failure.problem !== "invalid") return Effect.fail(failure)
-          // A key Jira cannot find fails the whole search: each alone.
-          if (batch.length > 1)
-            return Effect.as(
-              Effect.forEach(batch, (item) => search([item]), { discard: true }),
-              null
-            )
-          return Effect.sync(() => {
-            results.set(batch[0]!.url, { type: "failed", failure: notFound(batch[0]!) })
-            return null
-          })
-        })
-      )
       for (const item of batch) searched.add(item.url)
-      if (issues === null) return
+      const searchedAt = yield* Clock.currentTimeMillis
+      const alone = batch.length === 1 ? batch[0] : undefined
+      const what = alone === undefined ? `the issues at ${name}` : alone.url
+      const answer = yield* searchAll(jqlOf(batch, searchedAt), what).pipe(
+        Effect.map((issues) => ({ issues })),
+        Effect.catchTag("ForgeRequestFailed", (failure) =>
+          hostWide(failure) ? Effect.fail(failure) : Effect.succeed({ failure })
+        )
+      )
+      if ("failure" in answer) {
+        const { failure } = answer
+        if (alone !== undefined) {
+          if (failure.problem === "invalid") missing.add(alone.url)
+          results.set(alone.url, {
+            type: "failed",
+            failure: failure.problem === "invalid" ? notFound(alone) : failure
+          })
+          return
+        }
+        if (narrowing >= 2) {
+          narrowing -= 2
+          const half = Math.ceil(batch.length / 2)
+          yield* search(batch.slice(0, half))
+          yield* search(batch.slice(half))
+          return
+        }
+        for (const item of batch) results.set(item.url, { type: "failed", failure })
+        return
+      }
+      if (alone !== undefined) missing.delete(alone.url)
       const byKey = new Map(batch.map((item) => [keyOf(item), item]))
-      const found = issues.flatMap((issue) => {
+      const found = answer.issues.flatMap((issue) => {
         const item = byKey.get(issue.key.toUpperCase())
         return item === undefined ? [] : [{ item, issue }]
       })
-      const setters = yield* statusSetters(found.map(({ issue }) => issue))
+      const setters = yield* statusSetters(found.map(({ issue }) => issue)).pipe(
+        Effect.map((byIssue) => ({ byIssue })),
+        Effect.catchTag("ForgeRequestFailed", (failure) =>
+          hostWide(failure) ? Effect.fail(failure) : Effect.succeed({ failure })
+        )
+      )
       const returned = new Set<string>()
       for (const { item, issue } of found) {
         returned.add(item.url)
-        const result = yield* readingOf(item, issue, setters.get(issue.id)).pipe(
+        if ("failure" in setters) {
+          results.set(item.url, { type: "failed", failure: setters.failure })
+          continue
+        }
+        const result = yield* readingOf(item, issue, setters.byIssue.get(issue.id)).pipe(
           Effect.map((reading): Found => ({ type: "reading", reading, searchedAt })),
           Effect.catchTag("ForgeRequestFailed", (failure) =>
-            // The item's own trouble, not the host's.
-            failure.problem === "refused" || failure.problem === "unreachable"
+            hostWide(failure)
               ? Effect.fail(failure)
               : Effect.succeed<Found>({ type: "failed", failure })
           )
@@ -614,8 +720,13 @@ export const connectJira = (
 
   const readItem = Effect.fn("Jira.readItem")(function* (item: ForgeItemRef) {
     if (!results.has(item.url)) {
-      // This item and the next ones of the round not yet searched.
-      const rest = round.filter((other) => other.url !== item.url && !searched.has(other.url))
+      // An issue Jira could not find alone; or this one and the next of the
+      // round not yet searched, but those.
+      const rest = missing.has(item.url)
+        ? []
+        : round.filter(
+            (other) => other.url !== item.url && !searched.has(other.url) && !missing.has(other.url)
+          )
       yield* search([item, ...rest.slice(0, searchBatch - 1)])
     }
     const found = results.get(item.url)
@@ -635,8 +746,10 @@ export const connectJira = (
         results.clear()
         handed.clear()
         permitted.clear()
+        narrowing = maxNarrowing
         const polled = new Set(items.map((item) => item.url))
         for (const url of since.keys()) if (!polled.has(url)) since.delete(url)
+        for (const url of missing) if (!polled.has(url)) missing.delete(url)
         requests.forgetAllBut(polled)
       }),
     kept: (item) =>

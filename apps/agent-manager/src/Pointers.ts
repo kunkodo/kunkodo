@@ -80,6 +80,8 @@ export const PointersLive = Layer.effectDiscard(
       yield* send(pending, workstreamId).pipe(
         Effect.catchTags({
           CheckerWriteForbidden: refuse,
+          // A host the Coordinator reads otherwise: a definite refusal.
+          ForgeItemNotRecognised: refuse,
           SessionNotAttached: refuse,
           SessionNotFound: refuse,
           NotSessionWorkstream: refuse,

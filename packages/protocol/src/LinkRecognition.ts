@@ -185,9 +185,13 @@ const jiraIssueAt = (url: URL) => {
   return selected.length === 1 ? readJiraIssueKey(selected[0]!) : undefined
 }
 
-/** A Jira issue's address by its parts alone: the site and `/browse/KEY-1`. */
-export const jiraIssueAddress = (scheme: string, host: string, project: string, number: number) =>
-  `${scheme}//${host}/browse/${project}-${number}`
+/**
+ * A Jira issue's address by its parts alone: always HTTPS, as a Jira Cloud
+ * site is read, at the site's host as `integrationKeyOfHost` spells it, and
+ * `/browse/KEY-1`. An `http:` address of the issue names the same item.
+ */
+export const jiraIssueAddress = (host: string, project: string, number: number) =>
+  `https://${host}/browse/${project}-${number}`
 
 // The path segment after `owner/repo` that names each kind of item. Maps, so
 // that no name an object inherits, such as `constructor`, is found.
@@ -233,7 +237,7 @@ const forgeItemAt = (
     return {
       kind: "issue",
       forge: { provider: "jira", repo: issue.project, number: issue.number },
-      url: jiraIssueAddress(url.protocol, host, issue.project, issue.number)
+      url: jiraIssueAddress(integration.host, issue.project, issue.number)
     }
   }
   const [owner, repo, item, id] = url.pathname.split("/").slice(1)

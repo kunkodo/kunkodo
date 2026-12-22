@@ -384,6 +384,42 @@ it.each([
     "completed"
   ],
   ["mcp__atlassian__createJiraIssue", {}, { url: jiraIssue, isError: true }, "completed"],
+  // An address at another site than the request names.
+  [
+    "mcp__atlassian__addCommentToJiraIssue",
+    { cloudId: "alpha.atlassian.net", issueIdOrKey: "ABC-12" },
+    { id: "1", webUrl: "https://beta.atlassian.net/browse/ABC-12" },
+    "completed"
+  ],
+  [
+    "mcp__atlassian__createJiraIssue",
+    { cloudId: "alpha.atlassian.net" },
+    { key: "ABC-12", self: "x", url: "https://beta.atlassian.net/browse/ABC-12" },
+    "completed"
+  ],
+  // Jira's own failure, though the call completed.
+  [
+    "mcp__atlassian__addCommentToJiraIssue",
+    { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12" },
+    {
+      errorMessages: ["Issue does not exist or you do not have permission to see it."],
+      errors: {}
+    },
+    "completed"
+  ],
+  [
+    "mcp__atlassian__createJiraIssue",
+    { cloudId: "test.atlassian.net" },
+    { errorMessages: [], errors: { summary: "You must specify a summary of the issue." } },
+    "completed"
+  ],
+  // Nothing in the result says a comment was made.
+  [
+    "mcp__atlassian__addCommentToJiraIssue",
+    { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12" },
+    { message: "Done" },
+    "completed"
+  ],
   ["mcp__atlassian__createJiraIssue", {}, { url: jiraIssue }, "failed"],
   [
     "mcp__atlassian__getJiraIssue",

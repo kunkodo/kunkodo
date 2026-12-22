@@ -39,9 +39,11 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
 - **An issue is a forge item of today's shape.** `ForgeItem` is
   `{ provider: "jira", repo: <project key>, number }`, kind `issue`, and its
   address, which names it (events-integrations 0008), is
-  `https://<site>/browse/KEY-N`, with the key upper case. The project key sits
-  where a forge's `owner/name` does; the host stays in the address, as it does
-  for a Gitea. `ForgeProvider` gains `jira`, open on read as before.
+  `https://<site>/browse/KEY-N`, with the key upper case: always `https:`, as a
+  site is read, and the site's host as `integrationKeyOfHost` spells it, so an
+  `http:` address of the issue names the same item. The project key sits where a
+  forge's `owner/name` does; the host stays in the address, as it does for a
+  Gitea. `ForgeProvider` gains `jira`, open on read as before.
 - **Recognised forms.** On a site: `/browse/KEY-1`,
   `/jira/software/projects/KEY/issues/KEY-1` (with `software/c` and `core`), and
   `?selectedIssue=KEY-1` on any page, path first. A site is any host under
@@ -54,10 +56,16 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   without one it knows `*.atlassian.net` alone. The Coordinator's `ForgeTokens`
   publishes its Jira hosts to `JiraSites` when it reads its file and after each
   change it writes, and the stores read them in each write's transaction:
-  - a decision's links and a workstream's of a forge kind that `LinkInput` found
-    no item for are read again with the sites (`recogniseLinksAt`); a kind given
-    is kept, so a `url` at a site stays a `url` and an agent writing such a link
-    gives `issue` (its tools say so);
+  - every link of a forge kind, a decision's, a workstream's or a pointer's, is
+    read again from its target with the sites (`recogniseLinksAt`), whatever
+    `LinkInput` read without them, so that the item kept with the link is the
+    one followed and polled; a target that is no item of that kind with the
+    sites keeps no item. One reading of the sites serves the whole write. A kind
+    given is kept, so a `url` at a site stays a `url` and an agent writing such
+    a link gives `issue` (its tools say so);
+  - a pointer whose link is no item with the sites, as a Gitea's path at a host
+    since added as a site, is refused with `ForgeItemNotRecognised`, new on
+    `WriteSessionPointer`, and the Agent Manager drops it as refused;
   - a subscription's address, and a reading's, are read with the sites; a schema
     takes any address that could be an item at some site (`couldBeForgeItem`),
     and the store refuses one it does not read with `ForgeItemNotRecognised`,
@@ -77,9 +85,10 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   no credentials; when that fails the call is refused with `cloud_id_needed`.
   The account is `GET /rest/api/3/myself`. The file keeps a Jira entry as
   `{ provider: "jira", host, login, accountId, email, cloudId, token }` beside
-  the forges' entries, in the same version. `Integration` gains optional `email`
-  and `cloudId`, which an older client drops; its `login` is the account's
-  display name. Both new problems are open on read.
+  the forges' entries, in the same version. The email and the cloudId are kept
+  there only, as the token is: no answer or log carries them, and `Integration`
+  is as 5a has it, its `login` the account's display name. A missing cloudId is
+  said by `cloud_id_needed`. Both new problems are open on read.
 - **One search per batch.** A round's issues at a site are searched 100 keys at
   a time, as the first of each batch is read: `POST /rest/api/3/search/jql` with
   `fields: summary, status, comment`, every page by `nextPageToken`. The date is
@@ -91,12 +100,26 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   answers none) and nothing reaches the store. Each issue's time moves on only
   once the store kept its reading, so one that failed is read again whole; a new
   token or a restart reads every issue whole.
-- **A key Jira cannot find fails the whole search** with a 400. The batch is
-  then searched again one issue at a time, and that issue's failure is its own.
+- **A batch is searched once a round.** Only a failure of the host's (the token
+  refused, no answer, a limit) ends the round. A search that fails otherwise, as
+  Jira's 400 for a key it cannot find, is split in two and each half searched,
+  down to one issue, within 16 such searches a round; past them, each issue of
+  the batch has the batch's failure until the next round. The readings any
+  search found are kept. An issue Jira cannot find alone is searched alone from
+  then on, never in a batch, until it is found or no longer polled.
+- **Pages are checked.** A search page that says more follow but names no next
+  page, names the same page again, or repeats an issue fails the search as
+  incomplete, so no issue it left out reads as unchanged and no issue's time
+  moves on. A comment page must start where the last ended, keep the total, and
+  bring only comments not seen; the search's own page is the first. The bulk
+  changelog's times are taken as dates or as numbers (seconds or milliseconds
+  since the epoch), as its documented example has them.
 - **Comments** are the search's when it returned them all, else the issue's
   comment list, every page by `startAt` and `total`. The body, in Atlassian
   Document Format, is kept as its text: text, line breaks, mentions, emoji and
-  card addresses, a block to a line. A comment's address is the issue's with
+  card addresses, a block to a line, each line's trailing blanks dropped and at
+  most one empty line in a row, in one pass; the walk stops once it holds twice
+  what is kept. A comment's address is the issue's with
   `?focusedCommentId=<id>`.
 - **State and its actor.** Open or closed by the status's category (`done` is
   closed), the status's name kept on the metadata (`status`). A status change is
@@ -111,19 +134,28 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   search for project administrators: a 403, 404 or 400 affirms nothing, so with
   an ordinary read-only token everyone but the engineer is unvouched.
 - **Limits** go through the host's one meter: a 429's `Retry-After`, and
-  `X-RateLimit-Reset` read as a date as well as epoch seconds.
+  `X-RateLimit-Reset` read as a date as well as epoch seconds. A refusal for
+  limits has one deadline, which both the error and the meter keep: the
+  `Retry-After`; else, with none remaining, or a 429 that counts none but says
+  when it resets, the reset; else a minute.
 - **The response cache** keeps each answer for the items it was read for, and a
   round drops what no polled item holds (the leftover of events-integrations
   0010).
 - **Loopback origins (0016)** map a site's host for its `tenant_info` and
   `api.atlassian.com` for the gateway.
+- **A host a followed item needs** stays listed when its site's token is
+  removed: an item kept is read back by its address as it was written, and
+  `https://<host>/browse/KEY-N` is only ever a Jira issue's.
 - **Atlassian MCP pointers (0012).** `createJiraIssue` and
   `addCommentToJiraIssue`, under `atlassian`, `atlassian-mcp-server` and
   Claude's `claude_ai_Atlassian`, give `issue_opened` and `commented`. The issue
   is the one an address field of the result names, or the key the result
   (created) or the request (commented) gives at the site the request's `cloudId`
-  names as a host or address. The Agent Manager knows only `*.atlassian.net`: a
-  bare cloudId, or an added site, gives no pointer.
+  names as a host or address, once the result shows what was made (an id, a key
+  or a `self` address). A result with Jira's `errorMessages` or `errors`, or an
+  address at another site or of another issue than the request's, gives no
+  pointer. The Agent Manager knows only `*.atlassian.net`: a bare cloudId, or an
+  added site, gives no pointer.
 
 ## Options rejected
 
@@ -145,6 +177,15 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
 - **`expand: changelog` on the search** for the status's actor. It returns
   recent changes only, so an issue edited often loses the status change.
 - **Reading each issue on its own,** 0005's own rejection.
+- **The email and cloudId on `Integration`,** for the Integrations page. They
+  identify the engineer's Atlassian account and site as a forge's login does,
+  which 5a keeps out of what clients see; the engineer typed both, and a missing
+  cloudId is already said by `cloud_id_needed`.
+- **Searching each issue alone after a batch fails.** A batch of 100 that keeps
+  failing would take 100 searches a round; halving finds one bad key in 14.
+- **Taking a search's last page from `isLast` alone, or a comment page as it
+  comes.** An omitted issue would read as unchanged and its change be lost for
+  good, as its time moves on.
 - **Checking a given cloudId against the site** through `serverInfo`'s
   `baseUrl`. A site under a custom domain answers with its atlassian.net
   address; left to the backlog.

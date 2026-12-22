@@ -1018,6 +1018,77 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect("keeps and polls the one item the sites read, at a write and for a pointer", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const sites = yield* JiraSites
+        const giteaShaped = "https://jira.example.test/team/app/issues/1?selectedIssue=OPS-4"
+        const giteaPull = "https://jira.example.test/team/app/pulls/2"
+        const decide = (turn: number) =>
+          store.writeSessionEntry(key(), {
+            session: { id: sessionId, turn },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              ...decisionBody(),
+              links: [makeLink({ target: giteaShaped }), makeLink({ target: giteaPull })]
+            }
+          })
+        // A Gitea's, while the host is no site.
+        const before = yield* decide(2)
+        assert.deepStrictEqual(
+          before.entry.body.type === "decision"
+            ? before.entry.body.links.map((link) => link.forge?.provider)
+            : undefined,
+          ["gitea", "gitea"]
+        )
+        yield* sites.publish(["jira.example.test"])
+        // A site's now: the issue its address names, and no pull request.
+        const after = yield* decide(3)
+        assert.deepStrictEqual(
+          after.entry.body.type === "decision" ? after.entry.body.links : undefined,
+          [
+            {
+              kind: "issue",
+              target: giteaShaped,
+              forge: { provider: "jira", repo: "OPS", number: 4 }
+            },
+            { kind: "pull-request", target: giteaPull }
+          ]
+        )
+        // Each write keeps what it recognised: the first a Gitea's two, the
+        // second the site's issue, and nothing it did not recognise.
+        assert.sameMembers(
+          [...(yield* events.followedForgeItems)].filter((url) => url.includes("jira.example")),
+          [
+            "https://jira.example.test/team/app/issues/1",
+            "https://jira.example.test/team/app/pulls/2",
+            "https://jira.example.test/browse/OPS-4"
+          ]
+        )
+        // A pointer to a Gitea's item at the site is refused, and writes nothing.
+        const head = yield* headOfLog
+        const refused = yield* store
+          .writeSessionPointer(key(), {
+            session: { id: sessionId, turn: 3 },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              type: "pointer",
+              turn: { id: sessionId, turn: 3 },
+              action: "pull_request_opened",
+              link: makeLink({ target: giteaPull }),
+              toolCallId: ToolCallId.make("call_9")
+            }
+          })
+          .pipe(Effect.flip)
+        assert.deepInclude(refused, { _tag: "ForgeItemNotRecognised", url: giteaPull })
+        assert.strictEqual(yield* headOfLog, head)
+        yield* sites.publish([])
+      })
+    )
+
     it.effect("tells a subscription of a comment made after it began, on a first reading too", () =>
       Effect.gen(function* () {
         const { sessionId, workstreamId } = yield* setup

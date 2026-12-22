@@ -107,15 +107,14 @@ export type IntegrationStatus = typeof IntegrationStatus.Type
  * own user, the engineer at that forge (at a Jira site, the account's display
  * name). `lastPolledAt` is when its last round of polling ended, or null
  * before the first; `rateLimitRemaining` is what the provider said is left,
- * or null when it said nothing. A Jira site's also has the email the token
- * was given with and the site's cloudId; an older client drops them.
+ * or null when it said nothing. A Jira site's email and cloudId are kept
+ * with its token, and never answered, as the token is not
+ * (evidence-pointers-jira 0013).
  */
 export const Integration = Schema.Struct({
   provider: ForgeProvider,
   host: ForgeHost,
   login: ForgeLogin,
-  email: Schema.optionalKey(JiraEmail),
-  cloudId: Schema.optionalKey(JiraCloudId),
   status: IntegrationStatus,
   lastPolledAt: Schema.NullOr(Timestamp),
   rateLimitRemaining: Schema.NullOr(Schema.Int)

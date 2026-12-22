@@ -36,6 +36,8 @@ import {
   Workstream,
   WorkstreamId,
   WorkstreamNotFound,
+  ForgeItemNotRecognised,
+  type JiraSites as JiraSitesSet,
   recogniseLinksAt
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
@@ -275,6 +277,7 @@ export class WorkstreamStore extends Context.Service<
     ): Effect.Effect<
       WrittenEntry,
       | CheckerWriteForbidden
+      | ForgeItemNotRecognised
       | SessionNotAttached
       | NotSessionWorkstream
       | NotSessionTurn
@@ -709,12 +712,21 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const appendEntry = Effect.fnUntraced(function* (entry: {
-        readonly workstreamId: WorkstreamId
-        readonly author: Author
-        readonly session?: EntrySessionStamp
-        readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
-      }) {
+      /**
+       * Appends an entry. Its links are recognised, and the items it links
+       * kept, with one reading of the Jira sites: the caller's, when it read
+       * them for the same write.
+       */
+      const appendEntry = Effect.fnUntraced(function* (
+        entry: {
+          readonly workstreamId: WorkstreamId
+          readonly author: Author
+          readonly session?: EntrySessionStamp
+          readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
+        },
+        given?: JiraSitesSet
+      ) {
+        const sites = given ?? (yield* jiraSites.current)
         let { body } = entry
         if (body.type === "decision") {
           // The write schema is shared by person and session decisions. Entry
@@ -726,7 +738,7 @@ export class WorkstreamStore extends Context.Service<
           )
           if (decision.type !== "decision")
             return yield* Effect.die("A decision decoded as another kind")
-          body = { ...decision, links: recogniseLinksAt(decision.links, yield* jiraSites.current) }
+          body = { ...decision, links: recogniseLinksAt(decision.links, sites) }
           yield* checkReferences(entry.workstreamId, decision.supersedes)
         }
         if (body.type === "review") yield* checkReferences(entry.workstreamId, body.targets)
@@ -763,7 +775,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
-        yield* events.keepLinks(stored.id, stored.body, yield* jiraSites.current)
+        yield* events.keepLinks(stored.id, stored.body, sites)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -1140,21 +1152,27 @@ export class WorkstreamStore extends Context.Service<
             // Through the input's schema, as the RPC decodes it, whoever
             // calls: its forge item is read from the target here, never
             // taken from the caller, and everything after uses this body.
-            const body = yield* Schema.decodeEffect(PointerEntryInput)(
+            const decoded = yield* Schema.decodeEffect(PointerEntryInput)(
               yield* Schema.encodeEffect(PointerEntryInput)(input.body)
             )
+            // Read again with the Jira sites, once for the whole write
+            // (evidence-pointers-jira 0013): the item kept, followed and
+            // polled is one, or the pointer is refused.
+            const sites = yield* jiraSites.current
+            const [link] = recogniseLinksAt([decoded.link], sites)
+            const item = forgeItemRefOf(decoded.link.target, sites)
+            if (link?.forge === undefined || item === undefined || item.kind !== link.kind) {
+              return yield* new ForgeItemNotRecognised({ url: decoded.link.target })
+            }
+            const body = { ...decoded, link }
             const entry = { ...input, body }
             yield* requireManagerWrite(entry)
             // A pointer names no decision.
-            const written = yield* appendEntry(authored(entry)).pipe(
+            const written = yield* appendEntry(authored(entry), sites).pipe(
               Effect.catchTag("InvalidDecisionReference", Effect.die)
             )
             // A closed session follows nothing again (events-integrations 0007).
             if (yield* events.isClosed(entry.session.id)) return written
-            const item = forgeItemRefOf(body.link.target, yield* jiraSites.current)
-            // The input's schema takes only a forge item's address.
-            if (item === undefined)
-              return yield* Effect.die(new Error("Not a forge item's address"))
             // The session follows what it acted on (0004), from its workstream.
             const followed = yield* events.subscribe(
               entry.session.id,

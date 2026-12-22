@@ -105,26 +105,30 @@ both groups. An authenticated client can ask the process to stop with
   with its account's email and the site's cloudId (from the site's
   `/_edge/tenant_info`, sent no credentials, or given), kept in the same
   `forge-tokens.json` with the account id, and read with Basic auth through
-  `https://api.atlassian.com/ex/jira/{cloudId}`. An issue is
+  `https://api.atlassian.com/ex/jira/{cloudId}`. The email and cloudId are kept
+  there only: no answer or log carries them. An issue is
   `{ provider: "jira", repo: <project key>, number }` at
-  `https://<site>/browse/KEY-N`. The hosts of the Jira tokens are the sites the
-  engineer added: `ForgeTokens` publishes them to `JiraSites`, and the stores
-  read them to recognise an address at a write or a refresh (`recogniseLinksAt`,
-  `forgeItemRefOf(url, sites)`); `*.atlassian.net` is always a site, and what
-  was written before stays as it was. A host is a Gitea's or a Jira site's,
-  never both (`other_provider`). A Jira issue's address at a host not known as a
-  site is refused (`ForgeItemNotRecognised`). A round searches its issues in
-  batches of 100 keys, one JQL search a batch (`POST /rest/api/3/search/jql`),
-  each issue whose reading was kept only if updated since that search a minute
-  before (`updated >= "-Nm"`); one not returned is unchanged (`readItem` answers
-  none). A search Jira refuses (a key it cannot find) is asked again of each
-  issue alone. Open or closed is the status's category (`done` is closed), with
-  the status's name kept in the metadata and on `forge_state_changed`; who set
-  the status is from the bulk changelog. Trust: the token's account is the
-  engineer; a person's account (`atlassian`) with Edit Issues in the project, by
-  the permission search once a round, is vouched; anyone else unvouched. Unit
-  tests use `src/test/FakeJira.ts`, and `pnpm test:e2e` runs the built
-  Coordinator against it on a loopback listener.
+  `https://<site>/browse/KEY-N`, always HTTPS. The hosts of the Jira tokens are
+  the sites the engineer added: `ForgeTokens` publishes them to `JiraSites`, and
+  the stores read them once a write to recognise every forge-kind link and
+  address (`recogniseLinksAt`, `forgeItemRefOf(url, sites)`) and refuse what
+  they do not read (`ForgeItemNotRecognised`, a pointer's included);
+  `*.atlassian.net` is always a site, and what was written before stays as it
+  was. A host is a Gitea's or a Jira site's, never both (`other_provider`). A
+  round searches its issues in batches of 100 keys, one JQL search a batch
+  (`POST /rest/api/3/search/jql`), each issue whose reading was kept only if
+  updated since that search a minute before (`updated >= "-Nm"`); one not
+  returned is unchanged (`readItem` answers none). A batch is searched once a
+  round; one that fails but for the host is halved, within 16 searches a round,
+  and an issue Jira cannot find alone is searched alone from then on. Pages that
+  contradict themselves fail the search, and no issue's time moves on. Open or
+  closed is the status's category (`done` is closed), with the status's name
+  kept in the metadata and on `forge_state_changed`; who set the status is from
+  the bulk changelog. Trust: the token's account is the engineer; a person's
+  account (`atlassian`) with Edit Issues in the project, by the permission
+  search once a round, is vouched; anyone else unvouched. Unit tests use
+  `src/test/FakeJira.ts`, and `pnpm test:e2e` runs the built Coordinator against
+  it on a loopback listener.
 - **What is polled is kept with the write** (migration `0005_entry_indexes`).
   The forge items a decision or a pointer links go into `linked_items`, and the
   decisions a later one supersedes into `superseded_decisions`, in the entry's

@@ -405,11 +405,10 @@ it.live(
             email,
             token: Redacted.make(token)
           })
-          assert.deepInclude(cloud.integration, {
-            login: "Ada",
-            email,
-            cloudId: "11111111-2222-4333-8444-555555555555"
-          })
+          assert.strictEqual(cloud.integration.login, "Ada")
+          for (const kept of [email, token, "11111111-2222-4333-8444-555555555555"]) {
+            assert.notInclude(JSON.stringify(cloud.integration), kept)
+          }
           jira.state.tenantInfoFails = true
           const needed = yield* client
             .SetForgeToken({
@@ -433,7 +432,9 @@ it.live(
             integrations.map(({ provider, host }) => `${provider} ${host}`),
             ["jira team.atlassian.net", "jira jira.example.test"]
           )
-          assert.notInclude(JSON.stringify(integrations), token)
+          for (const kept of [email, token, "11111111-2222-4333-8444-555555555555"]) {
+            assert.notInclude(JSON.stringify(integrations), kept)
+          }
 
           // Waits for the log to show what `found` looks for, a round at a time.
           const waitFor = <A>(

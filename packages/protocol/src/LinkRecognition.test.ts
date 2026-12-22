@@ -218,6 +218,25 @@ describe("Jira issues", () => {
         ?.url,
       "https://team.atlassian.net/browse/OPS-12"
     )
+    // One item whatever the scheme: a site is read over HTTPS.
+    for (const target of [
+      "http://team.atlassian.net/browse/OPS-12",
+      "http://team.atlassian.net:80/browse/ops-12",
+      "https://team.atlassian.net:443/browse/OPS-12"
+    ]) {
+      assert.strictEqual(
+        recogniseForgeItem(target)?.url,
+        "https://team.atlassian.net/browse/OPS-12",
+        target
+      )
+    }
+    assert.strictEqual(
+      recogniseForgeItem(
+        "http://jira.example.test:8080/browse/OPS-1",
+        new Set(["jira.example.test:8080"])
+      )?.url,
+      "https://jira.example.test:8080/browse/OPS-1"
+    )
   })
 
   it("reads no issue from any other address at a site", () => {

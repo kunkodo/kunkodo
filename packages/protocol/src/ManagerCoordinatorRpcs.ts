@@ -185,6 +185,9 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     success: Written,
     error: Schema.Union([
       CheckerWriteForbidden,
+      // An address at a host the Coordinator now reads otherwise, as a
+      // Gitea's path at a host since added as a Jira site.
+      ForgeItemNotRecognised,
       SessionNotAttached,
       NotSessionWorkstream,
       NotSessionTurn,

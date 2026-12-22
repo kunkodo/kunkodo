@@ -301,20 +301,19 @@ export const makeForgeRequests = (
     if (status !== 403 && status !== 429) return undefined
     const now = yield* Clock.currentTimeMillis
     const retryAt = retryAtOf(headers["retry-after"], now) ?? undefined
-    if (wholeNumber(headers["x-ratelimit-remaining"]) === 0) {
-      const reset = wholeNumber(headers["x-ratelimit-reset"])
-      const until =
-        retryAt ?? (reset !== null && reset * 1000 > now ? reset * 1000 : now + secondaryWait)
-      return new ForgeRateLimited({ until, secondary: false })
-    }
-    if (retryAt !== undefined) return new ForgeRateLimited({ until: retryAt, secondary: true })
+    const remaining = wholeNumber(headers["x-ratelimit-remaining"])
+    const resetAt = resetAtOf(headers["x-ratelimit-reset"])
+    const reset = resetAt !== null && resetAt > now ? resetAt : undefined
     const said = Schema.decodeUnknownOption(RateLimitMessage)(exchange.body)
     const speaksOfLimit = said._tag === "Some" && /rate limit/i.test(said.value.message)
-    if (status === 429 || speaksOfLimit) {
-      meter.holdUntil(now + secondaryWait)
-      return new ForgeRateLimited({ until: now + secondaryWait, secondary: true })
-    }
-    return undefined
+    // The limit is spent: none remaining, or, where the forge counts none
+    // (Jira), a 429 that says when it resets.
+    const spent = remaining === 0 || (remaining === null && status === 429 && reset !== undefined)
+    if (!spent && retryAt === undefined && status !== 429 && !speaksOfLimit) return undefined
+    // One deadline, for the error and the meter alike.
+    const until = retryAt ?? (spent ? reset : undefined) ?? now + secondaryWait
+    meter.holdUntil(until)
+    return new ForgeRateLimited({ until, secondary: !spent })
   })
 
   /** Fails with what a status other than success or 304 means. */

@@ -549,42 +549,65 @@ const siteOf = (cloudId: unknown) => {
   return key?.provider === "jira" ? key.host : undefined
 }
 
+/** Whether a result says, as Jira does, that the call failed. */
+const jiraFailed = (record: Schema.JsonObject | undefined) => {
+  if (record === undefined) return false
+  const messages = record.errorMessages
+  const errors = record.errors
+  return (
+    (Array.isArray(messages) && messages.length > 0) ||
+    (object(errors) && Object.keys(errors).length > 0) ||
+    record.error !== undefined ||
+    record.isError === true
+  )
+}
+
 /**
- * A Jira issue opened or commented on through Atlassian's MCP server: the
- * issue an address in the result names, as `LinkRecognition` reads it, or the
- * key the result or request gives at the site its `cloudId` names. Only an
- * atlassian.net site: the sites the engineer added are the Coordinator's.
+ * A Jira issue opened or commented on through Atlassian's MCP server
+ * (evidence-pointers-jira 0013): the issue the result's address names, as
+ * `LinkRecognition` reads it, or the key the result (created) or the request
+ * (commented) gives at the site the request's `cloudId` names. Nothing when
+ * the result reports a failure, when an address in it names another site or
+ * issue, or when the result shows no sign of what was made: an id, a key or
+ * a `self` address. Only an atlassian.net site: the sites the engineer added
+ * are the Coordinator's.
  */
 function atlassianActions(tool: string, input: Schema.JsonObject, output: string) {
   const action = atlassianTools.get(tool)
   if (action === undefined || output.trim() === "") return []
   const json = jsonObject(output.trim())
-  const response = json._tag === "Some" ? json.value : undefined
-  const result = object(response?.result) ? response.result : response
-  if (
-    response?.error ||
-    response?.isError === true ||
-    result?.error ||
-    result?.isError === true ||
-    /^(?:error\b|failed\b|This call was not allowed|Codex could not complete)/i.test(output.trim())
-  )
-    return []
-  const key = action === "commented" ? jiraKey(input.issueIdOrKey) : jiraKey(result?.key)
-  const printed = singleItem(
-    [result, response].filter(object).flatMap((record) =>
-      ["url", "webUrl", "browseUrl", "htmlUrl", "html_url"].flatMap((field) => {
-        const target = record[field]
-        const item = typeof target === "string" ? forgeItemRefOf(target) : undefined
-        return item?.forge.provider === "jira" &&
-          (key === undefined || `${item.forge.repo}-${item.forge.number}` === key)
-          ? [item]
-          : []
-      })
-    )
-  )
-  if (printed !== undefined) return [{ action, item: printed }]
+  if (json._tag === "None") return []
+  const response = json.value
+  const result = object(response.result) ? response.result : response
+  if (jiraFailed(response) || jiraFailed(result)) return []
+  const made =
+    typeof result.id === "string" ||
+    typeof result.id === "number" ||
+    typeof result.key === "string" ||
+    typeof result.self === "string"
+  const key = action === "commented" ? jiraKey(input.issueIdOrKey) : jiraKey(result.key)
   const site = siteOf(input.cloudId)
-  if (site === undefined || key === undefined) return []
+  const named: Array<Item> = []
+  for (const record of new Set([result, response])) {
+    for (const field of ["url", "webUrl", "browseUrl", "htmlUrl", "html_url"]) {
+      const target = record[field]
+      if (typeof target !== "string") continue
+      const item = forgeItemRefOf(target)
+      if (item === undefined) continue
+      const host = new URL(item.url).host
+      // An address that contradicts the call: another site, or another issue.
+      if (
+        item.forge.provider !== "jira" ||
+        (site !== undefined && host !== site) ||
+        (key !== undefined && `${item.forge.repo}-${item.forge.number}` !== key)
+      )
+        return []
+      named.push(item)
+    }
+  }
+  const printed = singleItem(named)
+  if (printed !== undefined) return [{ action, item: printed }]
+  if (named.length > 0 || !made || site === undefined || key === undefined) return []
   const item = forgeItemRefOf(`https://${site}/browse/${key}`)
   return item === undefined ? [] : [{ action, item }]
 }
