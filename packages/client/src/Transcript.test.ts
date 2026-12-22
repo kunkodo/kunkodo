@@ -373,7 +373,7 @@ describe("waiting prompts", () => {
 
   it("keeps a workflow step's prompt apart from what started its run", () => {
     const step = { runId: "run", stepId: "answer", iteration: 0 } as WorkflowStepOrigin
-    const trigger = { type: "manual" } as const
+    const trigger = { type: "manual", key: "start" } as const
     const [told, asked] = [text("<kunkodo-event>"), text("Answer it.")]
     const log = fold({
       ...user,

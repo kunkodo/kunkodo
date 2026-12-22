@@ -122,14 +122,17 @@ type Errors = Effect.Error<ReturnType<Manager["ListWorkflowRuns"]>>
 interface Held<Row> {
   readonly rows: Map<string, Row>
   position: WorkflowFeedPosition
+  /** Read from the pages, and not given out yet. */
+  unread: boolean
 }
 
 /**
  * The Agent Manager keeps only its latest changes. A client resumes from its
- * last position while it can; when the feed says `reset`, or there is nothing to
- * resume, it reads every page and follows from the first page's position. Each
- * row has the cursor it was read at, so what the pages already held is not
- * applied again.
+ * last position while it can. When there is nothing to resume, it reads every
+ * page and follows from the first page's position, and gives out the rows once it
+ * has caught up: pages read one after another are of different moments, which
+ * the changes since the first one bring together. On `reset` the stream ends,
+ * and the feed's next attempt reads the pages anew.
  */
 function source<Row extends { readonly cursor: number }, Next>(
   { getKey, readPage, join, fold }: Projection<Row, Next>,
@@ -138,16 +141,14 @@ function source<Row extends { readonly cursor: number }, Next>(
 ) {
   type RowBatch = Batch<Row, Position>
   let held: Held<Row> | undefined = isCheckpoint(seed)
-    ? { rows: new Map(Array.from(cached, (row) => [getKey(row), row])), position: seed.position }
+    ? {
+        rows: new Map(Array.from(cached, (row) => [getKey(row), row])),
+        position: seed.position,
+        unread: false
+      }
     : undefined
-  const batch = (
-    { position }: Held<Row>,
-    rows: readonly Row[],
-    ready: boolean,
-    snapshot = false
-  ): RowBatch => ({ rows, position, ready, snapshot, checkpoint: { projection, position } })
 
-  const load = (rpc: Manager): Stream.Stream<RowBatch, Errors | CursorGap | FeedDisconnected> =>
+  const load = (rpc: Manager) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const rows = new Map<string, Row>()
@@ -163,59 +164,58 @@ function source<Row extends { readonly cursor: number }, Next>(
           // Another database answered: these are not pages of one list.
           if (page.position.storeId !== position.storeId) return yield* new FeedDisconnected()
         }
-        const loaded = { rows, position }
-        held = loaded
-        return Stream.concat(
-          Stream.succeed(batch(loaded, [...rows.values()], false, true)),
-          follow(rpc, loaded)
-        )
+        held = { rows, position, unread: true }
+        return follow(rpc, held)
       })
     )
 
   function follow(rpc: Manager, from: Held<Row>) {
-    let reset = false
     let ready = false
     return rpc.WorkflowRunUpdates({ after: from.position }).pipe(
-      Stream.takeWhile(({ change }) => {
-        reset ||= change.type === "reset"
-        return !reset
-      }),
       Stream.mapArrayEffect(
         Effect.fnUntraced(function* (updates: readonly WorkflowRunUpdate[]) {
           const changed = new Map<string, Row>()
-          const get = (key: string) => from.rows.get(key)
           for (const { cursor, change } of updates) {
             if (change.type === "caught_up") {
               ready = true
               continue
             }
-            const row = fold(change, get, cursor)
-            if (cursor !== from.position.cursor + 1 || row === "missing") {
+            const row = fold(change, (key) => from.rows.get(key), cursor)
+            if (
+              change.type === "reset" ||
+              cursor !== from.position.cursor + 1 ||
+              row === "missing"
+            ) {
               // Something is missing here. Only a fresh reading has it.
               held = undefined
               return yield* new CursorGap()
             }
             from.position = { ...from.position, cursor }
-            if (row === undefined || cursor <= (get(getKey(row))?.cursor ?? 0)) continue
+            if (row === undefined) continue
             from.rows.set(getKey(row), row)
             changed.set(getKey(row), row)
           }
-          return [batch(from, [...changed.values()], ready)] as const
+          const { position, unread } = from
+          if (unread && !ready) return [undefined] as const
+          const batch: RowBatch = {
+            rows: [...(unread ? from.rows : changed).values()],
+            snapshot: unread,
+            position,
+            ready,
+            checkpoint: { projection, position }
+          }
+          from.unread = false
+          return [batch] as const
         })
       ),
-      Stream.concat(
-        Stream.suspend(() => {
-          if (!reset) return Stream.empty
-          held = undefined
-          return Stream.concat(Stream.succeed(batch(from, [], false)), load(rpc))
-        })
-      )
+      Stream.filter((batch) => batch !== undefined)
     )
   }
 
   return (rpc: Manager, after: Position) => {
     // What was folded and never applied is read again.
-    if (after !== undefined && held?.position.cursor !== after.cursor) held = undefined
+    if (!held?.unread && after !== undefined && held?.position.cursor !== after.cursor)
+      held = undefined
     return held === undefined ? load(rpc) : follow(rpc, held)
   }
 }

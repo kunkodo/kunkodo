@@ -2,6 +2,7 @@ import {
   ClientManagerRpcs,
   type EnablementId,
   type WorkflowEnablement,
+  type WorkflowFeedPosition,
   WorkflowRequestError,
   type WorkflowRun
 } from "@kunkodo/protocol"
@@ -30,8 +31,8 @@ export type WorkflowAction =
   | { readonly type: "start"; readonly input: Unkeyed<Input<"StartWorkflowRun">> }
   | { readonly type: "cancel"; readonly input: Input<"CancelWorkflowRun"> }
 
-/** The Agent Manager's receipt: the row as it was, and the feed's cursor then. */
-export type WorkflowReceipt = { readonly cursor: number } & (
+/** The Agent Manager's receipt: the row as it was, and where the feed was then. */
+export type WorkflowReceipt = { readonly position: WorkflowFeedPosition } & (
   | { readonly enablement: WorkflowEnablement; readonly run?: never }
   | { readonly run: WorkflowRun; readonly enablement?: never }
 )
@@ -62,7 +63,10 @@ interface Attempt {
   /** What was enabled already, so that it does not pass for what this enabled. */
   readonly enabledBefore: EnablementId | undefined
   state: WorkflowActionState
-  /** Its last call has ended, with an answer or without: the feed can settle it. */
+  /**
+   * Its last call is over, answered or given up on. Until then the feed settles
+   * nothing: the call can still be refused.
+   */
   ended: boolean
   /** A call was made, so that it may have been done. */
   sent: boolean
@@ -170,17 +174,20 @@ export function workflowActions(
     )
 
   /** Whether the feed shows that the action was done. */
-  function shown({ action, receipt, enabledBefore }: Attempt): boolean {
+  function shown({ action, key, receipt, enabledBefore }: Attempt): boolean {
     const { status, position } = feedOf(action).state.getSnapshot()
     if (status !== "live") return false
     if (receipt !== undefined) {
-      if ((position?.cursor ?? 0) < receipt.cursor) return false
+      if (
+        position?.storeId !== receipt.position.storeId ||
+        position.cursor < receipt.position.cursor
+      )
+        return false
       return receipt.run === undefined
         ? enablements.collection.base.has(receipt.enablement.id)
         : runs.collection.base.has(receipt.run.runId)
     }
-    // Without a receipt, only what the action leaves for good can tell. A
-    // start leaves a run that does not say who asked for it.
+    // Without a receipt, only what the action leaves for good can tell.
     switch (action.type) {
       case "enable": {
         const row = enabledFor(action.input)
@@ -202,7 +209,9 @@ export function workflowActions(
         )
       }
       case "start":
-        return false
+        return Array.from(runs.collection.base.values()).some(
+          ({ trigger }) => trigger.type === "manual" && trigger.key === key
+        )
       case "cancel": {
         const run = runs.collection.base.get(action.input.runId)
         return run !== undefined && (!isUnderWay(run) || run.state === "cancelling")
@@ -245,6 +254,35 @@ export function workflowActions(
     open.add(attempt)
     publish()
 
+    const current = () => attempt.settled === settled
+    /** The feed has the last word, now that the call says no more. */
+    const conclude = (cause?: unknown) =>
+      settle(
+        attempt,
+        shown(attempt)
+          ? { status: "confirmed" }
+          : { status: "sent-but-unconfirmed", ...(cause === undefined ? {} : { cause }) }
+      )
+
+    // One bound for the reply and the feed together, from when it is sent.
+    const request = new AbortController()
+    const timer = new AbortController()
+    const giveUp = () => {
+      request.abort()
+      if (!current()) return
+      attempt.ended = true
+      if (attempt.state.status !== "confirmed" && attempt.state.status !== "failed") conclude()
+    }
+    void runtime
+      .runPromise(Effect.sleep("15 seconds"), { signal: timer.signal })
+      .then(giveUp, giveUp)
+    // Without its feed an action is uncertain at once, and not shown as done.
+    const unwatch = feed.subscribe(() => {
+      if (feed.getSnapshot().status !== "live" && current() && attempt.state.status === "sending")
+        settle(attempt, { status: "sent-but-unconfirmed" })
+    })
+    void settled.promise.then(unwatch)
+
     const call = Effect.gen(function* () {
       const rpc = yield* AgentManagerClient
       const { payloadSchema } = ClientManagerRpcs.requests.get(method[action.type])!
@@ -252,42 +290,26 @@ export function workflowActions(
       attempt.sent = true
       return yield* send(rpc, action, key)
     })
-    void runtime.runPromise(call).then(
+    const replied = runtime.runPromise(call, { signal: request.signal }).then(
       (receipt) => {
+        // A retry has taken over, or the wait is over.
+        if (!current() || attempt.ended) return
         attempt.receipt = receipt
         attempt.ended = true
-        check()
-        if (attempt.state.status !== "sending") return
-        const timer = new AbortController()
-        const giveUp = () => {
-          if (attempt.settled === settled && attempt.state.status === "sending")
-            settle(attempt, { status: "sent-but-unconfirmed" })
-        }
-        const unwatch = feed.subscribe(() => {
-          const { status } = feed.getSnapshot()
-          if (status === "failed" || status === "stopped") giveUp()
-        })
-        void settled.promise.then(() => {
-          unwatch()
-          timer.abort()
-        })
-        runtime
-          .runPromise(Effect.sleep("15 seconds"), { signal: timer.signal })
-          .then(giveUp, giveUp)
+        // Still sending, it waits for the feed until the bound.
+        if (shown(attempt) || attempt.state.status !== "sending") conclude()
       },
       (cause: unknown) => {
+        if (!current() || attempt.ended) return
         attempt.ended = true
-        check()
-        if (attempt.state.status !== "sending") return
         // Only a refusal says that it was not done, and only while there is no
         // receipt: with one, it is the retry that was refused.
-        const failed = !attempt.sent || (isRefusal(cause) && attempt.receipt === undefined)
-        settle(
-          attempt,
-          failed ? { status: "failed", cause } : { status: "sent-but-unconfirmed", cause }
-        )
+        if (!attempt.sent || (isRefusal(cause) && attempt.receipt === undefined))
+          settle(attempt, { status: "failed", cause })
+        else conclude(cause)
       }
     )
+    void Promise.all([replied, settled.promise]).then(() => timer.abort())
     return settled.promise
   }
 

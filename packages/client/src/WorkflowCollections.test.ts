@@ -9,6 +9,8 @@ import {
 } from "@kunkodo/protocol"
 import { Effect, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { fakeManager, until } from "./test/FakeManager.ts"
 import {
@@ -23,6 +25,21 @@ import {
 } from "./test/FakeWorkflows.ts"
 import { isUnderWay, offeredVersion } from "./WorkflowCollections.ts"
 import { workflowLibrary } from "./WorkstreamCollections.ts"
+
+const collectGarbage = (() => {
+  setFlagsFromString("--expose-gc")
+  return runInNewContext("gc") as () => void
+})()
+
+const settling = Effect.forEach(Array(50), () => Effect.yieldNow, { discard: true })
+/** Lets the feed's waits between its attempts pass. */
+const retrying = Effect.fnUntraced(function* (done: () => boolean) {
+  for (let n = 0; n < 1000 && !done(); n++) {
+    yield* settling
+    yield* TestClock.adjust(250)
+  }
+  assert.isTrue(done())
+})
 
 const following = Effect.fn("following")(function* (
   store: ReturnType<typeof workflowStore>,
@@ -120,7 +137,8 @@ describe("the feed of runs and enablements", () => {
       yield* until(() => runState.getSnapshot().status === "retrying")
       store.publish({ type: "run", run: run(3) })
       store.trim()
-      yield* TestClock.adjust(500)
+      // A reset ends the attempt, and the next one reads the pages.
+      yield* retrying(() => runState.getSnapshot().status === "live")
       yield* live(8)
       assert.deepStrictEqual(store.asked.slice(6), [7, "runs", "runs", "runs", "runs", 8])
       assert.sameMembers([...runs.keys()], [runId(1), runId(2), runId(3)])
@@ -131,35 +149,37 @@ describe("the feed of runs and enablements", () => {
       yield* until(() => runState.getSnapshot().status === "retrying")
       store.replace()
       for (let n = 0; n < 9; n++) store.publish({ type: "run", run: run(9, { createdAt: n }) })
-      yield* TestClock.adjust(1000)
+      yield* retrying(() => runState.getSnapshot().status === "live")
       yield* live(9)
       assert.deepStrictEqual([...runs.keys()], [runId(9)])
     })
   )
 
-  it.effect("is not live, and undoes nothing, while it catches up on what its pages had", () =>
+  it.effect("gives out its pages only once they are of one moment", () =>
     Effect.gen(function* () {
-      const store = workflowStore()
-      store.publish({ type: "run", run: run(1) }, { type: "run", run: run(2) })
+      const store = workflowStore({ stepsPerPage: 1 })
+      const done = step(1, 1, { state: "completed", endedAt: 5 })
+      store.publish(
+        { type: "run", run: run(1) },
+        { type: "step", step: step(1, 0) },
+        { type: "step", step: step(1, 1) }
+      )
       let pages = 0
-      let applied = 0
       const { client } = yield* fakeManager({
         ...store.handlers,
-        // Each change comes once the one before it is applied.
+        // Each change on its own, as when they are far apart.
         WorkflowRunUpdates: (input) =>
           store.handlers.WorkflowRunUpdates(input).pipe(
-            Stream.tap(({ cursor }) => until(() => applied >= cursor - 1)),
+            Stream.tap(() => settling),
             Stream.rechunk(1)
           ),
         ListWorkflowRuns: (input) => {
-          // Run 1 ends between the first page and the one that has it.
-          if (++pages === 2) {
-            const status = { runId: runId(1), currentStep: null, reason: null }
+          // The second step ends between the run's first page and its own.
+          if (++pages === 2)
             store.publish(
-              { type: "run_status", status: { ...status, state: "confirming", endedAt: null } },
-              { type: "run_status", status: { ...status, state: "completed", endedAt: 5 } }
+              { type: "step", step: step(1, 1, { state: "confirming" }) },
+              { type: "step", step: done }
             )
-          }
           return store.handlers.ListWorkflowRuns(input)
         }
       })
@@ -167,19 +187,54 @@ describe("the feed of runs and enablements", () => {
       // The state is published after each commit.
       const seen: Array<[string, unknown]> = []
       runState.subscribe(() => {
-        const { status, position } = runState.getSnapshot()
-        applied = position?.cursor ?? 0
-        const state = runs.base.get(runId(1))?.state
+        const { status } = runState.getSnapshot()
+        const state = runs.base.get(runId(1))?.steps[1]?.state
         if (state !== undefined && status !== "stopped") seen.push([status, state])
       })
       runs.startSyncImmediate()
       yield* until(() => runState.getSnapshot().status === "live")
-      assert.deepStrictEqual(seen, [
-        ["connecting", "completed"],
-        ["connecting", "completed"],
-        ["live", "completed"]
-      ])
-      assert.strictEqual(runState.getSnapshot().position?.cursor, 4)
+      assert.strictEqual(pages, 2)
+      assert.deepStrictEqual(seen, [["live", "completed"]])
+      assert.deepStrictEqual(runs.base.get(runId(1))?.steps, [step(1, 0), done])
+    })
+  )
+
+  it.effect("lets go of what it read before each reset", () =>
+    Effect.gen(function* () {
+      const store = workflowStore()
+      store.publish({ type: "run", run: run(1) })
+      const resets = 11
+      let followed = 0
+      const read: Array<WeakRef<object>> = []
+      const { client } = yield* fakeManager({
+        ...store.handlers,
+        ListWorkflowRuns: () => {
+          const steps = [step(1, 0)]
+          read.push(new WeakRef(steps))
+          return Effect.succeed({
+            runs: [{ run: run(1), steps }],
+            position: store.position(),
+            next: null
+          })
+        },
+        WorkflowRunUpdates: () =>
+          Stream.concat(
+            Stream.succeed({
+              cursor: 1,
+              change: { type: ++followed > resets ? "caught_up" : "reset" }
+            } as const),
+            Stream.never
+          )
+      })
+      const { runs, runState } = client.workflows
+      runs.startSyncImmediate()
+      yield* retrying(() => runState.getSnapshot().status === "live")
+      assert.lengthOf(read, resets + 1)
+      // A weak reference holds until its own task ends.
+      yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
+      collectGarbage()
+      assert.isAtMost(read.filter((steps) => steps.deref() !== undefined).length, 2)
+      assert.lengthOf(runs.base.get(runId(1))!.steps, 1)
     })
   )
 

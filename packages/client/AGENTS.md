@@ -112,14 +112,17 @@ backoff), so the package runs in browsers, Electron and Node alike.
 - **Workflows** (`client.workflows`, workflows 0019 and 0020).
   **WorkflowCollections.ts** folds the Agent Manager's workflow feed into the
   enablements and the runs, each run with its steps in one row. It resumes from
-  its position, and on `reset` reads every page and follows from the first
-  page's. Read whether a run or a step is under way with `isUnderWay`, never
-  from its state. `offeredVersion` needs both feeds' status: don't offer a
-  version without it. The library is the Coordinator's `workflowVersions`
-  (`workflowLibrary`). **WorkflowActions.ts** keeps the latest action per slot.
-  Only a `WorkflowRequestError` fails one; anything else after it was sent
-  leaves it unconfirmed, for the feed or a retry with the same key to settle.
-  Raise `projection` when what a row folds to changes.
+  its position. On `reset` the attempt ends, so that nothing of it is kept, and
+  the next one reads every page, follows from the first page's position and
+  gives out the rows once caught up. Read whether a run or a step is under way
+  with `isUnderWay`, never from its state. `offeredVersion` needs both feeds'
+  status: don't offer a version without it. The library is the Coordinator's
+  `workflowVersions` (`workflowLibrary`). **WorkflowActions.ts** keeps the
+  latest action per slot. A `WorkflowRequestError` fails one, before the feed is
+  asked; anything else after it was sent leaves it unconfirmed, for the feed or
+  a retry with the same key to settle. One bound covers the reply and the feed,
+  and an action whose feed is not live is uncertain at once. Raise `projection`
+  when what a row folds to changes.
 - **HostTokens.ts** holds the rules for tokens, for the Coordinator's
   (`IntegrationsClient.ts`) and this Agent Manager's write tokens
   (`client.writeTokens`) alike. Never keep a token outside its call.

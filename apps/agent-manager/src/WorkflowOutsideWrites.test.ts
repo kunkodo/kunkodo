@@ -36,7 +36,7 @@ const run: WorkflowRunContext = {
   enablementId: EnablementId.make("01a29e15-8a35-7399-a92d-bd877c493733"),
   workflowName: "Outside write",
   version: 1,
-  trigger: { type: "manual" }
+  trigger: { type: "manual", key: "start" }
 }
 
 const keys = {

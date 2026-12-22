@@ -693,9 +693,9 @@ e2e("lets the fake Codex save a workflow in the library through MCP and read it 
     assert.deepStrictEqual(runs, [{ run, steps: ran }])
     assert.isNull(more)
     const disabled = yield* client.DisableWorkflow({ enablementId: enablement.id })
-    assert.isAbove(disabled.cursor, position.cursor)
+    assert.isAbove(disabled.position.cursor, position.cursor)
     const heard = yield* client.WorkflowRunUpdates({ after: position }).pipe(
-      Stream.filter((update) => update.cursor >= disabled.cursor),
+      Stream.filter((update) => update.cursor >= disabled.position.cursor),
       Stream.runHead
     )
     assert.deepStrictEqual(Option.getOrUndefined(heard)?.change, {

@@ -192,6 +192,6 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   the latest changes are kept: a position the feed cannot go on from, or one of
   another store, gets `reset`, and the client reads the pages of
   `ListWorkflowRuns` and `ListWorkflowEnablements` and follows from the first
-  page's `position`. Each action answers with its row and the feed's cursor.
+  page's `position`. Each action answers with its row and the feed's position.
   States are open: whether a run or a step has ended is in `endedAt`.
 - **Tests:** each schema round-trips through JSON.

@@ -96,7 +96,11 @@ describe("Events for an agent", () => {
       yield* assertRoundTrip(PromptOrigin, byEvent)
       assert.deepStrictEqual(promptEvent(byEvent), disputed)
       assert.deepStrictEqual(promptEvent({ type: "event", event: disputed }), disputed)
-      for (const origin of [undefined, { type: "workflow", step }, started({ type: "manual" })])
+      for (const origin of [
+        undefined,
+        { type: "workflow", step },
+        started({ type: "manual", key: "start" })
+      ])
         assert.isUndefined(promptEvent(origin as PromptOrigin | undefined))
       const later = { type: "workflow", step, trigger: { type: "schedule", at: 1 } }
       assert.deepStrictEqual<unknown>(yield* Schema.decodeUnknownEffect(PromptOrigin)(later), {

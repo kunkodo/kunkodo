@@ -70,9 +70,9 @@ links:
   shown of a run, in the feed and in the lists alike, is a snapshot with each
   string value of the trigger, including nested values, cut to 2,048 UTF-16
   units. The feed publishes the trigger once and status changes thereafter. The
-  Agent Manager keeps the latest 2,048 updates. A `reset` at the head tells an
-  older cursor to reload run and step snapshots and resume the feed from that
-  head.
+  Agent Manager keeps the latest 2,048 updates. A `reset` tells an older cursor
+  to read the run and step pages anew and resume the feed from the first page's
+  position (0019).
 - **Validate at admission.** The Coordinator has already checked added Jira
   sites, so the Agent Manager accepts their Jira issue addresses while the
   actual site list waits for step 5. The interpreter uses the pinned, decoded

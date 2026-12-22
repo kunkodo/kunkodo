@@ -36,7 +36,7 @@ const context = Effect.map(seedProject(), ({ id: projectId }): WorkflowRunContex
   workflowName: "Example",
   version: 1,
   workstreamId: WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493732"),
-  trigger: { type: "manual" }
+  trigger: { type: "manual", key: "start" }
 }))
 
 it.effect("publishes cancellation while the run's turn is still being stopped", () =>

@@ -149,8 +149,6 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   grows with runs.
 - **Older runs on demand** (0019): a client holds every run its Agent Manager
   has, with the steps, which a long history makes slow to read again.
-- **A run that names the request that started it** (0020), so that a start whose
-  reply was lost settles without a retry.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **Outside writes that land after cancellation's read-back** (0016): record a

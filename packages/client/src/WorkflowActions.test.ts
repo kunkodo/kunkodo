@@ -49,6 +49,10 @@ const started = Effect.fn("started")(function* (
   return workflows
 })
 
+const applied = Effect.fnUntraced(function* (workflows: Workflows, cursor: number) {
+  yield* until(() => workflows.runState.getSnapshot().position?.cursor === cursor)
+  yield* until(() => workflows.enablementState.getSnapshot().position?.cursor === cursor)
+})
 const acting = (act: () => Promise<WorkflowActionState>) =>
   Effect.forkChild(Effect.tryPromise(act), { startImmediately: true })
 const states = (workflows: Workflows) =>
@@ -145,7 +149,8 @@ for (const { type, method, before, act, after } of cases) {
         const { store, cursor } = prepared(before)
         const reply = yield* Deferred.make<void>()
         const workflows = yield* started(store, {
-          [method]: () => Effect.as(Deferred.await(reply), { ...after, cursor })
+          [method]: () =>
+            Effect.as(Deferred.await(reply), { ...after, position: store.position(cursor) })
         })
         const action = yield* acting(() => act(workflows))
         assert.deepStrictEqual(states(workflows), [[type, "sending"]])
@@ -157,7 +162,7 @@ for (const { type, method, before, act, after } of cases) {
         assert.strictEqual(settled.status, "confirmed")
         assert.deepStrictEqual(settled.status === "confirmed" && settled.receipt, {
           ...after,
-          cursor
+          position: store.position(cursor)
         })
         assert.deepStrictEqual(workflows.actions.getSnapshot(), [settled])
         workflows.dismiss(settled.key)
@@ -169,7 +174,7 @@ for (const { type, method, before, act, after } of cases) {
       Effect.gen(function* () {
         const { store, cursor } = prepared(before)
         const workflows = yield* started(store, {
-          [method]: () => Effect.succeed({ ...after, cursor })
+          [method]: () => Effect.succeed({ ...after, position: store.position(cursor) })
         })
         const action = yield* acting(() => act(workflows))
         yield* awaitingFeed
@@ -181,17 +186,19 @@ for (const { type, method, before, act, after } of cases) {
       })
     )
 
-    it.effect("fails only when it is refused, and the next one is new", () =>
+    it.effect("fails when it is refused, whatever the feed shows, and the next one is new", () =>
       Effect.gen(function* () {
-        const { store, cursor } = prepared(before)
+        const { store } = prepared(before)
         const refusal = new WorkflowRequestError({ message: "No." })
         let calls = 0
-        const workflows = yield* started(store, {
+        const workflows: Workflows = yield* started(store, {
           [method]: () =>
-            Effect.suspend(() => {
-              if (++calls === 1) return Effect.fail(refusal)
-              store.publish(change)
-              return Effect.succeed({ ...after, cursor })
+            Effect.gen(function* () {
+              const cursor = store.publish(change)
+              if (++calls > 1) return { ...after, position: store.position(cursor) }
+              // Another client did as much, and this one is refused for it.
+              yield* applied(workflows, cursor)
+              return yield* refusal
             })
         })
         const failed = yield* Effect.tryPromise(() => act(workflows))
@@ -201,6 +208,24 @@ for (const { type, method, before, act, after } of cases) {
         assert.strictEqual(next.status, "confirmed")
         assert.notStrictEqual(next.key, failed.key)
         assert.deepStrictEqual(workflows.actions.getSnapshot(), [next])
+      })
+    )
+
+    it.effect("is given up on after 15 seconds without a reply, and keeps its key", () =>
+      Effect.gen(function* () {
+        const { store } = prepared(before)
+        let given = 0
+        const workflows = yield* started(store, {
+          [method]: () => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => given++)))
+        })
+        const action = yield* acting(() => act(workflows))
+        yield* awaitingFeed
+        const [sending] = workflows.actions.getSnapshot()
+        yield* TestClock.adjust("15 seconds")
+        const unconfirmed = yield* Fiber.join(action)
+        assert.strictEqual(unconfirmed.status, "sent-but-unconfirmed")
+        assert.strictEqual(unconfirmed.key, sending?.key)
+        yield* until(() => given === 1)
       })
     )
 
@@ -214,7 +239,7 @@ for (const { type, method, before, act, after } of cases) {
             [method]: (input: unknown) =>
               Effect.sync(() => {
                 sent.push(input)
-                return { ...after, cursor }
+                return { ...after, position: store.position(cursor) }
               })
           },
           // The first is done, and its reply lost on the way back.
@@ -249,15 +274,19 @@ for (const { type, method, before, act, after } of cases) {
         const workflows = yield* started(store, {
           [method]: () => Effect.fail(new StoreError({ message: "Disk." }))
         })
-        const unconfirmed = yield* Effect.tryPromise(() => act(workflows))
-        assert.strictEqual(unconfirmed.status, "sent-but-unconfirmed")
-        const cursor = store.publish(change)
-        yield* until(() => workflows.runState.getSnapshot().position?.cursor === cursor)
-        yield* until(() => workflows.enablementState.getSnapshot().position?.cursor === cursor)
-        // A run does not say which start it is of: only a retry can tell.
-        assert.deepStrictEqual(states(workflows), [
-          [type, type === "start" ? "sent-but-unconfirmed" : "confirmed"]
-        ])
+        const { status, key } = yield* Effect.tryPromise(() => act(workflows))
+        assert.strictEqual(status, "sent-but-unconfirmed")
+        if (type === "start") {
+          // A run names the request that started it, and this is another's.
+          yield* applied(workflows, store.publish({ type: "run", run: run(2) }))
+          assert.deepStrictEqual(states(workflows), [[type, "sent-but-unconfirmed"]])
+        }
+        const done: WorkflowRunChange =
+          type === "start"
+            ? { type: "run", run: run(1, { trigger: { type: "manual", key } }) }
+            : change
+        yield* applied(workflows, store.publish(done))
+        assert.deepStrictEqual(states(workflows), [[type, "confirmed"]])
       })
     )
   })
@@ -284,7 +313,7 @@ it.effect("never lets a late reply replace a newer choice", () =>
           const row = enablement(1, { enabled: false })
           return {
             enablement: row,
-            cursor: store.publish({ type: "enablement", enablement: row })
+            position: store.position(store.publish({ type: "enablement", enablement: row }))
           }
         })
     })
@@ -317,7 +346,7 @@ it.effect("starts one run for a double click, and another once the first is conf
           keys.push(idempotencyKey)
           yield* Deferred.await(reply)
           const made = run(keys.length)
-          return { run: made, cursor: store.publish({ type: "run", run: made }) }
+          return { run: made, position: store.position(store.publish({ type: "run", run: made })) }
         })
     })
     const first = yield* acting(() => workflows.startRun(enablementId(1)))
@@ -352,6 +381,99 @@ it.effect("does not take a workflow enabled before for the one it asked to enabl
   })
 )
 
+it.effect("fails what it could not send, whatever the feed shows", () =>
+  Effect.gen(function* () {
+    const store = workflowStore()
+    store.publish(enabled)
+    const workflows = yield* started(store, {})
+    // No version is 0, and the enabled one is past it.
+    const choice = { enablementId: enablementId(1), expectedVersion: 1, version: 0, accept: false }
+    const failed = yield* Effect.tryPromise(() => workflows.chooseVersion(choice))
+    assert.strictEqual(failed.status, "failed")
+  })
+)
+
+it.effect(
+  "shows a workflow as enabled again once a disable is uncertain, and as its retry goes",
+  () =>
+    Effect.gen(function* () {
+      const store = workflowStore()
+      store.publish(enabled)
+      const replies = [yield* Deferred.make<void>(), yield* Deferred.make<void>()] as const
+      let calls = 0
+      const workflows = yield* started(store, {
+        DisableWorkflow: () =>
+          Effect.gen(function* () {
+            const first = ++calls === 1
+            yield* Deferred.await(replies[first ? 0 : 1])
+            if (first) return yield* new WorkflowRequestError({ message: "Late." })
+            const row = enablement(1, { enabled: false })
+            const cursor = store.publish({ type: "enablement", enablement: row })
+            return { enablement: row, position: store.position(cursor) }
+          })
+      })
+      const shownEnabled = () =>
+        withPendingEnablement(
+          workflows.enablements.base.get(enablementId(1))!,
+          workflows.actions.getSnapshot()
+        ).enabled
+      const first = yield* acting(() => workflows.disable(enablementId(1)))
+      yield* until(() => calls === 1)
+      assert.isFalse(shownEnabled())
+      // The feed goes, and the reply may never come.
+      yield* store.disconnect()
+      const unconfirmed = yield* Fiber.join(first)
+      assert.strictEqual(unconfirmed.status, "sent-but-unconfirmed")
+      assert.isTrue(shownEnabled())
+
+      yield* TestClock.adjust(250)
+      yield* until(() => workflows.enablementState.getSnapshot().status === "live")
+      const retry = yield* acting(() => workflows.disable(enablementId(1)))
+      yield* until(() => calls === 2)
+      // The first is refused only now: that says nothing of the retry.
+      yield* Deferred.succeed(replies[0], undefined)
+      for (let n = 0; n < 50; n++) yield* Effect.yieldNow
+      assert.deepStrictEqual(states(workflows), [["disable", "sending"]])
+      yield* Deferred.succeed(replies[1], undefined)
+      const settled = yield* Fiber.join(retry)
+      assert.deepStrictEqual([settled.status, settled.key], ["confirmed", unconfirmed.key])
+      assert.isFalse(shownEnabled())
+    })
+)
+
+it.effect("hears a reply that comes after the feed went", () =>
+  Effect.gen(function* () {
+    const store = workflowStore()
+    store.publish(enabled)
+    const reply = yield* Deferred.make<void>()
+    const refusal = new WorkflowRequestError({ message: "No." })
+    const workflows = yield* started(store, {
+      StartWorkflowRun: () => Effect.andThen(Deferred.await(reply), Effect.fail(refusal))
+    })
+    const action = yield* acting(() => workflows.startRun(enablementId(1)))
+    yield* store.disconnect()
+    assert.strictEqual((yield* Fiber.join(action)).status, "sent-but-unconfirmed")
+    yield* Deferred.succeed(reply, undefined)
+    yield* until(() => workflows.actions.getSnapshot()[0]?.status === "failed")
+  })
+)
+
+it.effect("never confirms by a receipt of another database", () =>
+  Effect.gen(function* () {
+    const store = workflowStore()
+    store.publish(enabled)
+    const row = enablement(1, { enabled: false })
+    const workflows = yield* started(store, {
+      DisableWorkflow: () =>
+        Effect.succeed({ enablement: row, position: { storeId: "replaced", cursor: 1 } })
+    })
+    const action = yield* acting(() => workflows.disable(enablementId(1)))
+    yield* awaitingFeed
+    yield* TestClock.adjust("15 seconds")
+    assert.strictEqual((yield* Fiber.join(action)).status, "sent-but-unconfirmed")
+  })
+)
+
 it.effect("sends nothing without a live feed, and ends its wait when the feed stops", () =>
   Effect.gen(function* () {
     const store = workflowStore()
@@ -362,7 +484,7 @@ it.effect("sends nothing without a live feed, and ends its wait when the feed st
       DisableWorkflow: () =>
         Effect.sync(() => {
           calls++
-          return { enablement: enablement(1, { enabled: false }), cursor: 2 }
+          return { enablement: enablement(1, { enabled: false }), position: store.position(2) }
         })
     })
     const { workflows } = client

@@ -380,7 +380,7 @@ export const WorkflowStepStarts = meta.story({
         },
         "Compare the decisions with the code."
       ),
-      stepPrompt(3, { type: "manual" }, "Summarise the open questions.")
+      stepPrompt(3, { type: "manual", key: "start" }, "Summarise the open questions.")
     ]
   },
   async play({ canvas }) {

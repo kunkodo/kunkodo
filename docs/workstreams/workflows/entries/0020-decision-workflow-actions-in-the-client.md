@@ -31,17 +31,21 @@ keeps write tokens.
   and choosing a version, by enablement; starting, by enablement; cancelling, by
   run. A slot shows the latest action only. A late reply to an older one still
   answers whoever asked, and changes nothing shown.
-- **A receipt is the row and the feed's cursor.** An action is confirmed once
-  its feed has applied that cursor and holds the row. After 15 seconds without
-  it, or once the feed stops, it is sent but unconfirmed.
-- **Only a refusal fails an action.** A lost reply and a store error both leave
-  it unconfirmed: the Agent Manager records a cancellation, and reserves a run,
-  before the part that can still go wrong.
-- **An unconfirmed action settles by itself when the feed shows what it was
-  for:** the enablement is disabled, is at the version or past it, the run has
-  ended or is being cancelled, or a new enablement has the version, workstream
-  and project asked for. A run does not say which request started it, so an
-  unconfirmed start stays so until it is retried or dismissed.
+- **A receipt is the row and the feed's position,** with its store id. An action
+  is confirmed once its feed, of the same store, has applied that position and
+  holds the row. The reply and the feed have 15 seconds together from when it is
+  sent. After that, or as soon as the feed is not live, it is sent but
+  unconfirmed. A reply that still comes within the 15 seconds counts, unless a
+  retry has taken over.
+- **Only a refusal fails an action,** or never having been sent, and it does so
+  whatever the feed shows: another client can have done the same. A lost reply
+  and a store error both leave it unconfirmed: the Agent Manager records a
+  cancellation, and reserves a run, before the part that can still go wrong.
+- **An unconfirmed action whose call is over settles by itself when the feed
+  shows what it was for:** the enablement is disabled, is at the version or past
+  it, the run has ended or is being cancelled, a new enablement has the version,
+  workstream and project asked for, or a run names the start's key. A run
+  started by hand has that key in its trigger.
 - **The same request again is the same action** while the first is being sent or
   is unconfirmed, with the key it had. So a double click, or Start again after a
   lost reply, makes one run. Nothing is retried without the engineer.

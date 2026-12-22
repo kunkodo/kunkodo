@@ -413,11 +413,12 @@ const make = Effect.gen(function* () {
     Effect.catchTags(storeFailures("WorkflowEnablements.list"))
   )
 
-  /** An enablement as a client is answered: with the feed's cursor when it was read. */
+  /** An enablement as a client is answered: with the feed's position when it was read. */
   const answer = Effect.fn("WorkflowEnablements.answer")(
     function* (id: EnablementId) {
       const { value } = yield* get(id)
-      return { enablement: value, cursor: yield* feed.headCursor }
+      const position = { storeId: managerId, cursor: yield* feed.headCursor }
+      return { enablement: value, position }
     },
     sql.withTransaction,
     Effect.catchTags(storeFailures("WorkflowEnablements.answer"))

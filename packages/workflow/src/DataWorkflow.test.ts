@@ -32,7 +32,7 @@ const run: WorkflowRunContext = {
   projectId: ProjectId.make("01a29e15-8a35-7399-a92d-bd877c493737"),
   workstreamId: WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493737"),
   version: 1,
-  trigger: { type: "manual" }
+  trigger: { type: "manual", key: "start" }
 }
 const session = SessionId.make("01a29e15-8a35-7399-a92d-bd877c493737")
 const agent = {

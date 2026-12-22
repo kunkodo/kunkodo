@@ -82,7 +82,7 @@ describe("An event's element", () => {
       `<kunkodo-event kind="decisions_written" workstream="${workstreamId}" session="${sessionId}" turn="4">\n\n${decisionId}\n${newDecisionId}\n\n</kunkodo-event>`
     )
     assert.strictEqual(
-      told({ type: "manual" }),
+      told({ type: "manual", key: "start" }),
       `<kunkodo-event kind="manual" workstream="${workstreamId}">\n\nThe engineer started this run by hand.\n\n</kunkodo-event>`
     )
   })

@@ -476,10 +476,14 @@ it.live(
             [2, null, false, false]
           ]
         )
-        const { enablement, cursor } = yield* workflows.enablementAnswer(enabled.id)
+        const { enablement, position } = yield* workflows.enablementAnswer(enabled.id)
+        const { cursor } = position
         assert.deepStrictEqual(enablement, seen.at(-1))
-        const { position } = yield* workflows.enablements({})
-        assert.strictEqual(position.cursor, cursor)
+        assert.deepStrictEqual((yield* workflows.enablements({})).position, position)
+        const started = yield* workflows.answer(second.runId)
+        assert.deepStrictEqual(started.position, position)
+        // A client whose reply was lost finds its run by the key it sent.
+        assert.deepStrictEqual(started.run.trigger, { type: "manual", key: "after update" })
         const firstAfter = (after?: WorkflowFeedPosition) =>
           workflows.updates(after).pipe(Stream.runHead, Effect.map(Option.getOrUndefined))
         assert.deepStrictEqual(yield* firstAfter(position), {

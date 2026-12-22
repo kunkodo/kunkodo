@@ -12,7 +12,7 @@ import {
   KnownForgeItemState,
   KnownForgeTrust
 } from "./Forge.ts"
-import { EntryId, SessionId, WorkflowStepOrigin, WorkstreamId } from "./Ids.ts"
+import { EntryId, IdempotencyKey, SessionId, WorkflowStepOrigin, WorkstreamId } from "./Ids.ts"
 import {
   Author,
   EntrySession,
@@ -184,7 +184,9 @@ export const WorkflowTriggerInput = Schema.Union([
     turn: Schema.Natural,
     decisions: Schema.Array(EntryId)
   }),
-  Schema.Struct({ type: Schema.Literal("manual") })
+  // The engineer started it, with `StartWorkflowRun`'s key: a client whose reply
+  // was lost knows its run by it.
+  Schema.Struct({ type: Schema.Literal("manual"), key: IdempotencyKey })
 ])
 export type WorkflowTriggerInput = typeof WorkflowTriggerInput.Type
 /** As it is read, open. */

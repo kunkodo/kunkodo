@@ -34,11 +34,13 @@ How a client follows the library, what is enabled and the runs.
   gets a `reset`.
 - **A reset is answered with pages.** `ListWorkflowRuns` gives runs newest
   first, each with its steps, in pages of at most 100 runs and 1,000,000
-  characters. A run with more steps than fit goes on in the next page.
-  `ListWorkflowEnablements` pages likewise. Each page says where the feed was
-  when it was read. The client follows from the first page's position, and skips
-  a change that a later page already had. A run made meanwhile comes through the
-  feed.
+  characters of JSON, the whole page counted. A run with more steps than fit
+  goes on in the next page. `ListWorkflowEnablements` pages likewise. Each page
+  says where the feed was when it was read. The client follows from the first
+  page's position, where a run made meanwhile comes too, and shows what it read
+  once it has caught up: the pages are of different moments until then. A reset
+  ends the client's attempt, and its next one, after the feed's usual wait,
+  reads the pages.
 - **Two collections from that feed,** kept in the desktop's cache:
   `workflow-enablements`, with the disabled ones, and `workflow-runs`, each run
   with its steps in one row, so that a run and its steps are always of one

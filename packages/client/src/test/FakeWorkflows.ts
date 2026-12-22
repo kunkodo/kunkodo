@@ -47,7 +47,7 @@ export const run = (n: number, fields: Partial<WorkflowRun> = {}): WorkflowRun =
   version: 1,
   projectId,
   workstreamId,
-  trigger: { type: "manual" },
+  trigger: { type: "manual", key: `start ${n}` },
   state: "running",
   currentStep: null,
   createdAt: n,
@@ -88,7 +88,7 @@ export const workflowStore = (options: { readonly stepsPerPage?: number } = {}) 
   const listeners = new Set<Queue.Enqueue<WorkflowRunUpdate, StoreError>>()
   /** What clients asked for: the position they followed from, or a page. */
   const asked: Array<number | "runs" | "enablements"> = []
-  const position = () => ({ storeId, cursor: head })
+  const position = (cursor = head) => ({ storeId, cursor })
 
   function apply(change: WorkflowRunChange) {
     if (change.type === "enablement") enablements.set(change.enablement.id, change.enablement)
@@ -159,6 +159,7 @@ export const workflowStore = (options: { readonly stepsPerPage?: number } = {}) 
   return {
     handlers,
     asked,
+    position,
     publish(...changes: readonly WorkflowRunChange[]): number {
       for (const change of changes) {
         apply(change)

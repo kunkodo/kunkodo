@@ -325,10 +325,13 @@ const SessionRpcs = RpcGroup.make(
 
 const WorkflowError = Schema.Union([WorkflowRequestError, StoreError])
 // What the engineer does with a workflow answers with the row as it is and the
-// feed's cursor when it was read: once `WorkflowRunUpdates` has passed that
-// cursor, a client has the row at least as new (workflows 0019).
-const EnablementAnswer = Schema.Struct({ enablement: WorkflowEnablement, cursor: Schema.Natural })
-const RunAnswer = Schema.Struct({ run: WorkflowRun, cursor: Schema.Natural })
+// feed's position when it was read: once `WorkflowRunUpdates` has passed that,
+// in the same store, a client has the row at least as new (workflows 0019).
+const EnablementAnswer = Schema.Struct({
+  enablement: WorkflowEnablement,
+  position: WorkflowFeedPosition
+})
+const RunAnswer = Schema.Struct({ run: WorkflowRun, position: WorkflowFeedPosition })
 const WorkflowRpcs = RpcGroup.make(
   Rpc.make("EnableWorkflow", {
     payload: EnableWorkflowInput,

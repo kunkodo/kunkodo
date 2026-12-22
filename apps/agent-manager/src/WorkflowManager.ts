@@ -96,7 +96,7 @@ const make = Effect.gen(function* () {
         return yield* new WorkflowRequestError({
           message: "This workflow is not enabled for manual starts."
         })
-      yield* reserve(row, runId, { type: "manual" })
+      yield* reserve(row, runId, { type: "manual", key })
     }
     return yield* submit(runId)
   }, enablements.withLock)
@@ -281,7 +281,11 @@ const make = Effect.gen(function* () {
     manualStart,
     cancel,
     read: store.read,
-    answer: store.answer,
+    answer: (runId: WorkflowRunId) =>
+      Effect.map(store.answer(runId), ({ run, cursor }) => ({
+        run,
+        position: { storeId, cursor }
+      })),
     list: (after?: WorkflowRunPageCursor) =>
       Effect.map(store.list(after ?? null), ({ cursor, ...page }): WorkflowRunPage => ({
         ...page,
