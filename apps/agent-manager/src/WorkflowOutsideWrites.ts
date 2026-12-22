@@ -4,6 +4,7 @@ import {
   integrationKeyOfHost,
   KnownForgeProvider,
   ManagerId,
+  StoreError,
   type WorkflowRunContext,
   type WorkflowRunId,
   type WorkflowWriteResult,
@@ -29,8 +30,11 @@ const confirmationTime = 60 * 60_000
 const settlementTime = "15 seconds"
 const providerName = { github: "GitHub", gitea: "Gitea", jira: "Jira" } as const
 
-const notConfirmed = (item: ForgeItemRef) =>
-  refused(`Kunkodo could not confirm the write. Check ${item.url} to see whether it landed.`)
+const confirmationReason = (url: string) =>
+  `Kunkodo could not confirm the write. Check ${url} to see whether it landed.`
+
+const confirmationRemaining = (sentAt: number) =>
+  Clock.currentTimeMillis.pipe(Effect.map((now) => sentAt + confirmationTime - now))
 
 const stepKey = ({ runId, stepId, iteration }: WorkflowStepOrigin) =>
   `workflow-write:${createHash("sha256")
@@ -89,7 +93,8 @@ const make = Effect.gen(function* () {
     key: string,
     run: WorkflowRunContext,
     origin: WorkflowStepOrigin,
-    item: ForgeItemRef
+    item: ForgeItemRef,
+    createdAt: number
   ): ApplyWrite =>
     Effect.fn("WorkflowOutsideWrites.applyWrite")(function* (identity, verify, plan) {
       const idempotencyKey = `${key}:${identity}`
@@ -98,9 +103,16 @@ const make = Effect.gen(function* () {
       if (prior?.phase === "refused" || prior?.phase === "confirmed")
         return yield* recordPointer(idempotencyKey)
       if (prior?.phase === "pending") {
-        // Only a positive reading settles a mutation whose reply was lost.
+        // This deadline belongs to the pending mutation. The step may
+        // have more writes to make once it is confirmed.
+        const remaining = yield* confirmationRemaining(prior.sentAt ?? createdAt)
+        if (remaining <= 0) return yield* refused(confirmationReason(item.url))
         const confirmed = yield* verify(prior.pointer.entry.action).pipe(
-          Effect.catchTag("ForgeWriteRefused", () => Effect.fail(pending()))
+          Effect.catchTag("ForgeWriteRefused", () => Effect.fail(pending())),
+          Effect.timeoutOrElse({
+            duration: remaining,
+            orElse: () => Effect.fail(refused(confirmationReason(item.url)))
+          })
         )
         if (!confirmed) return yield* pending()
       } else {
@@ -137,6 +149,10 @@ const make = Effect.gen(function* () {
         if (result === "absent") return
       }
       yield* journal.advance(idempotencyKey, "confirmed").pipe(Effect.uninterruptible)
+      if (prior?.phase === "pending")
+        yield* runs
+          .setWriteState(origin, "running")
+          .pipe(Effect.mapError(({ reason }) => new StoreError({ message: reason })))
       yield* recordPointer(idempotencyKey)
     })
 
@@ -147,17 +163,17 @@ const make = Effect.gen(function* () {
       step: WriteStep,
       comment: string | undefined
     ) {
-      yield* runs.writable(run.runId)
+      const { createdAt, state } = yield* runs.writable(run.runId)
       const key = stepKey(origin)
       const item = yield* target(key, run, step)
       const host = integrationKeyOfHost(new URL(item.url).host)?.host
       if (host === undefined)
         return yield* refused("Kunkodo could not recognise the write target's host.")
-      const {
-        value: { createdAt }
-      } = yield* runs.byId(run.runId)
+      // A restart can follow journal confirmation and precede the run update.
+      if (state === "confirming" && (yield* journal.pendingWrite(key)) === undefined)
+        yield* runs.setWriteState(origin, "running")
       const marker = workflowCommentMarker(managerId, run.workflowId, origin)
-      const apply = applyWrite(key, run, origin, item)
+      const apply = applyWrite(key, run, origin, item, createdAt)
 
       const attempt = http.serialized(
         host,
@@ -198,31 +214,16 @@ const make = Effect.gen(function* () {
       // Waiting for confirmation is cancellable. Release the host between
       // readings so that uncertainty on one item does not block others.
       for (let delay = 1000; ; delay = Math.min(60_000, delay * 2)) {
-        const prior = yield* journal.pendingWrite(key)
-        const deadline =
-          prior === undefined ? undefined : (prior.sentAt ?? createdAt) + confirmationTime
-        const remaining =
-          deadline === undefined ? undefined : deadline - (yield* Clock.currentTimeMillis)
-        if (remaining !== undefined && remaining <= 0) return yield* notConfirmed(item)
-        const bounded =
-          remaining === undefined
-            ? attempt
-            : attempt.pipe(
-                Effect.timeoutOrElse({
-                  duration: remaining,
-                  orElse: () => Effect.fail(notConfirmed(item))
-                })
-              )
-        const done = yield* bounded.pipe(
+        const done = yield* attempt.pipe(
           Effect.as(true),
           Effect.catchTag("ForgeWritePending", () => Effect.succeed(false))
         )
         if (done) return { outcome: "done" } as const
-        yield* runs.confirmWrite(origin)
+        yield* runs.setWriteState(origin, "confirming")
         const sent = yield* journal.pendingWrite(key)
         const left =
-          (sent?.sentAt ?? createdAt) + confirmationTime - (yield* Clock.currentTimeMillis)
-        if (left <= 0) return yield* notConfirmed(item)
+          sent === undefined ? delay : yield* confirmationRemaining(sent.sentAt ?? createdAt)
+        if (left <= 0) return yield* refused(confirmationReason(item.url))
         yield* Effect.sleep(Math.min(delay, left))
       }
     },
@@ -264,11 +265,12 @@ const make = Effect.gen(function* () {
     const { value, definition } = yield* runs.byId(runId)
     const item = yield* journal.getTarget(key)
     const step = definition.steps.find((candidate) => candidate.id === origin.stepId)
-    if (item === undefined || step?.type !== "write") {
-      yield* journal.advance(idempotencyKey, "refused")
-      return
-    }
-    const host = new URL(item.url).host
+    // Keep the unconfirmed row pending so a restart before saving
+    // cancellation can still retry the read-back.
+    const address = item?.url ?? entry.link.target
+    const host = integrationKeyOfHost(new URL(address).host)?.host
+    if (item === undefined || step?.type !== "write" || host === undefined)
+      return confirmationReason(address)
     const marker = workflowCommentMarker(managerId, value.workflowId, origin)
     let landed = false
     const verifyOnly: ApplyWrite = Effect.fn("WorkflowOutsideWrites.verifyCancelled")(
@@ -311,8 +313,8 @@ const make = Effect.gen(function* () {
       }),
       Effect.timeoutOption(settlementTime)
     )
-    // Keep the own-write receipt if the provider reveals the change later.
-    yield* journal.advance(idempotencyKey, landed ? "confirmed" : "refused")
+    if (!landed) return confirmationReason(address)
+    yield* journal.advance(idempotencyKey, "confirmed")
   })
 
   return { write: ownedWrite, stop }

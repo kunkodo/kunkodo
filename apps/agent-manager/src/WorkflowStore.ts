@@ -237,14 +237,16 @@ const make = Effect.gen(function* () {
     project
   )
 
-  const confirmWrite = Effect.fn("WorkflowStore.confirmWrite")(function* (
-    origin: WorkflowStepOrigin
+  const setWriteState = Effect.fn("WorkflowStore.setWriteState")(function* (
+    origin: WorkflowStepOrigin,
+    state: "confirming" | "running"
   ) {
     const run = yield* writable(origin.runId)
     const row = yield* readStep(origin)
-    if (Option.isNone(row) || row.value.value.state !== "running") return
-    yield* saveRun({ ...run, state: "confirming" })
-    yield* saveStep({ ...row.value.value, state: "confirming" })
+    if (Option.isNone(row) || row.value.value.endedAt !== null || row.value.value.state === state)
+      return
+    yield* saveRun({ ...run, state })
+    yield* saveStep({ ...row.value.value, state })
   }, project)
 
   const recordWait = Effect.fn("WorkflowStore.recordWait")(function* (wait: WorkflowWait) {
@@ -311,7 +313,7 @@ const make = Effect.gen(function* () {
   )
 
   const finishCancel = Effect.fn("WorkflowStore.finishCancel")(
-    function* (runId: WorkflowRunId) {
+    function* (runId: WorkflowRunId, reason: string | undefined) {
       const { value } = yield* byId(runId)
       if (value.endedAt === null) {
         const endedAt = yield* Clock.currentTimeMillis
@@ -320,7 +322,13 @@ const make = Effect.gen(function* () {
           if (Option.isSome(step) && step.value.value.endedAt === null)
             yield* saveStep({ ...step.value.value, state: "cancelled", endedAt })
         }
-        yield* saveRun({ ...value, currentStep: null, state: "cancelled", endedAt })
+        yield* saveRun({
+          ...value,
+          currentStep: null,
+          state: "cancelled",
+          endedAt,
+          reason: reason ?? value.reason
+        })
       }
       yield* sql`UPDATE workflow_runs SET cancelling = 0 WHERE id = ${runId}`
     },
@@ -396,7 +404,7 @@ const make = Effect.gen(function* () {
         Effect.catchTags(storeFailures("WorkflowStore.list"))
       ),
     wake,
-    confirmWrite,
+    setWriteState,
     projection: RunProjection.of({ startStep, endStep, endRun })
   }
 })

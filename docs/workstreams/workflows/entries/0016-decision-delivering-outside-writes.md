@@ -57,15 +57,18 @@ links:
   own file permit.
 - After an ambiguous reply, the run and step show `confirming`. The step reads
   for positive confirmation on capped backoff for up to one hour from sending,
-  including across restart. After an hour it fails with the item's address so
-  the engineer can check it. A missing comment marker never authorizes another
-  post.
+  including across restart. This limit belongs to the mutation whose reply was
+  lost. Confirming that mutation returns the run and step to `running` for any
+  remaining writes. After an hour without confirmation, the step fails with the
+  item's address so the engineer can check it. A missing comment marker never
+  authorizes another post.
 - Cancelling interrupts the run's current writer. A recorded cancel request
   survives restart. Before settling cancellation, Kunkodo tries one read-back of
   an unconfirmed write with a 15-second budget. It keeps the pointer if that
-  read confirms the write. A confirmed mutation's pointer payload stays in
-  SQLite until the Coordinator settles it, with the same key for every attempt.
-  The pointer worker can deliver it after restart or cancellation.
+  read confirms the write. If it is still unconfirmed, the cancelled run gives
+  the item to check. A confirmed mutation's pointer payload stays in SQLite
+  until the Coordinator settles it, with the same key for every attempt. The
+  pointer worker can deliver it after restart or cancellation.
 - Literal comments can hold 29,500 UTF-16 units. The rendered comment budget
   leaves room for the longest marker and footer. Truncated agent messages have a
   visible `(cut)` line within their bound.

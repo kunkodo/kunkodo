@@ -1178,7 +1178,7 @@ it.live("stops a rate-limited comment before the next POST when its run is cance
   }).pipe(Effect.provide(NodeServices.layer))
 )
 
-it.live("settles a sent write once when cancellation resumes after restart", () =>
+it.live("settles a write to www.github.com when cancellation resumes after restart", () =>
   Effect.gen(function* () {
     const dir = yield* tempDataDir
     const forge = fakeForgeWriteProvider()
@@ -1194,7 +1194,7 @@ it.live("settles a sent write once when cancellation resumes after restart", () 
     })
     const prWrite = {
       ...write,
-      target: { type: "address", url: "https://github.com/acme/tools/pull/31" }
+      target: { type: "address", url: "https://www.github.com/acme/tools/pull/31" }
     } as const
     const coordinator = library(
       { name: "Example", trigger: { type: "manual" }, steps: [prWrite] },
@@ -1303,5 +1303,59 @@ it.live("marks the bounded last message from an actual workflow agent step", () 
           result.lastMessage.length <= 20_000
       )
     }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("names the item to check when a write lands after cancellation's read", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const forge = fakeForgeWriteProvider()
+    const posted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const landed = Promise.withResolvers<void>()
+    const fetch = Layer.succeed(ForgeWriteFetch, async (input, init) => {
+      if (init?.method !== "POST") return forge.fetcher(input, init)
+      posted.resolve()
+      await release.promise
+      const reply = await forge.fetcher(input, { ...init, signal: null })
+      landed.resolve()
+      return reply
+    })
+    const address = "https://github.com/acme/tools/pull/31"
+    const prWrite = { ...write, target: { type: "address", url: address } } as const
+    const coordinator = library({ name: "Example", trigger: { type: "manual" }, steps: [prWrite] })
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({
+        provider: "github",
+        host: "github.com",
+        token: Redacted.make(writeSecret)
+      })
+      const { id: projectId } = yield* seedProject()
+      const enabled = yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const run = yield* workflows.manualStart(enabled.id, "start")
+      yield* Effect.promise(() => posted.promise).pipe(Effect.timeout("5 seconds"))
+      const cancelled = yield* workflows.cancel(run.runId)
+      assert.strictEqual(cancelled.state, "cancelled")
+      assert.lengthOf(forge.comments.github, 0)
+      release.resolve()
+      yield* Effect.promise(() => landed.promise).pipe(Effect.timeout("5 seconds"))
+      assert.lengthOf(forge.comments.github, 1)
+      const reason = (yield* workflows.read(run.runId)).run.reason
+      assert.isString(reason)
+      assert.include(reason ?? "", address)
+      assert.include(reason ?? "", "could not confirm")
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => release.resolve())),
+      Effect.provide(at(dir, coordinator, "claude", fetch)),
+      Effect.scoped
+    )
   }).pipe(Effect.provide(NodeServices.layer))
 )

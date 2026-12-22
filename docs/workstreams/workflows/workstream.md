@@ -143,6 +143,9 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   grows with runs.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
+- **Outside writes that land after cancellation's read-back** (0016): record a
+  pointer when a provider applies the write after Kunkodo's final reading. The
+  cancelled run gives the engineer the item's address to check meanwhile.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
   a workflow's trigger and agent result. A replay of the same tool call records
   the id when the Coordinator confirms it.

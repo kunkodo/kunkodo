@@ -479,3 +479,51 @@ it.effect("preserves the full accepted literal and marks an agent comment that w
     assert.include(forge.comments.gitea[1], "\n(cut)\n")
   }).pipe(Effect.provide(at))
 })
+
+it.effect(
+  "finishes a rate-limited label removal after the earlier addition's confirmation deadline",
+  () => {
+    let showAdded = false
+    const { forge, pointers, at, reserve } = fixture((fetcher) => async (input, init) => {
+      const labels = new URL(String(input)).pathname.endsWith("/issues/31/labels")
+      if (labels && init?.method === "GET" && !showAdded)
+        return Response.json([
+          { name: "keep", id: 1 },
+          { name: "old", id: 2 }
+        ])
+      const reply = await fetcher(input, init)
+      if (labels && init?.method === "POST") throw new Error("reply lost")
+      return reply
+    })
+    return Effect.gen(function* () {
+      yield* reserve
+      yield* setToken("github")
+      const store = yield* WorkflowStore
+      const labels = step("github", { type: "labels", add: ["new"], remove: ["old"] })
+      yield* store.projection.startStep(
+        { runId: run.runId, stepId: labels.id, iteration: 0 },
+        "write"
+      )
+      const writing = yield* Effect.forkChild(writeStep(labels))
+      yield* TestClock.adjust("50 minutes")
+      assert.strictEqual((yield* store.read(run.runId)).run.state, "confirming")
+      assert.isTrue(forge.labels.github.has("new"))
+
+      showAdded = true
+      forge.state.refusals.push(
+        new Response(null, { status: 429, headers: { "retry-after": "900" } })
+      )
+      yield* TestClock.adjust("5 minutes")
+      const afterAdd = yield* store.read(run.runId)
+      assert.strictEqual(pointers.size, 1)
+      assert.isTrue(forge.labels.github.has("old"))
+      yield* TestClock.adjust("20 minutes")
+
+      assert.deepStrictEqual(yield* Fiber.join(writing), { outcome: "done" })
+      assert.strictEqual(afterAdd.run.state, "running")
+      assert.strictEqual(afterAdd.steps[0]?.state, "running")
+      assert.isFalse(forge.labels.github.has("old"))
+      assert.strictEqual(pointers.size, 2)
+    }).pipe(Effect.provide(at))
+  }
+)

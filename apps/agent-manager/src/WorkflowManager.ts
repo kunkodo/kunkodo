@@ -104,7 +104,7 @@ const make = Effect.gen(function* () {
         yield* store.requestCancel(runId)
         const row = yield* store.byId(runId)
         if (!row.cancelling) return
-        yield* writes.stop(runId, row.value.currentStep)
+        const reason = yield* writes.stop(runId, row.value.currentStep)
         yield* agents.cancel(row.value.currentStep)
         const executionId = yield* DataWorkflow.executionId({
           run: workflowRunContextFields(row.value),
@@ -118,7 +118,7 @@ const make = Effect.gen(function* () {
             )
           )
         )
-        yield* store.finishCancel(runId)
+        yield* store.finishCancel(runId, reason)
       })
     )
     return shownRun((yield* store.byId(runId)).value)
