@@ -331,8 +331,14 @@ const WorkflowRpcs = RpcGroup.make(
     error: WorkflowError
   }),
   Rpc.make("ListWorkflowEnablements", {
-    payload: {},
-    success: Schema.Struct({ enablements: Schema.Array(WorkflowEnablement) }),
+    payload: {
+      afterCursor: Schema.optionalKey(Schema.Natural),
+      includeDisabled: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Struct({
+      enablements: Schema.Array(WorkflowEnablement),
+      cursor: Schema.Natural
+    }),
     error: StoreError
   }),
   Rpc.make("StartWorkflowRun", {

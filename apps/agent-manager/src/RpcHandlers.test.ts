@@ -75,6 +75,38 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
     })
   )
 
+  it.effect("pages active workflow enablements and includes retired ones only when requested", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`
+        WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 102)
+        INSERT INTO workflow_enablements (id, value, definition, request_key, request_version)
+        SELECT n, json_object(
+          'id', printf('01a29e15-8a35-7399-a92d-%012d', n),
+          'workflowId', '01a29e15-8a35-7399-a92d-bd877c493731',
+          'workstreamId', printf('01a29e15-8a35-7399-a92d-%012d', n),
+          'projectId', '01a29e15-8a35-7399-a92d-bd877c493733',
+          'workflowName', 'Example', 'version', 1, 'enabled', json(CASE n WHEN 102 THEN 'false' ELSE 'true' END),
+          'syncing', json('false'), 'declinedVersion', NULL
+        ), '{"name":"Example","trigger":{"type":"manual"},"steps":[{"type":"agent","id":"run","agent":"claude","mode":"default","prompt":"Hello","session":"new"}]}',
+        CAST(n AS TEXT), 1 FROM ids
+      `
+      const first = yield* client.ListWorkflowEnablements({})
+      assert.strictEqual(first.enablements.length, 100)
+      const rest = yield* client.ListWorkflowEnablements({ afterCursor: first.cursor })
+      assert.strictEqual(rest.enablements.length, 1)
+      const history = yield* client.ListWorkflowEnablements({
+        afterCursor: rest.cursor,
+        includeDisabled: true
+      })
+      assert.deepStrictEqual(
+        history.enablements.map(({ enabled }) => enabled),
+        [false]
+      )
+    })
+  )
+
   it.effect("Shutdown answers, and asks the server to stop", () =>
     Effect.gen(function* () {
       const client = yield* makeClient

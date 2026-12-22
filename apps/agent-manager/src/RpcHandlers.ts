@@ -62,8 +62,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       EnableWorkflow: workflows.enable,
       DisableWorkflow: ({ enablementId }) => workflows.disable(enablementId),
       ChooseWorkflowVersion: workflows.chooseVersion,
-      ListWorkflowEnablements: () =>
-        Effect.map(workflows.enablements, (enablements) => ({ enablements })),
+      ListWorkflowEnablements: (input) => workflows.enablements(input),
       StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
         workflows.manualStart(enablementId, idempotencyKey),
       CancelWorkflowRun: ({ runId }) => workflows.cancel(runId),

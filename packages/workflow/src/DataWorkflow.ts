@@ -1,13 +1,11 @@
 import {
-  InvalidWorkflowDefinition,
-  readWorkflowDefinition,
   type SessionId,
   type WorkflowAgentResult,
   WorkflowDefinitionInput,
   WorkflowRunContext,
   type WorkflowWriteResult
 } from "@kunkodo/protocol"
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Option } from "effect"
 import { Workflow } from "effect/workflow"
 import { agentStep, branchStep, RunProjection, WorkflowStepError, writeStep } from "./Steps.ts"
 
@@ -16,16 +14,14 @@ export const DataWorkflow = Workflow.make("DataWorkflow@1", {
     run: WorkflowRunContext,
     definition: WorkflowDefinitionInput
   },
-  error: Schema.Union([InvalidWorkflowDefinition, WorkflowStepError]),
+  error: WorkflowStepError,
   idempotencyKey: ({ run }) => run.runId
 })
 
 const interpret = Effect.fn("DataWorkflow.interpret")(function* (
   run: WorkflowRunContext,
-  input: WorkflowDefinitionInput
+  { steps }: WorkflowDefinitionInput
 ) {
-  const definition = yield* readWorkflowDefinition(input)
-  const { steps } = definition
   const iterations = new Map<string, number>()
   const branches = new Map<string, number>()
   const results = new Map<string, WorkflowAgentResult | WorkflowWriteResult>()
@@ -75,12 +71,14 @@ export const DataWorkflowLayer = DataWorkflow.toLayer(
   Effect.fn("DataWorkflow")(function* ({ run, definition }) {
     const projection = yield* RunProjection
     yield* interpret(run, definition).pipe(
-      Effect.tapError((error) =>
-        projection.endRun(
+      Effect.tapCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.void
+        const error = Cause.findErrorOption(cause)
+        return projection.endRun(
           run,
-          error._tag === "InvalidWorkflowDefinition" ? error.problems.join("; ") : error.reason
+          Option.isSome(error) ? error.value.reason : "The workflow failed unexpectedly."
         )
-      )
+      })
     )
     yield* projection.endRun(run, null)
   })

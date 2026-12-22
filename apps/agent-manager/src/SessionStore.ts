@@ -1,3 +1,4 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   WorkflowStepOrigin,
   AgentKind,
@@ -402,7 +403,7 @@ export class SessionStore extends Context.Service<
     SessionStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* WorkflowSignals).changed.open)
       const committed = ownTransaction(sql)
 
       // The (session_id, cursor) primary key gives one indexed lookup per

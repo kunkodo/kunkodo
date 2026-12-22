@@ -105,7 +105,7 @@ export const nextRevision = (sql: SqlClient.SqlClient) =>
   sql`(SELECT COALESCE(MAX(revision), 0) + 1 FROM sessions)`
 
 /** Statements on the update log. Each runs in the calling store's transaction. */
-export const makeSessionLog = (sql: SqlClient.SqlClient) => {
+export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effect.void) => {
   // One statement reads the last cursor and inserts the next, and it
   // inserts nothing when the session does not exist.
   const insertNext = SqlSchema.findOneOption({
@@ -212,9 +212,12 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     const stored = row.value.update
     if (stored.sessionUpdate === "state_update") {
       yield* setSessionState({ sessionId, state: stored.state, at: timestamp })
-      if (stored.state === "idle" && stored.stopReason !== undefined)
-        for (const { value } of yield* startsFromDecisions({ sessionId, at: timestamp }))
-          yield* logDecisionRun(value)
+      if (stored.state === "idle" && stored.stopReason !== undefined) {
+        const runs = yield* startsFromDecisions({ sessionId, at: timestamp })
+        for (const { value } of runs) yield* logDecisionRun(value)
+        // The worker's connection cannot read until this transaction releases it.
+        if (runs.length > 0) yield* workflowChanged
+      }
     }
     if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
     return row.value

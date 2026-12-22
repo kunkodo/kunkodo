@@ -102,6 +102,7 @@ describe("Agent Manager database", () => {
         "sessions",
         "stale_touches",
         "store_identity",
+        "workflow_agent_comments",
         "workflow_decisions",
         "workflow_enablements",
         "workflow_event_cursor",

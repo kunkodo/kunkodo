@@ -1,5 +1,8 @@
 import {
   AgentKind,
+  anyJiraSite,
+  canonicalItemUrl,
+  forgeItemRefOf,
   CheckerAgentChanged,
   CheckerSettings,
   type CheckerSettingsChange,
@@ -355,6 +358,25 @@ export class CheckerStore extends Context.Service<
         execute: ({ sessionId, turn, actions }) => sql`
           INSERT INTO pointer_pending (session_id, turn, actions)
           VALUES (${sessionId}, ${turn}, ${actions})
+        `
+      })
+      const recordWorkflowComment = SqlSchema.void({
+        Request: Schema.Struct({
+          ...SessionTurn.fields,
+          itemUrl: Schema.String,
+          pointerNo: Schema.Natural,
+          at: Schema.Finite
+        }),
+        execute: ({ sessionId, turn, itemUrl, pointerNo, at }) => sql`
+          INSERT INTO workflow_agent_comments
+            (workflow_id, workstream_id, session_id, turn, pointer_no, item_url, started_at, recorded_at)
+          SELECT json_extract(r.value, '$.workflowId'), json_extract(r.value, '$.workstreamId'),
+            ${sessionId}, ${turn}, ${pointerNo}, ${itemUrl},
+            COALESCE((SELECT MAX(dispatched_at) FROM prompts WHERE session_id = ${sessionId}), ${at}),
+            ${at}
+          FROM sessions s JOIN workflow_runs r ON r.id = json_extract(s.workflow_origin, '$.runId')
+          WHERE s.id = ${sessionId}
+          ON CONFLICT DO NOTHING
         `
       })
       const findPointers = SqlSchema.findAll({
@@ -791,6 +813,21 @@ export class CheckerStore extends Context.Service<
               turn,
               actions: [first, ...remaining]
             })
+          const comments = pointers.filter(({ action }) => action === "commented")
+          if (comments.length > 0) {
+            const at = yield* Clock.currentTimeMillis
+            for (const [pointerNo, { link }] of comments.entries()) {
+              const item = forgeItemRefOf(link.target, anyJiraSite)
+              if (item !== undefined)
+                yield* recordWorkflowComment({
+                  sessionId,
+                  turn,
+                  itemUrl: canonicalItemUrl(item.url),
+                  pointerNo,
+                  at
+                })
+            }
+          }
           if (check) yield* markPending({ sessionId, turn })
           yield* deleteTurn({ sessionId, turn })
           if (check) yield* insertDueOfJudging({ sessionId, turn })

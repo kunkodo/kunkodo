@@ -1,3 +1,4 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
   type EnablementId,
@@ -18,7 +19,9 @@ import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.t
 import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 
-const retryDelay = "2 seconds"
+const retryDelay = 1000
+const maxRetryDelay = 30_000
+const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
 
 const make = Effect.gen(function* () {
   const engine = yield* WorkflowEngine.Engine
@@ -27,10 +30,11 @@ const make = Effect.gen(function* () {
   const agents = yield* WorkflowAgentSteps
   const coordinator = yield* CoordinatorConnection
   const origins = yield* WorkflowEventOrigin
+  const signals = yield* WorkflowSignals
 
   const submit = Effect.fn("WorkflowManager.submit")(function* (id: WorkflowRunId) {
     const row = yield* store.byId(id)
-    if (row.submitted) return row.value
+    if (row.submitted || row.cancelling || row.value.endedAt !== null) return row.value
     const run = workflowRunContextFields(row.value)
     yield* DataWorkflow.execute(
       { run, definition: row.definition },
@@ -148,7 +152,11 @@ const make = Effect.gen(function* () {
     if (yield* origins.ownWrite(record, value.workflowId))
       return { type: "undelivered", reason: "own_write" }
 
-    yield* reserve(found.value, runId, { type: "event", event })
+    const triggerEvent =
+      event.type === "forge_comment_added" && event.body.length > 2048
+        ? { ...event, body: event.body.slice(0, 2048).toWellFormed() }
+        : event
+    yield* reserve(found.value, runId, { type: "event", event: triggerEvent })
     yield* submit(runId)
     return { type: "delivered" }
   })
@@ -172,12 +180,23 @@ const make = Effect.gen(function* () {
     yield* enablements.advance(envelope.cursor)
   })
 
+  let eventDelay = retryDelay
   const consumeEvents = Effect.gen(function* () {
     const after = yield* enablements.cursor
     if (Option.isNone(after)) return
     yield* coordinator
       .events(after.value.cursor, () => Effect.void, enablements.managerId)
-      .pipe(Stream.runForEach(deliver))
+      .pipe(
+        Stream.runForEach((envelope) =>
+          deliver(envelope).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                eventDelay = retryDelay
+              })
+            )
+          )
+        )
+      )
   }).pipe(
     Effect.catch(() => Effect.logDebug("The workflow event stream will reconnect.")),
     Effect.catchDefect(() =>
@@ -186,28 +205,53 @@ const make = Effect.gen(function* () {
   )
 
   const reconcile = Effect.gen(function* () {
+    let retry = false
     for (const row of yield* store.pending) {
       yield* store.wake
       yield* (row.cancelling ? cancel(row.id) : submit(row.id)).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Workflow run update will retry", row.id, error._tag)
-        )
+        Effect.catch((error) => {
+          retry = true
+          return Effect.logWarning("Workflow run update will retry", row.id, error._tag)
+        })
       )
     }
+    return retry
   })
 
   yield* agents.recover()
   yield* Effect.gen(function* () {
+    let delay = retryDelay
     while (true) {
-      yield* enablements.sync().pipe(Effect.ignore({ log: true }))
-      yield* reconcile.pipe(Effect.ignore({ log: true }))
-      yield* Effect.sleep(retryDelay)
+      yield* signals.changed.close
+      const syncing = yield* enablements
+        .sync()
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Workflow subscriptions will retry", error).pipe(Effect.as(true))
+          )
+        )
+      const pending = yield* reconcile.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Workflow runs will retry", error).pipe(Effect.as(true))
+        )
+      )
+      if (syncing || pending) {
+        yield* signals.changed.await.pipe(Effect.timeoutOption(delay))
+        delay = nextDelay(delay)
+      } else {
+        delay = retryDelay
+        yield* signals.changed.await
+      }
     }
   }).pipe(Effect.forkScoped)
   yield* Effect.gen(function* () {
+    // Read the cursor once at startup. The subscription transaction wakes an
+    // idle reader only after committing its first cursor.
+    if (Option.isNone(yield* enablements.cursor)) yield* signals.eventsReady.await
     while (true) {
       yield* consumeEvents
-      yield* Effect.sleep(retryDelay)
+      yield* Effect.sleep(eventDelay)
+      eventDelay = nextDelay(eventDelay)
     }
   }).pipe(Effect.forkScoped)
 

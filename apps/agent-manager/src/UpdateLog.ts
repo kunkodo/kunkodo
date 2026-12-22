@@ -1,3 +1,4 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   droppedPromptsNotice,
   IdempotencyKey,
@@ -278,7 +279,7 @@ export class UpdateLog extends Context.Service<
     UpdateLog,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* WorkflowSignals).changed.open)
       const committed = ownTransaction(sql)
 
       const findRange = SqlSchema.findAll({

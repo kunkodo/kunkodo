@@ -439,6 +439,13 @@ export const migrations = Migrator.fromRecord({
       ) STRICT
     `
     yield* sql`
+      CREATE TRIGGER workflow_update_retention
+      AFTER INSERT ON workflow_run_updates
+      BEGIN
+        DELETE FROM workflow_run_updates WHERE cursor <= NEW.cursor - 2048;
+      END
+    `
+    yield* sql`
       CREATE TABLE workflow_event_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         cursor INTEGER NOT NULL
@@ -456,6 +463,24 @@ export const migrations = Migrator.fromRecord({
         event_id TEXT,
         PRIMARY KEY (workflow_id, write_key)
       ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_agent_comments (
+        workflow_id TEXT NOT NULL,
+        workstream_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        pointer_no INTEGER NOT NULL,
+        item_url TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        event_id TEXT,
+        PRIMARY KEY (session_id, turn, pointer_no)
+      ) STRICT
+    `
+    yield* sql`
+      CREATE INDEX workflow_agent_comments_match
+      ON workflow_agent_comments (workflow_id, workstream_id, item_url, started_at)
     `
     yield* sql`
       CREATE TABLE workflow_decisions (

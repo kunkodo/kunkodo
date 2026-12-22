@@ -249,6 +249,17 @@ const make = Effect.gen(function* () {
           return sessionId
         })
       ),
+    Effect.catchDefect((defect) =>
+      Effect.logError("Workflow agent step failed unexpectedly", defect).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new WorkflowStepError({
+              reason: "The Agent Manager could not start the workflow's agent turn."
+            })
+          )
+        )
+      )
+    ),
     Effect.mapError((error) =>
       error instanceof WorkflowStepError
         ? error

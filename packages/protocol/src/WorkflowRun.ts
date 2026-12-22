@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
 import { AgentEvent } from "./AgentEvent.ts"
 import {
@@ -64,31 +64,81 @@ export const WorkflowStepResult = Schema.Union([
 ])
 export type WorkflowStepResult = typeof WorkflowStepResult.Type
 
-export const WorkflowRun = Schema.Struct({
+const runStates = ["starting", "running", "cancelling", "completed", "cancelled", "failed"] as const
+const stepKinds = ["agent", "write", "branch"] as const
+const stepStates = ["running", "completed", "cancelled", "failed"] as const
+
+export const WorkflowRunWrite = Schema.Struct({
   ...WorkflowRunContext.fields,
-  state: openEnum(["starting", "running", "completed", "cancelled", "failed"]),
+  state: Schema.Literals(runStates),
   currentStep: Schema.NullOr(WorkflowStepOrigin),
   createdAt: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite),
   reason: Schema.NullOr(Schema.String)
 })
+export const WorkflowRun = WorkflowRunWrite.mapFields((fields) => ({
+  ...fields,
+  state: openEnum(runStates),
+  trigger: Schema.Union([
+    WorkflowTriggerInput,
+    unknownType(["event", "decisions_written", "manual"])
+  ])
+}))
 export type WorkflowRun = typeof WorkflowRun.Type
+export type WorkflowRunWrite = typeof WorkflowRunWrite.Type
 
-export const WorkflowStepRun = Schema.Struct({
+export const WorkflowStepRunWrite = Schema.Struct({
   ...WorkflowStepOrigin.fields,
-  type: Schema.Literals(["agent", "write", "branch"]),
-  state: openEnum(["running", "completed", "cancelled", "failed"]),
+  type: Schema.Literals(stepKinds),
+  state: Schema.Literals(stepStates),
   sessionId: Schema.NullOr(SessionId),
   result: Schema.NullOr(WorkflowStepResult),
   startedAt: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite)
 })
+const OpaqueResult = Schema.JsonObject.pipe(
+  Schema.decodeTo(Schema.Struct({ type: Schema.Literal("unknown"), raw: Schema.JsonObject }), {
+    decode: SchemaGetter.transform((raw) => ({ type: "unknown" as const, raw })),
+    encode: SchemaGetter.transform(({ raw }) => raw)
+  })
+)
+export const WorkflowStepRun = WorkflowStepRunWrite.mapFields((fields) => ({
+  ...fields,
+  type: openEnum(stepKinds),
+  state: openEnum(stepStates),
+  result: Schema.NullOr(
+    Schema.Union([
+      WorkflowAgentResult.mapFields((resultFields) => ({
+        ...resultFields,
+        ended: openEnum(["completed", "failed", "cancelled"])
+      })),
+      WorkflowWriteResult,
+      WorkflowBranchResult,
+      OpaqueResult
+    ])
+  )
+}))
+export type WorkflowStepRunWrite = typeof WorkflowStepRunWrite.Type
 export type WorkflowStepRun = typeof WorkflowStepRun.Type
+
+const statusFields = {
+  runId: WorkflowRunId,
+  currentStep: WorkflowRunWrite.fields.currentStep,
+  endedAt: WorkflowRunWrite.fields.endedAt,
+  reason: WorkflowRunWrite.fields.reason
+}
+export const WorkflowRunStatusWrite = Schema.Struct({
+  ...statusFields,
+  state: WorkflowRunWrite.fields.state
+})
+export const WorkflowRunStatus = Schema.Struct({ ...statusFields, state: WorkflowRun.fields.state })
 
 export const WorkflowRunChange = Schema.Union([
   Schema.Struct({ type: Schema.Literal("run"), run: WorkflowRun }),
   Schema.Struct({ type: Schema.Literal("step"), step: WorkflowStepRun }),
-  unknownType(["run", "step"])
+  Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatus }),
+  Schema.Struct({ type: Schema.Literal("reset") }),
+  unknownType(["run", "step", "run_status", "reset"])
 ])
 export type WorkflowRunChange = typeof WorkflowRunChange.Type
 export const WorkflowRunUpdate = Schema.Struct({

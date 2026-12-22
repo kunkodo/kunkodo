@@ -113,7 +113,7 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 ## Backlog
 
 - **Pruning engine history** (0011): wait for a supported terminal-run pruning
-  API or design offline maintenance with the runner stopped.
+  API or public workflow address lookup for maintenance before runner startup.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for

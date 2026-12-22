@@ -56,25 +56,51 @@ links:
   may branch on it. Reaching the end of the sequence completes the run. A branch
   exceeding its cap or a step that cannot be started fails the run. Cancellation
   stops the run's own active or queued prompt by id and bars later steps from
-  starting.
+  starting. The feed exposes `cancelling` as soon as cancellation is recorded.
+- **Wait for local work.** Startup scans durable pending work. A committed
+  reservation, a cancellation request or a subscription change wakes the worker.
+  The event reader waits for a subscription's first cursor. Pending work and
+  disconnected event streams use capped exponential backoff.
+- **Page the client views.** The enablement list shows active rows by default
+  and returns up to 100 per page. Version offers share a 30-second library
+  lookup. The run feed publishes a bounded trigger snapshot once and status
+  changes thereafter. The Agent Manager keeps the latest 2,048 updates. A
+  `reset` at the head tells an older cursor to reload run and step snapshots and
+  resume the feed from that head.
+- **Validate at admission.** The Coordinator has already checked added Jira
+  sites, so the Agent Manager accepts their Jira issue addresses while the
+  actual site list waits for step 5. The interpreter uses the pinned, decoded
+  definition directly. Defects in execution settle the run as failed and
+  interruptions remain resumable.
 - **No cascades.** A workflow session never starts `decisions_written` runs.
   Outside comments carry a marker naming the manager, workflow, run, step and
   iteration. Suppress such a comment for that workflow on any manager. It can
-  start another workflow. For a state or Jira status change, match one pending
-  receipt of this workflow and workstream for the same item and destination,
-  within ten minutes of recording it. Bind the receipt to the event id so its
-  retry still suppresses it, and a later change reaching the same state can run.
-  Label changes have no event in the protocol. Step 5 supplies the receipts and
-  puts the marker on actual writes. State receipts belong to the Agent Manager
-  that made the write. Providers do not attach causality to a state change, so a
+  start another workflow. An agent's comment pointer names the item and tool
+  call, and carries neither the comment URL nor its id. The Agent Manager
+  records a receipt at the turn boundary. It matches one comment event on the
+  same canonical item and workstream, from the turn's dispatch through ten
+  minutes after the receipt was recorded. A potential match waits while an
+  earlier agent step of that workflow is still running, for at most ten minutes
+  after the event was recorded. The receipt belongs to the manager that saw the
+  tool call. An unobserved action, a later event or a write on another manager
+  can still start a run. An independent comment on the same item can claim that
+  receipt. For a state or Jira status change, match one pending receipt of this
+  workflow and workstream for the same item and destination, within ten minutes
+  of recording it. Bind the receipt to the event id so its retry still
+  suppresses it, and a later change reaching the same state can run. Label
+  changes have no event in the protocol. Step 5 supplies the receipts and puts
+  the marker on actual writes. State receipts belong to the Agent Manager that
+  made the write. Providers do not attach causality to a state change, so a
   matching change made independently during a receipt's lifetime is
   indistinguishable from the run's own.
 - **Leave the engine history in place for now.** The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
   activities of a run that is still waiting. `clearAddress` deletes both
   completed and pending messages for an address, and the workflow engine warns
-  against deleting stored workflow messages while a runner is live. There is no
-  workflow-level terminal-only pruning operation in Effect 4.2.1.
+  against deleting stored workflow messages while a runner is live. Before
+  startup it would be safe to clear the address of an ended run, but Effect
+  4.2.1 keeps the mapping from a workflow execution to its mailbox address
+  private. Leave these rows until a public API can identify them.
 
 ## Options rejected
 
@@ -96,8 +122,8 @@ Both stores can resume from the last action they confirmed. The engine's
 activity identity, the session's prompt identity and the Coordinator's event id
 each let their owner answer retries without repeating the work.
 
-An idle Agent Manager with a fake driver and no enabled workflows executed six
-engine-storage queries in a 60-second window after startup. It also executed 90
-application workflow queries for the event cursor, pending runs and subscription
-reconciliation. The sample counted SQL statements through the SQLite client's
-Effect SQL statement transformer.
+An idle Agent Manager with a fake driver and no enabled workflows executed two
+engine-storage queries and zero application workflow queries in a 20-second
+sample after startup. The same probe before the wakeup change counted two engine
+queries and 30 application queries. The sample counted SQLite statements through
+the Effect SQL statement transformer.

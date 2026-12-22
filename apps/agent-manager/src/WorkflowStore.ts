@@ -1,8 +1,10 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   WorkflowRunUpdate,
   WorkflowRunChange,
-  WorkflowRun,
-  WorkflowStepRun,
+  WorkflowRunWrite,
+  WorkflowRunStatusWrite,
+  WorkflowStepRunWrite,
   WorkflowStepOrigin,
   WorkflowDefinitionInput,
   WorkflowRunContext,
@@ -17,10 +19,17 @@ import { Clock, Context, Effect, Latch, Layer, Option, Schema, Stream } from "ef
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 
-const RunJson = Schema.fromJsonString(WorkflowRun)
-const StepJson = Schema.fromJsonString(WorkflowStepRun)
+const RunJson = Schema.fromJsonString(WorkflowRunWrite)
+const StepJson = Schema.fromJsonString(WorkflowStepRunWrite)
 const DefinitionJson = Schema.fromJsonString(WorkflowDefinitionInput)
 const ChangeJson = Schema.fromJsonString(WorkflowRunChange)
+const ChangeWriteJson = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({ type: Schema.Literal("run"), run: WorkflowRunWrite }),
+    Schema.Struct({ type: Schema.Literal("step"), step: WorkflowStepRunWrite }),
+    Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatusWrite })
+  ])
+)
 const RunRow = Schema.Struct({
   id: WorkflowRunId,
   value: RunJson,
@@ -41,6 +50,7 @@ const settling = "This workflow run has ended or is being cancelled."
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const signals = yield* WorkflowSignals
   const readRun = SqlSchema.findOneOption({
     Request: WorkflowRunId,
     Result: RunRow,
@@ -78,6 +88,24 @@ const make = Effect.gen(function* () {
     execute: (after) => sql`SELECT cursor, change FROM workflow_run_updates
       WHERE cursor > ${after} ORDER BY cursor LIMIT 100`
   })
+  const feedRange = SqlSchema.findOne({
+    Request: Schema.Void,
+    Result: Schema.Struct({ first: Schema.Natural, last: Schema.Natural }),
+    execute: () => sql`SELECT COALESCE(MIN(cursor), 0) AS first,
+      COALESCE(MAX(cursor), 0) AS last FROM workflow_run_updates`
+  })
+  const nextPage = (cursor: number) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const { first, last } = yield* feedRange()
+          if (cursor < first - 1 || cursor > last) {
+            return [{ cursor: last, change: { type: "reset" } }] satisfies WorkflowRunUpdate[]
+          }
+          return yield* page(cursor)
+        })
+      )
+      .pipe(Effect.catchTag("NoSuchElementError", Effect.die))
   const list = SqlSchema.findAll({
     Request: Schema.Natural,
     Result: Schema.Struct({ cursor: Schema.Natural, value: RunJson }),
@@ -89,17 +117,18 @@ const make = Effect.gen(function* () {
     Effect.forEach(subscribers, (latch) => latch.open, { discard: true })
   )
   const publish = SqlSchema.void({
-    Request: ChangeJson,
+    Request: ChangeWriteJson,
     execute: (change) => sql`INSERT INTO workflow_run_updates (change) VALUES (${change})`
   })
 
-  const saveRun = Effect.fn("WorkflowStore.saveRun")(function* (run: WorkflowRun) {
+  const saveRun = Effect.fn("WorkflowStore.saveRun")(function* (run: WorkflowRunWrite) {
     const value = yield* Schema.encodeEffect(RunJson)(run)
     yield* sql`UPDATE workflow_runs SET value = ${value} WHERE id = ${run.runId}`
-    yield* publish({ type: "run", run })
+    const { runId, state, currentStep, endedAt, reason } = run
+    yield* publish({ type: "run_status", status: { runId, state, currentStep, endedAt, reason } })
   })
   const saveStep = Effect.fn("WorkflowStore.saveStep")(function* (
-    step: WorkflowStepRun,
+    step: WorkflowStepRunWrite,
     wait: WorkflowWait | null = null
   ) {
     const value = yield* Schema.encodeEffect(StepJson)(step)
@@ -123,7 +152,7 @@ const make = Effect.gen(function* () {
     function* (context: WorkflowRunContext, definition: WorkflowDefinitionInput) {
       const prior = yield* readRun(context.runId)
       if (Option.isSome(prior)) return prior.value
-      const run: WorkflowRun = {
+      const run: WorkflowRunWrite = {
         ...context,
         state: "starting",
         currentStep: null,
@@ -144,7 +173,7 @@ const make = Effect.gen(function* () {
       } satisfies typeof RunRow.Type
     },
     sql.withTransaction,
-    Effect.tap(() => wake),
+    Effect.tap(() => Effect.andThen(wake, signals.changed.open)),
     Effect.catchTags(storeFailures("WorkflowStore.reserve"))
   )
 
@@ -238,11 +267,13 @@ const make = Effect.gen(function* () {
   const requestCancel = Effect.fn("WorkflowStore.requestCancel")(
     function* (runId: WorkflowRunId) {
       const { value } = yield* byId(runId)
-      if (value.endedAt === null)
-        yield* sql`UPDATE workflow_runs SET cancelling = 1 WHERE id = ${runId}`
+      if (value.endedAt !== null || value.state === "cancelling") return
+      yield* sql`UPDATE workflow_runs SET cancelling = 1 WHERE id = ${runId}`
+      yield* saveRun({ ...value, state: "cancelling" })
     },
     sql.withTransaction,
-    Effect.catchTag("SqlError", storeFailures("WorkflowStore.requestCancel").SqlError)
+    Effect.tap(() => Effect.andThen(wake, signals.changed.open)),
+    Effect.catchTags(storeFailures("WorkflowStore.requestCancel"))
   )
 
   const finishCancel = Effect.fn("WorkflowStore.finishCancel")(
@@ -298,7 +329,7 @@ const make = Effect.gen(function* () {
             function* (cursor) {
               while (true) {
                 yield* latch.close
-                const rows = yield* page(cursor)
+                const rows = yield* nextPage(cursor)
                 const last = rows.at(-1)
                 if (last !== undefined) return [rows, Option.some(last.cursor)] as const
                 yield* latch.await

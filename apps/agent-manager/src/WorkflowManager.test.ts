@@ -1,3 +1,4 @@
+import { Statement } from "effect/sql"
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
@@ -16,7 +17,7 @@ import {
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
-import { Effect, Layer, Queue, Stream } from "effect"
+import { Clock, Effect, Layer, Option, Queue, Stream } from "effect"
 import { CheckerStore } from "./CheckerStore.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
@@ -94,7 +95,10 @@ const waitForRun = (workflows: WorkflowManager["Service"], runId: WorkflowRunId)
   workflows.updates(0).pipe(
     Stream.filter(
       ({ change }) =>
-        change.type === "run" && change.run.runId === runId && change.run.endedAt !== null
+        (change.type === "run_status" &&
+          change.status.runId === runId &&
+          change.status.endedAt !== null) ||
+        (change.type === "run" && change.run.runId === runId && change.run.endedAt !== null)
     ),
     Stream.runHead
   )
@@ -371,13 +375,20 @@ it.live(
         yield* Queue.offer(incoming, own)
         assert.strictEqual(yield* Queue.take(reports), "own_write")
         assert.strictEqual((yield* workflows.list(0)).length, 0)
-        const outside = envelope(44, "A comment from the engineer.")
+        const outside = envelope(44, "x".repeat(100_000))
         events.set(outside.record.id, outside)
         yield* Queue.offer(incoming, outside)
         assert.strictEqual(yield* Queue.take(reports), "delivered")
         const [run] = yield* workflows.list(0)
         assert.strictEqual(run?.value.trigger.type, "event")
         assert.isDefined(run)
+        const trigger = (yield* workflows.read(run!.value.runId)).run.trigger
+        assert.strictEqual(
+          trigger.type === "event" && trigger.event.type === "forge_comment_added"
+            ? trigger.event.body.length
+            : undefined,
+          2048
+        )
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
@@ -407,9 +418,9 @@ it.live(
         const fields = { projectId, workstreamId, workflowId, version: 1 }
         const enabled = yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
         const choose = { enablementId: enabled.id, expectedVersion: 1, version: 2 }
-        assert.strictEqual((yield* workflows.enablements)[0]?.offeredVersion, 2)
+        assert.strictEqual((yield* workflows.enablements({})).enablements[0]?.offeredVersion, 2)
         yield* workflows.chooseVersion({ ...choose, accept: false })
-        assert.isUndefined((yield* workflows.enablements)[0]?.offeredVersion)
+        assert.isUndefined((yield* workflows.enablements({})).enablements[0]?.offeredVersion)
         const first = yield* workflows.manualStart(enabled.id, "before update")
         assert.strictEqual(first.version, 1)
         yield* workflows.chooseVersion({ ...choose, accept: true })
@@ -495,4 +506,161 @@ it.live(
       }).pipe(Effect.provide(at(dir, coordinator, "codex")), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
+)
+
+it.live(
+  "finishes a run when the continuation's Coordinator call defects",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library(
+        {
+          name: "Example",
+          trigger: { type: "manual" },
+          steps: [agent("claude"), { ...agent("claude"), id: "follow", session: "continue" }]
+        },
+        { FindSessionWorkstream: () => Effect.die("unexpected Coordinator failure") }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const driver = yield* FakeDriver
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const run = yield* workflows.manualStart(enabled.id, "start")
+        const session = yield* driver.nextSession
+        yield* session.nextTurn
+        session.emit(ended)
+        const terminal = yield* waitForRun(workflows, run.runId).pipe(
+          Effect.timeoutOption("6 seconds")
+        )
+        const { run: final, steps } = yield* workflows.read(run.runId)
+        assert.strictEqual(final.state, "failed")
+        assert.strictEqual(steps.at(-1)?.state, "failed")
+        assert.isTrue(Option.isSome(terminal))
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+it.live(
+  "runs a pinned version that writes to a Jira site added by the Coordinator",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({
+        name: "Example",
+        trigger: { type: "manual" },
+        steps: [
+          { ...write, target: { type: "address", url: "https://jira.example.com/browse/ABC-1" } }
+        ]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const run = yield* workflows.manualStart(enabled.id, "start")
+        yield* waitForRun(workflows, run.runId).pipe(Effect.timeout("8 seconds"))
+        const { steps } = yield* workflows.read(run.runId)
+        assert.deepStrictEqual(
+          steps.map(({ type, state }) => [type, state]),
+          [["write", "failed"]]
+        )
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+it.live(
+  "does no workflow bookkeeping queries once an unconfigured manager is idle",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({ name: "Example", trigger: { type: "manual" }, steps: [write] })
+      let polling = false
+      const queries: string[] = []
+      const count: Statement.Transformer = (statement) => {
+        const [text] = statement.compile()
+        if (polling && /FROM workflow_(runs|enablements|event_cursor)/.test(text))
+          queries.push(text)
+        return Effect.succeed(statement)
+      }
+      yield* Effect.gen(function* () {
+        yield* Effect.sleep("500 millis")
+        polling = true
+        yield* Effect.sleep("3 seconds")
+        assert.deepStrictEqual(queries, [])
+      }).pipe(
+        Effect.provide(at(dir, coordinator)),
+        Effect.provideService(Statement.CurrentTransformer, count),
+        Effect.scoped
+      )
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+it.live(
+  "backs off when the Coordinator refuses the workflow event stream",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const connects = yield* Queue.unbounded<number>()
+      const coordinator = library(
+        {
+          name: "Example",
+          trigger: { type: "event", kinds: ["forge_comment_added"] },
+          steps: [write]
+        },
+        {
+          SubscribeWorkflow: ({ managerId, enablementId, version }) =>
+            Effect.succeed({
+              subscription: {
+                id: subscriptionId,
+                subscriber: { type: "workflow", managerId, enablementId, workflowId, version },
+                target: { type: "workstream", workstreamId, kinds: ["forge_comment_added"] },
+                createdBy: { type: "person", name: "Engineer" },
+                createdAt: 1
+              },
+              revision: 1,
+              cursor: 42
+            }),
+          Events: ({ managerId }) =>
+            managerId === undefined
+              ? Stream.never
+              : Stream.unwrap(
+                  Effect.gen(function* () {
+                    yield* Queue.offer(connects, yield* Clock.currentTimeMillis)
+                    return Stream.fail(new StoreError({ message: "Coordinator unavailable" }))
+                  })
+                )
+        }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const first = yield* Queue.take(connects)
+        const second = yield* Queue.take(connects)
+        const third = yield* Queue.take(connects)
+        assert.isAbove(third - second, (second - first) * 1.5)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
 )

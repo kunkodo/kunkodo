@@ -1,9 +1,11 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   ChooseWorkflowVersionInput,
   EnableWorkflowInput,
   EnablementId,
   IdempotencyKey,
   ManagerId,
+  anyJiraSite,
   readWorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowEnablement,
@@ -43,6 +45,7 @@ const make = Effect.gen(function* () {
   const ids = yield* IdGenerator
   const managerId = ManagerId.make(yield* sessions.storeId)
   const lock = yield* Semaphore.make(1)
+  const signals = yield* WorkflowSignals
 
   const find = SqlSchema.findOneOption({
     Request: EnablementId,
@@ -107,7 +110,10 @@ const make = Effect.gen(function* () {
       const { body } = result.version
       if (body.type !== "data")
         return yield* problem("This Agent Manager cannot run that kind of workflow.")
-      return { definition: yield* readWorkflowDefinition(body.definition), version: result.version }
+      return {
+        definition: yield* readWorkflowDefinition(body.definition, anyJiraSite),
+        version: result.version
+      }
     },
     Effect.mapError((error) =>
       problem(
@@ -184,6 +190,7 @@ const make = Effect.gen(function* () {
       return value
     },
     lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
     Effect.catchTags(storeFailures("WorkflowEnablements.enable"))
   )
 
@@ -214,6 +221,7 @@ const make = Effect.gen(function* () {
       return value
     },
     lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
     Effect.catchTags(storeFailures("WorkflowEnablements.disable"))
   )
 
@@ -251,6 +259,7 @@ const make = Effect.gen(function* () {
       return updated
     },
     lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
     Effect.catchTags(storeFailures("WorkflowEnablements.chooseVersion"))
   )
 
@@ -330,53 +339,90 @@ const make = Effect.gen(function* () {
           yield* apply(confirmedRevision, following ? 1 : 0)
         })
       )
+      if (following) yield* signals.eventsReady.open
     },
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )
 
   const sync = Effect.fn("WorkflowEnablements.sync")(
     function* () {
+      let retry = false
       for (const row of yield* all(true)) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
               const current = yield* get(row.value.id)
-              if (current.value.syncing) yield* confirm(current)
+              if (current.value.syncing) {
+                yield* confirm(current)
+                retry ||= (yield* get(row.value.id)).value.syncing
+              }
             })
           )
           .pipe(
-            Effect.catch((error) =>
-              Effect.logDebug(
+            Effect.catch((error) => {
+              retry = true
+              return Effect.logDebug(
                 "Workflow subscription confirmation is pending",
                 row.value.id,
                 error._tag
               )
-            )
+            })
           )
       }
+      return retry
     },
     Effect.catchTags(storeFailures("WorkflowEnablements.sync"))
   )
 
-  const list = Effect.gen(function* () {
-    const rows = (yield* all(false)).map(({ value }) => value)
-    if (!rows.some(({ enabled }) => enabled)) return rows
-    const library = yield* coordinator
+  const listPage = SqlSchema.findAll({
+    Request: Schema.Struct({ afterCursor: Schema.Natural, includeDisabled: Schema.Boolean }),
+    Result: Schema.Struct({ cursor: Schema.Natural, value: EnablementJson }),
+    execute: ({ afterCursor, includeDisabled }) => sql`
+      SELECT rowid AS cursor, value FROM workflow_enablements
+      WHERE rowid > ${afterCursor} AND
+        (${includeDisabled ? 1 : 0} = 1 OR json_extract(value, '$.enabled') = 1)
+      ORDER BY rowid LIMIT 100
+    `
+  })
+  const getLibrary = yield* Effect.cachedWithTTL(
+    coordinator
       .manager((client) => client.ListWorkflows({}))
       .pipe(
-        Effect.orElseSucceed(() => ({ workflows: [] })),
-        Effect.catchDefect(() => Effect.succeed({ workflows: [] }))
-      )
-    const newest = new Map(library.workflows.map(({ id, latestVersion }) => [id, latestVersion]))
-    return rows.map((value) => {
-      const version = newest.get(value.workflowId)
-      return value.enabled &&
-        version !== undefined &&
-        version > Math.max(value.version, value.declinedVersion ?? 0)
-        ? { ...value, offeredVersion: version }
-        : value
-    })
-  }).pipe(Effect.catchTags(storeFailures("WorkflowEnablements.list")))
+        Effect.map(
+          ({ workflows }) => new Map(workflows.map(({ id, latestVersion }) => [id, latestVersion]))
+        ),
+        Effect.catchDefect(() =>
+          Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
+        )
+      ),
+    "30 seconds"
+  )
+  const list = Effect.fn("WorkflowEnablements.list")(
+    function* ({
+      afterCursor = 0,
+      includeDisabled = false
+    }: {
+      afterCursor?: number
+      includeDisabled?: boolean
+    }) {
+      const rows = yield* listPage({ afterCursor, includeDisabled })
+      const newest = rows.some(({ value }) => value.enabled)
+        ? yield* getLibrary.pipe(Effect.orElseSucceed(() => new Map<WorkflowId, number>()))
+        : new Map<WorkflowId, number>()
+      return {
+        cursor: rows.at(-1)?.cursor ?? afterCursor,
+        enablements: rows.map(({ value }) => {
+          const version = newest.get(value.workflowId)
+          return value.enabled &&
+            version !== undefined &&
+            version > Math.max(value.version, value.declinedVersion ?? 0)
+            ? { ...value, offeredVersion: version }
+            : value
+        })
+      }
+    },
+    Effect.catchTags(storeFailures("WorkflowEnablements.list"))
+  )
 
   return {
     managerId,

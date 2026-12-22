@@ -179,6 +179,73 @@ describe("ClientManagerRpcs", () => {
     })
   )
 
+  it.effect("reads later workflow triggers, step types and results", () =>
+    Effect.gen(function* () {
+      const runId = WorkflowRunId.make("manual:future")
+      const step = {
+        runId,
+        stepId: "review",
+        iteration: 0,
+        type: "gate",
+        state: "waiting",
+        sessionId: null,
+        startedAt: 1,
+        endedAt: null
+      }
+      const decodeUpdate = Schema.decodeUnknownEffect(WorkflowRunUpdate)
+      const later = yield* decodeUpdate({
+        cursor: 1,
+        change: {
+          type: "step",
+          step: {
+            ...step,
+            result: { approved: true }
+          }
+        }
+      })
+      assert.deepStrictEqual(later, {
+        cursor: 1,
+        change: {
+          type: "step",
+          step: {
+            ...step,
+            result: { type: "unknown", raw: { approved: true } }
+          }
+        }
+      })
+      yield* decodeUpdate({
+        cursor: 2,
+        change: {
+          type: "step",
+          step: {
+            ...step,
+            result: { ended: "timed_out", decisions: [], lastMessage: "" }
+          }
+        }
+      })
+      const run = {
+        runId,
+        enablementId: projectId,
+        workflowId: projectId,
+        projectId,
+        workstreamId: projectId,
+        workflowName: "Future",
+        version: 1,
+        trigger: { type: "schedule", interval: 30 },
+        state: "waiting",
+        currentStep: null,
+        createdAt: 1,
+        endedAt: null,
+        reason: null
+      }
+      const decoded = yield* decodeUpdate({ cursor: 3, change: { type: "run", run } })
+      assert.strictEqual(
+        decoded.change.type === "run" && decoded.change.run.trigger.type,
+        "unknown"
+      )
+    })
+  )
+
   // Decision 0011: a newer Agent Manager never breaks an older client. These
   // are the calls as they were before they answered with a cursor.
   it.effect("answers a client from before the cursors with what it can still read", () =>
