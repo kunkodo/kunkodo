@@ -1,5 +1,6 @@
 import {
   type AgentEvent,
+  anyJiraSite,
   type ForgeItemRef,
   integrationKeyOfHost,
   type IntegrationKey,
@@ -14,7 +15,13 @@ import { forgeItemName, linkKindLabel } from "./links.ts"
 
 /** A provider's name, or a later one's by its own. */
 export const providerName = (provider: string): string =>
-  provider === "github" ? "GitHub" : provider === "gitea" ? "Gitea" : provider
+  provider === "github"
+    ? "GitHub"
+    : provider === "gitea"
+      ? "Gitea"
+      : provider === "jira"
+        ? "Jira"
+        : provider
 
 /**
  * A host as the engineer typed it: trimmed and in lower case, with a scheme,
@@ -26,14 +33,26 @@ export const normaliseHost = (typed: string): string => {
   return withoutScheme.replace(/\/.*$/, "")
 }
 
+/** What the engineer can choose a host to be, where the host does not say. */
+export type ChosenProvider = "gitea" | "jira"
+
 /**
  * The integration a typed host names, as polling names the one that reads an
  * item there (`integrationKeyOfHost`): github.com, `www.github.com` and
- * `github.com:443` are GitHub at github.com, any other host a Gitea, with a
- * port only when it is not HTTPS's. None when it is not a host.
+ * `github.com:443` are GitHub at github.com, a host under atlassian.net a
+ * Jira site, and any other host what the engineer chose it to be, a Gitea or
+ * a Jira site (evidence-pointers-jira 0013), with a port only when it is not
+ * HTTPS's. None when it is not a host.
  */
-export const typedIntegrationKey = (typed: string): IntegrationKey | undefined =>
-  integrationKeyOfHost(normaliseHost(typed))
+export const typedIntegrationKey = (
+  typed: string,
+  chosen: ChosenProvider = "gitea"
+): IntegrationKey | undefined =>
+  integrationKeyOfHost(normaliseHost(typed), chosen === "jira" ? anyJiraSite : undefined)
+
+/** Whether a typed host is a provider's own, so that the engineer chooses nothing. */
+export const hostDecidesProvider = (typed: string): boolean =>
+  typedIntegrationKey(typed, "gitea")?.provider !== "gitea"
 
 /** A forge item's or link's state in words: open, closed or merged; a later one by its name. */
 export const itemStateLabel = (state: string): string => {
@@ -48,6 +67,12 @@ export const itemStateLabel = (state: string): string => {
       return `State: ${state}`
   }
 }
+
+/**
+ * A Jira issue's state: its status's own name, such as `In Review`, and open
+ * or closed by the status's category (evidence-pointers-jira 0013).
+ */
+export const statusNameLabel = (status: string): string => `Status: ${status}`
 
 /** The combined checks in words; a state a later version adds by its name. */
 export const checksLabel = (checks: string): string => {
@@ -128,7 +153,9 @@ const stateChange = (state: string): string => {
 export const forgeEventTitle = (event: ForgeEvent): string => {
   switch (event.type) {
     case "forge_state_changed":
-      return `${linkKindLabel(event.item.kind)} ${stateChange(event.state).toLowerCase()}`
+      return event.status === undefined
+        ? `${linkKindLabel(event.item.kind)} ${stateChange(event.state).toLowerCase()}`
+        : `${linkKindLabel(event.item.kind)} moved to ${event.status}`
     case "forge_comment_added":
       return "New comment"
     case "forge_commits_pushed":
@@ -157,6 +184,15 @@ const checksPhrase = (checks: string): string => {
 export const forgeChange = (event: ForgeEvent): string => {
   switch (event.type) {
     case "forge_state_changed":
+      // A Jira issue's status changes within a category too: its name says what.
+      if (event.status !== undefined)
+        return `moved to ${event.status}, ${
+          event.state === "open"
+            ? "which is open"
+            : event.state === "closed"
+              ? "which is closed"
+              : `in a state this version does not know (${event.state})`
+        }`
       switch (event.state) {
         case "open":
           return "was reopened"
@@ -178,6 +214,9 @@ export const forgeChange = (event: ForgeEvent): string => {
   }
 }
 
+// The Coordinator's own words for a site catching up (its `Integrations.ts`, 0013).
+const catchingUp = /^Catching up\b/
+
 /** An integration's status in words: polling normally, failing and why, or rate limited until when. */
 export const integrationStatusText = (
   status: IntegrationStatus,
@@ -187,7 +226,14 @@ export const integrationStatusText = (
     case "ok":
       return { text: "Polling normally.", problem: false }
     case "failing":
-      return { text: `Failing: ${status.reason}`, problem: true }
+      // A Jira site reading again, a few a round, issues that failed before
+      // (evidence-pointers-jira 0013): polling goes on, so it is no failure.
+      return catchingUp.test(status.reason)
+        ? {
+            text: /[.!?]$/.test(status.reason) ? status.reason : `${status.reason}.`,
+            problem: false
+          }
+        : { text: `Failing: ${status.reason}`, problem: true }
     case "rate_limited":
       return { text: `Rate limited until ${time(status.until)}.`, problem: true }
     case "unknown":

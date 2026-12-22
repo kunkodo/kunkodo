@@ -7,6 +7,7 @@ import {
   CheckerAgentChanged,
   type CheckerSettings,
   type CheckerSettingsChange,
+  type Integration,
   InvalidConfigOption,
   StoreError
 } from "@kunkodo/protocol"
@@ -14,7 +15,7 @@ import { Redacted } from "effect"
 import { useState } from "react"
 import { expect, fn, mocked, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
-import { claudeOptions, codexOptions, defaults, readyStatus } from "../test/fixtures.ts"
+import { claudeOptions, codexOptions, defaults, now, readyStatus } from "../test/fixtures.ts"
 import { appStory, type AppParameters } from "../test/appStory.tsx"
 import { noSnapshot } from "../test/storyTest.ts"
 import type { IntegrationsSectionProps } from "../components/integrations/IntegrationsSection.tsx"
@@ -1006,5 +1007,260 @@ TokenUnconfirmedWhileReading.test(
     await expect(region.queryByText("No host has a token yet.")).toBeNull()
     await expect(region.getByText("No host had a token at the last read.")).toBeVisible()
     await expect(region.getByText(/Reading the integrations again/)).toBeVisible()
+  }
+)
+
+// Jira sites (evidence-pointers-jira 0013, 0014): a site's email and token,
+// its cloudId when the site does not give it, and how its polling goes.
+
+const jiraSite: Integration = {
+  provider: "jira",
+  host: "acme.atlassian.net",
+  login: "Ana Engineer",
+  status: { type: "ok" },
+  lastPolledAt: now - 45_000,
+  rateLimitRemaining: null
+}
+
+const catchingUpSite: Integration = {
+  provider: "jira",
+  host: "jira.example.com",
+  login: "Ana Engineer",
+  status: {
+    type: "failing",
+    reason:
+      "Catching up: 4 items at jira.example.com that failed before are read again a few each round"
+  },
+  lastPolledAt: now - 90_000,
+  rateLimitRemaining: null
+}
+
+const noneListed: IntegrationsState = {
+  status: "ready",
+  snapshot: { integrations: [], hostsWithoutToken: [] }
+}
+
+/** Types a Jira site's host, email and token, and the cloudId when given, then saves. */
+const typeJiraToken = async (
+  canvas: Pick<ReturnType<typeof within>, "getByRole">,
+  userEvent: {
+    clear: (element: Element) => Promise<void>
+    type: (element: Element, text: string) => Promise<void>
+    click: (element: Element) => Promise<void>
+  },
+  { host = "acme.atlassian.net", cloudId }: { host?: string; cloudId?: string } = {}
+) => {
+  const region = integrationsRegion(canvas)
+  const field = region.getByRole("textbox", { name: "Host" })
+  await userEvent.clear(field)
+  await userEvent.type(field, host)
+  // A host that does not say its provider is chosen to be a Jira site.
+  const choice = region.queryByRole("radio", { name: "A Jira site" })
+  if (choice !== null) await userEvent.click(choice)
+  await userEvent.type(region.getByRole("textbox", { name: "Email" }), "ana@example.com")
+  if (cloudId !== undefined)
+    await userEvent.type(region.getByRole("textbox", { name: "cloudId (optional)" }), cloudId)
+  await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0example")
+  await userEvent.click(region.getByRole("button", { name: "Save token" }))
+}
+
+/**
+ * Jira sites with a token: one polling normally, and one catching up on
+ * issues that failed before, said as polling rather than as a failure.
+ */
+export const JiraSites = meta.story({
+  args: integrationsArgs({
+    state: {
+      status: "ready",
+      snapshot: { integrations: [jiraSite, catchingUpSite], hostsWithoutToken: [] }
+    }
+  }),
+  async play({ canvas }) {
+    const list = await integrationsRegion(canvas).findByRole("list", {
+      name: "Hosts with a token"
+    })
+    list.scrollIntoView({ block: "center" })
+  }
+})
+
+JiraSites.test(
+  "says a site catching up in the Coordinator's words, not as failing",
+  noSnapshot,
+  async ({ canvas }) => {
+    const [site, catching] = within(
+      integrationsRegion(canvas).getByRole("list", { name: "Hosts with a token" })
+    ).getAllByRole("listitem")
+    await expect(site).toHaveTextContent("Jira")
+    await expect(site).toHaveTextContent("as Ana Engineer")
+    await expect(catching).toHaveTextContent(
+      "Catching up: 4 items at jira.example.com that failed before are read again a few each round."
+    )
+    await expect(catching).not.toHaveTextContent("Failing")
+    // Neither the email nor the cloudId is ever listed.
+    await expect(site).not.toHaveTextContent("@")
+  }
+)
+
+/** A site under atlassian.net: Jira's, with the email, the optional cloudId and Jira's help. */
+export const JiraSiteForm = meta.story({
+  args: integrationsArgs({ state: noneListed }),
+  async play({ canvas, userEvent }) {
+    const region = integrationsRegion(canvas)
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "acme.atlassian.net")
+    const email = await region.findByRole("textbox", { name: "Email" })
+    email.scrollIntoView({ block: "center" })
+  }
+})
+
+JiraSiteForm.test(
+  "offers no choice of provider, and asks for Jira's scopes",
+  noSnapshot,
+  async ({ canvas }) => {
+    const region = integrationsRegion(canvas)
+    await expect(region.queryByRole("radio", { name: "A Gitea" })).toBeNull()
+    await expect(region.getByLabelText("API token")).toHaveAccessibleDescription(/read:jira-work/)
+    await expect(region.getByRole("textbox", { name: "Host" })).toHaveAccessibleDescription(
+      /under atlassian.net is Jira's/
+    )
+  }
+)
+
+JiraSiteForm.test(
+  "needs the email, and sends nothing without it",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0example")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await expect(region.getByRole("textbox", { name: "Email" })).toHaveAccessibleDescription(
+      /Enter the email of the token's Atlassian account/
+    )
+    await expect(args.integrations!.onSetToken).not.toHaveBeenCalled()
+  }
+)
+
+/** Another host: the engineer says whether it is a Gitea or a Jira site. */
+export const JiraSiteChosen = meta.story({
+  args: integrationsArgs({ state: noneListed }),
+  async play({ canvas, userEvent }) {
+    const region = integrationsRegion(canvas)
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "jira.example.com")
+    await userEvent.click(region.getByRole("radio", { name: "A Jira site" }))
+    const email = await region.findByRole("textbox", { name: "Email" })
+    email.scrollIntoView({ block: "center" })
+  }
+})
+
+JiraSiteChosen.test(
+  "sends the email and token, no cloudId when none is given, and clears the email once saved",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await typeJiraToken(canvas, userEvent, { host: "jira.example.com" })
+    const region = integrationsRegion(canvas)
+    await region.findByText(/Saved. Kunkodo reads jira.example.com as/)
+    const sent = mocked(args.integrations!.onSetToken).mock.calls[0]![0]
+    await expect(sent.provider).toBe("jira")
+    await expect(sent.host).toBe("jira.example.com")
+    await expect(sent.email).toBe("ana@example.com")
+    await expect("cloudId" in sent).toBe(false)
+    await expect(Redacted.value(sent.token)).toBe("ATATT3xFfGF0example")
+    await expect(region.getByLabelText("API token")).toHaveValue("")
+    await expect(region.getByRole("textbox", { name: "Email" })).toHaveValue("")
+  }
+)
+
+JiraSiteChosen.test(
+  "changing what the host is empties the token typed for the other",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0example")
+    await userEvent.click(region.getByRole("radio", { name: "A Gitea" }))
+    await expect(region.getByLabelText("Token")).toHaveValue("")
+    await expect(region.queryByRole("textbox", { name: "Email" })).toBeNull()
+  }
+)
+
+/**
+ * The site would not give its cloudId: nothing was kept, the cloudId field
+ * asks for it, and the email stays for the next try; the token is pasted
+ * again, as it was never kept.
+ */
+export const JiraCloudIdNeeded = meta.story({
+  args: integrationsArgs({
+    state: noneListed,
+    onSetToken: fn(async () => {
+      throw new IntegrationActionFailed({ outcome: "rejected", problem: "cloud_id_needed" })
+    })
+  }),
+  async play({ canvas, userEvent }) {
+    await typeJiraToken(canvas, userEvent)
+    const region = integrationsRegion(canvas)
+    await region.findByText(/could not read the cloudId of acme.atlassian.net/)
+    region.getByRole("textbox", { name: "cloudId (optional)" }).scrollIntoView({ block: "center" })
+  }
+})
+
+JiraCloudIdNeeded.test(
+  "marks the cloudId field, and sends it with the next save",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    const cloudId = region.getByRole("textbox", { name: "cloudId (optional)" })
+    await expect(cloudId).toHaveAttribute("aria-invalid", "true")
+    await expect(cloudId).toHaveFocus()
+    await expect(region.getByRole("textbox", { name: "Email" })).toHaveValue("ana@example.com")
+    await expect(region.getByLabelText("API token")).toHaveValue("")
+    await userEvent.type(cloudId, "b4d6c1e2-0f3a-4c5d-8e9f-001122334455")
+    await userEvent.type(region.getByLabelText("API token"), "ATATT3xFfGF0example")
+    await userEvent.click(region.getByRole("button", { name: "Save token" }))
+    await waitFor(() => expect(args.integrations!.onSetToken).toHaveBeenCalledTimes(2))
+    const sent = mocked(args.integrations!.onSetToken).mock.calls[1]![0]
+    await expect(sent.cloudId).toBe("b4d6c1e2-0f3a-4c5d-8e9f-001122334455")
+  }
+)
+
+/** The host has a token as another provider already: nothing was kept, and why. */
+export const JiraOtherProvider = meta.story({
+  args: integrationsArgs({
+    onSetToken: fn(async () => {
+      throw new IntegrationActionFailed({ outcome: "rejected", problem: "other_provider" })
+    })
+  }),
+  async play({ canvas, userEvent }) {
+    const region = integrationsRegion(canvas)
+    await typeJiraToken(canvas, userEvent, { host: "git.example.com" })
+    const refusal = await region.findByText(/already has a token as another kind of host/)
+    refusal.scrollIntoView({ block: "center" })
+  }
+})
+
+/** A Jira site's token being checked: no other change for that host until it is answered. */
+export const JiraTokenSaving = meta.story({
+  args: integrationsArgs({
+    state: { status: "ready", snapshot: { integrations: [jiraSite], hostsWithoutToken: [] } },
+    pending: [{ provider: "jira", host: "acme.atlassian.net", type: "set-token" }]
+  }),
+  async play({ canvas }) {
+    await integrationsRegion(canvas).findByText("Saving…")
+  }
+})
+
+JiraTokenSaving.test(
+  "holds a change of the same host as another provider",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const region = integrationsRegion(canvas)
+    const host = region.getByRole("textbox", { name: "Host" })
+    await userEvent.clear(host)
+    await userEvent.type(host, "acme.atlassian.net")
+    await expect(region.getByRole("button", { name: "Checking the token…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 )

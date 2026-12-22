@@ -1,8 +1,24 @@
-import { makeLink } from "@kunkodo/protocol"
+import { makeLink, recogniseLink } from "@kunkodo/protocol"
 import { describe, expect, it } from "vitest"
-import { forgeItemName, linkDraft, linkKindLabel, linksFromDrafts, linkText } from "./links.ts"
+import {
+  detectedKind,
+  forgeItemName,
+  type LinkRecogniser,
+  linkDraft,
+  linkKindLabel,
+  linksFromDrafts,
+  linksWaitingForSites,
+  linkText
+} from "./links.ts"
 
 const ws = "01a28002-0000-7000-8000-000000000005"
+
+// The client's recognition once the sites are listed, with one added, and before.
+const known: LinkRecogniser = (target) => ({
+  type: "known",
+  value: recogniseLink(target, { has: (host) => host === "jira.example.com" })
+})
+const unknown: LinkRecogniser = () => ({ type: "sites-unknown" })
 
 describe("links", () => {
   it("names a forge item by its repository and number or short sha", () => {
@@ -10,6 +26,7 @@ describe("links", () => {
     expect(forgeItemName({ provider: "gitea", repo: "a/b", sha: "0123456789abcdef" })).toBe(
       "a/b@0123456"
     )
+    expect(forgeItemName({ provider: "jira", repo: "OPS", number: 12 })).toBe("OPS-12")
     expect(linkKindLabel("pull-request")).toBe("Pull request")
     expect(linkKindLabel("dataset")).toBe("dataset")
   })
@@ -78,5 +95,21 @@ describe("links", () => {
       const stored = { kind, target: "s3://x" }
       expect(linksFromDrafts([linkDraft(stored)])).toEqual([stored])
     }
+  })
+
+  it("detects a link's kind with the added Jira sites, and waits while they are unknown", () => {
+    const site = "https://jira.example.com/browse/OPS-7"
+    expect(detectedKind(site, known)).toBe("issue")
+    expect(detectedKind(site, unknown)).toBeUndefined()
+    expect(linksFromDrafts([{ target: site, label: "", kind: undefined }], known)).toEqual([
+      { kind: "issue", target: site }
+    ])
+    const drafts = [
+      { target: site, label: "", kind: undefined },
+      { target: site, label: "", kind: "url" },
+      { target: "", label: "", kind: undefined }
+    ]
+    expect(linksWaitingForSites(drafts, unknown)).toEqual([0])
+    expect(linksWaitingForSites(drafts, known)).toEqual([])
   })
 })

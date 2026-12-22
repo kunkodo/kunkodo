@@ -6,7 +6,9 @@ import {
   isKnownLinkKind,
   type LinkDraft,
   linkKindLabel,
-  linkKindOptions
+  linkKindOptions,
+  type LinkRecogniser,
+  withoutAddedSites
 } from "../../lib/links.ts"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
@@ -18,22 +20,32 @@ const detectValue = "detect"
 const kindValue = (kind: string) => `kind:${kind}`
 
 /**
- * A link's kind: detected from its address by default, as the protocol
- * recognises one (a GitHub or Gitea pull request, issue or commit, another
- * web address, or a path), or one the engineer chooses. A kind from a later
+ * A link's kind: detected from its address by default, as the client
+ * recognises one (a GitHub or Gitea pull request, issue or commit, a Jira
+ * issue at atlassian.net or at a site the engineer added, another web
+ * address, or a path), or one the engineer chooses. While what the address
+ * is depends on the Jira sites not read yet, it says it waits for them,
+ * rather than guess (evidence-pointers-jira 0015). A kind from a later
  * version stays offered while the link has it.
  */
 function KindSelect({
   index,
   draft,
+  recognise,
   onChange
 }: {
   readonly index: number
   readonly draft: LinkDraft
+  readonly recognise: LinkRecogniser
   readonly onChange: (kind: string | undefined) => void
 }) {
+  const kind = draft.target.trim() === "" ? undefined : detectedKind(draft.target, recognise)
   const detected =
-    draft.target.trim() === "" ? "Detect" : `Detect: ${linkKindLabel(detectedKind(draft.target))}`
+    draft.target.trim() === ""
+      ? "Detect"
+      : kind === undefined
+        ? "Detect: waiting for Jira sites"
+        : `Detect: ${linkKindLabel(kind)}`
   const kinds = [
     ...linkKindOptions,
     ...(draft.kind === undefined || isKnownLinkKind(draft.kind)
@@ -82,7 +94,8 @@ export function LinkEditor({
   links,
   onChange,
   problems = new Map(),
-  legend = "Links"
+  legend = "Links",
+  recognise = withoutAddedSites
 }: {
   readonly links: ReadonlyArray<LinkDraft>
   readonly onChange: (
@@ -91,6 +104,8 @@ export function LinkEditor({
   /** What is wrong with a row, by its index, in the engineer's words. */
   readonly problems?: ReadonlyMap<number, string>
   readonly legend?: string
+  /** How a kind to detect is recognised: with the Jira sites, once they are listed. */
+  readonly recognise?: LinkRecogniser
 }) {
   const setLink = (index: number, next: Partial<LinkDraft>) =>
     onChange((before) => before.map((link, at) => (at === index ? { ...link, ...next } : link)))
@@ -100,6 +115,11 @@ export function LinkEditor({
       {links.map((link, index) => {
         const problem = problems.get(index)
         const problemId = `link-problem-${index}`
+        const waitId = `link-waiting-${index}`
+        const waiting =
+          link.kind === undefined &&
+          link.target.trim() !== "" &&
+          detectedKind(link.target, recognise) === undefined
         return (
           <div key={index} className="flex flex-col gap-1">
             <div className="flex items-center gap-2">
@@ -109,12 +129,17 @@ export function LinkEditor({
                 maxLength={maxLinkTargetLength}
                 placeholder="https://… or a path"
                 aria-invalid={problem === undefined ? undefined : true}
-                aria-describedby={problem === undefined ? undefined : problemId}
+                aria-describedby={
+                  [problem === undefined ? [] : [problemId], waiting ? [waitId] : []]
+                    .flat()
+                    .join(" ") || undefined
+                }
                 onChange={(event) => setLink(index, { target: event.target.value })}
               />
               <KindSelect
                 index={index}
                 draft={link}
+                recognise={recognise}
                 onChange={(kind) => setLink(index, { kind })}
               />
               <Input
@@ -135,6 +160,12 @@ export function LinkEditor({
                 <X />
               </Button>
             </div>
+            {waiting ? (
+              <p id={waitId} className="text-xs text-muted-foreground">
+                Whether this is a Jira issue at a site you added is known once the Workstream
+                Coordinator lists its Jira sites.
+              </p>
+            ) : null}
             {problem === undefined ? null : (
               <p id={problemId} className="text-xs text-destructive">
                 {problem}

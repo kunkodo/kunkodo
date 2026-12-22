@@ -255,7 +255,13 @@ export const coordinatorStore = (
               : {
                   type: "forge_item",
                   workstreamId: target.workstreamId,
-                  item: forgeItemRefOf(target.url)!
+                  // Read with the Jira sites of its tokens, as the Coordinator reads it.
+                  item: forgeItemRefOf(target.url, {
+                    has: (host) =>
+                      [...integrations.values()].some(
+                        (row) => row.provider === "jira" && row.host === host
+                      )
+                  })!
                 },
             engineer
           )

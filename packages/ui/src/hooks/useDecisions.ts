@@ -1,6 +1,7 @@
 import {
   isDecisionEvent,
   type DecisionEventRow,
+  type StaleEventRow,
   type DecisionWriteState,
   type EntryRow,
   type EventRow
@@ -29,6 +30,19 @@ export const useDecisionEvents = (): ReadonlyArray<DecisionEventRow> => {
   const { events } = useCoordinator()
   const { data } = useLiveQuery(() => events)
   return useMemo(() => ((data ?? []) as readonly EventRow[]).filter(isDecisionEvent), [data])
+}
+
+/** Each checker's `decision_stale` event with its committed delivery, apart from the engineer's. */
+export const useStaleEvents = (): ReadonlyArray<StaleEventRow> => {
+  const { events } = useCoordinator()
+  const { data } = useLiveQuery(() => events)
+  return useMemo(
+    () =>
+      ((data ?? []) as readonly EventRow[]).filter(
+        (row): row is StaleEventRow => row.event.type === "decision_stale"
+      ),
+    [data]
+  )
 }
 
 export const subscriptionsCatchingUp =

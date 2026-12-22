@@ -1,5 +1,5 @@
-import type { ConfigEntry, CoordinatorClient } from "@kunkodo/client"
-import type { SessionSummary, UserMessageId } from "@kunkodo/protocol"
+import type { ConfigEntry, CoordinatorClient, TranscriptEntry } from "@kunkodo/client"
+import type { MessageId, SessionSummary, ToolCallId, UserMessageId } from "@kunkodo/protocol"
 import { Effect, Stream } from "effect"
 import { useState } from "react"
 import { expect, waitFor, within } from "storybook/test"
@@ -8,12 +8,15 @@ import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
-import { permission, question, stamp } from "../test/chatFixtures.ts"
+import { permission, question, stamp, tool } from "../test/chatFixtures.ts"
+import { pointerEntries } from "../test/evidenceFixtures.ts"
 import { fakeChat, type FakeChat } from "../test/fakeClient.ts"
 import { type FakeCoordinatorOptions, loseRequests, workstreamId } from "../test/fakeCoordinator.ts"
 import {
   commitRead,
+  eventId,
   giteaIssueRead,
+  jiraIssueRead,
   merged,
   pullRequestRead,
   sessionSubscriptions,
@@ -1561,5 +1564,268 @@ FollowDecisionNoLongerOffered.test(
     await expect(bar.getByRole("combobox", { name: "Decision" })).toHaveTextContent(
       "Choose a decision"
     )
+  }
+)
+
+// Outside actions in the chat, the checker's stale finding in the bar, the
+// follow form waiting on the Jira sites, and a turn opened from its evidence
+// (evidence-pointers-jira 0002–0004, 0015).
+
+const agentText = (text: string, cursor: number): TranscriptEntry => ({
+  ...stamp(`agent:${cursor}`, cursor),
+  type: "agent_message",
+  messageId: `msg-${cursor}` as MessageId,
+  content: [{ type: "text", text }]
+})
+
+const turnEnd = (cursor: number): TranscriptEntry => ({
+  ...stamp(`end:${cursor}`, cursor),
+  type: "turn_end",
+  stopReason: "end_turn"
+})
+
+/** A session of each agent in the core workstream, with the outside actions they took. */
+const withPointers = (agent: "codex" | "claude"): Partial<AppParameters> => ({
+  path: `/sessions/${agent === "codex" ? sessionId(1) : sessionId(2)}`,
+  client: () => ({
+    projects: [project(1, { name: "kunkodo" })],
+    sessions: [
+      session(1, { title: "Build the store", agent: "codex" }),
+      session(2, { title: "Retry the reads", agent: "claude" })
+    ],
+    coordinator: {
+      workstreams,
+      entries: [...coreEntries, ...pointerEntries],
+      attachments: [
+        { sessionId: sessionId(1), workstreamId: coreWorkstream.id, attachedAt: now },
+        { sessionId: sessionId(2), workstreamId: coreWorkstream.id, attachedAt: now }
+      ],
+      forgeItems: [pullRequestRead, commitRead, jiraIssueRead]
+    }
+  }),
+  chats: () => ({
+    [sessionId(1)]: fakeChat([
+      tool({
+        ...stamp("gh", 1),
+        toolCallId: "call-gh-pr-create" as ToolCallId,
+        title: "gh pr create --fill",
+        rawInput: { command: "gh pr create --fill", cwd: "/projects/kunkodo" },
+        content: [
+          {
+            type: "content",
+            content: { type: "text", text: "https://github.com/kunkodo/kunkodo/pull/12" }
+          }
+        ]
+      }),
+      agentText("Opened the pull request.", 2),
+      turnEnd(3)
+    ]),
+    [sessionId(2)]: fakeChat([
+      tool({
+        ...stamp("push", 1),
+        toolCallId: "call-pointer-51" as ToolCallId,
+        name: "Bash",
+        title: "git push",
+        rawInput: { command: "git push" },
+        content: [{ type: "content", content: { type: "text", text: "main -> main" } }]
+      }),
+      tool({
+        ...stamp("comment", 2),
+        toolCallId: "call-pointer-52" as ToolCallId,
+        name: "mcp__claude_ai_Atlassian__addCommentToJiraIssue",
+        kind: "other",
+        title: "Comment on OPS-42",
+        rawInput: { issueIdOrKey: "OPS-42", commentBody: "Rotated in staging." },
+        content: []
+      }),
+      agentText("Pushed, and told Ops on the issue.", 3),
+      turnEnd(4)
+    ])
+  })
+})
+
+/** Codex opened a pull request: the outside action after the call it was read from. */
+export const OutsideActionInChat = meta.story({
+  ...appStory,
+  parameters: { app: withPointers("codex") },
+  async play({ canvas }) {
+    const card = await canvas.findByRole(
+      "article",
+      { name: "Pull request opened" },
+      { timeout: 5000 }
+    )
+    await within(card).findByText("Keep subscriptions in the Coordinator")
+  }
+})
+
+OutsideActionInChat.test(
+  "names the agent, the item read, and leads to the entry in the log",
+  noSnapshot,
+  async ({ canvas }) => {
+    const card = within(canvas.getByRole("article", { name: "Pull request opened" }))
+    await expect(card.getByText("Codex opened the pull request:")).toBeVisible()
+    await expect(card.getByText("Merged")).toBeVisible()
+    await expect(card.getByRole("link", { name: "In the workstream's log" })).toHaveAttribute(
+      "href",
+      `/workstreams/${coreWorkstream.id}#entry-${entryId(50)}`
+    )
+    // After the tool call it was read from, before the agent's message.
+    const rows = [...canvas.getByRole("list", { name: "Messages and activity" }).children].map(
+      (row) => row.textContent ?? ""
+    )
+    const at = rows.findIndex((text) => text.includes("Codex opened the pull request"))
+    await expect(rows[at - 1]).toContain("gh pr create")
+    await expect(rows[at + 1]).toContain("Opened the pull request.")
+  }
+)
+
+/** Claude pushed a commit and commented on a Jira issue: a card after each call. */
+export const OutsideActionsInChatByClaude = meta.story({
+  ...appStory,
+  parameters: { app: withPointers("claude") },
+  async play({ canvas }) {
+    const card = await canvas.findByRole("article", { name: "Commented" }, { timeout: 5000 })
+    await within(card).findByText("Rotate the webhook signing secret")
+    await canvas.findByRole("article", { name: "Pushed" })
+  }
+})
+
+/**
+ * Opened at a turn from its evidence ("Open in session at turn N"): the
+ * transcript at the turn's first row, which has the keyboard, rather than at
+ * its end.
+ */
+export const OpenedAtTurn = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/sessions/${sessionId(1)}#cursor-40`,
+      client: () => ({
+        projects: [project(1, { name: "kunkodo" })],
+        sessions: [session(1, { title: "Build the store", agent: "codex" })]
+      }),
+      chats: () => ({
+        [sessionId(1)]: fakeChat(
+          Array.from({ length: 30 }, (_, index) => {
+            const cursor = (index + 1) * 4
+            return cursor === 40
+              ? {
+                  ...stamp("turn-3", cursor),
+                  type: "user_message" as const,
+                  messageId: "turn-3" as UserMessageId,
+                  content: [{ type: "text" as const, text: "Derive each decision's status." }]
+                }
+              : agentText(`Step ${cursor} of the work.`, cursor)
+          })
+        )
+      })
+    } satisfies Partial<AppParameters>
+  },
+  async play({ canvas }) {
+    const prompt = await canvas.findByText("Derive each decision's status.", {}, { timeout: 5000 })
+    await waitFor(() => expect(prompt.closest("li")).toHaveFocus())
+  }
+})
+
+/** The checker's finding that a followed decision is stale, not delivered: apart, with Dismiss. */
+export const StaleFindingNotDelivered = meta.story({
+  ...appStory,
+  parameters: {
+    app: following({
+      events: [
+        {
+          id: eventId(40),
+          sessionId: sessionId(1),
+          subscriptionId: subscriptionId(1),
+          event: {
+            type: "decision_stale",
+            workstreamId: coreWorkstream.id,
+            decisionId: entryId(2),
+            author: { type: "agent", name: "Claude" },
+            checkId: entryId(30),
+            turn: { id: sessionId(1), turn: 8 },
+            reason: "Turn 8 stores status in a column."
+          },
+          createdAt: now - 100_000,
+          delivery: { type: "undelivered", at: now - 90_000, reason: "session_closed" }
+        }
+      ]
+    })
+  },
+  async play({ canvas }) {
+    const bar = within(await followingBar(canvas))
+    await bar.findByText(
+      "The checker's finding that “Derive each decision's status from the log” is stale: The agent could not be told. Its session closed."
+    )
+  }
+})
+
+/**
+ * An address at a host that may be a Jira site the engineer added, before
+ * the Coordinator listed its sites: the form says Follow waits for them, and
+ * refuses nothing.
+ */
+export const FollowWaitingForSites = meta.story({
+  ...appStory,
+  parameters: { app: following({ handlers: { ListIntegrations: () => Effect.never } }) },
+  async play({ canvas, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await userEvent.click(bar.getByRole("button", { name: "Follow…" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://jira.example.com/browse/INFRA-7"
+    )
+    await bar.findByText(/Follow waits until then/)
+  }
+})
+
+FollowWaitingForSites.test(
+  "holds Follow and marks nothing wrong",
+  noSnapshot,
+  async ({ canvas }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await expect(bar.getByRole("button", { name: "Follow" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    await expect(bar.getByRole("textbox", { name: "Address" })).not.toHaveAttribute("aria-invalid")
+  }
+)
+
+FollowForm.test(
+  "follows an issue at a Jira site the Coordinator lists",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: following({
+        integrations: [
+          {
+            provider: "jira",
+            host: "jira.example.com",
+            login: "Ana Engineer",
+            status: { type: "ok" },
+            lastPolledAt: null,
+            rateLimitRemaining: null
+          }
+        ]
+      })
+    }
+  },
+  async ({ canvas, loaded, userEvent }) => {
+    const bar = within(canvas.getByRole("group", { name: "Following" }))
+    await userEvent.type(
+      bar.getByRole("textbox", { name: "Address" }),
+      "https://jira.example.com/browse/INFRA-7"
+    )
+    const follow = bar.getByRole("button", { name: "Follow" })
+    await waitFor(() => expect(follow).not.toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(follow)
+    await bar.findByText("1 decision, 1 pull request, 2 issues")
+    const followed = [...loadedApp(loaded).client.coordinator.subscriptions.values()].at(-1)!
+    await expect(followed.target).toMatchObject({
+      type: "forge_item",
+      item: { url: "https://jira.example.com/browse/INFRA-7", forge: { provider: "jira" } }
+    })
   }
 )

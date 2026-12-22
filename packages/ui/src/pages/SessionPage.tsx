@@ -1,4 +1,9 @@
-import type { EntryRow, PendingAction, TranscriptEntry } from "@kunkodo/client"
+import {
+  type EntryRow,
+  type PendingAction,
+  sessionPointers,
+  type TranscriptEntry
+} from "@kunkodo/client"
 import type {
   CreatedSession,
   EntryId,
@@ -11,7 +16,7 @@ import type {
 } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery } from "@tanstack/react-query"
-import { Link, useParams } from "@tanstack/react-router"
+import { Link, useLocation, useParams } from "@tanstack/react-router"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { type AppClient, useApp, useStore } from "../AppContext.tsx"
 import { useAppMemory, useKeyed } from "../AppMemory.tsx"
@@ -19,6 +24,7 @@ import { connectionNoticeId } from "../components/connection/ConnectionNotice.ts
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
+import { transcriptCursorOf } from "../components/workstream/Evidence.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { SessionFollowing } from "../components/workstream/SessionFollowing.tsx"
 import { type Membership, SessionWorkstream } from "../components/workstream/SessionWorkstream.tsx"
@@ -182,6 +188,9 @@ function SessionChat({
   }, [data, position.inFlight])
   const decisionName = useDecisionNames()
   const forgeItem = useForgeItems()
+  const pointers = useSessionPointers(session.id)
+  // "Open in session at turn N" opens the transcript at the turn's first row.
+  const startAt = transcriptCursorOf(useLocation({ select: (location) => location.hash }))
   const transcriptUnavailable = status === "failed" || status === "missing" || status === "stopped"
   const closed = header.closedAt !== undefined
   const activity = activityOf(header)
@@ -338,8 +347,13 @@ function SessionChat({
       }
       transcript={
         <TranscriptView
+          // Another turn asked for opens the transcript afresh at it.
+          key={startAt ?? "end"}
           live={status === "live" && isReady}
           items={items}
+          pointers={pointers}
+          sessionId={session.id}
+          startAt={startAt}
           flowing={flowing}
           transcript={transcript}
           pending={pending}
@@ -404,6 +418,16 @@ function SessionChat({
         </>
       }
     />
+  )
+}
+
+/** The outside actions recorded for the session, from the Coordinator's entries, in log order. */
+const useSessionPointers = (sessionId: SessionSummary["id"]) => {
+  const { client } = useApp()
+  const { data } = useLiveQuery(() => client.coordinator.entries)
+  return useMemo(
+    () => sessionPointers(sessionId, (data as ReadonlyArray<EntryRow> | undefined) ?? []),
+    [data, sessionId]
   )
 }
 

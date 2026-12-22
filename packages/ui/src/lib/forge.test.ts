@@ -4,6 +4,7 @@ import {
   checksLabel,
   forgeChange,
   forgeEventTitle,
+  hostDecidesProvider,
   integrationStatusText,
   itemStateLabel,
   typedIntegrationKey,
@@ -35,6 +36,58 @@ describe("forge", () => {
     })
     expect(typedIntegrationKey("git.example.test:99999")).toBeUndefined()
     expect(typedIntegrationKey("")).toBeUndefined()
+  })
+
+  it("reads a site under atlassian.net as Jira's, and another host as chosen", () => {
+    expect(typedIntegrationKey("https://acme.atlassian.net/browse/OPS-1")).toEqual({
+      provider: "jira",
+      host: "acme.atlassian.net"
+    })
+    expect(typedIntegrationKey("jira.example.com", "jira")).toEqual({
+      provider: "jira",
+      host: "jira.example.com"
+    })
+    // github.com stays GitHub's whatever is chosen.
+    expect(typedIntegrationKey("github.com", "jira")).toEqual({
+      provider: "github",
+      host: "github.com"
+    })
+    expect(hostDecidesProvider("acme.atlassian.net")).toBe(true)
+    expect(hostDecidesProvider("github.com")).toBe(true)
+    expect(hostDecidesProvider("jira.example.com")).toBe(false)
+  })
+
+  it("says a Jira status change by the status's name and its state", () => {
+    const issue = forgeItemRefOf("https://acme.atlassian.net/browse/OPS-4")!
+    const event = {
+      type: "forge_state_changed",
+      workstreamId,
+      item: issue,
+      author: { provider: "jira", login: "Ana", trust: "vouched" },
+      state: "open",
+      status: "In Review"
+    } as const
+    expect(forgeEventTitle(event)).toBe("Issue moved to In Review")
+    expect(forgeChange(event)).toBe("moved to In Review, which is open")
+    expect(forgeChange({ ...event, state: "closed", status: "Done" })).toBe(
+      "moved to Done, which is closed"
+    )
+  })
+
+  it("says a site catching up as polling, not as a failure", () => {
+    expect(
+      integrationStatusText(
+        {
+          type: "failing",
+          reason:
+            "Catching up: 4 items at acme.atlassian.net that failed before are read again a few each round"
+        },
+        at
+      )
+    ).toEqual({
+      text: "Catching up: 4 items at acme.atlassian.net that failed before are read again a few each round.",
+      problem: false
+    })
   })
 
   it("never shows a trust level it does not know as trusted", () => {

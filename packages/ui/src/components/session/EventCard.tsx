@@ -6,6 +6,7 @@ import {
   CircleCheck,
   GitCommitHorizontal,
   GitMerge,
+  History,
   type LucideIcon,
   MessageSquare,
   MessageSquareWarning,
@@ -73,6 +74,7 @@ function ForgeEventCard({
   const title = forgeEventTitle(event)
   const metadata = forgeItem?.(event.item.url)
   const warns = trustWarns(trustText(event.author.trust).tone)
+  const forge = event.author.provider === "jira" ? "Jira" : "the forge"
   const Icon = forgeIcons[event.type] ?? MessageSquare
   return (
     <article
@@ -93,7 +95,7 @@ function ForgeEventCard({
       {event.type === "forge_comment_added" ? (
         <div className="flex flex-col gap-0.5">
           <p className="text-xs font-medium text-muted-foreground">
-            {warns ? "Their comment, from someone the forge does not vouch for" : "Their comment"}
+            {warns ? `Their comment, from someone ${forge} does not vouch for` : "Their comment"}
             {event.commentUrl === undefined ? null : (
               <>
                 {" · "}
@@ -116,17 +118,75 @@ function ForgeEventCard({
 }
 
 /**
+ * A checker found that a later turn upended an approved decision, which is
+ * now stale (evidence-pointers-jira 0003): which checker, which turn of which
+ * session, the decision, and the checker's reason. Not the engineer's word:
+ * the engineer reviews the decision in the inbox.
+ */
+function StaleEventCard({
+  event,
+  heading,
+  decisionName,
+  sessionId
+}: {
+  readonly event: Extract<AgentEvent, { type: "decision_stale" }>
+  readonly heading: (text: string) => ReactNode
+  readonly decisionName: ((id: EntryId) => string | undefined) | undefined
+  readonly sessionId: string | undefined
+}) {
+  const own = event.turn.id === sessionId
+  return (
+    <article
+      aria-label="Decision stale"
+      className="flex flex-col gap-1.5 rounded-lg border border-l-4 border-l-amber-500/60 px-3 py-2"
+    >
+      {heading("Decision stale")}
+      <p className="flex flex-wrap items-baseline gap-x-1 text-sm">
+        <History aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />
+        <span>
+          {event.author.name}, checking turn {event.turn.turn} of{" "}
+          {own ? (
+            "this session"
+          ) : (
+            <Link
+              to="/sessions/$sessionId"
+              params={{ sessionId: event.turn.id }}
+              className={linkClass}
+            >
+              another session
+            </Link>
+          )}
+          , found that it upended{" "}
+          <DecisionLink
+            workstreamId={event.workstreamId}
+            decisionId={event.decisionId}
+            name={decisionName?.(event.decisionId)}
+          />
+          , which was approved.
+        </span>
+      </p>
+      <div className="flex flex-col gap-0.5">
+        <p className="text-xs font-medium text-muted-foreground">The checker's reason</p>
+        <Markdown text={event.reason} />
+      </div>
+    </article>
+  )
+}
+
+/**
  * An event the agent was handed (decision-review 0006, 0014), shown as what
  * happened rather than as the engineer's message: who disputed or superseded
  * which decision, a link to it in its workstream's log, and the reason or the
- * new choice; or what changed at a forge, and who changed it, with their
+ * new choice; a checker's finding that a turn upended an approved decision;
+ * or what changed at a forge or a Jira site, and who changed it, with their
  * trust. An event of a kind this version does not know says so.
  */
 export function EventCard({
   event,
   label,
   decisionName,
-  forgeItem
+  forgeItem,
+  sessionId
 }: {
   readonly event: AgentEvent
   /** Where the prompt stands, such as waiting for its turn. */
@@ -135,6 +195,8 @@ export function EventCard({
   readonly decisionName?: ((id: EntryId) => string | undefined) | undefined
   /** What the Coordinator last read of a forge item, where the page has it. */
   readonly forgeItem?: ForgeItemLookup | undefined
+  /** The session whose chat shows it, to say a turn of its own as this session's. */
+  readonly sessionId?: string | undefined
 }) {
   const heading = (text: string) => (
     <p className="text-xs font-medium text-muted-foreground">
@@ -143,6 +205,15 @@ export function EventCard({
   )
   if (isForgeEvent(event))
     return <ForgeEventCard event={event} heading={heading} forgeItem={forgeItem} />
+  if (event.type === "decision_stale")
+    return (
+      <StaleEventCard
+        event={event}
+        heading={heading}
+        decisionName={decisionName}
+        sessionId={sessionId}
+      />
+    )
   if (event.type !== "decision_disputed" && event.type !== "decision_superseded")
     return (
       <div className="rounded-lg border border-dashed px-3 py-2">

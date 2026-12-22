@@ -75,6 +75,10 @@ export const entryKindLabel = (body: Entry["body"]): string => {
           : "Review"
     case "check":
       return "Check"
+    case "evidence":
+      return "Evidence"
+    case "pointer":
+      return "Outside action"
     default:
       return "Entry"
   }

@@ -1,13 +1,23 @@
-import type { CheckBody, DecisionState, Entry, EntryId } from "@kunkodo/protocol"
+import type { CheckBody, DecisionState, Entry, EntryId, SessionId } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import type { ReactNode } from "react"
-import { checkResultLabel, decisionName, reasonText } from "../../lib/decisionReview.ts"
+import {
+  checkResultLabel,
+  decisionName,
+  reasonText,
+  staleVerdictLabel
+} from "../../lib/decisionReview.ts"
 import { statusLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
 
 /** How a place points at an entry: in the log, or from another page to the log. */
 export type EntryRefRender = (id: EntryId, children: ReactNode) => ReactNode
+
+/** How a place names a session: by its title where the page knows it, as a link to it. */
+export type SessionRefRender = (id: SessionId) => ReactNode
+
+const someSession: SessionRefRender = () => "a session"
 
 export function Badge({
   className,
@@ -41,29 +51,46 @@ export const needsReviewStyle = "border-amber-500/50 text-amber-800 dark:text-am
 /**
  * Why a decision waits for the engineer, one line per open reason (0010):
  * the agent's own flag, a check that could not corroborate it, with the
- * check's words, or an agent superseding a decision the engineer approved.
+ * check's words, an agent superseding a decision the engineer approved, or a
+ * later turn that upended it, by its session and turn, with the checker's
+ * words (evidence-pointers-jira 0003).
  */
 export function ReviewReasons({
   decisionId,
   state,
   find,
-  entryRef
+  entryRef,
+  sessionRef = someSession
 }: {
   readonly decisionId: EntryId
   readonly state: DecisionState
   readonly find: (id: EntryId) => Entry | undefined
   readonly entryRef: EntryRefRender
+  readonly sessionRef?: SessionRefRender
 }) {
   if (state.reviewReasons.length === 0) return null
   return (
     <ul aria-label="Why it needs review" className="flex flex-col gap-0.5 text-xs">
       {state.reviewReasons.map((reason, index) => {
-        const { text, source, detail } = reasonText(reason, decisionId, find)
+        const { text, source, detail, upendedBy } = reasonText(reason, decisionId, find)
         return (
           <li key={index} className="text-amber-800 dark:text-amber-400">
-            {text}
+            {upendedBy === undefined ? (
+              text
+            ) : (
+              <>
+                The checker found that turn {upendedBy.turn} of {sessionRef(upendedBy.id)} upended
+                it.
+              </>
+            )}
             {source === undefined ? null : (
-              <> {entryRef(source.id, reason.type === "check" ? "See the check" : source.name)}</>
+              <>
+                {" "}
+                {entryRef(
+                  source.id,
+                  reason.type === "check" || reason.type === "stale" ? "See the check" : source.name
+                )}
+              </>
             )}
             {detail === undefined ? null : (
               <span className="block text-muted-foreground">“{detail}”</span>
@@ -75,6 +102,13 @@ export function ReviewReasons({
   )
 }
 
+const verdictStyle = (verdict: string) =>
+  verdict === "holds"
+    ? "border-emerald-600/40 text-emerald-800 dark:text-emerald-400"
+    : verdict === "upended"
+      ? needsReviewStyle
+      : "border-border text-muted-foreground"
+
 const resultStyle = (result: string) =>
   result === "corroborated"
     ? "border-emerald-600/40 text-emerald-800 dark:text-emerald-400"
@@ -84,8 +118,9 @@ const resultStyle = (result: string) =>
 
 /**
  * A checker's review of an agent's turn (0008): its result for each decision it was
- * given, with its reason and a way to the decision, and what it found that no
- * decision declares.
+ * given, with its reason and a way to the decision; its verdict on each approved
+ * decision whose files the turn changed, upended or still holding
+ * (evidence-pointers-jira 0003); and what it found that no decision declares.
  */
 export function CheckResults({
   body,
@@ -115,7 +150,9 @@ export function CheckResults({
         </p>
       ) : null}
       {body.results.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No decisions to check.</p>
+        (body.stale?.length ?? 0) > 0 ? null : (
+          <p className="text-sm text-muted-foreground">No decisions to check.</p>
+        )
       ) : (
         <ul aria-label="Results" className="flex flex-col gap-1.5">
           {body.results.map(({ decisionId, result, reason }) => (
@@ -128,6 +165,24 @@ export function CheckResults({
             </li>
           ))}
         </ul>
+      )}
+      {body.stale === undefined || body.stale.length === 0 ? null : (
+        <div className="flex flex-col gap-1">
+          <h4 className="text-xs font-medium text-muted-foreground">
+            Approved decisions whose files the turn changed
+          </h4>
+          <ul aria-label="Verdicts on approved decisions" className="flex flex-col gap-1.5">
+            {body.stale.map(({ decisionId, verdict, reason }) => (
+              <li key={decisionId} className="flex flex-col gap-0.5 text-sm">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <Badge className={verdictStyle(verdict)}>{staleVerdictLabel(verdict)}</Badge>
+                  {entryRef(decisionId, decisionName(find(decisionId)))}
+                </span>
+                <span className="text-xs text-muted-foreground">{reason}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {body.undeclared.trim() === "" ? null : (
         <div className="flex flex-col gap-0.5">

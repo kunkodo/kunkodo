@@ -1,5 +1,17 @@
-import type { EntryRow, ForgeItemRow, IntegrationsState } from "@kunkodo/client"
-import { integrationKeyOf, isForgeLinkKind, isWebAddress, type Link } from "@kunkodo/protocol"
+import {
+  type EntryRow,
+  type ForgeItemRow,
+  forgeItemUrlForLink,
+  type IntegrationsState
+} from "@kunkodo/client"
+import {
+  anyJiraSite,
+  type IntegrationKey,
+  integrationKeyOfHost,
+  isForgeLinkKind,
+  isWebAddress,
+  type Link
+} from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { Link as RouterLink } from "@tanstack/react-router"
 import { cn } from "cn"
@@ -92,9 +104,27 @@ function EntryLink({ link }: { readonly link: Link }) {
 }
 
 /**
+ * The integration that reads a stored link's item, by the provider recorded
+ * with it: a Jira issue at an added site is Jira's whatever this page knows
+ * of the sites (evidence-pointers-jira 0015).
+ */
+const integrationOfLink = (link: Link): IntegrationKey | undefined => {
+  const url = forgeItemUrlForLink(link)
+  if (url === undefined || link.forge === undefined) return undefined
+  const key = integrationKeyOfHost(
+    new URL(url).host,
+    link.forge.provider === "jira" ? anyJiraSite : undefined
+  )
+  return key === undefined
+    ? undefined
+    : ({ ...key, provider: link.forge.provider } as IntegrationKey)
+}
+
+/**
  * A forge item: its title and state once the Coordinator read them, with its
- * checks; with nothing read yet, as any web link, and, when its host has no
- * token, that it needs one in Settings (events-integrations 0011).
+ * checks, or a Jira issue's status; with nothing read yet, as any web link,
+ * and, when its host has no token, that it needs one in Settings
+ * (events-integrations 0011).
  */
 function ForgeLink({
   link,
@@ -108,7 +138,7 @@ function ForgeLink({
   const shown = linkText(link)
   const title = metadata?.title?.trim() || undefined
   const name = shown.detail ?? shown.text
-  const key = integrationKeyOf(link.target)
+  const key = integrationOfLink(link)
   const tokenless = metadata === undefined && needsToken(integrations, key) === true
   return (
     <>
@@ -147,7 +177,13 @@ function LinkItem({
   readonly integrations: IntegrationsState
 }) {
   if (isForgeLinkKind(link.kind) && link.forge !== undefined)
-    return <ForgeLink link={link} metadata={forgeItem(link.target)} integrations={integrations} />
+    return (
+      <ForgeLink
+        link={link}
+        metadata={forgeItem(forgeItemUrlForLink(link) ?? link.target)}
+        integrations={integrations}
+      />
+    )
   switch (link.kind) {
     case "workstream":
       return <WorkstreamLink link={link} />
@@ -183,7 +219,10 @@ export function LinkList({
   const forgeItem = useForgeItems()
   // The integrations are read only for an item with nothing read of it yet.
   const unread = links.some(
-    (link) => isForgeLinkKind(link.kind) && link.forge !== undefined && !forgeItem(link.target)
+    (link) =>
+      isForgeLinkKind(link.kind) &&
+      link.forge !== undefined &&
+      !forgeItem(forgeItemUrlForLink(link) ?? link.target)
   )
   const integrations = useIntegrations(unread)
   if (links.length === 0) return null

@@ -1,3 +1,4 @@
+import type { JiraSiteRecognition } from "@kunkodo/client"
 import {
   type Entry,
   type ForgeItem,
@@ -6,6 +7,7 @@ import {
   knownLinkKinds,
   type Link,
   makeLink,
+  type RecognisedLink,
   recogniseLink
 } from "@kunkodo/protocol"
 
@@ -36,10 +38,15 @@ export const linkKindOptions = knownLinkKinds.map((kind) => ({
   label: kindLabels[kind]
 }))
 
-/** A forge item as a forge names it: `owner/repo#12`, or `owner/repo@abc1234` for a commit. */
-export const forgeItemName = ({ repo, number, sha }: ForgeItem): string =>
+/**
+ * A forge item as its provider names it: `owner/repo#12`, `owner/repo@abc1234`
+ * for a commit, and a Jira issue by its key, `OPS-12`.
+ */
+export const forgeItemName = ({ provider, repo, number, sha }: ForgeItem): string =>
   number !== undefined
-    ? `${repo}#${number}`
+    ? provider === "jira"
+      ? `${repo}-${number}`
+      : `${repo}#${number}`
     : sha !== undefined
       ? `${repo}@${sha.slice(0, 7)}`
       : repo
@@ -65,6 +72,10 @@ export const entryName = (entry: Entry): string | undefined => {
       return `A review (${body.verdict})`
     case "check":
       return `A check of turn ${body.checkedTurn.turn}`
+    case "evidence":
+      return `The evidence of turn ${body.turn.turn}`
+    case "pointer":
+      return `An outside action in turn ${body.turn.turn}`
     case "unknown":
       return undefined
   }
@@ -129,17 +140,67 @@ export const linkDraft = ({ target, label, kind }: Link): LinkDraft => ({
   kind: recogniseLink(target).kind === kind ? undefined : kind
 })
 
-/** What recognising the target would make of it, for the editor to show. */
-export const detectedKind = (target: string): KnownLinkKind => recogniseLink(target.trim()).kind
+/**
+ * How a link's target is recognised: as the client does, with the Jira sites
+ * the engineer added once the Coordinator listed them, and `sites-unknown`
+ * while what the address is depends on a list not read yet
+ * (evidence-pointers-jira 0015).
+ */
+export type LinkRecogniser = (target: string) => JiraSiteRecognition<RecognisedLink>
 
-/** The links the editor saves: empty rows dropped, the rest trimmed and their kinds resolved. */
-export const linksFromDrafts = (drafts: ReadonlyArray<LinkDraft>): ReadonlyArray<Link> =>
+/** Recognition with no added Jira site: `*.atlassian.net` alone, as the protocol knows. */
+export const withoutAddedSites: LinkRecogniser = (target) => ({
+  type: "known",
+  value: recogniseLink(target)
+})
+
+/**
+ * What recognising the target would make of it, for the editor to show; none
+ * while it waits for the Jira sites.
+ */
+export const detectedKind = (
+  target: string,
+  recognise: LinkRecogniser = withoutAddedSites
+): KnownLinkKind | undefined => {
+  const found = recognise(target.trim())
+  return found.type === "known" ? found.value.kind : undefined
+}
+
+/**
+ * The rows, by index, whose kind is to be detected and waits for the Jira
+ * sites: what they are is not known until the Coordinator lists the sites.
+ */
+export const linksWaitingForSites = (
+  drafts: ReadonlyArray<LinkDraft>,
+  recognise: LinkRecogniser
+): ReadonlyArray<number> =>
+  drafts.flatMap((draft, row) =>
+    draft.kind === undefined &&
+    draft.target.trim() !== "" &&
+    recognise(draft.target.trim()).type === "sites-unknown"
+      ? [row]
+      : []
+  )
+
+/**
+ * The links the editor saves: empty rows dropped, the rest trimmed and their
+ * kinds resolved, a kind to detect by `recognise`, so that an issue at an
+ * added Jira site is sent as an issue. A row still waiting for the sites is
+ * resolved as the protocol would; the forms wait until none is.
+ */
+export const linksFromDrafts = (
+  drafts: ReadonlyArray<LinkDraft>,
+  recognise: LinkRecogniser = withoutAddedSites
+): ReadonlyArray<Link> =>
   drafts
     .filter((draft) => draft.target.trim() !== "")
-    .map(({ target, label, kind }) =>
-      makeLink({
-        target: target.trim(),
+    .map(({ target, label, kind }) => {
+      const trimmed = target.trim()
+      const found = kind === undefined ? recognise(trimmed) : undefined
+      const resolved = kind ?? (found?.type === "known" ? found.value.kind : undefined)
+      return makeLink({
+        target: trimmed,
         ...(label.trim() === "" ? {} : { label: label.trim() }),
-        ...(kind === undefined ? {} : { kind })
+        ...(resolved === undefined ? {} : { kind: resolved })
       })
-    )
+    })

@@ -87,6 +87,7 @@ describe("review reasons", () => {
     expect(reasonText({ type: "stale", checkId: entryId(9) }, entryId(2), find)).toEqual({
       text: "The checker found that a later turn upended it.",
       source: { id: entryId(9), name: "the check" },
+      upendedBy: { id: sessionId(1), turn: 1 },
       detail: "Polling went to webhooks."
     })
   })

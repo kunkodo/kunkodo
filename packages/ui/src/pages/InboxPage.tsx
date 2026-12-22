@@ -146,7 +146,9 @@ function SessionRequests({ items }: { readonly items: ReadonlyArray<SessionInbox
 }
 
 /**
- * One checked or open interval of a session's decisions awaiting review. Each decision is selected unless the
+ * One checked or open interval of a session's decisions awaiting review, or
+ * the approved decisions a session's turn upended, as the checker found
+ * (evidence-pointers-jira 0015), under that turn. Each decision is selected unless the
  * engineer unticks it; one review covers the selection. A decision whose
  * review is under way is left out of the next until it is answered.
  */
@@ -184,7 +186,12 @@ function DecisionItem({
     unavailable ?? (selected.length === 0 ? "Select at least one decision." : undefined) ?? waiting
   const heading = `${id}-heading`
   const title =
-    item.type === "unchecked" ? "Decisions awaiting a check" : `Checked turn ${item.turn}`
+    item.type === "unchecked"
+      ? "Decisions awaiting a check"
+      : item.type === "stale"
+        ? `Upended by turn ${item.turn}`
+        : `Checked turn ${item.turn}`
+  const sessionRef = (sessionId: string) => <SessionName sessionId={sessionId} list={list} />
   return (
     <article aria-labelledby={heading} className="flex flex-col gap-3 rounded-lg border p-3">
       <header className="flex flex-col gap-0.5">
@@ -192,9 +199,19 @@ function DecisionItem({
           {title}
         </h3>
         <p className="flex flex-wrap gap-x-1 text-xs text-muted-foreground">
-          <span>From</span>
-          <SessionName sessionId={item.sessionId} list={list} />
-          <span>in</span>
+          {item.type === "stale" ? (
+            <span>
+              The checker found that turn {item.turn} of{" "}
+              <SessionName sessionId={item.sessionId} list={list} /> upended decisions you had
+              approved, in
+            </span>
+          ) : (
+            <>
+              <span>From</span>
+              <SessionName sessionId={item.sessionId} list={list} />
+              <span>in</span>
+            </>
+          )}
           <Link
             to="/workstreams/$workstreamId"
             params={{ workstreamId: item.workstreamId }}
@@ -207,7 +224,7 @@ function DecisionItem({
       {item.type === "checked"
         ? item.reports.map((report) => <Markdown key={report.id} text={report.body.text} />)
         : null}
-      {item.type === "checked"
+      {item.type === "checked" || item.type === "stale"
         ? item.checks.map((check) => (
             <div key={check.id} className="flex flex-col gap-1 rounded-md bg-muted/50 px-3 py-2">
               <h4 className="text-xs font-medium">
@@ -251,14 +268,24 @@ function DecisionItem({
               <span className="text-xs">{entryRef(entry.id, "In the log")}</span>
             </div>
             <div className="flex flex-col gap-1 pl-5.5">
-              <ReviewReasons decisionId={entry.id} state={state} find={find} entryRef={entryRef} />
+              <ReviewReasons
+                decisionId={entry.id}
+                state={state}
+                find={find}
+                entryRef={entryRef}
+                sessionRef={sessionRef}
+              />
               <WriteStatus write={latest} unavailable={unavailable} />
             </div>
           </div>
         ))}
       </fieldset>
       <ReviewForm
-        label={`Review the decisions from ${sessionName(item.sessionId, list)} through turn ${item.turn}`}
+        label={
+          item.type === "stale"
+            ? `Review the decisions turn ${item.turn} of ${sessionName(item.sessionId, list)} upended`
+            : `Review the decisions from ${sessionName(item.sessionId, list)} through turn ${item.turn}`
+        }
         comment={draft.comment}
         onComment={draft.setComment}
         offer={offer}

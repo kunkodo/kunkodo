@@ -11,6 +11,7 @@ import { type FormEvent, useEffect, useId, useState } from "react"
 import type { SetDraft } from "../../AppMemory.tsx"
 import { useDraft } from "../../AppMemory.tsx"
 import { useDecisionWrites, useTellAgentOffer } from "../../hooks/useDecisions.ts"
+import { useLinkRecogniser, waitingForSites } from "../../hooks/useForge.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import {
   authorities,
@@ -26,6 +27,7 @@ import {
   isInvalid,
   isPending
 } from "../../lib/decisionReview.ts"
+import { linksWaitingForSites } from "../../lib/links.ts"
 import { authorityLabel } from "../../lib/workstreams.ts"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
@@ -81,6 +83,7 @@ export function DecisionSection({
 }: FormContext & { readonly workstreamId: WorkstreamId }) {
   const coordinator = useCoordinator()
   const writes = useDecisionWrites()
+  const recognise = useLinkRecogniser()
   const [draft, setDraft] = useDraft<DecisionDraft | undefined>(
     decisionDraftKey(workstreamId),
     undefined
@@ -109,7 +112,7 @@ export function DecisionSection({
   const save = (now: DecisionDraft, offered: boolean) => {
     if (blocked !== undefined) return
     const key = crypto.randomUUID()
-    const { input, fields } = decisionInput(now)
+    const { input, fields } = decisionInput(now, recognise)
     setProblems([])
     setSavedEarlier(false)
     setSubmitted({ key, draft: now })
@@ -204,7 +207,10 @@ function DecisionForm({
     return entry === undefined ? [] : [entry]
   })
   const { offer, waiting } = useTellAgentOffer(superseded)
-  const saveBlocked = blocked ?? waiting
+  const recognise = useLinkRecogniser()
+  // Said on the page, not only on Save: it passes once the sites are read.
+  const sitesWait = waitingForSites(linksWaitingForSites(draft.links, recognise))
+  const saveBlocked = blocked ?? waiting ?? sitesWait
   const of = (field: string) => problems.filter((problem) => problem.field === field)
   const linkProblems = new Map(
     of("links").flatMap((problem) =>
@@ -400,6 +406,7 @@ function DecisionForm({
           )
         }
         problems={linkProblems}
+        recognise={recognise}
       />
       <FieldProblems id={`${id}-problems`} problems={otherProblems} />
       <WriteStatus write={write} unavailable={unavailable} />
@@ -419,6 +426,11 @@ function DecisionForm({
         >
           {sending ? "Writing…" : "Write decision"}
         </Button>
+        {sitesWait === undefined ? null : (
+          <p role="status" className="self-center text-xs text-muted-foreground">
+            {sitesWait}
+          </p>
+        )}
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>

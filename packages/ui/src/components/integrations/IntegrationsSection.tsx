@@ -1,10 +1,12 @@
 import type { IntegrationAction, IntegrationsState } from "@kunkodo/client"
-import type { Integration, IntegrationKey } from "@kunkodo/protocol"
-import { Redacted } from "effect"
+import { type Integration, type IntegrationKey, JiraCloudId, JiraEmail } from "@kunkodo/protocol"
+import { Redacted, Schema } from "effect"
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { isTagged } from "../../lib/errors.ts"
 import {
+  type ChosenProvider,
+  hostDecidesProvider,
   integrationStatusText,
   normaliseHost,
   providerName,
@@ -14,15 +16,21 @@ import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 
-/** A token as the section sends it: once, redacted, and never kept. */
+/**
+ * A token as the section sends it: once, redacted, and never kept; for a Jira
+ * site, with its account's email, and the site's cloudId only where the
+ * engineer gave one (evidence-pointers-jira 0013).
+ */
 export interface TokenInput extends IntegrationKey {
   readonly token: Redacted.Redacted<string>
+  readonly email?: string
+  readonly cloudId?: string
 }
 
 export interface IntegrationsSectionProps {
   /** The integrations as the Coordinator last answered, and whether a read is under way. */
   readonly state: IntegrationsState
-  /** The token changes under way, one per host at most. */
+  /** The token changes under way, one per host at most, whatever its provider. */
   readonly pending: ReadonlyArray<IntegrationAction>
   /** Sends a token; resolves with the integration the Coordinator keeps. */
   readonly onSetToken: (input: TokenInput) => Promise<{ readonly integration: Integration }>
@@ -36,10 +44,13 @@ export interface IntegrationsSectionProps {
 const hostKey = ({ provider, host }: { readonly provider: string; readonly host: string }) =>
   JSON.stringify([provider, host])
 
+const isEmail = Schema.is(JiraEmail)
+const isCloudId = Schema.is(JiraCloudId)
+
 const time = (timestamp: number) =>
   new Date(timestamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 
-/** How the latest token change for a host ended, in words. */
+/** How the latest token change for a host ended, in words: one per host, whatever its provider. */
 interface Outcome {
   readonly host: string
   readonly kind: "done" | "failed" | "unconfirmed"
@@ -50,7 +61,15 @@ const problemText = (problem: unknown, key: IntegrationKey): string => {
   const name = key.provider === "github" ? "GitHub" : key.host
   switch (problem) {
     case "refused":
-      return `${name} did not accept the token. Check that it is current and has the access below.`
+      return key.provider === "jira"
+        ? `${name} did not accept the token with that email. Check that the email is the token's account's, and that the token is current and has the scopes below.`
+        : `${name} did not accept the token. Check that it is current and has the access below.`
+    case "cloud_id_needed":
+      return `Kunkodo could not read the cloudId of ${key.host}, so the token was not checked or kept. Give the site's cloudId below, paste the token again, and save.`
+    case "other_provider":
+      return `${key.host} already has a token as another kind of host. Remove that token first to read it as ${
+        key.provider === "jira" ? "a Jira site" : `a ${providerName(key.provider)}`
+      }. Nothing was kept.`
     case "unreachable":
       return `${name} could not be reached, so the token was not checked or kept.`
     case "unexpected":
@@ -165,8 +184,16 @@ function OutcomeLine({ outcome }: { readonly outcome: Outcome | undefined }) {
   )
 }
 
-/** What to make at each forge (events-integrations 0011). */
+/** What to make at each forge (events-integrations 0011) and at a Jira site (0014). */
 function TokenHelp({ id, provider }: { readonly id: string; readonly provider: string }) {
+  if (provider === "jira")
+    return (
+      <p id={id} className="text-xs text-muted-foreground">
+        Make a scoped API token for your Atlassian account, at id.atlassian.com under Security, with
+        the scopes <code>read:jira-work</code> and <code>read:jira-user</code>, for this site.
+        Kunkodo never writes to Jira.
+      </p>
+    )
   return provider === "github" ? (
     <p id={id} className="text-xs text-muted-foreground">
       Make a fine-grained personal access token with read-only access to Contents, Issues, Pull
@@ -183,7 +210,7 @@ function TokenHelp({ id, provider }: { readonly id: string; readonly provider: s
 }
 
 interface FieldProblem {
-  readonly field: "host" | "token"
+  readonly field: "host" | "token" | "email" | "cloudId"
   readonly message: string
 }
 
@@ -191,10 +218,14 @@ interface FieldProblem {
  * Integrations (events-integrations 0004, 0010, 0011): each host with a
  * token, the account it reads as, how its polling goes, when it last polled
  * and what is left of its rate limit; the hosts whose items wait for a token;
- * and adding a token, whose provider the host gives (github.com is GitHub,
- * any other host a Gitea). The token is read from its field when it is sent,
- * the field is cleared, and nothing keeps it: a reply that never came says it
- * is not known whether it was kept, and the list is read again.
+ * and adding a token, whose provider the host gives (github.com is GitHub, a
+ * host under atlassian.net a Jira site) or the engineer chooses for any other
+ * host (a Gitea or a Jira site, evidence-pointers-jira 0013). The token is
+ * read from its field when it is sent, the field is cleared, and nothing
+ * keeps it: a reply that never came says it is not known whether it was
+ * kept, and the list is read again. A Jira site's email goes with its token,
+ * and is cleared once it is saved; its cloudId is sent only when given. One
+ * change at a time for a host, whatever its provider.
  */
 export function IntegrationsSection({
   state,
@@ -206,28 +237,44 @@ export function IntegrationsSection({
 }: IntegrationsSectionProps) {
   const id = useId()
   const [host, setHost] = useDraft("integrations:host", "github.com")
+  const [chosen, setChosen] = useDraft<ChosenProvider | undefined>(
+    "integrations:provider",
+    undefined
+  )
+  const [cloudId, setCloudId] = useDraft("integrations:cloud-id", "")
   const [outcomes, setOutcomes] = useDraft<Readonly<Record<string, Outcome>>>(
     "integrations:outcomes",
     {}
   )
   const [problems, setProblems] = useState<ReadonlyArray<FieldProblem>>([])
   const token = useRef<HTMLInputElement>(null)
+  // The account's email, as uncontrolled as the token: it goes with the
+  // token, and is cleared once it is saved.
+  const email = useRef<HTMLInputElement>(null)
+  const cloudIdField = useRef<HTMLInputElement>(null)
   // The latest change sent for each host: an earlier one's reply says nothing.
   const latest = useRef(new Map<string, string>())
   const typedHost = normaliseHost(host)
-  // The integration polling would name for it: one spelling of each host.
-  const typedKey = typedIntegrationKey(host)
-  const provider = typedKey?.provider ?? "gitea"
   const { snapshot, status } = state
-  const pendingFor = (key: { readonly provider: string; readonly host: string }) =>
-    pending.find((action) => hostKey(action) === hostKey(key))
+  // A host the host itself does not name a provider for is what the engineer
+  // chooses, else what it is listed as already, else a Gitea.
+  const listedAs = snapshot?.integrations.find((row) => row.host === typedHost)?.provider
+  const choice: ChosenProvider = chosen ?? (listedAs === "jira" ? "jira" : "gitea")
+  const choosing = typedHost !== "" && !hostDecidesProvider(host)
+  // The integration polling would name for it: one spelling of each host.
+  const typedKey = typedIntegrationKey(host, choice)
+  const provider = typedKey?.provider ?? choice
+  const jira = provider === "jira"
+  // One change at a time for a host, whatever the provider (0015).
+  const pendingFor = (key: { readonly host: string }) =>
+    pending.find((action) => action.host === key.host)
 
   const settle = async (
     key: IntegrationKey,
     removing: boolean,
     send: () => Promise<{ readonly integration?: Integration }>
   ) => {
-    const slot = hostKey(key)
+    const slot = key.host
     const call = crypto.randomUUID()
     latest.current.set(slot, call)
     const record = (outcome: Omit<Outcome, "host">) => {
@@ -246,8 +293,23 @@ export function IntegrationsSection({
           ? `The token for ${key.host} was removed.`
           : `Saved. Kunkodo reads ${key.host} as ${answer.integration?.login ?? "the token's account"}.`
       })
+      // Kept by the Coordinator, never shown again: the email goes, and the cloudId with it.
+      if (!removing && key.provider === "jira" && latest.current.get(slot) === call) {
+        if (email.current) email.current.value = ""
+        setCloudId("")
+      }
     } catch (cause) {
       record(failureOutcome(cause, key, removing))
+      // A cloudId Jira's site would not give is asked for where it is typed.
+      if (isTagged(cause) && cause["problem"] === "cloud_id_needed") {
+        setProblems([
+          {
+            field: "cloudId",
+            message: `Give the cloudId of ${key.host}: Kunkodo could not read it from the site.`
+          }
+        ])
+        cloudIdField.current?.focus()
+      }
     }
   }
 
@@ -268,22 +330,48 @@ export function IntegrationsSection({
     if (value === "") found.push({ field: "token", message: "Paste the token." })
     else if (/\s/.test(value))
       found.push({ field: "token", message: "A token has no spaces in it. Paste it again." })
+    const typedEmail = email.current?.value.trim() ?? ""
+    const typedCloudId = cloudId.trim()
+    if (typedKey?.provider === "jira") {
+      if (typedEmail === "")
+        found.push({ field: "email", message: "Enter the email of the token's Atlassian account." })
+      else if (!isEmail(typedEmail))
+        found.push({ field: "email", message: "That is not an email address." })
+      if (typedCloudId !== "" && !isCloudId(typedCloudId))
+        found.push({
+          field: "cloudId",
+          message:
+            "A cloudId has only letters, digits and hyphens, such as the one tenant_info gives."
+        })
+    }
     setProblems(found)
     if (found.length > 0) return
     const key = typedKey
     if (key === undefined || pendingFor(key) !== undefined) return
     // Read once and cleared: the token lives only in the call.
     if (field) field.value = ""
-    void settle(key, false, () => onSetToken({ ...key, token: Redacted.make(value) }))
+    // Only what this host takes, and a cloudId only where one was given.
+    const input: TokenInput =
+      key.provider === "jira"
+        ? {
+            ...key,
+            token: Redacted.make(value),
+            email: typedEmail,
+            ...(typedCloudId === "" ? {} : { cloudId: typedCloudId })
+          }
+        : { ...key, token: Redacted.make(value) }
+    void settle(key, false, () => onSetToken(input))
   }
 
   const problem = (field: FieldProblem["field"]) =>
     problems.find((candidate) => candidate.field === field)
   const hostProblem = problem("host")
   const tokenProblem = problem("token")
+  const emailProblem = problem("email")
+  const cloudIdProblem = problem("cloudId")
   const adding = typedKey === undefined ? undefined : pendingFor(typedKey)
   const integrations = snapshot?.integrations ?? []
-  const listed = new Set(integrations.map(hostKey))
+  const listed = new Set(integrations.map((row) => row.host))
   // An outcome for a host no longer listed, such as a token not kept.
   const loose = Object.entries(outcomes).filter(([slot]) => !listed.has(slot))
 
@@ -298,8 +386,8 @@ export function IntegrationsSection({
         </h2>
         <p className="text-xs text-muted-foreground">
           The Workstream Coordinator reads the pull requests, issues and commits that sessions
-          follow or decisions link to, with a read-only token for each host. It keeps the token and
-          never shows it again.
+          follow or decisions link to, and Jira issues, with a read-only token for each host or Jira
+          site. It keeps the token, and a Jira site's email, and never shows them again.
         </p>
       </div>
       {snapshot === undefined ? (
@@ -359,7 +447,7 @@ export function IntegrationsSection({
                   key={hostKey(integration)}
                   integration={integration}
                   pending={pendingFor(integration)}
-                  outcome={outcomes[hostKey(integration)]}
+                  outcome={outcomes[integration.host]}
                   unavailable={unavailable}
                   onRemove={() => {
                     const key = {
@@ -394,6 +482,8 @@ export function IntegrationsSection({
                       aria-label={`Add a token for ${waiting.host}`}
                       onClick={() => {
                         setHost(waiting.host)
+                        if (waiting.provider === "jira") setChosen("jira")
+                        else if (waiting.provider === "gitea") setChosen("gitea")
                         // A token typed for another host is never sent to this one.
                         if (token.current) token.current.value = ""
                         setProblems([])
@@ -414,6 +504,7 @@ export function IntegrationsSection({
       ))}
       <form
         onSubmit={submit}
+        noValidate
         aria-label="Add a token"
         className="flex flex-col gap-2 border-t pt-3"
       >
@@ -427,8 +518,10 @@ export function IntegrationsSection({
             value={host}
             onChange={(event) => {
               setHost(event.target.value)
-              // A token typed for another host is never sent to this one.
+              // A token typed for another host is never sent to this one, and
+              // what this host is starts from what it is listed as.
               if (token.current) token.current.value = ""
+              setChosen(undefined)
             }}
             aria-invalid={hostProblem !== undefined || undefined}
             aria-describedby={`${id}-provider${hostProblem === undefined ? "" : ` ${id}-host-problem`}`}
@@ -439,7 +532,13 @@ export function IntegrationsSection({
           <p id={`${id}-provider`} className="text-xs text-muted-foreground">
             {provider === "github"
               ? "GitHub: github.com is GitHub."
-              : "A Gitea: any host but github.com is read as a Gitea."}
+              : choosing
+                ? jira
+                  ? "A Jira Cloud site at its own address: its issues are read as Jira's."
+                  : "A Gitea: its pull requests, issues and commits are read as a Gitea's."
+                : jira
+                  ? "A Jira Cloud site: a host under atlassian.net is Jira's."
+                  : "Enter a host: github.com is GitHub, a host under atlassian.net a Jira site, and you choose for any other."}
           </p>
           {hostProblem === undefined ? null : (
             <p id={`${id}-host-problem`} className="text-xs text-destructive">
@@ -447,9 +546,85 @@ export function IntegrationsSection({
             </p>
           )}
         </div>
+        {choosing ? (
+          <fieldset className="flex flex-col gap-1">
+            <legend className="mb-1 text-xs font-medium">What {typedHost} is</legend>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+              {(["gitea", "jira"] as const).map((option) => (
+                <label key={option} className="flex items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name={`${id}-provider-choice`}
+                    checked={choice === option}
+                    onChange={() => {
+                      setChosen(option)
+                      // A token typed for one kind of host is never sent as another's.
+                      if (token.current) token.current.value = ""
+                      setProblems([])
+                    }}
+                    className="size-3.5 accent-primary"
+                  />
+                  {option === "jira" ? "A Jira site" : "A Gitea"}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+        {jira ? (
+          <>
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-email`} className="text-xs font-medium">
+                Email
+              </label>
+              <Input
+                id={`${id}-email`}
+                ref={email}
+                type="email"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={emailProblem !== undefined || undefined}
+                aria-describedby={`${id}-email-help${emailProblem === undefined ? "" : ` ${id}-email-problem`}`}
+                className="max-w-sm"
+              />
+              <p id={`${id}-email-help`} className="text-xs text-muted-foreground">
+                The email of the Atlassian account the token is for: Jira takes the two together.
+              </p>
+              {emailProblem === undefined ? null : (
+                <p id={`${id}-email-problem`} className="text-xs text-destructive">
+                  {emailProblem.message}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-cloud-id`} className="text-xs font-medium">
+                cloudId (optional)
+              </label>
+              <Input
+                id={`${id}-cloud-id`}
+                ref={cloudIdField}
+                value={cloudId}
+                onChange={(event) => setCloudId(event.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={cloudIdProblem !== undefined || undefined}
+                aria-describedby={`${id}-cloud-id-help${cloudIdProblem === undefined ? "" : ` ${id}-cloud-id-problem`}`}
+                className="max-w-sm font-mono"
+              />
+              <p id={`${id}-cloud-id-help`} className="text-xs text-muted-foreground">
+                Kunkodo reads it from the site. Give it only if the site does not say it: it is the
+                id in <code>https://{typedHost || "your-site"}/_edge/tenant_info</code>.
+              </p>
+              {cloudIdProblem === undefined ? null : (
+                <p id={`${id}-cloud-id-problem`} className="text-xs text-destructive">
+                  {cloudIdProblem.message}
+                </p>
+              )}
+            </div>
+          </>
+        ) : null}
         <div className="flex flex-col gap-1">
           <label htmlFor={`${id}-token`} className="text-xs font-medium">
-            Token
+            {jira ? "API token" : "Token"}
           </label>
           <Input
             id={`${id}-token`}

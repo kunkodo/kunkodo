@@ -7,10 +7,12 @@ import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, holdReplies, loseRequests } from "../test/fakeCoordinator.ts"
 import { now, project, session } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
+import { staleCheck } from "../test/evidenceFixtures.ts"
 import {
   checkedEntries,
   checkerSession,
   coreAttachments,
+  coreEntries,
   entryId,
   workstreams
 } from "../test/workstreamFixtures.ts"
@@ -756,5 +758,82 @@ SessionNotListedYet.test(
     lateAnswer!.resolve(asSession({ title: "An older title" }))
     await expect(item.getByRole("link", { name: "Build the store" })).toBeVisible()
     await expect(item.queryByText("An older title")).toBeNull()
+  }
+)
+
+// A stale item (evidence-pointers-jira 0003, 0015): approved decisions a
+// turn upended, as a checker found, under that turn.
+
+const staleChecker = session(21, {
+  title: "Check of turn 8",
+  agent: "claude",
+  closedAt: now - 120_000,
+  checker: { turn: 8, reportingSessionId: reporting.id, workstreamId: workstreams[0]!.id }
+})
+
+/** The core log, where decision 3 is approved, and Claude's check of turn 8 that upended it. */
+const staleAt = () =>
+  at({ entries: [...coreEntries, staleCheck] }, { sessions: [...sessions, staleChecker] })
+
+const staleItem = async (canvas: Canvas) => {
+  const items = await canvas.findByRole("region", { name: "Decisions to review" })
+  return within(await within(items).findByRole("article", { name: "Upended by turn 8" }))
+}
+
+/**
+ * Approved decisions a turn upended, under the session and turn that did it:
+ * the checker's verdict and reason, each decision stale with why, and the
+ * same review as any other item.
+ */
+export const StaleItem = meta.story({
+  ...appStory,
+  parameters: { app: staleAt() },
+  async play({ canvas }) {
+    await heading(canvas)
+    const item = await staleItem(canvas)
+    await item.findByRole("list", { name: "Verdicts on approved decisions" })
+  }
+})
+
+StaleItem.test(
+  "says the turn and session that upended it, the verdict, and the stale status",
+  noSnapshot,
+  async ({ canvas }) => {
+    const item = await staleItem(canvas)
+    await expect(
+      item.getByText(/The checker found that turn 8 of/, { selector: "span" })
+    ).toHaveTextContent(
+      "The checker found that turn 8 of Build the store upended decisions you had approved, in"
+    )
+    await expect(item.getByText("Upended")).toBeVisible()
+    await expect(item.getByText("Stale")).toBeVisible()
+    const reasons = within(item.getByRole("list", { name: "Why it needs review" }))
+    await expect(reasons.getByRole("link", { name: "See the check" })).toBeVisible()
+    await expect(item.getByRole("checkbox", { name: "Keep millisecond timestamps" })).toBeChecked()
+  }
+)
+
+StaleItem.test(
+  "counts in the sidebar as one item, and leaves once approved again",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const region = within(canvas.getByRole("region", { name: "Decisions to review" }))
+    const count = region.getAllByRole("article").length
+    const sidebar = within(canvas.getByRole("navigation", { name: "Pages" }))
+    await expect(sidebar.getByRole("link", { name: /Inbox/ })).toHaveTextContent(
+      `${count} ${count === 1 ? "item" : "items"}`
+    )
+    const item = await staleItem(canvas)
+    await userEvent.click(item.getByRole("button", { name: "Approve 1" }))
+    await waitFor(() =>
+      expect(region.queryByRole("article", { name: "Upended by turn 8" })).toBeNull()
+    )
+    const written = [...loadedApp(loaded).client.coordinator.entries.values()].findLast(
+      (row) => row.body.type === "review"
+    )
+    await expect(written?.body).toMatchObject({ verdict: "approve", targets: [entryId(3)] })
+    await expect(sidebar.getByRole("link", { name: /Inbox/ })).toHaveTextContent(
+      `${count - 1} ${count - 1 === 1 ? "item" : "items"}`
+    )
   }
 )

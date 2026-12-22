@@ -1,5 +1,12 @@
-import type { EntryRow } from "@kunkodo/client"
-import type { DecisionState, Entry, EntryId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
+import type { DecisionEvidence, EntryRow } from "@kunkodo/client"
+import type {
+  DecisionState,
+  Entry,
+  EntryId,
+  SessionId,
+  SessionSummary,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { cn } from "cn"
 import { MoreHorizontal } from "lucide-react"
@@ -7,6 +14,7 @@ import { type ReactNode, useRef, useState } from "react"
 import { useDecisionWrites, useReviewDraft, useTellAgentOffer } from "../../hooks/useDecisions.ts"
 import { decisionName, latestReview, reviewPending } from "../../lib/decisionReview.ts"
 import { sessionTitle } from "../../lib/sessions.ts"
+import { pointerActionTitle } from "../../lib/pointers.ts"
 import { authorityLabel, entryKindLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
 import { Button, buttonVariants } from "../ui/button.tsx"
@@ -22,11 +30,14 @@ import {
   type EntryRefRender,
   needsReviewStyle,
   ReviewReasons,
+  type SessionRefRender,
   StatusBadge
 } from "./DecisionParts.tsx"
+import { EvidenceDetails, type EvidenceTurnTarget } from "./Evidence.tsx"
 import { LinkList } from "./LinkList.tsx"
+import { PointerAction } from "./Pointer.tsx"
 import { ReviewForm } from "./ReviewForm.tsx"
-import { DecisionEventStatus, WriteStatus } from "./WriteStatus.tsx"
+import { DecisionEventStatus, StaleEventStatus, WriteStatus } from "./WriteStatus.tsx"
 
 const firstLine = (text: string, limit = 80) => {
   const line = text.split("\n", 1)[0]!.trim()
@@ -37,6 +48,8 @@ export interface EntryLogProps {
   /** In log order. */
   readonly entries: ReadonlyArray<EntryRow>
   readonly decisions: ReadonlyMap<EntryId, DecisionState>
+  /** Each decision's evidence, from the entry that lists it (`workstreamHistory`). */
+  readonly evidence?: ReadonlyMap<EntryId, DecisionEvidence> | undefined
   /** The Agent Manager's sessions, to name the session an entry was written in. */
   readonly sessions: ReadonlyArray<SessionSummary>
   readonly workstreamId: WorkstreamId
@@ -69,6 +82,35 @@ function EntryRef({ id, children }: { readonly id: string; readonly children: Re
 }
 
 const entryRef: EntryRefRender = (id, children) => <EntryRef id={id}>{children}</EntryRef>
+
+/** A session by its title, to its page, where this machine has it. */
+const sessionRefIn =
+  (sessions: ReadonlyArray<SessionSummary>): SessionRefRender =>
+  (id) => {
+    const known = sessions.find((candidate) => candidate.id === id)
+    return known === undefined ? (
+      <span title={id}>a session not on this machine</span>
+    ) : (
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId: id }}
+        className="underline underline-offset-2 hover:text-foreground"
+      >
+        {sessionTitle(known)}
+      </Link>
+    )
+  }
+
+/** The turn of an evidence entry to open, where this machine has its session. */
+const evidenceTarget = (
+  evidence: DecisionEvidence,
+  sessions: ReadonlyArray<SessionSummary>
+): EvidenceTurnTarget | undefined => {
+  const { id: sessionId, turn } = evidence.turn
+  return sessions.some((session) => session.id === sessionId)
+    ? { sessionId: sessionId as SessionId, turn, fromCursor: evidence.span.fromCursor }
+    : undefined
+}
 
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
@@ -187,6 +229,8 @@ function DecisionBody({
   body,
   state,
   byId,
+  evidence,
+  sessions,
   controls,
   unavailable
 }: {
@@ -195,6 +239,8 @@ function DecisionBody({
   readonly body: Extract<Entry["body"], { type: "decision" }>
   readonly state: DecisionState | undefined
   readonly byId: ReadonlyMap<string, Entry>
+  readonly evidence: DecisionEvidence | undefined
+  readonly sessions: ReadonlyArray<SessionSummary>
   readonly controls: ReactNode
 }) {
   return (
@@ -218,6 +264,7 @@ function DecisionBody({
           state={state}
           find={(id) => byId.get(id)}
           entryRef={entryRef}
+          sessionRef={sessionRefIn(sessions)}
         />
       ) : null}
       {state !== undefined && state.supersededBy.length > 0 ? (
@@ -252,19 +299,40 @@ function DecisionBody({
         </p>
       )}
       <LinkList links={body.links} label={`Links of the decision ${firstLine(body.choice, 40)}`} />
+      {evidence === undefined ? null : (
+        <EvidenceDetails evidence={evidence} target={evidenceTarget(evidence, sessions)} />
+      )}
       {state === undefined || state.status === "superseded" ? null : controls}
       {/* Whether its agent was told stays, whether or not it can be reviewed now. */}
       <DecisionEventStatus decisionId={entry.id} unavailable={unavailable} />
+      <StaleEventStatus decisionId={entry.id} unavailable={unavailable} />
     </div>
   )
 }
 
+function DecisionRefs({
+  ids,
+  byId
+}: {
+  readonly ids: ReadonlyArray<EntryId>
+  readonly byId: ReadonlyMap<string, Entry>
+}) {
+  return ids.map((id, index) => (
+    <span key={id}>
+      {index === 0 ? "" : ", "}
+      <EntryRef id={id}>{decisionName(byId.get(id))}</EntryRef>
+    </span>
+  ))
+}
+
 function EntryBody({
   entry,
-  byId
+  byId,
+  sessions
 }: {
   readonly entry: Entry
   readonly byId: ReadonlyMap<string, Entry>
+  readonly sessions: ReadonlyArray<SessionSummary>
 }) {
   const { body } = entry
   switch (body.type) {
@@ -288,6 +356,37 @@ function EntryBody({
       )
     case "check":
       return <CheckResults body={body} find={(id) => byId.get(id)} entryRef={entryRef} />
+    case "evidence": {
+      const { commits, files, cut, tests, span, turn } = body
+      const evidence = { entryId: entry.id, commits, files, cut, tests, span, turn, late: false }
+      return (
+        <div className="flex flex-col gap-1.5">
+          <p className="text-xs text-muted-foreground">
+            {body.decisions.length === 0 ? null : (
+              <>
+                For <DecisionRefs ids={body.decisions} byId={byId} />.{" "}
+              </>
+            )}
+            {body.lateDecisions.length === 0 ? null : (
+              <>
+                For <DecisionRefs ids={body.lateDecisions} byId={byId} />, written after its own
+                turn was captured.
+              </>
+            )}
+          </p>
+          <EvidenceDetails evidence={evidence} target={evidenceTarget(evidence, sessions)} />
+        </div>
+      )
+    }
+    case "pointer":
+      return (
+        <div className="flex flex-col gap-1">
+          <PointerAction body={body} author={entry.author.name} />
+          <p className="text-xs text-muted-foreground">
+            In turn {body.turn.turn} of {sessionRefIn(sessions)(body.turn.id)}.
+          </p>
+        </div>
+      )
     default:
       return (
         <p className="text-sm text-muted-foreground">
@@ -342,12 +441,16 @@ function Written({
  * and the session and turn it was written in, a link to that session where
  * the Agent Manager has it. Each decision shows its derived status (decision
  * 0011), what supersedes it, whether and why it still needs review (0010),
- * its review, and Supersede in its menu. A check shows its result for each
- * decision and what no decision declares.
+ * its review, and Supersede in its menu, and what the turn that wrote it
+ * did (evidence-pointers-jira 0002). A check shows its result for each
+ * decision, its verdict on each approved decision the turn touched, and what
+ * no decision declares. An outside action an agent took is an entry of its
+ * own, with the item it took it on (0004).
  */
 export function EntryLog({
   entries,
   decisions,
+  evidence,
   sessions,
   workstreamId,
   onSupersede,
@@ -371,7 +474,9 @@ export function EntryLog({
             >
               <header className="flex flex-col gap-0.5">
                 <h3 id={heading} className="text-sm font-medium">
-                  {entryKindLabel(entry.body)}
+                  {entry.body.type === "pointer"
+                    ? pointerActionTitle(entry.body.action)
+                    : entryKindLabel(entry.body)}
                 </h3>
                 <Written entry={entry} sessions={sessions} />
               </header>
@@ -381,6 +486,8 @@ export function EntryLog({
                   body={entry.body}
                   state={state}
                   byId={byId}
+                  evidence={evidence?.get(entry.id)}
+                  sessions={sessions}
                   unavailable={unavailable}
                   controls={
                     <ReviewControls
@@ -392,7 +499,7 @@ export function EntryLog({
                   }
                 />
               ) : (
-                <EntryBody entry={entry} byId={byId} />
+                <EntryBody entry={entry} byId={byId} sessions={sessions} />
               )}
             </article>
           </li>

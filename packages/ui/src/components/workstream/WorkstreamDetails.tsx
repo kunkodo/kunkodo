@@ -9,7 +9,14 @@ import {
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
 import { type ActionOutcome, useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
-import { type LinkDraft, linkDraft, linksFromDrafts } from "../../lib/links.ts"
+import {
+  type LinkDraft,
+  linkDraft,
+  type LinkRecogniser,
+  linksFromDrafts,
+  linksWaitingForSites
+} from "../../lib/links.ts"
+import { useLinkRecogniser, waitingForSites } from "../../hooks/useForge.ts"
 import { stageLabel } from "../../lib/workstreams.ts"
 import { Markdown } from "../session/Markdown.tsx"
 import { Button } from "../ui/button.tsx"
@@ -64,10 +71,13 @@ const draftOf = (workstream: Workstream): Draft => ({
  * any other field stays. A field saved and not changed since is no longer
  * edited (`afterSaved`).
  */
-const fieldsOf = ({ touched, title, brief, links }: Draft): EditFields => ({
+const fieldsOf = (
+  { touched, title, brief, links }: Draft,
+  recognise: LinkRecogniser
+): EditFields => ({
   ...(touched.has("title") ? { title: title.trim() } : {}),
   ...(touched.has("brief") ? { brief } : {}),
-  ...(touched.has("links") ? { links: linksFromDrafts(links) } : {})
+  ...(touched.has("links") ? { links: linksFromDrafts(links, recognise) } : {})
 })
 
 const fields: ReadonlyArray<Field> = ["title", "brief", "links"]
@@ -105,7 +115,9 @@ function Editor({
   onChange,
   onSave,
   onCancel,
-  blocked
+  blocked,
+  sitesWait,
+  recognise
 }: {
   readonly draft: Draft
   readonly onChange: (update: (before: Draft) => Draft) => void
@@ -113,6 +125,9 @@ function Editor({
   readonly onCancel: () => void
   /** Why Save waits; what is typed stays, and can still be changed. */
   readonly blocked: string | undefined
+  /** Why Save waits for the Jira sites, which the page says. */
+  readonly sitesWait: string | undefined
+  readonly recognise: LinkRecogniser
 }) {
   const id = useId()
   const { title, brief, links } = draft
@@ -158,7 +173,7 @@ function Editor({
           className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         />
       </div>
-      <LinkEditor links={links} onChange={setLinks} />
+      <LinkEditor links={links} onChange={setLinks} recognise={recognise} />
       <div className="flex gap-2">
         <Button
           type="submit"
@@ -172,6 +187,11 @@ function Editor({
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
+        {sitesWait === undefined ? null : (
+          <p role="status" className="self-center text-xs text-muted-foreground">
+            {sitesWait}
+          </p>
+        )}
       </div>
     </form>
   )
@@ -221,6 +241,11 @@ export function WorkstreamDetails({
   // The editor's Save also waits for its own save to be answered.
   const saveUnavailable =
     editUnavailable ?? (edit.sending ? "Saving the workstream details…" : undefined)
+  const recognise = useLinkRecogniser()
+  const sitesWait =
+    draft === undefined || !draft.touched.has("links")
+      ? undefined
+      : waitingForSites(linksWaitingForSites(draft.links, recognise))
   const stageUnavailable =
     unavailable ?? (edit.sending ? "Saving the workstream details…" : undefined)
   const shownStage =
@@ -334,10 +359,12 @@ export function WorkstreamDetails({
             onChange={(update) =>
               setDraft((before) => (before === undefined ? before : update(before)))
             }
-            blocked={saveUnavailable}
+            blocked={saveUnavailable ?? sitesWait}
+            sitesWait={sitesWait}
+            recognise={recognise}
             onCancel={close}
             onSave={(now) => {
-              const edited = fieldsOf(now)
+              const edited = fieldsOf(now, recognise)
               if (Object.keys(edited).length === 0) return close()
               setSavedEarlier(false)
               const idempotencyKey = crypto.randomUUID()

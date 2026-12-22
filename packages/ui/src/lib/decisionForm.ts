@@ -1,7 +1,7 @@
 import type { WriteDecisionInput } from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import type { DecisionFields } from "./decisionReview.ts"
-import { type LinkDraft, linksFromDrafts } from "./links.ts"
+import { type LinkDraft, type LinkRecogniser, linksFromDrafts } from "./links.ts"
 
 /** The authorities an engineer's decision can be made on, in the form's order. */
 export const authorities = ["own-call", "instructed", "externally-informed"] as const
@@ -48,7 +48,8 @@ export const withSupersede = (draft: DecisionDraft | undefined, id: EntryId): De
  * sent the form's row it came from, to word a problem with it.
  */
 export const decisionInput = (
-  draft: DecisionDraft
+  draft: DecisionDraft,
+  recognise?: LinkRecogniser
 ): {
   readonly input: Omit<WriteDecisionInput, "workstreamId" | "idempotencyKey">
   readonly fields: DecisionFields
@@ -66,7 +67,7 @@ export const decisionInput = (
       // The client sends it only with an externally informed authority.
       ...(draft.authority === "externally-informed" && sourceTrust !== "" ? { sourceTrust } : {}),
       supersedes: [...draft.supersedes],
-      links: [...linksFromDrafts(draft.links)],
+      links: [...linksFromDrafts(draft.links, recognise)],
       tellAgent: draft.supersedes.length > 0 && draft.tellAgent
     },
     fields: { choice, rationale, sourceTrust, linkRows }

@@ -3,6 +3,7 @@ import type {
   DecisionReviewReason,
   Entry,
   EntryId,
+  EntrySession,
   Subscription,
   EventDelivery
 } from "@kunkodo/protocol"
@@ -30,6 +31,8 @@ export interface ReasonText {
   readonly source?: { readonly id: EntryId; readonly name: string }
   /** A check's own words on the decision. */
   readonly detail?: string
+  /** The turn the checker found upended an approved decision. */
+  readonly upendedBy?: EntrySession
 }
 
 /** Why a decision needs review, as the inbox and the workstream page say it (0010). */
@@ -74,11 +77,16 @@ export const reasonText = (
       return {
         text: "The checker found that a later turn upended it.",
         source: { id: reason.checkId, name: "the check" },
+        ...(check?.body.type === "check" ? { upendedBy: check.body.checkedTurn } : {}),
         ...(verdict === undefined ? {} : { detail: verdict.reason })
       }
     }
   }
 }
+
+/** A checker's stale verdict in words (0008); one this version does not know, by its name. */
+export const staleVerdictLabel = (verdict: string): string =>
+  verdict === "upended" ? "Upended" : verdict === "holds" ? "Still holds" : `Verdict: ${verdict}`
 
 /** A check's result for one decision, in words; one this version does not know, by its name. */
 export const checkResultLabel = (result: string): string =>
