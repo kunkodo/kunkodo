@@ -13,10 +13,11 @@ import {
   ReviewConflict,
   SessionNotAttached,
   SubscriptionNotFound,
+  WorkflowNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import { EventId, SessionId, SubscriptionId, WorkflowId, WorkstreamId } from "./Ids.ts"
 import {
   ForgeTokenInput,
   ForgeTokenRejected,
@@ -26,6 +27,7 @@ import {
 } from "./Integration.ts"
 import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
+import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import {
   Attachment,
   Entry,
@@ -34,6 +36,7 @@ import {
   CoordinatorIdempotencyKey,
   Markdown,
   PersonEntryInput,
+  WorkflowVersionNumber,
   Workstream,
   WorkstreamTitle
 } from "./Workstream.ts"
@@ -120,7 +123,8 @@ const WorkstreamRpcs = RpcGroup.make(
   // records a `decision_disputed` or `decision_superseded` event in the same
   // transaction, for each live subscriber of each decision it disputes or
   // supersedes (events-integrations 0003). Without it, or for any other
-  // entry, no event is recorded.
+  // entry, no session's event is recorded. An enabled workflow that follows
+  // the workstream has its event either way (workflows 0009).
   Rpc.make("WriteEntry", {
     payload: {
       workstreamId: WorkstreamId,
@@ -192,7 +196,9 @@ const SubscriptionRpcs = RpcGroup.make(
       StoreError
     ])
   }),
-  // Ends any session's subscription. One ended already answers as it is.
+  // Ends any session's subscription. One ended already answers as it is. An
+  // enabled workflow's ends with the workflow, not here
+  // (`SubscriptionNotFound`).
   Rpc.make("Unsubscribe", {
     payload: { subscriptionId: SubscriptionId, idempotencyKey: CoordinatorIdempotencyKey },
     success: Schema.Struct({ subscription: Subscription, ...Logged }),
@@ -239,6 +245,22 @@ const IntegrationRpcs = RpcGroup.make(
   })
 )
 
+// The library of workflows (workflows 0002), which agents write: every
+// version is in the log too, as a `workflow_version` change.
+const WorkflowRpcs = RpcGroup.make(
+  Rpc.make("ListWorkflows", {
+    payload: {},
+    success: Schema.Struct({ workflows: Schema.Array(Workflow) }),
+    error: StoreError
+  }),
+  // The latest version unless one is named.
+  Rpc.make("GetWorkflow", {
+    payload: { workflowId: WorkflowId, version: Schema.optionalKey(WorkflowVersionNumber) },
+    success: Schema.Struct({ workflow: Workflow, version: WorkflowVersion }),
+    error: Schema.Union([WorkflowNotFound, StoreError])
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -255,12 +277,14 @@ const ChangeRpcs = RpcGroup.make(
 /**
  * Client ↔ Workstream Coordinator (decision 0021): workstreams, their
  * entries, the sessions in them, what they follow and the events recorded for
- * them, the integrations with forges, and the log of changes.
+ * them, the integrations with forges, the library of workflows, and the log
+ * of changes.
  */
 export const ClientCoordinatorRpcs = HealthRpcs.merge(
   WorkstreamRpcs,
   SessionRpcs,
   SubscriptionRpcs,
   IntegrationRpcs,
+  WorkflowRpcs,
   ChangeRpcs
 )

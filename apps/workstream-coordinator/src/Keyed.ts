@@ -1,4 +1,9 @@
-import { IdempotencyKeyReused, type IdempotencyKey, type SessionId } from "@kunkodo/protocol"
+import {
+  type EnablementId,
+  IdempotencyKeyReused,
+  type IdempotencyKey,
+  type SessionId
+} from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import type { ChangeFeed } from "./ChangeFeed.ts"
@@ -6,16 +11,25 @@ import { ownTransaction } from "./ChangeLog.ts"
 
 /**
  * Where an idempotency key belongs: the engineer's writes, through the client
- * group, or those made for one session, through the Agent Manager's.
+ * group, or those made for one session or one enabled workflow, through the
+ * Agent Manager's.
  */
-export type KeyScope = { readonly client: true } | { readonly session: SessionId }
+export type KeyScope =
+  | { readonly client: true }
+  | { readonly session: SessionId }
+  | { readonly enablement: EnablementId }
 
 export interface Idempotency {
   readonly scope: KeyScope
   readonly key: IdempotencyKey
 }
 
-const scopeName = (scope: KeyScope) => ("session" in scope ? `session:${scope.session}` : "client")
+const scopeName = (scope: KeyScope) =>
+  "session" in scope
+    ? `session:${scope.session}`
+    : "enablement" in scope
+      ? `enablement:${scope.enablement}`
+      : "client"
 
 /**
  * How the stores write (workstream-coordinator-core 0012): each write in a

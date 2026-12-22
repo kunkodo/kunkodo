@@ -10,6 +10,7 @@ import {
   type SessionId,
   type SessionListCursor,
   type SessionUpdateEnvelope,
+  subscriberSession,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Fiber, Layer, Redacted, type Scope, Stream } from "effect"
@@ -634,7 +635,7 @@ e2e("reports a replayed dispute as undelivered after its session closed offline"
     const { changes } = yield* back.ReadChanges({ afterCursor: cursor, limit: 100 })
     const pending = changes.find(({ change }) => change.type === "event")?.change
     assert(pending?.type === "event")
-    assert.strictEqual(pending.record.sessionId, session.id)
+    assert.strictEqual(subscriberSession(pending.record.subscriber), session.id)
     assert.strictEqual(pending.record.subscriptionId, subscription.id)
     assert.strictEqual(pending.record.event.type, "decision_disputed")
     assert.strictEqual(pending.record.delivery.type, "pending")

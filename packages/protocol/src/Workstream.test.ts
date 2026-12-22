@@ -17,6 +17,7 @@ import {
   maxEvidenceFileHunks,
   maxEvidenceFiles,
   maxEvidencePathLength,
+  ManagerId,
   OutlinedEntry,
   outlineEntry,
   PersonEntryInput,
@@ -24,6 +25,9 @@ import {
   ProjectId,
   SessionId,
   ToolCallId,
+  WorkflowId,
+  WorkflowPointerInput,
+  WorkflowRunId,
   Workstream,
   WorkstreamId
 } from "./index.ts"
@@ -504,6 +508,57 @@ describe("Workstream schemas", () => {
       const merged = { ...pointer, action: "approved" }
       yield* assertRoundTrip(Entry, { ...byManager, body: merged })
       yield* assertRejected(PointerEntryInput, { ...merged, link: written })
+    })
+  )
+
+  // workflows 0010: a kind of its own, which a client from before workflows skips.
+  it.effect("reads what a workflow's run wrote outside, and writes it to an item only", () =>
+    Effect.gen(function* () {
+      const run = {
+        managerId: ManagerId.make("0f".repeat(16)),
+        runId: WorkflowRunId.make("event:01a27717-87aa-7000-8000-000000000001"),
+        stepId: "reply",
+        iteration: 0
+      }
+      const { link } = pointer
+      const body = {
+        type: "workflow_pointer",
+        workflow: {
+          id: WorkflowId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0f"),
+          name: "Answer comments",
+          version: 3
+        },
+        run,
+        link
+      } as const
+      const byWorkflow = {
+        ...entry,
+        author: { type: "workflow", name: "Answer comments" }
+      } as const
+      const { forge: _, ...written } = link
+      for (const action of [
+        { type: "commented" },
+        { type: "labels_changed", added: ["answered"], removed: [] },
+        { type: "closed" },
+        { type: "reopened" },
+        { type: "transitioned", status: "In Review" }
+      ] as const) {
+        yield* assertRoundTrip(Entry, { ...byWorkflow, body: { ...body, action } })
+        yield* assertRoundTrip(OutlinedEntry, { ...byWorkflow, body: { ...body, action } })
+        yield* assertRoundTrip(WorkflowPointerInput, { run, action, link })
+      }
+      const later = { ...body, action: { type: "merged", by: "squash" } }
+      const read = yield* Schema.decodeUnknownEffect(Entry)({ ...byWorkflow, body: later })
+      assert.deepNestedInclude(read, { "body.action.type": "unknown" })
+      yield* assertRejected(WorkflowPointerInput, { run, action: later.action, link: written })
+      yield* assertRejected(WorkflowPointerInput, {
+        run,
+        action: { type: "commented" },
+        link: { kind: "commit", target: `https://github.com/a/b/commit/${"c".repeat(40)}` }
+      })
+      for (const input of [PersonEntryInput, AgentEntryInput, PointerEntryInput]) {
+        yield* assertRejected(input, { ...body, action: { type: "commented" }, link: written })
+      }
     })
   )
 

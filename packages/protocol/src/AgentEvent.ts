@@ -155,6 +155,10 @@ export const KnownAgentEvent = Schema.Union([
 ])
 export type KnownAgentEvent = typeof KnownAgentEvent.Type
 
+/** Every kind of event the Coordinator records: what a workflow can start on (workflows 0004). */
+export const agentEventKinds = KnownAgentEvent.members.map((event) => event.fields.type.literal)
+export type AgentEventKind = KnownAgentEvent["type"]
+
 const ReadAgentEvent = Schema.Union([
   DecisionDisputed,
   DecisionSuperseded,

@@ -24,6 +24,29 @@ export type SubscriptionId = typeof SubscriptionId.Type
 export const EventId = UUIDv7.pipe(Schema.brand("EventId"))
 export type EventId = typeof EventId.Type
 
+// Workflows (workflows 0002, 0004). The Coordinator mints a workflow's id. An
+// enablement's, the engineer enabling a workflow for a workstream, is its
+// Agent Manager's to mint; a manager's id is its store's own.
+export const WorkflowId = UUIDv7.pipe(Schema.brand("WorkflowId"))
+export type WorkflowId = typeof WorkflowId.Type
+
+export const EnablementId = UUIDv7.pipe(Schema.brand("EnablementId"))
+export type EnablementId = typeof EnablementId.Type
+
+export const ManagerId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,100}$/)).pipe(
+  Schema.brand("ManagerId")
+)
+export type ManagerId = typeof ManagerId.Type
+
+/**
+ * A run, as its Agent Manager names it: from what triggered it, so that one
+ * trigger is one run (workflows 0003).
+ */
+export const WorkflowRunId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_:.-]{1,200}$/)).pipe(
+  Schema.brand("WorkflowRunId")
+)
+export type WorkflowRunId = typeof WorkflowRunId.Type
+
 export const PermissionRequestId = UUIDv7.pipe(Schema.brand("PermissionRequestId"))
 export type PermissionRequestId = typeof PermissionRequestId.Type
 

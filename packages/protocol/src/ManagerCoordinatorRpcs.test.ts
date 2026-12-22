@@ -4,25 +4,32 @@ import { RpcSchema } from "effect/rpc"
 import { ManagerCoordinatorRpcs } from "./index.ts"
 
 describe("ManagerCoordinatorRpcs", () => {
-  it("acts for a named session on every call other than Health and the event stream", () => {
+  it("acts for a named session or enablement on every call but Health and the open reads", () => {
     assert.deepStrictEqual([...ManagerCoordinatorRpcs.requests.keys()].toSorted(), [
       "AttachStartedSession",
       "CreateSessionWorkstream",
       "EndSessionSubscriptions",
+      "EndWorkflowSubscription",
       "Events",
       "FindSessionWorkstream",
+      "GetWorkflow",
       "GetWorkstream",
       "Health",
       "ListEntries",
       "ListSubscriptions",
+      "ListWorkflows",
       "ListWorkstreams",
       "ReportEventDelivery",
+      "ReportWorkflowEventDelivery",
       "Subscribe",
+      "SubscribeWorkflow",
       "Unsubscribe",
       "WriteSessionCheck",
       "WriteSessionEntry",
       "WriteSessionEvidence",
-      "WriteSessionPointer"
+      "WriteSessionPointer",
+      "WriteWorkflowPointer",
+      "WriteWorkflowVersion"
     ])
     // The Agent Manager reads every session's events, and delivers its own.
     assert.deepStrictEqual(
@@ -32,11 +39,14 @@ describe("ManagerCoordinatorRpcs", () => {
       ["Events"]
     )
     for (const rpc of ManagerCoordinatorRpcs.requests.values()) {
-      if (rpc._tag === "Health" || rpc._tag === "Events") continue
+      if (["Health", "Events", "ListWorkflows", "GetWorkflow"].includes(rpc._tag)) continue
       assert.notStrictEqual<unknown>(rpc.successSchema, Schema.Void, rpc._tag)
       const payload = rpc.payloadSchema as Schema.Top & { readonly fields?: object }
       const fields = payload.fields ?? {}
-      assert.isTrue("sessionId" in fields || "session" in fields, rpc._tag)
+      assert.isTrue(
+        "sessionId" in fields || "session" in fields || "enablementId" in fields,
+        rpc._tag
+      )
     }
   })
 })

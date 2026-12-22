@@ -3,13 +3,16 @@ import { assert, it } from "@effect/vitest"
 import {
   type AgentEvent,
   type DeliveryOutcome,
+  EnablementId,
   EntryId,
   EventDeliveryConflict,
   type EventEnvelope,
   EventId,
   forgeItemRefOf,
+  ManagerId,
   SessionId,
   StoreError,
+  WorkflowId,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Fiber, Queue, Stream } from "effect"
@@ -45,7 +48,7 @@ const event = (
   cursor,
   record: {
     id: EventId.make(`01a28d6d-51b4-7691-9683-${String(cursor).padStart(12, "0")}`),
-    sessionId,
+    subscriber: { type: "session", sessionId },
     event: payload,
     delivery: { type: "pending" },
     createdAt: 100
@@ -262,14 +265,18 @@ it.effect("starts each reconnect delay at one second after a healthy connection"
 )
 
 it.effect(
-  "passes over a corrupt session and an unknown kind, then checkpoints a delivery conflict",
+  "passes over a corrupt session, an unknown kind and a workflow's, then checkpoints a conflict",
   () =>
     Effect.gen(function* () {
       const dataDir = yield* tempDataDir
       const incoming = yield* Queue.unbounded<EventEnvelope>()
       const reported = yield* Queue.unbounded<string>()
+      const asked: Array<string | undefined> = []
       const coordinator = fakeCoordinator(undefined, {
-        Events: () => Stream.fromQueue(incoming),
+        Events: ({ managerId }) => {
+          asked.push(managerId)
+          return Stream.fromQueue(incoming)
+        },
         ReportEventDelivery: ({ eventId }) =>
           Effect.gen(function* () {
             yield* Queue.offer(reported, eventId)
@@ -283,14 +290,30 @@ it.effect(
         const corrupt = yield* newSession()
         const good = yield* newSession()
         yield* sql`UPDATE sessions SET config = '{}' WHERE id = ${corrupt.id}`
-        const final = event(3, good.id, decision)
+        const final = event(4, good.id, decision)
+        // Not asked for until something here runs a workflow; told to nobody.
+        const forWorkflow = {
+          ...event(3, good.id, decision),
+          record: {
+            ...event(3, good.id, decision).record,
+            subscriber: {
+              type: "workflow",
+              managerId: ManagerId.make("0f".repeat(16)),
+              enablementId: EnablementId.make("01a28d6d-51b4-7691-9683-0000000000ee"),
+              workflowId: WorkflowId.make("01a28d6d-51b4-7691-9683-0000000000ff"),
+              version: 1
+            }
+          }
+        } as const
         yield* Queue.offerAll(incoming, [
           event(1, corrupt.id),
           event(2, good.id, { type: "unknown", raw: { type: "future_event" } }),
+          forWorkflow,
           final
         ])
         yield* quiet
-        assert.strictEqual(yield* store.cursor, 3)
+        assert.deepStrictEqual(asked, [undefined])
+        assert.strictEqual(yield* store.cursor, 4)
         assert.strictEqual(yield* Queue.take(reported), final.record.id)
         assert.strictEqual(yield* Queue.size(reported), 0)
         const run = yield* driver.nextSession

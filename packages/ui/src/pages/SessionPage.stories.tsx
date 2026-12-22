@@ -1794,7 +1794,7 @@ export const StaleFindingNotDelivered = meta.story({
       events: [
         {
           id: eventId(40),
-          sessionId: sessionId(1),
+          subscriber: { type: "session", sessionId: sessionId(1) },
           subscriptionId: subscriptionId(1),
           event: {
             type: "decision_stale",

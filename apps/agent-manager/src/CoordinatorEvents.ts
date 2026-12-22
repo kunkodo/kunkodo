@@ -6,7 +6,8 @@ import {
   type SessionId,
   type SessionIsChecker,
   type SessionNotFound,
-  type StoreError
+  type StoreError,
+  subscriberSession
 } from "@kunkodo/protocol"
 import { Duration, Effect, FiberMap, Schedule, Semaphore, Stream } from "effect"
 import {
@@ -87,7 +88,18 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
     cursor,
     record
   }: EventEnvelope) {
-    const { sessionId, event, id } = record
+    const { subscriber, event, id } = record
+    const sessionId = subscriberSession(subscriber)
+    // An enabled workflow's event is not asked for (`CoordinatorConnection.events`
+    // names no manager), as nothing here runs a workflow yet. Should one come
+    // all the same, no session is told and nothing is reported: it stays
+    // pending in the Coordinator, as an event for an unknown session does.
+    if (sessionId === undefined) {
+      yield* Effect.logWarning(
+        `Coordinator event ${id} at cursor ${cursor} is not for a session. It remains pending.`
+      )
+      return yield* store.advance(cursor)
+    }
     const accept = Effect.gen(function* () {
       if (event.type === "unknown") return
       return yield* sendEvent(sessionId, event, `coordinator-event:${id}`).pipe(

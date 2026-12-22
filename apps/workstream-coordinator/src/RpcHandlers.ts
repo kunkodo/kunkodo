@@ -8,6 +8,7 @@ import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { EventStore } from "./EventStore.ts"
 import { Integrations } from "./Integrations.ts"
 import type { Idempotency } from "./WorkstreamStore.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 /** The most changes one `ReadChanges` returns. The client asks again. */
@@ -19,6 +20,12 @@ export const ClientServerRpcs = ClientCoordinatorRpcs.middleware(HideDefects)
 export const ManagerServerRpcs = ManagerCoordinatorRpcs.middleware(HideDefects)
 
 const engineerKey = (key: string): Idempotency => ({ scope: { client: true }, key })
+
+/** The person the Coordinator is configured for. */
+const configuredEngineer = Effect.map(
+  CoordinatorConfig,
+  ({ engineerName }) => ({ type: "person", name: engineerName }) as const
+)
 
 /**
  * Handlers for the client ↔ Coordinator RPC group: the engineer's. What they
@@ -32,8 +39,8 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const log = yield* ChangeLog
     const feed = yield* ChangeFeed
     const integrations = yield* Integrations
-    const { engineerName } = yield* CoordinatorConfig
-    const engineer = { type: "person", name: engineerName } as const
+    const workflows = yield* WorkflowStore
+    const engineer = yield* configuredEngineer
     return ClientServerRpcs.of({
       Health: health,
       Shutdown: () => Effect.as(shutdown.request, {}),
@@ -75,6 +82,8 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         ),
       RemoveForgeToken: (key) => Effect.as(integrations.removeToken(key), {}),
       ListIntegrations: () => integrations.list,
+      ListWorkflows: () => Effect.map(workflows.listWorkflows, (found) => ({ workflows: found })),
+      GetWorkflow: ({ workflowId, version }) => workflows.getWorkflow(workflowId, version),
       ReadChanges: ({ limit, ...range }) =>
         log.readPage({ ...range, limit: Math.min(limit, maxChangesPerRead) }),
       Changes: ({ afterCursor }) => feed.subscribe(afterCursor)
@@ -83,14 +92,17 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
 )
 
 /**
- * Handlers for the Agent Manager ↔ Coordinator RPC group, always for the
- * session that the Agent Manager names. The limits on what an agent may do
- * are in the store's methods that these call (0003, 0013).
+ * Handlers for the Agent Manager ↔ Coordinator RPC group, for the session or
+ * the enabled workflow that the Agent Manager names. The limits on what an
+ * agent may do are in the store's methods that these call (0003, 0013). What
+ * an enabled workflow follows, it follows for the engineer who enabled it.
  */
 export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
   Effect.gen(function* () {
     const store = yield* WorkstreamStore
     const events = yield* EventStore
+    const workflows = yield* WorkflowStore
+    const engineer = yield* configuredEngineer
     return ManagerServerRpcs.of({
       Health: health,
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
@@ -132,7 +144,19 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         events.endSessionSubscriptions(idempotencyKey, sessionId),
       ReportEventDelivery: ({ sessionId, eventId, outcome, idempotencyKey }) =>
         events.reportDelivery(idempotencyKey, { sessionId, eventId, outcome }),
-      Events: ({ afterCursor }) => events.pendingEvents(afterCursor)
+      Events: ({ afterCursor, managerId }) => events.pendingEvents(afterCursor, managerId),
+      ListWorkflows: () => Effect.map(workflows.listWorkflows, (found) => ({ workflows: found })),
+      GetWorkflow: ({ workflowId, version }) => workflows.getWorkflow(workflowId, version),
+      WriteWorkflowVersion: ({ idempotencyKey, ...input }) =>
+        workflows.writeVersion(idempotencyKey, input),
+      SubscribeWorkflow: ({ idempotencyKey, ...input }) =>
+        events.subscribeWorkflow(idempotencyKey, { ...input, createdBy: engineer }),
+      EndWorkflowSubscription: ({ idempotencyKey, ...input }) =>
+        events.endWorkflowSubscription(idempotencyKey, input),
+      ReportWorkflowEventDelivery: ({ idempotencyKey, ...input }) =>
+        events.reportWorkflowDelivery(idempotencyKey, input),
+      WriteWorkflowPointer: ({ idempotencyKey, entry, ...input }) =>
+        store.writeWorkflowPointer(idempotencyKey, { ...input, body: entry })
     })
   })
 )

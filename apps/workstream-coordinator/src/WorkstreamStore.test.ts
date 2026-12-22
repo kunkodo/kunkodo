@@ -4,13 +4,19 @@ import {
   type Change,
   type CheckEntryInput,
   deriveDecisionStates,
+  EnablementId,
   EntryId,
   type EvidenceEntryInput,
   type InvalidDecisionReference,
+  makeLink,
+  ManagerId,
   type PersonEntryInput,
   ProjectId,
   type SessionId,
   ToolCallId,
+  WorkflowId,
+  type WorkflowPointerInput,
+  WorkflowRunId,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, Stream } from "effect"
@@ -18,11 +24,13 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
+import { EventStore } from "./EventStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
-import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
 const engineer = { type: "person", name: "Ada" } as const
@@ -1073,6 +1081,91 @@ for (const [name, client] of dialects) {
           assert.strictEqual((yield* Effect.flip(call))._tag, "WorkstreamNotFound")
         }
       })
+    )
+
+    it.effect(
+      "records what a workflow's run wrote outside, by the workflow, and polls its item",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const library = yield* WorkflowStore
+          const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+          const { workflow } = yield* library.writeVersion(newKey(), {
+            session: { id: newSessionId(), turn: 1 },
+            agent: "Codex",
+            definition: workflowDefinition("Answer comments")
+          })
+          const pull = "https://github.com/a/b/pull/1"
+          const run = {
+            managerId: ManagerId.make("0f".repeat(16)),
+            runId: WorkflowRunId.make("event:1"),
+            stepId: "reply",
+            iteration: 1
+          }
+          const pointer = {
+            enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+            workflowId: workflow.id,
+            version: 1,
+            workstreamId: workstream.id
+          }
+          const body = (target: string): WorkflowPointerInput => ({
+            run,
+            action: { type: "commented" },
+            link: { kind: "pull-request", target }
+          })
+          const key = newKey()
+          const comment = `${pull}#issuecomment-5`
+          const written = yield* store.writeWorkflowPointer(key, {
+            ...pointer,
+            body: body(comment)
+          })
+          assert.deepStrictEqual<unknown>(written.entry, {
+            id: written.entry.id,
+            workstreamId: workstream.id,
+            author: { type: "workflow", name: "Answer comments" },
+            createdAt: 0,
+            body: {
+              type: "workflow_pointer",
+              workflow: { id: workflow.id, name: "Answer comments", version: 1 },
+              run,
+              action: { type: "commented" },
+              link: makeLink({ target: comment })
+            }
+          })
+          // A retry is the same write, and nobody follows the item for it.
+          assert.deepStrictEqual(
+            yield* store.writeWorkflowPointer(key, { ...pointer, body: body(comment) }),
+            written
+          )
+          const { changes, headCursor } = yield* allChanges
+          assert.strictEqual(headCursor, written.cursor)
+          assert.deepStrictEqual(changeTypes(changes), ["workstream", "workflow_version", "entry"])
+          assert.deepStrictEqual(yield* store.listEntries(workstream.id), [written.entry])
+          assert.deepStrictEqual(yield* (yield* EventStore).followedForgeItems, [pull])
+
+          const refused = (over: Partial<Parameters<typeof store.writeWorkflowPointer>[1]>) =>
+            store
+              .writeWorkflowPointer(newKey(), { ...pointer, body: body(pull), ...over })
+              .pipe(Effect.flip)
+          assert.deepInclude(yield* refused({ version: 2 }), {
+            _tag: "WorkflowNotFound",
+            workflowId: workflow.id,
+            version: 2
+          })
+          const missing = "01a27717-87aa-71ce-9bc3-15f47b72d671"
+          assert.strictEqual(
+            (yield* refused({ workflowId: WorkflowId.make(missing) }))._tag,
+            "WorkflowNotFound"
+          )
+          assert.strictEqual(
+            (yield* refused({ workstreamId: WorkstreamId.make(missing) }))._tag,
+            "WorkstreamNotFound"
+          )
+          assert.deepInclude(yield* refused({ body: body("https://github.com/a/b") }), {
+            _tag: "ForgeItemNotRecognised",
+            url: "https://github.com/a/b"
+          })
+        })
     )
   })
 }

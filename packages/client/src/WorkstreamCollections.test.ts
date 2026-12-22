@@ -7,7 +7,6 @@ import {
   SessionId,
   WorkstreamId,
   type Entry,
-  type EventRecord,
   type EvidenceBody,
   type PointerBody
 } from "@kunkodo/protocol"
@@ -15,7 +14,12 @@ import { Effect } from "effect"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { until } from "./test/FakeManager.ts"
 import { sessionId, toolCallId } from "./test/Updates.ts"
-import { decisionEvents, evidenceSessionTarget, staleEvents } from "./WorkstreamCollections.ts"
+import {
+  decisionEvents,
+  type EventRow,
+  evidenceSessionTarget,
+  staleEvents
+} from "./WorkstreamCollections.ts"
 
 const entryId = (n: number) =>
   EntryId.make(`01960000-1111-7111-8111-${String(n).padStart(12, "0")}`)
@@ -182,7 +186,7 @@ it.effect(
 
       const record = {
         id: EventId.make("01960000-1111-7111-8111-111111111105"),
-        sessionId,
+        subscriber: { type: "session", sessionId },
         createdAt: 11,
         delivery: { type: "pending" },
         event: {
@@ -197,7 +201,7 @@ it.effect(
       const eventCursor = log.append({ type: "event", record })
       yield* until(() => client.eventState.getSnapshot().position?.last.cursor === eventCursor)
       assert.deepStrictEqual(client.eventsForSession(sessionId), [
-        { ...record, cursor: eventCursor }
+        { ...record, sessionId, cursor: eventCursor }
       ])
       assert.deepStrictEqual(client.eventsForSession(otherSession), [])
       assert.deepStrictEqual(client.eventsForDecision(first.id), [])
@@ -213,8 +217,9 @@ it("keeps the latest delivery for each session and all outstanding reviews aside
     author: { type: "person", name: "Engineer" },
     reason: "Review the choice"
   } as const
-  const row = (n: number, fields: Partial<EventRecord> = {}) => ({
+  const row = (n: number, fields: Partial<EventRow> = {}): EventRow => ({
     id: EventId.make(`01960000-1111-7111-8112-${String(n).padStart(12, "0")}`),
+    subscriber: { type: "session", sessionId },
     sessionId,
     event: dispute,
     delivery: { type: "delivered", at: n } as const,
@@ -245,7 +250,10 @@ it("keeps the latest delivery for each session and all outstanding reviews aside
       reason: "The implementation changed"
     }
   })
-  const anotherSession = row(5, { sessionId: otherSession })
+  const anotherSession = row(5, {
+    subscriber: { type: "session", sessionId: otherSession },
+    sessionId: otherSession
+  })
   const rows = [fromChecker, anotherSession, waiting, supersede, previous]
   assert.deepEqual(decisionEvents(decisionId, rows), [waiting, supersede, anotherSession])
   assert.deepEqual(staleEvents(decisionId, rows), [fromChecker])

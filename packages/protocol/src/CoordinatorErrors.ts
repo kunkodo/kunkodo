@@ -1,6 +1,14 @@
 import { Schema } from "effect"
-import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
-import { EntrySession } from "./Workstream.ts"
+import {
+  EnablementId,
+  EntryId,
+  EventId,
+  SessionId,
+  SubscriptionId,
+  WorkflowId,
+  WorkstreamId
+} from "./Ids.ts"
+import { EntrySession, WorkflowVersionNumber } from "./Workstream.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -137,13 +145,17 @@ export class ForgeItemNotRecognised extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ForgeItemNotRecognised", { url: Schema.String }) {}
 
-/** No such subscription: or, on the manager group, not the session's own. */
+/**
+ * No such subscription; or not one a session has, which only the Agent
+ * Manager ends with its workflow (workflows 0009); or, on the manager group,
+ * not the session's own.
+ */
 export class SubscriptionNotFound extends Schema.TaggedError<
   SubscriptionNotFound,
   { readonly brand: unique symbol }
 >()("SubscriptionNotFound", { subscriptionId: SubscriptionId }) {}
 
-/** No such event: or, on the manager group, not one for the session named. */
+/** No such event: or, on the manager group, not one for the session or enablement named. */
 export class EventNotFound extends Schema.TaggedError<
   EventNotFound,
   { readonly brand: unique symbol }
@@ -158,3 +170,51 @@ export class EventDeliveryConflict extends Schema.TaggedError<
   EventDeliveryConflict,
   { readonly brand: unique symbol }
 >()("EventDeliveryConflict", { eventId: EventId, delivery: Schema.String }) {}
+
+/** No such workflow in the library, or it has no such version. */
+export class WorkflowNotFound extends Schema.TaggedError<
+  WorkflowNotFound,
+  { readonly brand: unique symbol }
+>()("WorkflowNotFound", {
+  workflowId: WorkflowId,
+  version: Schema.optionalKey(WorkflowVersionNumber)
+}) {}
+
+/**
+ * Another workflow has the name, whatever the case of its letters. Nothing
+ * was written: a new version of it is written by its id.
+ */
+export class WorkflowNameTaken extends Schema.TaggedError<
+  WorkflowNameTaken,
+  { readonly brand: unique symbol }
+>()("WorkflowNameTaken", { workflowName: Schema.String, workflowId: WorkflowId }) {}
+
+/**
+ * A new version was based on one that is no longer the latest, whose changes
+ * it would drop. Nothing was written.
+ */
+export class WorkflowVersionConflict extends Schema.TaggedError<
+  WorkflowVersionConflict,
+  { readonly brand: unique symbol }
+>()("WorkflowVersionConflict", {
+  workflowId: WorkflowId,
+  latestVersion: WorkflowVersionNumber
+}) {}
+
+/** No event starts this version, so it has nothing to follow (workflows 0004). */
+export class WorkflowFollowsNothing extends Schema.TaggedError<
+  WorkflowFollowsNothing,
+  { readonly brand: unique symbol }
+>()("WorkflowFollowsNothing", { workflowId: WorkflowId, version: WorkflowVersionNumber }) {}
+
+/** The enablement was disabled, and follows nothing again: enabling anew makes another. */
+export class EnablementDisabled extends Schema.TaggedError<
+  EnablementDisabled,
+  { readonly brand: unique symbol }
+>()("EnablementDisabled", { enablementId: EnablementId }) {}
+
+/** The enablement is another Agent Manager's. Nothing was written. */
+export class NotManagersEnablement extends Schema.TaggedError<
+  NotManagersEnablement,
+  { readonly brand: unique symbol }
+>()("NotManagersEnablement", { enablementId: EnablementId }) {}

@@ -18,7 +18,8 @@ import {
   type Subscription,
   type Workstream,
   type WorkstreamId,
-  deriveDecisionStates
+  deriveDecisionStates,
+  subscriberSession
 } from "@kunkodo/protocol"
 import { Effect, Schema, Stream, type ManagedRuntime } from "effect"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
@@ -30,7 +31,8 @@ export type CoordinatorRuntime = ManagedRuntime.ManagedRuntime<CoordinatorClient
 export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
 export type SubscriptionRow = Subscription & { readonly cursor: number }
-export type EventRow = EventRecord & { readonly cursor: number }
+/** A session's event. An enabled workflow's has a change of its own. */
+export type EventRow = EventRecord & { readonly sessionId: SessionId; readonly cursor: number }
 export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
 export type StaleEventRow = EventRow & { readonly event: DecisionStale }
 export type ForgeItemRow = ForgeItemMetadata & { readonly cursor: number }
@@ -260,7 +262,11 @@ export function workstreamCollections(
   const events = projection<EventRow>(
     "events",
     (row) => row.id,
-    (change, cursor) => (change.type === "event" ? { ...change.record, cursor } : undefined)
+    (change, cursor) => {
+      if (change.type !== "event") return undefined
+      const sessionId = subscriberSession(change.record.subscriber)
+      return sessionId === undefined ? undefined : { ...change.record, sessionId, cursor }
+    }
   )
   const forgeItems = projection<ForgeItemRow>(
     "forge-items",

@@ -23,6 +23,7 @@ import {
   ForgeItemNotRecognised,
   type ForgeItemMetadata,
   forgeItemRefOf,
+  type SessionId,
   type SessionSummary,
   SubscriptionId,
   SubscriptionNotFound,
@@ -77,7 +78,7 @@ export interface FakeCoordinatorOptions {
   /** How each event recorded is delivered; by its session, when a function. */
   readonly eventDelivery?:
     | EventRecord["delivery"]
-    | ((sessionId: EventRecord["sessionId"]) => EventRecord["delivery"])
+    | ((sessionId: SessionId) => EventRecord["delivery"])
   /** Events recorded already, after the subscriptions, such as a forge change's. */
   readonly events?: ReadonlyArray<EventRecord>
   /** What the Coordinator last read of forge items, after the events. */
@@ -212,7 +213,7 @@ export const coordinatorStore = (
       const record: EventRecord = {
         id: EventId.make(uuid("01a28006", ++ids)),
         subscriptionId: id,
-        sessionId: subscriber.sessionId,
+        subscriber,
         sourceEntryId: entry.id,
         createdAt: at(),
         event,
@@ -310,6 +311,8 @@ export const coordinatorStore = (
         integrations.delete(hostKey(key))
         return {}
       }),
+    ListWorkflows: () => Effect.die("Not faked"),
+    GetWorkflow: () => Effect.die("Not faked"),
     ListIntegrations: () =>
       Effect.sync(() => ({
         integrations: [...integrations.values()],

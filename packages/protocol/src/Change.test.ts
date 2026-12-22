@@ -1,9 +1,19 @@
-import { describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
 import { assertRoundTrip } from "./test/SchemaAssertions.ts"
 import { ChangeEnvelope } from "./Change.ts"
 import { forgeItemRefOf } from "./Forge.ts"
-import { EntryId, EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import {
+  EnablementId,
+  EntryId,
+  EventId,
+  ManagerId,
+  SessionId,
+  SubscriptionId,
+  WorkflowId,
+  WorkstreamId
+} from "./Ids.ts"
+import { unknownType } from "./Extensible.ts"
 import type { EventRecord, Subscription } from "./Subscription.ts"
 
 const workstreamId = WorkstreamId.make("01a27717-87aa-78f6-b04f-0728457e899e")
@@ -22,7 +32,7 @@ const subscription: Subscription = {
 
 const record: EventRecord = {
   id: EventId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0d"),
-  sessionId,
+  subscriber: { type: "session", sessionId },
   subscriptionId,
   event: {
     type: "decision_disputed",
@@ -34,6 +44,36 @@ const record: EventRecord = {
   createdAt: 2,
   delivery: { type: "pending" }
 }
+
+const workflowId = WorkflowId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0f")
+const workflowEvent = {
+  type: "workflow_event",
+  record: {
+    ...record,
+    subscriber: {
+      type: "workflow",
+      managerId: ManagerId.make("0f".repeat(16)),
+      enablementId: EnablementId.make("01a27717-87aa-7a31-8c05-93a41f6f2f0e"),
+      workflowId,
+      version: 1
+    }
+  }
+} as const
+const workflowVersion = {
+  type: "workflow_version",
+  workflow: { id: workflowId, name: "Answer", latestVersion: 1, createdAt: 1, updatedAt: 1 },
+  version: {
+    workflowId,
+    version: 1,
+    author: { type: "agent", name: "Codex" },
+    session: { id: sessionId, turn: 2, unvouchedEvent: true },
+    createdAt: 1,
+    body: {
+      type: "data",
+      definition: { name: "Answer", trigger: { type: "manual" }, steps: [] }
+    }
+  }
+} as const
 
 // Workstreams, entries and attachments are in `Workstream.test.ts`.
 describe("The change log", () => {
@@ -70,6 +110,49 @@ describe("The change log", () => {
         timestamp: 4,
         change: { type: "forge_item", metadata: { item, state: "draft", fetchedAt: 4 } }
       })
+    })
+  )
+  it.effect(
+    "carries a workflow's versions, also of a kind of a later version, and its events",
+    () =>
+      Effect.gen(function* () {
+        for (const change of [
+          workflowEvent,
+          workflowVersion,
+          {
+            ...workflowVersion,
+            version: {
+              ...workflowVersion.version,
+              body: { type: "unknown", raw: { type: "code", module: "x.ts" } }
+            }
+          }
+        ] as const) {
+          yield* assertRoundTrip(ChangeEnvelope, { cursor: 1, timestamp: 1, change })
+        }
+      })
+  )
+
+  // The types a client from before workflows knows. It fails on one of them
+  // that it cannot read, for good: its feed would end at that cursor.
+  it.effect("sends what workflows add as types an older client skips", () =>
+    Effect.gen(function* () {
+      const skipped = Schema.toCodecJson(
+        unknownType([
+          "workstream",
+          "entry",
+          "session_attached",
+          "session_detached",
+          "subscription",
+          "event",
+          "forge_item"
+        ])
+      )
+      const encode = Schema.encodeEffect(Schema.toCodecJson(ChangeEnvelope))
+      for (const change of [workflowEvent, workflowVersion]) {
+        const sent = (yield* encode({ cursor: 1, timestamp: 1, change })) as { change: unknown }
+        const read = yield* Schema.decodeUnknownEffect(skipped)(sent.change)
+        assert.strictEqual(read.type, "unknown")
+      }
     })
   )
 })

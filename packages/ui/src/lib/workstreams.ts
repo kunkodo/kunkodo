@@ -78,6 +78,7 @@ export const entryKindLabel = (body: Entry["body"]): string => {
     case "evidence":
       return "Evidence"
     case "pointer":
+    case "workflow_pointer":
       return "Outside action"
     default:
       return "Entry"

@@ -84,6 +84,8 @@ export const idleCoordinatorLayer = () =>
         SetForgeToken: unused,
         RemoveForgeToken: unused,
         ListIntegrations: () => Effect.succeed({ integrations: [], hostsWithoutToken: [] }),
+        ListWorkflows: unused,
+        GetWorkflow: unused,
         ReadChanges: () => Effect.never,
         Changes: () => Stream.never
       })
@@ -123,6 +125,8 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           FindSessionWorkstream: unused,
           Subscribe: unused,
           Unsubscribe: unused,
+          ListWorkflows: unused,
+          GetWorkflow: unused,
           DismissEvent: unused,
           SetForgeToken: unused,
           RemoveForgeToken: unused,

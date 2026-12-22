@@ -78,7 +78,7 @@ const subscription: Subscription = {
 const disputeEvent: EventRecord = {
   id: EventId.make("01960000-1111-7111-8111-111111111141"),
   subscriptionId: subscription.id,
-  sessionId,
+  subscriber: { type: "session", sessionId },
   createdAt: 11,
   event: {
     type: "decision_disputed",
@@ -252,10 +252,12 @@ describe("workstream client", () => {
           client.eventState.getSnapshot().status === "live" &&
           client.subscriptionState.getSnapshot().status === "live"
       )
-      assert.deepStrictEqual(client.eventsForSession(sessionId), [{ ...undelivered, cursor: 1 }])
+      assert.deepStrictEqual(client.eventsForSession(sessionId), [
+        { ...undelivered, sessionId, cursor: 1 }
+      ])
       assert.deepStrictEqual(client.eventsForDecision(decision.id), [])
       assert.deepStrictEqual(client.staleEventsForDecision(decision.id), [
-        { ...undelivered, cursor: 1 }
+        { ...undelivered, sessionId, cursor: 1 }
       ])
       const add = yield* Effect.forkChild(
         Effect.tryPromise(() =>
@@ -295,7 +297,9 @@ describe("workstream client", () => {
       log.append({ type: "event", record: dismissed })
       assert.strictEqual((yield* Fiber.join(dismiss)).confirmation, "confirmed")
       assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "dismissed")
-      assert.deepStrictEqual(client.eventsForEntry(checkId), [{ ...dismissed, cursor: 4 }])
+      assert.deepStrictEqual(client.eventsForEntry(checkId), [
+        { ...dismissed, sessionId, cursor: 4 }
+      ])
       assert.deepStrictEqual(client.pending.getSnapshot(), [])
     })
   )
@@ -1445,7 +1449,7 @@ describe("decision writes", () => {
       const reopened = yield* fakeCoordinator(log)
       reopened.start()
       yield* until(() => reopened.eventState.getSnapshot().status === "live")
-      assert.deepStrictEqual(reopened.eventsForWrite(answer), [{ ...delivered, cursor }])
+      assert.deepStrictEqual(reopened.eventsForWrite(answer), [{ ...delivered, sessionId, cursor }])
       assert.deepStrictEqual(reopened.decisionWrites.getSnapshot(), [])
 
       yield* Effect.tryPromise(() =>

@@ -11,7 +11,14 @@ import { openFakeJira } from "../../workstream-coordinator/e2e/support/FakeJiraS
 import { credentials, jiraCloudId } from "../../workstream-coordinator/src/test/FakeJira.ts"
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Attachment, makeLink, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
+import {
+  Attachment,
+  makeLink,
+  SessionId,
+  subscriberSession,
+  Workstream,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Effect, Redacted, Schema, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
@@ -688,7 +695,7 @@ e2e(
       const { changes } = yield* coordinator.ReadChanges({ limit: 1000 })
       const receipts = changes.flatMap(({ change }) =>
         change.type === "event" && change.record.delivery.type === "delivered"
-          ? [[change.record.sessionId, change.record.event.type]]
+          ? [[subscriberSession(change.record.subscriber), change.record.event.type]]
           : []
       )
       assert.deepStrictEqual(receipts, [
@@ -824,7 +831,8 @@ e2e("delivers changes to followed GitHub and Gitea items with their authors' tru
     )
     for (const { item, sessionId } of targets) {
       const ids = delivered.flatMap(({ change }) => {
-        if (change.type !== "event" || change.record.sessionId !== sessionId) return []
+        if (change.type !== "event" || subscriberSession(change.record.subscriber) !== sessionId)
+          return []
         const { event } = change.record
         assert(event.type === "forge_state_changed" || event.type === "forge_comment_added")
         assert.strictEqual(event.item.url, item.url)
