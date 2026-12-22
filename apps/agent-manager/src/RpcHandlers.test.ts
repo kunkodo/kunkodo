@@ -1,3 +1,4 @@
+import { WorkflowManager } from "./WorkflowManager.ts"
 import { assert, layer } from "@effect/vitest"
 import {
   InvalidConfigOption,
@@ -40,6 +41,7 @@ const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
+  Layer.provide(WorkflowManager.layer),
   Layer.provideMerge(testChecker())
 )
 

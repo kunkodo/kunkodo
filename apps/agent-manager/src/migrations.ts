@@ -386,5 +386,85 @@ export const migrations = Migrator.fromRecord({
         UNIQUE (session_id, turn)
       ) STRICT
     `
+  }),
+
+  "0017_workflows": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`ALTER TABLE prompts ADD COLUMN workflow_failure INTEGER NOT NULL DEFAULT 0`
+    yield* sql`ALTER TABLE sessions ADD COLUMN workflow_origin TEXT`
+    yield* sql`ALTER TABLE sessions ADD COLUMN workflow_workstream_start TEXT`
+    yield* sql`CREATE UNIQUE INDEX workflow_sessions ON sessions (workflow_origin)
+      WHERE workflow_origin IS NOT NULL`
+    yield* sql`
+      CREATE TABLE workflow_enablements (
+        id TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        operation INTEGER NOT NULL DEFAULT 0,
+        followed INTEGER NOT NULL DEFAULT 0,
+        request_key TEXT UNIQUE NOT NULL,
+        request_version INTEGER NOT NULL,
+        retiring INTEGER NOT NULL DEFAULT 0
+      ) STRICT
+    `
+    yield* sql`
+      CREATE UNIQUE INDEX workflow_live_enablements ON workflow_enablements (
+        json_extract(value, '$.workflowId'), json_extract(value, '$.workstreamId')
+      ) WHERE json_extract(value, '$.enabled') = 1
+    `
+    yield* sql`
+      CREATE TABLE workflow_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        submitted INTEGER NOT NULL DEFAULT 0,
+        cancelling INTEGER NOT NULL DEFAULT 0
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_steps (
+        run_id TEXT NOT NULL REFERENCES workflow_runs (id),
+        step_id TEXT NOT NULL,
+        iteration INTEGER NOT NULL,
+        value TEXT NOT NULL,
+        wait TEXT,
+        PRIMARY KEY (run_id, step_id, iteration)
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_run_updates (
+        cursor INTEGER PRIMARY KEY,
+        change TEXT NOT NULL
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_event_cursor (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        cursor INTEGER NOT NULL
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_state_writes (
+        workflow_id TEXT NOT NULL,
+        workstream_id TEXT NOT NULL,
+        write_key TEXT NOT NULL,
+        item_url TEXT NOT NULL,
+        state TEXT NOT NULL,
+        status TEXT,
+        at INTEGER NOT NULL,
+        event_id TEXT,
+        PRIMARY KEY (workflow_id, write_key)
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_decisions (
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        turn INTEGER NOT NULL,
+        workstream_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        PRIMARY KEY (session_id, turn, decision_id)
+      ) STRICT
+    `
   })
 })

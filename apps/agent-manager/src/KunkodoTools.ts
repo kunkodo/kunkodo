@@ -676,7 +676,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               return yield* fail("This session has had no prompt yet, so nothing is written.")
             yield* checkerStore.recordDecisionWrite({ sessionId, turn, workstreamId: id })
           }
-          return yield* coordinator.manager((client) =>
+          const written = yield* coordinator.manager((client) =>
             client.WriteSessionEntry({
               session: { id: sessionId, turn, ...(unvouchedEvent ? { unvouchedEvent } : {}) },
               agent: authorNames[agent] ?? agent,
@@ -685,6 +685,12 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               idempotencyKey: writeKey(tool, input)
             })
           )
+          if (valid.type === "decision")
+            yield* checkerStore.recordWorkflowDecision(
+              { sessionId, turn, workstreamId: id },
+              written.entry.id
+            )
+          return written
         })
         if (valid.type !== "decision") return yield* send
         return yield* checkerStore.withDecisionWrites(sessionId, send)

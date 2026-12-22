@@ -1,74 +1,87 @@
+import {
+  InvalidWorkflowDefinition,
+  readWorkflowDefinition,
+  type SessionId,
+  type WorkflowAgentResult,
+  WorkflowDefinitionInput,
+  WorkflowRunContext,
+  type WorkflowWriteResult
+} from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
-import { Activity, Workflow } from "effect/workflow"
+import { Workflow } from "effect/workflow"
+import { agentStep, branchStep, RunProjection, WorkflowStepError, writeStep } from "./Steps.ts"
 
-// A skeleton of the generic interpreter for data-defined workflows
-// (decision 0023). The step kinds are placeholders: real ones (agent
-// tasks, gates, loops) replace `Noop` as the product needs them.
-
-/** One step of a data-defined workflow. */
-export const StepDefinition = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.Literal("Noop")
-})
-export type StepDefinition = typeof StepDefinition.Type
-
-/**
- * A workflow definition, pinned for the whole of a run: the interpreter
- * receives it in its payload, so later edits never affect a run in flight.
- */
-export const DataWorkflowDefinition = Schema.Struct({
-  name: Schema.String,
-  version: Schema.Int,
-  steps: Schema.Array(StepDefinition)
-})
-export type DataWorkflowDefinition = typeof DataWorkflowDefinition.Type
-
-/** What one step produced. */
-export const StepResult = Schema.Struct({
-  activity: Schema.String
-})
-export type StepResult = typeof StepResult.Type
-
-/**
- * The name of the `Activity` for a step's `iteration`th run. Including the
- * iteration keeps loop iterations from colliding in the engine's journal.
- */
-export const activityName = (stepId: string, iteration: number): string => `${stepId}#${iteration}`
-
-/**
- * The interpreter, registered as `name@version` (0023). Its version only
- * changes when the interpreter's own replay behaviour changes; old
- * versions stay registered until their runs end.
- */
 export const DataWorkflow = Workflow.make("DataWorkflow@1", {
   payload: {
-    runId: Schema.String,
-    definition: DataWorkflowDefinition,
-    inputs: Schema.Record(Schema.String, Schema.Json)
+    run: WorkflowRunContext,
+    definition: WorkflowDefinitionInput
   },
-  success: Schema.Array(StepResult),
-  idempotencyKey: ({ runId }) => runId
+  error: Schema.Union([InvalidWorkflowDefinition, WorkflowStepError]),
+  idempotencyKey: ({ run }) => run.runId
 })
 
-const runStep = (step: StepDefinition, iteration: number) => {
-  const name = activityName(step.id, iteration)
-  switch (step.kind) {
-    case "Noop":
-      return Activity.make({
-        name,
-        success: StepResult,
-        execute: Effect.succeed({ activity: name })
-      })
-  }
-}
-
-/** Registers the interpreter with the `WorkflowEngine`. */
-export const DataWorkflowLayer = DataWorkflow.toLayer(
-  Effect.fn("DataWorkflow")(function* ({ definition }) {
-    const results: Array<StepResult> = []
-    for (const step of definition.steps) {
-      results.push(yield* runStep(step, 0))
+const interpret = Effect.fn("DataWorkflow.interpret")(function* (
+  run: WorkflowRunContext,
+  input: WorkflowDefinitionInput
+) {
+  const definition = yield* readWorkflowDefinition(input)
+  const { steps } = definition
+  const iterations = new Map<string, number>()
+  const branches = new Map<string, number>()
+  const results = new Map<string, WorkflowAgentResult | WorkflowWriteResult>()
+  let session: SessionId | undefined
+  for (let index = 0; index < steps.length;) {
+    const step = steps[index]!
+    const iteration = iterations.get(step.id) ?? 0
+    const origin = { runId: run.runId, stepId: step.id, iteration }
+    iterations.set(step.id, iteration + 1)
+    index++
+    switch (step.type) {
+      case "agent": {
+        const { sessionId, result } = yield* agentStep(run, origin, step, session)
+        session = sessionId
+        results.set(step.id, result)
+        break
+      }
+      case "write": {
+        const action = step.action
+        const source =
+          action.type === "comment" && action.fromStep !== undefined
+            ? results.get(action.fromStep)
+            : undefined
+        const comment =
+          source !== undefined && "lastMessage" in source
+            ? source.lastMessage
+            : action.type === "comment"
+              ? action.text
+              : undefined
+        results.set(step.id, yield* writeStep(run, origin, step, comment))
+        break
+      }
+      case "branch": {
+        const taken = branches.get(step.id) ?? 0
+        const target = yield* branchStep(origin, step, results.get(step.when.step), taken)
+        if (target.goto !== null) {
+          branches.set(step.id, taken + 1)
+          index = steps.findIndex(({ id }) => id === target.goto)
+        }
+        break
+      }
     }
-    return results
+  }
+})
+
+export const DataWorkflowLayer = DataWorkflow.toLayer(
+  Effect.fn("DataWorkflow")(function* ({ run, definition }) {
+    const projection = yield* RunProjection
+    yield* interpret(run, definition).pipe(
+      Effect.tapError((error) =>
+        projection.endRun(
+          run,
+          error._tag === "InvalidWorkflowDefinition" ? error.problems.join("; ") : error.reason
+        )
+      )
+    )
+    yield* projection.endRun(run, null)
   })
 )

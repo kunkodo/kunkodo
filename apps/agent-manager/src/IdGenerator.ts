@@ -1,4 +1,5 @@
 import {
+  EnablementId,
   PermissionRequestId,
   QuestionRequestId,
   ProjectId,
@@ -19,6 +20,7 @@ import { SecureRandom } from "effect/crypto"
 export class IdGenerator extends Context.Service<
   IdGenerator,
   {
+    readonly enablementId: Effect.Effect<EnablementId>
     readonly projectId: Effect.Effect<ProjectId>
     readonly sessionId: Effect.Effect<SessionId>
     readonly permissionRequestId: Effect.Effect<PermissionRequestId>
@@ -36,6 +38,7 @@ export class IdGenerator extends Context.Service<
       const mint = <S extends Schema.Codec<unknown, string>>(schema: S) =>
         random.uuidV7().pipe(Effect.flatMap(Schema.decodeEffect(schema)), Effect.orDie)
       return IdGenerator.of({
+        enablementId: mint(EnablementId),
         projectId: mint(ProjectId),
         sessionId: mint(SessionId),
         permissionRequestId: mint(PermissionRequestId),

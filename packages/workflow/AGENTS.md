@@ -4,12 +4,14 @@
 and the data-workflow interpreter.
 
 It owns `effect/workflow` and `effect/cluster` (decision 0023).
-`WorkflowEngine.layer` builds `ClusterWorkflowEngine` on `SingleRunner` over
-whichever `SqlClient` the app provides. `DataWorkflow` is the skeleton of the
-generic interpreter: activities are named `stepId#iteration`, and the workflow
-is registered as `name@version`.
+`WorkflowEngine.layer` uses Effect's single-runner wiring with a
+`kunkodo_workflow` SQL message storage prefix. The app provides the `SqlClient`.
+`DataWorkflow@1` interprets a pinned definition by calling the same step
+functions a workflow written in code calls. Activities are named
+`stepId#iteration`. Agent steps wait on a durable deferred for their turn.
 
-- **Boundary:** never query the engine's `cluster_*` tables.
-- **Tests:** a workflow runs to completion on in-memory SQLite
-  (`@effect/sql-sqlite-node`), under `it.live` because the engine polls on the
-  clock.
+- **Boundary:** never query the engine's `kunkodo_workflow_*` tables. Read the
+  Agent Manager's run and step projection.
+- **Tests:** use `it.live` with SQLite when running the engine, which polls on
+  the clock. The Agent Manager exercises recovery on a SQLite file with fake
+  agents.

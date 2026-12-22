@@ -1,3 +1,4 @@
+import { WorkflowManager } from "./WorkflowManager.ts"
 import { NodeServices } from "@effect/platform-node"
 import {
   ChallengeRoute,
@@ -55,6 +56,7 @@ const Guard = Layer.unwrap(
 )
 
 const ServicesLive = Checker.layer.pipe(
+  Layer.merge(WorkflowManager.layer),
   Layer.provideMerge(SessionManager.layer),
   Layer.merge(EvidenceLive),
   Layer.merge(PointersLive),

@@ -8,7 +8,8 @@ import {
   recogniseForgeItem,
   type RecognisedForgeItem
 } from "./LinkRecognition.ts"
-import { maxLinkTargetLength, wellFormed, WorkflowName, WorkflowStepId } from "./Workstream.ts"
+import { maxLinkTargetLength, wellFormed, WorkflowName } from "./Workstream.ts"
+import { WorkflowStepId } from "./Ids.ts"
 
 // A workflow as data (workflows 0002): what starts it, and its steps in
 // order. Every step kind is a function of the typed step API in

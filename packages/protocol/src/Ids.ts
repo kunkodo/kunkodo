@@ -77,3 +77,21 @@ export const IdempotencyKey = Schema.String.check(
   Schema.isPattern(/^[^\uD800-\uDFFF]*$/u)
 )
 export type IdempotencyKey = typeof IdempotencyKey.Type
+
+/**
+ * A step's id, unique in its workflow. The engine names each time a step runs
+ * after it, as `<id>#<iteration>`.
+ */
+export const WorkflowStepId = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9_-]{0,49}$/, {
+    message:
+      "Expected a lower-case letter, then at most 49 lower-case letters, digits, hyphens or underscores"
+  })
+)
+
+export const WorkflowStepOrigin = Schema.Struct({
+  runId: WorkflowRunId,
+  stepId: WorkflowStepId,
+  iteration: Schema.Natural
+})
+export type WorkflowStepOrigin = typeof WorkflowStepOrigin.Type

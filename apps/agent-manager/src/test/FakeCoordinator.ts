@@ -50,10 +50,15 @@ export const fakeCoordinator = (
       return CoordinatorConnection.of({
         start,
         manager: (use) => use(client) as never,
-        events: (afterCursor, connected) =>
+        events: (afterCursor, connected, managerId) =>
           handlers.Events === undefined
             ? Stream.never
-            : Stream.unwrap(Effect.as(connected(client), client.Events({ afterCursor })))
+            : Stream.unwrap(
+                Effect.as(
+                  connected(client),
+                  client.Events({ afterCursor, ...(managerId === undefined ? {} : { managerId }) })
+                )
+              )
       })
     })
   )

@@ -1,6 +1,6 @@
 {
   "name": "@kunkodo/agent-manager",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -22,6 +22,7 @@
     "@kunkodo/data-directory": "workspace:*",
     "@kunkodo/local-server": "workspace:*",
     "@kunkodo/protocol": "workspace:*",
+    "@kunkodo/workflow": "workspace:*",
     "@modelcontextprotocol/sdk": "1.29.0",
     "effect": "4.2.1",
     "zod": "4.3.6"

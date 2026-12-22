@@ -25,7 +25,7 @@ import { SessionManager } from "./SessionManager.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { ended, logged, managerAt, newSession, quiet, startTurn, text } from "./test/TestManager.ts"
-import { tempDataDir } from "./test/TestStores.ts"
+import { allow, refuse, tempDataDir } from "./test/TestStores.ts"
 
 const workstreamId = WorkstreamId.make("01a28d6d-51b4-7691-9683-0000000000cc")
 const otherSession = SessionId.make("01a28d6d-51b4-7691-9683-0000000000dd")
@@ -436,5 +436,49 @@ it.effect("remembers which closures were confirmed across reconnects and restart
     }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
     yield* quiet.pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
     assert.deepStrictEqual(reports, [closed])
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("retries a passing error at prompt acceptance before checkpointing the event", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const incoming = yield* Queue.unbounded<EventEnvelope>()
+    const connected = yield* Queue.unbounded<number>()
+    const reports = yield* Queue.unbounded<DeliveryOutcome>()
+    let first: EventEnvelope | undefined
+    const coordinator = fakeCoordinator(undefined, {
+      Events: ({ afterCursor = 0 }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            yield* Queue.offer(connected, afterCursor)
+            return first !== undefined && afterCursor < first.cursor
+              ? Stream.make(first)
+              : Stream.fromQueue(incoming)
+          })
+        ),
+      ReportEventDelivery: ({ sessionId, outcome }) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(reports, outcome)
+          return {
+            record: { ...event(1, sessionId).record, delivery: { ...outcome, at: 100 } },
+            cursor: 2
+          }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const { id } = yield* newSession()
+      const store = yield* CoordinatorEventStore
+      assert.strictEqual(yield* Queue.take(connected), 0)
+      yield* refuse("INSERT ON prompts")
+      first = event(1, id)
+      yield* Queue.offer(incoming, first)
+      yield* quiet
+      assert.strictEqual(yield* store.cursor, 0)
+      assert.strictEqual(yield* Queue.size(reports), 0)
+      yield* allow
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual(yield* Queue.take(connected), 0)
+      assert.deepStrictEqual(yield* Queue.take(reports), { type: "delivered" })
+    }).pipe(Effect.provide(managerAt(dir, undefined, coordinator)), Effect.scoped)
   }).pipe(Effect.provide(NodeServices.layer))
 )

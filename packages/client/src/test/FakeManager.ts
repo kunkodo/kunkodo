@@ -57,6 +57,15 @@ export const fakeLayer = Effect.fn("fakeLayer")(function* (handlers: Partial<Han
     ListPendingQuestionRequests: unused,
     SessionListUpdates: () => Stream.never,
     RemoveSessionWorktree: unused,
+    EnableWorkflow: unused,
+    DisableWorkflow: unused,
+    ChooseWorkflowVersion: unused,
+    ListWorkflowEnablements: unused,
+    StartWorkflowRun: unused,
+    CancelWorkflowRun: unused,
+    GetWorkflowRun: unused,
+    ListWorkflowRuns: unused,
+    WorkflowRunUpdates: () => Stream.never,
     ...handlers
   })
   const clock = yield* Clock.Clock

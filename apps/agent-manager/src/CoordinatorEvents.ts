@@ -90,10 +90,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
   }: EventEnvelope) {
     const { subscriber, event, id } = record
     const sessionId = subscriberSession(subscriber)
-    // An enabled workflow's event is not asked for (`CoordinatorConnection.events`
-    // names no manager), as nothing here runs a workflow yet. Should one come
-    // all the same, no session is told and nothing is reported: it stays
-    // pending in the Coordinator, as an event for an unknown session does.
+    // The separate workflow reader supplies a manager id and handles its events.
     if (sessionId === undefined) {
       yield* Effect.logWarning(
         `Coordinator event ${id} at cursor ${cursor} is not for a session. It remains pending.`
@@ -116,10 +113,14 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
         })
       )
     }).pipe(
-      Effect.catchTag("StoreError", () =>
-        Effect.logWarning(
-          `Could not accept Coordinator event ${id} at cursor ${cursor}. It remains pending.`
-        ).pipe(Effect.as(undefined))
+      Effect.catchTag("StoreError", (error) =>
+        Effect.gen(function* () {
+          if (yield* sessions.readable(sessionId)) return yield* error
+          yield* Effect.logWarning(
+            `Session ${sessionId} could not be read for Coordinator event ${id}.`
+          )
+          return undefined
+        })
       )
     )
     yield* Effect.gen(function* () {
@@ -139,7 +140,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
             Effect.catchTag("EventDeliveryConflict", () => Effect.void)
           )
       }
-      // For an event we cannot route, read or accept, its durable outcome is still pending.
+      // For an event we cannot route or read, its durable outcome is still pending.
       yield* store.advance(cursor)
       failedCursor = undefined
     }).pipe(

@@ -12,6 +12,7 @@
     "typecheck": "effect-tsgo tsc --noEmit"
   },
   "dependencies": {
+    "@kunkodo/protocol": "workspace:*",
     "effect": "4.2.1"
   },
   "devDependencies": {

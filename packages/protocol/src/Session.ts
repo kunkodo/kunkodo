@@ -1,3 +1,4 @@
+import { WorkflowStepOrigin } from "./Ids.ts"
 import { Schema, SchemaGetter } from "effect"
 import { futureTag, openEnum } from "./Extensible.ts"
 import { ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
@@ -175,6 +176,7 @@ export const Session = Schema.Struct({
   config: SessionConfig,
   // Only on a checker session, which an older client lists as any other.
   checker: Schema.optionalKey(SessionChecker),
+  workflow: Schema.optionalKey(WorkflowStepOrigin),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

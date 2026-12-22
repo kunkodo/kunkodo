@@ -1,3 +1,4 @@
+import { WorkflowManager } from "./WorkflowManager.ts"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientManagerRpcs, GitError } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -27,6 +28,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
     const repositories = yield* Repositories
     const shutdown = yield* Shutdown
     const checker = yield* Checker
+    const workflows = yield* WorkflowManager
 
     const registerProject = Effect.fn("RegisterProject")(function* (name: string, given: string) {
       const gitFailed = (error: Parameters<typeof explainGitError>[0]) =>
@@ -57,6 +59,18 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       SetAgentDefaultMode: ({ agent, mode }) => manager.setAgentDefaultMode(agent, mode),
       GetCheckerSettings: () => checker.settings,
       SetCheckerSettings: (change) => checker.setSettings(change),
+      EnableWorkflow: workflows.enable,
+      DisableWorkflow: ({ enablementId }) => workflows.disable(enablementId),
+      ChooseWorkflowVersion: workflows.chooseVersion,
+      ListWorkflowEnablements: () =>
+        Effect.map(workflows.enablements, (enablements) => ({ enablements })),
+      StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
+        workflows.manualStart(enablementId, idempotencyKey),
+      CancelWorkflowRun: ({ runId }) => workflows.cancel(runId),
+      GetWorkflowRun: ({ runId, afterStepCursor }) => workflows.read(runId, afterStepCursor),
+      ListWorkflowRuns: ({ afterCursor = 0 }) =>
+        Effect.map(workflows.list(afterCursor), (runs) => ({ runs })),
+      WorkflowRunUpdates: ({ afterCursor = 0 }) => workflows.updates(afterCursor),
       CreateSession: (options) => manager.create(options),
       ListSessions: (options) => manager.list(options),
       GetSession: ({ sessionId }) => manager.get(sessionId),

@@ -1,4 +1,5 @@
 import {
+  type WorkflowStepOrigin,
   type AgentEvent,
   AgentCliMissing,
   AgentCliTooOld,
@@ -100,6 +101,7 @@ export interface CreateSession {
    * session's folder, which it shares, in the driver's `checkerMode`, and
    * attached to the workstream as a checker.
    */
+  readonly workflow?: WorkflowStepOrigin
   readonly checker?: NewChecker
 }
 
@@ -279,6 +281,19 @@ export class SessionManager extends Context.Service<
       { readonly messageId: UserMessageId; readonly cursor: number },
       SessionNotFound | SessionClosed | SessionIsChecker | StoreError
     >
+    workflowPrompt(
+      sessionId: SessionId,
+      prompt: Prompt,
+      key: IdempotencyKey,
+      origin: WorkflowStepOrigin
+    ): Effect.Effect<
+      { readonly messageId: UserMessageId; readonly cursor: number },
+      SessionNotFound | SessionClosed | StoreError
+    >
+    cancelWorkflowPrompt(
+      sessionId: SessionId,
+      messageId: UserMessageId
+    ): Effect.Effect<void, SessionNotFound | StoreError>
     /** Returns once the turn has ended. Does nothing when there is none. */
     cancel(sessionId: SessionId): Effect.Effect<void, SessionNotFound | SessionClosed | StoreError>
     /** Cancels, ends the agent process and closes the session for good. */
@@ -368,6 +383,32 @@ export class SessionManager extends Context.Service<
        * before its first prompt (decision-review 0013).
        */
       const prepare = Effect.fnUntraced(function* (session: Session) {
+        if (session.workflow !== undefined) {
+          const creation = yield* sessions.findWorkflowCreation(session.workflow)
+          if (Option.getOrUndefined(creation)?.workstream?.type === "attached") return
+          const workstreamId = yield* sessions.workflowWorkstream(session.workflow)
+          if (Option.isNone(workstreamId))
+            return yield* new AgentError({
+              agent: session.agent,
+              message: "The workflow's workstream could not be found."
+            })
+          const outcome = yield* coordinator.start(
+            session.id,
+            {
+              type: "existing",
+              workstreamId: workstreamId.value
+            },
+            session.title ?? "Workflow"
+          )
+          if (outcome.type !== "attached")
+            return yield* new AgentError({
+              agent: session.agent,
+              message: "The workflow session could not join its workstream."
+            })
+          yield* sessions.setWorkstreamStart(session.id, outcome)
+          yield* feed.wake(session.id)
+          return
+        }
         if (session.checker === undefined) return
         const run = yield* checkerStore.run(session.id)
         if (Option.isNone(run) || run.value.attached) return
@@ -791,7 +832,8 @@ export class SessionManager extends Context.Service<
           firstPrompt,
           checkout: type = "worktree",
           model,
-          checker
+          checker,
+          workflow
         } = options
         const { path: projectPath } = yield* projects.get(projectId)
         const driver = yield* drivers.get(agent)
@@ -842,7 +884,8 @@ export class SessionManager extends Context.Service<
                 ...(title === undefined ? {} : { title })
               },
               first,
-              checker
+              checker,
+              workflow
             )
             .pipe(Effect.onError(() => discard))
           yield* feed.wake(id)
@@ -895,7 +938,7 @@ export class SessionManager extends Context.Service<
       })
 
       const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
-        const { checker } = options
+        const { checker, workflow } = options
         // One checker per session, workstream and turn, independent of client keys.
         if (checker !== undefined)
           return yield* Effect.gen(function* () {
@@ -911,6 +954,19 @@ export class SessionManager extends Context.Service<
               })
             )
           }).pipe(Effect.scoped)
+        if (workflow !== undefined) {
+          return yield* Effect.scoped(
+            Effect.gen(function* () {
+              const lock = yield* RcMap.get(creating, JSON.stringify(workflow))
+              return yield* lock.withPermit(
+                Effect.gen(function* () {
+                  const prior = yield* sessions.findWorkflowCreation(workflow)
+                  return Option.isSome(prior) ? prior.value : yield* createNew(options)
+                })
+              )
+            })
+          )
+        }
         const key = options.firstPrompt?.idempotencyKey
         if (key === undefined) return yield* createNew(options)
         return yield* Effect.gen(function* () {
@@ -990,6 +1046,9 @@ export class SessionManager extends Context.Service<
           actors.prompt(sessionId, prompt, idempotencyKey),
         sendEvent,
         cancel: actors.cancel,
+        workflowPrompt: (sessionId, prompt, key, step) =>
+          actors.prompt(sessionId, prompt, key, { type: "workflow", step }),
+        cancelWorkflowPrompt: actors.cancelWorkflowPrompt,
         close,
         rename: actors.rename,
         setConfig: actors.setConfig,

@@ -26,3 +26,5 @@ export * from "./Workflow.ts"
 export * from "./WorkflowDefinition.ts"
 export * from "./Workstream.ts"
 export * from "./LinkRecognition.ts"
+
+export * from "./WorkflowRun.ts"

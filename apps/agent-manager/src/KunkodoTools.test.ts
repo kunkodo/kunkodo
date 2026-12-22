@@ -114,6 +114,7 @@ const client = (
       pushBaseline: () => Effect.die("not used"),
       recordSnapshot: () => Effect.die("not used"),
       withDecisionWrites,
+      recordWorkflowDecision: () => Effect.void,
       recordDecisionWrite: (interval) =>
         Effect.sync(() => {
           decisionWrites.push(interval)

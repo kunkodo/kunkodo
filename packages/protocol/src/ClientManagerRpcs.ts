@@ -4,7 +4,9 @@ import { CheckerSettings, CheckerSettingsChange } from "./Checker.ts"
 import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
 import {
+  EnablementId,
   IdempotencyKey,
+  WorkflowRunId,
   PermissionRequestId,
   QuestionRequestId,
   ProjectId,
@@ -53,6 +55,16 @@ import {
 import { CreatedSession, FirstPrompt } from "./SessionCreation.ts"
 import { SessionListCursor, SessionListUpdate } from "./SessionList.ts"
 import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
+
+import {
+  ChooseWorkflowVersionInput,
+  EnableWorkflowInput,
+  WorkflowEnablement,
+  WorkflowRequestError,
+  WorkflowRun,
+  WorkflowRunUpdate,
+  WorkflowStepRun
+} from "./WorkflowRun.ts"
 
 // How a client knows that its feed has caught up with something it did
 // (repo-scaffolding 0022). A call that changes a session answers with the
@@ -301,5 +313,61 @@ const SessionRpcs = RpcGroup.make(
   })
 )
 
+const WorkflowError = Schema.Union([WorkflowRequestError, StoreError])
+const WorkflowRpcs = RpcGroup.make(
+  Rpc.make("EnableWorkflow", {
+    payload: EnableWorkflowInput,
+    success: WorkflowEnablement,
+    error: WorkflowError
+  }),
+  Rpc.make("DisableWorkflow", {
+    payload: { enablementId: EnablementId },
+    success: WorkflowEnablement,
+    error: WorkflowError
+  }),
+  Rpc.make("ChooseWorkflowVersion", {
+    payload: ChooseWorkflowVersionInput,
+    success: WorkflowEnablement,
+    error: WorkflowError
+  }),
+  Rpc.make("ListWorkflowEnablements", {
+    payload: {},
+    success: Schema.Struct({ enablements: Schema.Array(WorkflowEnablement) }),
+    error: StoreError
+  }),
+  Rpc.make("StartWorkflowRun", {
+    payload: { enablementId: EnablementId, idempotencyKey: IdempotencyKey },
+    success: WorkflowRun,
+    error: WorkflowError
+  }),
+  Rpc.make("CancelWorkflowRun", {
+    payload: { runId: WorkflowRunId },
+    success: WorkflowRun,
+    error: WorkflowError
+  }),
+  Rpc.make("GetWorkflowRun", {
+    payload: { runId: WorkflowRunId, afterStepCursor: Schema.optionalKey(Schema.Natural) },
+    success: Schema.Struct({
+      run: WorkflowRun,
+      steps: Schema.Array(WorkflowStepRun),
+      cursor: Schema.Natural
+    }),
+    error: WorkflowError
+  }),
+  Rpc.make("ListWorkflowRuns", {
+    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
+    success: Schema.Struct({
+      runs: Schema.Array(Schema.Struct({ cursor: Schema.Natural, value: WorkflowRun }))
+    }),
+    error: StoreError
+  }),
+  Rpc.make("WorkflowRunUpdates", {
+    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
+    stream: true,
+    success: WorkflowRunUpdate,
+    error: StoreError
+  })
+)
+
 /** Client ↔ Agent Manager over WebSocket (decision 0021). */
-export const ClientManagerRpcs = HealthRpcs.merge(ProjectRpcs, SessionRpcs)
+export const ClientManagerRpcs = HealthRpcs.merge(ProjectRpcs, SessionRpcs, WorkflowRpcs)

@@ -19,6 +19,7 @@ import {
   ToolCallId,
   WorkflowId,
   WorkflowRunId,
+  WorkflowStepId,
   WorkstreamId
 } from "./Ids.ts"
 import { DisplayName, Timestamp, Turn } from "./Session.ts"
@@ -68,17 +69,6 @@ export const WorkflowName = Schema.NonEmptyString.check(
       (name === name.trim() && !/[\r\n]/.test(name)) ||
       "Expected one line with no space before or after it"
   )
-)
-
-/**
- * A step's id, unique in its workflow. The engine names each time a step runs
- * after it, as `<id>#<iteration>`.
- */
-export const WorkflowStepId = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9_-]{0,49}$/, {
-    message:
-      "Expected a lower-case letter, then at most 49 lower-case letters, digits, hyphens or underscores"
-  })
 )
 
 /** Versions of a workflow count from one. */

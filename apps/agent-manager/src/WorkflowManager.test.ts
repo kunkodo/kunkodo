@@ -1,0 +1,498 @@
+import { NodeServices } from "@effect/platform-node"
+import { assert, it } from "@effect/vitest"
+import {
+  type AgentKind,
+  EnablementRevisionConflict,
+  type EventEnvelope,
+  EntryId,
+  EventId,
+  forgeItemRefOf,
+  ManagerId,
+  SessionId,
+  StoreError,
+  SubscriptionId,
+  WorkflowId,
+  WorkstreamId,
+  type WorkflowDefinitionInput,
+  WorkflowRunId
+} from "@kunkodo/protocol"
+import { Effect, Layer, Queue, Stream } from "effect"
+import { CheckerStore } from "./CheckerStore.ts"
+import { SessionManager } from "./SessionManager.ts"
+import { FakeDriver } from "./test/FakeDriver.ts"
+import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
+import { ended, managerAt, says, startTurn } from "./test/TestManager.ts"
+import { seedProject, tempDataDir } from "./test/TestStores.ts"
+import { workflowCommentMarker } from "./WorkflowEventOrigin.ts"
+import { WorkflowManager } from "./WorkflowManager.ts"
+
+const workflowId = WorkflowId.make("01a29e15-8a35-7399-a92d-bd877c493730")
+const workstreamId = WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493731")
+const authorId = SessionId.make("01a29e15-8a35-7399-a92d-bd877c493732")
+const subscriptionId = SubscriptionId.make("01a29e15-8a35-7399-a92d-bd877c493733")
+const decisionId = EntryId.make("01a29e15-8a35-7399-a92d-bd877c493734")
+const itemUrl = "https://github.com/example/project/issues/1"
+const item = forgeItemRefOf(itemUrl)!
+const write = {
+  type: "write",
+  id: "note",
+  target: { type: "address", url: itemUrl },
+  action: { type: "comment", text: "Done." }
+} as const
+const agent = (kind: "claude" | "codex") =>
+  ({
+    type: "agent",
+    id: "agent",
+    agent: kind,
+    mode: "default",
+    prompt: "Investigate.",
+    session: "new"
+  }) as const
+const library = (definition: WorkflowDefinitionInput, handlers?: ManagerHandlers) =>
+  fakeCoordinator(() => Effect.succeed({ type: "attached", workstreamId, cursor: 1 }), {
+    GetWorkflow: ({ version = 1 }) =>
+      Effect.succeed({
+        workflow: {
+          id: workflowId,
+          name: definition.name,
+          latestVersion: 2,
+          createdAt: 1,
+          updatedAt: 1
+        },
+        version: {
+          workflowId,
+          version,
+          body: { type: "data", definition },
+          createdAt: 1,
+          author: { type: "agent", name: "Claude" },
+          session: { id: authorId, turn: 1 }
+        }
+      }),
+    GetWorkstream: () =>
+      Effect.succeed({
+        workstream: {
+          id: workstreamId,
+          title: "Example",
+          brief: "",
+          stage: "active",
+          links: [],
+          createdAt: 1,
+          updatedAt: 1
+        },
+        sessions: []
+      }),
+    ...handlers
+  })
+
+const at = (dir: string, coordinator: ReturnType<typeof library>, kind: AgentKind = "claude") =>
+  WorkflowManager.layer.pipe(
+    Layer.provideMerge(managerAt(dir, undefined, coordinator, kind)),
+    Layer.provideMerge(coordinator)
+  )
+
+const waitForRun = (workflows: WorkflowManager["Service"], runId: WorkflowRunId) =>
+  workflows.updates(0).pipe(
+    Stream.filter(
+      ({ change }) =>
+        change.type === "run" && change.run.runId === runId && change.run.endedAt !== null
+    ),
+    Stream.runHead
+  )
+
+for (const kind of ["claude", "codex"] as const) {
+  it.live(
+    `recovers a ${kind} run mid-step from the same SQLite file without sending it twice`,
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tempDataDir
+        const coordinator = library({
+          name: "Example",
+          trigger: { type: "manual" },
+          steps: [agent(kind), write]
+        })
+        const initial = yield* Effect.gen(function* () {
+          const workflows = yield* WorkflowManager
+          const driver = yield* FakeDriver
+          const { id: projectId } = yield* seedProject()
+          const enabled = yield* workflows.enable({
+            projectId,
+            workstreamId,
+            workflowId,
+            version: 1,
+            idempotencyKey: "enable"
+          })
+          const run = yield* workflows.manualStart(enabled.id, "start")
+          const session = yield* driver.nextSession
+          yield* session.nextTurn
+          const retry = yield* workflows.manualStart(enabled.id, "start")
+          assert.strictEqual(retry.runId, run.runId)
+          const listing = yield* workflows.read(run.runId)
+          assert.strictEqual(listing.steps[0]?.type, "agent")
+          const manager = yield* SessionManager
+          const [created] = yield* manager.list()
+          assert.isDefined(created?.workflow)
+          return { runId: run.runId, sessionId: created!.id }
+        }).pipe(Effect.provide(at(dir, coordinator, kind)), Effect.scoped)
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* WorkflowManager
+          const sessions = yield* SessionManager
+          yield* waitForRun(workflows, initial.runId)
+          const { steps } = yield* workflows.read(initial.runId)
+          assert.strictEqual(steps.length, 2)
+          assert.deepStrictEqual(steps[0]?.result, {
+            ended: "failed",
+            lastMessage: "",
+            decisions: []
+          })
+          assert.strictEqual(steps[0]?.sessionId, initial.sessionId)
+          assert.strictEqual(steps[1]?.state, "failed")
+          assert.strictEqual((yield* sessions.list()).length, 1)
+          const { updates } = yield* sessions.readUpdates(initial.sessionId, { limit: 100 })
+          assert.strictEqual(
+            updates.filter(({ update }) => update.sessionUpdate === "user_message").length,
+            1
+          )
+        }).pipe(Effect.provide(at(dir, coordinator, kind)), Effect.scoped)
+      }).pipe(Effect.provide(NodeServices.layer)),
+    { timeout: 30_000 }
+  )
+}
+
+it.live(
+  "cancels the current agent turn and does not run the next step",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({
+        name: "Example",
+        trigger: { type: "manual" },
+        steps: [agent("claude"), write]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const driver = yield* FakeDriver
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const run = yield* workflows.manualStart(enabled.id, "start")
+        const session = yield* driver.nextSession
+        yield* session.nextTurn
+        assert.strictEqual((yield* workflows.cancel(run.runId)).state, "cancelled")
+        assert.strictEqual(session.interrupts, 1)
+        assert.deepStrictEqual(
+          (yield* workflows.read(run.runId)).steps.map(({ state }) => state),
+          ["cancelled"]
+        )
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)
+
+it.live(
+  "runs on a completed decision-writing turn and ignores decisions from its own session",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({
+        name: "Example",
+        trigger: { type: "decisions_written" },
+        steps: [agent("claude")]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const manager = yield* SessionManager
+        const checker = yield* CheckerStore
+        const driver = yield* FakeDriver
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const human = yield* manager.create({ projectId, agent: "claude" })
+        const humanAgent = yield* startTurn(human.id)
+        yield* checker.recordWorkflowDecision(
+          { sessionId: human.id, workstreamId, turn: 1 },
+          decisionId
+        )
+        humanAgent.emit(ended)
+        const workflowAgent = yield* driver.nextSession
+        yield* workflowAgent.nextTurn
+        const [row] = yield* workflows.list(0)
+        assert.deepStrictEqual(row?.value.trigger, {
+          type: "decisions_written",
+          sessionId: human.id,
+          turn: 1,
+          decisions: [decisionId]
+        })
+        const workflowSession = (yield* manager.list()).find(
+          (session) => session.workflow !== undefined
+        )!
+        yield* checker.recordWorkflowDecision(
+          { sessionId: workflowSession.id, workstreamId, turn: 1 },
+          decisionId
+        )
+        workflowAgent.emit(says("  Completed.  "))
+        workflowAgent.emit(ended)
+        yield* waitForRun(workflows, row!.value.runId)
+        assert.deepStrictEqual((yield* workflows.read(row!.value.runId)).steps[0]?.result, {
+          ended: "completed",
+          lastMessage: "Completed.",
+          decisions: [decisionId]
+        })
+        assert.strictEqual((yield* workflows.list(0)).length, 1)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)
+
+it.live(
+  "retries an unconfirmed subscription and starts only an outside event from its own cursor",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const requests = yield* Queue.unbounded<{
+        idempotencyKey: string
+        expectedRevision: number
+      }>()
+      const connected = yield* Queue.unbounded<{ cursor: number; managerId: ManagerId }>()
+      const incoming = yield* Queue.unbounded<EventEnvelope>()
+      const reports = yield* Queue.unbounded<string>()
+      let attempts = 0
+      const events = new Map<EventId, EventEnvelope>()
+      const coordinator = library(
+        {
+          name: "Example",
+          trigger: { type: "event", kinds: ["forge_comment_added"] },
+          steps: [write]
+        },
+        {
+          SubscribeWorkflow: (options) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(requests, options)
+              if (++attempts === 1)
+                return yield* new StoreError({ message: "The answer was lost." })
+              if (attempts === 2)
+                return yield* new EnablementRevisionConflict({
+                  enablementId: options.enablementId,
+                  revision: 3
+                })
+              const { managerId, enablementId, version } = options
+              return {
+                subscription: {
+                  id: subscriptionId,
+                  subscriber: { type: "workflow", managerId, enablementId, workflowId, version },
+                  target: { type: "workstream", workstreamId, kinds: ["forge_comment_added"] },
+                  createdBy: { type: "person", name: "Engineer" },
+                  createdAt: 1
+                },
+                revision: 4,
+                cursor: 42
+              }
+            }),
+          Events: ({ managerId, afterCursor = 0 }) =>
+            managerId === undefined
+              ? Stream.never
+              : Stream.unwrap(
+                  Effect.as(
+                    Queue.offer(connected, { managerId, cursor: afterCursor }),
+                    Stream.fromQueue(incoming)
+                  )
+                ),
+          ReportWorkflowEventDelivery: ({ eventId, outcome }) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(
+                reports,
+                outcome.type === "delivered" ? "delivered" : outcome.reason
+              )
+              const event = events.get(eventId)!
+              return { record: { ...event.record, delivery: { ...outcome, at: 2 } }, cursor: 100 }
+            })
+        }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const first = yield* Queue.take(requests)
+        const second = yield* Queue.take(requests)
+        assert.strictEqual(second.idempotencyKey, first.idempotencyKey)
+        assert.strictEqual(second.expectedRevision, 0)
+        const third = yield* Queue.take(requests)
+        assert.notStrictEqual(third.idempotencyKey, first.idempotencyKey)
+        assert.strictEqual(third.expectedRevision, 3)
+        const { managerId, cursor } = yield* Queue.take(connected)
+        assert.strictEqual(cursor, 42)
+        const subscriber = {
+          type: "workflow",
+          managerId,
+          enablementId: enabled.id,
+          workflowId,
+          version: 1
+        } as const
+        const envelope = (eventCursor: number, body: string): EventEnvelope => ({
+          cursor: eventCursor,
+          record: {
+            id: EventId.make(`01a29e15-8a35-7399-a92d-${String(eventCursor).padStart(12, "0")}`),
+            subscriber,
+            event: {
+              type: "forge_comment_added",
+              workstreamId,
+              item,
+              author: { provider: "github", login: "engineer", trust: "engineer" },
+              commentId: String(eventCursor),
+              body
+            },
+            delivery: { type: "pending" },
+            createdAt: 1
+          }
+        })
+        const marker = workflowCommentMarker(ManagerId.make("another_manager"), workflowId, {
+          runId: WorkflowRunId.make("old-run"),
+          stepId: "write",
+          iteration: 1
+        })
+        const own = envelope(43, marker)
+        events.set(own.record.id, own)
+        yield* Queue.offer(incoming, own)
+        assert.strictEqual(yield* Queue.take(reports), "own_write")
+        assert.strictEqual((yield* workflows.list(0)).length, 0)
+        const outside = envelope(44, "A comment from the engineer.")
+        events.set(outside.record.id, outside)
+        yield* Queue.offer(incoming, outside)
+        assert.strictEqual(yield* Queue.take(reports), "delivered")
+        const [run] = yield* workflows.list(0)
+        assert.strictEqual(run?.value.trigger.type, "event")
+        assert.isDefined(run)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)
+
+it.live(
+  "offers explicit version choices and keeps a disabled enablement's identity retired",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library(
+        { name: "Example", trigger: { type: "manual" }, steps: [write] },
+        {
+          ListWorkflows: () =>
+            Effect.succeed({
+              workflows: [
+                { id: workflowId, name: "Example", latestVersion: 2, createdAt: 1, updatedAt: 1 }
+              ]
+            }),
+          EndWorkflowSubscription: () =>
+            Effect.succeed({ revision: 1, subscription: null, cursor: null })
+        }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const fields = { projectId, workstreamId, workflowId, version: 1 }
+        const enabled = yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
+        const choose = { enablementId: enabled.id, expectedVersion: 1, version: 2 }
+        assert.strictEqual((yield* workflows.enablements)[0]?.offeredVersion, 2)
+        yield* workflows.chooseVersion({ ...choose, accept: false })
+        assert.isUndefined((yield* workflows.enablements)[0]?.offeredVersion)
+        const first = yield* workflows.manualStart(enabled.id, "before update")
+        assert.strictEqual(first.version, 1)
+        yield* workflows.chooseVersion({ ...choose, accept: true })
+        const second = yield* workflows.manualStart(enabled.id, "after update")
+        assert.strictEqual(second.version, 2)
+        assert.strictEqual((yield* workflows.manualStart(enabled.id, "before update")).version, 1)
+        yield* workflows.disable(enabled.id)
+        assert.strictEqual(
+          (yield* Effect.flip(workflows.manualStart(enabled.id, "disabled")))._tag,
+          "WorkflowRequestError"
+        )
+        const enabledAgain = yield* workflows.enable({ ...fields, idempotencyKey: "enable again" })
+        assert.notStrictEqual(enabledAgain.id, enabled.id)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)
+
+it.live(
+  "continues the run's previous session with a distinct keyed prompt and step origin",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library(
+        {
+          name: "Example",
+          trigger: { type: "manual" },
+          steps: [
+            agent("codex"),
+            { ...agent("codex"), id: "follow_up", session: "continue", prompt: "Follow up." }
+          ]
+        },
+        {
+          FindSessionWorkstream: () =>
+            Effect.succeed({
+              workstream: {
+                id: workstreamId,
+                title: "Example",
+                brief: "",
+                stage: "active",
+                links: [],
+                createdAt: 1,
+                updatedAt: 1
+              }
+            })
+        }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const sessions = yield* SessionManager
+        const driver = yield* FakeDriver
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const run = yield* workflows.manualStart(enabled.id, "start")
+        const driverSession = yield* driver.nextSession
+        const first = yield* driverSession.nextTurn
+        driverSession.emit(ended)
+        const next = yield* driverSession.nextTurn
+        assert.notStrictEqual(next.messageId, first.messageId)
+        driverSession.emit(ended)
+        yield* waitForRun(workflows, run.runId)
+        const [session] = yield* sessions.list()
+        const { steps } = yield* workflows.read(run.runId)
+        assert.deepStrictEqual(
+          steps.map(({ sessionId }) => sessionId),
+          [session!.id, session!.id]
+        )
+        const { updates } = yield* sessions.readUpdates(session!.id, { limit: 100 })
+        assert.deepStrictEqual(
+          updates.flatMap(({ update }) =>
+            update.sessionUpdate === "user_message" && update.origin?.type === "workflow"
+              ? [update.origin.step.stepId]
+              : []
+          ),
+          ["agent", "follow_up"]
+        )
+      }).pipe(Effect.provide(at(dir, coordinator, "codex")), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)

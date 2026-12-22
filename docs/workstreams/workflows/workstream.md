@@ -67,6 +67,9 @@ Recorded as the epic goes, for the operator's review at the end:
   only since the item was linked and the kind followed; events kept from readers
   from before workflows.
 - **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
+- **Run delivery and recovery** (0011): pin the definition at reservation,
+  settle an agent step by its prompt's turn, serialize subscription changes and
+  suppress a workflow's own writes.
 
 ## Steps
 
@@ -108,6 +111,14 @@ Each service's version is raised once for the epic: the Agent Manager from 0.9.0
 to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 
 ## Backlog
+
+- **Pruning engine history** (0011): wait for a supported terminal-run pruning
+  API or design offline maintenance with the runner stopped.
+- **State writes across Agent Managers** (0011): carry state-change provenance
+  across machines before routing the same workflow to multiple managers.
+- **A decision write whose reply was lost** (0011): recover its confirmed id for
+  a workflow's trigger and agent result. A replay of the same tool call records
+  the id when the Coordinator confirms it.
 
 - **Gates** (0001): approval gating later work (decision-review 0001), a
   yes-or-no approval request on a run, and gates an outside reply can satisfy,

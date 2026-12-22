@@ -16,6 +16,8 @@ import {
   SessionListUpdate,
   SessionUpdateEnvelope,
   UserMessageId,
+  WorkflowRunId,
+  WorkflowRunUpdate,
   WorkstreamId
 } from "./index.ts"
 
@@ -44,6 +46,7 @@ const answer = [
   "InvalidPermissionOption",
   "StoreError"
 ]
+const workflow = ["WorkflowRequestError", "StoreError"]
 const expectedErrors = {
   Health: [],
   Shutdown: [],
@@ -84,6 +87,15 @@ const expectedErrors = {
     "StoreError"
   ],
   SessionListUpdates: ["StoreError"],
+  EnableWorkflow: workflow,
+  DisableWorkflow: workflow,
+  ChooseWorkflowVersion: workflow,
+  ListWorkflowEnablements: ["StoreError"],
+  StartWorkflowRun: workflow,
+  CancelWorkflowRun: workflow,
+  GetWorkflowRun: workflow,
+  ListWorkflowRuns: ["StoreError"],
+  WorkflowRunUpdates: ["StoreError"],
   RemoveSessionWorktree: [
     ...read,
     "SessionNotClosed",
@@ -128,7 +140,9 @@ describe("ClientManagerRpcs", () => {
     )
     for (const rpc of requests) {
       const schema =
-        rpc._tag === "SessionUpdates" || rpc._tag === "SessionListUpdates"
+        rpc._tag === "SessionUpdates" ||
+        rpc._tag === "SessionListUpdates" ||
+        rpc._tag === "WorkflowRunUpdates"
           ? rpc.successSchema.error
           : rpc.errorSchema
       assert.deepStrictEqual(
@@ -141,9 +155,29 @@ describe("ClientManagerRpcs", () => {
     const streams = requests.filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
     assert.deepStrictEqual(
       streams.map((rpc) => rpc._tag),
-      ["SessionUpdates", "SessionListUpdates"]
+      ["SessionUpdates", "SessionListUpdates", "WorkflowRunUpdates"]
     )
   })
+
+  it.effect("round-trips a workflow step in the cursor feed", () =>
+    assertRoundTrip(WorkflowRunUpdate, {
+      cursor: 12,
+      change: {
+        type: "step",
+        step: {
+          runId: WorkflowRunId.make("manual:run"),
+          stepId: "investigate",
+          iteration: 1,
+          type: "agent",
+          state: "completed",
+          sessionId,
+          result: { ended: "completed", decisions: [], lastMessage: "Done." },
+          startedAt: 1,
+          endedAt: 2
+        }
+      }
+    })
+  )
 
   // Decision 0011: a newer Agent Manager never breaks an older client. These
   // are the calls as they were before they answered with a cursor.

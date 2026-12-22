@@ -12,7 +12,7 @@ import {
   KnownForgeItemState,
   KnownForgeTrust
 } from "./Forge.ts"
-import { EntryId, WorkstreamId } from "./Ids.ts"
+import { EntryId, WorkflowStepOrigin, WorkstreamId } from "./Ids.ts"
 import {
   Author,
   EntrySession,
@@ -179,5 +179,9 @@ const KnownOrigin = Schema.Struct({ type: Schema.Literal("event"), event: AgentE
  * Where a prompt came from, when it was not the engineer's own words: an
  * event, which a client shows as a card. Open, as the event is.
  */
-export const PromptOrigin = Schema.Union([KnownOrigin, unknownType(["event"])])
+export const PromptOrigin = Schema.Union([
+  KnownOrigin,
+  Schema.Struct({ type: Schema.Literal("workflow"), step: WorkflowStepOrigin }),
+  unknownType(["event", "workflow"])
+])
 export type PromptOrigin = typeof PromptOrigin.Type
