@@ -251,7 +251,9 @@ const jiraSite: Integration = {
   status: {
     type: "failing",
     reason:
-      "Catching up: 4 items at issues.example that failed before are read again a few each round"
+      "Catching up: 4 items at issues.example that failed before are read again a few each round",
+    // Read as the Coordinator sends it, for the page to show as polling.
+    catchingUp: { items: 4 }
   }
 }
 

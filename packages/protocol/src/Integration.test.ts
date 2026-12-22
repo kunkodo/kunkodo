@@ -143,6 +143,28 @@ describe("Integration", () => {
     })
   )
 
+  it.effect("says a site catching up as data, which an older Coordinator leaves out", () =>
+    Effect.gen(function* () {
+      const site = {
+        provider: "jira",
+        host: "team.atlassian.net",
+        login: "Ada",
+        lastPolledAt: null,
+        rateLimitRemaining: null
+      } as const
+      const reason = "Catching up: 2 items at team.atlassian.net that failed before"
+      yield* assertRoundTrip(Integration, {
+        ...site,
+        status: { type: "failing", reason, catchingUp: { items: 2 } }
+      })
+      yield* assertRoundTrip(Integration, { ...site, status: { type: "failing", reason } })
+      yield* assertRejected(Integration, {
+        ...site,
+        status: { type: "failing", reason, catchingUp: { items: 0 } }
+      })
+    })
+  )
+
   it.effect("shows a Jira site with neither its email nor its cloudId", () =>
     Effect.gen(function* () {
       const jira = {

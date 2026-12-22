@@ -817,7 +817,8 @@ describe("Jira", () => {
         const catching = yield* anotherRound(h)
         assert.deepStrictEqual(catching.status, {
           type: "failing",
-          reason: `Catching up: 4 items at ${site} that failed before are read again a few each round`
+          reason: `Catching up: 4 items at ${site} that failed before are read again a few each round`,
+          catchingUp: { items: 4 }
         })
         const caught = yield* anotherRound(h)
         assert.deepStrictEqual(caught.status, { type: "ok" })

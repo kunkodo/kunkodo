@@ -88,12 +88,21 @@ export const JiraCloudId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1
 /**
  * How polling at the host goes. `ok`: the last round read every item, or
  * none was polled yet since the token was checked. `failing`: why not, in
- * Kunkodo's words. `rate_limited`: the provider asked to wait until then.
- * Open when read.
+ * Kunkodo's words; with `catchingUp` when nothing failed in the round but
+ * `items` that failed before are left for later rounds, read a few each round
+ * (evidence-pointers-jira 0013), which a client shows as polling rather than
+ * as a failure. `rate_limited`: the provider asked to wait until then. Open
+ * when read: an older Coordinator sends no `catchingUp`.
  */
 const KnownIntegrationStatus = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ok") }),
-  Schema.Struct({ type: Schema.Literal("failing"), reason: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("failing"),
+    reason: Schema.String,
+    catchingUp: Schema.optionalKey(
+      Schema.Struct({ items: Schema.Int.check(Schema.isGreaterThan(0)) })
+    )
+  }),
   Schema.Struct({ type: Schema.Literal("rate_limited"), until: Timestamp })
 ])
 export const IntegrationStatus = Schema.Union([

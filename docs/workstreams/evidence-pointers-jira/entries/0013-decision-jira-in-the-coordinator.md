@@ -115,10 +115,12 @@ open:
   until then no batch names it. A key a successful search leaves out, and never
   read, is a suspect too, as is a key Jira cannot find; each rejoins the batches
   once it is read. A suspect left for a later round is not an unchanged one:
-  while any waits, the status is `failing`, "Catching up: N items at <host> that
-  failed before are read again a few each round", since the last round did not
-  read every item (no new status, so no client changes; the Integrations page
-  shows it as any reason).
+  while any waits, and nothing failed in the round, the status is `failing`,
+  "Catching up: N items at <host> that failed before are read again a few each
+  round", since the last round did not read every item, and carries
+  `catchingUp: { items: N }`, an optional field of `failing`. No new status, so
+  an older client shows it as any reason; the Integrations page reads the field,
+  never the words, and shows the reason as polling, not as a failure.
 - **A limit, or another failure of the host's, met while reading the issues a
   search found** keeps the readings already made; the issue it met and the rest
   of the batch have it, and it ends the round through the meter.
@@ -225,6 +227,9 @@ open:
   never be read whole.
 - **A new status for catching up.** `failing` with a reason already says that
   the last round did not read every item, and an older client shows it.
+- **Catching up told only in the reason's words.** A client would have to match
+  English text to tell it from a failure: a reworded reason, or a failure that
+  happens to start the same way, would read wrong (step 8's review).
 - **Identifying a kept item by the sites known now.** A Gitea's item at a host
   later added as a site would be read, and polled, as another site's issue.
 - **Taking a search's last page from `isLast` alone, or a comment page as it

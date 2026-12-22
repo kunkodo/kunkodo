@@ -331,7 +331,8 @@ export class Integrations extends Context.Service<
               : behind > 0
                 ? {
                     type: "failing",
-                    reason: `Catching up: ${behind} ${behind === 1 ? "item" : "items"} at ${key.host} that failed before ${behind === 1 ? "is" : "are"} read again a few each round`
+                    reason: `Catching up: ${behind} ${behind === 1 ? "item" : "items"} at ${key.host} that failed before ${behind === 1 ? "is" : "are"} read again a few each round`,
+                    catchingUp: { items: behind }
                   }
                 : { type: "ok" }
         return wait
