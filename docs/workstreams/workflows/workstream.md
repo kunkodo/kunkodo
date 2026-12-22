@@ -126,6 +126,12 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **An event for an agent's supersede** (0009): only a person's supersede
   records one today, for sessions and workflows alike.
 - **Removing or archiving a workflow** from the library (0008).
+- **A pull request linked both as itself and as an issue** (`/pull/8` and
+  `/issues/8`) is two items to a workflow, so each of its comments is two events
+  (0009).
+- **A comment missed when two shas of a commit merge:** linked by a short sha,
+  commented on, then linked by the full sha and read by it first, the merged
+  item can miss that comment (0009).
 
 ## Left to later epics
 
