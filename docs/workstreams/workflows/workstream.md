@@ -63,8 +63,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Workflow subscriptions and events** (0009): the kinds read from the version,
   one subscription per enablement, each change of it expecting a revision, told
   of a dispute or a supersede whether the agent is or not, and of the items
-  decisions and the workstream itself link, comments only since the item was
-  linked and the kind followed; events kept from readers from before workflows.
+  decisions and the workstream itself link and its sessions opened, comments
+  only since the item was linked and the kind followed; events kept from readers
+  from before workflows.
 - **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
 
 ## Steps

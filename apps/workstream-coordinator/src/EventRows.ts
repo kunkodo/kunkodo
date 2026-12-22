@@ -101,6 +101,16 @@ export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
   }
 }
 
+const openingActions = new Set(["pull_request_opened", "issue_opened"])
+
+/**
+ * The addresses of what an entry says a session of the workstream opened, its
+ * own work: linked in the workstream from then on, as nothing supersedes a
+ * pointer (workflows 0009). Not what it commented on, pushed or merged.
+ */
+export const openedItemUrls = (body: EntryBody): ReadonlyArray<string> =>
+  body.type === "pointer" && openingActions.has(body.action) ? itemUrlsOf([body.link]) : []
+
 const StoredSubscription = Schema.fromJsonString(Subscription)
 const StoredRecord = Schema.fromJsonString(EventRecord)
 const StoredMetadata = Schema.fromJsonString(ForgeItemMetadata)
@@ -373,14 +383,16 @@ export const makeEventRows = (
       sql`SELECT DISTINCT url FROM workstream_items WHERE workstream_id IN ${sql.in(workstreamIds)}`
   })
 
-  // What links the item in the workstream now: itself, or a decision of its
-  // that is not superseded.
+  // What links the item in the workstream now: itself, a pointer to what a
+  // session of its opened, or a decision of its that is not superseded.
   const findItemLink = SqlSchema.findAll({
     Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
     Result: Schema.Struct({ url: Schema.String }),
     execute: ({ workstreamId, url }) =>
       sql`
         SELECT url FROM workstream_links WHERE workstream_id = ${workstreamId} AND url = ${url}
+        UNION
+        SELECT url FROM opened_items WHERE workstream_id = ${workstreamId} AND url = ${url}
         UNION
         SELECT linked.url FROM linked_items AS linked
         JOIN entries ON entries.id = linked.entry_id
@@ -399,6 +411,15 @@ export const makeEventRows = (
       sql`
         INSERT INTO workstream_items (workstream_id, url, linked_since)
         VALUES (${workstreamId}, ${url}, ${at})
+        ON CONFLICT (workstream_id, url) DO NOTHING
+      `
+  })
+
+  const insertOpenedItem = SqlSchema.void({
+    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
+    execute: ({ workstreamId, url }) =>
+      sql`
+        INSERT INTO opened_items (workstream_id, url) VALUES (${workstreamId}, ${url})
         ON CONFLICT (workstream_id, url) DO NOTHING
       `
   })
@@ -769,10 +790,12 @@ export const makeEventRows = (
     keepLinks: Effect.fnUntraced(function* ({ id, workstreamId, body, createdAt }: Entry) {
       const urls = new Set(linkedItemUrls(body))
       for (const url of urls) yield* insertLinkedItem({ entryId: id, url })
-      if (body.type !== "decision") return
-      for (const decisionId of body.supersedes) {
-        yield* insertSuperseded(decisionId)
-        for (const { url } of yield* findLinksOf(decisionId)) urls.add(url)
+      for (const url of openedItemUrls(body)) yield* insertOpenedItem({ workstreamId, url })
+      if (body.type === "decision") {
+        for (const decisionId of body.supersedes) {
+          yield* insertSuperseded(decisionId)
+          for (const { url } of yield* findLinksOf(decisionId)) urls.add(url)
+        }
       }
       yield* keepWorkstreamItems(workstreamId, urls, createdAt)
     }),

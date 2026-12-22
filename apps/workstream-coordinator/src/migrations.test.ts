@@ -33,6 +33,7 @@ const forgeLink = (target: string) => ({
   forge: { provider: "github", repo: "a/b", number: 1 }
 })
 
+const pullAt = (n: number) => `https://github.com/a/b/pull/${n}`
 const issueLink = (target: string, forge: object) => ({ kind: "issue", target, forge })
 // One address that names a Gitea's issue and a Jira's at once.
 const eitherIssue = (host: string) => `https://${host}/team/app/issues/1?selectedIssue=OPS-4`
@@ -445,37 +446,68 @@ for (const [name, client] of dialects) {
       })
     )
 
-    it.effect("has what a standing decision links be its workstream's, and nothing else", () =>
+    it.effect("has what a standing decision links and a session opened be its workstream's", () =>
       Effect.gen(function* () {
         const { "0006_workflows": _, ...before } = migrationSteps
         yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
         const sql = yield* SqlClient.SqlClient
+        const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+        const turn = { id: "01a28d6d-51b4-7691-9683-4d6a4c07cf35", turn: 1 }
         yield* sql`
           INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
-          VALUES ('w', 'Before', '', 'active', '[]', 1, 1)
+          VALUES (${workstreamId}, 'Before', '', 'active', '[]', 1, 1)
         `
-        for (const [cursor, kind] of [
-          [1, "decision"],
-          [2, "decision"],
-          [3, "pointer"]
+        const pointer = (action: string, link: object) => ({
+          type: "pointer",
+          turn,
+          toolCallId: "call",
+          action,
+          link
+        })
+        // An issue at a custom Jira site, read as one when it was written.
+        const jira = issueLink("https://jira.acme.example/browse/OPS-4", {
+          provider: "jira",
+          repo: "OPS",
+          number: 4
+        })
+        for (const [n, kind, url, body] of [
+          [1, "decision", pullAt(1), {}],
+          [2, "decision", pullAt(2), {}],
+          [3, "pointer", pullAt(3), pointer("commented", forgeLink(pullAt(3)))],
+          [4, "pointer", pullAt(4), pointer("merged", forgeLink(pullAt(4)))],
+          [5, "pointer", pullAt(5), pointer("pull_request_opened", forgeLink(pullAt(5)))],
+          [6, "pointer", pullAt(5), pointer("pull_request_opened", forgeLink(pullAt(5)))],
+          [7, "pointer", jira.target, pointer("issue_opened", jira)],
+          // One that cannot be read is passed over.
+          [8, "pointer", pullAt(8), {}]
         ] as const) {
-          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${cursor}, 2, '{}')`
+          const entry = {
+            id: earlierId(n),
+            workstreamId,
+            author: { type: "agent", name: "Claude" },
+            session: turn,
+            createdAt: 2,
+            body
+          }
+          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${n}, 2, '{}')`
           yield* sql`
             INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
-            VALUES (${`e${cursor}`}, 'w', ${kind}, ${cursor}, '{}')
+            VALUES (${entry.id}, ${workstreamId}, ${kind}, ${n}, ${JSON.stringify(entry)})
           `
-          yield* sql`INSERT INTO linked_items (entry_id, url) VALUES (${`e${cursor}`}, ${`item-${cursor}`})`
+          yield* sql`INSERT INTO linked_items (entry_id, url) VALUES (${entry.id}, ${url})`
         }
-        yield* sql`INSERT INTO superseded_decisions (decision_id) VALUES ('e1')`
+        yield* sql`INSERT INTO superseded_decisions (decision_id) VALUES (${earlierId(1)})`
         yield* TestClock.adjust(9)
         yield* runMigrations
         const items = yield* SqlSchema.findAll({
           Request: Schema.Void,
-          Result: Schema.Struct({ id: Schema.String, url: Schema.String, since: Schema.Number }),
-          execute: () =>
-            sql`SELECT workstream_id AS id, url, linked_since AS since FROM workstream_items`
+          Result: Schema.Struct({ url: Schema.String, since: Schema.Number }),
+          execute: () => sql`SELECT url, linked_since AS since FROM workstream_items ORDER BY url`
         })(undefined)
-        assert.deepStrictEqual(items, [{ id: "w", url: "item-2", since: 9 }])
+        assert.deepStrictEqual(
+          items,
+          [pullAt(2), pullAt(5), jira.target].map((url) => ({ url, since: 9 }))
+        )
       })
     )
 

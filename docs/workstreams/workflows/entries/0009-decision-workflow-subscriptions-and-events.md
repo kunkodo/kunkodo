@@ -60,13 +60,19 @@ leaves it open:
   does not even offer it when none follows the decision. An agent's supersede
   records no event, as for sessions.
 - **Which items:** those a decision of the workstream links that is not
-  superseded, and those the workstream itself links. What only a session follows
-  is not a linked item (0004), nor is what only a pointer names: a session
-  follows whatever its agent comments on, by that same pointer. Both are polled
-  and told to sessions as before. The workstream's own links are polled only
-  while an enabled workflow follows it for a forge's events: events-integrations
-  0010 left them out because no one waited on them. A change is one event for a
-  workflow, however many links name the item.
+  superseded, those the workstream itself links, and the pull requests and
+  issues its own sessions opened, as their pointers say (`pull_request_opened`,
+  `issue_opened`). A pointer's typed link is a link in the workstream's record,
+  and what its sessions opened is its work, the most likely thing for a workflow
+  to react to. No later entry supersedes a pointer, so such an item is linked
+  from the pointer's write on. What a pointer only says was commented on, pushed
+  or merged is not the workstream's for that, nor is what only a session follows
+  (0004): a session follows whatever its agent comments on, by that same
+  pointer. All of them are polled and told to sessions as before. The
+  workstream's own links are polled only while an enabled workflow follows it
+  for a forge's events: events-integrations 0010 left them out because no one
+  waited on them. A change is one event for a workflow, however many links name
+  the item.
 - **A comment is a workflow's event only if it was made after two things began,
   each with no break since:** the item being linked in the workstream, by
   whatever link, and the enablement following comments, by whatever version.
@@ -107,9 +113,12 @@ pending comes again.
   the issue the work is for, and 0004 says every linked item.
 - **Ending the subscription and making another at each version.** A comment made
   before the move and read after it would belong to neither.
-- **What a session follows, or a pointer names, as the workstream's items,** as
-  this entry first had it (round 1 of step 2's review). A session following an
-  unlinked issue would start workflows on it, which 0004 does not say.
+- **What a session follows, or any pointer names, as the workstream's items,**
+  as this entry first had it (round 1 of step 2's review). A session following
+  or commenting on an unlinked issue would start workflows on it, which 0004
+  does not say.
+- **No pointer's item at all.** A pull request opened for the work would start
+  nothing until a decision happened to link it.
 - **Working out since when an item is linked from the entries and what stands of
   them,** as this entry first had it. A link that took over from another, or one
   that came back after a gap, gave the wrong time: comments were lost, or

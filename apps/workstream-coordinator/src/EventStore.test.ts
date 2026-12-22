@@ -2129,6 +2129,75 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect("tells a workflow of what a session opened there, not of what else it acted on", () =>
+      Effect.gen(function* () {
+        const { store, sessionId, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* enableOn(workstreamId, "forge_comment_added")
+        yield* TestClock.adjust(10)
+        const acted = [
+          ["pull_request_opened", "pull-request", pullRequest],
+          ["issue_opened", "issue", issueAt(1)],
+          ["commented", "issue", issueAt(2)],
+          ["merged", "pull-request", mergedPullRequest],
+          ["pushed", "commit", pushedCommit]
+        ] as const
+        for (const [action, kind, target] of acted) {
+          yield* store.writeSessionPointer(key(), {
+            session: { id: sessionId, turn: 1 },
+            agent: "Claude",
+            workstreamId,
+            body: {
+              type: "pointer",
+              turn: { id: sessionId, turn: 1 },
+              toolCallId: ToolCallId.make("call_1"),
+              action,
+              link: { kind, target }
+            }
+          })
+        }
+        // Linked since it was opened: another link that comes and goes, the
+        // workstream's and a decision's, changes nothing.
+        yield* TestClock.adjust(10)
+        yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [makeLink({ target: pullRequest })]
+        })
+        yield* store.updateWorkstream(fresh(), { workstreamId, links: [] })
+        const linking = yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: { ...decisionBody(), links: [makeLink({ target: issueAt(1) })] }
+        })
+        yield* store.writeEntry(fresh(), {
+          workstreamId,
+          author: engineer,
+          body: decisionBody([linking.entry.id])
+        })
+        const head = yield* headOfLog
+        for (const [, , address] of acted) {
+          yield* events.refreshForgeItem(
+            reading({
+              address,
+              comments: [5, 15].map((createdAt) => ({
+                ...commentBy(`at-${createdAt}`),
+                createdAt
+              }))
+            })
+          )
+        }
+        assert.deepStrictEqual(
+          (yield* workflowEventsAfter(head)).map(([, event]) =>
+            event.type === "forge_comment_added" ? [event.item.url, event.commentId] : []
+          ),
+          [
+            [pullRequest, "at-15"],
+            [issueAt(1), "at-15"]
+          ]
+        )
+      })
+    )
+
     it.effect("polls what a workstream itself links only for a workflow that hears of it", () =>
       Effect.gen(function* () {
         const { store, workstreamId } = yield* setup

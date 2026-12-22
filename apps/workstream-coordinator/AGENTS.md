@@ -67,17 +67,18 @@ both groups. An authenticated client can ask the process to stop with
   nothing again. `notify` records a decision's event for the sessions that
   follow it, when they are to be told, and for each workflow that follows the
   workstream. `refreshForgeItem` tells a workflow of an item in
-  `workstream_items`: one that a decision not superseded, or the workstream
-  itself (`workstream_links`), links now, with since when it has been linked
-  with no break. Every write that adds, removes or supersedes a link ends with
-  `keepWorkstreamItems`. A comment is told only when made since both the item
-  was linked and the kind followed: never work either out from the log. An item
-  is polled for a workflow only while one follows its workstream for a forge's
-  events. A stored link is read as its stored provider's (`itemUrlsOf`),
-  whatever Jira sites are known now. Their events are `workflow_event` changes,
-  streamed only to their Agent Manager when `Events` names it.
-  `WriteWorkflowPointer` writes a run's `workflow_pointer`, with the workflow's
-  name from the library.
+  `workstream_items`: one that a decision not superseded or the workstream
+  itself (`workstream_links`) links now, or that a session's pointer says it
+  opened (`opened_items`; not one it commented on, pushed or merged), with since
+  when it has been linked with no break. Every write that adds, removes or
+  supersedes a link ends with `keepWorkstreamItems`. A comment is told only when
+  made since both the item was linked and the kind followed: never work either
+  out from the log. An item is polled for a workflow only while one follows its
+  workstream for a forge's events. A stored link is read as its stored
+  provider's (`itemUrlsOf`), whatever Jira sites are known now. Their events are
+  `workflow_event` changes, streamed only to their Agent Manager when `Events`
+  names it. `WriteWorkflowPointer` writes a run's `workflow_pointer`, with the
+  workflow's name from the library.
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the

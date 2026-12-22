@@ -2,7 +2,7 @@ import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import { itemUrlsOf, linkedItemUrls } from "./EventRows.ts"
+import { itemUrlsOf, linkedItemUrls, openedItemUrls } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -422,8 +422,17 @@ export const migrationSteps = {
         PRIMARY KEY (workstream_id, url)
       )
     `
-    // The items linked in a workstream now, by itself or by a decision that is
-    // not superseded, and since when with no break: what an enabled workflow
+    // The forge items the sessions of a workstream opened, as their pointers
+    // say.
+    yield* sql`
+      CREATE TABLE opened_items (
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        url TEXT NOT NULL,
+        PRIMARY KEY (workstream_id, url)
+      )
+    `
+    // The items linked in a workstream now, by itself, by a pointer to what a
+    // session opened or by a decision that is not superseded, and since when with no break: what an enabled workflow
     // that follows the workstream hears of.
     yield* sql`
       CREATE TABLE workstream_items (
@@ -439,8 +448,8 @@ export const migrationSteps = {
 }
 
 /**
- * What each workstream links as the migration runs, but for links that cannot
- * be read. Since now: no workflow was enabled before, so since when before
+ * What each workstream links as the migration runs, and what its sessions had
+ * opened, but for links and pointers that cannot be read. Since now: no workflow was enabled before, so since when before
  * that changes nothing.
  */
 const keepLinkedNow = Effect.gen(function* () {
@@ -459,10 +468,30 @@ const keepLinkedNow = Effect.gen(function* () {
       yield* sql`INSERT INTO workstream_links (workstream_id, url) VALUES (${id}, ${url})`
     }
   }
+  const pointers = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ json: Schema.String }),
+    execute: () =>
+      sql`SELECT entry_json AS json FROM entries WHERE kind = 'pointer' ORDER BY cursor`
+  })(undefined)
+  const readEntry = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
+  for (const { json } of pointers) {
+    const entry = readEntry(json)
+    if (Option.isNone(entry)) continue
+    const { workstreamId, body } = entry.value
+    for (const url of openedItemUrls(body)) {
+      yield* sql`
+        INSERT INTO opened_items (workstream_id, url) VALUES (${workstreamId}, ${url})
+        ON CONFLICT (workstream_id, url) DO NOTHING
+      `
+    }
+  }
   yield* sql`
     INSERT INTO workstream_items (workstream_id, url, linked_since)
     SELECT linked.workstream_id, linked.url, CAST(${now} AS BIGINT) FROM (
       SELECT workstream_id, url FROM workstream_links
+      UNION
+      SELECT workstream_id, url FROM opened_items
       UNION
       SELECT entries.workstream_id, items.url FROM linked_items AS items
       JOIN entries ON entries.id = items.entry_id
