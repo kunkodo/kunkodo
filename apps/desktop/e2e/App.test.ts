@@ -924,7 +924,13 @@ e2e(
       yield* tool("write_decision", { ...decision("Keep the cache"), idempotencyKey: "keep" })
       yield* tool("write_decision", { ...decision("Drop the poller"), idempotencyKey: "drop" })
 
-      const entry = (text: string) => main.locator("article").filter({ hasText: text })
+      // An entry by its text, apart from the evidence entry the Agent Manager
+      // writes for its turn, which names the same decisions once it lands.
+      const entry = (text: string) =>
+        main
+          .locator("article")
+          .filter({ hasText: text })
+          .filter({ hasNot: page.getByRole("heading", { name: "Evidence", exact: true }) })
       yield* attempt("see the agent's entries with their session and turn", async () => {
         await bar.getByRole("link", { name: "Acceptance workstream" }).click()
         await main.getByRole("heading", { name: "Acceptance workstream", level: 1 }).waitFor()

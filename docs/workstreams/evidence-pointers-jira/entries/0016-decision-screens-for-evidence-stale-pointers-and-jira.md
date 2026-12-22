@@ -133,7 +133,10 @@ How the app shows what 0002–0004 and 0014 list for the client, where they and
   recognition says. So a `url` at an added site stays a `url` when only its
   label changes. The Detect option always says what recognising the target as it
   is now gives, whichever kind is selected, and choosing it saves that: a `url`
-  at an added site, detected, becomes the issue it is.
+  at an added site, detected, becomes the issue it is. An untouched row whose
+  recognition has since changed shows the kind it keeps as selected, and a
+  save's answer compares the choice of Detect too, so a late reply never closes
+  the editor over a kind chosen since.
 - **A follow under way keeps its identity.** It is keyed and named by the item
   its address was recognised as when it was sent, and Retry sends what was sent
   under that key, whatever the Jira sites have become since.

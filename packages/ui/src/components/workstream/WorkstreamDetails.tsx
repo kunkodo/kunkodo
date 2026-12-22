@@ -86,7 +86,11 @@ const sameLinkDrafts = (a: ReadonlyArray<LinkDraft>, b: ReadonlyArray<LinkDraft>
   a.length === b.length &&
   a.every(
     (link, at) =>
-      link.target === b[at]!.target && link.label === b[at]!.label && link.kind === b[at]!.kind
+      link.target === b[at]!.target &&
+      link.label === b[at]!.label &&
+      link.kind === b[at]!.kind &&
+      // Choosing Detect leaves the kind unset but changes what is saved.
+      (link.kindChosen === true) === (b[at]!.kindChosen === true)
   )
 
 /**

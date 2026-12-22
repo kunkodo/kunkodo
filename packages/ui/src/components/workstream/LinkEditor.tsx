@@ -48,11 +48,20 @@ function KindSelect({
       : kind === undefined
         ? "Detect: waiting"
         : `Detect: ${linkKindLabel(kind)}`
+  // An untouched row keeps its recorded kind, so that is what it shows as
+  // chosen, even when recognising its target now gives another.
+  const kept =
+    draft.kind === undefined &&
+    draft.kindChosen !== true &&
+    draft.recorded !== undefined &&
+    draft.recorded.target === draft.target.trim() &&
+    draft.recorded.kind !== kind
+      ? draft.recorded.kind
+      : undefined
+  const shown = draft.kind ?? kept
   const kinds = [
     ...linkKindOptions,
-    ...(draft.kind === undefined || isKnownLinkKind(draft.kind)
-      ? []
-      : [{ value: draft.kind, label: draft.kind }])
+    ...(shown === undefined || isKnownLinkKind(shown) ? [] : [{ value: shown, label: shown }])
   ]
   const items = [
     { value: detectValue, label: detected, kind: undefined },
@@ -65,7 +74,7 @@ function KindSelect({
   return (
     <Select
       items={items}
-      value={draft.kind === undefined ? detectValue : kindValue(draft.kind)}
+      value={shown === undefined ? detectValue : kindValue(shown)}
       onValueChange={(value) => {
         const item = items.find((candidate) => candidate.value === value)
         if (item !== undefined) onChange(item.kind)

@@ -3024,6 +3024,48 @@ VerdictStillHolds.test(
   }
 )
 
+const detectHeld = holdReplies(["UpdateWorkstream"])
+
+Editing.test(
+  "a save answered late leaves Detect chosen since, and the next Save sends it",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        intercept: detectHeld.intercept,
+        integrations: [jiraSiteListed],
+        workstreams: [{ ...coreWorkstream, links: [addedSiteIssue] }, ...workstreams.slice(1)]
+      })
+    }
+  },
+  async ({ canvas, canvasElement, loaded, userEvent }) => {
+    await userEvent.type(canvas.getByRole("textbox", { name: "Link 1: label" }), " revised")
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await canvas.findByText("Saving…")
+    const coordinator = loadedApp(loaded).client.coordinator
+    await coordinator.removeForgeToken({ provider: "jira", host: "jira.example.com" })
+    await waitFor(() =>
+      expect(coordinator.integrations.getSnapshot().snapshot?.integrations).toEqual([])
+    )
+    const select = canvas.getByRole("combobox", { name: "Link 1: kind" })
+    // Untouched, the row shows the kind it keeps, not what the address reads as now.
+    await waitFor(() => expect(select).toHaveTextContent("Issue"))
+    await userEvent.click(select)
+    await userEvent.click(await findOption(canvasElement, "Path"))
+    await userEvent.click(select)
+    await userEvent.click(await findOption(canvasElement, "Detect: Web page"))
+    detectHeld.release()
+    await canvas.findByText(/The earlier version was saved/)
+    await expect(canvas.getByRole("form", { name: "Edit workstream" })).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(canvas.queryByRole("form", { name: "Edit workstream" })).toBeNull())
+    const saved = loadedApp(loaded).client.coordinator.workstreams.get(coreWorkstream.id)
+    await expect(saved?.links).toMatchObject([{ target: addedSiteIssue.target }])
+    await expect(saved?.links?.[0]?.kind ?? "url").toBe("url")
+  }
+)
+
 Editing.test(
   "Detect, chosen, recognises the address afresh, whatever kind the link had",
   {
