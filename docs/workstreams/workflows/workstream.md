@@ -49,7 +49,7 @@ Settled at the start, and approved in 0007:
 - **Outside writes.** Comments, labels, closing and reopening, and Jira
   transitions; write tokens kept by the Agent Manager, the Coordinator's staying
   read-only; read before every write; one at a time per host; a footer and a
-  pointer entry for each: 0005, superseded by 0017.
+  pointer entry for each: 0005, superseded by 0017 and then 0021.
 - **Screens.** The Workflows page with the step list, enabling and updates; the
   run view; runs on the workstream page; write tokens on the Integrations page;
   the inbox unchanged: 0006.
@@ -100,7 +100,9 @@ Settled with the operator during the epic:
   approved in 0013: 0012.
 - **Outside writes, restated.** 0005 as it was, with `read:jira-user` added to a
   Jira write token so that saving it can name its account. Supersedes 0005;
-  approved in 0018: 0017.
+  approved in 0018: 0017, superseded by 0021.
+- **Outside writes, restated again.** 0017 as it was, with a rate-limit wait of
+  at most 15 minutes at a time. Supersedes 0017; approved in 0022: 0021.
 
 ## Steps
 
