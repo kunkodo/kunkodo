@@ -219,7 +219,18 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   call outside the expected set on the decision-writing turn. The journey passed
   on rerun. The first failure recorded only the mismatch, so the tool could not
   be identified. Future failures record known tool names and whether the input
-  matched an expected call, without printing arguments.
+  matched an expected call, without printing arguments. It failed once more
+  (whole-branch fixes, `762ebcf`): Codex's first request was for
+  `mcp__kunkodo__write_decision`, before the test command the turn asks for
+  first, so either it ran them out of order or the command ran without asking.
+  It passed on the next run on the same code. Make the turn's order not matter,
+  or ask for one call per turn.
+- **Two more intermittent Codex live tests (Codex 0.178.0, Linux).** In the same
+  full run, "asks one question and receives the answer" (already intermittent in
+  decision-review's records) and "read-only: an edit needs approval" (no
+  permission request) failed once each. Both passed in step 9's full run and on
+  an immediate rerun on the same code, and neither exercises code this epic
+  changed beyond the shared `cancelled` status.
 
 - **Follow pushed commits' checks too?** A session follows only what it opened
   or commented on (0004, 0007): a push's commit is polled, but what happens to
