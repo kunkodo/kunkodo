@@ -233,3 +233,71 @@ it("groups open stale reviews under the turn that upended them without duplicati
   )
   expect(inbox([...entries, review, dispute], []).decisions).toEqual([waiting])
 })
+
+it("carries an open unsupported check into the stale item", () => {
+  const original = row(1, decision(false), { author: { type: "person", name: "Engineer" } })
+  const unsupported = row(2, {
+    type: "check",
+    checkedTurn: { id: sessionId, turn: 1 },
+    undeclared: "",
+    results: [{ decisionId: original.id, result: "unsupported", reason: "Missing evidence" }]
+  })
+  const upended = row(3, {
+    type: "check",
+    checkedTurn: { id: otherSession, turn: 2 },
+    undeclared: "",
+    results: [],
+    stale: [
+      { decisionId: original.id, verdict: "upended", reason: "Replaced in the implementation" }
+    ]
+  })
+  expect(inbox([original, unsupported, upended], []).decisions).toMatchObject([
+    { type: "stale", sessionId: otherSession, turn: 2, checks: [unsupported, upended] }
+  ])
+})
+
+it("moves the stale review to an agent's replacement and clears it on approval", () => {
+  const person = { type: "person", name: "Engineer" } as const
+  const original = row(1, decision(false), { author: person })
+  const check = row(2, {
+    type: "check",
+    checkedTurn: { id: otherSession, turn: 2 },
+    undeclared: "",
+    results: [],
+    stale: [
+      { decisionId: original.id, verdict: "upended", reason: "Replaced in the implementation" }
+    ]
+  })
+  const replacement = row(
+    3,
+    { ...decision(false), supersedes: [original.id] },
+    {
+      session: { id: otherSession, turn: 3 }
+    }
+  )
+  const approve = row(
+    4,
+    {
+      type: "review",
+      verdict: "approve",
+      targets: [replacement.id],
+      text: ""
+    },
+    { author: person }
+  )
+  const entries = [original, check, replacement]
+  expect(inbox(entries, []).decisions).toMatchObject([
+    {
+      type: "unchecked",
+      decisions: [
+        {
+          entry: replacement,
+          state: {
+            reviewReasons: [{ type: "agent_supersede", decisionId: original.id }]
+          }
+        }
+      ]
+    }
+  ])
+  expect(inbox([...entries, approve], []).decisions).toEqual([])
+})

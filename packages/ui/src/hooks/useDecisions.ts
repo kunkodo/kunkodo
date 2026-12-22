@@ -1,4 +1,10 @@
-import type { DecisionWriteState, EntryRow, EventRow } from "@kunkodo/client"
+import {
+  isDecisionEvent,
+  type DecisionEventRow,
+  type DecisionWriteState,
+  type EntryRow,
+  type EventRow
+} from "@kunkodo/client"
 import type { EntryId, WorkstreamId } from "@kunkodo/protocol"
 import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "@tanstack/react-db"
@@ -6,10 +12,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useStore } from "../AppContext.tsx"
 import { useDraft } from "../AppMemory.tsx"
 import {
-  type DecisionEventRow,
   type FieldProblem,
   fieldProblems,
-  isDecisionEvent,
   isInvalid,
   tellAgentOffer
 } from "../lib/decisionReview.ts"

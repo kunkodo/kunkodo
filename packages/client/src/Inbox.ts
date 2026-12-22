@@ -101,6 +101,7 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
   const items: DecisionInboxItem[] = []
   const staleDecisions = new Set<EntryId>()
   type StaleGroup = Pick<DecisionGroup, "sessionId" | "workstreamId" | "turn"> & {
+    cursor: number
     readonly decisions: InboxDecision[]
     readonly checks: Map<EntryId, Row<"check">>
   }
@@ -119,17 +120,23 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
       sessionId,
       workstreamId,
       turn,
+      cursor: check.cursor,
       decisions: [],
       checks: new Map()
     }
     group.decisions.push({ entry, state })
-    group.checks.set(check.id, check)
+    group.cursor = Math.max(group.cursor, check.cursor)
+    for (const reason of state.reviewReasons) {
+      if (reason.type !== "check" && reason.type !== "stale") continue
+      const source = checksById.get(reason.checkId)
+      if (source !== undefined) group.checks.set(source.id, source)
+    }
     staleGroups.set(id, group)
     staleDecisions.add(entry.id)
   }
   for (const [id, group] of staleGroups) {
     const checks = [...group.checks.values()].toSorted((a, b) => a.cursor - b.cursor)
-    items.push({ ...group, id, type: "stale", checks, cursor: checks.at(-1)!.cursor })
+    items.push({ ...group, id, type: "stale", checks })
   }
 
   for (const {

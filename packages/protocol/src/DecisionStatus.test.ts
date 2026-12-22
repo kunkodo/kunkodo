@@ -397,22 +397,22 @@ describe("deriveDecisionStates", () => {
       assert.deepStrictEqual(states.get(own.id), state({}))
     })
 
-    it("opens review when an agent supersedes a stale decision, as an approved one", () => {
+    it("clears only the stale reason when an agent supersedes and opens review on the replacement", () => {
       const approved = decision(person)
+      const unsupported = check(approved)
       const upend = verdict(approved)
       const replacement = decision(agent, { supersedes: [approved.id] })
-      const states = deriveDecisionStates([approved, upend, replacement])
+      const states = deriveDecisionStates([approved, unsupported, upend, replacement])
       assert.deepStrictEqual(states.get(replacement.id)?.reviewReasons, [
         { type: "agent_supersede", decisionId: approved.id }
       ])
-      // Superseded by an agent, its own reason stays open until a person acts.
       assert.deepStrictEqual(
         states.get(approved.id),
         state({
           status: "superseded",
           supersededBy: [replacement.id],
           needsReview: true,
-          reviewReasons: [{ type: "stale", checkId: upend.id }]
+          reviewReasons: [{ type: "check", checkId: unsupported.id }]
         })
       )
     })

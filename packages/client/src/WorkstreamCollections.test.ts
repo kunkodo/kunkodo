@@ -7,6 +7,7 @@ import {
   SessionId,
   WorkstreamId,
   type Entry,
+  type EventRecord,
   type EvidenceBody,
   type PointerBody
 } from "@kunkodo/protocol"
@@ -14,7 +15,7 @@ import { Effect } from "effect"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { until } from "./test/FakeManager.ts"
 import { sessionId, toolCallId } from "./test/Updates.ts"
-import { evidenceSessionTarget } from "./WorkstreamCollections.ts"
+import { decisionEvents, evidenceSessionTarget, staleEvents } from "./WorkstreamCollections.ts"
 
 const entryId = (n: number) =>
   EntryId.make(`01960000-1111-7111-8111-${String(n).padStart(12, "0")}`)
@@ -202,3 +203,50 @@ it.effect(
       assert.deepStrictEqual(client.eventsForDecision(first.id), [])
     })
 )
+
+it("keeps the latest delivery for each session and all outstanding reviews aside from stale events", () => {
+  const decisionId = entryId(1)
+  const dispute = {
+    type: "decision_disputed",
+    workstreamId,
+    decisionId,
+    author: { type: "person", name: "Engineer" },
+    reason: "Review the choice"
+  } as const
+  const row = (n: number, fields: Partial<EventRecord> = {}) => ({
+    id: EventId.make(`01960000-1111-7111-8112-${String(n).padStart(12, "0")}`),
+    sessionId,
+    event: dispute,
+    delivery: { type: "delivered", at: n } as const,
+    createdAt: n,
+    cursor: n,
+    ...fields
+  })
+  const previous = row(1)
+  const waiting = row(2, { delivery: { type: "pending" } })
+  const supersede = row(3, {
+    event: {
+      type: "decision_superseded",
+      workstreamId,
+      decisionId,
+      newDecisionId: entryId(2),
+      author: dispute.author,
+      choice: "Adopt the replacement"
+    }
+  })
+  const fromChecker = row(4, {
+    event: {
+      type: "decision_stale",
+      workstreamId,
+      decisionId,
+      checkId: entryId(3),
+      author: agent,
+      turn,
+      reason: "The implementation changed"
+    }
+  })
+  const anotherSession = row(5, { sessionId: otherSession })
+  const rows = [fromChecker, anotherSession, waiting, supersede, previous]
+  assert.deepEqual(decisionEvents(decisionId, rows), [waiting, supersede, anotherSession])
+  assert.deepEqual(staleEvents(decisionId, rows), [fromChecker])
+})

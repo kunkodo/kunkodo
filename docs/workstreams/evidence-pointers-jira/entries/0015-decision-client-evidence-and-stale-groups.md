@@ -29,9 +29,11 @@ A stale inbox item has one key per workstream, checked session and checked turn.
 Its membership comes from the open stale reasons in the decision fold. When a
 decision has a stale reason, its review appears under the turn that upended it
 and leaves its writing interval. Several checks of the same turn can contribute
-to the item. A check containing only stale verdicts leaves the ordinary review
+to the item, as can any check named by another open reason on one of its
+decisions. A check containing only stale verdicts leaves the ordinary review
 intervals alone. The inbox's existing count and notices use the item and its
-stable key.
+stable key. When an agent supersedes the stale decision, the replacement opens
+its own review (0008).
 
 Evidence is indexed by decision id from both lists in its entry. The late marker
 belongs to each decision's view of the evidence, and the transcript link goes to
@@ -39,10 +41,20 @@ the recorded evidence turn when the local session list knows it. Session
 pointers follow the turn stamped in the body across workstream moves.
 
 A recorded Jira link gets its metadata key from the provider and target in the
-record. For recognising new addresses, the client supplies the Jira hosts from
-the last returned integrations listing to the protocol recogniser. Token changes
-share one pending slot per host across providers. A listing that arrives during
-a token submission cannot confirm it.
+record. The client reads the integrations listing at start, on reconnect, and
+after a token change settles. This extends 5a's view-driven read
+(events-integrations 0013) because editors and session follow forms need the
+sites when Settings has never opened. Links whose recognition depends on an
+added site report that the sites are unknown until the first answer. The same
+site-aware recogniser supplies the canonical address for the follow action's
+pending key. A follow whose identity depends on the listing is available once
+the client has read it. Token changes share one pending slot per host across
+providers. A listing that arrives during a token submission cannot confirm it.
+
+The client's decision delivery view keeps the engineer's latest dispute or
+supersede event per session and any still outstanding. The checker's stale
+events have their own list and use the same delivery records and Dismiss action
+(0008).
 
 ## Options rejected
 
@@ -54,6 +66,10 @@ a token submission cannot confirm it.
   turn for a late decision.
 - Waiting for the integrations listing to interpret a stored Jira link would
   hide its metadata on initial load and after a site token is removed.
+- Treating an unread list as empty would classify a Jira address as a plain URL
+  or as a Gitea item while the editor or follow form was still loading.
+- Including stale events in the engineer's latest delivery would let a checker's
+  verdict hide the result of a dispute the engineer sent.
 
 ## Rationale
 

@@ -83,7 +83,7 @@ export const idleCoordinatorLayer = () =>
         DismissEvent: unused,
         SetForgeToken: unused,
         RemoveForgeToken: unused,
-        ListIntegrations: unused,
+        ListIntegrations: () => Effect.succeed({ integrations: [], hostsWithoutToken: [] }),
         ReadChanges: () => Effect.never,
         Changes: () => Stream.never
       })
@@ -126,7 +126,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           DismissEvent: unused,
           SetForgeToken: unused,
           RemoveForgeToken: unused,
-          ListIntegrations: unused,
+          ListIntegrations: () => Effect.succeed({ integrations: [], hostsWithoutToken: [] }),
           ReadChanges: log.read,
           Changes: log.changes,
           ...handlers

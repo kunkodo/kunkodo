@@ -31,7 +31,8 @@ export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
 export type SubscriptionRow = Subscription & { readonly cursor: number }
 export type EventRow = EventRecord & { readonly cursor: number }
-export type DecisionEventRow = EventRow & { readonly event: DecisionEvent | DecisionStale }
+export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
+export type StaleEventRow = EventRow & { readonly event: DecisionStale }
 export type ForgeItemRow = ForgeItemMetadata & { readonly cursor: number }
 export type PointerRow = EntryRow & { readonly body: PointerBody }
 
@@ -84,22 +85,30 @@ export function sessionEvents(sessionId: SessionId, rows: Iterable<EventRow>) {
 const eventOrder = (a: EventRow, b: EventRow) =>
   a.createdAt - b.createdAt || a.id.localeCompare(b.id)
 
-const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
-  row.event.type === "decision_disputed" ||
-  row.event.type === "decision_superseded" ||
-  row.event.type === "decision_stale"
+export const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
+  row.event.type === "decision_disputed" || row.event.type === "decision_superseded"
 
-/** What a decision shows of delivery: outstanding events and each session's latest. */
+export const isOutstanding = ({ delivery }: DecisionEventRow): boolean =>
+  delivery.type === "pending" || delivery.type === "undelivered"
+
+/** Outstanding dispute and supersede events alongside each session's latest. */
 export function decisionEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
   const events = Array.from(rows)
     .filter(isDecisionEvent)
     .filter(({ event }) => event.decisionId === decisionId)
     .toSorted(eventOrder)
   const latest = new Map(events.map((row) => [row.sessionId, row.id]))
-  return events.filter(
-    ({ delivery, sessionId, id }) =>
-      delivery.type === "pending" || delivery.type === "undelivered" || latest.get(sessionId) === id
-  )
+  return events.filter((row) => isOutstanding(row) || latest.get(row.sessionId) === row.id)
+}
+
+/** The checker raised these events independently of the engineer's reviews. */
+export function staleEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
+  return Array.from(rows)
+    .filter(
+      (row): row is StaleEventRow =>
+        row.event.type === "decision_stale" && row.event.decisionId === decisionId
+    )
+    .toSorted(eventOrder)
 }
 /** A detach keeps the log position that removed the previous attachment. */
 export interface AttachmentRow {

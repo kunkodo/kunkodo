@@ -78,11 +78,11 @@ interface Draft extends DecisionState {
  *   precedence, and a declared one waits for review already. A verdict of
  *   `holds`, or one this build does not know, changes nothing. A person's
  *   approve makes it `approved` again, and their dispute or supersede
- *   replaces it, each clearing the reason. To an agent superseding it, a
- *   stale decision counts as the approved one it was.
- * - Each reason stays open until a person acts on the decision: writing it
+ *   replaces it, each clearing the reason. An agent superseding it also
+ *   clears the stale reason and opens review on the replacement.
+ * - Other reasons stay open until a person acts on the decision: writing it
  *   starts it with no reasons, and reviewing or superseding it clears every
- *   reason raised so far. An agent superseding it clears no reason.
+ *   reason raised so far.
  *
  * Reviews by anyone but a person count for nothing: an agent never approves
  * (0003). References to entries that are not decisions earlier in the log,
@@ -110,6 +110,10 @@ export const deriveDecisionStates = (
           state.status = "superseded"
           state.supersededBy.push(id)
           if (byPerson) state.reviewReasons.length = 0
+          else {
+            const stale = state.reviewReasons.findIndex((reason) => reason.type === "stale")
+            if (stale !== -1) state.reviewReasons.splice(stale, 1)
+          }
         }
         states.set(id, {
           status: byPerson ? "approved" : "declared",

@@ -41,9 +41,13 @@ export {
   forgeItemUrlForLink,
   sessionEvents,
   decisionEvents,
+  staleEvents,
+  isDecisionEvent,
+  isOutstanding,
   sessionPointers,
   type DecisionEvidence,
   type DecisionEventRow,
+  type StaleEventRow,
   type PointerRow,
   type StaleVerdict,
   type AttachmentRow,
@@ -76,6 +80,7 @@ export {
 export {
   IntegrationActionFailed,
   listedJiraSites,
+  type JiraSiteRecognition,
   type IntegrationAction,
   type IntegrationsState
 } from "./IntegrationsClient.ts"

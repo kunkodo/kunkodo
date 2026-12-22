@@ -1,4 +1,10 @@
-import type { DecisionWriteState, EventRow } from "@kunkodo/client"
+import {
+  decisionEvents,
+  isOutstanding,
+  type DecisionEventRow,
+  type DecisionWriteState,
+  type EventRow
+} from "@kunkodo/client"
 import type { EntryId } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useRef } from "react"
@@ -8,13 +14,7 @@ import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
 import { useSessionSummaries } from "../../hooks/useLists.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
-import {
-  type DecisionEventRow,
-  decisionEventsShown,
-  eventLine,
-  isOutstanding,
-  writeFailure
-} from "../../lib/decisionReview.ts"
+import { eventLine, writeFailure } from "../../lib/decisionReview.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 
@@ -139,7 +139,7 @@ export function DecisionEventStatus({
   readonly decisionId: EntryId
   readonly unavailable?: string | undefined
 }) {
-  const shown = decisionEventsShown(useDecisionEvents(), decisionId)
+  const shown = decisionEvents(decisionId, useDecisionEvents())
   const root = useRef<HTMLDivElement>(null)
   // A dismissed delivery loses its button: the keyboard goes to the next one.
   const focus = useFocusFallback(root)

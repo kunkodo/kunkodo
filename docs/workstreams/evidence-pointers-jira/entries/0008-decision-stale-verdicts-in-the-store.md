@@ -53,9 +53,10 @@ How the checker's stale verdicts (0003) are written, checked and derived, where
   that point in the log makes it `stale` and adds the reason
   `{ type: stale, checkId }`. On any other status it does nothing. `holds`, and
   a verdict this build does not know, change nothing. A person's approve,
-  dispute or supersede replaces it and clears the reason, as for any reason. An
-  agent superseding a stale decision raises `agent_supersede`, as for an
-  approved one.
+  dispute or supersede replaces it and clears the reason, as for any reason. A
+  supersede by an agent also clears the old decision's stale reason, as
+  superseded takes precedence (0003). Its other reasons stay open. The
+  replacement raises `agent_supersede`, as for an approved decision.
 - **The event,** `decision_stale`: the workstream, the decision, the check's
   author (the checker's agent), the check's id, the turn that upended it and the
   checker's reason; recorded for every live follower of the decision in the

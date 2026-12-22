@@ -1,4 +1,9 @@
-import type { DecisionInboxItem, EntryRow, SessionInboxItem } from "@kunkodo/client"
+import {
+  isOutstanding,
+  type DecisionInboxItem,
+  type EntryRow,
+  type SessionInboxItem
+} from "@kunkodo/client"
 import type { EntryId, SessionId, SessionSummary, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery } from "@tanstack/react-query"
@@ -27,7 +32,7 @@ import { useInbox } from "../hooks/useInbox.ts"
 import { useSessionSummaries } from "../hooks/useLists.ts"
 import { useCoordinator, useWorkstreams, useWorkstreamsBlocked } from "../hooks/useWorkstreams.ts"
 import { agentName } from "../lib/agents.ts"
-import { decisionName, isOutstanding, latestReview, reviewPending } from "../lib/decisionReview.ts"
+import { decisionName, latestReview, reviewPending } from "../lib/decisionReview.ts"
 import { isTagged } from "../lib/errors.ts"
 import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"

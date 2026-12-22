@@ -3,7 +3,7 @@ import { ForgeTokenRejected, type Integration, StoreError } from "@kunkodo/proto
 import { Deferred, Effect, Fiber, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { store } from "./Feed.ts"
-import { IntegrationActionFailed } from "./IntegrationsClient.ts"
+import { IntegrationActionFailed, listedJiraSites } from "./IntegrationsClient.ts"
 import { coordinatorLog, fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { until } from "./test/FakeManager.ts"
 
@@ -277,10 +277,11 @@ it.effect(
             hostsWithoutToken: []
           }))
       })
-      const close = client.openIntegrations()
+      client.start()
       yield* until(() => client.integrations.getSnapshot().status === "ready")
       const link = `https://${jira.host}/browse/APP-9`
-      assert.strictEqual(client.recogniseLink(link).kind, "url")
+      const url = { type: "known", value: { kind: "url" } } as const
+      assert.deepStrictEqual(client.recogniseLink(link), url)
       const writing = yield* Effect.forkChild(
         Effect.tryPromise(() => client.setForgeToken(jiraToken))
       )
@@ -293,18 +294,17 @@ it.effect(
       ).pipe(Effect.flip)
       assert(busy.cause instanceof IntegrationActionFailed)
       assert.strictEqual(busy.cause.outcome, "busy")
-      assert.strictEqual(client.recogniseLink(link).kind, "url")
+      assert.deepStrictEqual(client.recogniseLink(link), url)
 
       yield* Deferred.succeed(hold, undefined)
       assert.deepStrictEqual(yield* Fiber.join(writing), { integration: jiraSite })
       yield* until(() => client.integrations.getSnapshot().snapshot?.integrations.length === 1)
       assert.deepStrictEqual(client.integrations.getSnapshot().snapshot?.integrations, [jiraSite])
       assert.deepStrictEqual(client.recogniseLink(link), {
-        kind: "issue",
-        forge: { provider: "jira", repo: "APP", number: 9 }
+        type: "known",
+        value: { kind: "issue", forge: { provider: "jira", repo: "APP", number: 9 } }
       })
       assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
-      close()
     })
 )
 
@@ -381,5 +381,60 @@ it.effect("reports the two Jira refusal reasons and keeps sensitive fields out o
       assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
     }
     assert.strictEqual(sends, 2)
+  })
+)
+
+it.effect("reads added Jira sites on start and reconnect without opening integrations", () =>
+  Effect.gen(function* () {
+    const epoch = store(0)
+    const hold = yield* Deferred.make<void>()
+    let reads = 0
+    const client = yield* fakeCoordinator(
+      coordinatorLog(),
+      {
+        ListIntegrations: () =>
+          Effect.gen(function* () {
+            if (++reads === 1) {
+              yield* Deferred.await(hold)
+              return { integrations: [jiraSite], hostsWithoutToken: [] }
+            }
+            return { integrations: [], hostsWithoutToken: [] }
+          })
+      },
+      undefined,
+      undefined,
+      epoch.view
+    )
+    const custom = `https://${jira.host}/jira/software/projects/APP/boards/1?selectedIssue=app-9`
+    const builtIn = "https://team.atlassian.net/browse/APP-9"
+    const ordinary = `https://${jira.host}/engineering/app/issues/9`
+    const unknown = { type: "sites-unknown" } as const
+    const forge = { provider: "jira", repo: "APP", number: 9 }
+    client.start()
+    yield* until(() => reads === 1)
+    assert.isUndefined(listedJiraSites(client.integrations.getSnapshot().snapshot))
+    assert.deepStrictEqual(client.recogniseLink(custom), unknown)
+    assert.deepStrictEqual(client.forgeItemRefOf(custom), unknown)
+    assert.deepStrictEqual(client.recogniseLink(ordinary), unknown)
+    assert.deepStrictEqual(client.forgeItemRefOf(builtIn), {
+      type: "known",
+      value: { kind: "issue", forge, url: builtIn }
+    })
+
+    yield* Deferred.succeed(hold, undefined)
+    yield* until(() => client.integrations.getSnapshot().status === "ready")
+    assert.deepStrictEqual(
+      listedJiraSites(client.integrations.getSnapshot().snapshot),
+      new Set([jira.host])
+    )
+    assert.deepStrictEqual(client.forgeItemRefOf(custom), {
+      type: "known",
+      value: { kind: "issue", forge, url: `https://${jira.host}/browse/APP-9` }
+    })
+    epoch.set(1)
+    yield* until(() => client.integrations.getSnapshot().snapshot?.integrations.length === 0)
+    assert.strictEqual(reads, 2)
+    assert.deepStrictEqual(listedJiraSites(client.integrations.getSnapshot().snapshot), new Set())
+    assert.deepStrictEqual(client.recogniseLink(custom), { type: "known", value: { kind: "url" } })
   })
 )

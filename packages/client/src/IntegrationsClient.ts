@@ -1,8 +1,11 @@
 import {
+  anyJiraSite,
   ClientCoordinatorRpcs,
+  forgeItemRefOf,
   ForgeTokenInput,
   ForgeTokenRejected,
   type IntegrationKey,
+  type JiraSites,
   recogniseLink,
   StoreError
 } from "@kunkodo/protocol"
@@ -30,10 +33,17 @@ export interface IntegrationsState {
 }
 
 /** Only a listing from the Coordinator establishes an added Jira site. */
-export const listedJiraSites = (snapshot: IntegrationsState["snapshot"]): ReadonlySet<string> =>
+export const listedJiraSites = (
+  snapshot: IntegrationsState["snapshot"]
+): ReadonlySet<string> | undefined =>
+  snapshot &&
   new Set(
-    snapshot?.integrations.filter(({ provider }) => provider === "jira").map(({ host }) => host)
+    snapshot.integrations.filter(({ provider }) => provider === "jira").map(({ host }) => host)
   )
+
+export type JiraSiteRecognition<A> =
+  | { readonly type: "known"; readonly value: A }
+  | { readonly type: "sites-unknown" }
 
 export class IntegrationActionFailed extends Schema.TaggedError<
   IntegrationActionFailed,
@@ -52,8 +62,28 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
   const pending = store<readonly IntegrationAction[]>([])
   const writes = new Map<string, IntegrationAction>()
   const readers = new Set<object>()
+  let started = false
+  let generation = 0
   let unwatch: (() => void) | undefined
   let currentRead: AbortController | undefined
+
+  function recognise<A>(
+    target: string,
+    read: (target: string, sites?: JiraSites) => A
+  ): JiraSiteRecognition<A> {
+    const sites = listedJiraSites(state.view.getSnapshot().snapshot)
+    if (sites === undefined) {
+      const item = forgeItemRefOf(target)
+      // A site configuration can add a Jira item or replace Gitea recognition.
+      if (
+        item?.forge.provider === "gitea" ||
+        (item === undefined && forgeItemRefOf(target, anyJiraSite) !== undefined)
+      ) {
+        return { type: "sites-unknown" }
+      }
+    }
+    return { type: "known", value: read(target, sites) }
+  }
 
   const listIntegrations = (signal?: AbortSignal) =>
     runtime.runPromise(
@@ -69,9 +99,9 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     currentRead = undefined
   }
 
-  function refresh() {
+  function refresh(afterWrite = false) {
     cancelRead()
-    if (readers.size === 0) return
+    if (!started && readers.size === 0 && !afterWrite) return
     const read = new AbortController()
     currentRead = read
     state.set({ ...state.view.getSnapshot(), status: "loading" })
@@ -89,12 +119,23 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     )
   }
 
+  function watchReconnect() {
+    unwatch ??= reconnect?.subscribe(() => refresh())
+  }
+
+  function stopReading() {
+    unwatch?.()
+    unwatch = undefined
+    cancelRead()
+  }
+
   async function changeToken<A, E>(
     { provider, host }: IntegrationKey,
     type: IntegrationAction["type"],
     send: (rpc: Coordinator) => Effect.Effect<A, E>
   ) {
     if (writes.has(host)) throw new IntegrationActionFailed({ outcome: "busy" })
+    const submittedIn = generation
     writes.set(host, { provider, host, type })
     cancelRead()
     pending.set([...writes.values()])
@@ -122,33 +163,34 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     } finally {
       writes.delete(host)
       pending.set([...writes.values()])
-      refresh()
+      if (generation === submittedIn) refresh(true)
     }
   }
 
   return {
+    start() {
+      started = true
+      watchReconnect()
+      if (currentRead === undefined) refresh()
+    },
     client: {
       integrations: state.view,
       pendingIntegrations: pending.view,
-      recogniseLink: (target: string) =>
-        recogniseLink(target, listedJiraSites(state.view.getSnapshot().snapshot)),
+      recogniseLink: (target: string) => recognise(target, recogniseLink),
+      forgeItemRefOf: (target: string) => recognise(target, forgeItemRefOf),
       listIntegrations,
-      /** Read on open and after reconnect for as long as the view is open. */
+      /** Refresh the list on open, sharing a read already under way. */
       openIntegrations() {
-        if (readers.size === 0) unwatch = reconnect?.subscribe(refresh)
+        watchReconnect()
         const reader = {}
         readers.add(reader)
         // Views opened together share the read under way.
         if (currentRead === undefined) refresh()
         return () => {
-          if (readers.delete(reader) && readers.size === 0) {
-            unwatch?.()
-            unwatch = undefined
-            cancelRead()
-          }
+          if (readers.delete(reader) && readers.size === 0 && !started) stopReading()
         }
       },
-      /** Reads the list again, in place of any read under way, while a view is open. */
+      /** Reads the list again, in place of any read under way. */
       refreshIntegrations: () => refresh(),
       setForgeToken({ provider, host, token, email, cloudId }: SetToken) {
         const input = {
@@ -184,10 +226,10 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
       }
     },
     cleanup() {
+      generation++
+      started = false
       readers.clear()
-      unwatch?.()
-      unwatch = undefined
-      cancelRead()
+      stopReading()
     }
   }
 }

@@ -144,6 +144,8 @@ Settled with the operator during the epic:
 8. **The UI:** the decision card's evidence; the stale status and what upended
    it; the inbox's stale item; pointer entries in the log and the chat; Jira on
    the Integrations page, in links and in event cards; a story for every state.
+   The link editor's Detect and the session follow form use the client Jira
+   sites and show when recognition depends on the first read (0015).
 9. **Finish:** live runs of evidence, a stale verdict, the notice and a pointer
    entry for both agents; end-to-end tests against fake providers, Jira
    included; a review of the whole branch; the pull request ready, CI passing

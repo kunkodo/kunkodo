@@ -1,7 +1,6 @@
 import type { DecisionWriteState, EntryRow } from "@kunkodo/client"
 import {
   type Entry,
-  EventId,
   type Subscription,
   SubscriptionId,
   InvalidDecisionReference,
@@ -13,8 +12,6 @@ import { describe, expect, it } from "vitest"
 import { entryId, workstreamId } from "../test/fakeCoordinator.ts"
 import { now, sessionId } from "../test/fixtures.ts"
 import {
-  type DecisionEventRow,
-  decisionEventsShown,
   eventLine,
   fieldProblems,
   reviewPending,
@@ -227,33 +224,5 @@ describe("reviews under way", () => {
     ]
     expect(reviewPending(writes, entryId(1))).toBe(true)
     expect(reviewPending(writes, entryId(2))).toBe(false)
-  })
-})
-
-const eventRow = (
-  n: number,
-  session: number,
-  delivery: DecisionEventRow["delivery"]
-): DecisionEventRow => ({
-  id: EventId.make(`01a28006-0000-7000-8000-${String(n).padStart(12, "0")}`),
-  sessionId: sessionId(session),
-  event: {
-    type: "decision_disputed",
-    workstreamId: workstreamId(1),
-    decisionId: entryId(1),
-    author: { type: "person", name: "Engineer" },
-    reason: ""
-  },
-  createdAt: n,
-  cursor: n,
-  delivery
-})
-
-describe("events shown on a decision", () => {
-  it("shows everything outstanding and the latest delivery per session", () => {
-    const before = eventRow(1, 1, { type: "delivered", at: now })
-    const notTold = eventRow(2, 1, { type: "undelivered", at: now, reason: "session_closed" })
-    const told = eventRow(3, 2, { type: "delivered", at: now })
-    expect(decisionEventsShown([told, before, notTold], entryId(1))).toEqual([notTold, told])
   })
 })

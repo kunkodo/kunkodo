@@ -1,11 +1,5 @@
-import {
-  decisionFieldIssues,
-  type EntryRow,
-  type EventRow,
-  type DecisionWriteState
-} from "@kunkodo/client"
+import { decisionFieldIssues, type EntryRow, type DecisionWriteState } from "@kunkodo/client"
 import type {
-  DecisionEvent,
   DecisionReviewReason,
   Entry,
   EntryId,
@@ -117,29 +111,6 @@ export const reviewPending = (
       write.input.entry.type === "review" &&
       write.input.entry.targets.includes(decisionId)
   )
-
-export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
-
-export const isDecisionEvent = (row: EventRow): row is DecisionEventRow =>
-  row.event.type === "decision_disputed" || row.event.type === "decision_superseded"
-
-export const isOutstanding = ({ delivery }: DecisionEventRow): boolean =>
-  delivery.type === "pending" || delivery.type === "undelivered"
-
-/**
- * What the decision shows of telling its agent: every event still
- * outstanding alongside each session's latest event.
- */
-export const decisionEventsShown = (
-  events: ReadonlyArray<DecisionEventRow>,
-  decisionId: EntryId
-): ReadonlyArray<DecisionEventRow> => {
-  const mine = events
-    .filter((row) => row.event.decisionId === decisionId)
-    .toSorted((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-  const latest = new Map(mine.map((row) => [row.sessionId, row]))
-  return mine.filter((row) => isOutstanding(row) || latest.get(row.sessionId) === row)
-}
 
 export function tellAgentOffer(
   decisions: readonly EntryRow[],
