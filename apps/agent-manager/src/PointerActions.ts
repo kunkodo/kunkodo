@@ -448,8 +448,10 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
       (here?.length && ["||", ";", "\n", "&"].includes(separator))
     )
       directories = undefined
+    // Past a directory change that cannot be followed, only a forge command
+    // that names its own repository can still be attributed (below).
     if (
-      here === undefined ||
+      (here === undefined && !forge) ||
       separator === "&" ||
       words.some((arg) => ["!", "--help", "-h", "--version", "-V", "--dry-run"].includes(arg))
     )
@@ -462,7 +464,7 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
         .some((arg) => arg === "-C" || arg === "--chdir" || arg.startsWith("--chdir="))
     )
       return []
-    const push = pushInvocation(args, here, cwd)
+    const push = here === undefined ? undefined : pushInvocation(args, here, cwd)
     return push !== undefined || forge
       ? [{ program, args: args.slice(1), push, index, directoryChanges: here }]
       : []
@@ -491,6 +493,14 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
           ? apiAction(args.slice(1), output)
           : cliAction(program, args, output, direct)
       if (found === undefined) return []
+      // In a directory that cannot be followed, a command that needs the
+      // checkout's repository names nothing certain.
+      if (
+        directoryChanges === undefined &&
+        "needsCheckout" in found &&
+        found.needsCheckout === true
+      )
+        return []
       if (
         !direct &&
         found.item !== undefined &&
@@ -500,7 +510,7 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
         )
       )
         return []
-      return [{ ...found, directoryChanges }]
+      return [{ ...found, ...(directoryChanges === undefined ? {} : { directoryChanges }) }]
     }
   )
 }

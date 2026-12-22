@@ -192,6 +192,30 @@ for (const name of ["Bash", "shell"] as const) {
   ])(`${name} leaves a shell directory change unresolved in %s`, (command) =>
     expect(shell(name, command, "").observations).toEqual([])
   )
+  it(`${name} attributes a forge write that names its repository after an unresolved directory change`, () => {
+    expect(
+      shell(name, "cd ../other; gh issue create -R team/project --title t --body b", issue).result
+    ).toEqual([
+      expect.objectContaining({
+        action: "issue_opened",
+        link: expect.objectContaining({ target: issue })
+      })
+    ])
+    expect(shell(name, 'cd "$ROOT" && gh pr create --repo team/project --fill', pr).result).toEqual(
+      [
+        expect.objectContaining({
+          action: "pull_request_opened",
+          link: expect.objectContaining({ target: pr })
+        })
+      ]
+    )
+    expect(
+      shell(name, "cd ../other; gh issue create --title t --body b", issue).observations
+    ).toEqual([])
+    expect(
+      shell(name, "cd ../other; git push && gh pr create -R team/project", pr).observations
+    ).toEqual([expect.objectContaining({ action: "pull_request_opened" })])
+  })
   it(`${name} rejects unrelated result addresses in compound writes`, () => {
     expect(
       shell(name, "git push && gh pr create -R team/project", pr.replace("team/", "other/")).result

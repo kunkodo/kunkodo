@@ -57,9 +57,11 @@ links:
   literal `cd path &&` from Codex's recorded cwd or Claude's session checkout. A
   relative `-C` resolves from that directory. A directory change through a bare
   newline, `;`, `||`, a directory stack, a subshell, or a path expansion leaves
-  its location ambiguous. Check the explicit remote against the names at the
-  boundary. A reflog indicating a fetch or pull rules out a fetched commit. The
-  boundary keeps one pointer per distinct remote commit.
+  its location ambiguous: a push after it, or a forge command that relies on the
+  checkout's repository, is not attributed, while a forge command that names its
+  repository (`-R`, `--repo`) still is. Check the explicit remote against the
+  names at the boundary. A reflog indicating a fetch or pull rules out a fetched
+  commit. The boundary keeps one pointer per distinct remote commit.
 - Read recent history once per checkout HEAD. Check refs at HEAD first, then
   other refs already found in recent history, then those requiring individual
   ancestor checks. Skip cached negatives before spending the limit of 50 refs
