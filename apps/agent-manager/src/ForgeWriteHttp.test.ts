@@ -1,0 +1,90 @@
+import { assert, it } from "@effect/vitest"
+import { Clock, ConfigProvider, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
+import { ForgeWriteFetch, ForgeWriteHttp } from "./ForgeWriteHttp.ts"
+
+const key = { provider: "github", host: "github.com" } as const
+
+it.effect(
+  "serializes writes and spaces GitHub mutations while honouring 429 and secondary limits",
+  () =>
+    Effect.gen(function* () {
+      const clock = yield* Clock.clockWith(Effect.succeed)
+      const timestamps: number[] = []
+      const responses = [
+        new Response(null, { status: 429, headers: { "retry-after": "4" } }),
+        Response.json(
+          { message: "Secondary rate limit" },
+          { status: 403, headers: { "retry-after": "2" } }
+        )
+      ]
+      const fake = Layer.succeed(ForgeWriteFetch, async () => {
+        timestamps.push(clock.currentTimeMillisUnsafe())
+        return responses.shift() ?? new Response(null, { status: 204 })
+      })
+      yield* Effect.gen(function* () {
+        const http = yield* ForgeWriteHttp
+        const api = http.connect(key, { base: http.origin(key.host, "api.github.com") })
+        const first = yield* Effect.forkChild(
+          http.serialized(key.host, api.request("POST", "/first", {}))
+        )
+        const second = yield* Effect.forkChild(
+          http.serialized(key.host, api.request("POST", "/second", {}))
+        )
+        yield* TestClock.adjust("8 seconds")
+        yield* Fiber.join(first)
+        yield* Fiber.join(second)
+        assert.lengthOf(timestamps, 4)
+        assert.isAtLeast(timestamps[1]! - timestamps[0]!, 4000)
+        assert.isAtLeast(timestamps[2]! - timestamps[1]!, 2000)
+        assert.isAtLeast(timestamps[3]! - timestamps[2]!, 1000)
+      }).pipe(Effect.provide(ForgeWriteHttp.layer.pipe(Layer.provide(fake))))
+    })
+)
+
+it.effect("waits a bounded number of times for repeated rate limiting", () =>
+  Effect.gen(function* () {
+    let count = 0
+    const fake = Layer.succeed(ForgeWriteFetch, async () => {
+      count++
+      return new Response(null, { status: 429, headers: { "retry-after": "2" } })
+    })
+    yield* Effect.gen(function* () {
+      const http = yield* ForgeWriteHttp
+      const api = http.connect(key, { base: http.origin(key.host, "api.github.com") })
+      const writing = yield* Effect.forkChild(api.request("POST", "/test", {}).pipe(Effect.flip))
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual((yield* Fiber.join(writing))._tag, "ForgeWriteRefused")
+      assert.strictEqual(count, 3)
+    }).pipe(Effect.provide(ForgeWriteHttp.layer.pipe(Layer.provide(fake))))
+  })
+)
+
+it.effect("uses only the configured loopback origin and refuses redirects", () =>
+  Effect.gen(function* () {
+    const requests: Request[] = []
+    const fake = Layer.succeed(ForgeWriteFetch, async (input, init) => {
+      requests.push(new Request(input, init))
+      return new Response(null, { status: 301, headers: { location: "http://untrusted.example" } })
+    })
+    const config = ConfigProvider.fromEnv({
+      env: { KUNKODO_FORGE_LOOPBACK_ORIGINS: '{"github.com":"http://127.0.0.1:8111"}' }
+    })
+    yield* Effect.gen(function* () {
+      const http = yield* ForgeWriteHttp
+      const api = http.connect(key, {
+        base: http.origin(key.host, "api.github.com"),
+        authorization: "Bearer fake-token"
+      })
+      const result = yield* api.request("POST", "/test", {}).pipe(Effect.flip)
+      assert.strictEqual(result._tag, "ForgeWriteRefused")
+      assert.lengthOf(requests, 1)
+      assert.strictEqual(requests[0]?.url, "http://127.0.0.1:8111/test")
+      assert.strictEqual(requests[0]?.redirect, "manual")
+    }).pipe(
+      Effect.provide(
+        ForgeWriteHttp.layer.pipe(Layer.provide(fake), Layer.provide(ConfigProvider.layer(config)))
+      )
+    )
+  })
+)

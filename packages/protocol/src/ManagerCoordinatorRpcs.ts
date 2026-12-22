@@ -1,3 +1,4 @@
+import { ForgeHost } from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor } from "./Change.ts"
@@ -139,7 +140,25 @@ export type EventEnvelope = typeof EventEnvelope.Type
  * Agent Manager ↔ Workstream Coordinator (decision 0021). The Agent Manager
  * is always the client; the Coordinator never calls it.
  */
+export const WriteWorkflowPointerInput = Schema.Struct({
+  enablementId: EnablementId,
+  workflowId: WorkflowId,
+  version: WorkflowVersionNumber,
+  workstreamId: WorkstreamId,
+  entry: WorkflowPointerInput,
+  idempotencyKey: CoordinatorIdempotencyKey
+})
+export type WriteWorkflowPointerInput = typeof WriteWorkflowPointerInput.Type
+
 export const ManagerCoordinatorRpcs = RpcGroup.make(
+  Rpc.make("IsWorkflowItemLinked", {
+    payload: { workstreamId: WorkstreamId, address: Schema.String.check(Schema.isMaxLength(2048)) },
+    success: Schema.Boolean,
+    error: StoreError
+  }),
+  Rpc.make("ListJiraSites", {
+    success: Schema.Struct({ hosts: Schema.Array(ForgeHost) })
+  }),
   Rpc.make("Health", { success: HealthStatus }),
   Rpc.make("ListWorkstreams", {
     payload: { sessionId: SessionId },
@@ -471,14 +490,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // Agent Manager's and of the workflow (`EnablementMismatch`); one not seen
   // before is theirs from then on.
   Rpc.make("WriteWorkflowPointer", {
-    payload: {
-      enablementId: EnablementId,
-      workflowId: WorkflowId,
-      version: WorkflowVersionNumber,
-      workstreamId: WorkstreamId,
-      entry: WorkflowPointerInput,
-      idempotencyKey: CoordinatorIdempotencyKey
-    },
+    payload: WriteWorkflowPointerInput,
     success: Written,
     error: Schema.Union([
       EnablementMismatch,

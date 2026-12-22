@@ -10,7 +10,11 @@ export * from "./DecisionStatus.ts"
 export { HealthStatus } from "./Health.ts"
 export * from "./Ids.ts"
 export * from "./Integration.ts"
-export { EventEnvelope, ManagerCoordinatorRpcs } from "./ManagerCoordinatorRpcs.ts"
+export {
+  EventEnvelope,
+  ManagerCoordinatorRpcs,
+  WriteWorkflowPointerInput
+} from "./ManagerCoordinatorRpcs.ts"
 export * from "./Forge.ts"
 export * from "./ManagerErrors.ts"
 export * from "./Permission.ts"
@@ -28,3 +32,4 @@ export * from "./Workstream.ts"
 export * from "./LinkRecognition.ts"
 
 export * from "./WorkflowRun.ts"
+export * from "./WorkflowComment.ts"

@@ -1,0 +1,120 @@
+import { ForgeItemRef, type WorkflowRunContext, WriteWorkflowPointerInput } from "@kunkodo/protocol"
+import { Context, Effect, Latch, Layer, Option, Schema } from "effect"
+import { SqlClient, SqlSchema } from "effect/sql"
+import { storeFailures } from "./StoreFailure.ts"
+import { WorkflowEventOrigin, type WorkflowStateWrite } from "./WorkflowEventOrigin.ts"
+
+const PointerJson = Schema.fromJsonString(WriteWorkflowPointerInput)
+const Row = Schema.Struct({
+  pointer: PointerJson,
+  phase: Schema.Literals(["pending", "confirmed", "recorded", "refused"])
+})
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const events = yield* WorkflowEventOrigin
+  const changed = yield* Latch.make(false)
+  const lookup = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Row,
+    execute: (key) => sql`SELECT pointer, phase FROM workflow_outside_writes WHERE key = ${key}`
+  })
+
+  const ItemJson = Schema.fromJsonString(ForgeItemRef)
+  const lookupTarget = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ item: ItemJson }),
+    execute: (key) => sql`SELECT item FROM workflow_write_targets WHERE key = ${key}`
+  })
+  const getTarget = Effect.fn("WorkflowWriteJournal.getTarget")(
+    function* (key: string) {
+      return Option.getOrUndefined(yield* lookupTarget(key))?.item
+    },
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.getTarget"))
+  )
+  const pinTarget = Effect.fn("WorkflowWriteJournal.pinTarget")(
+    function* (key: string, item: ForgeItemRef) {
+      const encoded = yield* Schema.encodeEffect(ItemJson)(item)
+      yield* sql`INSERT INTO workflow_write_targets (key, item) VALUES (${key}, ${encoded})
+        ON CONFLICT (key) DO NOTHING`
+      return (yield* getTarget(key)) ?? item
+    },
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.pinTarget"))
+  )
+  const lookupPending = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ key: Schema.String }),
+    execute: (prefix) => sql`SELECT key FROM workflow_outside_writes
+      WHERE key LIKE ${prefix + ":%"} AND phase = 'pending' LIMIT 1`
+  })
+  const needsConfirmation = Effect.fn("WorkflowWriteJournal.needsConfirmation")(
+    function* (key: string) {
+      return Option.isSome(yield* lookupPending(key))
+    },
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.needsConfirmation"))
+  )
+
+  const get = Effect.fn("WorkflowWriteJournal.get")(
+    function* (key: string) {
+      return Option.getOrUndefined(yield* lookup(key))
+    },
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.get"))
+  )
+  const begin = Effect.fn("WorkflowWriteJournal.begin")(
+    function* (
+      key: string,
+      run: WorkflowRunContext,
+      pointer: WriteWorkflowPointerInput,
+      state?: WorkflowStateWrite
+    ) {
+      const encoded = yield* Schema.encodeEffect(PointerJson)(pointer)
+      yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase) VALUES (${key}, ${encoded}, 'pending')
+        ON CONFLICT (key) DO NOTHING`
+      if (state !== undefined)
+        yield* events.recordStateWrite(run.workflowId, run.workstreamId, key, state)
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.begin"))
+  )
+  const discard = Effect.fn("WorkflowWriteJournal.discard")(
+    function* (key: string, run: WorkflowRunContext) {
+      yield* events.discardStateWrite(run.workflowId, key)
+      yield* sql`DELETE FROM workflow_outside_writes WHERE key = ${key} AND phase = 'pending'`
+    },
+    sql.withTransaction,
+    Effect.catchTag("SqlError", storeFailures("WorkflowWriteJournal.discard").SqlError)
+  )
+  const advance = Effect.fn("WorkflowWriteJournal.advance")(
+    function* (key: string, phase: "confirmed" | "recorded" | "refused") {
+      yield* sql`UPDATE workflow_outside_writes SET phase = ${phase} WHERE key = ${key}`
+    },
+    Effect.tap(() => changed.open),
+    Effect.catchTag("SqlError", storeFailures("WorkflowWriteJournal.advance").SqlError)
+  )
+
+  const duePointers = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ key: Schema.String }),
+    execute: () =>
+      sql`SELECT key FROM workflow_outside_writes WHERE phase = 'confirmed' ORDER BY key`
+  })(undefined)
+
+  return {
+    getTarget,
+    pinTarget,
+    needsConfirmation,
+    get,
+    begin,
+    discard,
+    advance,
+    duePointers,
+    changed
+  }
+})
+
+export class WorkflowWriteJournal extends Context.Service<
+  WorkflowWriteJournal,
+  Effect.Success<typeof make>
+>()("kunkodo/agent-manager/WorkflowWriteJournal") {
+  static readonly layer = Layer.effect(this, make)
+}

@@ -1,3 +1,9 @@
+import {
+  ForgeTokenInput,
+  ForgeTokenRejected,
+  ForgeWriteAccount,
+  IntegrationKey
+} from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { CheckerSettings, CheckerSettingsChange } from "./Checker.ts"
@@ -350,6 +356,19 @@ const WorkflowRpcs = RpcGroup.make(
     payload: { runId: WorkflowRunId },
     success: WorkflowRun,
     error: WorkflowError
+  }),
+  Rpc.make("SetForgeWriteToken", {
+    payload: ForgeTokenInput,
+    success: ForgeWriteAccount,
+    error: Schema.Union([ForgeTokenRejected, StoreError])
+  }),
+  Rpc.make("RemoveForgeWriteToken", {
+    payload: IntegrationKey,
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  Rpc.make("ListForgeWriteTokens", {
+    success: Schema.Struct({ accounts: Schema.Array(ForgeWriteAccount) })
   }),
   Rpc.make("GetWorkflowRun", {
     payload: { runId: WorkflowRunId, afterStepCursor: Schema.optionalKey(Schema.Natural) },

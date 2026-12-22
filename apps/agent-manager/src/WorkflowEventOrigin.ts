@@ -1,28 +1,9 @@
-import {
-  type AgentEvent,
-  EventId,
-  type ManagerId,
-  WorkflowId,
-  type WorkflowStepOrigin,
-  WorkstreamId
-} from "@kunkodo/protocol"
+import { type AgentEvent, EventId, WorkflowId, WorkstreamId } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 
-/** The marker step 5 stores on the comment itself, including across retries. */
-export const workflowCommentMarker = (
-  managerId: ManagerId,
-  workflowId: WorkflowId,
-  step: WorkflowStepOrigin
-) =>
-  `<!-- kunkodo-workflow:${managerId}:${workflowId}:${step.runId}:${step.stepId}:${step.iteration} -->`
-
-const commentMarker =
-  /<!-- kunkodo-workflow:[a-z0-9_-]+:([a-f0-9-]+):[a-z0-9_:.-]+:[a-z0-9_-]+:[0-9]+ -->/gi
-
-export const hasOwnWorkflowComment = (body: string, workflowId: WorkflowId) =>
-  Array.from(body.matchAll(commentMarker)).some((match) => match[1] === workflowId)
+export { hasOwnWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
 
 /** Labels currently produce no event. State changes and transitions need a receipt. */
 export type WorkflowStateWrite = {
@@ -68,9 +49,18 @@ const make = Effect.gen(function* () {
       const at = yield* Clock.currentTimeMillis
       yield* sql`INSERT INTO workflow_state_writes (workflow_id, workstream_id, write_key, item_url, state, status, at)
       VALUES (${workflowId}, ${workstreamId}, ${key}, ${write.itemUrl}, ${write.state}, ${write.status ?? null}, ${at})
-      ON CONFLICT DO NOTHING`
+      ON CONFLICT (workflow_id, write_key) DO UPDATE SET at = excluded.at
+      WHERE workflow_state_writes.event_id IS NULL`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.recordStateWrite").SqlError)
+  )
+
+  const discardStateWrite = Effect.fn("WorkflowEventOrigin.discardStateWrite")(
+    function* (workflowId: WorkflowId, key: string) {
+      yield* sql`DELETE FROM workflow_state_writes
+        WHERE workflow_id = ${workflowId} AND write_key = ${key} AND event_id IS NULL`
+    },
+    Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.discardStateWrite").SqlError)
   )
 
   const ownWrite = Effect.fn("WorkflowEventOrigin.ownWrite")(
@@ -99,7 +89,7 @@ const make = Effect.gen(function* () {
     Effect.catchTags(storeFailures("WorkflowEventOrigin.ownWrite"))
   )
 
-  return { ownWrite, recordStateWrite }
+  return { ownWrite, recordStateWrite, discardStateWrite }
 })
 
 export class WorkflowEventOrigin extends Context.Service<

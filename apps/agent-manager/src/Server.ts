@@ -1,3 +1,5 @@
+import { ForgeWriteHttp, ForgeWriteFetch } from "./ForgeWriteHttp.ts"
+import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 import { NodeServices } from "@effect/platform-node"
 import {
@@ -75,6 +77,8 @@ const ServicesLive = Checker.layer.pipe(
       )
     )
   ),
+  Layer.provideMerge(ForgeWriteTokens.layer),
+  Layer.provide(ForgeWriteHttp.layer),
   Layer.provide(DatabaseLive)
 )
 
@@ -109,7 +113,7 @@ const DriversLive = Layer.unwrap(
  * (see `main.ts`).
  */
 export const AgentManagerLive = AgentManagerServer.pipe(
-  Layer.provide([DriversLive, Git.layer, CoordinatorConnection.layer]),
+  Layer.provide([DriversLive, Git.layer, CoordinatorConnection.layer, ForgeWriteFetch.layer]),
   Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provide([AgentManagerConfig.layer, NodeServices.layer])
 )

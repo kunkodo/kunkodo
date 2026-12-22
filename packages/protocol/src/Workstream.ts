@@ -678,7 +678,7 @@ export type PointerEntryInput = typeof PointerEntryInput.Type
  * Jira transition by the name of the status it reached. No item was opened or
  * merged: a workflow does neither.
  */
-const KnownWorkflowWrite = Schema.Union([
+export const KnownWorkflowWrite = Schema.Union([
   Schema.Struct({ type: Schema.Literal("commented") }),
   Schema.Struct({
     type: Schema.Literal("labels_changed"),

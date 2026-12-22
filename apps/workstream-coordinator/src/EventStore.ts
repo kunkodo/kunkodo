@@ -3,6 +3,7 @@ import {
   agentEventKinds,
   type Author,
   ChangeCursor,
+  canonicalItemUrl,
   CheckerSubscriptionForbidden,
   type DeliveryOutcome,
   EnablementDisabled,
@@ -270,6 +271,10 @@ export class EventStore extends Context.Service<
      * a forge's events (workflows 0009), each once, in no set order.
      */
     readonly followedForgeItems: Effect.Effect<ReadonlyArray<string>, StoreError>
+    isWorkflowItemLinked(
+      workstreamId: WorkstreamId,
+      address: string
+    ): Effect.Effect<boolean, StoreError>
   }
 >()("kunkodo/workstream-coordinator/EventStore") {
   static readonly layer = Layer.effect(
@@ -841,6 +846,22 @@ export class EventStore extends Context.Service<
         Effect.withSpan("EventStore.followedForgeItems")
       )
 
+      const linkedItem = SqlSchema.findOneOption({
+        Request: Schema.Struct({ workstreamId: WorkstreamId, url: Schema.String }),
+        Result: Schema.Struct({ url: Schema.String }),
+        execute: ({ workstreamId, url }) => sql`
+          SELECT url FROM workstream_items WHERE workstream_id = ${workstreamId} AND url = ${url}
+        `
+      })
+      const isWorkflowItemLinked = Effect.fn("EventStore.isWorkflowItemLinked")(
+        function* (workstreamId: WorkstreamId, address: string) {
+          const item = forgeItemRefOf(address, yield* jiraSites.current)
+          if (item === undefined) return false
+          return Option.isSome(yield* linkedItem({ workstreamId, url: canonicalItemUrl(item.url) }))
+        },
+        Effect.catchTags(storeFailures("EventStore.isWorkflowItemLinked"))
+      )
+
       return EventStore.of({
         subscribe,
         unsubscribe,
@@ -854,7 +875,8 @@ export class EventStore extends Context.Service<
         refreshForgeItem,
         pendingEvents,
         readForgeItem,
-        followedForgeItems
+        followedForgeItems,
+        isWorkflowItemLinked
       })
     })
   )

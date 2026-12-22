@@ -1,3 +1,4 @@
+import { noForgeWriteFetch } from "./TestForgeWrites.ts"
 // Test support for the whole server: everything as it runs, over a real
 // WebSocket on a free port, except the agent, which is fake. Only the tests
 // import this.
@@ -43,6 +44,7 @@ export const serverAt = (
   }: { port?: number; allowedOrigins?: ReadonlyArray<string>; logged?: Array<string> } = {}
 ) =>
   AgentManagerServer.pipe(
+    Layer.provide(noForgeWriteFetch),
     Layer.provide(fakeCoordinator()),
     Layer.provide(Layer.unwrap(Effect.map(FakeDriver, (driver) => AgentDrivers.layer([driver])))),
     Layer.provideMerge(FakeDriver.layer),

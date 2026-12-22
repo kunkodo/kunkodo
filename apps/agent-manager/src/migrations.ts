@@ -473,5 +473,25 @@ export const migrations = Migrator.fromRecord({
         PRIMARY KEY (session_id, turn, decision_id)
       ) STRICT
     `
+  }),
+
+  "0018_workflow_outside_writes": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE workflow_write_targets (
+        key TEXT PRIMARY KEY NOT NULL,
+        item TEXT NOT NULL
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_outside_writes (
+        key TEXT PRIMARY KEY NOT NULL,
+        pointer TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('pending', 'confirmed', 'recorded', 'refused'))
+      ) STRICT
+    `
+    yield* sql`
+      CREATE INDEX workflow_pending_pointers ON workflow_outside_writes (key) WHERE phase = 'confirmed'
+    `
   })
 })

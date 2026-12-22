@@ -1,3 +1,4 @@
+import { testForgeWrites } from "./test/TestForgeWrites.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 import { assert, layer } from "@effect/vitest"
 import {
@@ -42,6 +43,7 @@ const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
   Layer.provide(WorkflowManager.layer),
+  Layer.provide(testForgeWrites),
   Layer.provideMerge(testChecker())
 )
 

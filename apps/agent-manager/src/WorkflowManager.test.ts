@@ -1,3 +1,7 @@
+import { fakeForgeWriteProvider, writeSecret } from "./test/FakeForgeWriteProvider.ts"
+import { ForgeWriteFetch, ForgeWriteHttp } from "./ForgeWriteHttp.ts"
+import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
+import { testForgeWrites } from "./test/TestForgeWrites.ts"
 import { Statement } from "effect/sql"
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
@@ -7,6 +11,7 @@ import {
   EnablementRevisionConflict,
   type EventEnvelope,
   EntryId,
+  type WorkflowPointerInput,
   EventId,
   forgeItemRefOf,
   promptEvent,
@@ -19,7 +24,7 @@ import {
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
-import { Clock, Effect, Layer, Option, Queue, Stream } from "effect"
+import { Clock, Effect, Layer, Option, Queue, Redacted, Stream } from "effect"
 import { eventTrustRule } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
@@ -88,8 +93,21 @@ const library = (definition: WorkflowDefinitionInput, handlers?: ManagerHandlers
     ...handlers
   })
 
-const at = (dir: string, coordinator: ReturnType<typeof library>, kind: AgentKind = "claude") =>
+const at = (
+  dir: string,
+  coordinator: ReturnType<typeof library>,
+  kind: AgentKind = "claude",
+  fetch?: Layer.Layer<ForgeWriteFetch>
+) =>
   WorkflowManager.layer.pipe(
+    Layer.provideMerge(
+      fetch === undefined
+        ? testForgeWrites
+        : ForgeWriteTokens.layer.pipe(
+            Layer.provideMerge(ForgeWriteHttp.layer),
+            Layer.provide(fetch)
+          )
+    ),
     Layer.provideMerge(managerAt(dir, undefined, coordinator, kind)),
     Layer.provideMerge(coordinator)
   )
@@ -575,13 +593,16 @@ it.live(
   () =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
-      const coordinator = library({
-        name: "Example",
-        trigger: { type: "manual" },
-        steps: [
-          { ...write, target: { type: "address", url: "https://jira.example.com/browse/ABC-1" } }
-        ]
-      })
+      const coordinator = library(
+        {
+          name: "Example",
+          trigger: { type: "manual" },
+          steps: [
+            { ...write, target: { type: "address", url: "https://jira.example.com/browse/ABC-1" } }
+          ]
+        },
+        { ListJiraSites: () => Effect.succeed({ hosts: ["jira.example.com"] }) }
+      )
       yield* Effect.gen(function* () {
         const workflows = yield* WorkflowManager
         const { id: projectId } = yield* seedProject()
@@ -1016,3 +1037,104 @@ for (const kind of ["claude", "codex"] as const) {
     { timeout: 15_000 }
   )
 }
+
+it.live("does not start the same workflow from its posted comment or its state change", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const forge = fakeForgeWriteProvider()
+    const pointerId = EntryId.make("01a29e15-8a35-7399-a92d-bd877c493739")
+    const recorded: WorkflowPointerInput[] = []
+    const url = "https://github.com/acme/tools/pull/31"
+    const triggerItem = forgeItemRefOf(url)!
+    const events = yield* eventFixture(
+      {
+        name: "Example",
+        trigger: { type: "event", kinds: ["forge_comment_added", "forge_state_changed"] },
+        steps: [
+          { ...write, target: { type: "trigger_item" } },
+          {
+            type: "write",
+            id: "close",
+            target: { type: "trigger_item" },
+            action: { type: "state", state: "closed" }
+          }
+        ]
+      },
+      {
+        WriteWorkflowPointer: ({ workstreamId: pointerWorkstream, entry, version }) =>
+          Effect.sync(() => {
+            recorded.push(entry)
+            return {
+              cursor: 1,
+              entry: {
+                id: pointerId,
+                workstreamId: pointerWorkstream,
+                createdAt: 1,
+                author: { type: "workflow", name: "Example" },
+                body: {
+                  type: "workflow_pointer",
+                  ...entry,
+                  workflow: { id: workflowId, name: "Example", version }
+                }
+              }
+            }
+          })
+      }
+    )
+
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({
+        provider: "github",
+        host: "github.com",
+        token: Redacted.make(writeSecret)
+      })
+      const { id: projectId } = yield* seedProject()
+      yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const subscriber = yield* Queue.take(events.subscribed)
+      const author = { provider: "github", login: "other-account", trust: "vouched" } as const
+      yield* events.send(subscriber, {
+        type: "forge_comment_added",
+        workstreamId,
+        item: triggerItem,
+        author,
+        commentId: "initial",
+        body: "Please close this."
+      })
+      assert.strictEqual(yield* Queue.take(events.reports), "delivered")
+      const [started] = yield* workflows.list(0)
+      yield* waitForRun(workflows, started!.value.runId).pipe(Effect.timeout("8 seconds"))
+      assert.deepStrictEqual(
+        recorded.map(({ action }) => action.type),
+        ["commented", "closed"]
+      )
+      const [body] = forge.comments.github
+      assert.isDefined(body)
+      yield* events.send(subscriber, {
+        type: "forge_comment_added",
+        workstreamId,
+        item: triggerItem,
+        author,
+        commentId: "own",
+        body: body!
+      })
+      yield* events.send(subscriber, {
+        type: "forge_state_changed",
+        workstreamId,
+        item: triggerItem,
+        author,
+        state: "closed"
+      })
+      assert.strictEqual(yield* Queue.take(events.reports), "own_write")
+      assert.strictEqual(yield* Queue.take(events.reports), "own_write")
+      assert.lengthOf(yield* workflows.list(0), 1)
+    }).pipe(Effect.provide(at(dir, events.coordinator, "claude", forge.layer)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)

@@ -186,3 +186,33 @@ export class ForgeTokenRejected extends Schema.TaggedError<
   ]),
   message: Schema.String
 }) {}
+
+const LoopbackOrigin = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    if (URL.canParse(value)) {
+      const url = new URL(value)
+      if (
+        value === url.origin &&
+        url.protocol === "http:" &&
+        (url.hostname === "127.0.0.1" || url.hostname === "[::1]")
+      )
+        return true
+    }
+    return "expected a loopback HTTP origin such as http://127.0.0.1:8888"
+  })
+)
+
+// Every key is checked: a record of a key schema would drop a key that does
+// not match, and that host's requests would go to the real forge (0016).
+export const ForgeLoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin).check(
+  Schema.makeFilter((origins: Readonly<Record<string, string>>) => {
+    const wrong = Object.keys(origins).find((host) => integrationKeyOfHost(host)?.host !== host)
+    return (
+      wrong === undefined ||
+      `expected a forge host as Kunkodo spells it, such as github.com or git.example:3000, not ${JSON.stringify(wrong)}`
+    )
+  })
+)
+
+/** A write token as the engineer sees it. Its credentials stay on the Agent Manager. */
+export const ForgeWriteAccount = Schema.Struct({ ...IntegrationKey.fields, login: ForgeLogin })

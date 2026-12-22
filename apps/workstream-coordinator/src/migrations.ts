@@ -1,14 +1,9 @@
+import { canonicalItemUrl } from "@kunkodo/protocol"
 import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import {
-  canonicalItemUrl,
-  linkedItemUrls,
-  ownItemsOf,
-  ownLinks,
-  workstreamItemsOf
-} from "./EventRows.ts"
+import { linkedItemUrls, ownItemsOf, ownLinks, workstreamItemsOf } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite

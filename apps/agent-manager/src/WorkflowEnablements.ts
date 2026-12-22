@@ -5,7 +5,6 @@ import {
   EnablementId,
   IdempotencyKey,
   ManagerId,
-  anyJiraSite,
   readWorkflowDefinition,
   WorkflowDefinitionInput,
   WorkflowEnablement,
@@ -110,8 +109,9 @@ const make = Effect.gen(function* () {
       const { body } = result.version
       if (body.type !== "data")
         return yield* problem("This Agent Manager cannot run that kind of workflow.")
+      const { hosts } = yield* coordinator.manager((client) => client.ListJiraSites())
       return {
-        definition: yield* readWorkflowDefinition(body.definition, anyJiraSite),
+        definition: yield* readWorkflowDefinition(body.definition, new Set(hosts)),
         version: result.version
       }
     },

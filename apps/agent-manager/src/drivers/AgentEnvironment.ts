@@ -69,5 +69,6 @@ export const launchSettings = [
 export function agentEnvironment(inherited: NodeJS.ProcessEnv = process.env) {
   const env = { ...inherited }
   for (const name of [...nestedSession, ...launchSettings]) delete env[name]
+  for (const name of Object.keys(env)) if (name.startsWith("KUNKODO_FORGE_")) delete env[name]
   return env
 }

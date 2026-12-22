@@ -1,3 +1,4 @@
+import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientManagerRpcs, GitError } from "@kunkodo/protocol"
@@ -29,6 +30,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
     const shutdown = yield* Shutdown
     const checker = yield* Checker
     const workflows = yield* WorkflowManager
+    const writeTokens = yield* ForgeWriteTokens
 
     const registerProject = Effect.fn("RegisterProject")(function* (name: string, given: string) {
       const gitFailed = (error: Parameters<typeof explainGitError>[0]) =>
@@ -66,6 +68,9 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
         workflows.manualStart(enablementId, idempotencyKey),
       CancelWorkflowRun: ({ runId }) => workflows.cancel(runId),
+      SetForgeWriteToken: (input) => writeTokens.set(input),
+      RemoveForgeWriteToken: (key) => Effect.as(writeTokens.remove(key), {}),
+      ListForgeWriteTokens: () => Effect.map(writeTokens.list, (accounts) => ({ accounts })),
       GetWorkflowRun: ({ runId, afterStepCursor }) => workflows.read(runId, afterStepCursor),
       ListWorkflowRuns: ({ afterCursor = 0 }) =>
         Effect.map(workflows.list(afterCursor), (runs) => ({ runs })),

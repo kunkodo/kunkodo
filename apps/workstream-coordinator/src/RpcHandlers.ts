@@ -1,3 +1,4 @@
+import { JiraSites } from "./JiraSites.ts"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientCoordinatorRpcs, ManagerCoordinatorRpcs } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -103,7 +104,12 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const events = yield* EventStore
     const workflows = yield* WorkflowStore
     const engineer = yield* configuredEngineer
+    const jiraSites = yield* JiraSites
     return ManagerServerRpcs.of({
+      IsWorkflowItemLinked: ({ workstreamId, address }) =>
+        events.isWorkflowItemLinked(workstreamId, address),
+      ListJiraSites: () =>
+        Effect.map(jiraSites.current, (sites) => ({ hosts: [...sites].toSorted() })),
       Health: health,
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
       GetWorkstream: ({ workstreamId }) => store.getWorkstream(workstreamId),

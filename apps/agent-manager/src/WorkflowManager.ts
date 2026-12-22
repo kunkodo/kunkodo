@@ -1,3 +1,4 @@
+import { WorkflowOutsideWrites } from "./WorkflowOutsideWrites.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
@@ -11,7 +12,7 @@ import {
   WorkflowRunId,
   StoreError
 } from "@kunkodo/protocol"
-import { DataWorkflow, DataWorkflowLayer, OutsideWrites, WorkflowEngine } from "@kunkodo/workflow"
+import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
@@ -312,11 +313,7 @@ export class WorkflowManager extends Context.Service<
 
   static readonly layer = this.layerNoDeps.pipe(
     Layer.provide(DataWorkflowLayer),
-    Layer.provide([
-      WorkflowStore.projection,
-      WorkflowAgentSteps.steps,
-      OutsideWrites.layerUnavailable
-    ]),
+    Layer.provide([WorkflowStore.projection, WorkflowAgentSteps.steps, WorkflowOutsideWrites]),
     Layer.provide([WorkflowAgentSteps.layer, WorkflowEnablements.layer, WorkflowEventOrigin.layer]),
     Layer.provide(WorkflowStore.layer),
     Layer.provide(WorkflowEngine.layer)

@@ -15,7 +15,9 @@ describe("ManagerCoordinatorRpcs", () => {
       "GetWorkflow",
       "GetWorkstream",
       "Health",
+      "IsWorkflowItemLinked",
       "ListEntries",
+      "ListJiraSites",
       "ListSubscriptions",
       "ListWorkflows",
       "ListWorkstreams",
@@ -39,7 +41,17 @@ describe("ManagerCoordinatorRpcs", () => {
       ["Events"]
     )
     for (const rpc of ManagerCoordinatorRpcs.requests.values()) {
-      if (["Health", "Events", "ListWorkflows", "GetWorkflow"].includes(rpc._tag)) continue
+      if (
+        [
+          "Health",
+          "Events",
+          "ListWorkflows",
+          "GetWorkflow",
+          "ListJiraSites",
+          "IsWorkflowItemLinked"
+        ].includes(rpc._tag)
+      )
+        continue
       assert.notStrictEqual<unknown>(rpc.successSchema, Schema.Void, rpc._tag)
       const payload = rpc.payloadSchema as Schema.Top & { readonly fields?: object }
       const fields = payload.fields ?? {}

@@ -440,6 +440,14 @@ describe("Coordinator RPC handlers", () => {
           idempotencyKey: "workstream"
         })
         const workstreamId = started.workstream.id
+        assert.deepStrictEqual(yield* manager.ListJiraSites(), { hosts: [] })
+        assert.isFalse(
+          yield* manager.IsWorkflowItemLinked({
+            workstreamId,
+            address: "https://github.com/a/b/issues/1"
+          })
+        )
+
         const enablement = {
           managerId: ManagerId.make("0f".repeat(16)),
           enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
@@ -463,10 +471,16 @@ describe("Coordinator RPC handlers", () => {
             authority: "own-call",
             needsReview: false,
             supersedes: [],
-            links: []
+            links: [{ kind: "issue", target: "http://www.github.com/A/B/issues/1" }]
           },
           idempotencyKey: "decide"
         })
+        assert.isTrue(
+          yield* manager.IsWorkflowItemLinked({
+            workstreamId,
+            address: "https://github.com/a/b/issues/1#comments"
+          })
+        )
         const dispute = yield* client.WriteEntry({
           workstreamId,
           entry: { type: "review", verdict: "dispute", targets: [decision.entry.id], text: "" },
