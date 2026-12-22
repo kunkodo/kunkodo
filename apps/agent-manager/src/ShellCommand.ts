@@ -27,13 +27,19 @@ const listSeparators = new Set(["&&", "||", "|", "|&", ";", "\n"])
 
 /** Find simple commands without evaluating quotes, expansions or redirects. */
 export function simpleCommands(command: string) {
-  const commands: Array<{ args: string[]; separator: string }> = []
+  const commands: Array<{ args: string[]; separator: string; nested?: true }> = []
   const parts =
     /[ \t\r]+|\\\n|(&&|\|\||\|&|&(?!>)|\$\(|[;|\n(){}`])|((?:\d+)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)|&>>?)|#[^\n]*|((?:\{(?:owner|repo)\}|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^\n]|\$(?!\()|[^\s'"`\\$;&|<>(){}])+)/gy
   let args: string[] = []
   let redirectTarget: string | undefined
   let documents: HereDocument[] = []
   let complete = true
+  let depth = 0
+  let backticks = false
+  const add = (separator: string) => {
+    if (args.length > 0)
+      commands.push({ args, separator, ...(depth > 0 || backticks ? { nested: true } : {}) })
+  }
   while (parts.lastIndex < command.length) {
     const match = parts.exec(command)
     if (match === null) {
@@ -50,7 +56,10 @@ export function simpleCommands(command: string) {
         ? word
         : undefined)
     if (boundary !== undefined) {
-      if (args.length > 0) commands.push({ args, separator: boundary })
+      add(boundary)
+      if (boundary === "(" || boundary === "$(") depth++
+      else if (boundary === ")") depth = Math.max(0, depth - 1)
+      else if (boundary === "`") backticks = !backticks
       if (redirectTarget !== undefined || !listSeparators.has(boundary)) complete = false
       args = []
       redirectTarget = undefined
@@ -78,7 +87,7 @@ export function simpleCommands(command: string) {
       redirectTarget = undefined
     }
   }
-  if (args.length > 0) commands.push({ args, separator: "" })
+  add("")
   return { commands, complete: complete && redirectTarget === undefined && documents.length === 0 }
 }
 

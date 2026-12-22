@@ -91,7 +91,7 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
   before: RemoteRefs,
   after: RemoteRefs,
   pushes: readonly PushObservation[],
-  head: string | null
+  checkoutHead: string | null
 ) {
   const changed = Object.entries(after).filter(
     ([ref, sha]) => !Object.hasOwn(before, ref) || before[ref] !== sha
@@ -116,7 +116,7 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
   for (const push of pushes) {
     const cwd = push.directories.reduce((path, dir) => resolve(path, dir), push.cwd ?? folder)
     if (cwd === folder) {
-      if (head !== null && head !== "") inRepo.set(push, head)
+      if (checkoutHead !== null && checkoutHead !== "") inRepo.set(push, checkoutHead)
       continue
     }
     // A literal -C can name another worktree of this repository. An
@@ -126,7 +126,8 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
         Effect.map((line) => line.trim()),
         Effect.orElseSucceed(() => "")
       )
-      if (top === folder && head !== null && head !== "") inRepo.set(push, head)
+      if (top === folder && checkoutHead !== null && checkoutHead !== "")
+        inRepo.set(push, checkoutHead)
       continue
     }
     const sameRepo = yield* readCommonDir(cwd).pipe(
@@ -142,10 +143,16 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
   }
 
   const localHistory = new Map<string, Set<string>>()
-  const remoteUrls = new Map<string, string | undefined>()
-  const linked = new Set<string>()
   const candidates = [...inRepo.keys()]
-  let examined = 0
+  const recentRefs: Array<{
+    ref: string
+    sha: string
+    remote: string
+    push: PushObservation
+    head: string
+  }> = []
+  const headRefs: typeof recentRefs = []
+  const otherRefs: typeof recentRefs = []
   for (const [ref, sha] of changed) {
     const remote = remotes.find((name) => ref.startsWith(name + "/"))
     if (remote === undefined) continue
@@ -158,9 +165,29 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
       candidates.findLast((candidate) => candidate.remote === remote) ??
       candidates.findLast((candidate) => candidate.remote === undefined)
     if (push === undefined) continue
-    const pushHead = inRepo.get(push)
-    if (pushHead === undefined) continue
+    const head = inRepo.get(push)
+    if (head === undefined) continue
 
+    let recent = localHistory.get(head)
+    if (recent === undefined) {
+      const commits = yield* git.run(folder, ["rev-list", "--max-count=256", head])
+      recent = new Set(commits.trim().split("\n"))
+      localHistory.set(head, recent)
+    }
+    const queue = sha === head ? headRefs : recent.has(sha) ? recentRefs : otherRefs
+    queue.push({ ref, sha, remote, push, head })
+  }
+
+  const remoteUrls = new Map<string, string | undefined>()
+  const olderReach = new Map<string, boolean>()
+  const linked = new Set<string>()
+  let examined = 0
+  // A flood of secondary refs must not spend the process budget before a
+  // ref whose commit is already known to be in the pushing HEAD's history.
+  for (const { ref, sha, remote, push, head } of [...headRefs, ...recentRefs, ...otherRefs]) {
+    const key = head + ":" + sha
+    const reachable = localHistory.get(head)?.has(sha) || olderReach.get(key)
+    if (reachable === false) continue
     if (!remoteUrls.has(remote)) {
       const urls = (yield* git.run(folder, ["remote", "get-url", "--push", "--all", "--", remote]))
         .trim()
@@ -177,24 +204,16 @@ export const confirmPushes = Effect.fn("PushPointers.confirmPushes")(function* (
       break
     }
 
-    // Batch the typical case (HEAD and recent ancestors). Check older
-    // candidates individually so that pushing an older commit still works.
-    let recent = localHistory.get(pushHead)
-    if (recent === undefined) {
-      const commits = yield* git.run(folder, ["rev-list", "--max-count=256", pushHead])
-      recent = new Set(commits.trim().split("\n"))
-      localHistory.set(pushHead, recent)
-    }
-    if (
-      !recent.has(sha) &&
-      !(yield* git.run(folder, ["merge-base", "--is-ancestor", sha, pushHead]).pipe(
+    if (!reachable) {
+      const contains = yield* git.run(folder, ["merge-base", "--is-ancestor", sha, head]).pipe(
         Effect.as(true),
         Effect.catchTag("GitCommandFailed", (error) =>
           error.exitCode === 1 ? Effect.succeed(false) : Effect.fail(error)
         )
-      ))
-    )
-      continue
+      )
+      olderReach.set(key, contains)
+      if (!contains) continue
+    }
 
     // A reachability check alone cannot distinguish a fetch of a commit
     // the engineer already has. An available reflog can rule that out.

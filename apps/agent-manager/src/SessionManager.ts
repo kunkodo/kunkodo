@@ -61,6 +61,7 @@ import {
   Semaphore,
   type Stream
 } from "effect"
+import { resolve } from "node:path"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
@@ -532,8 +533,11 @@ export class SessionManager extends Context.Service<
                 if ("action" in observation) return [observation]
                 if ("directories" in observation) return confirmed?.get(observation) ?? []
                 if (
-                  observation.cwd !== undefined &&
-                  (session.checkout.type === "unknown" || observation.cwd !== session.checkout.path)
+                  session.checkout.type === "unknown" ||
+                  resolve(
+                    observation.cwd ?? session.checkout.path,
+                    ...observation.directoryChanges
+                  ) !== session.checkout.path
                 )
                   return []
                 const pointer = observation.checkoutCandidate

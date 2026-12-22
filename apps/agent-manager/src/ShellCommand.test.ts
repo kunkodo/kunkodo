@@ -20,8 +20,8 @@ it("exposes simple commands in a group and marks aggregate status ambiguous", ()
   expect(simpleCommands("(cd repo && git push)")).toEqual({
     complete: false,
     commands: [
-      { args: ["cd", "repo"], separator: "&&" },
-      { args: ["git", "push"], separator: ")" }
+      { args: ["cd", "repo"], separator: "&&", nested: true },
+      { args: ["git", "push"], separator: ")", nested: true }
     ]
   })
 })

@@ -31,9 +31,10 @@ links:
   zero. In a list or pipeline, recognise one supported `gh` or `tea` creation or
   comment when its printed address identifies the item and matches the kind,
   host, and repository of the command's explicit target or checkout remote. The
-  checkout defaults to origin, or the only configured remote. An address echoed
-  by another command in the list, multiple forge commands, and a creation
-  reporting that the item already exists leave the result ambiguous.
+  checkout defaults to origin, or the only configured remote. Resolve literal
+  `cd path &&` chains before checking the checkout remote. An address echoed by
+  another command in the list, multiple forge commands, and a creation reporting
+  that the item already exists leave the result ambiguous.
 - Recognise `gh pr create|merge|comment|review`, `gh issue create|comment`,
   simple `gh api` REST creates, comments, submitted reviews and merges,
   `tea pulls create`, `tea issues create`, and `tea comment`. Published reviews
@@ -52,14 +53,18 @@ links:
   push candidates and clear the baseline in the boundary transaction. A
   successful or unknown-status push inside this turn can corroborate a moved
   ref. Its new SHA must be reachable from the session checkout's captured HEAD,
-  or from the HEAD of a literal `git -C` in the same repository. A shell
-  directory change without a resolvable absolute `-C` leaves the push ambiguous.
-  Check the explicit remote against the names at the boundary. A reflog
-  indicating a fetch or pull rules out a fetched commit. The worker keeps one
-  pointer per distinct remote commit.
-- Check reachability against a batch of recent commits, with individual ancestor
-  checks for older candidates. Examine at most 50 candidate changed refs and log
-  the cut. A ref reading over four million characters is unavailable.
+  or from the HEAD of a literal `git -C` in the same repository. Resolve a
+  literal `cd path &&` from Codex's recorded cwd or Claude's session checkout. A
+  relative `-C` resolves from that directory. A directory change through a bare
+  newline, `;`, `||`, a directory stack, a subshell, or a path expansion leaves
+  its location ambiguous. Check the explicit remote against the names at the
+  boundary. A reflog indicating a fetch or pull rules out a fetched commit. The
+  boundary keeps one pointer per distinct remote commit.
+- Read recent history once per checkout HEAD. Check refs at HEAD first, then
+  other refs already found in recent history, then those requiring individual
+  ancestor checks. Skip cached negatives before spending the limit of 50 refs
+  requiring a process, and log the cut. A ref reading over four million
+  characters is unavailable.
 - Read the pushed repository from `git remote get-url --push` at the boundary,
   stripping transport credentials and mapping GitHub's alternate SSH host to
   github.com. Skip single-label and IP-address SSH hosts, since shell SSH config
@@ -105,6 +110,21 @@ links:
   preserve retries without depending on clock alignment.
 - **Treat an Atlassian link as a generic issue.** Such a subscription could not
   poll Jira.
+
+## Limits
+
+The boundary compares with the HEAD it captures then. A push from a branch
+outside that history, or a push followed by a checkout switch or an amend, can
+be missed. Shared local branch refs are insufficient to attribute those commits
+to a worktree. Using per-worktree HEAD history would require saving a reliable
+reflog boundary and handling missing or rewritten reflogs.
+
+Recovery after a restart can widen the observation interval until the Manager
+can read the refs again. Another worktree can push an ancestor of this
+checkout's HEAD within that interval or during the turn. A separate command in a
+successful list can also print an address of the right kind for the same
+repository when the actual forge command failed. These cases need more direct
+evidence of the operation.
 
 ## Rationale
 

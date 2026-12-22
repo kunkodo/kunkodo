@@ -307,9 +307,14 @@ it.effect("stores a real quiet push while excluding idle and concurrent worktree
             rawOutput: output
           }
         })
-      completed("push", "git remote rename origin delivery && git push -q delivery HEAD:mine", "")
+      completed(
+        "push",
+        `cd "${repo}" && git remote rename origin delivery && git push -q delivery HEAD:mine`,
+        ""
+      )
       completed("unrelated", "git status && gh pr create", target.replace("/team/", "/unrelated/"))
-      completed("matched", "git status && gh pr create", target)
+      completed("wrong-directory", `cd "${other}" && gh pr create --fill`, target)
+      completed("matched", `cd "${repo}" && gh pr create --fill`, target)
       completed("sentinel", "gh pr comment 12", `${target}#issuecomment-1`)
       agent.emit(ended)
       yield* logged(session.id, "idle: end_turn")
@@ -333,3 +338,97 @@ it.effect("stores a real quiet push while excluding idle and concurrent worktree
     )
   }).pipe(Effect.provide(testGit()))
 )
+
+for (const { label, command, expected } of [
+  {
+    label: "literal cd and push",
+    command: (repo: string) => `cd "${repo}" && git push`,
+    expected: true
+  },
+  {
+    label: "literal cd, commit and quiet push",
+    command: (repo: string) =>
+      `cd "${repo}" && git add -A && git commit -m work && git push -q origin main`,
+    expected: true
+  },
+  {
+    label: "cd followed by a bare newline",
+    command: (repo: string) => `cd "${repo}"\ngit push origin main`,
+    expected: false
+  }
+]) {
+  it.effect(`uses corroborated Git changes with ${label}`, () =>
+    Effect.gen(function* () {
+      const git = yield* Git
+      const repo = yield* seedRepository
+      const bare = yield* tempFolder
+      yield* git.run(bare, ["init", "--bare"])
+      yield* git.run(repo, ["remote", "add", "origin", "git@github.com:team/repo.git"])
+      const sent = yield* Deferred.make<void>()
+      const writes: Write[] = []
+      const coordinator = fakeCoordinator(undefined, {
+        FindSessionWorkstream: () => Effect.succeed({ workstream }),
+        WriteSessionPointer: (write) =>
+          Effect.gen(function* () {
+            writes.push(write)
+            if (write.entry.toolCallId === "sentinel") yield* Deferred.succeed(sent, undefined)
+            return written(write)
+          })
+      })
+      const dataDir = yield* tempDataDir
+      const snapshots = Snapshots.layerNoDeps.pipe(Layer.provide(testGit()))
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const project = yield* seedProject(repo)
+        const session = yield* manager.create({
+          projectId: project.id,
+          checkout: "shared",
+          agent: "claude"
+        })
+        const agent = yield* startTurn(session.id)
+        const head = yield* commitFile(repo, "ours.txt")
+        yield* git.run(repo, [
+          "-c",
+          `remote.origin.pushurl=${bare}`,
+          "push",
+          "-q",
+          "origin",
+          "HEAD:main"
+        ])
+        for (const [id, text, rawOutput] of [
+          ["push", command(repo), ""],
+          ["sentinel", "gh pr comment 12", `${target}#issuecomment-1`]
+        ] as const) {
+          agent.emit({
+            type: "update",
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: ToolCallId.make(id),
+              name: "Bash",
+              status: "completed",
+              rawInput: { command: text },
+              rawOutput
+            }
+          })
+        }
+        agent.emit(ended)
+        yield* Deferred.await(sent)
+        assert.deepStrictEqual(
+          writes
+            .filter(({ entry }) => entry.action === "pushed")
+            .map(({ entry }) => entry.link.target),
+          expected ? [`https://github.com/team/repo/commit/${head}`] : []
+        )
+      }).pipe(
+        Effect.provide(
+          PointersLive.pipe(
+            Layer.provideMerge(
+              managerAt(dataDir, Effect.void, coordinator, "claude", [], snapshots)
+            ),
+            Layer.provide(coordinator)
+          )
+        )
+      )
+    }).pipe(Effect.provide(testGit()))
+  )
+}

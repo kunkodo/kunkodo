@@ -70,3 +70,42 @@ it.effect("confirms silent pushes and ignores unchanged, symbolic and fetch-only
     assert.strictEqual((yield* confirmPushes(git, repo, before, after, [], head)).size, 0)
   }).pipe(Effect.provide(testGit()))
 )
+
+it.effect("checks the pushing HEAD before spending the budget on 60 fetched refs", () =>
+  Effect.gen(function* () {
+    const git = yield* Git
+    const repo = yield* seedRepository
+    const peer = yield* seedRepository
+    const bare = yield* tempFolder
+    yield* git.run(bare, ["init", "--bare"])
+    yield* git.run(repo, ["remote", "add", "origin", "git@github.com:team/repo.git"])
+    const before = yield* readRemoteRefs(git, repo)
+    assert(before !== null)
+    for (let branch = 100; branch < 160; branch++)
+      yield* git.run(peer, ["branch", `dependabot/${branch}`])
+    yield* git.run(repo, [
+      "fetch",
+      peer,
+      "+refs/heads/dependabot/*:refs/remotes/origin/dependabot/*"
+    ])
+    const head = yield* commitFile(repo, "work.txt")
+    yield* git.run(repo, [
+      "-c",
+      `remote.origin.pushurl=${bare}`,
+      "push",
+      "-q",
+      "-u",
+      "origin",
+      "HEAD:work"
+    ])
+    const after = yield* readRemoteRefs(git, repo)
+    assert(after !== null)
+    assert.lengthOf(Object.keys(after), 61)
+    const push = { toolCallId: ToolCallId.make("push"), directories: [], remote: "origin" }
+    const confirmed = yield* confirmPushes(git, repo, before, after, [push], head)
+    assert.deepStrictEqual(
+      confirmed.get(push)?.map(({ link }) => link.target),
+      [`https://github.com/team/repo/commit/${head}`]
+    )
+  }).pipe(Effect.provide(testGit()))
+)

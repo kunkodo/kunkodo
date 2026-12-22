@@ -183,6 +183,18 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   `cd "$ROOT"`, multiple push URLs, and SSH hosts that could be aliases.
   Separate a push from an intervening push and fetch in the same turn, and
   recognise a successful push followed by a failure in the list (0012).
+- **Pushes outside the boundary HEAD.** Cover an explicitly pushed branch
+  outside the checkout's current history, a push followed by a checkout switch,
+  and a push followed by an amend. Attribute HEAD movements using each
+  worktree's own history before considering shared local branch refs (0012).
+- **Push attribution across worktrees and restarts.** A restart mid-turn
+  stretches the ref window until recovery. A concurrent worktree can push an
+  ancestor of the session's checkout HEAD and receive the session's pointer
+  (0012).
+- **Same-repository addresses in shell lists.** A different command in a
+  successful list can print an address for the expected repository and kind
+  after the actual forge command failed. Per-command results would distinguish
+  those cases (0012).
 - **Credentials for inferred push hosts.** Let the Manager check whether the
   engineer configured an integration for an inferred non-GitHub push host. The
   Manager group does not expose this today (0012).

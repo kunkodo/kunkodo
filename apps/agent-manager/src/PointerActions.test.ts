@@ -13,12 +13,6 @@ const teaIssue = "https://gitea.test/team/project/issues/12"
 
 const cases = [
   ["gh pr create --title New --body-file - <<'EOF'\nignored\nEOF", pr, "pull_request_opened", pr],
-  [
-    "cd repo && env GH_PROMPT_DISABLED=1 gh issue create -R team/project",
-    issue,
-    "issue_opened",
-    issue
-  ],
   ["gh pr merge 12 --repo team/project --squash", "", "merged", pr],
   [
     "gh pr merge 12 --squash",
@@ -151,6 +145,12 @@ for (const name of ["Bash", "shell"] as const) {
     ["git commit -m x && git push origin main", [], "origin"],
     ["git push 2>&1 | tail -2", [], undefined],
     ["git -C inner push -u origin main", ["inner"], "origin"],
+    ["cd repo && git -C inner push -u origin main", ["repo", "inner"], "origin"],
+    [
+      "cd /work/repo && git add -A && git commit -m work && git push -q origin main",
+      ["/work/repo"],
+      "origin"
+    ],
     ["git push -f origin main", [], "origin"],
     ["git push -q origin main", [], "origin"],
     ["git push -d origin main", [], "origin"],
@@ -167,6 +167,16 @@ for (const name of ["Bash", "shell"] as const) {
     ])
   })
 
+  it(`${name} keeps the literal directory of an unqualified forge command`, () => {
+    const actions = shell(name, "cd repo && env GH_PROMPT_DISABLED=1 gh issue create", issue)
+    expect(actions.observations).toMatchObject([
+      {
+        checkoutCandidate: { action: "issue_opened", toolCallId, link: { target: issue } },
+        directoryChanges: ["repo"]
+      }
+    ])
+  })
+
   it.each(["-n", "-nf", "-fn", "-un", "--dry-run"])(`${name} excludes a push with %s`, (flag) => {
     expect(shell(name, `git push ${flag} origin main`, "").observations).toEqual([])
   })
@@ -174,6 +184,10 @@ for (const name of ["Bash", "shell"] as const) {
   it.each([
     "cd ../other || exit 1; git push",
     "pushd ../other && git push",
+    "cd repo; git push",
+    "cd repo\ngit push",
+    "(cd repo && git push)",
+    "cd repo && git status || git push",
     'cd "$ROOT" && git push'
   ])(`${name} leaves a shell directory change unresolved in %s`, (command) =>
     expect(shell(name, command, "").observations).toEqual([])
@@ -190,6 +204,9 @@ for (const name of ["Bash", "shell"] as const) {
       ).result
     ).toEqual([])
     expect(shell(name, "git push && gh pr create -R team/project", issue).result).toEqual([])
+    expect(
+      shell(name, "gh pr create -R team/project; (gh pr view -R team/project)", pr).observations
+    ).toEqual([])
   })
 
   it(`${name} excludes failed and cancelled pushes`, () => {

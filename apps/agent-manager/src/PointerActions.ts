@@ -10,7 +10,6 @@ import {
   type ToolCallUpdate
 } from "@kunkodo/protocol"
 import { Schema } from "effect"
-import { isAbsolute } from "node:path"
 import { shownCommand } from "./drivers/CodexMessages.ts"
 import { base, simpleCommands, withoutPrefixes } from "./ShellCommand.ts"
 import { shellExitCode } from "./TestRuns.ts"
@@ -38,7 +37,11 @@ export interface PushObservation {
 export type PointerObservation =
   | PointerAction
   | PushObservation
-  | { readonly checkoutCandidate: PointerAction; readonly cwd?: string }
+  | {
+      readonly checkoutCandidate: PointerAction
+      readonly cwd?: string
+      readonly directoryChanges: readonly string[]
+    }
 
 export interface ForgeRepository {
   readonly host: string
@@ -260,20 +263,23 @@ function apiAction(args: readonly string[], output: string) {
 // corroborate it before this becomes a pointer.
 const pushValueOptions = new Set(["--repo", "-o", "--push-option", "--receive-pack", "--exec"])
 
-function pushInvocation(args: readonly string[], changedDirectory: boolean, cwd?: string) {
+const literalDirectory = (value: string) =>
+  value !== "" && !value.startsWith("-") && !/[$`~*?[\]{}]/.test(value)
+
+function pushInvocation(args: readonly string[], directories: readonly string[], cwd?: string) {
   if (base(args[0]) !== "git") return
-  const folders: string[] = []
+  const folders = [...directories]
   let index = 1
   while (args[index] === "-C" || args[index] === "-c") {
     const option = args[index++]
     const value = args[index++]
     if (value === undefined) return
     if (option === "-C" && value !== "") {
-      if (/[$`~*?]/.test(value)) return
+      if (!literalDirectory(value)) return
       folders.push(value)
     }
   }
-  if (args[index] !== "push" || (changedDirectory && !folders.some(isAbsolute))) return
+  if (args[index] !== "push") return
   const rest = args.slice(index + 1)
   if (rest.some((arg) => arg === "--dry-run" || /^-[^-]*n/.test(arg))) return
   const { values, positionals } = options(rest, pushValueOptions)
@@ -407,57 +413,84 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
   const { commands, complete } = simpleCommands(command.trim())
   const last = commands.at(-1)
   if (last === undefined) return []
-  const direct =
-    complete &&
-    ["", "\n"].includes(last.separator) &&
-    commands
-      .slice(0, -1)
-      .every(({ args, separator }) => args[0] === "cd" && args.length === 2 && separator === "&&")
-  let sawDirectoryChange = false
-  const candidates = commands.flatMap(({ args: words, separator }, index) => {
+  const direct = complete && commands.length === 1 && ["", "\n"].includes(last.separator)
+  let directories: readonly string[] | undefined = []
+  let forgeCommands = 0
+  const candidates = commands.flatMap(({ args: words, separator, nested }, index) => {
     const { args } = withoutPrefixes(words)
     const program = base(args[0])
-    if (["cd", "pushd", "popd"].includes(program)) sawDirectoryChange = true
+    const forge = program === "gh" || program === "tea"
+    // Even a command with an unknown directory can print a competing address.
+    if (forge) forgeCommands++
+    if (nested) return []
+    const previous = commands[index - 1]?.separator
+    const here = directories
+    if (program === "cd") {
+      const path = args[1]
+      directories =
+        complete &&
+        here !== undefined &&
+        words[0] === "cd" &&
+        args.length === 2 &&
+        path !== undefined &&
+        literalDirectory(path) &&
+        separator === "&&" &&
+        previous !== "||" &&
+        previous !== "|" &&
+        previous !== "|&"
+          ? [...here, path]
+          : undefined
+      return []
+    }
     if (
+      program === "pushd" ||
+      program === "popd" ||
+      (here?.length && ["||", ";", "\n", "&"].includes(separator))
+    )
+      directories = undefined
+    if (
+      here === undefined ||
       separator === "&" ||
       words.some((arg) => ["!", "--help", "-h", "--version", "-V", "--dry-run"].includes(arg))
     )
       return []
-    const push = pushInvocation(args, sawDirectoryChange, cwd)
-    return push !== undefined || program === "gh" || program === "tea"
-      ? [{ program, args: args.slice(1), push, index, changedDirectory: sawDirectoryChange }]
+    // env can change the directory without the command itself naming it.
+    if (
+      base(words[0]) === "env" &&
+      words
+        .slice(1, words.length - args.length)
+        .some((arg) => arg === "-C" || arg === "--chdir" || arg.startsWith("--chdir="))
+    )
+      return []
+    const push = pushInvocation(args, here, cwd)
+    return push !== undefined || forge
+      ? [{ program, args: args.slice(1), push, index, directoryChanges: here }]
       : []
   })
-  // One forge CLI command can own its printed address. A second forge read
-  // or mutation can print a competing address, so leave that call alone.
-  const forge = candidates.filter(({ program }) => program === "gh" || program === "tea")
   return candidates.flatMap(
     ({
       program,
       args,
       push,
       index,
-      changedDirectory
+      directoryChanges
     }): Array<
       | { push: Omit<PushObservation, "toolCallId"> }
       | {
           action: Action
           item: Item | undefined
           needsCheckout?: boolean
+          directoryChanges?: readonly string[]
         }
     > => {
       if (push !== undefined) return [{ push }]
-      if (!succeeded || forge.length !== 1 || (program === "gh" && args[0] === "api" && !direct))
+      if (!succeeded || forgeCommands !== 1 || (program === "gh" && args[0] === "api" && !direct))
         return []
       const found =
         program === "gh" && args[0] === "api"
           ? apiAction(args.slice(1), output)
-          : cliAction(program, args, output, direct && commands.length === 1)
-      if (
-        found === undefined ||
-        ("needsCheckout" in found && found.needsCheckout && changedDirectory)
-      )
-        return []
+          : cliAction(program, args, output, direct)
+      if (found === undefined) return []
       if (
         !direct &&
         found.item !== undefined &&
@@ -467,7 +500,7 @@ function shellActions(command: string, output: string, succeeded: boolean, cwd?:
         )
       )
         return []
-      return [found]
+      return [{ ...found, directoryChanges }]
     }
   )
 }
@@ -602,6 +635,7 @@ export class PointerActions {
               "needsCheckout" in result && result.needsCheckout === true
                 ? {
                     checkoutCandidate: pointer,
+                    directoryChanges: result.directoryChanges ?? [],
                     ...(typeof rawInput.cwd === "string" ? { cwd: rawInput.cwd } : {})
                   }
                 : pointer
