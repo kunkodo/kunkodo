@@ -217,8 +217,22 @@ describe("workstream client", () => {
   it.effect("confirms subscriptions and dismissal only through their committed rows", () =>
     Effect.gen(function* () {
       const log = coordinatorLog()
-      const undelivered = {
+      const checkId = EntryId.make("01960000-1111-7111-8111-111111111105")
+      const stale = {
         ...disputeEvent,
+        sourceEntryId: checkId,
+        event: {
+          type: "decision_stale",
+          workstreamId: workstream.id,
+          decisionId: decision.id,
+          author: decision.author,
+          checkId,
+          turn: { id: sessionId, turn: 3 },
+          reason: "The feature was removed"
+        }
+      } as const satisfies EventRecord
+      const undelivered = {
+        ...stale,
         delivery: { type: "undelivered", at: 20, reason: "session_closed" }
       } as const
       log.append({ type: "event", record: undelivered })
@@ -238,6 +252,8 @@ describe("workstream client", () => {
           client.eventState.getSnapshot().status === "live" &&
           client.subscriptionState.getSnapshot().status === "live"
       )
+      assert.deepStrictEqual(client.eventsForSession(sessionId), [{ ...undelivered, cursor: 1 }])
+      assert.deepStrictEqual(client.eventsForDecision(decision.id), [{ ...undelivered, cursor: 1 }])
       const add = yield* Effect.forkChild(
         Effect.tryPromise(() =>
           client.subscribe({
@@ -276,6 +292,7 @@ describe("workstream client", () => {
       log.append({ type: "event", record: dismissed })
       assert.strictEqual((yield* Fiber.join(dismiss)).confirmation, "confirmed")
       assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "dismissed")
+      assert.deepStrictEqual(client.eventsForEntry(checkId), [{ ...dismissed, cursor: 4 }])
       assert.deepStrictEqual(client.pending.getSnapshot(), [])
     })
   )

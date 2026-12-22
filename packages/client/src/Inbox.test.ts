@@ -154,3 +154,82 @@ it("keeps the open interval's draft key when a later turn check closes it", () =
   ])
   expect(after.map(inboxItemKey)).toEqual(before.map(inboxItemKey))
 })
+
+it("groups open stale reviews under the turn that upended them without duplicating decisions", () => {
+  const person = { type: "person", name: "Engineer" } as const
+  const first: EntryRow = {
+    id: entryId(1),
+    cursor: 1,
+    workstreamId,
+    body: decision(false),
+    author: person,
+    createdAt: 998
+  }
+  const second = row(2, decision(true), { author: person })
+  const holds = row(3, decision(false), { author: person })
+  const declared = row(4, decision(true), { session: { id: otherSession, turn: 7 } })
+  const turn = { id: otherSession, turn: 8 }
+  const upended = (id: typeof first.id) =>
+    ({ decisionId: id, verdict: "upended", reason: "The turn changed the design" }) as const
+  const check = row(5, {
+    type: "check",
+    checkedTurn: turn,
+    results: [],
+    undeclared: "",
+    stale: [upended(first.id), { decisionId: holds.id, verdict: "holds", reason: "Refactor" }]
+  })
+  const laterCheck = row(6, {
+    type: "check",
+    checkedTurn: turn,
+    results: [],
+    undeclared: "",
+    stale: [upended(second.id), upended(declared.id)]
+  })
+  const entries = [laterCheck, check, declared, holds, second, first]
+  const projection = inbox(entries, [])
+  expect(projection).toMatchObject({ count: 2, decisionCount: 2 })
+  const [stale, waiting] = projection.decisions
+  expect(stale).toMatchObject({
+    type: "stale",
+    sessionId: otherSession,
+    turn: 8,
+    cursor: 6,
+    checks: [check, laterCheck],
+    decisions: [
+      {
+        entry: first,
+        state: { status: "stale", reviewReasons: [{ type: "stale", checkId: check.id }] }
+      },
+      {
+        entry: second,
+        state: { status: "stale", reviewReasons: [{ type: "stale", checkId: laterCheck.id }] }
+      }
+    ]
+  })
+  expect(waiting).toMatchObject({ type: "unchecked", decisions: [{ entry: declared }] })
+
+  const review = row(
+    7,
+    {
+      type: "review",
+      verdict: "approve",
+      targets: [second.id],
+      text: ""
+    },
+    { author: person }
+  )
+  const remaining = inbox([...entries, review], []).decisions[0]!
+  expect(remaining.decisions.map(({ entry }) => entry.id)).toEqual([first.id])
+  expect(inboxItemKey(remaining)).toBe(inboxItemKey(stale!))
+  const dispute = row(
+    8,
+    {
+      type: "review",
+      verdict: "dispute",
+      targets: [first.id],
+      text: ""
+    },
+    { author: person }
+  )
+  expect(inbox([...entries, review, dispute], []).decisions).toEqual([waiting])
+})

@@ -5,6 +5,7 @@ import {
   CheckerSubscriptionForbidden,
   Entry,
   type EntryId,
+  type Link,
   EventDeliveryConflict,
   EventNotFound,
   EventRecord,
@@ -43,6 +44,10 @@ import { type Store, type FeedStatus, FeedUnavailable, store, type WrapCollectio
 import {
   workstreamCollections,
   workstreamHistory,
+  forgeItemUrlForLink,
+  sessionEvents,
+  sessionPointers,
+  decisionEvents,
   type Coordinator,
   type WorkstreamRow,
   type CoordinatorRuntime
@@ -477,6 +482,18 @@ export function workstreamClientFromRuntime(
     eventState: events.state,
     forgeItems: forgeItems.collection,
     forgeItemState: forgeItems.state,
+    /** The committed entries for a session, across the workstreams it has been in. */
+    pointersForSession: (sessionId: SessionId) =>
+      sessionPointers(sessionId, entries.collection.base.values()),
+    /** The same metadata lookup serves decision links and pointer links. */
+    forgeItemForLink(link: Link) {
+      const url = forgeItemUrlForLink(link)
+      return url === undefined ? undefined : forgeItems.collection.base.get(url)
+    },
+    eventsForSession: (sessionId: SessionId) =>
+      sessionEvents(sessionId, events.collection.base.values()),
+    eventsForDecision: (decisionId: EntryId) =>
+      decisionEvents(decisionId, events.collection.base.values()),
     /** The committed events caused by this entry, even after reopening the app. */
     eventsForEntry,
     /** Undefined until the event projection has applied the whole receipt. */

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest"
-import { type Integration, StoreError } from "@kunkodo/protocol"
+import { ForgeTokenRejected, type Integration, StoreError } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { store } from "./Feed.ts"
@@ -240,5 +240,146 @@ it.effect("shares one read among views opened together, and refreshes on request
     // With no view open, nothing is read.
     client.refreshIntegrations()
     assert.strictEqual(calls, 2)
+  })
+)
+
+const jira = { provider: "jira", host: "issues.example" } as const
+const jiraToken = { ...jira, token: Redacted.make("secret-token"), email: "test@example.com" }
+const jiraSite: Integration = {
+  ...integration,
+  ...jira,
+  status: {
+    type: "failing",
+    reason:
+      "Catching up: 4 items at issues.example that failed before are read again a few each round"
+  }
+}
+
+it.effect(
+  "submits only the Jira fields given and uses confirmed listings for link recognition",
+  () =>
+    Effect.gen(function* () {
+      const hold = yield* Deferred.make<void>()
+      let stored = false
+      let sends = 0
+      const client = yield* fakeCoordinator(coordinatorLog(), {
+        SetForgeToken: (input) =>
+          Effect.gen(function* () {
+            sends++
+            assert.deepStrictEqual(input, jiraToken)
+            yield* Deferred.await(hold)
+            stored = true
+            return { integration: jiraSite }
+          }),
+        ListIntegrations: () =>
+          Effect.sync(() => ({
+            integrations: stored ? [jiraSite] : [],
+            hostsWithoutToken: []
+          }))
+      })
+      const close = client.openIntegrations()
+      yield* until(() => client.integrations.getSnapshot().status === "ready")
+      const link = `https://${jira.host}/browse/APP-9`
+      assert.strictEqual(client.recogniseLink(link).kind, "url")
+      const writing = yield* Effect.forkChild(
+        Effect.tryPromise(() => client.setForgeToken(jiraToken))
+      )
+      yield* until(() => sends === 1)
+      assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [
+        { ...jira, type: "set-token" }
+      ])
+      const busy = yield* Effect.tryPromise(() =>
+        client.removeForgeToken({ ...jira, provider: "gitea" })
+      ).pipe(Effect.flip)
+      assert(busy.cause instanceof IntegrationActionFailed)
+      assert.strictEqual(busy.cause.outcome, "busy")
+      assert.strictEqual(client.recogniseLink(link).kind, "url")
+
+      yield* Deferred.succeed(hold, undefined)
+      assert.deepStrictEqual(yield* Fiber.join(writing), { integration: jiraSite })
+      yield* until(() => client.integrations.getSnapshot().snapshot?.integrations.length === 1)
+      assert.deepStrictEqual(client.integrations.getSnapshot().snapshot?.integrations, [jiraSite])
+      assert.deepStrictEqual(client.recogniseLink(link), {
+        kind: "issue",
+        forge: { provider: "jira", repo: "APP", number: 9 }
+      })
+      assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
+      close()
+    })
+)
+
+it.effect("does not infer confirmation or retry after the Jira write's reply is lost", () =>
+  Effect.gen(function* () {
+    const token = { ...jiraToken, cloudId: "submitted-cloud" }
+    let sends = 0
+    const client = yield* fakeCoordinator(coordinatorLog(), {
+      SetForgeToken: (input) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(input, token)
+          sends++
+          return yield* Effect.never
+        }),
+      ListIntegrations: () =>
+        Effect.sync(() => ({
+          integrations: sends === 0 ? [] : [jiraSite],
+          hostsWithoutToken: []
+        }))
+    })
+    const close = client.openIntegrations()
+    const writing = yield* Effect.forkChild(
+      Effect.tryPromise(() => client.setForgeToken(token)).pipe(Effect.flip)
+    )
+    yield* until(() => sends === 1)
+    client.refreshIntegrations()
+    yield* until(() => client.integrations.getSnapshot().snapshot?.integrations.length === 1)
+    assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [
+      { ...jira, type: "set-token" }
+    ])
+    yield* TestClock.adjust("15 seconds")
+    const failure = (yield* Fiber.join(writing)).cause
+    assert(failure instanceof IntegrationActionFailed)
+    assert.strictEqual(failure.outcome, "reply-unconfirmed")
+    assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
+    assert.strictEqual(sends, 1)
+    close()
+  })
+)
+
+it.effect("reports the two Jira refusal reasons and keeps sensitive fields out of failures", () =>
+  Effect.gen(function* () {
+    const problem = ["cloud_id_needed", "other_provider"] as const
+    let sends = 0
+    const client = yield* fakeCoordinator(coordinatorLog(), {
+      SetForgeToken: () =>
+        Effect.fail(
+          new ForgeTokenRejected({
+            ...jira,
+            problem: problem[sends++]!,
+            message: "email test@example.com, cloudId submitted-cloud, token secret-token"
+          })
+        )
+    })
+    const invalid = yield* Effect.tryPromise(() =>
+      client.setForgeToken({ ...jira, token: jiraToken.token, cloudId: "submitted-cloud" })
+    ).pipe(Effect.flip)
+    assert(invalid.cause instanceof IntegrationActionFailed)
+    assert.strictEqual(invalid.cause.outcome, "invalid")
+    assert.strictEqual(sends, 0)
+
+    for (const [index, expected] of problem.entries()) {
+      const failure = (yield* Effect.tryPromise(() =>
+        client.setForgeToken({
+          ...jiraToken,
+          ...(index === 1 ? { cloudId: "submitted-cloud" } : {})
+        })
+      ).pipe(Effect.flip)).cause
+      assert(failure instanceof IntegrationActionFailed)
+      assert.strictEqual(failure.outcome, "rejected")
+      assert.strictEqual(failure.problem, expected)
+      for (const value of ["test@example.com", "submitted-cloud", "secret-token"])
+        assert.notInclude(JSON.stringify(failure), value)
+      assert.deepStrictEqual(client.pendingIntegrations.getSnapshot(), [])
+    }
+    assert.strictEqual(sends, 2)
   })
 )

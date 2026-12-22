@@ -99,6 +99,11 @@ Recorded as the epic goes, for the operator's review at the end:
   dropping items no longer polled; Atlassian MCP pointers at atlassian.net
   only: 0013.
 
+- **Client evidence and stale groups.** Evidence indexed by decision, with the
+  transcript target determined by the local session list; stale reviews grouped
+  by the turn that upended them; recorded pointer metadata and added Jira site
+  recognition from the existing feeds: 0015.
+
 Settled with the operator during the epic:
 
 - **Jira, restated.** 0005 as it was, with an outside author vouched for when
@@ -179,10 +184,9 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   until it is linked by its new address (0013).
 - **A cloudId given by the engineer** is not checked to be the site's; a wrong
   one reads another site's issues by the same keys (0013).
-- **Added Jira sites outside the Coordinator.** The Agent Manager and the client
-  recognise `*.atlassian.net` only: an agent's pointer to an issue at an added
-  site, and the editor's "Detect" for one, wait until they are given the sites,
-  as step 7 can give the client (0013).
+- **Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer to
+  an issue at an added site waits until the Manager is given the sites (0013).
+  The client can read the sites from the integrations listing (0015).
 - **Test calls the recogniser still misses.** A test inside a double-quoted
   `"$(…)"`, a word split at `${VAR}` (read as a group boundary), and prefixes it
   does not know, such as `taskset` and `setsid` (0009).

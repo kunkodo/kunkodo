@@ -1,7 +1,9 @@
 import {
   ClientCoordinatorRpcs,
+  ForgeTokenInput,
   ForgeTokenRejected,
   type IntegrationKey,
+  recogniseLink,
   StoreError
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
@@ -13,27 +15,37 @@ type SetToken = Parameters<Coordinator["SetForgeToken"]>[0]
 type IntegrationList = Effect.Success<ReturnType<Coordinator["ListIntegrations"]>>
 
 export type IntegrationAction = IntegrationKey & { readonly type: "set-token" | "remove-token" }
+const problems = Schema.Literals([
+  "refused",
+  "unreachable",
+  "unexpected",
+  "rate_limited",
+  "cloud_id_needed",
+  "other_provider"
+])
 
 export interface IntegrationsState {
   readonly snapshot?: IntegrationList
   readonly status: "idle" | "loading" | "ready" | "failed"
 }
 
+/** Only a listing from the Coordinator establishes an added Jira site. */
+export const listedJiraSites = (snapshot: IntegrationsState["snapshot"]): ReadonlySet<string> =>
+  new Set(
+    snapshot?.integrations.filter(({ provider }) => provider === "jira").map(({ host }) => host)
+  )
+
 export class IntegrationActionFailed extends Schema.TaggedError<
   IntegrationActionFailed,
   { readonly brand: unique symbol }
 >()("IntegrationActionFailed", {
   outcome: Schema.Literals(["busy", "invalid", "rejected", "reply-unconfirmed"]),
-  problem: Schema.optionalKey(
-    Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
-  )
+  problem: Schema.optionalKey(problems)
 }) {}
 
 const isRefusal = Schema.is(ForgeTokenRejected)
 const isStoreError = Schema.is(StoreError)
-const knownProblem = Schema.is(
-  Schema.Literals(["refused", "unreachable", "unexpected", "rate_limited"])
-)
+const knownProblem = Schema.is(problems)
 
 export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Store<number>) {
   const state = store<IntegrationsState>({ status: "idle" })
@@ -82,9 +94,8 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     type: IntegrationAction["type"],
     send: (rpc: Coordinator) => Effect.Effect<A, E>
   ) {
-    const key = JSON.stringify([provider, host])
-    if (writes.has(key)) throw new IntegrationActionFailed({ outcome: "busy" })
-    writes.set(key, { provider, host, type })
+    if (writes.has(host)) throw new IntegrationActionFailed({ outcome: "busy" })
+    writes.set(host, { provider, host, type })
     cancelRead()
     pending.set([...writes.values()])
     try {
@@ -109,7 +120,7 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         outcome: isStoreError(cause) ? "rejected" : "reply-unconfirmed"
       })
     } finally {
-      writes.delete(key)
+      writes.delete(host)
       pending.set([...writes.values()])
       refresh()
     }
@@ -119,6 +130,8 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
     client: {
       integrations: state.view,
       pendingIntegrations: pending.view,
+      recogniseLink: (target: string) =>
+        recogniseLink(target, listedJiraSites(state.view.getSnapshot().snapshot)),
       listIntegrations,
       /** Read on open and after reconnect for as long as the view is open. */
       openIntegrations() {
@@ -137,15 +150,19 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
       },
       /** Reads the list again, in place of any read under way, while a view is open. */
       refreshIntegrations: () => refresh(),
-      setForgeToken({ provider, host, token }: SetToken) {
-        const input = { provider, host, token }
+      setForgeToken({ provider, host, token, email, cloudId }: SetToken) {
+        const input = {
+          provider,
+          host,
+          token,
+          ...(email === undefined ? {} : { email }),
+          ...(cloudId === undefined ? {} : { cloudId })
+        }
         return changeToken(input, "set-token", (rpc) =>
           Effect.gen(function* () {
             // Validate before sending and discard the encoded value and any
             // issue that includes the secret.
-            yield* Schema.encodeUnknownEffect(
-              ClientCoordinatorRpcs.requests.get("SetForgeToken")!.payloadSchema
-            )(input).pipe(
+            yield* Schema.encodeEffect(ForgeTokenInput)(input).pipe(
               Effect.mapError(() => new IntegrationActionFailed({ outcome: "invalid" }))
             )
             return yield* rpc.SetForgeToken(input)
