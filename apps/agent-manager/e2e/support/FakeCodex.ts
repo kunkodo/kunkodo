@@ -7,6 +7,7 @@
 // - `edit`: reports a TypeScript file change without touching the checkout.
 // - `count`: counts until it is interrupted.
 // - `run <command>`: asks for approval, then really runs it with sh.
+// - `run_then_mcp <json>`: on command success, calls one MCP tool in the same turn.
 // - `recall`: answers with the thread's earlier prompts and notices.
 // - `mcp <tool> <json>`: calls the tool of Kunkodo's MCP server, which it
 //   finds in its thread config, with the arguments, and answers with what the
@@ -215,7 +216,7 @@ function count(current: Turn) {
   }, 50)
 }
 
-async function run(current: Turn, command: string) {
+async function run(current: Turn, command: string, then?: { tool: string; args: unknown }) {
   const id = randomUUID()
   const cwd = process.cwd()
   const shown = `/bin/sh -c '${command}'`
@@ -264,6 +265,7 @@ async function run(current: Turn, command: string) {
   running.delete(id)
   complete(exitCode === 0 ? "completed" : "failed", output, exitCode)
   if (turn !== current) return
+  if (exitCode === 0 && then !== undefined) return callTools(current, [then])
   answer(current, `It exited with ${exitCode}.`)
   endTurn("completed")
 }
@@ -440,7 +442,14 @@ function checkOf(prompt: string) {
       ? { decisionId, result: "unsupported", reason: "No query uses the replacement index." }
       : { decisionId, result: "corroborated", reason: "The fake Codex corroborates it." }
   )
-  return { results, undeclared: "" }
+  const stale = [...prompt.matchAll(/<kunkodo-approved-decision id="([0-9a-f-]{36})"/g)].map(
+    ([, decisionId]) => ({
+      decisionId,
+      verdict: "upended",
+      reason: "The later turn replaced the proof this decision relied on."
+    })
+  )
+  return { results, stale, undeclared: "" }
 }
 
 function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
@@ -504,6 +513,14 @@ function follow(current: Turn, prompt: string, earlier: ReadonlyArray<Line>) {
   }
   if (verb === "count" && !rest) return count(current)
   if (verb === "run" && rest) return void run(current, rest)
+  if (verb === "run_then_mcp" && rest) {
+    const { command, tool, args } = JSON.parse(rest) as {
+      command: string
+      tool: string
+      args: unknown
+    }
+    return void run(current, command, { tool, args })
+  }
   const [, tool, args] = /^(\w+) (.+)$/s.exec(rest) ?? []
   if (verb === "mcp" && tool && args)
     return void callTools(current, [{ tool, args: JSON.parse(args) }])
