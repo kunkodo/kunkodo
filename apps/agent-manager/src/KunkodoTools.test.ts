@@ -15,7 +15,15 @@ import {
   type Workstream,
   WorkstreamId,
   InvalidDecisionReference,
-  StoreError
+  maxEvidenceCommits,
+  maxEvidenceDiffLength,
+  maxEvidenceFiles,
+  maxEvidenceHunks,
+  maxEvidenceTests,
+  type OutlinedEntry,
+  ProjectId,
+  StoreError,
+  ToolCallId
 } from "@kunkodo/protocol"
 import { Effect, Latch, Layer, Option } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
@@ -407,6 +415,88 @@ describe("Kunkodo's MCP tools", () => {
         reviewReasons: [{ type: "check", checkId: check.id }]
       })
       assert.isUndefined(read.entries[2]?.decision)
+    })
+  )
+
+  // evidence-pointers-jira 0017: a patch of 200,000 characters is the checker's, not the agent's.
+  it.effect("reads evidence without its patch and hunks, so a full-size entry stays small", () =>
+    Effect.gen(function* () {
+      const declared = entryOf(
+        {
+          type: "decision",
+          choice: "Use MCP",
+          optionsRejected: "",
+          rationale: "Both agents speak it",
+          authority: "own-call",
+          needsReview: true,
+          supersedes: [],
+          links: []
+        },
+        agent
+      )
+      const hunk = { oldStart: 10, oldLines: 2, newStart: 10, newLines: 4 }
+      // Every bound the outline drops at its largest, the lists at theirs.
+      const evidence = entryOf(
+        {
+          type: "evidence",
+          turn: { id: sessionId, turn: 2 },
+          decisions: [declared.id],
+          lateDecisions: [],
+          project: ProjectId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf99"),
+          commits: Array.from({ length: maxEvidenceCommits }, (_, index) => ({
+            sha: index.toString(16).padStart(40, "0"),
+            subject: `Change part ${index} of the store`
+          })),
+          files: Array.from({ length: maxEvidenceFiles }, (_, index) => ({
+            path: `src/module-${index}/Store.ts`,
+            status: "modified",
+            added: 12,
+            removed: 3,
+            hunks: Array.from({ length: maxEvidenceHunks / maxEvidenceFiles }, () => hunk)
+          })),
+          diff: "x".repeat(maxEvidenceDiffLength),
+          cut: true,
+          tests: Array.from({ length: maxEvidenceTests }, (_, index) => ({
+            command: "pnpm test",
+            result: "passed",
+            toolCallId: ToolCallId.make(`call_${index}`)
+          })),
+          span: { fromCursor: 10, toCursor: 42 }
+        },
+        agent
+      )
+      const mcp = yield* client({
+        GetWorkstream: () => Effect.succeed({ workstream, sessions: [] }),
+        ListEntries: () => Effect.succeed({ entries: [declared, evidence] })
+      })
+      const result = yield* mcp.callTool({
+        name: "get_workstream",
+        arguments: { workstreamId: own }
+      })
+      assert.isFalse(result.isError)
+      const read = result.structuredContent as {
+        readonly entries: ReadonlyArray<{ readonly entry: OutlinedEntry }>
+      }
+      const outlined = read.entries[1]?.entry.body
+      assert(outlined?.type === "evidence")
+      assert.notProperty(outlined, "diff")
+      assert.isTrue(outlined.files.every((file) => !("hunks" in file)))
+      assert.deepStrictEqual(outlined.files[0], {
+        path: "src/module-0/Store.ts",
+        status: "modified",
+        added: 12,
+        removed: 3
+      })
+      assert.lengthOf(outlined.commits, maxEvidenceCommits)
+      assert.lengthOf(outlined.tests, maxEvidenceTests)
+      assert.isTrue(outlined.cut)
+      assert.deepStrictEqual(outlined.span, { fromCursor: 10, toCursor: 42 })
+      // The patch alone was 200,000 characters.
+      for (const text of [
+        JSON.stringify(result.structuredContent),
+        ...result.content.map((part) => (part.type === "text" ? part.text : ""))
+      ])
+        assert.isBelow(text.length, 60_000)
     })
   )
 

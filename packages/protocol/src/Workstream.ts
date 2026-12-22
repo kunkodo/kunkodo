@@ -68,7 +68,7 @@ export const LinkKind = openEnum(knownLinkKinds).check(
 export type LinkKind = typeof LinkKind.Type
 
 /**
- * GitHub, a Gitea, or a Jira site (evidence-pointers-jira 0005). Open: a
+ * GitHub, a Gitea, or a Jira site (evidence-pointers-jira 0014). Open: a
  * later version may recognise another forge.
  */
 export const ForgeProvider = openEnum(["github", "gitea", "jira"])
@@ -437,16 +437,20 @@ export const EvidenceHunk = Schema.Struct({
 })
 export type EvidenceHunk = typeof EvidenceHunk.Type
 
+const evidenceFileFields = <Status extends Schema.Top>(status: Status) => ({
+  path: EvidencePath,
+  // Where a renamed or copied file came from.
+  previousPath: Schema.optionalKey(EvidencePath),
+  status,
+  // Lines added and removed; both 0 for a binary file.
+  added: Schema.Natural,
+  removed: Schema.Natural,
+  binary: Schema.optionalKey(Schema.Boolean)
+})
+
 const evidenceFile = <Status extends Schema.Top>(status: Status) =>
   Schema.Struct({
-    path: EvidencePath,
-    // Where a renamed or copied file came from.
-    previousPath: Schema.optionalKey(EvidencePath),
-    status,
-    // Lines added and removed; both 0 for a binary file.
-    added: Schema.Natural,
-    removed: Schema.Natural,
-    binary: Schema.optionalKey(Schema.Boolean),
+    ...evidenceFileFields(status),
     hunks: Schema.Array(EvidenceHunk).check(Schema.isMaxLength(maxEvidenceFileHunks))
   })
 
@@ -505,41 +509,49 @@ const evidenceDecisions = Schema.makeFilter(
   }
 )
 
+/** Evidence's fields but its patch, with the files given. */
+const evidenceOutlineFields = <File extends Schema.Top, Result extends Schema.Top>(
+  file: File,
+  result: Result
+) => ({
+  type: Schema.Literal("evidence"),
+  /** The turn it covers: the session's, as the entry's `session` names it. */
+  turn: EntrySession,
+  /**
+   * Every decision the session wrote in that workstream in that turn: the
+   * Coordinator takes nothing less and nothing more, and one evidence entry
+   * per turn. A turn with more than the list holds gets none.
+   */
+  decisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
+  /**
+   * Decisions the session wrote in an earlier turn, after that turn's
+   * boundary was captured (decision-review 0028), that no evidence lists
+   * yet: this boundary is their evidence, and says so. A decision is in one
+   * evidence entry at most, ever.
+   */
+  lateDecisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
+  /**
+   * The Agent Manager's project the session works in, so that the files of
+   * two entries are compared only within one repository.
+   */
+  project: ProjectId,
+  /** The commits from HEAD at the previous boundary to HEAD at this one. */
+  commits: Schema.Array(EvidenceCommit).check(Schema.isMaxLength(maxEvidenceCommits)),
+  files: Schema.Array(file).check(Schema.isMaxLength(maxEvidenceFiles)),
+  /** Whether the patch, the files, their hunks or the commits were cut to their bounds. */
+  cut: Schema.Boolean,
+  tests: Schema.Array(testRun(result)).check(Schema.isMaxLength(maxEvidenceTests)),
+  span: TranscriptSpan
+})
+
 const evidence = <Status extends Schema.Top, Result extends Schema.Top>(
   status: Status,
   result: Result
 ) =>
   Schema.Struct({
-    type: Schema.Literal("evidence"),
-    /** The turn it covers: the session's, as the entry's `session` names it. */
-    turn: EntrySession,
-    /**
-     * Every decision the session wrote in that workstream in that turn: the
-     * Coordinator takes nothing less and nothing more, and one evidence entry
-     * per turn. A turn with more than the list holds gets none.
-     */
-    decisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
-    /**
-     * Decisions the session wrote in an earlier turn, after that turn's
-     * boundary was captured (decision-review 0028), that no evidence lists
-     * yet: this boundary is their evidence, and says so. A decision is in one
-     * evidence entry at most, ever.
-     */
-    lateDecisions: Schema.Array(EntryId).check(distinct, Schema.isMaxLength(maxListLength)),
-    /**
-     * The Agent Manager's project the session works in, so that the files of
-     * two entries are compared only within one repository.
-     */
-    project: ProjectId,
-    /** The commits from HEAD at the previous boundary to HEAD at this one. */
-    commits: Schema.Array(EvidenceCommit).check(Schema.isMaxLength(maxEvidenceCommits)),
-    files: Schema.Array(evidenceFile(status)).check(Schema.isMaxLength(maxEvidenceFiles)),
+    ...evidenceOutlineFields(evidenceFile(status), result),
     /** The patch between the two snapshots. */
-    diff: Schema.String.check(wellFormed, Schema.isMaxLength(maxEvidenceDiffLength)),
-    /** Whether the patch, the files, their hunks or the commits were cut to their bounds. */
-    cut: Schema.Boolean,
-    tests: Schema.Array(testRun(result)).check(Schema.isMaxLength(maxEvidenceTests)),
-    span: TranscriptSpan
+    diff: Schema.String.check(wellFormed, Schema.isMaxLength(maxEvidenceDiffLength))
   })
 
 /** Evidence as it is read: a file's change and a test's result are open. */
@@ -554,6 +566,20 @@ export const EvidenceEntryInput = evidence(
   Schema.Literals(knownTestResults)
 ).check(totalHunks, evidenceDecisions)
 export type EvidenceEntryInput = typeof EvidenceEntryInput.Type
+
+/**
+ * Evidence as an agent reads it through the Agent Manager's tools: without
+ * the patch and the files' hunks, which can make one entry 200,000
+ * characters long (evidence-pointers-jira 0017). The commits, the files with
+ * their change and counts, the test runs, `cut` and the span stay.
+ */
+export const EvidenceOutline = Schema.Struct(
+  evidenceOutlineFields(
+    Schema.Struct(evidenceFileFields(openEnum(knownFileChanges))),
+    openEnum(knownTestResults)
+  )
+).check(evidenceDecisions)
+export type EvidenceOutline = typeof EvidenceOutline.Type
 
 // Pointer entries (evidence-pointers-jira 0004): an outside action the
 // Agent Manager saw the session's agent take, and the item it took it on.
@@ -660,6 +686,42 @@ export const Entry = Schema.Struct({
   body: EntryBody
 })
 export type Entry = typeof Entry.Type
+
+const OutlinedKnownEntryBody = Schema.Union([
+  Note,
+  Report,
+  Decision,
+  Review,
+  Check,
+  EvidenceOutline,
+  Pointer
+])
+
+/** An entry as an agent reads it through the Agent Manager's tools: evidence outlined. */
+export const OutlinedEntry = Schema.Struct({
+  ...Entry.fields,
+  body: Schema.Union([
+    OutlinedKnownEntryBody,
+    unknownType(OutlinedKnownEntryBody.members.map((body) => body.fields.type.literal))
+  ])
+})
+export type OutlinedEntry = typeof OutlinedEntry.Type
+
+/** Evidence without its patch and its files' hunks. */
+export const outlineEvidence = ({
+  diff: _diff,
+  files,
+  ...rest
+}: EvidenceBody): EvidenceOutline => ({
+  ...rest,
+  files: files.map(({ hunks: _hunks, ...file }) => file)
+})
+
+/** The entry, its evidence outlined if it is evidence, for an agent to read. */
+export const outlineEntry = (entry: Entry): OutlinedEntry => {
+  const { body } = entry
+  return body.type === "evidence" ? { ...entry, body: outlineEvidence(body) } : { ...entry, body }
+}
 
 /** A session in a workstream. A session is in at most one at a time. */
 export const Attachment = Schema.Struct({

@@ -17,6 +17,8 @@ import {
   maxEvidenceFileHunks,
   maxEvidenceFiles,
   maxEvidencePathLength,
+  OutlinedEntry,
+  outlineEntry,
   PersonEntryInput,
   PointerEntryInput,
   ProjectId,
@@ -502,6 +504,27 @@ describe("Workstream schemas", () => {
       const merged = { ...pointer, action: "approved" }
       yield* assertRoundTrip(Entry, { ...byManager, body: merged })
       yield* assertRejected(PointerEntryInput, { ...merged, link: written })
+    })
+  )
+
+  // evidence-pointers-jira 0017: agents read evidence without its patch.
+  it.effect("outlines evidence for agents, without its patch and hunks", () =>
+    Effect.gen(function* () {
+      const byManager = { ...entry, author: { type: "agent", name: "Claude" } } as const
+      const read = yield* Schema.decodeUnknownEffect(Entry)({ ...byManager, body: evidence })
+      const outlined = outlineEntry(read)
+      const { diff: _diff, files, ...kept } = evidence
+      assert.deepStrictEqual(outlined, {
+        ...byManager,
+        body: { ...kept, files: files.map(({ hunks: _hunks, ...file }) => file) }
+      })
+      yield* assertRoundTrip(OutlinedEntry, outlined)
+      // Any other entry is as it is.
+      for (const body of [decision, check, pointer, { type: "finding", detail: {} }]) {
+        const other = yield* Schema.decodeUnknownEffect(Entry)({ ...byManager, body })
+        assert.deepStrictEqual(outlineEntry(other), other)
+        yield* assertRoundTrip(OutlinedEntry, other)
+      }
     })
   )
 

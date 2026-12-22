@@ -22,6 +22,8 @@ import {
   DecisionStatus,
   deriveDecisionStates,
   Entry,
+  OutlinedEntry,
+  outlineEntry,
   EntryId,
   KnownLinkKind,
   LinkInputs,
@@ -138,8 +140,14 @@ const DecisionView = Schema.Struct({
   reviewReasons: Schema.Array(DecisionReviewReason)
 })
 
-/** An entry, and for a decision its status as derived from the log. */
-const EntryView = Schema.Struct({ entry: Entry, decision: Schema.optionalKey(DecisionView) })
+/**
+ * An entry, and for a decision its status as derived from the log. Evidence
+ * comes outlined, without its patch and hunks (evidence-pointers-jira 0017).
+ */
+const EntryView = Schema.Struct({
+  entry: OutlinedEntry,
+  decision: Schema.optionalKey(DecisionView)
+})
 
 const WorkstreamView = {
   sessions: Schema.Array(Attachment),
@@ -176,7 +184,7 @@ const ListWorkstreams = Tool.make("list_workstreams", {
 const GetWorkstream = Tool.make("get_workstream", {
   ...common(),
   description:
-    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. For just your session's workstream id and summary, use get_session_workstream.",
+    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. Evidence entries come without their patch and their files' hunks: the commits, the files changed with their line counts, the test runs and the transcript span. For just your session's workstream id and summary, use get_session_workstream.",
   parameters: Schema.Struct({ workstreamId: WorkstreamId }),
   success: Schema.Struct({ workstream: Workstream, ...WorkstreamView })
 })
@@ -629,7 +637,10 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               sessions,
               entries: entries.map((entry) => {
                 const state = states.get(entry.id)
-                return state === undefined ? { entry } : { entry, decision: state }
+                const outlined = outlineEntry(entry)
+                return state === undefined
+                  ? { entry: outlined }
+                  : { entry: outlined, decision: state }
               })
             }
           })
