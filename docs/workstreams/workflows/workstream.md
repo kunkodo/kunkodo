@@ -125,9 +125,6 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   whose agent finished. Needs an end to go to.
 - **An event for an agent's supersede** (0009): only a person's supersede
   records one today, for sessions and workflows alike.
-- **A pull request linked as an issue** (`/issues/8`) gives workflows its state
-  and comments but no pushes or checks, also once its own address is linked too
-  (0009).
 - **Removing or archiving a workflow** from the library (0008).
 
 ## Left to later epics

@@ -48,12 +48,13 @@ written by the Agent Manager with `WriteWorkflowPointer`:
   workflow was disabled still made its write. The version, any of the
   workflow's, and the workstream must exist.
 - **Only from the enablement's Agent Manager, and for its workflow:** any other
-  is refused with `EnablementMismatch`, in the write's transaction. The
-  Coordinator never sees an enablement that no event starts until its first
-  run's pointer: that write binds it to its Agent Manager and workflow, with no
-  revision yet, as a first `SubscribeWorkflow` would (0009). The idempotency key
-  of every call for an enablement is scoped to it and to the Agent Manager that
-  names it, so no other gets its answers.
+  is refused with `EnablementMismatch`, in the write's transaction. The first
+  call for an enablement binds it to its Agent Manager and workflow. For one
+  that no event starts that is usually its first run's pointer, which leaves it
+  at revision 0; an `EndWorkflowSubscription` that comes first, as when it is
+  disabled before it ever ran, binds it at revision 1 (0009). The idempotency
+  key of every call for an enablement is scoped to it and to the Agent Manager
+  that names it, so no other gets its answers.
 
 ## Options rejected
 

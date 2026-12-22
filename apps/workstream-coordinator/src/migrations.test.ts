@@ -34,6 +34,7 @@ const forgeLink = (target: string) => ({
 })
 
 const pullAt = (n: number) => `https://github.com/a/b/pull/${n}`
+const issueUrl = (n: number) => `https://github.com/a/b/issues/${n}`
 const issueLink = (target: string, forge: object) => ({ kind: "issue", target, forge })
 // One address that names a Gitea's issue and a Jira's at once.
 const eitherIssue = (host: string) => `https://${host}/team/app/issues/1?selectedIssue=OPS-4`
@@ -419,7 +420,7 @@ for (const [name, client] of dialects) {
         `
         yield* runMigrations
         const items = [
-          "https://git.example.test/browse/OPS-7/issues/2",
+          "https://git.example.test/browse/ops-7/issues/2",
           "https://git.example.test/team/app/issues/1",
           "https://jira.acme.example/browse/OPS-4",
           "https://jira.example.test/browse/OPS-4"
@@ -535,7 +536,62 @@ for (const [name, client] of dialects) {
           Result: Schema.Struct({ url: Schema.String }),
           execute: () => sql`SELECT url FROM workstream_items`
         })(undefined)
-        assert.deepStrictEqual(items, [{ url: "https://www.github.com/A/b/pull/1" }])
+        assert.deepStrictEqual(items, [{ url: pullAt(1) }])
+      })
+    )
+
+    // As ordinary writes keep them: a pull request and an issue are two items,
+    // whichever links came first.
+    it.effect("keeps a pull request and an issue of one number apart", () =>
+      Effect.gen(function* () {
+        const { "0006_workflows": _, ...before } = migrationSteps
+        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        const sql = yield* SqlClient.SqlClient
+        const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+        const turn = { id: "01a28d6d-51b4-7691-9683-4d6a4c07cf35", turn: 1 }
+        const issue = issueLink(issueUrl(8), { provider: "github", repo: "a/b", number: 8 })
+        yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES (${workstreamId}, 'Before', '', 'active', ${JSON.stringify([issue])}, 1, 1)
+        `
+        const pointer = {
+          type: "pointer",
+          turn,
+          toolCallId: "call",
+          action: "pull_request_opened",
+          link: forgeLink(pullAt(8))
+        }
+        for (const [n, kind, body, urls] of [
+          [1, "pointer", pointer, [pullAt(8)]],
+          [2, "decision", {}, [pullAt(11), issueUrl(11)]]
+        ] as const) {
+          const entry = {
+            id: earlierId(n),
+            workstreamId,
+            author: { type: "agent", name: "Claude" },
+            session: turn,
+            createdAt: 2,
+            body
+          }
+          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${n}, 2, '{}')`
+          yield* sql`
+            INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+            VALUES (${entry.id}, ${workstreamId}, ${kind}, ${n}, ${JSON.stringify(entry)})
+          `
+          for (const url of urls) {
+            yield* sql`INSERT INTO linked_items (entry_id, url) VALUES (${entry.id}, ${url})`
+          }
+        }
+        yield* runMigrations
+        const items = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ url: Schema.String }),
+          execute: () => sql`SELECT url FROM workstream_items`
+        })(undefined)
+        assert.sameMembers(
+          items.map(({ url }) => url),
+          [issueUrl(8), pullAt(8), pullAt(11), issueUrl(11)]
+        )
       })
     )
 

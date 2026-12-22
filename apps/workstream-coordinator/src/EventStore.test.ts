@@ -204,6 +204,21 @@ const workflowCommentsAfter = (cursor: number) =>
     told.map(([, event]) => (event.type === "forge_comment_added" ? event.commentId : ""))
   )
 
+/** What enabled workflows were told of after a cursor, by its kind. */
+const workflowKindsAfter = (cursor: number) =>
+  Effect.map(workflowEventsAfter(cursor), (told) => told.map(([, event]) => event.type))
+
+/** The same by the item, and the comment if it is one. */
+const workflowItemsAfter = (cursor: number) =>
+  Effect.map(workflowEventsAfter(cursor), (told) =>
+    told.map(([, event]) => [
+      "item" in event ? event.item.url : "",
+      event.type === "forge_comment_added" ? event.commentId : event.type
+    ])
+  )
+
+const commitUrl = (sha: string) => `https://github.com/kunkodo/kunkodo/commit/${sha}`
+
 const missingSubscription = SubscriptionId.make("01a27717-87aa-7000-8000-00000000ffff")
 const missingEvent = EventId.make("01a27717-87aa-7000-8000-00000000fffe")
 
@@ -2198,8 +2213,8 @@ for (const [name, client] of dialects) {
       })
     )
 
-    // However it is linked, the poller reads it as one: at github.com, over
-    // HTTPS, and no forge tells the case of a repository's letters apart.
+    // One item to its forge: at github.com, over HTTPS, whatever the case of its
+    // repository's letters.
     it.effect("tells a workflow once of a change to an item linked by several addresses", () =>
       Effect.gen(function* () {
         const { store, sessionId, workstreamId } = yield* setup
@@ -2289,6 +2304,153 @@ for (const [name, client] of dialects) {
         // Linked by neither, it is polled for no one.
         yield* link()
         assert.deepStrictEqual(yield* events.followedForgeItems, [])
+      })
+    )
+
+    // One linked by mistake as the other, and put right: `/pull/8` and
+    // `/issues/8` are two items.
+    for (const [what, wrong, right] of [
+      ["an issue", pullRequest, issueAt(8)],
+      ["a pull request", issueAt(8), pullRequest]
+    ] as const) {
+      it.effect(`reads ${what} as itself once its link is put right`, () =>
+        Effect.gen(function* () {
+          const { store, workstreamId } = yield* setup
+          const events = yield* EventStore
+          yield* enableOn(
+            workstreamId,
+            "forge_comment_added",
+            "forge_commits_pushed",
+            "forge_checks_changed"
+          )
+          for (const targets of [[wrong], [wrong, right], [right]]) {
+            yield* store.updateWorkstream(fresh(), {
+              workstreamId,
+              links: targets.map((target) => makeLink({ target }))
+            })
+          }
+          // Only a pull request has a head and checks.
+          const isPull = right === pullRequest
+          const at = (sha: string, checks: "pending" | "success") =>
+            isPull ? { head: { sha }, checks: { state: checks } } : {}
+          const head = yield* headOfLog
+          for (const address of yield* events.followedForgeItems) {
+            // The forge has nothing at the other address.
+            if (address !== right) continue
+            yield* events.refreshForgeItem(reading({ address, ...at("abcdef1", "pending") }))
+            yield* events.refreshForgeItem(
+              reading({
+                address,
+                basedOn: 1,
+                comments: [commentBy("1")],
+                ...at("abcdef2", "success")
+              })
+            )
+          }
+          assert.deepStrictEqual(yield* workflowKindsAfter(head), [
+            "forge_comment_added",
+            ...(isPull ? ["forge_commits_pushed", "forge_checks_changed"] : [])
+          ])
+        })
+      )
+    }
+
+    it.effect(
+      "tells a workflow once of a change to a commit linked by its short and full sha",
+      () =>
+        Effect.gen(function* () {
+          const { store, workstreamId } = yield* setup
+          const events = yield* EventStore
+          yield* enableOn(workstreamId, "forge_comment_added", "forge_checks_changed")
+          const sha = "a".repeat(40)
+          const both = [commitUrl("aaaaaaa"), commitUrl(sha)]
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { ...decisionBody(), links: both.map((target) => makeLink({ target })) }
+          })
+          const read = (address: string, basedOn: number | null) =>
+            events.refreshForgeItem(
+              reading({
+                address,
+                basedOn,
+                head: { sha },
+                checks: { state: basedOn === null ? "pending" : "success" },
+                comments: basedOn === null ? [] : [commentBy("1")]
+              })
+            )
+          const head = yield* headOfLog
+          for (const address of both) yield* read(address, null)
+          for (const address of both) yield* read(address, 1)
+          assert.deepStrictEqual(yield* workflowKindsAfter(head), [
+            "forge_comment_added",
+            "forge_checks_changed"
+          ])
+        })
+    )
+
+    it.effect("has a commit linked by a short sha be the one its provider returns", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        yield* enableOn(workstreamId, "forge_comment_added", "forge_checks_changed")
+        const sha = "a".repeat(40)
+        const short = commitUrl(sha.slice(0, 7))
+        const decide = (urls: ReadonlyArray<string>, supersedes: ReadonlyArray<EntryId> = []) =>
+          store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: {
+              ...decisionBody(supersedes),
+              links: urls.map((target) => makeLink({ target }))
+            }
+          })
+        const read = (address: string, basedOn: number | null, over: Partial<ForgeReading> = {}) =>
+          events.refreshForgeItem(
+            reading({ address, basedOn, head: { sha }, checks: { state: "pending" }, ...over })
+          )
+        const first = yield* decide([short])
+        yield* TestClock.adjust(10)
+        yield* decide([commitUrl(sha)])
+        let head = yield* headOfLog
+        yield* read(short, null)
+        assert.deepStrictEqual(yield* workflowItemsAfter(head), [])
+        // Linked since the short one was, which is the earlier.
+        yield* read(commitUrl(sha), null, { comments: [{ ...commentBy("at-5"), createdAt: 5 }] })
+        assert.deepStrictEqual(yield* workflowItemsAfter(head), [[commitUrl(sha), "at-5"]])
+        head = yield* headOfLog
+        for (const address of [short, commitUrl(sha)]) {
+          yield* read(address, 1, {
+            checks: { state: "success" },
+            comments: [{ ...commentBy("at-15"), createdAt: 15 }]
+          })
+        }
+        assert.deepStrictEqual(yield* workflowItemsAfter(head), [
+          [commitUrl(sha), "at-15"],
+          [commitUrl(sha), "forge_checks_changed"]
+        ])
+
+        // The decision that replaces it links the short sha again: known now,
+        // so linked with no break.
+        const other = commitUrl("b".repeat(40))
+        const alone = yield* decide([commitUrl("bbbbbbb")], [first.entry.id])
+        yield* read(commitUrl("bbbbbbb"), null, { head: { sha: "b".repeat(40) } })
+        yield* TestClock.adjust(10)
+        yield* decide([commitUrl("bbbbbbb")], [alone.entry.id])
+        head = yield* headOfLog
+        yield* read(other, null, {
+          head: { sha: "b".repeat(40) },
+          comments: [{ ...commentBy("at-15"), createdAt: 15 }]
+        })
+        assert.deepStrictEqual(yield* workflowItemsAfter(head), [[other, "at-15"]])
+        // Not by its first letters: a commit it is not is another item.
+        yield* decide([commitUrl("ccccccc"), commitUrl("c".repeat(40))])
+        yield* read(commitUrl("ccccccc"), null, { head: { sha: `ccccccc${"d".repeat(33)}` } })
+        const polled = yield* events.followedForgeItems
+        assert.includeMembers(
+          [...polled],
+          [commitUrl("c".repeat(40)), commitUrl(`ccccccc${"d".repeat(33)}`)]
+        )
       })
     )
 

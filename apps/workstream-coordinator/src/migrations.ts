@@ -2,7 +2,13 @@ import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import { itemKeyOf, linkedItemUrls, ownItemsOf, ownLinks, workstreamItemsOf } from "./EventRows.ts"
+import {
+  canonicalItemUrl,
+  linkedItemUrls,
+  ownItemsOf,
+  ownLinks,
+  workstreamItemsOf
+} from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -415,26 +421,24 @@ export const migrationSteps = {
     yield* sql`CREATE INDEX events_subscriber ON events (subscriber_key, created_cursor)`
     // What links each forge item in a workstream now, for the workflows that
     // follow it: the workstream itself, a pointer to what a session opened, or
-    // a decision that is not superseded, by the entry's id. `item_key` names
-    // the item whatever address links it (`itemKeyOf`).
+    // a decision that is not superseded, by the entry's id. `url` is the
+    // item's canonical address, whatever address links it.
     yield* sql`
       CREATE TABLE workstream_links (
         workstream_id TEXT NOT NULL REFERENCES workstreams (id),
         source TEXT NOT NULL,
-        item_key TEXT NOT NULL,
-        PRIMARY KEY (workstream_id, source, item_key)
+        url TEXT NOT NULL,
+        PRIMARY KEY (workstream_id, source, url)
       )
     `
-    yield* sql`CREATE INDEX workstream_links_item ON workstream_links (workstream_id, item_key)`
-    // Each such item once, since when it is linked with no break, and the one
-    // address that its changes are read at for the workflows.
+    yield* sql`CREATE INDEX workstream_links_url ON workstream_links (url, workstream_id)`
+    // Each such item once, and since when it is linked with no break.
     yield* sql`
       CREATE TABLE workstream_items (
         workstream_id TEXT NOT NULL REFERENCES workstreams (id),
-        item_key TEXT NOT NULL,
         url TEXT NOT NULL,
         linked_since BIGINT NOT NULL,
-        PRIMARY KEY (workstream_id, item_key)
+        PRIMARY KEY (workstream_id, url)
       )
     `
     yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
@@ -453,18 +457,18 @@ const keepLinkedNow = Effect.gen(function* () {
   const keep = Effect.fnUntraced(function* (
     workstreamId: string,
     source: string,
-    items: Iterable<readonly [string, string]>
+    items: ReadonlyArray<string>
   ) {
-    for (const [itemKey, url] of items) {
+    for (const url of items) {
       yield* sql`
-        INSERT INTO workstream_links (workstream_id, source, item_key)
-        VALUES (${workstreamId}, ${source}, ${itemKey})
-        ON CONFLICT (workstream_id, source, item_key) DO NOTHING
+        INSERT INTO workstream_links (workstream_id, source, url)
+        VALUES (${workstreamId}, ${source}, ${url})
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
       `
       yield* sql`
-        INSERT INTO workstream_items (workstream_id, item_key, url, linked_since)
-        VALUES (${workstreamId}, ${itemKey}, ${url}, ${now})
-        ON CONFLICT (workstream_id, item_key) DO NOTHING
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        VALUES (${workstreamId}, ${url}, ${now})
+        ON CONFLICT (workstream_id, url) DO NOTHING
       `
     }
   })
@@ -491,17 +495,15 @@ const keepLinkedNow = Effect.gen(function* () {
             SELECT 1 FROM superseded_decisions AS superseded
             WHERE superseded.decision_id = items.entry_id
           )
-        ORDER BY entries.cursor, items.url
       `
   })(undefined)
   for (const { id, workstreamId, url } of decided) {
-    yield* keep(workstreamId, id, [[itemKeyOf(url), url]])
+    yield* keep(workstreamId, id, [canonicalItemUrl(url)])
   }
   const pointers = yield* SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ json: Schema.String }),
-    execute: () =>
-      sql`SELECT entry_json AS json FROM entries WHERE kind = 'pointer' ORDER BY cursor`
+    execute: () => sql`SELECT entry_json AS json FROM entries WHERE kind = 'pointer'`
   })(undefined)
   const readEntry = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
   for (const { json } of pointers) {

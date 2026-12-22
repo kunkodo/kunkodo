@@ -730,6 +730,7 @@ export class EventStore extends Context.Service<
             if (reading.basedOn !== current) {
               return yield* new StaleForgeReading({ address: item.url, current })
             }
+            yield* rows.nameCommit(item.url, reading.head?.sha)
             const now = yield* Clock.currentTimeMillis
             const changes = yield* changesOf(reading, item, found?.metadata)
             const kept = yield* rows.keepItem(

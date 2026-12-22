@@ -103,28 +103,27 @@ export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
 }
 
 /**
- * What names a forge item whatever address it was linked by, for what enabled
- * workflows hear of (workflows 0009): its host as the poller resolves it,
- * always over HTTPS, its repository, whose letters' case no forge tells apart,
- * and its number, which a pull request and an issue share, or its sha; a Jira
- * issue's key. `url` is an address as `forgeItemRefOf` writes it.
+ * A forge item's identity, for what enabled workflows hear of (workflows
+ * 0009), as the one address its provider has for it: the host as the poller
+ * resolves it, over HTTPS; the repository in lower case, since no forge tells
+ * its letters' case apart; its kind; and its number or sha. A Jira issue's is
+ * its key. Every address of an item gives the same one, and it is what the
+ * poller reads. `url` is an address as `forgeItemRefOf` writes it.
  */
-export const itemKeyOf = (url: string): string => {
+export const canonicalItemUrl = (url: string): string => {
   const { host, pathname } = new URL(url)
   const at = integrationKeyOfHost(host)?.host ?? host
-  const [owner, repo, kind, id] = pathname.split("/").slice(1)
-  if (kind === undefined || id === undefined) return `${at}${pathname}`
-  return `${at}/${owner}/${repo}`.toLowerCase() + (kind === "commit" ? `@${id}` : `#${id}`)
+  // A Jira issue's path is `/browse/KEY-N`; a forge item's has four parts.
+  const isForge = pathname.split("/").length > 3
+  return `https://${at}${isForge ? pathname.toLowerCase() : pathname}`
 }
 
-/** Items by what names them, each at the first of the addresses that do. */
-const itemsAt = (urls: Iterable<string>): ReadonlyMap<string, string> => {
-  const items = new Map<string, string>()
-  for (const url of urls) {
-    const key = itemKeyOf(url)
-    if (!items.has(key)) items.set(key, url)
-  }
-  return items
+const commitPath = /^(.*\/commit\/)([0-9a-f]+)$/
+
+/** The commit's address by the sha its provider returned, or none for another item. */
+const commitAt = (url: string, sha: string | undefined): string | undefined => {
+  const commit = commitPath.exec(url)?.[1]
+  return commit === undefined || sha === undefined ? undefined : `${commit}${sha}`
 }
 
 const openingActions = new Set(["pull_request_opened", "issue_opened"])
@@ -135,13 +134,13 @@ const openingActions = new Set(["pull_request_opened", "issue_opened"])
  * opened, its own work (workflows 0009). Not what it commented on, pushed or
  * merged.
  */
-export const workstreamItemsOf = (body: EntryBody): ReadonlyMap<string, string> =>
+export const workstreamItemsOf = (body: EntryBody): ReadonlyArray<string> =>
   body.type === "decision" || (body.type === "pointer" && openingActions.has(body.action))
-    ? itemsAt(linkedItemUrls(body))
-    : new Map()
+    ? linkedItemUrls(body).map(canonicalItemUrl)
+    : []
 
 /** The items a workstream links itself. */
-export const ownItemsOf = (links: ReadonlyArray<Link>) => itemsAt(itemUrlsOf(links))
+export const ownItemsOf = (links: ReadonlyArray<Link>) => itemUrlsOf(links).map(canonicalItemUrl)
 
 /** The source of the links a workstream has itself; an entry's is its id. */
 export const ownLinks = "workstream"
@@ -419,29 +418,24 @@ export const makeEventRows = (
   })
 
   const insertWorkstreamItem = SqlSchema.void({
-    Request: Schema.Struct({
-      workstreamId: Schema.String,
-      itemKey: Schema.String,
-      url: Schema.String,
-      at: Schema.Int
-    }),
-    execute: ({ workstreamId, itemKey, url, at }) =>
+    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String, at: Schema.Int }),
+    execute: ({ workstreamId, url, at }) =>
       sql`
-        INSERT INTO workstream_items (workstream_id, item_key, url, linked_since)
-        VALUES (${workstreamId}, ${itemKey}, ${url}, ${at})
-        ON CONFLICT (workstream_id, item_key) DO NOTHING
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        VALUES (${workstreamId}, ${url}, ${at})
+        ON CONFLICT (workstream_id, url) DO NOTHING
       `
   })
 
   const deleteUnlinkedItem = SqlSchema.void({
-    Request: Schema.Struct({ workstreamId: Schema.String, itemKey: Schema.String }),
-    execute: ({ workstreamId, itemKey }) =>
+    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
+    execute: ({ workstreamId, url }) =>
       sql`
         DELETE FROM workstream_items
-        WHERE workstream_id = ${workstreamId} AND item_key = ${itemKey}
+        WHERE workstream_id = ${workstreamId} AND url = ${url}
           AND NOT EXISTS (
             SELECT 1 FROM workstream_links
-            WHERE workstream_id = ${workstreamId} AND item_key = ${itemKey}
+            WHERE workstream_id = ${workstreamId} AND url = ${url}
           )
       `
   })
@@ -450,10 +444,10 @@ export const makeEventRows = (
 
   const findLinksOf = SqlSchema.findAll({
     Request: LinkSource,
-    Result: Schema.Struct({ itemKey: Schema.String }),
+    Result: Schema.Struct({ url: Schema.String }),
     execute: ({ workstreamId, source }) =>
       sql`
-        SELECT item_key AS "itemKey" FROM workstream_links
+        SELECT url FROM workstream_links
         WHERE workstream_id = ${workstreamId} AND source = ${source}
       `
   })
@@ -465,12 +459,52 @@ export const makeEventRows = (
   })
 
   const insertLinkOf = SqlSchema.void({
-    Request: Schema.Struct({ ...LinkSource.fields, itemKey: Schema.String }),
-    execute: ({ workstreamId, source, itemKey }) =>
+    Request: Schema.Struct({ ...LinkSource.fields, url: Schema.String }),
+    execute: ({ workstreamId, source, url }) =>
       sql`
-        INSERT INTO workstream_links (workstream_id, source, item_key)
-        VALUES (${workstreamId}, ${source}, ${itemKey})
+        INSERT INTO workstream_links (workstream_id, source, url)
+        VALUES (${workstreamId}, ${source}, ${url})
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
       `
+  })
+
+  const Renamed = Schema.Struct({ from: Schema.String, to: Schema.String })
+
+  const renameLinks = SqlSchema.void({
+    Request: Renamed,
+    execute: ({ from, to }) =>
+      sql`
+        INSERT INTO workstream_links (workstream_id, source, url)
+        SELECT workstream_id, source, CAST(${to} AS TEXT) FROM workstream_links
+        WHERE url = ${from}
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
+      `
+  })
+
+  // One already there by that name is the same item: linked since the earlier.
+  const renameItems = SqlSchema.void({
+    Request: Renamed,
+    execute: ({ from, to }) =>
+      sql`
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        SELECT workstream_id, CAST(${to} AS TEXT), linked_since FROM workstream_items
+        WHERE url = ${from}
+        ON CONFLICT (workstream_id, url) DO UPDATE
+        SET linked_since = CASE
+          WHEN excluded.linked_since < workstream_items.linked_since THEN excluded.linked_since
+          ELSE workstream_items.linked_since
+        END
+      `
+  })
+
+  const deleteLinksTo = SqlSchema.void({
+    Request: Schema.String,
+    execute: (url) => sql`DELETE FROM workstream_links WHERE url = ${url}`
+  })
+
+  const deleteItemsAt = SqlSchema.void({
+    Request: Schema.String,
+    execute: (url) => sql`DELETE FROM workstream_items WHERE url = ${url}`
   })
 
   const insertLinkedItem = SqlSchema.void({
@@ -718,32 +752,38 @@ export const makeEventRows = (
     return { ...kept, version }
   })
 
+  /** A commit by its full sha, once a reading of the item gave it. */
+  const fullCommit = Effect.fnUntraced(function* (url: string) {
+    if (!commitPath.test(url)) return url
+    const found = Option.getOrUndefined(yield* findItem(url))
+    return commitAt(url, found?.metadata.headSha) ?? url
+  })
+
   /**
    * Has a source link the items in the workstream in place of what the sources
    * given linked, and keeps since when each item is linked there (workflows
    * 0009): one that nothing links any more is forgotten, and one linked before
-   * and after is linked since it was, at the address it was first linked by.
-   * Every write that adds, removes or supersedes a link ends with it, in its
-   * transaction.
+   * and after is linked since it was. Every write that adds, removes or
+   * supersedes a link ends with it, in its transaction.
    */
   const keepWorkstreamItems = Effect.fnUntraced(function* (
     workstreamId: WorkstreamId,
     source: string,
-    items: ReadonlyMap<string, string>,
+    items: ReadonlyArray<string>,
     replaced: ReadonlyArray<string>,
     at: number
   ) {
     const before = new Set<string>()
     for (const old of replaced) {
-      const links = yield* findLinksOf({ workstreamId, source: old })
-      for (const { itemKey } of links) before.add(itemKey)
+      for (const { url } of yield* findLinksOf({ workstreamId, source: old })) before.add(url)
       yield* deleteLinksOf({ workstreamId, source: old })
     }
-    for (const [itemKey, url] of items) {
-      yield* insertLinkOf({ workstreamId, source, itemKey })
-      yield* insertWorkstreamItem({ workstreamId, itemKey, url, at })
+    for (const item of items) {
+      const url = yield* fullCommit(item)
+      yield* insertLinkOf({ workstreamId, source, url })
+      yield* insertWorkstreamItem({ workstreamId, url, at })
     }
-    for (const itemKey of before) yield* deleteUnlinkedItem({ workstreamId, itemKey })
+    for (const url of before) yield* deleteUnlinkedItem({ workstreamId, url })
   })
 
   return {
@@ -768,15 +808,29 @@ export const makeEventRows = (
     }),
     findWorkflowsFollowing,
     /**
+     * Has a commit linked by a short sha be the item of its full one, `sha`,
+     * which its provider returned, wherever it is linked. Before a reading of
+     * it is told to anyone, so that a workflow hears of the one item.
+     */
+    nameCommit: Effect.fnUntraced(function* (address: string, sha: string | undefined) {
+      const from = canonicalItemUrl(address)
+      const to = commitAt(from, sha)
+      if (to === undefined || to === from) return
+      yield* renameLinks({ from, to })
+      yield* deleteLinksTo(from)
+      yield* renameItems({ from, to })
+      yield* deleteItemsAt(from)
+    }),
+    /**
      * The workstreams an item is linked in now, each since when with no break,
-     * by the address its changes are read at for them: another address of the
-     * item, polled for a session or for its link, finds the same changes again.
+     * by its canonical address alone: another address of it, polled for a
+     * session or for its link, finds the same changes again.
      */
     findLinkingWorkstreams,
     /**
      * The items linked in a workstream that an enabled workflow follows for a
      * forge's events: polled for it, those the workstream links itself too,
-     * each at the one address its changes are read at.
+     * each by its canonical address.
      */
     findWorkflowItemUrls: Effect.gen(function* () {
       const workstreams = new Set<string>()

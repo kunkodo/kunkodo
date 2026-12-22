@@ -73,17 +73,30 @@ leaves it open:
   for a forge's events: events-integrations 0010 left them out because no one
   waited on them. A change is one event for a workflow, however many links name
   the item.
-- **One item, whatever its address.** Links of one workstream name the same item
-  when the poller would read the same one: the host as an integration names it,
-  so `www.github.com` is `github.com` and `http` is `https`; the repository,
-  whose letters' case neither forge tells apart; and the number, which a pull
-  request and an issue share, or the sha as written; for Jira, the issue's key.
-  Its changes are read for the workflows at one address only, the first it was
-  linked by, which stays the one while any link does. Another address of it,
-  polled for its own link or for a session that follows it, keeps its own
-  metadata and tells the workflows nothing, so nothing is found twice. A pull
-  request first linked as an issue is read as one, without its pushes and
-  checks, until it is unlinked and linked anew.
+- **An item is its identity, not the address that links it:** its provider and
+  host, as the poller resolves them, so `www.github.com` is `github.com` and
+  `http` is `https`; its repository, in lower case, since no forge tells its
+  letters' case apart; its kind; and its number or sha. A Jira issue's is its
+  site and key. The one address built from these is what the workflows' items
+  are kept by and polled at; other addresses, polled for their own links or for
+  sessions, keep their own metadata and tell workflows nothing. So a workflow
+  hears of an item once, and nothing depends on which link came first, in a
+  write or in the migration.
+- **A pull request and an issue of one number are two items.** An issue linked
+  by mistake as a pull request, and put right, ends one link period and starts
+  the other's. A pull request linked as both at once is heard of as both, since
+  a forge answers for it as an issue too: a comment on it is then two events.
+- **A commit linked by a short sha becomes the one its provider returns.** Each
+  reading of a commit gives its full sha, and the item takes it before anything
+  of the reading is told, so no event names the short one. Where the full one is
+  linked too they become one item, linked since the earlier. A later link by the
+  short sha is then known at its write. The first letters alone never make two
+  shas one commit.
+- **That answers 0004's "every linked item"** for the items a decision or the
+  workstream links and those its sessions opened: each is polled at its own
+  address while an enabled workflow follows the workstream for a forge's events,
+  and each change to it is one event. What nothing in the workstream links in
+  one of those ways is not a linked item.
 - **A comment is a workflow's event only if it was made after two things began,
   each with no break since:** the item being linked in the workstream, by
   whatever link, and the enablement following comments, by whatever version.
@@ -137,9 +150,14 @@ pending comes again.
   them,** as this entry first had it. A link that took over from another, or one
   that came back after a gap, gave the wrong time: comments were lost, or
   started runs they should not.
+- **The first address an item was linked by as the one that is read,** as round
+  2 of step 2's review left it. Once that link was gone, a wrong address was
+  still read; and a migration, which cannot know which came first, chose
+  otherwise than a write.
 - **One reading for all addresses of an item,** sessions' too. Their
   subscriptions and the metadata clients show are kept by address, and changing
-  that is not a workflow's concern.
+  that is not a workflow's concern. An item linked by another spelling is polled
+  at both while a workflow follows it.
 - **One time for the whole subscription.** A version that adds comments would be
   told of those made while nobody asked for them.
 - **The Agent Manager's own count, the highest winning,** in place of the
