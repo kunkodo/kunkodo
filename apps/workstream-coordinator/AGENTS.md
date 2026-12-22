@@ -53,6 +53,25 @@ both groups. An authenticated client can ask the process to stop with
   the events still pending, as they are when read, but never a checker's. Both
   groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
   has its own handlers, and so do the tests.
+- **Workflows** (workflows 0002, 0004, 0008–0010; `src/WorkflowStore.ts`,
+  `src/WorkflowRows.ts`, `src/EventStore.ts`). The library is in no workstream:
+  `workflows`, unique by `name_key`, and `workflow_versions`, never changed, as
+  entries are not. `WriteWorkflowVersion` reads the definition with the Jira
+  sites known then, refuses a checker, a name that is taken and a version based
+  on one that is no longer the latest, and logs one `workflow_version` change.
+  An enabled workflow (`workflow:<enablement id>`) has one live subscription, to
+  a workstream, for the kinds of its version's trigger; a new version changes it
+  in place. A disabled enablement is kept in `disabled_enablements` and follows
+  nothing again. `notify` records a decision's event for the sessions that
+  follow it, when they are to be told, and for each workflow that follows the
+  workstream. `refreshForgeItem` tells a workflow of an item linked by a
+  standing entry of its workstream, followed there by a session, or linked by
+  the workstream itself (`workstream_links`, kept with each write of its links,
+  and polled only while a workflow follows it for a forge's events), and of a
+  comment only since both the subscription and the link were there. Their events
+  are `workflow_event` changes, streamed only to their Agent Manager when
+  `Events` names it. `WriteWorkflowPointer` writes a run's `workflow_pointer`,
+  with the workflow's name from the library.
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the
@@ -158,7 +177,10 @@ both groups. An authenticated client can ask the process to stop with
   `SetForgeToken`'s `email` and `cloudId` for a Jira token,
   `ForgeItemNotRecognised` from `WriteSessionPointer` and `Subscribe` for an
   address the Coordinator's sites read otherwise, and a `failing` status's
-  `catchingUp`, for items left to later rounds.
+  `catchingUp`, for items left to later rounds. 0.8.0 is raised once for epic 6
+  (workflows): the library of workflows and its calls, enabled workflows as
+  subscribers with their events and calls, a `subscriber` on every event record,
+  `managerId` on `Events`, and `workflow_pointer` entries.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

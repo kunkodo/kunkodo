@@ -56,7 +56,15 @@ Settled at the start, and approved in 0007:
 
 Recorded as the epic goes, for the operator's review at the end:
 
-(none yet)
+- **Definitions and the library on the wire** (0008): what a definition may say
+  and its bounds, checked over every way a run can go, with problems in words; a
+  new version names the one it is based on; names are unique; versions carry the
+  session's stamp.
+- **Workflow subscriptions and events** (0009): the kinds read from the version,
+  one subscription per enablement, told of a dispute or a supersede whether the
+  agent is or not, the items the workstream itself links included, and events
+  kept from readers from before workflows.
+- **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
 
 ## Steps
 
@@ -110,6 +118,12 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **Editing the step list in the app** (0002).
 - **A workflow that creates its workstream,** or spans several (0004).
 - **A library of ready-made workflows** (design doc, "Backlog").
+- **A branch that ends the run** (0003): a branch goes to a named step, so a
+  workflow cannot skip its last step, such as a comment that is only for a run
+  whose agent finished. Needs an end to go to.
+- **An event for an agent's supersede** (0009): only a person's supersede
+  records one today, for sessions and workflows alike.
+- **Removing or archiving a workflow** from the library (0008).
 
 ## Left to later epics
 

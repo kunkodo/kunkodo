@@ -347,10 +347,12 @@ its client (client decision 0002). Settings come from `Config`
   an event it leaves pending because it cannot handle it here. The prompt is
   accepted once per event id. A busy session queues it, an idle one resumes, and
   a closed one is reported undelivered. A newer event kind or an unknown session
-  stays pending in the Coordinator. Checkers receive no events. Closing a
-  session schedules subscription cleanup, and reconnecting retries unconfirmed
-  closures using the stream connection. Cleanup retries in the background.
-  Cancel preserves queued events, and close drops them.
+  stays pending in the Coordinator. So would an enabled workflow's event, which
+  is not asked for (`Events` gets no `managerId`) until a run can start on one
+  (workflows 0009). Checkers receive no events. Closing a session schedules
+  subscription cleanup, and reconnecting retries unconfirmed closures using the
+  stream connection. Cleanup retries in the background. Cancel preserves queued
+  events, and close drops them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
     full body and showing the forge item's URL, author and trust. The prompt's
     origin carries the event for the transcript. A decision written in a turn

@@ -164,4 +164,22 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `stale`. An agent reads entries through the Agent Manager's tools as
   `OutlinedEntry` (`outlineEntry`): evidence without its patch and its files'
   hunks (0017).
+- **Workflows** (`WorkflowDefinition.ts`, `Workflow.ts`, workflows 0002, 0008):
+  `readWorkflowDefinition` is the one reader of a definition as it is written,
+  for the Coordinator and the interpreter alike: closed, bounded, checked over
+  every way a run can go, and refused as `InvalidWorkflowDefinition` with
+  problems in words. `WorkflowDefinition` is how it is read, open and without
+  the bounds: refuse to run one with an `unknown` part. A new step kind, target
+  or action goes in both, and in the relation checks. Never add an expression or
+  a step that only data has.
+- **An enabled workflow is a subscriber** (`Subscription.ts`, workflows 0009),
+  and the only one that follows a `workstream`. Name an event's session with
+  `subscriberSession(record.subscriber)`. `EventRecord` writes a session's
+  `sessionId` too, since a reader from before workflows requires it. An event
+  for anyone else must never be an `event` change or reach an `Events` reader
+  that gave no `managerId`: such a reader fails on it for good. It is a
+  `workflow_event`. The manager group's calls for an enabled workflow name its
+  `managerId` and `enablementId` and act for the engineer.
+- **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
+  workflows 0010), authored `{ type: "workflow", name }`.
 - **Tests:** each schema round-trips through JSON.
