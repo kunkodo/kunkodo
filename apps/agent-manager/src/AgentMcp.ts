@@ -1,5 +1,6 @@
 import { agentTokenHeader } from "@kunkodo/local-server"
-import { Redacted } from "effect"
+import { WorkflowVersionNumber } from "@kunkodo/protocol"
+import { Option, Redacted, Schema } from "effect"
 
 // How each agent is given Kunkodo's MCP server, for the session it runs
 // (workstream-coordinator-core 0019). Only in the options of the session's own
@@ -107,6 +108,8 @@ const writeTitles: Record<string, string> = {
   write_workflow: "Save a workflow in the library?"
 }
 
+const readBasedOn = Schema.decodeUnknownOption(Schema.Struct({ version: WorkflowVersionNumber }))
+
 const excerpt = (text: unknown, length = 400) => {
   if (typeof text !== "string" || !text.trim()) return undefined
   const one = text.trim()
@@ -138,15 +141,20 @@ export const kunkodoApproval = (
   }
   if (tool === "write_workflow") {
     const name = excerpt(fields.name, 100)
+    // Asked before the server has checked the call, so it can be anything: only
+    // a real version is shown, and nothing else of what is there.
     const { basedOn } = fields
-    const based =
-      typeof basedOn === "object" && basedOn !== null && "version" in basedOn
-        ? basedOn.version
-        : undefined
+    const based = Option.getOrUndefined(readBasedOn(basedOn))?.version
+    const wrote =
+      basedOn === undefined
+        ? "wrote a new workflow"
+        : based === undefined
+          ? "changed a workflow"
+          : `changed version ${based} of a workflow`
     return {
       title,
       description: [
-        `The agent ${based === undefined ? "wrote a new workflow" : `changed version ${String(based)} of a workflow`}${name === undefined ? "." : `: ${name}`}`,
+        `The agent ${wrote}${name === undefined ? "." : `: ${name}`}`,
         "Saving it runs nothing. It runs only once you enable it on the Workflows page."
       ].join("\n\n")
     }

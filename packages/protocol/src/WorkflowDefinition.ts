@@ -30,8 +30,11 @@ export const maxLabelLength = 50
 export const maxLabels = 20
 /** The most times a run takes one branch: the bound on every loop (0003). */
 export const maxBranchCap = 20
-/** Of the whole definition as JSON, so that a version fits one change of the log. */
-export const maxWorkflowDefinitionLength = 200_000
+/**
+ * Of the whole definition as JSON: room for the longest prompt and the longest
+ * comment, and no more than an agent can write in one call (0014).
+ */
+export const maxWorkflowDefinitionLength = 60_000
 
 /**
  * What a branch can test of a step's typed result: its fields, each with the
@@ -127,6 +130,21 @@ export type WorkflowDefinition = typeof WorkflowDefinition.Type
 // As it is written.
 
 const text = (max: number) => Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(max))
+/** `text` without line breaks or other control characters: a name. */
+const line = (max: number) =>
+  text(max).check(
+    Schema.makeFilter(
+      // oxlint-disable-next-line no-control-regex -- they are what is refused
+      (value: string) => !/[\u0000-\u001f\u007f]/.test(value) || "Expected no control characters"
+    )
+  )
+/** A web address as it is sent: what is not plain in one is percent-encoded. */
+const address = text(maxLinkTargetLength).check(
+  Schema.isPattern(/^[!#-[\]-~]*$/, {
+    message:
+      "Expected an address with spaces, quotes and other than ASCII characters percent-encoded"
+  })
+)
 const distinct = Schema.makeFilter(
   (values: ReadonlyArray<string>) =>
     new Set(values).size === values.length || "Expected no value twice"
@@ -157,13 +175,13 @@ const Trigger = Schema.Union([
 const AgentStep = tagged("agent", {
   id: WorkflowStepId,
   agent: Schema.Literals(["claude", "codex"]),
-  mode: text(100),
-  model: Schema.optionalKey(text(200)),
+  mode: line(100),
+  model: Schema.optionalKey(line(200)),
   prompt: text(maxWorkflowPromptLength),
   session: Schema.Literals(["new", "continue"])
 })
 
-const Labels = Schema.NonEmptyArray(text(maxLabelLength)).check(
+const Labels = Schema.NonEmptyArray(line(maxLabelLength)).check(
   Schema.isMaxLength(maxLabels),
   distinct
 )
@@ -206,7 +224,7 @@ const WriteStep = tagged("write", {
     /** The item the event that started the run is about. */
     tagged("trigger_item", {}),
     /** An item linked from the workstream, by its address. */
-    tagged("address", { url: text(maxLinkTargetLength) })
+    tagged("address", { url: address })
   ]).annotate(oneOf(["trigger_item", "address"])),
   action: Action
 })

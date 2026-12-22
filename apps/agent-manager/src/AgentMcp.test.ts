@@ -19,6 +19,24 @@ describe("what the engineer is asked before a workflow is saved", () => {
     )
   })
 
+  // Asked before the MCP server has checked what the agent sent.
+  it("shows no version that is not one", () => {
+    for (const version of [
+      { toString: "oops" },
+      "2".repeat(15_000),
+      -1,
+      1.5,
+      null,
+      ["2"],
+      Object.create(null)
+    ])
+      assert.strictEqual(
+        ask({ name: "Review decisions", basedOn: { workflowId: "w", version } })?.description,
+        `The agent changed a workflow: Review decisions\n\n${runsNothing}`
+      )
+    assert.include(ask({ basedOn: "x".repeat(15_000) })?.description, "changed a workflow.")
+  })
+
   it("asks whatever the agent sent", () => {
     for (const input of [null, "text", { name: 1 }, { name: " " }])
       assert.strictEqual(

@@ -13,7 +13,7 @@ import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { endingSession } from "./support/LiveCleanUp.ts"
 import { isCodeQuestion, newSessionId } from "./support/LiveAgent.ts"
 import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
-import { isExpectedNote } from "./support/LiveMcp.ts"
+import { isExpectedNote, isExpectedWorkflow } from "./support/LiveMcp.ts"
 import { processesIn } from "./support/Processes.ts"
 
 /** Sets variables of this process for as long as the scope is open. */
@@ -237,6 +237,42 @@ it("only the very note asked for may be written in a live test", () => {
   assert.isFalse(
     isExpectedNote({ subject: { type: "plan", plan: "" } } as never, workstream, "code")
   )
+})
+
+it("only the very workflow asked for may be saved in a live test", () => {
+  const definition = { trigger: { type: "manual" }, steps: [{ id: "a" }] }
+  const basedOn = { workflowId: workstream, version: 1 }
+  const saves = (rawInput: unknown, expected: object = {}, name = "write_workflow") =>
+    isExpectedWorkflow(
+      {
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: ToolCallId.make("call"),
+            name: `mcp__kunkodo__${name}`,
+            rawInput
+          }
+        }
+      } as never,
+      { name: "Live", definition, ...expected }
+    )
+  assert.isTrue(saves({ name: "Live", definition }))
+  // The tool takes the name inside the definition as well.
+  assert.isTrue(saves({ name: "Live", definition: { name: "Live", ...definition } }))
+  assert.isTrue(saves({ definition, basedOn, name: "Live" }, { basedOn }))
+  for (const rawInput of [
+    { name: "Other", definition },
+    { name: "Live", definition: { name: "Other", ...definition } },
+    { name: "Live", definition: { ...definition, steps: [] } },
+    { name: "Live", definition: { ...definition, more: true } },
+    { name: "Live", definition, basedOn },
+    { name: "Live", definition, more: true },
+    { name: "Live" },
+    null
+  ])
+    assert.isFalse(saves(rawInput), JSON.stringify(rawInput))
+  assert.isFalse(saves({ name: "Live", definition }, { basedOn }))
+  assert.isFalse(saves({ name: "Live", definition }, {}, "write_note"))
 })
 
 it.live("a shell that the engineer's settings name by a relative path is not known", () =>

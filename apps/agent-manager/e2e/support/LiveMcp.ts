@@ -80,3 +80,26 @@ export const isExpectedCall = (
     isDeepStrictEqual(input, expected)
   )
 }
+
+/**
+ * Whether a permission request is for exactly the workflow a live test asked
+ * for: its name, its definition and what it is based on, and nothing else. The
+ * tool takes a name repeated inside the definition, so that is no difference.
+ */
+export const isExpectedWorkflow = (
+  { subject }: Pick<PermissionRequest, "subject">,
+  expected: {
+    readonly name: string
+    readonly definition: object
+    readonly basedOn?: { readonly workflowId: string; readonly version: number }
+  }
+) => {
+  if (subject.type !== "tool_call") return false
+  const { name, rawInput } = subject.toolCall
+  if (name !== "mcp__kunkodo__write_workflow") return false
+  if (typeof rawInput !== "object" || rawInput === null || Array.isArray(rawInput)) return false
+  return [
+    expected,
+    { ...expected, definition: { ...expected.definition, name: expected.name } }
+  ].some((accepted) => isDeepStrictEqual(rawInput, accepted))
+}

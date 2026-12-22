@@ -39,7 +39,7 @@ import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
 import { endingSession } from "../support/LiveCleanUp.ts"
-import { isExpectedCall, isExpectedNote } from "../support/LiveMcp.ts"
+import { isExpectedCall, isExpectedNote, isExpectedWorkflow } from "../support/LiveMcp.ts"
 import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
@@ -611,12 +611,11 @@ const following = Effect.fnUntraced(function* ({
 })
 
 /** Allows the one expected write, or rejects the call and fails the test. */
-const allowWrite = Effect.fnUntraced(function* (
+const allowExpected = Effect.fnUntraced(function* (
   client: Client,
   sessionId: SessionId,
   afterCursor: number,
-  tool: string,
-  fields: Readonly<Record<string, unknown>>
+  isExpected: (request: PermissionRequest) => boolean
 ) {
   const asked = (yield* follow(
     client,
@@ -627,7 +626,7 @@ const allowWrite = Effect.fnUntraced(function* (
   yield* unexpectedQuestion(client, asked)
   assert(asked?.update.sessionUpdate === "permission_request", "the write did not ask")
   const request = asked.update.request
-  const allowed = isExpectedCall(request, tool, fields)
+  const allowed = isExpected(request)
     ? request.options.find(({ kind }) => kind === "allow_once")
     : undefined
   if (allowed === undefined) {
@@ -636,6 +635,15 @@ const allowWrite = Effect.fnUntraced(function* (
   }
   return { request, cursor: asked.cursor, optionId: allowed.optionId }
 })
+
+const allowWrite = (
+  client: Client,
+  sessionId: SessionId,
+  afterCursor: number,
+  tool: string,
+  fields: Readonly<Record<string, unknown>>
+) =>
+  allowExpected(client, sessionId, afterCursor, (request) => isExpectedCall(request, tool, fields))
 
 describe.concurrent("Coordinator subscriptions, with the installed agents", () => {
   for (const journey of journeys) {
@@ -1195,10 +1203,9 @@ describe.concurrent("workflows written by chat, with the installed agents", () =
             `Save a new workflow named "${name}" in Kunkodo's library. It starts when the checks of a linked item change. It has four steps, with these ids and in this order. "fix": ${agent} takes a turn in a new session, in the mode ${modes[agent]}, with exactly this prompt: "Reply with just ok." "stop": if "fix" was cancelled, the run ends. "again": if "fix" failed, the run goes back to it, at most 3 times. "report": comments the last message of "fix" on the item that started the run. Set nothing that I did not ask for. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
           )
         })
-        const first = yield* allowWrite(client, sessionId, ready.cursor, "write_workflow", {
-          name,
-          definition: definition(3)
-        })
+        const first = yield* allowExpected(client, sessionId, ready.cursor, (request) =>
+          isExpectedWorkflow(request, { name, definition: definition(3) })
+        )
         yield* answer(client, first.request, first.optionId)
         const saved = (yield* followQuietly(client, sessionId, first.cursor, isEnd)).at(-1)
         assert.isTrue(
@@ -1217,16 +1224,16 @@ describe.concurrent("workflows written by chat, with the installed agents", () =
             `Now change that workflow, so that "again" goes back at most 5 times. Read it with get_workflow first. Change nothing else. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
           )
         })
-        const second = yield* allowWrite(
+        const second = yield* allowExpected(
           client,
           sessionId,
           saved?.cursor ?? first.cursor,
-          "write_workflow",
-          {
-            name,
-            definition: definition(5),
-            basedOn: { workflowId: workflow.id, version: 1 }
-          }
+          (request) =>
+            isExpectedWorkflow(request, {
+              name,
+              definition: definition(5),
+              basedOn: { workflowId: workflow.id, version: 1 }
+            })
         )
         yield* answer(client, second.request, second.optionId)
         const changed = (yield* followQuietly(client, sessionId, second.cursor, isEnd)).at(

@@ -26,6 +26,8 @@ export class IdGenerator extends Context.Service<
     readonly permissionRequestId: Effect.Effect<PermissionRequestId>
     readonly questionRequestId: Effect.Effect<QuestionRequestId>
     readonly userMessageId: Effect.Effect<UserMessageId>
+    /** What one call of a tool is known by, where no two calls are the same. */
+    readonly callId: Effect.Effect<string>
   }
 >()("kunkodo/agent-manager/IdGenerator") {
   /** Needs a `SecureRandom`: give it a seeded one for fixed ids in tests. */
@@ -43,7 +45,8 @@ export class IdGenerator extends Context.Service<
         sessionId: mint(SessionId),
         permissionRequestId: mint(PermissionRequestId),
         questionRequestId: mint(QuestionRequestId),
-        userMessageId: mint(UserMessageId)
+        userMessageId: mint(UserMessageId),
+        callId: mint(Schema.String)
       })
     })
   )

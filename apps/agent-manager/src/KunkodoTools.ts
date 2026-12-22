@@ -19,7 +19,6 @@ import {
   type StoreError,
   type WorkflowNameTaken,
   type WorkflowNotFound,
-  type WorkflowVersionConflict,
   type WorkstreamNotFound,
   Attachment,
   Author,
@@ -65,6 +64,7 @@ import { AgentDrivers, authorNames } from "./AgentDrivers.ts"
 import { kunkodoCheckerTools } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
 import {
   definitionGuide,
@@ -72,6 +72,8 @@ import {
   libraryPageSize,
   modeProblems,
   refusedDefinition,
+  showDefinition,
+  showStep,
   stepAgents
 } from "./WorkflowTools.ts"
 
@@ -454,11 +456,27 @@ const WriteWorkflow = Tool.make("write_workflow", {
 const GetWorkflow = Tool.make("get_workflow", {
   ...common(),
   description:
-    "Reads one workflow of Kunkodo's library: a version's definition, as write_workflow takes it, with who wrote it and when, and the workflow's latest version.",
+    "Reads one workflow of Kunkodo's library, by `id` or by `name`: a version's definition, with who wrote it and when, and the workflow's latest version. With `whole` true the definition is all there, as write_workflow takes it. A long one comes as an outline instead: a long text is { cut, length }, its start and its length, and `nextStep`, when there is one, is where to go on with `fromStep`. Before you change an outlined workflow, read in full each step that has a cut text, with `step`: its long text comes in parts, the next `from` its `next`. A definition with a cut text in it cannot be saved.",
   parameters: Schema.Struct({
-    workflow: Schema.NonEmptyString.annotate({ description: "Its id, or its name." }),
+    id: Schema.optionalKey(WorkflowId.annotate({ description: "The workflow's id." })),
+    name: Schema.optionalKey(
+      Schema.String.annotate({ description: "The workflow's name, instead of its id." })
+    ),
     version: Schema.optionalKey(
       WorkflowVersionNumber.annotate({ description: "Optional. Left out, the latest." })
+    ),
+    fromStep: Schema.optionalKey(
+      Schema.Natural.annotate({
+        description: "Optional. For the rest of an outline: its `nextStep`. Steps count from 0."
+      })
+    ),
+    step: Schema.optionalKey(
+      Schema.String.annotate({ description: "Optional. The id of one step, to read it in full." })
+    ),
+    from: Schema.optionalKey(
+      Schema.Natural.annotate({
+        description: "Optional. With `step`: the `next` of the part before."
+      })
     )
   }),
   success: Schema.Struct({
@@ -470,7 +488,18 @@ const GetWorkflow = Tool.make("get_workflow", {
       session: EntrySessionStamp,
       createdAt: Timestamp
     }),
-    definition: Schema.JsonObject
+    whole: Schema.optionalKey(Schema.Boolean),
+    definition: Schema.optionalKey(Schema.JsonObject),
+    nextStep: Schema.optionalKey(Schema.Natural),
+    step: Schema.optionalKey(Schema.Json),
+    text: Schema.optionalKey(
+      Schema.Struct({
+        from: Schema.Natural,
+        part: Schema.String,
+        length: Schema.Natural,
+        next: Schema.optionalKey(Schema.Natural)
+      })
+    )
   })
 })
   .annotate(Tool.Title, "Read a workflow")
@@ -478,17 +507,17 @@ const GetWorkflow = Tool.make("get_workflow", {
 
 const ListWorkflows = Tool.make("list_workflows", {
   ...common(),
-  description: `Lists the workflows in Kunkodo's library by name, at most ${libraryPageSize} at a time, each with its id and latest version. get_workflow reads what one does.`,
+  description: `Lists the workflows in Kunkodo's library, oldest first, at most ${libraryPageSize} at a time, each with its id, name and latest version. get_workflow reads what one does.`,
   parameters: Schema.Struct({
     after: Schema.optionalKey(
-      Schema.String.annotate({
+      WorkflowId.annotate({
         description: "For the next page: `next` of the page before, which the last page lacks."
       })
     )
   }),
   success: Schema.Struct({
     workflows: Schema.Array(Workflow),
-    next: Schema.optionalKey(Schema.String)
+    next: Schema.optionalKey(WorkflowId)
   })
 })
   .annotate(Tool.Title, "List workflows")
@@ -598,7 +627,6 @@ type ToolFailure =
   | InvalidWorkflowDefinition
   | WorkflowNameTaken
   | WorkflowNotFound
-  | WorkflowVersionConflict
   | StoreError
 
 // Each says first that the Coordinator is unavailable, then why: sessions go
@@ -686,15 +714,11 @@ const explain =
         return told(refusedDefinition(error.problems))
       case "WorkflowNameTaken":
         return told(
-          `Nothing was saved: the workflow ${error.workflowId} has the name ${JSON.stringify(error.workflowName)} already. If that is the one to change, read it with get_workflow and give \`basedOn\`; otherwise choose another name.`
+          `Nothing was saved: the workflow ${error.workflowId} has the name ${JSON.stringify(error.workflowName)} already. Read it with get_workflow: if it is the one you meant, from a call whose answer was lost, it is saved; if it is the one to change, give \`basedOn\`. Otherwise choose another name.`
         )
       case "WorkflowNotFound":
         return told(
           `${writes ? "Nothing was saved: there" : "There"} is no workflow with the id ${error.workflowId}${error.version === undefined ? "" : ` that has a version ${error.version}`}. list_workflows gives each workflow's id and latest version.`
-        )
-      case "WorkflowVersionConflict":
-        return told(
-          `Nothing was saved: the workflow ${error.workflowId} has a newer version, ${error.latestVersion}, whose changes yours would drop. Read that version with get_workflow, make your change to its definition, and save it with \`basedOn\` naming version ${error.latestVersion}.`
         )
       case "StoreError":
         return told(
@@ -739,6 +763,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
     const tokens = yield* McpTokens
     const checkerStore = yield* CheckerStore
     const drivers = yield* AgentDrivers
+    const ids = yield* IdGenerator
 
     const detail = (sessionId: SessionId, id: WorkstreamId) =>
       coordinator.manager((client) =>
@@ -922,19 +947,40 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const { turn, unvouchedEvent } = yield* tokens.decisionTurn(sessionId)
             if (turn === 0)
               return yield* fail("This session has had no prompt yet, so nothing is written.")
-            const { workflow, version } = yield* coordinator.manager((client) =>
-              client.WriteWorkflowVersion({
-                session: { id: sessionId, turn, ...(unvouchedEvent ? { unvouchedEvent } : {}) },
-                agent: authorNames[agent] ?? agent,
-                ...(basedOn === undefined
-                  ? {}
-                  : { versionOf: { workflowId: basedOn.workflowId, basedOn: basedOn.version } }),
-                definition,
-                // The agent gives no key of its own: no two saves are alike,
-                // as each names another version it is based on.
-                idempotencyKey: writeKey("write_workflow", input)
-              })
-            )
+            // A key of its own for each call: whatever the agent asks for again
+            // is a new save, which a taken name or a newer version refuses, so
+            // a repeat after a lost answer writes nothing twice (0014).
+            const call = yield* ids.callId
+            const { workflow, version } = yield* coordinator
+              .manager((client) =>
+                client.WriteWorkflowVersion({
+                  session: { id: sessionId, turn, ...(unvouchedEvent ? { unvouchedEvent } : {}) },
+                  agent: authorNames[agent] ?? agent,
+                  ...(basedOn === undefined
+                    ? {}
+                    : { versionOf: { workflowId: basedOn.workflowId, basedOn: basedOn.version } }),
+                  definition,
+                  idempotencyKey: `call:write_workflow:${call}`
+                })
+              )
+              .pipe(
+                Effect.catchTag("WorkflowVersionConflict", ({ workflowId, latestVersion }) =>
+                  fail(
+                    basedOn !== undefined && basedOn.version > latestVersion
+                      ? `Nothing was saved: the workflow ${workflowId} has no version ${basedOn.version}. Its latest is ${latestVersion}. Read that version again with get_workflow, make your change to its definition, and save it with \`basedOn\` naming version ${latestVersion}.`
+                      : `Nothing was saved: the workflow ${workflowId} has a newer version, ${latestVersion}, whose changes yours would drop. Read that version with get_workflow: if it is the change you meant, from a call whose answer was lost, it is saved. Otherwise make your change to its definition and save it with \`basedOn\` naming version ${latestVersion}.`
+                  )
+                ),
+                Effect.catchTag(
+                  "CoordinatorConnectionError",
+                  (error): Effect.Effect<never, ToolFailure> =>
+                    error.step === "unconfirmed"
+                      ? fail(
+                          "The Workstream Coordinator did not confirm the save, which may have been made. Read the workflow by its name with get_workflow to see. If it is not there, call write_workflow again: nothing is saved twice."
+                        )
+                      : Effect.fail(error)
+                )
+              )
             return {
               workflowId: workflow.id,
               name: workflow.name,
@@ -946,21 +992,22 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             }
           })
         ),
-      get_workflow: ({ workflow: named, version: wanted }) =>
+      get_workflow: ({ id, name: named, version: wanted, fromStep, step: stepId, from }) =>
         read(
           Effect.gen(function* () {
+            if ((id === undefined) === (named === undefined))
+              return yield* fail("Give either the workflow's `id` or its `name`.")
             const { workflow, version } = yield* coordinator.manager((client) =>
               Effect.gen(function* () {
-                let workflowId: WorkflowId | undefined
-                if (Schema.is(WorkflowId)(named)) workflowId = named
-                else {
+                let workflowId = id
+                if (named !== undefined) {
                   const { workflows } = yield* client.ListWorkflows({})
                   const key = workflowNameKey(named)
                   workflowId = workflows.find(({ name }) => workflowNameKey(name) === key)?.id
                 }
                 if (workflowId === undefined)
                   return yield* fail(
-                    `There is no workflow named ${JSON.stringify(named.slice(0, 200))}. list_workflows gives the names there are.`
+                    `There is no workflow named ${JSON.stringify(named?.slice(0, 200))}. list_workflows gives the names there are.`
                   )
                 return yield* client.GetWorkflow({
                   workflowId,
@@ -974,10 +1021,10 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 `Version ${version.version} of ${workflow.name} is of a kind this Agent Manager cannot read.`
               )
             // As the Coordinator sent it, with any part this build does not know.
-            const { name, trigger, steps } = yield* Schema.encodeEffect(WorkflowDefinition)(
+            const { name, ...definition } = yield* Schema.encodeEffect(WorkflowDefinition)(
               body.definition
             ).pipe(Effect.orDie)
-            return {
+            const head = {
               workflow,
               version: {
                 version: version.version,
@@ -985,9 +1032,16 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 author: version.author,
                 session: version.session,
                 createdAt: version.createdAt
-              },
-              definition: { trigger, steps }
+              }
             }
+            if (stepId === undefined)
+              return { ...head, ...showDefinition(head, definition, fromStep) }
+            const found = definition.steps.find((step) => "id" in step && step.id === stepId)
+            if (found === undefined)
+              return yield* fail(
+                `Version ${version.version} of ${workflow.name} has no step ${JSON.stringify(stepId.slice(0, 200))}. Read it without \`step\` to see its steps.`
+              )
+            return { ...head, ...showStep(head, found, from) }
           })
         ),
       list_workflows: ({ after }) =>

@@ -12,8 +12,11 @@ import {
   exampleDefinition,
   libraryPage,
   libraryPageSize,
+  maxAnswerBytes,
   modeProblems,
-  refusedDefinition
+  refusedDefinition,
+  showDefinition,
+  showStep
 } from "./WorkflowTools.ts"
 
 const between = (from: string, to: string) =>
@@ -33,8 +36,6 @@ const workflow = (name: string, n: number): Workflow => ({
   createdAt: 1,
   updatedAt: 1
 })
-const namesOf = ({ workflows }: ReturnType<typeof libraryPage>) => workflows.map(({ name }) => name)
-
 describe("the guide to a definition", () => {
   it.effect("shows an example that is a workflow", () =>
     readWorkflowDefinition({ name: "Example", ...exampleDefinition })
@@ -93,25 +94,66 @@ describe("a refusal", () => {
     const steps = Array.from({ length: 1000 }, () => step("claude", "x".repeat(1000)))
     const text = refusedDefinition(modeProblems({ steps }, modesOf))
     assert.include(text, "steps[19].mode")
-    // Claude Code cuts the middle out of an error past some 11,000 characters.
-    assert.isBelow(text.length, 11_000)
+    assert.isBelow(text.length, maxAnswerBytes)
+    assert.include(text, "- and 980 more")
+    // In bytes, as Codex counts: fewer problems, and never none.
+    const wide = refusedDefinition(Array.from({ length: 20 }, () => "\u4e2d".repeat(500)))
+    assert.isAtMost(Buffer.byteLength(wide), maxAnswerBytes)
+    assert.match(wide, /- and \d+ more, once these are changed$/)
   })
 })
 
+const idsOf = ({ workflows }: ReturnType<typeof libraryPage>) => workflows.map(({ id }) => id)
+
 describe("a page of the library", () => {
-  it("is by name whatever its case, and goes on after a name that is gone", () => {
-    const workflows = ["b", "C", "A"].map(workflow)
-    assert.deepStrictEqual(namesOf(libraryPage(workflows)), ["A", "b", "C"])
-    assert.deepStrictEqual(namesOf(libraryPage(workflows, "B")), ["C"])
-    assert.deepStrictEqual(namesOf(libraryPage(workflows, "aa")), ["b", "C"])
-    assert.deepStrictEqual(libraryPage([], "z"), { workflows: [] })
+  it("is in the order they were made, and says how to go on only when there is more", () => {
+    const full = Array.from({ length: libraryPageSize }, (_, n) => workflow(`w${n}`, n))
+    assert.deepStrictEqual(libraryPage([]), { workflows: [] })
+    assert.notProperty(libraryPage(full), "next")
+    const page = libraryPage([workflow("a", 99), ...full.toReversed()])
+    assert.deepStrictEqual(
+      idsOf(page),
+      full.map(({ id }) => id)
+    )
+    assert.strictEqual(page.next, full.at(-1)?.id)
+    assert.deepStrictEqual(idsOf(libraryPage([workflow("a", 99), ...full], page.next)), [
+      workflow("a", 99).id
+    ])
+  })
+})
+
+describe("a definition as it is shown", () => {
+  const { trigger } = exampleDefinition
+
+  it("is whole where it fits", () => {
+    const { steps } = exampleDefinition
+    assert.deepStrictEqual<unknown>(showDefinition({}, { trigger, steps }), {
+      whole: true,
+      definition: { trigger, steps }
+    })
+    assert.deepStrictEqual<unknown>(showStep({}, steps[0]!), { step: steps[0] })
   })
 
-  it("says how to go on only when there is more", () => {
-    const full = Array.from({ length: libraryPageSize }, (_, n) =>
-      workflow(String(n).padStart(3, "0"), n)
-    )
-    assert.notProperty(libraryPage(full), "next")
-    assert.strictEqual(libraryPage([...full, workflow("zzz", 99)]).next, "049")
+  it("bounds a step of a later version, whatever is in it", () => {
+    const later = { type: "wait", id: "pause", list: Array.from({ length: 5000 }, () => "a b c") }
+    const json = JSON.stringify(later)
+    const cut = { id: "pause", type: "wait", cut: json.slice(0, 200), length: json.length }
+    assert.deepStrictEqual<unknown>(showStep({}, later), { step: cut })
+    assert.deepStrictEqual(showDefinition({}, { trigger: later, steps: [later] }).definition, {
+      trigger: cut,
+      steps: [cut]
+    })
+  })
+
+  it("never cuts a text inside a character, and ends past its end", () => {
+    const long = { id: "a", type: "agent", prompt: `x${"\u{1f600}".repeat(9000)}` }
+    const shown = showStep({}, long)
+    assert("text" in shown)
+    assert.isTrue(shown.text.part.isWellFormed())
+    assert.isTrue(JSON.stringify(shown.step).isWellFormed())
+    assert.deepStrictEqual<unknown>(showStep({}, long, 50_000), {
+      step: shown.step,
+      text: { from: 50_000, part: "", length: long.prompt.length }
+    })
   })
 })

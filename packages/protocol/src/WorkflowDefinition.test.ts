@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
+  maxWorkflowCommentLength,
   maxWorkflowDefinitionLength,
   maxWorkflowProblems,
   maxWorkflowPromptLength,
@@ -176,6 +177,36 @@ describe("A workflow's definition", () => {
         ["steps[1].cap: Remove the cap from a branch that ends the run"]
       )
     })
+  )
+
+  it.effect("refuses control characters in what is a name or an address", () =>
+    Effect.gen(function* () {
+      const odd = "a\u0001"
+      assert.deepStrictEqual(
+        yield* problemsOf(
+          manual(
+            agent("a", { mode: odd, model: odd, prompt: odd }),
+            write("b", { type: "labels", add: [odd] }),
+            write("c", { type: "state", state: "open" }, at(`${pull}#${odd}`))
+          )
+        ),
+        [
+          "steps[0].mode: Expected no control characters",
+          "steps[0].model: Expected no control characters",
+          "steps[1].action.add[0]: Expected no control characters",
+          "steps[2].target.url: Expected an address with spaces, quotes and other than ASCII characters percent-encoded"
+        ]
+      )
+    })
+  )
+
+  it.effect("takes the longest prompt and the longest comment together", () =>
+    readWorkflowDefinition(
+      manual(
+        agent("a", { prompt: "p".repeat(maxWorkflowPromptLength) }),
+        comment("b", { text: "c".repeat(maxWorkflowCommentLength) })
+      )
+    )
   )
 
   it.effect("bounds the definition and the problems it answers with", () =>
