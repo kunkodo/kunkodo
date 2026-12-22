@@ -44,12 +44,14 @@ A recorded Jira link gets its metadata key from the provider and target in the
 record. The client reads the integrations listing at start, on reconnect, and
 after a token change settles. This extends 5a's view-driven read
 (events-integrations 0013) because editors and session follow forms need the
-sites when Settings has never opened. Links whose recognition depends on an
-added site report that the sites are unknown until the first answer. The same
-site-aware recogniser supplies the canonical address for the follow action's
-pending key. A follow whose identity depends on the listing is available once
-the client has read it. Token changes share one pending slot per host across
-providers. A listing that arrives during a token submission cannot confirm it.
+sites when Settings has never opened. Each read has a ten-second deadline. The
+started client retries an initial failure after one second, doubling the wait to
+at most thirty seconds. Links whose recognition depends on an added site report
+that the sites are unknown until the first answer. The same site-aware
+recogniser supplies the canonical address for the follow action's pending key. A
+follow whose identity depends on the listing is available once the client has
+read it. Token changes share one pending slot per host across providers. A
+listing that arrives during a token submission cannot confirm it.
 
 The client's decision delivery view keeps the engineer's latest dispute or
 supersede event per session and any still outstanding. The checker's stale

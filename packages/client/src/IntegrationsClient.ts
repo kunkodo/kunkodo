@@ -66,6 +66,7 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
   let generation = 0
   let unwatch: (() => void) | undefined
   let currentRead: AbortController | undefined
+  let retryWait: AbortController | undefined
 
   function recognise<A>(
     target: string,
@@ -90,16 +91,31 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
       Effect.gen(function* () {
         const rpc = yield* CoordinatorClient
         return yield* rpc.ListIntegrations({})
-      }),
+      }).pipe(Effect.timeout("10 seconds")),
       { signal }
     )
 
   function cancelRead() {
     currentRead?.abort()
     currentRead = undefined
+    retryWait?.abort()
+    retryWait = undefined
   }
 
-  function refresh(afterWrite = false) {
+  function retryInitialRead(delay: number) {
+    const wait = new AbortController()
+    retryWait = wait
+    void runtime.runPromise(Effect.sleep(delay), { signal: wait.signal }).then(
+      () => {
+        if (retryWait === wait) refresh(false, Math.min(delay * 2, 30_000))
+      },
+      () => {
+        if (retryWait === wait) retryWait = undefined
+      }
+    )
+  }
+
+  function refresh(afterWrite = false, retryDelay = 1_000) {
     cancelRead()
     if (!started && readers.size === 0 && !afterWrite) return
     const read = new AbortController()
@@ -115,6 +131,13 @@ export function integrationsClient(runtime: CoordinatorRuntime, reconnect?: Stor
         if (currentRead !== read) return
         currentRead = undefined
         state.set({ ...state.view.getSnapshot(), status: "failed" })
+        if (
+          started &&
+          currentRead === undefined &&
+          state.view.getSnapshot().snapshot === undefined
+        ) {
+          retryInitialRead(retryDelay)
+        }
       }
     )
   }

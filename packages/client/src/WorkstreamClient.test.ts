@@ -1540,3 +1540,59 @@ it.effect("uses one pending subscription slot for aliases of a Jira issue at an 
     assert.strictEqual((yield* Fiber.join(second)).confirmation, "confirmed")
   })
 )
+
+it.effect(
+  "can follow Gitea after the first integrations listing recovers without opening a view",
+  () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      const url = "https://git.example/o/r/pulls/3"
+      const target = { type: "forge_item", workstreamId: workstream.id, url } as const
+      const followed: Subscription = {
+        ...subscription,
+        target: { type: "forge_item", workstreamId: workstream.id, item: forgeItemRefOf(url)! }
+      }
+      let reads = 0
+      const client = yield* fakeCoordinator(log, {
+        ListIntegrations: () =>
+          Effect.suspend(() =>
+            ++reads < 3
+              ? Effect.fail(new StoreError({ message: "Try again" }))
+              : Effect.succeed({ integrations: [], hostsWithoutToken: [] })
+          ),
+        Subscribe: ({ target: input }) =>
+          Effect.sync(() => {
+            assert.deepStrictEqual(input, target)
+            const cursor = log.append({ type: "subscription", subscription: followed })
+            return { subscription: followed, cursor }
+          })
+      })
+      const follow = () =>
+        Effect.tryPromise(() => client.subscribe({ sessionId, target, idempotencyKey: "follow" }))
+      client.start()
+      yield* until(
+        () =>
+          client.subscriptionState.getSnapshot().status === "live" &&
+          client.integrations.getSnapshot().status === "failed"
+      )
+      const waiting = yield* follow().pipe(Effect.flip)
+      assert(waiting.cause instanceof FeedUnavailable)
+
+      for (const [index, delay] of [1_000, 2_000].entries()) {
+        yield* until(
+          () => reads === index + 1 && client.integrations.getSnapshot().status === "failed"
+        )
+        yield* TestClock.adjust(delay - 1)
+        assert.strictEqual(reads, index + 1)
+        yield* TestClock.adjust(1)
+        yield* until(() => reads === index + 2)
+      }
+      yield* until(() => client.integrations.getSnapshot().status === "ready")
+      const result = yield* follow()
+      assert.deepStrictEqual(result, {
+        subscription: followed,
+        cursor: 1,
+        confirmation: "confirmed"
+      })
+    })
+)

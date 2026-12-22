@@ -438,3 +438,56 @@ it.effect("reads added Jira sites on start and reconnect without opening integra
     assert.deepStrictEqual(client.recogniseLink(custom), { type: "known", value: { kind: "url" } })
   })
 )
+
+it.effect("times out a hung startup listing and retries it without opening a view", () =>
+  Effect.gen(function* () {
+    let reads = 0
+    const client = yield* fakeCoordinator(coordinatorLog(), {
+      ListIntegrations: () =>
+        Effect.gen(function* () {
+          if (++reads === 1) return yield* Effect.never
+          return listed(jiraSite)
+        })
+    })
+    client.start()
+    yield* until(() => reads === 1)
+    yield* TestClock.adjust(9_999)
+    assert.strictEqual(client.integrations.getSnapshot().status, "loading")
+    yield* TestClock.adjust(1)
+    yield* until(() => client.integrations.getSnapshot().status === "failed")
+    assert.strictEqual(reads, 1)
+    yield* TestClock.adjust(1_000)
+    yield* until(() => client.integrations.getSnapshot().status === "ready")
+    assert.strictEqual(reads, 2)
+    assert.deepStrictEqual(client.integrations.getSnapshot().snapshot, listed(jiraSite))
+  })
+)
+
+it.effect("cancels a scheduled initial listing retry on cleanup", () =>
+  Effect.gen(function* () {
+    const epoch = store(0)
+    let reads = 0
+    const client = yield* fakeCoordinator(
+      coordinatorLog(),
+      {
+        ListIntegrations: () =>
+          Effect.gen(function* () {
+            reads++
+            return yield* new StoreError({ message: "Try again" })
+          })
+      },
+      undefined,
+      undefined,
+      epoch.view
+    )
+    client.start()
+    yield* until(() => client.integrations.getSnapshot().status === "failed")
+    yield* TestClock.testClockWith((clock) =>
+      until(() => clock.stateUnsafe().sleeps.some(([deadline]) => deadline === 1_000))
+    )
+    yield* Effect.tryPromise(client.cleanup)
+    epoch.set(1)
+    yield* TestClock.adjust(30_000)
+    assert.strictEqual(reads, 1)
+  })
+)

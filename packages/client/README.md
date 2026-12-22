@@ -160,22 +160,29 @@ that session.
 Use `subscribe` with a session id and a decision target or forge item address.
 Use `unsubscribe` with a subscription id and `dismissEvent` with an undelivered
 event's id. These actions follow the same pending and confirmation rules as
-other Coordinator writes. Look up forge metadata by the canonical URL from
-`forgeItemRefOf`.
+other Coordinator writes. `recogniseLink` and `forgeItemRefOf` return
+`sites-unknown` for addresses whose classification depends on an integration
+listing the client has yet to read. `subscribe` refuses those addresses until
+the listing arrives. Use the canonical URL in a known `forgeItemRefOf` result to
+look up forge metadata.
 
 Send `tellAgent` with a dispute or superseding decision. To follow delivery,
 query the `events` collection by `sourceEntryId` or call `eventsForEntry` with
 the written entry's id. `eventsForWrite` takes the write receipt and returns
 `undefined` until the event feed has applied its cursor.
+`staleEventsForDecision(decisionId)` reads the checker's stale events and their
+delivery state.
 
 Call `openIntegrations()` while an integrations view is open and call its
 cleanup when the view closes. Views opened while a read is under way share it.
-The `integrations` store shows the last list and its read status.
-`refreshIntegrations()` reads it again while a view is open, in place of any
-read under way. `listIntegrations` makes a standalone read. `setForgeToken`
-takes a redacted token for one call. `pendingIntegrations` exposes the active
-operation and host, and either token operation refreshes the list when it
-settles.
+The client also reads the list at start, on reconnect, and when either token
+operation settles. Each read has ten seconds to answer. While the client is
+started and awaits its first listing, it retries after one second, doubling the
+delay up to thirty seconds. Cleanup stops the retries. The `integrations` store
+shows the last list and its read status. `refreshIntegrations()` replaces the
+read under way while the client is started or a view is open. `listIntegrations`
+makes a standalone read. `setForgeToken` takes a redacted token for one call.
+`pendingIntegrations` exposes the active operation and host.
 
 ## SQLite integration
 
