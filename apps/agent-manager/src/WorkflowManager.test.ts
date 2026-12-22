@@ -11,6 +11,7 @@ import {
   EnablementRevisionConflict,
   type EventEnvelope,
   EntryId,
+  type WorkflowFeedPosition,
   type WorkflowPointerInput,
   EventId,
   forgeItemRefOf,
@@ -113,7 +114,7 @@ const at = (
   )
 
 const waitForRun = (workflows: WorkflowManager["Service"], runId: WorkflowRunId) =>
-  workflows.updates(0).pipe(
+  workflows.updates().pipe(
     Stream.filter(
       ({ change }) =>
         (change.type === "run_status" &&
@@ -263,8 +264,8 @@ it.live(
           told?.type === "text" && told.text,
           `<kunkodo-event kind="decisions_written" workstream="${workstreamId}" session="${human.id}" turn="1">\n\n${decisionId}\n\n</kunkodo-event>`
         )
-        const [row] = yield* workflows.list(0)
-        assert.deepStrictEqual(row?.value.trigger, {
+        const [row] = (yield* workflows.list()).runs
+        assert.deepStrictEqual(row?.run.trigger, {
           type: "decisions_written",
           sessionId: human.id,
           turn: 1,
@@ -279,13 +280,13 @@ it.live(
         )
         workflowAgent.emit(says("  Completed.  "))
         workflowAgent.emit(ended)
-        yield* waitForRun(workflows, row!.value.runId)
-        assert.deepStrictEqual((yield* workflows.read(row!.value.runId)).steps[0]?.result, {
+        yield* waitForRun(workflows, row!.run.runId)
+        assert.deepStrictEqual((yield* workflows.read(row!.run.runId)).steps[0]?.result, {
           ended: "completed",
           lastMessage: "Completed.",
           decisions: [decisionId]
         })
-        assert.strictEqual((yield* workflows.list(0)).length, 1)
+        assert.strictEqual((yield* workflows.list()).runs.length, 1)
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
@@ -406,15 +407,15 @@ it.live(
         events.set(own.record.id, own)
         yield* Queue.offer(incoming, own)
         assert.strictEqual(yield* Queue.take(reports), "own_write")
-        assert.strictEqual((yield* workflows.list(0)).length, 0)
+        assert.strictEqual((yield* workflows.list()).runs.length, 0)
         const outside = envelope(44, "x".repeat(100_000), "unvouched")
         events.set(outside.record.id, outside)
         yield* Queue.offer(incoming, outside)
         assert.strictEqual(yield* Queue.take(reports), "delivered")
-        const [run] = yield* workflows.list(0)
-        assert.strictEqual(run?.value.trigger.type, "event")
+        const [run] = (yield* workflows.list()).runs
+        assert.strictEqual(run?.run.trigger.type, "event")
         assert.isDefined(run)
-        const trigger = (yield* workflows.read(run!.value.runId)).run.trigger
+        const trigger = (yield* workflows.read(run!.run.runId)).run.trigger
         assert.strictEqual(
           trigger.type === "event" && trigger.event.type === "forge_comment_added"
             ? trigger.event.body.length
@@ -427,24 +428,13 @@ it.live(
 )
 
 it.live(
-  "offers explicit version choices and keeps a disabled enablement's identity retired",
+  "keeps the version declined or accepted, and keeps a disabled enablement's identity retired",
   () =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
-      let libraryReads = 0
       const coordinator = library(
         { name: "Example", trigger: { type: "manual" }, steps: [write] },
         {
-          ListWorkflows: () =>
-            Effect.gen(function* () {
-              if (++libraryReads === 1)
-                return yield* new StoreError({ message: "Temporary outage." })
-              return {
-                workflows: [
-                  { id: workflowId, name: "Example", latestVersion: 2, createdAt: 1, updatedAt: 1 }
-                ]
-              }
-            }),
           EndWorkflowSubscription: () =>
             Effect.succeed({ revision: 1, subscription: null, cursor: null })
         }
@@ -455,12 +445,8 @@ it.live(
         const fields = { projectId, workstreamId, workflowId, version: 1 }
         const enabled = yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
         const choose = { enablementId: enabled.id, expectedVersion: 1, version: 2 }
-        assert.isUndefined((yield* workflows.enablements({})).enablements[0]?.offeredVersion)
-        assert.strictEqual((yield* workflows.enablements({})).enablements[0]?.offeredVersion, 2)
-        assert.strictEqual((yield* workflows.enablements({})).enablements[0]?.offeredVersion, 2)
-        assert.strictEqual(libraryReads, 2)
-        yield* workflows.chooseVersion({ ...choose, accept: false })
-        assert.isUndefined((yield* workflows.enablements({})).enablements[0]?.offeredVersion)
+        const declined = yield* workflows.chooseVersion({ ...choose, accept: false })
+        assert.deepStrictEqual([declined.version, declined.declinedVersion], [1, 2])
         const first = yield* workflows.manualStart(enabled.id, "before update")
         assert.strictEqual(first.version, 1)
         yield* workflows.chooseVersion({ ...choose, accept: true })
@@ -472,6 +458,40 @@ it.live(
           (yield* Effect.flip(workflows.manualStart(enabled.id, "disabled")))._tag,
           "WorkflowRequestError"
         )
+        // Clients hear of each change, and of the Coordinator confirming it.
+        const seen = yield* workflows.updates().pipe(
+          Stream.flatMap(({ change }) =>
+            change.type === "enablement" ? Stream.succeed(change.enablement) : Stream.empty
+          ),
+          Stream.takeUntil((row) => !row.enabled && !row.syncing),
+          Stream.runCollect
+        )
+        assert.deepStrictEqual(
+          seen.map((row) => [row.version, row.declinedVersion, row.enabled, row.syncing]),
+          [
+            [1, null, true, false],
+            [1, 2, true, false],
+            [2, null, true, false],
+            [2, null, false, true],
+            [2, null, false, false]
+          ]
+        )
+        const { enablement, cursor } = yield* workflows.enablementAnswer(enabled.id)
+        assert.deepStrictEqual(enablement, seen.at(-1))
+        const { position } = yield* workflows.enablements({})
+        assert.strictEqual(position.cursor, cursor)
+        const firstAfter = (after?: WorkflowFeedPosition) =>
+          workflows.updates(after).pipe(Stream.runHead, Effect.map(Option.getOrUndefined))
+        assert.deepStrictEqual(yield* firstAfter(position), {
+          cursor,
+          change: { type: "caught_up" }
+        })
+        // A position in another database's feed says nothing about this one.
+        assert.deepStrictEqual(yield* firstAfter({ storeId: "another", cursor: 1 }), {
+          cursor,
+          change: { type: "reset" }
+        })
+
         const enabledAgain = yield* workflows.enable({ ...fields, idempotencyKey: "enable again" })
         assert.notStrictEqual(enabledAgain.id, enabled.id)
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
@@ -850,7 +870,7 @@ it.live(
           yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
           "own_write"
         )
-        assert.strictEqual((yield* workflows.list(0)).length, 2)
+        assert.strictEqual((yield* workflows.list()).runs.length, 2)
         first.emit(ended)
       }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -887,8 +907,11 @@ it.live(
           author: { type: "person", name: "Engineer" }
         })
         assert.strictEqual(yield* Queue.take(fixture.reports), "delivered")
-        const initial = Option.getOrUndefined(yield* workflows.updates(0).pipe(Stream.runHead))
-        const change = initial?.change
+        const initial = yield* workflows.updates().pipe(
+          Stream.filter(({ change }) => change.type === "run"),
+          Stream.runHead
+        )
+        const change = Option.getOrUndefined(initial)?.change
         assert.strictEqual(change?.type, "run")
         if (change?.type !== "run") return
         const { run } = yield* workflows.read(change.run.runId)
@@ -996,9 +1019,9 @@ for (const kind of ["claude", "codex"] as const) {
 
           // Clients are shown the run with the start of it.
           const shown = comment.body.slice(0, 2047) + "…"
-          const [listed] = yield* workflows.list(0)
-          const { run } = yield* workflows.read(listed!.value.runId)
-          for (const { trigger } of [listed!.value, run])
+          const [listed] = (yield* workflows.list()).runs
+          const { run } = yield* workflows.read(listed!.run.runId)
+          for (const { trigger } of [listed!.run, run])
             assert.deepStrictEqual<unknown>(trigger, {
               type: "event",
               event: { ...comment, body: shown }
@@ -1109,8 +1132,8 @@ it.live("does not start the same workflow from its posted comment or its state c
         body: "Please close this."
       })
       assert.strictEqual(yield* Queue.take(events.reports), "delivered")
-      const [started] = yield* workflows.list(0)
-      yield* waitForRun(workflows, started!.value.runId).pipe(Effect.timeout("8 seconds"))
+      const [started] = (yield* workflows.list()).runs
+      yield* waitForRun(workflows, started!.run.runId).pipe(Effect.timeout("8 seconds"))
       assert.deepStrictEqual(
         recorded.map(({ action }) => action.type),
         ["commented", "closed"]
@@ -1134,7 +1157,7 @@ it.live("does not start the same workflow from its posted comment or its state c
       })
       assert.strictEqual(yield* Queue.take(events.reports), "own_write")
       assert.strictEqual(yield* Queue.take(events.reports), "own_write")
-      assert.lengthOf(yield* workflows.list(0), 1)
+      assert.lengthOf((yield* workflows.list()).runs, 1)
     }).pipe(Effect.provide(at(dir, events.coordinator, "claude", forge.layer)), Effect.scoped)
   }).pipe(Effect.provide(NodeServices.layer))
 )

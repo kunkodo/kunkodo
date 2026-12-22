@@ -96,15 +96,16 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
       `
       const first = yield* client.ListWorkflowEnablements({})
       assert.strictEqual(first.enablements.length, 100)
-      const rest = yield* client.ListWorkflowEnablements({ afterCursor: first.cursor })
+      const rest = yield* client.ListWorkflowEnablements({ after: first.next! })
       assert.strictEqual(rest.enablements.length, 1)
+      assert.isNull(rest.next)
       const history = yield* client.ListWorkflowEnablements({
-        afterCursor: rest.cursor,
+        after: first.next!,
         includeDisabled: true
       })
       assert.deepStrictEqual(
         history.enablements.map(({ enabled }) => enabled),
-        [false]
+        [true, false]
       )
     })
   )

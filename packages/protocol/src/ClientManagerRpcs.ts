@@ -66,8 +66,12 @@ import {
   ChooseWorkflowVersionInput,
   EnableWorkflowInput,
   WorkflowEnablement,
+  WorkflowEnablementPage,
+  WorkflowFeedPosition,
   WorkflowRequestError,
   WorkflowRun,
+  WorkflowRunPage,
+  WorkflowRunPageCursor,
   WorkflowRunUpdate,
   WorkflowStepRun
 } from "./WorkflowRun.ts"
@@ -320,41 +324,44 @@ const SessionRpcs = RpcGroup.make(
 )
 
 const WorkflowError = Schema.Union([WorkflowRequestError, StoreError])
+// What the engineer does with a workflow answers with the row as it is and the
+// feed's cursor when it was read: once `WorkflowRunUpdates` has passed that
+// cursor, a client has the row at least as new (workflows 0019).
+const EnablementAnswer = Schema.Struct({ enablement: WorkflowEnablement, cursor: Schema.Natural })
+const RunAnswer = Schema.Struct({ run: WorkflowRun, cursor: Schema.Natural })
 const WorkflowRpcs = RpcGroup.make(
   Rpc.make("EnableWorkflow", {
     payload: EnableWorkflowInput,
-    success: WorkflowEnablement,
+    success: EnablementAnswer,
     error: WorkflowError
   }),
   Rpc.make("DisableWorkflow", {
     payload: { enablementId: EnablementId },
-    success: WorkflowEnablement,
+    success: EnablementAnswer,
     error: WorkflowError
   }),
   Rpc.make("ChooseWorkflowVersion", {
     payload: ChooseWorkflowVersionInput,
-    success: WorkflowEnablement,
+    success: EnablementAnswer,
     error: WorkflowError
   }),
+  // In pages: `after` is the `next` of the page before.
   Rpc.make("ListWorkflowEnablements", {
     payload: {
-      afterCursor: Schema.optionalKey(Schema.Natural),
+      after: Schema.optionalKey(Schema.Natural),
       includeDisabled: Schema.optionalKey(Schema.Boolean)
     },
-    success: Schema.Struct({
-      enablements: Schema.Array(WorkflowEnablement),
-      cursor: Schema.Natural
-    }),
+    success: WorkflowEnablementPage,
     error: StoreError
   }),
   Rpc.make("StartWorkflowRun", {
     payload: { enablementId: EnablementId, idempotencyKey: IdempotencyKey },
-    success: WorkflowRun,
+    success: RunAnswer,
     error: WorkflowError
   }),
   Rpc.make("CancelWorkflowRun", {
     payload: { runId: WorkflowRunId },
-    success: WorkflowRun,
+    success: RunAnswer,
     error: WorkflowError
   }),
   Rpc.make("SetForgeWriteToken", {
@@ -379,15 +386,19 @@ const WorkflowRpcs = RpcGroup.make(
     }),
     error: WorkflowError
   }),
+  // Every run with its steps, newest first, in bounded pages: `after` is the
+  // `next` of the page before. A client that follows the feed from the first
+  // page's position misses nothing that changed while it read the others.
   Rpc.make("ListWorkflowRuns", {
-    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
-    success: Schema.Struct({
-      runs: Schema.Array(Schema.Struct({ cursor: Schema.Natural, value: WorkflowRun }))
-    }),
+    payload: { after: Schema.optionalKey(WorkflowRunPageCursor) },
+    success: WorkflowRunPage,
     error: StoreError
   }),
+  // What changed after a position, `caught_up`, then each change as it is made.
+  // The Agent Manager keeps the latest changes only: from a position it cannot
+  // go on from it sends `reset`. Without one it starts at the first change.
   Rpc.make("WorkflowRunUpdates", {
-    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
+    payload: { after: Schema.optionalKey(WorkflowFeedPosition) },
     stream: true,
     success: WorkflowRunUpdate,
     error: StoreError

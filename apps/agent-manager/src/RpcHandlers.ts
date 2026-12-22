@@ -61,20 +61,28 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       SetAgentDefaultMode: ({ agent, mode }) => manager.setAgentDefaultMode(agent, mode),
       GetCheckerSettings: () => checker.settings,
       SetCheckerSettings: (change) => checker.setSettings(change),
-      EnableWorkflow: workflows.enable,
-      DisableWorkflow: ({ enablementId }) => workflows.disable(enablementId),
-      ChooseWorkflowVersion: workflows.chooseVersion,
+      EnableWorkflow: (input) =>
+        Effect.flatMap(workflows.enable(input), ({ id }) => workflows.enablementAnswer(id)),
+      DisableWorkflow: ({ enablementId }) =>
+        Effect.andThen(workflows.disable(enablementId), workflows.enablementAnswer(enablementId)),
+      ChooseWorkflowVersion: (input) =>
+        Effect.andThen(
+          workflows.chooseVersion(input),
+          workflows.enablementAnswer(input.enablementId)
+        ),
       ListWorkflowEnablements: (input) => workflows.enablements(input),
       StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
-        workflows.manualStart(enablementId, idempotencyKey),
-      CancelWorkflowRun: ({ runId }) => workflows.cancel(runId),
+        Effect.flatMap(workflows.manualStart(enablementId, idempotencyKey), ({ runId }) =>
+          workflows.answer(runId)
+        ),
+      CancelWorkflowRun: ({ runId }) =>
+        Effect.andThen(workflows.cancel(runId), workflows.answer(runId)),
       SetForgeWriteToken: (input) => writeTokens.set(input),
       RemoveForgeWriteToken: (key) => Effect.as(writeTokens.remove(key), {}),
       ListForgeWriteTokens: () => Effect.map(writeTokens.list, (accounts) => ({ accounts })),
       GetWorkflowRun: ({ runId, afterStepCursor }) => workflows.read(runId, afterStepCursor),
-      ListWorkflowRuns: ({ afterCursor = 0 }) =>
-        Effect.map(workflows.list(afterCursor), (runs) => ({ runs })),
-      WorkflowRunUpdates: ({ afterCursor = 0 }) => workflows.updates(afterCursor),
+      ListWorkflowRuns: ({ after }) => workflows.list(after),
+      WorkflowRunUpdates: ({ after }) => workflows.updates(after),
       CreateSession: (options) => manager.create(options),
       ListSessions: (options) => manager.list(options),
       GetSession: ({ sessionId }) => manager.get(sessionId),

@@ -13,7 +13,7 @@ import {
   subscriberSession,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Fiber, Layer, Redacted, type Scope, Stream } from "effect"
+import { Effect, Fiber, Layer, Option, Redacted, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -663,18 +663,20 @@ e2e("lets the fake Codex save a workflow in the library through MCP and read it 
     })
     const [project] = yield* client.ListProjects({})
     assert(project !== undefined)
-    const enabled = yield* client.EnableWorkflow({
+    const { enablement } = yield* client.EnableWorkflow({
       workflowId: workflow.id,
       version: 3,
       projectId: project.id,
       workstreamId: workstream.id,
       idempotencyKey: "enable"
     })
-    const { runId } = yield* client.StartWorkflowRun({
-      enablementId: enabled.id,
+    const {
+      run: { runId }
+    } = yield* client.StartWorkflowRun({
+      enablementId: enablement.id,
       idempotencyKey: "start"
     })
-    yield* client.WorkflowRunUpdates({ afterCursor: 0 }).pipe(
+    yield* client.WorkflowRunUpdates({}).pipe(
       Stream.filter(({ change }) => change.type === "run_status" && change.status.endedAt !== null),
       Stream.take(1),
       Stream.runDrain
@@ -685,6 +687,21 @@ e2e("lets the fake Codex save a workflow in the library through MCP and read it 
       ran.map(({ result }) => result),
       [{ ended: "completed", decisions: [], lastMessage: "done" }]
     )
+    // A client reads the same in one call, and each action's receipt is a
+    // cursor of the feed it follows from there.
+    const { runs, position, next: more } = yield* client.ListWorkflowRuns({})
+    assert.deepStrictEqual(runs, [{ run, steps: ran }])
+    assert.isNull(more)
+    const disabled = yield* client.DisableWorkflow({ enablementId: enablement.id })
+    assert.isAbove(disabled.cursor, position.cursor)
+    const heard = yield* client.WorkflowRunUpdates({ after: position }).pipe(
+      Stream.filter((update) => update.cursor >= disabled.cursor),
+      Stream.runHead
+    )
+    assert.deepStrictEqual(Option.getOrUndefined(heard)?.change, {
+      type: "enablement",
+      enablement: disabled.enablement
+    })
   })
 )
 

@@ -126,20 +126,11 @@ export const WorkflowRunStatusWrite = Schema.Struct({
 })
 export const WorkflowRunStatus = Schema.Struct({ ...statusFields, state: WorkflowRun.fields.state })
 
-export const WorkflowRunChange = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("run"), run: WorkflowRun }),
-  Schema.Struct({ type: Schema.Literal("step"), step: WorkflowStepRun }),
-  Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatus }),
-  Schema.Struct({ type: Schema.Literal("reset") }),
-  unknownType(["run", "step", "run_status", "reset"])
-])
-export type WorkflowRunChange = typeof WorkflowRunChange.Type
-export const WorkflowRunUpdate = Schema.Struct({
-  cursor: Schema.Natural,
-  change: WorkflowRunChange
-})
-export type WorkflowRunUpdate = typeof WorkflowRunUpdate.Type
-
+/**
+ * A workflow the engineer enabled for a workstream. A newer version on offer is
+ * not in it: a client compares `version` and `declinedVersion` with the
+ * library's latest (workflows 0019).
+ */
 export const WorkflowEnablement = Schema.Struct({
   id: EnablementId,
   workflowId: WorkflowId,
@@ -150,10 +141,72 @@ export const WorkflowEnablement = Schema.Struct({
   enabled: Schema.Boolean,
   syncing: Schema.Boolean,
   syncError: Schema.optionalKey(Schema.String),
-  offeredVersion: Schema.optionalKey(WorkflowVersionNumber),
   declinedVersion: Schema.NullOr(WorkflowVersionNumber)
 })
 export type WorkflowEnablement = typeof WorkflowEnablement.Type
+
+export const WorkflowRunChange = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("run"), run: WorkflowRun }),
+  Schema.Struct({ type: Schema.Literal("step"), step: WorkflowStepRun }),
+  Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatus }),
+  // The enablement as it is now: enabled, its version chosen, disabled, or its
+  // subscription settled with the Coordinator.
+  Schema.Struct({ type: Schema.Literal("enablement"), enablement: WorkflowEnablement }),
+  // Sent once: the client has been sent everything as it was when the stream
+  // began, up to this cursor, and what follows is live.
+  Schema.Struct({ type: Schema.Literal("caught_up") }),
+  // The feed cannot go on from the client's position. Read the pages of
+  // `ListWorkflowRuns` and `ListWorkflowEnablements`, then follow from the first
+  // page's position.
+  Schema.Struct({ type: Schema.Literal("reset") }),
+  unknownType(["run", "step", "run_status", "enablement", "caught_up", "reset"])
+])
+export type WorkflowRunChange = typeof WorkflowRunChange.Type
+/**
+ * One change to this Agent Manager's workflows: its runs, their steps and what is
+ * enabled. Cursors have no gaps. `caught_up` and `reset` are no change, and
+ * carry the cursor the feed is at.
+ */
+export const WorkflowRunUpdate = Schema.Struct({
+  cursor: Schema.Natural,
+  change: WorkflowRunChange
+})
+export type WorkflowRunUpdate = typeof WorkflowRunUpdate.Type
+
+/**
+ * A position in one Agent Manager's feed of workflow changes. The store id names
+ * the database the cursor counts in: one from another, as after the data
+ * directory was replaced, gets a `reset`.
+ */
+export const WorkflowFeedPosition = Schema.Struct({
+  storeId: Schema.NonEmptyString,
+  cursor: Schema.Natural
+})
+export type WorkflowFeedPosition = typeof WorkflowFeedPosition.Type
+
+/** Where a page of runs ended: at a run, and the last step sent of it. */
+export const WorkflowRunPageCursor = Schema.Struct({ run: Schema.Natural, step: Schema.Natural })
+export type WorkflowRunPageCursor = typeof WorkflowRunPageCursor.Type
+
+/**
+ * Runs, newest first, each with its steps in the order they started. A page is
+ * bounded, so a run with many steps goes on in the next one: the same run again,
+ * with the steps that follow. `position` is where the feed was when the page was
+ * read.
+ */
+export const WorkflowRunPage = Schema.Struct({
+  runs: Schema.Array(Schema.Struct({ run: WorkflowRun, steps: Schema.Array(WorkflowStepRun) })),
+  position: WorkflowFeedPosition,
+  next: Schema.NullOr(WorkflowRunPageCursor)
+})
+export type WorkflowRunPage = typeof WorkflowRunPage.Type
+
+export const WorkflowEnablementPage = Schema.Struct({
+  enablements: Schema.Array(WorkflowEnablement),
+  position: WorkflowFeedPosition,
+  next: Schema.NullOr(Schema.Natural)
+})
+export type WorkflowEnablementPage = typeof WorkflowEnablementPage.Type
 
 export class WorkflowRequestError extends Schema.TaggedError<
   WorkflowRequestError,

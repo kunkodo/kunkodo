@@ -382,7 +382,9 @@ its client (client decision 0002). Settings come from `Config`
   piece of pending work, and `WorkflowSignals` only wakes who does it.
   - `WorkflowEnablements`: what the engineer enabled, with the definition
     pinned, and its subscription at the Coordinator, one change at a time, each
-    retried under its own key.
+    retried under its own key. `save` puts every change in the clients' feed, in
+    the same transaction. A client works out itself whether a newer version is
+    on offer (workflows 0019).
   - `WorkflowManager`: starts runs and cancels them. A run is reserved in
     `workflow_runs` first and then handed to the engine under an id made from
     its trigger, so a trigger starts one run. It reads the workflows' events
@@ -391,8 +393,9 @@ its client (client decision 0002). Settings come from `Config`
     (`SessionLog.ts`).
   - `WorkflowStore`: the runs and steps that clients see, written by the steps,
     and their feed. A run keeps the whole of what started it; clients get
-    `shownRun`, with its texts cut. Never read the engine's `kunkodo_workflow_*`
-    tables, and never delete from them.
+    `shownRun`, with its texts cut. `list` pages the runs with their steps for a
+    client that cannot go on from its position in the feed. Never read the
+    engine's `kunkodo_workflow_*` tables, and never delete from them.
   - `WorkflowAgentSteps`: an agent step's session and prompt, keyed by the step
     and its iteration so that a replay sends nothing twice, and its result, from
     the turn of that very prompt. The first prompt of a session that a run makes

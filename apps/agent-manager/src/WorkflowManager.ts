@@ -6,10 +6,13 @@ import {
   type EventEnvelope,
   type IdempotencyKey,
   type WorkflowDeliveryOutcome,
+  type WorkflowFeedPosition,
   WorkflowRunContext,
   type WorkflowTriggerInput,
   WorkflowRequestError,
   WorkflowRunId,
+  type WorkflowRunPage,
+  type WorkflowRunPageCursor,
   StoreError
 } from "@kunkodo/protocol"
 import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "@kunkodo/workflow"
@@ -33,6 +36,7 @@ const make = Effect.gen(function* () {
   const coordinator = yield* CoordinatorConnection
   const origins = yield* WorkflowEventOrigin
   const signals = yield* WorkflowSignals
+  const storeId = enablements.managerId
 
   const submit = Effect.fn("WorkflowManager.submit")(function* (id: WorkflowRunId) {
     const row = yield* store.byId(id)
@@ -277,12 +281,19 @@ const make = Effect.gen(function* () {
     manualStart,
     cancel,
     read: store.read,
-    list: store.list,
-    updates: store.updates,
+    answer: store.answer,
+    list: (after?: WorkflowRunPageCursor) =>
+      Effect.map(store.list(after ?? null), ({ cursor, ...page }): WorkflowRunPage => ({
+        ...page,
+        position: { storeId, cursor }
+      })),
+    updates: (after?: WorkflowFeedPosition) =>
+      store.updates(after === undefined ? 0 : after.storeId === storeId ? after.cursor : null),
     enable: enablements.enable,
     disable: enablements.disable,
     chooseVersion: enablements.chooseVersion,
-    enablements: enablements.list
+    enablements: enablements.list,
+    enablementAnswer: enablements.answer
   }
 })
 

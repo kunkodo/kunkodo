@@ -12,13 +12,14 @@ import {
   WorkflowRequestError,
   WorkflowVersionNumber
 } from "@kunkodo/protocol"
-import { Context, Effect, Exit, Layer, Option, Schema, Semaphore } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { storeFailures } from "./StoreFailure.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
 
 const EnablementJson = Schema.fromJsonString(WorkflowEnablement)
 const DefinitionJson = Schema.fromJsonString(WorkflowDefinitionInput)
@@ -34,6 +35,8 @@ const Row = Schema.Struct({
 })
 export type EnablementRow = typeof Row.Type
 
+const pageRows = 100
+
 const problem = (message: string) => new WorkflowRequestError({ message })
 
 const make = Effect.gen(function* () {
@@ -45,6 +48,7 @@ const make = Effect.gen(function* () {
   const managerId = ManagerId.make(yield* sessions.storeId)
   const lock = yield* Semaphore.make(1)
   const signals = yield* WorkflowSignals
+  const feed = yield* WorkflowStore
 
   const find = SqlSchema.findOneOption({
     Request: EnablementId,
@@ -83,7 +87,7 @@ const make = Effect.gen(function* () {
     Effect.catchTag("SqlError", storeFailures("WorkflowEnablements.advance").SqlError)
   )
 
-  const save = SqlSchema.void({
+  const write = SqlSchema.void({
     Request: Row,
     execute: ({
       value,
@@ -101,6 +105,12 @@ const make = Effect.gen(function* () {
         revision = excluded.revision, operation = excluded.operation, followed = excluded.followed, retiring = excluded.retiring
     `
   })
+  // Every change of an enablement is in the clients' feed, with the change.
+  const save = Effect.fn("WorkflowEnablements.save")(function* (row: EnablementRow) {
+    yield* write(row)
+    yield* feed.publishEnablement(row.value)
+    yield* feed.wake
+  }, sql.withTransaction)
   const versionOf = Effect.fn("WorkflowEnablements.versionOf")(
     function* (workflowId: WorkflowId, version: number) {
       const result = yield* coordinator.manager((client) =>
@@ -375,53 +385,42 @@ const make = Effect.gen(function* () {
   )
 
   const listPage = SqlSchema.findAll({
-    Request: Schema.Struct({ afterCursor: Schema.Natural, includeDisabled: Schema.Boolean }),
+    Request: Schema.Struct({ after: Schema.Natural, includeDisabled: Schema.Boolean }),
     Result: Schema.Struct({ cursor: Schema.Natural, value: EnablementJson }),
-    execute: ({ afterCursor, includeDisabled }) => sql`
+    execute: ({ after, includeDisabled }) => sql`
       SELECT rowid AS cursor, value FROM workflow_enablements
-      WHERE rowid > ${afterCursor} AND
+      WHERE rowid > ${after} AND
         (${includeDisabled ? 1 : 0} = 1 OR json_extract(value, '$.enabled') = 1)
-      ORDER BY rowid LIMIT 100
+      ORDER BY rowid LIMIT ${pageRows}
     `
   })
-  const getLibrary = yield* Effect.cachedWithTTL(
-    coordinator
-      .manager((client) => client.ListWorkflows({}))
-      .pipe(
-        Effect.map(
-          ({ workflows }) => new Map(workflows.map(({ id, latestVersion }) => [id, latestVersion]))
-        ),
-        Effect.catchDefect(() =>
-          Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
-        )
-      ),
-    (exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0)
-  )
   const list = Effect.fn("WorkflowEnablements.list")(
     function* ({
-      afterCursor = 0,
+      after = 0,
       includeDisabled = false
     }: {
-      afterCursor?: number
+      after?: number
       includeDisabled?: boolean
     }) {
-      const rows = yield* listPage({ afterCursor, includeDisabled })
-      const newest = rows.some(({ value }) => value.enabled)
-        ? yield* getLibrary.pipe(Effect.orElseSucceed(() => new Map<WorkflowId, number>()))
-        : new Map<WorkflowId, number>()
+      const rows = yield* listPage({ after, includeDisabled })
       return {
-        cursor: rows.at(-1)?.cursor ?? afterCursor,
-        enablements: rows.map(({ value }) => {
-          const version = newest.get(value.workflowId)
-          return value.enabled &&
-            version !== undefined &&
-            version > Math.max(value.version, value.declinedVersion ?? 0)
-            ? { ...value, offeredVersion: version }
-            : value
-        })
+        enablements: rows.map(({ value }) => value),
+        position: { storeId: managerId, cursor: yield* feed.headCursor },
+        next: rows.length === pageRows ? rows.at(-1)!.cursor : null
       }
     },
+    sql.withTransaction,
     Effect.catchTags(storeFailures("WorkflowEnablements.list"))
+  )
+
+  /** An enablement as a client is answered: with the feed's cursor when it was read. */
+  const answer = Effect.fn("WorkflowEnablements.answer")(
+    function* (id: EnablementId) {
+      const { value } = yield* get(id)
+      return { enablement: value, cursor: yield* feed.headCursor }
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowEnablements.answer"))
   )
 
   return {
@@ -436,7 +435,8 @@ const make = Effect.gen(function* () {
     find: (id: EnablementId) =>
       find(id).pipe(Effect.catchTags(storeFailures("WorkflowEnablements.find"))),
     cursor: readCursor().pipe(Effect.catchTags(storeFailures("WorkflowEnablements.cursor"))),
-    list
+    list,
+    answer
   }
 })
 

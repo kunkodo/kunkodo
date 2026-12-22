@@ -1,5 +1,8 @@
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
+  WorkflowEnablement,
+  type WorkflowRunPage,
+  WorkflowRunPageCursor,
   WorkflowRunUpdate,
   WorkflowRunChange,
   WorkflowRunWrite,
@@ -27,7 +30,8 @@ const ChangeWriteJson = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({ type: Schema.Literal("run"), run: WorkflowRunWrite }),
     Schema.Struct({ type: Schema.Literal("step"), step: WorkflowStepRunWrite }),
-    Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatusWrite })
+    Schema.Struct({ type: Schema.Literal("run_status"), status: WorkflowRunStatusWrite }),
+    Schema.Struct({ type: Schema.Literal("enablement"), enablement: WorkflowEnablement })
   ])
 )
 const RunRow = Schema.Struct({
@@ -48,6 +52,12 @@ const WaitJson = Schema.fromJsonString(WorkflowWait)
 const StepRow = Schema.Struct({ value: StepJson, wait: Schema.NullOr(WaitJson) })
 // What clients are shown of a run is bounded: a feed page has 100 of them.
 const maxShownText = 2048
+const pageRows = 100
+/**
+ * The most characters of JSON in one page of runs, well past a run's or a
+ * step's own bound, so that every page holds at least one of each it has.
+ */
+const maxRunPage = 1_000_000
 const shorten = (value: unknown): unknown => {
   if (typeof value === "string")
     return (
@@ -82,10 +92,10 @@ const make = Effect.gen(function* () {
   })
   const readSteps = SqlSchema.findAll({
     Request: Schema.Struct({ runId: WorkflowRunId, afterCursor: Schema.Natural }),
-    Result: Schema.Struct({ cursor: Schema.Natural, value: StepJson }),
+    Result: Schema.Struct({ cursor: Schema.Natural, size: Schema.Natural, value: StepJson }),
     execute: ({ runId, afterCursor }) => sql`
-      SELECT rowid AS cursor, value FROM workflow_steps
-      WHERE run_id = ${runId} AND rowid > ${afterCursor} ORDER BY rowid LIMIT 100
+      SELECT rowid AS cursor, length(value) AS size, value FROM workflow_steps
+      WHERE run_id = ${runId} AND rowid > ${afterCursor} ORDER BY rowid LIMIT ${pageRows}
     `
   })
   const readStep = SqlSchema.findOneOption({
@@ -110,7 +120,7 @@ const make = Effect.gen(function* () {
     Request: Schema.Natural,
     Result: Schema.Struct({ ...WorkflowRunUpdate.fields, change: ChangeJson }),
     execute: (after) => sql`SELECT cursor, change FROM workflow_run_updates
-      WHERE cursor > ${after} ORDER BY cursor LIMIT 100`
+      WHERE cursor > ${after} ORDER BY cursor LIMIT ${pageRows}`
   })
   const feedRange = SqlSchema.findOne({
     Request: Schema.Void,
@@ -118,6 +128,10 @@ const make = Effect.gen(function* () {
     execute: () => sql`SELECT COALESCE(MIN(cursor), 0) AS first,
       COALESCE(MAX(cursor), 0) AS last FROM workflow_run_updates`
   })
+  const headCursor = feedRange().pipe(
+    Effect.map(({ last }) => last),
+    Effect.catchTag("NoSuchElementError", Effect.die)
+  )
   const nextPage = (cursor: number) =>
     sql
       .withTransaction(
@@ -130,11 +144,12 @@ const make = Effect.gen(function* () {
         })
       )
       .pipe(Effect.catchTag("NoSuchElementError", Effect.die))
-  const list = SqlSchema.findAll({
-    Request: Schema.Natural,
+  const runPage = SqlSchema.findAll({
+    Request: Schema.NullOr(WorkflowRunPageCursor),
     Result: Schema.Struct({ cursor: Schema.Natural, value: RunJson }),
     execute: (after) => sql`SELECT rowid AS cursor, value FROM workflow_runs
-      WHERE rowid > ${after} ORDER BY rowid LIMIT 100`
+      WHERE ${after?.run ?? null} IS NULL OR rowid <= ${after?.run ?? null}
+      ORDER BY rowid DESC LIMIT ${pageRows}`
   })
   const subscribers = new Set<Latch.Latch>()
   const wake = Effect.suspend(() =>
@@ -358,22 +373,71 @@ const make = Effect.gen(function* () {
     Effect.catchTags(storeFailures("WorkflowStore.read"))
   )
 
-  const updates = (after: number): Stream.Stream<WorkflowRunUpdate, StoreError> =>
+  /** The runs before `after`, newest first, with their steps, as far as one page goes. */
+  const list = Effect.fn("WorkflowStore.list")(
+    function* (after: WorkflowRunPageCursor | null) {
+      const cursor = yield* headCursor
+      const rows = yield* runPage(after)
+      const runs: Array<WorkflowRunPage["runs"][number]> = []
+      let left = maxRunPage
+      for (const row of rows) {
+        const run = shownRun(row.value)
+        let step = row.cursor === after?.run ? after.step : 0
+        left -= JSON.stringify(run).length
+        if (left < 0 && runs.length > 0) return { runs, cursor, next: { run: row.cursor, step } }
+        const steps: Array<WorkflowStepRunWrite> = []
+        runs.push({ run, steps })
+        while (true) {
+          const found = yield* readSteps({ runId: row.value.runId, afterCursor: step })
+          for (const { cursor: at, size, value } of found) {
+            left -= size
+            if (left < 0) return { runs, cursor, next: { run: row.cursor, step } }
+            steps.push(value)
+            step = at
+          }
+          if (found.length < pageRows) break
+        }
+      }
+      const last = rows.length === pageRows ? rows.at(-1) : undefined
+      return { runs, cursor, next: last === undefined ? null : { run: last.cursor - 1, step: 0 } }
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowStore.list"))
+  )
+
+  /** A run as a client is answered: with the feed's cursor when it was read. */
+  const answer = Effect.fn("WorkflowStore.answer")(
+    function* (runId: WorkflowRunId) {
+      const { value } = yield* byId(runId)
+      return { run: shownRun(value), cursor: yield* headCursor }
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowStore.answer"))
+  )
+
+  /** Every change after a cursor, or from the first one kept. `null` is a cursor of another store. */
+  const updates = (after: number | null): Stream.Stream<WorkflowRunUpdate, StoreError> =>
     Stream.unwrap(
       Effect.gen(function* () {
         const latch = yield* Effect.acquireRelease(
           Effect.tap(Latch.make(), (news) => Effect.sync(() => subscribers.add(news))),
           (news) => Effect.sync(() => subscribers.delete(news))
         )
+        let caughtUp = false
         return Stream.paginate(
-          after,
+          // No cursor of this store's is ahead of its feed.
+          after ?? Number.MAX_SAFE_INTEGER,
           Effect.fn("WorkflowStore.updates")(
             function* (cursor) {
               while (true) {
                 yield* latch.close
-                const rows = yield* nextPage(cursor)
-                const last = rows.at(-1)
-                if (last !== undefined) return [rows, Option.some(last.cursor)] as const
+                const rows: Array<WorkflowRunUpdate> = [...(yield* nextPage(cursor))]
+                const last = rows.at(-1)?.cursor ?? cursor
+                if (!caughtUp && rows.length < pageRows) {
+                  caughtUp = true
+                  rows.push({ cursor: last, change: { type: "caught_up" } })
+                }
+                if (rows.length > 0) return [rows, Option.some(last)] as const
                 yield* latch.await
               }
             },
@@ -398,11 +462,12 @@ const make = Effect.gen(function* () {
     updates,
     pending: pending().pipe(Effect.catchTags(storeFailures("WorkflowStore.pending"))),
     waiting: waiting().pipe(Effect.catchTags(storeFailures("WorkflowStore.waiting"))),
-    list: (cursor: number) =>
-      list(cursor).pipe(
-        Effect.map((rows) => rows.map((row) => ({ ...row, value: shownRun(row.value) }))),
-        Effect.catchTags(storeFailures("WorkflowStore.list"))
-      ),
+    list,
+    answer,
+    headCursor,
+    /** In the transaction that changes it: `wake` the feed's readers with it. */
+    publishEnablement: (enablement: WorkflowEnablement) =>
+      publish({ type: "enablement", enablement }),
     wake,
     setWriteState,
     projection: RunProjection.of({ startStep, endStep, endRun })
