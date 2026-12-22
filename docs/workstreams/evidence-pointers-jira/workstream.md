@@ -48,7 +48,7 @@ Settled at the start, and approved in 0006:
   agents; written by the Agent Manager; the item followed by the session: 0004.
 - **Jira.** Cloud, read only: a scoped API token and email per site through
   Atlassian's gateway; `*.atlassian.net` and added sites recognised; one JQL
-  poll per site; trust by account id and Edit Issues: 0005.
+  poll per site; trust by account id and Edit Issues: 0005, superseded by 0014.
 
 Recorded as the epic goes, for the operator's review at the end:
 
@@ -96,6 +96,14 @@ Recorded as the epic goes, for the operator's review at the end:
   minutes; status changes by name through `forge_state_changed`; the response
   cache dropping items no longer polled; Atlassian MCP pointers at atlassian.net
   only: 0013.
+
+Settled with the operator during the epic:
+
+- **Jira, restated.** 0005 as it was, with an outside author vouched for when
+  Jira says they can be assigned issues in the project, a check an ordinary
+  token can make, instead of the Edit Issues search, which needs admin rights.
+  The operator: "An agent should not need admin rights to complete its basic
+  functionality." Supersedes 0005; for review at the end: 0014.
 
 ## Steps
 
