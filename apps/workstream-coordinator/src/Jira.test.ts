@@ -18,7 +18,7 @@ import { EventStore } from "./EventStore.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens, forgeTokensFile } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
-import { documentText, maxNarrowing, searchBatch } from "./Jira.ts"
+import { documentText, maxAlone, searchBatch } from "./Jira.ts"
 import { JiraSites } from "./JiraSites.ts"
 import {
   credentials,
@@ -133,6 +133,25 @@ const roundEnded = Effect.fnUntraced(function* (h: Harness, of: IntegrationKey =
 
 const nextRound = (h: Harness, of: IntegrationKey = cloud, by: Duration.Input = interval) =>
   TestClock.adjust(by).pipe(Effect.andThen(roundEnded(h, of)))
+
+/**
+ * Moves the clock on an interval at a time until the poller ends another
+ * round: after a failing round it waits longer.
+ */
+const anotherRound = Effect.fnUntraced(function* (h: Harness, of: IntegrationKey = cloud) {
+  const before = (yield* integrationOf(h, of))?.lastPolledAt
+  for (let step = 0; step < 128; step++) {
+    yield* TestClock.adjust(interval)
+    const now = yield* Clock.currentTimeMillis
+    for (let turn = 0; turn < 1000; turn++) {
+      const found = yield* integrationOf(h, of)
+      if (found !== undefined && found.lastPolledAt !== before && found.lastPolledAt === now)
+        return found
+      yield* Effect.yieldNow
+    }
+  }
+  return assert.fail("No other round ended")
+})
 
 const headOf = (h: Harness) => Effect.map(h.log.readPage({ limit: 1 }), (page) => page.headCursor)
 
@@ -312,7 +331,7 @@ describe("Jira", () => {
             comments: [{ id: "100", author: visitor, text: "Looks good", createdAt: now + 30_000 }]
           })
         )
-        h.jira.editors.add(`OPS ${lead.accountId}`)
+        h.jira.assignable.add(`OPS ${lead.accountId}`)
         yield* nextRound(h)
         assert.deepStrictEqual(searches(h.jira, from), [
           '(key in ("OPS-1", "OPS-2") AND updated >= "-2m")'
@@ -378,13 +397,13 @@ describe("Jira", () => {
     )
 
     it.effect(
-      "vouches only for a person who may edit issues; never an app, a customer or no one",
+      "vouches only for a person who can be assigned issues; never an app, a customer or no one",
       () =>
         Effect.gen(function* () {
           const h = yield* harness()
-          h.jira.editors.add(`OPS ${lead.accountId}`)
-          // An app's account may edit issues too: it is still unvouched.
-          h.jira.editors.add(`OPS ${app.accountId}`)
+          h.jira.assignable.add(`OPS ${lead.accountId}`)
+          // An app's account may be assignable too: it is still unvouched.
+          h.jira.assignable.add(`OPS ${app.accountId}`)
           yield* following(h, browse(site, "OPS-4"))
           h.jira.setIssue(issue("OPS-4"))
           yield* setToken(h)
@@ -424,17 +443,17 @@ describe("Jira", () => {
           ])
           // Asked once a round for each person: never for the engineer, an app or a customer.
           const asked = h.jira.asked
-            .filter(({ url }) => url.includes("/permission/search"))
+            .filter(({ url }) => url.includes("/assignable/search"))
             .map(({ url }) => new URL(url).searchParams.get("accountId"))
           assert.deepStrictEqual(asked, [lead.accountId, visitor.accountId])
         })
     )
 
-    it.effect("affirms nothing when the token may not search permissions", () =>
+    it.effect("affirms nothing when Jira refuses the assignable check", () =>
       Effect.gen(function* () {
         const h = yield* harness()
-        h.jira.state.permissionForbidden = true
-        h.jira.editors.add(`OPS ${lead.accountId}`)
+        h.jira.state.assignableRefused = true
+        h.jira.assignable.add(`OPS ${lead.accountId}`)
         yield* following(h, browse(site, "OPS-5"))
         h.jira.setIssue(issue("OPS-5"))
         yield* setToken(h)
@@ -454,19 +473,21 @@ describe("Jira", () => {
       })
     )
 
-    it.effect("asks again of each issue alone when Jira cannot find one, and reads the rest", () =>
+    it.effect("reads each issue of a batch Jira refuses alone, the next round", () =>
       Effect.gen(function* () {
         const h = yield* harness()
         h.jira.setIssue(issue("OPS-6"))
         yield* following(h, browse(site, "OPS-6"), browse(site, "GONE-1"))
         yield* setToken(h)
-        const integration = yield* roundEnded(h)
-        const [together, ...alone] = searches(h.jira)
+        yield* roundEnded(h)
+        const [together] = searches(h.jira)
         assert.sameMembers(/\(key in \((.*)\)\)/.exec(together ?? "")?.[1]?.split(", ") ?? [], [
           '"OPS-6"',
           '"GONE-1"'
         ])
-        assert.sameMembers(alone, ['(key in ("OPS-6"))', '(key in ("GONE-1"))'])
+        const from = h.jira.asked.length
+        const integration = yield* anotherRound(h)
+        assert.sameMembers(searches(h.jira, from), ['(key in ("OPS-6"))', '(key in ("GONE-1"))'])
         assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-6")))
         assert.deepStrictEqual(integration.status, {
           type: "failing",
@@ -561,7 +582,7 @@ describe("Jira", () => {
       Effect.gen(function* () {
         const h = yield* harness()
         h.jira.state.numericChangelogTimes = true
-        h.jira.editors.add(`OPS ${lead.accountId}`)
+        h.jira.assignable.add(`OPS ${lead.accountId}`)
         const { workstreamId } = yield* following(h, browse(site, "OPS-1"))
         h.jira.setIssue(issue("OPS-1"))
         yield* setToken(h)
@@ -604,55 +625,142 @@ describe("Jira", () => {
       })
     )
 
-    it.effect("searches a batch once when it keeps failing, within the round's narrowing", () =>
+    it.effect("reads every healthy issue within bounded rounds, though two keep failing", () =>
       Effect.gen(function* () {
         const h = yield* harness()
-        const keysOf = Array.from({ length: searchBatch }, (_, n) => `OPS-${n + 1}`)
-        for (const issueKey of keysOf) {
-          h.jira.setIssue(issue(issueKey))
-          h.jira.state.failingKeys.set(issueKey, 500)
-        }
+        const keysOf = Array.from({ length: 64 }, (_, n) => `OPS-${n + 1}`)
+        for (const issueKey of keysOf) h.jira.setIssue(issue(issueKey))
+        // Positions 1 and 33: every search naming them answers 500.
+        h.jira.state.failingKeys.set("OPS-1", 500)
+        h.jira.state.failingKeys.set("OPS-33", 500)
         yield* following(h, ...keysOf.map((issueKey) => browse(site, issueKey)))
         yield* setToken(h)
-        const integration = yield* roundEnded(h)
-        const sent = searches(h.jira)
-        assert.strictEqual(sent.length, 1 + maxNarrowing)
-        // Every key once, and once more in each narrowing level, at most.
-        const named = sent.reduce((sum, jql) => sum + jql.split(",").length, 0)
-        assert.isAtMost(named, searchBatch * 5)
-        assert.strictEqual(integration.status.type, "failing")
+        yield* roundEnded(h)
+        // The first batch fails: all 64 are suspects, read alone 16 a round,
+        // the oldest first, and back in batches once read well.
+        const healthy = keysOf.filter((issueKey) => !h.jira.state.failingKeys.has(issueKey))
+        const unread = Effect.gen(function* () {
+          const left: Array<string> = []
+          for (const issueKey of healthy) {
+            if ((yield* h.events.readForgeItem(browse(site, issueKey))) === null)
+              left.push(issueKey)
+          }
+          return left
+        })
+        for (let round = 2; round <= 5; round++) {
+          const from = h.jira.asked.length
+          yield* anotherRound(h)
+          const sent = searches(h.jira, from)
+          const alone = sent.filter((jql) => !jql.includes(","))
+          assert.isAtMost(alone.length, maxAlone + 1, `round ${round}`)
+          // A batch never names a suspect.
+          for (const jql of sent.filter((text) => text.includes(","))) {
+            assert.notInclude(jql, '"OPS-1"')
+            assert.notInclude(jql, '"OPS-33"')
+          }
+        }
+        assert.deepStrictEqual(yield* unread, [])
+        // The two still failing stay suspects, each read alone in turn.
+        const from = h.jira.asked.length
+        yield* anotherRound(h)
+        assert.includeMembers(searches(h.jira, from), ['(key in ("OPS-1"))', '(key in ("OPS-33"))'])
       })
     )
 
-    it.effect(
-      "keeps the readings a narrowed batch found, and fails only the issues that failed",
-      () =>
-        Effect.gen(function* () {
-          const h = yield* harness()
-          for (const issueKey of ["OPS-1", "OPS-3", "OPS-4"]) h.jira.setIssue(issue(issueKey))
-          h.jira.state.failingKeys.set("OPS-3", 500)
-          const urls = ["OPS-1", "GONE-2", "OPS-3", "OPS-4"].map((issueKey) =>
-            browse(site, issueKey)
+    it.effect("keeps healthy readings when one issue's changelog keeps failing", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const good = issue("OPS-1")
+        const bad = issue("OPS-2")
+        h.jira.setIssue(good)
+        h.jira.setIssue(bad)
+        h.jira.state.failingChangelogIds.add(bad.id)
+        yield* following(h, browse(site, "OPS-1"), browse(site, "OPS-2"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        // Both suspects, then each read alone.
+        yield* anotherRound(h)
+        assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-1")))
+        assert.isNull(yield* h.events.readForgeItem(browse(site, "OPS-2")))
+        // The healthy one goes back to batches; the other is read alone.
+        const from = h.jira.asked.length
+        yield* anotherRound(h)
+        assert.sameMembers(
+          searches(h.jira, from).map((jql) => jql.replace(/"-\d+m"/, "<since>")),
+          ['(key in ("OPS-1") AND updated >= <since>)', '(key in ("OPS-2"))']
+        )
+      })
+    )
+
+    it.effect("reads a suspect Jira could not find back in batches once it is found", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        for (const issueKey of ["OPS-1", "OPS-4"]) h.jira.setIssue(issue(issueKey))
+        const urls = ["OPS-1", "GONE-2", "OPS-4"].map((issueKey) => browse(site, issueKey))
+        yield* following(h, ...urls)
+        yield* setToken(h)
+        yield* roundEnded(h)
+        yield* anotherRound(h)
+        assert.isNotNull(yield* h.events.readForgeItem(urls[0]!))
+        assert.isNotNull(yield* h.events.readForgeItem(urls[2]!))
+        let from = h.jira.asked.length
+        yield* anotherRound(h)
+        assert.include(searches(h.jira, from), '(key in ("GONE-2"))')
+        // Visible again: read alone once, then in a batch.
+        h.jira.setIssue(issue("GONE-2"))
+        yield* anotherRound(h)
+        assert.isNotNull(yield* h.events.readForgeItem(urls[1]!))
+        from = h.jira.asked.length
+        yield* anotherRound(h)
+        assert.isTrue(
+          searches(h.jira, from).every(
+            (jql) => jql.includes('"GONE-2", ') || jql.includes(', "GONE-2"')
           )
-          yield* following(h, ...urls)
-          yield* setToken(h)
-          yield* roundEnded(h)
-          for (const [url, kept] of urls.map(
-            (address, n) => [address, n === 0 || n === 3] as const
-          )) {
-            assert.strictEqual((yield* h.events.readForgeItem(url)) !== null, kept, url)
+        )
+      })
+    )
+
+    it.effect("keeps a Gitea's item a Gitea's when its host is added as a site", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-4"))
+        // A Gitea repository named `browse/OPS-4`, followed before its host is a site.
+        const gitea = `https://${addedHost}/browse/OPS-4/issues/1`
+        const { sessionId, workstreamId } = yield* following(h, gitea)
+        h.jira.setIssue(issue("OPS-5"))
+        yield* setToken(h, added, jiraCloudId)
+        yield* h.events.subscribe(
+          { scope: { client: true }, key: key() },
+          {
+            sessionId,
+            target: { type: "forge_item", workstreamId, url: browse(addedHost, "OPS-5") },
+            createdBy: engineer
           }
-          // The key Jira cannot find is searched alone from then on.
-          const from = h.jira.asked.length
-          h.jira.state.failingKeys.clear()
-          yield* nextRound(h)
-          const again = searches(h.jira, from)
-          assert.include(again, '(key in ("GONE-2"))')
-          assert.isTrue(
-            again.every((jql) => jql === '(key in ("GONE-2"))' || !jql.includes("GONE"))
-          )
-          assert.isNotNull(yield* h.events.readForgeItem(browse(site, "OPS-3")))
+        )
+        yield* nextRound(h, added)
+        // Jira's own issue is polled; the Gitea's item is not read as Jira's OPS-4.
+        assert.deepStrictEqual(searches(h.jira), ['(key in ("OPS-5"))'])
+        assert.isNull(yield* h.events.readForgeItem(browse(addedHost, "OPS-4")))
+        const { hostsWithoutToken } = yield* h.integrations.list
+        assert.deepStrictEqual([...hostsWithoutToken], [{ provider: "gitea", host: addedHost }])
+      })
+    )
+
+    it.effect("says the token was refused over an issue's own trouble in the same round", () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        h.jira.setIssue(issue("OPS-1"))
+        yield* following(h, browse(site, "GONE-2"), browse(site, "OPS-1"))
+        yield* setToken(h)
+        yield* roundEnded(h)
+        // Both read alone now: the first is not found, then the token is refused.
+        h.jira.state.failingKeys.set("OPS-1", 401)
+        const integration = yield* anotherRound(h)
+        assert.deepStrictEqual(integration.status, {
+          type: "failing",
+          reason: `${site} did not accept the token`
         })
+      })
     )
 
     it.effect("reads an issue's http: and https: addresses as one", () =>
@@ -687,19 +795,21 @@ describe("Jira", () => {
         const broken = yield* nextRound(h)
         assert.deepStrictEqual(broken.status, {
           type: "failing",
-          reason: `${browse(site, "OPS-1")} named no next page`
+          reason: `the issues at ${site} named no next page`
         })
         assert.strictEqual(yield* headOf(h), head)
-        // Read again, from the search before the one that failed.
+        // Read again, each alone, from the search before the one that failed.
         h.jira.state.searchEndsEarly = false
         h.jira.state.issuesPerPage = 1
         const from = h.jira.asked.length
-        yield* nextRound(h)
-        // Two pages of one search.
-        assert.deepStrictEqual(searches(h.jira, from), [
-          '(key in ("OPS-1", "OPS-2") AND updated >= "-3m")',
-          '(key in ("OPS-1", "OPS-2") AND updated >= "-3m")'
-        ])
+        yield* anotherRound(h)
+        const again = searches(h.jira, from)
+        assert.sameMembers(
+          again.map((jql) => jql.replace(/"-\d+m"/, "<since>")),
+          ['(key in ("OPS-1") AND updated >= <since>)', '(key in ("OPS-2") AND updated >= <since>)']
+        )
+        // As far back as the last search that read them, and a minute more.
+        assert.isTrue(again.every((jql) => Number(/"-(\d+)m"/.exec(jql)?.[1]) >= 3))
         assert.deepInclude((yield* h.events.readForgeItem(browse(site, "OPS-2")))?.metadata, {
           state: "closed"
         })
@@ -717,7 +827,7 @@ describe("Jira", () => {
             }))
           })
         )
-        const repeated = yield* nextRound(h)
+        const repeated = yield* anotherRound(h)
         assert.deepStrictEqual(repeated.status, {
           type: "failing",
           reason: `The comments on ${browse(site, "OPS-1")} changed while they were read`

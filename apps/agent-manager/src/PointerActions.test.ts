@@ -308,6 +308,23 @@ for (const driver of ["Claude", "Codex"]) {
       "commented"
     ],
     [
+      "atlassian",
+      "addOrEditJiraIssueComment",
+      { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12", commentBody: "Hi" },
+      {
+        id: "10101",
+        self: `https://api.atlassian.com/ex/jira/${jiraCloud}/rest/api/3/issue/10012/comment/10101`
+      },
+      "commented"
+    ],
+    [
+      "atlassian",
+      "createJiraIssue",
+      { cloudId: jiraCloud, projectKey: "ABC" },
+      { id: "10012", key: "ABC-12", self: "https://test.atlassian.net/rest/api/3/issue/10012" },
+      "issue_opened"
+    ],
+    [
       "atlassian-mcp-server",
       "addCommentToJiraIssue",
       { cloudId: jiraCloud, issueIdOrKey: "ABC-12" },
@@ -411,6 +428,20 @@ it.each([
     "mcp__atlassian__createJiraIssue",
     { cloudId: "test.atlassian.net" },
     { errorMessages: [], errors: { summary: "You must specify a summary of the issue." } },
+    "completed"
+  ],
+  // A site's REST `self` that contradicts the request's site.
+  [
+    "mcp__atlassian__createJiraIssue",
+    { cloudId: "https://alpha.atlassian.net" },
+    { key: "ABC-12", self: "https://beta.atlassian.net/rest/api/3/issue/10001" },
+    "completed"
+  ],
+  // An edit of a comment the call names is no new comment.
+  [
+    "mcp__atlassian__addOrEditJiraIssueComment",
+    { cloudId: "test.atlassian.net", issueIdOrKey: "ABC-12", commentId: "10100" },
+    { id: "10100", self: "x" },
     "completed"
   ],
   // Nothing in the result says a comment was made.

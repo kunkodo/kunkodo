@@ -141,7 +141,9 @@ const ChangelogPage = Schema.Struct({
   nextPageToken: Schema.optionalKey(PageToken)
 })
 
-const PermittedUsers = Schema.Array(Schema.Struct({ accountId: Schema.optionalKey(Schema.String) }))
+const AssignableUsers = Schema.Array(
+  Schema.Struct({ accountId: Schema.optionalKey(Schema.String) })
+)
 
 // Nodes of Atlassian Document Format whose text ends a line.
 const blockNodes = new Set([
@@ -325,10 +327,10 @@ const keyOf = (item: ForgeItemRef) => `${item.forge.repo}-${item.forge.number ??
 const minute = 60_000
 
 /**
- * The most searches a round spends narrowing down batches that failed: a
- * batch of 100 with one key Jira cannot find takes 14.
+ * The most suspects a round reads alone, each by its own search and
+ * changelog: the oldest first, so that every suspect is read in turn.
  */
-export const maxNarrowing = 16
+export const maxAlone = 16
 
 /** A failure of the host's, not of an item's: it ends the round. */
 const hostWide = (failure: ForgeFailure) =>
@@ -347,9 +349,10 @@ const notFound = (item: ForgeItemRef) =>
  * reads its issues by one JQL search for each batch of keys, as the first of
  * the batch is read: `key in (…)`, and, for an issue whose reading was kept,
  * `updated` since that reading's search, a minute earlier, since JQL dates
- * are to the minute. An issue the search does not return has not changed. A
- * search Jira refuses (a key it cannot find) is asked again of each issue
- * alone. The status's actor is the author of the change that set it, from a
+ * are to the minute. An issue the search does not return has not changed.
+ * An issue of a batch whose search or changelog failed but for the host is a
+ * suspect, read alone in later rounds and never in a batch until it reads
+ * well. The status's actor is the author of the change that set it, from a
  * bulk changelog of the issues returned; comments beyond the search's are
  * read from the issue's comment list, every page.
  */
@@ -370,48 +373,50 @@ export const connectJira = (
   let round: ReadonlyArray<ForgeItemRef> = []
   const searched = new Set<string>()
   const results = new Map<string, Found>()
-  const permitted = new Map<string, boolean>()
-  /** Issues Jira could not find when searched alone: searched alone, never in a batch. */
-  const missing = new Set<string>()
-  /** Searches left in this round for narrowing down batches that failed. */
-  let narrowing = maxNarrowing
+  const assignable = new Map<string, boolean>()
+  /**
+   * Issues of a batch that failed but for the host, oldest first: each is
+   * read alone, never in a batch, until it reads well (evidence-pointers-jira
+   * 0013).
+   */
+  const suspects = new Set<string>()
+  /** The suspects this round reads alone. */
+  let turns: ReadonlySet<string> = new Set()
+  /** Makes an issue a suspect, or moves it to the back of the suspects. */
+  const suspect = (url: string) => {
+    suspects.delete(url)
+    suspects.add(url)
+  }
 
   /**
-   * Whether the account may edit issues in the project, by Jira's permission
-   * search, once a round. A search the token may not ask (Jira documents it
-   * for project administrators) affirms nothing.
+   * Whether the account can be assigned issues in the project, by Jira's
+   * assignable search, which an ordinary token may ask (0014), once a round
+   * for each project and account. A check Jira refuses, or that fails, affirms
+   * nothing; only a limit is the host's.
    */
-  const editsIssues = Effect.fnUntraced(function* (project: string, accountId: string) {
-    const cached = permitted.get(`${project} ${accountId}`)
+  const assignableIn = Effect.fnUntraced(function* (project: string, accountId: string) {
+    const cached = assignable.get(`${project} ${accountId}`)
     if (cached !== undefined) return cached
-    const query = new URLSearchParams({
-      accountId,
-      projectKey: project,
-      permissions: "EDIT_ISSUES"
-    })
+    const query = new URLSearchParams({ accountId, project })
     const answer = yield* requests
       .getJson(
-        `/rest/api/3/user/permission/search?${query}`,
-        PermittedUsers,
-        `who may edit issues in ${project} at ${name}`
+        `/rest/api/3/user/assignable/search?${query}`,
+        AssignableUsers,
+        `who can be assigned issues in ${project} at ${name}`
       )
       .pipe(
         Effect.map((users) => users.some((user) => user.accountId === accountId)),
-        Effect.catchTag("ForgeRequestFailed", (failure) =>
-          failure.problem === "not_found" || failure.problem === "invalid"
-            ? Effect.succeed(false)
-            : Effect.fail(failure)
-        )
+        Effect.catchTag("ForgeRequestFailed", () => Effect.succeed(false))
       )
-    permitted.set(`${project} ${accountId}`, answer)
+    assignable.set(`${project} ${accountId}`, answer)
     return answer
   })
 
   /**
-   * Who someone is to an issue's project (0005): the engineer by the
+   * Who someone is to an issue's project (0014): the engineer by the
    * token's account id; vouched for, a person's account (`atlassian`) that
-   * may edit issues there; anyone else, an app's or a customer's account
-   * included, unvouched. None when Jira names no account.
+   * can be assigned issues there; anyone else, an app's or a customer's
+   * account included, unvouched. None when Jira names no account.
    */
   const actor = Effect.fnUntraced(function* (
     project: string,
@@ -422,7 +427,7 @@ export const connectJira = (
     if (login === undefined) return undefined
     let trust: KnownForgeTrust = "unvouched"
     if (user.accountId === access.accountId) trust = "engineer"
-    else if (user.accountType === "atlassian" && (yield* editsIssues(project, user.accountId)))
+    else if (user.accountType === "atlassian" && (yield* assignableIn(project, user.accountId)))
       trust = "vouched"
     return { login, trust }
   })
@@ -636,11 +641,10 @@ export const connectJira = (
   /**
    * Searches a batch of the round's items once, and keeps what it found of
    * each: a reading, unchanged, or that item's failure. Only a failure of the
-   * host's (the token refused, no answer, a limit) fails the search. A batch
-   * that fails otherwise, as Jira's 400 for a key it cannot find, is split in
-   * two and each half searched, within the round's `narrowing`; past it, each
-   * of its issues has the batch's failure until the next round. An issue Jira
-   * cannot find alone is searched alone from then on.
+   * host's (the token refused, no answer, a limit) fails the search. When the
+   * search or the changelog fails otherwise, as Jira's 400 for a key it
+   * cannot find, each issue it was for becomes a suspect; a suspect read
+   * alone that reads well, found or unchanged, is one no more.
    */
   const search: (batch: ReadonlyArray<ForgeItemRef>) => Effect.Effect<void, ForgeFailure> =
     Effect.fnUntraced(function* (batch: ReadonlyArray<ForgeItemRef>) {
@@ -656,25 +660,16 @@ export const connectJira = (
       )
       if ("failure" in answer) {
         const { failure } = answer
-        if (alone !== undefined) {
-          if (failure.problem === "invalid") missing.add(alone.url)
-          results.set(alone.url, {
+        for (const item of batch) {
+          suspect(item.url)
+          results.set(item.url, {
             type: "failed",
-            failure: failure.problem === "invalid" ? notFound(alone) : failure
+            // Alone, a search Jira refuses names an issue it cannot find.
+            failure: alone !== undefined && failure.problem === "invalid" ? notFound(item) : failure
           })
-          return
         }
-        if (narrowing >= 2) {
-          narrowing -= 2
-          const half = Math.ceil(batch.length / 2)
-          yield* search(batch.slice(0, half))
-          yield* search(batch.slice(half))
-          return
-        }
-        for (const item of batch) results.set(item.url, { type: "failed", failure })
         return
       }
-      if (alone !== undefined) missing.delete(alone.url)
       const byKey = new Map(batch.map((item) => [keyOf(item), item]))
       const found = answer.issues.flatMap((issue) => {
         const item = byKey.get(issue.key.toUpperCase())
@@ -690,9 +685,11 @@ export const connectJira = (
       for (const { item, issue } of found) {
         returned.add(item.url)
         if ("failure" in setters) {
+          suspect(item.url)
           results.set(item.url, { type: "failed", failure: setters.failure })
           continue
         }
+        suspects.delete(item.url)
         const result = yield* readingOf(item, issue, setters.byIssue.get(issue.id)).pipe(
           Effect.map((reading): Found => ({ type: "reading", reading, searchedAt })),
           Effect.catchTag("ForgeRequestFailed", (failure) =>
@@ -708,8 +705,11 @@ export const connectJira = (
         if (since.has(item.url)) {
           // Not updated since its reading was kept: as of this search.
           since.set(item.url, searchedAt)
+          suspects.delete(item.url)
           results.set(item.url, { type: "unchanged" })
         } else {
+          // Not found: a suspect stays one, behind the others.
+          if (suspects.has(item.url)) suspect(item.url)
           results.set(item.url, { type: "failed", failure: notFound(item) })
         }
       }
@@ -720,14 +720,17 @@ export const connectJira = (
 
   const readItem = Effect.fn("Jira.readItem")(function* (item: ForgeItemRef) {
     if (!results.has(item.url)) {
-      // An issue Jira could not find alone; or this one and the next of the
-      // round not yet searched, but those.
-      const rest = missing.has(item.url)
-        ? []
-        : round.filter(
-            (other) => other.url !== item.url && !searched.has(other.url) && !missing.has(other.url)
-          )
-      yield* search([item, ...rest.slice(0, searchBatch - 1)])
+      if (suspects.has(item.url)) {
+        // A suspect is read alone, in its turn; until then it is not read.
+        if (!turns.has(item.url)) return undefined
+        yield* search([item])
+      } else {
+        // This one and the next of the round not yet searched, but suspects.
+        const rest = round.filter(
+          (other) => other.url !== item.url && !searched.has(other.url) && !suspects.has(other.url)
+        )
+        yield* search([item, ...rest.slice(0, searchBatch - 1)])
+      }
     }
     const found = results.get(item.url)
     results.delete(item.url)
@@ -745,11 +748,12 @@ export const connectJira = (
         searched.clear()
         results.clear()
         handed.clear()
-        permitted.clear()
-        narrowing = maxNarrowing
+        assignable.clear()
         const polled = new Set(items.map((item) => item.url))
         for (const url of since.keys()) if (!polled.has(url)) since.delete(url)
-        for (const url of missing) if (!polled.has(url)) missing.delete(url)
+        for (const url of suspects) if (!polled.has(url)) suspects.delete(url)
+        // The oldest suspects, as many as a round reads alone.
+        turns = new Set([...suspects].slice(0, maxAlone))
         requests.forgetAllBut(polled)
       }),
     kept: (item) =>

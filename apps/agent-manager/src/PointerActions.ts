@@ -77,10 +77,20 @@ const isMcp = (name: string) => /^mcp__(?:github|github-mcp-server)__(\w+)$/.exe
 const isAtlassianMcp = (name: string) =>
   /^mcp__(?:atlassian|atlassian-mcp-server|claude_ai_atlassian)__(\w+)$/i.exec(name)?.[1]
 
+// Atlassian's supported tools name `createJiraIssue` and
+// `addOrEditJiraIssueComment`; `addCommentToJiraIssue` is the older name.
 const atlassianTools = new Map<string, Action>([
   ["createJiraIssue", "issue_opened"],
-  ["addCommentToJiraIssue", "commented"]
+  ["addCommentToJiraIssue", "commented"],
+  ["addOrEditJiraIssueComment", "commented"]
 ])
+
+/** Whether a call names a comment of its own to edit: an edit is no new comment. */
+const editsComment = (input: Schema.JsonObject) =>
+  ["commentId", "comment_id", "commentID"].some((field) => {
+    const value = input[field]
+    return (typeof value === "string" && value.trim() !== "") || typeof value === "number"
+  })
 
 const isKnownMcp = (name: string) => isMcp(name) !== undefined || isAtlassianMcp(name) !== undefined
 
@@ -566,15 +576,17 @@ const jiraFailed = (record: Schema.JsonObject | undefined) => {
  * A Jira issue opened or commented on through Atlassian's MCP server
  * (evidence-pointers-jira 0013): the issue the result's address names, as
  * `LinkRecognition` reads it, or the key the result (created) or the request
- * (commented) gives at the site the request's `cloudId` names. Nothing when
- * the result reports a failure, when an address in it names another site or
- * issue, or when the result shows no sign of what was made: an id, a key or
- * a `self` address. Only an atlassian.net site: the sites the engineer added
+ * (commented) gives at the site the request's `cloudId` names, or its `self`
+ * address. Nothing when the result reports a failure, when an address in it,
+ * a site's REST `self` included, names another site or issue, when the call
+ * edits a comment it names, or when the result shows no sign of what was
+ * made: an id, a key or a `self` address. A gateway `self`
+ * (`api.atlassian.com/ex/jira/<cloudId>`) names no site. Only an atlassian.net site: the sites the engineer added
  * are the Coordinator's.
  */
 function atlassianActions(tool: string, input: Schema.JsonObject, output: string) {
   const action = atlassianTools.get(tool)
-  if (action === undefined || output.trim() === "") return []
+  if (action === undefined || output.trim() === "" || editsComment(input)) return []
   const json = jsonObject(output.trim())
   if (json._tag === "None") return []
   const response = json.value
@@ -586,7 +598,20 @@ function atlassianActions(tool: string, input: Schema.JsonObject, output: string
     typeof result.key === "string" ||
     typeof result.self === "string"
   const key = action === "commented" ? jiraKey(input.issueIdOrKey) : jiraKey(result.key)
-  const site = siteOf(input.cloudId)
+  const asked = siteOf(input.cloudId)
+  // A `self` address names a site too, unless it is the gateway's.
+  const selves = new Set<string>()
+  for (const record of new Set([result, response])) {
+    const self = record.self
+    if (typeof self !== "string" || !URL.canParse(self)) continue
+    const host = new URL(self).host.toLowerCase()
+    if (host === "api.atlassian.com") continue
+    const selfSite = siteOf(host)
+    if (selfSite === undefined) return []
+    selves.add(selfSite)
+  }
+  if (selves.size > 1 || (asked !== undefined && selves.size === 1 && !selves.has(asked))) return []
+  const site = asked ?? [...selves][0]
   const named: Array<Item> = []
   for (const record of new Set([result, response])) {
     for (const field of ["url", "webUrl", "browseUrl", "htmlUrl", "html_url"]) {

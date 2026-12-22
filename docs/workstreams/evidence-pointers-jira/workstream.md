@@ -89,12 +89,14 @@ Recorded as the epic goes, for the operator's review at the end:
   each session alone (migration 0016): 0012.
 
 - **Jira in the Coordinator.** An issue as a forge item of today's shape, its
-  project's key and number at `/browse/KEY-N`; added sites the hosts of Jira
-  tokens, recognised by the Coordinator at each write and never retroactively; a
-  host one provider's; the cloudId from `tenant_info` or given; one search per
-  100 keys, each issue updated since its kept reading's search, in relative
-  minutes; status changes by name through `forge_state_changed`; the response
-  cache dropping items no longer polled; Atlassian MCP pointers at atlassian.net
+  project's key and number at `https://<host>/browse/KEY-N`; added sites the
+  hosts of Jira tokens, recognised by the Coordinator at each write and never
+  retroactively, and a kept item read back by its exact address; a host one
+  provider's; the cloudId from `tenant_info` or given, and with the email never
+  answered; one search per 100 keys, each issue updated since its kept reading's
+  search, in relative minutes, and an issue whose batch failed read alone in
+  turn; status changes by name through `forge_state_changed`; the response cache
+  dropping items no longer polled; Atlassian MCP pointers at atlassian.net
   only: 0013.
 
 Settled with the operator during the epic:
@@ -129,9 +131,9 @@ Settled with the operator during the epic:
    the session following what it opened or commented on.
 6. **Jira in the Coordinator:** a provider that is not a forge (string account
    ids, an email with the token, Basic auth, a cloudId); recognising Jira
-   addresses and added sites; the JQL poll and its events; trust from Edit
-   Issues; the response cache dropping items no longer polled; fakes and the
-   loopback origin for tests.
+   addresses and added sites; the JQL poll and its events; trust from who can be
+   assigned issues (0014); the response cache dropping items no longer polled;
+   fakes and the loopback origin for tests.
 7. **Client layer:** evidence, stale, pointer entries and Jira from the feeds;
    the stale item in the inbox; adding a Jira site.
 8. **The UI:** the decision card's evidence; the stale status and what upended
@@ -177,10 +179,6 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   until it is linked by its new address (0013).
 - **A cloudId given by the engineer** is not checked to be the site's; a wrong
   one reads another site's issues by the same keys (0013).
-- **Jira trust needs an administrator's token.** Jira documents its permission
-  search for project administrators, so with a read-only token every author but
-  the engineer is unvouched. Another affirmative source of Edit Issues would
-  vouch for them (0013).
 - **Added Jira sites outside the Coordinator.** The Agent Manager and the client
   recognise `*.atlassian.net` only: an agent's pointer to an issue at an added
   site, and the editor's "Detect" for one, wait until they are given the sites,

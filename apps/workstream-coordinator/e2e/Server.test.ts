@@ -350,7 +350,7 @@ it.live(
       const ada = { accountId: "557058:ada", displayName: "Ada", accountType: "atlassian" }
       const lead = { accountId: "557058:lead", displayName: "Lead", accountType: "atlassian" }
       jira.accounts.set(credentials(email, token), ada)
-      jira.editors.add(`OPS ${lead.accountId}`)
+      jira.assignable.add(`OPS ${lead.accountId}`)
       const toDo = { id: "1", name: "To Do", category: "new" }
       const done = { id: "3", name: "Done", category: "done" }
       const issueAt = (key: string, id: string) => ({

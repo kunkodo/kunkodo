@@ -14,11 +14,13 @@ authority: externally-informed
 source_trust:
   vendor docs (Jira Cloud's REST v3 OpenAPI description, swagger-v3.v3.json from
   dac-static.atlassian.com, read 2026-12-22); the cloudId address and Atlassian
-  MCP's tool names and results from 0005's and 0012's sources only
+  MCP's tool names from its supported-tools page (read 2026-12-22), and their
+  results from 0005's and 0012's sources only
 needs_review: true
 supersedes: []
 links:
   - docs/workstreams/evidence-pointers-jira/entries/0005-decision-jira.md
+  - docs/workstreams/evidence-pointers-jira/entries/0014-decision-jira-restated.md
   - docs/workstreams/evidence-pointers-jira/entries/0012-decision-capture-and-deliver-pointers.md
   - docs/workstreams/events-integrations/entries/0008-decision-forge-items-and-their-events.md
   - docs/workstreams/events-integrations/entries/0010-decision-polling-github-and-gitea.md
@@ -29,12 +31,14 @@ links:
   - packages/protocol/src/LinkRecognition.ts
   - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
   - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-changelog-bulkfetch-post
-  - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-user-search/#api-rest-api-3-user-permission-search-get
+  - https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-user-search/#api-rest-api-3-user-assignable-search-get
+  - https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/
 ---
 
 ## Choice
 
-How the Coordinator reads Jira Cloud, where 0005 leaves it open:
+How the Coordinator reads Jira Cloud, where 0005, restated by 0014, leaves it
+open:
 
 - **An issue is a forge item of today's shape.** `ForgeItem` is
   `{ provider: "jira", repo: <project key>, number }`, kind `issue`, and its
@@ -100,13 +104,16 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   answers none) and nothing reaches the store. Each issue's time moves on only
   once the store kept its reading, so one that failed is read again whole; a new
   token or a restart reads every issue whole.
-- **A batch is searched once a round.** Only a failure of the host's (the token
-  refused, no answer, a limit) ends the round. A search that fails otherwise, as
-  Jira's 400 for a key it cannot find, is split in two and each half searched,
-  down to one issue, within 16 such searches a round; past them, each issue of
-  the batch has the batch's failure until the next round. The readings any
-  search found are kept. An issue Jira cannot find alone is searched alone from
-  then on, never in a batch, until it is found or no longer polled.
+- **A batch is searched once a round, and a failing issue never holds the others
+  back.** Only a failure of the host's (the token refused, no answer, a limit)
+  ends the round. When a batch's search, or the bulk changelog of the issues it
+  returned, fails otherwise (as Jira's 400 for a key it cannot find), each issue
+  it was for becomes a suspect. Suspects are read alone, their own search and
+  changelog, at most 16 a round, the oldest first, and one that fails again goes
+  behind the others, so every suspect is read in turn. A suspect that reads well
+  alone, found or unchanged, goes back to the batches; until then no batch names
+  it. A key Jira cannot find is a suspect like any other, and rejoins the
+  batches once it is found.
 - **Pages are checked.** A search page that says more follow but names no next
   page, names the same page again, or repeats an issue fails the search as
   incomplete, so no issue it left out reads as unchanged and no issue's time
@@ -128,11 +135,13 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   the latest change to the current status in the bulk changelog
   (`POST /rest/api/3/changelog/bulkfetch`, `fieldIds: [status]`), read for the
   issues a search returned; with none, nobody, unvouched.
-- **Trust,** as 0005 says. An author is named by display name, else account id;
-  with no account id Jira hid them, and the event has no login. The permission
-  search is asked once a round for each project and author. Jira documents that
-  search for project administrators: a 403, 404 or 400 affirms nothing, so with
-  an ordinary read-only token everyone but the engineer is unvouched.
+- **Trust,** as 0014 says. An author is named by display name, else account id;
+  with no account id Jira hid them, and the event has no login. A person's
+  account (`atlassian`) is vouched for when Jira's assignable search
+  (`GET /rest/api/3/user/assignable/search?accountId=…&project=…`, the project's
+  key) returns it, asked once a round for each project and author, as GitHub's
+  collaborator check is. A check Jira refuses or that fails affirms nothing;
+  only a limit is the host's.
 - **Limits** go through the host's one meter: a 429's `Retry-After`, and
   `X-RateLimit-Reset` read as a date as well as epoch seconds. A refusal for
   limits has one deadline, which both the error and the meter keep: the
@@ -143,19 +152,30 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   0010).
 - **Loopback origins (0016)** map a site's host for its `tenant_info` and
   `api.atlassian.com` for the gateway.
-- **A host a followed item needs** stays listed when its site's token is
-  removed: an item kept is read back by its address as it was written, and
-  `https://<host>/browse/KEY-N` is only ever a Jira issue's.
-- **Atlassian MCP pointers (0012).** `createJiraIssue` and
-  `addCommentToJiraIssue`, under `atlassian`, `atlassian-mcp-server` and
-  Claude's `claude_ai_Atlassian`, give `issue_opened` and `commented`. The issue
-  is the one an address field of the result names, or the key the result
-  (created) or the request (commented) gives at the site the request's `cloudId`
-  names as a host or address, once the result shows what was made (an id, a key
-  or a `self` address). A result with Jira's `errorMessages` or `errors`, or an
-  address at another site or of another issue than the request's, gives no
-  pointer. The Agent Manager knows only `*.atlassian.net`: a bare cloudId, or an
-  added site, gives no pointer.
+- **An item kept is read back by its exact address,** for polling and for the
+  hosts that need a token alike: the item whose address by its parts alone is
+  the kept address itself, as the sites known now read it, else as a Jira
+  site's, else as a forge's. A Jira issue's is exactly
+  `https://<host>/browse/KEY-N`, and a forge item's
+  `<scheme>//<host>/<owner>/<repo>/<kind>/<id>`, so no item kept as one is read
+  as the other: a Gitea's issue in a repository named `browse/OPS-4` stays a
+  Gitea's, and is listed as needing a Gitea token, once its host is added as a
+  site; and a site whose token was removed stays listed as one its issues need.
+- **The round's reason** is a limit, else the host's trouble, else the first
+  item's: a refused token is never hidden behind an issue Jira cannot find.
+- **Atlassian MCP pointers (0012).** `createJiraIssue` gives `issue_opened`;
+  `addOrEditJiraIssueComment`, the name Atlassian's supported tools give, and
+  the older `addCommentToJiraIssue` give `commented`, under `atlassian`,
+  `atlassian-mcp-server` and Claude's `claude_ai_Atlassian`. A call that names a
+  comment to edit (`commentId`) is no new comment, and no pointer. The issue is
+  the one an address field of the result names, or the key the result (created)
+  or the request (commented) gives at the site the request's `cloudId` names as
+  a host or address, or else its `self` address, once the result shows what was
+  made (an id, a key or a `self` address). A result with Jira's `errorMessages`
+  or `errors`, or an address at another site or of another issue than the
+  request's, a site's REST `self` included, gives no pointer; a gateway `self`
+  (`api.atlassian.com/ex/jira/<cloudId>`) names no site. The Agent Manager knows
+  only `*.atlassian.net`: a bare cloudId, or an added site, gives no pointer.
 
 ## Options rejected
 
@@ -181,8 +201,15 @@ How the Coordinator reads Jira Cloud, where 0005 leaves it open:
   identify the engineer's Atlassian account and site as a forge's login does,
   which 5a keeps out of what clients see; the engineer typed both, and a missing
   cloudId is already said by `cloud_id_needed`.
-- **Searching each issue alone after a batch fails.** A batch of 100 that keeps
-  failing would take 100 searches a round; halving finds one bad key in 14.
+- **Searching every issue of a failed batch alone in the same round.** A batch
+  of 100 that keeps failing would take 100 searches a round.
+- **Halving a failed batch within a budget a round.** Its searches went to the
+  same issues every round, and the issues past the budget were never read.
+- **Reading a suspect's issue without the status's actor when its changelog
+  fails.** The state change would be kept as nobody's, and never attributed once
+  the actor could be read.
+- **Identifying a kept item by the sites known now.** A Gitea's item at a host
+  later added as a site would be read, and polled, as another site's issue.
 - **Taking a search's last page from `isLast` alone, or a comment page as it
   comes.** An omitted issue would read as unchanged and its change be lost for
   good, as its time moves on.

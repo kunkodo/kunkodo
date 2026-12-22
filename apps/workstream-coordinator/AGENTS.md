@@ -100,7 +100,7 @@ both groups. An authenticated client can ask the process to stop with
   workstream's decisions, reviews and checks, decoded strictly, in the write's
   transaction; each `upended` one records a `decision_stale` event for every
   live follower of the decision.
-- **Jira** (evidence-pointers-jira 0005, 0013; `src/Jira.ts`,
+- **Jira** (evidence-pointers-jira 0013, 0014; `src/Jira.ts`,
   `src/JiraSites.ts`). A third provider, Jira Cloud, read only: a token per site
   with its account's email and the site's cloudId (from the site's
   `/_edge/tenant_info`, sent no credentials, or given), kept in the same
@@ -114,19 +114,24 @@ both groups. An authenticated client can ask the process to stop with
   address (`recogniseLinksAt`, `forgeItemRefOf(url, sites)`) and refuse what
   they do not read (`ForgeItemNotRecognised`, a pointer's included);
   `*.atlassian.net` is always a site, and what was written before stays as it
-  was. A host is a Gitea's or a Jira site's, never both (`other_provider`). A
-  round searches its issues in batches of 100 keys, one JQL search a batch
-  (`POST /rest/api/3/search/jql`), each issue whose reading was kept only if
-  updated since that search a minute before (`updated >= "-Nm"`); one not
-  returned is unchanged (`readItem` answers none). A batch is searched once a
-  round; one that fails but for the host is halved, within 16 searches a round,
-  and an issue Jira cannot find alone is searched alone from then on. Pages that
-  contradict themselves fail the search, and no issue's time moves on. Open or
-  closed is the status's category (`done` is closed), with the status's name
-  kept in the metadata and on `forge_state_changed`; who set the status is from
-  the bulk changelog. Trust: the token's account is the engineer; a person's
-  account (`atlassian`) with Edit Issues in the project, by the permission
-  search once a round, is vouched; anyone else unvouched. Unit tests use
+  was. An item kept is read back by its exact address, for polling and for the
+  hosts that need a token (`keptItemOf`), so a Gitea's item never turns into a
+  site's issue. A host is a Gitea's or a Jira site's, never both
+  (`other_provider`). A round searches its issues in batches of 100 keys, one
+  JQL search a batch (`POST /rest/api/3/search/jql`), each issue whose reading
+  was kept only if updated since that search a minute before
+  (`updated >= "-Nm"`); one not returned is unchanged (`readItem` answers none).
+  A batch is searched once a round; the issues of one whose search or changelog
+  fails but for the host are suspects, read alone 16 a round, the oldest first,
+  and no batch names them until one reads well alone. Pages that contradict
+  themselves fail the search, and no issue's time moves on. Open or closed is
+  the status's category (`done` is closed), with the status's name kept in the
+  metadata and on `forge_state_changed`; who set the status is from the bulk
+  changelog. Trust: the token's account is the engineer; a person's account
+  (`atlassian`) that Jira's assignable search finds in the project, asked once a
+  round for each project and author, is vouched; anyone else, or any author when
+  the check is refused or fails, unvouched. A round's reason is a limit, else
+  the host's trouble, else the first item's. Unit tests use
   `src/test/FakeJira.ts`, and `pnpm test:e2e` runs the built Coordinator against
   it on a loopback listener.
 - **What is polled is kept with the write** (migration `0005_entry_indexes`).

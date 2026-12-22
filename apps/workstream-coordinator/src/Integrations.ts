@@ -55,18 +55,26 @@ const sameKey = (a: IntegrationKey | undefined, b: IntegrationKey) =>
   a !== undefined && a.provider === b.provider && a.host === b.host
 
 /**
- * The integration that reads an item kept at `url`: as the sites known now
- * read it; or, when they no longer do, as it was recognised when it was
- * written, which its address by its parts alone says (events-integrations
- * 0008, 0011): `https://<host>/browse/KEY-N` is only ever a Jira issue's,
- * and `/<owner>/<repo>/<kind>/<id>` only ever a forge's. So a site whose
- * token was removed is still listed as one its items need.
+ * The item kept at `url`, and the integration that reads it, by exact
+ * identity (evidence-pointers-jira 0013): the item whose address by its parts
+ * alone is `url` itself, as the sites known now read it, else as a Jira
+ * site's, else as a forge's. A Jira issue's is exactly
+ * `https://<host>/browse/KEY-N` and a forge item's
+ * `<scheme>//<host>/<owner>/<repo>/<kind>/<id>`, so no item kept as one is
+ * ever read as the other: a Gitea's issue in a repository `browse/OPS-4`
+ * stays a Gitea's when its host is added as a site, and a site whose token
+ * was removed is still the one its issues need. None when no reading names
+ * `url` itself.
  */
-const keptKeyOf = (url: string, sites: JiraSites): IntegrationKey | undefined => {
-  const now = integrationKeyOf(url, sites)
-  if (now !== undefined) return now
-  for (const then of [anyJiraSite, noJiraSites]) {
-    if (forgeItemRefOf(url, then)?.url === url) return integrationKeyOf(url, then)
+const keptItemOf = (
+  url: string,
+  sites: JiraSites
+): { readonly item: ForgeItemRef; readonly key: IntegrationKey } | undefined => {
+  for (const as of [sites, anyJiraSite, noJiraSites]) {
+    const item = forgeItemRefOf(url, as)
+    if (item?.url !== url) continue
+    const key = integrationKeyOf(url, as)
+    if (key !== undefined && key.provider === item.forge.provider) return { item, key }
   }
   return undefined
 }
@@ -275,17 +283,17 @@ export class Integrations extends Context.Service<
           })
         )
         const sites = yield* jiraSites
-        const items = followed
-          .filter((url) => sameKey(integrationKeyOf(url, sites), key))
-          .flatMap((url) => {
-            const item = forgeItemRefOf(url, sites)
-            return item === undefined ? [] : [item]
-          })
+        const items = followed.flatMap((url) => {
+          const kept = keptItemOf(url, sites)
+          return kept !== undefined && sameKey(kept.key, key) ? [kept.item] : []
+        })
         yield* connection.startRound(items)
         for (const item of items) {
           const found = yield* itemTrouble(connection, item)
           if (found === undefined) continue
-          if (trouble === undefined || found instanceof ForgeRateLimited) trouble = found
+          // A limit, or the host's trouble, is the round's reason over any item's.
+          if (trouble === undefined || found instanceof ForgeRateLimited || found.hostWide)
+            trouble = found
           if (found instanceof ForgeRateLimited || found.hostWide) break
         }
         const now = yield* Clock.currentTimeMillis
@@ -440,7 +448,7 @@ export class Integrations extends Context.Service<
         const without = new Map<string, HostWithoutToken>()
         const sites = new Set(jiraSitesOf(stored))
         for (const url of yield* events.followedForgeItems) {
-          const key = keptKeyOf(url, sites)
+          const key = keptItemOf(url, sites)?.key
           if (key === undefined || withToken.has(integrationKeyString(key))) continue
           without.set(integrationKeyString(key), key)
         }

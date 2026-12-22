@@ -4,7 +4,7 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 // A fake of a Jira Cloud site and Atlassian's gateway, as the Coordinator
 // sees them: no account, no network. The site answers `/_edge/tenant_info`;
 // the gateway, at `/ex/jira/{cloudId}`, answers `myself`, the enhanced JQL
-// search, the bulk changelog, an issue's comments and the permission search,
+// search, the bulk changelog, an issue's comments and the assignable search,
 // in the shapes of Jira's REST v3 description, for Basic auth with an email
 // and a token. It reads only the JQL the Coordinator writes:
 // `(key in ("…"))` and `(key in ("…") AND updated >= "-Nm")` groups joined by
@@ -106,10 +106,10 @@ const commentBody = (comment: JiraCommentSpec) => ({
 
 /**
  * A fake Jira site. `accounts` maps `email:token` to the account it signs in
- * as; `issues` are the site's, by key; `editors` holds `PROJECT accountId`
- * for each account with Edit Issues there. `state` sets faults: a tenant_info
- * that fails, a permission search the token may not ask (Jira documents it
- * for project administrators), requests refused with 429, and how many
+ * as; `issues` are the site's, by key; `assignable` holds `PROJECT accountId`
+ * for each account that can be assigned issues there. `state` sets faults: a tenant_info
+ * that fails, an assignable search Jira refuses, a changelog that fails for
+ * some issues, requests refused with 429, and how many
  * comments and issues a page holds; searches naming a key that answer with
  * an error; changelog times as epoch seconds, as Jira's own example has
  * them; and pages that contradict themselves.
@@ -117,11 +117,13 @@ const commentBody = (comment: JiraCommentSpec) => ({
 export const fakeJira = (cloudId: string = jiraCloudId) => {
   const accounts = new Map<string, JiraUser>()
   const issues = new Map<string, JiraIssueSpec>()
-  const editors = new Set<string>()
+  const assignable = new Set<string>()
   const asked: Array<JiraAsked> = []
   const state = {
     tenantInfoFails: false,
-    permissionForbidden: false,
+    assignableRefused: false,
+    /** A bulk changelog naming one of these issue ids answers 500. */
+    failingChangelogIds: new Set<string>(),
     /** Requests refused with 429 and `Retry-After`, from the next on. */
     limited: 0,
     retryAfter: 30,
@@ -201,6 +203,9 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
 
   const changelogs = (body: unknown): JiraAnswer => {
     const { issueIdsOrKeys } = (body ?? {}) as { issueIdsOrKeys?: ReadonlyArray<string> }
+    if (issueIdsOrKeys?.some((id) => state.failingChangelogIds.has(id)) === true) {
+      return refused(500, "Something went wrong")
+    }
     const logs = [...issues.values()]
       .filter((issue) => issueIdsOrKeys?.includes(issue.id) === true)
       .map((issue) => ({
@@ -256,13 +261,13 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
         total: issue.comments.length
       })
     }
-    if (method === "GET" && path === "/rest/api/3/user/permission/search") {
-      if (state.permissionForbidden) return refused(403, "You do not have permission")
+    if (method === "GET" && path === "/rest/api/3/user/assignable/search") {
+      if (state.assignableRefused) return refused(403, "You do not have permission")
       const accountId = url.searchParams.get("accountId") ?? ""
-      const project = url.searchParams.get("projectKey") ?? ""
-      if (url.searchParams.get("permissions") !== "EDIT_ISSUES") return refused(400, "Bad")
+      const project = url.searchParams.get("project")
+      if (project === null) return refused(400, "A project, issue key or issue id is required")
       return ok(
-        editors.has(`${project} ${accountId}`) ? [{ accountId, accountType: "atlassian" }] : []
+        assignable.has(`${project} ${accountId}`) ? [{ accountId, accountType: "atlassian" }] : []
       )
     }
     return refused(404, "Not found")
@@ -307,7 +312,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     issues.set(issue.key, issue)
   }
 
-  return { layer, handle, accounts, issues, editors, asked, state, setIssue }
+  return { layer, handle, accounts, issues, assignable, asked, state, setIssue }
 }
 
 export type FakeJira = ReturnType<typeof fakeJira>
