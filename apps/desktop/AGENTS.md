@@ -220,8 +220,13 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   the workstream test has it write a note and decisions through the Agent
   Manager's MCP server, and drives the workstream screens around them. The
   decision review test runs a decision-writing turn, checks it, disputes it from
-  the inbox and sees the event in the agent's transcript. Chromium's sandbox
-  stays on (`chromiumSandbox: true`: Playwright turns it off on Linux
+  the inbox and sees the event in the agent's transcript. The workflow test
+  saves a write token in Settings, enables a workflow that the agent saved,
+  starts it and reads the run. Fake providers on loopback
+  (`apps/agent-manager/e2e/support/FakeForge.ts` and the Coordinator's fake
+  Jira) reach both services through `KUNKODO_FORGE_LOOPBACK_ORIGINS`, and the
+  services run `offline`, so that no request can reach a real one. Chromium's
+  sandbox stays on (`chromiumSandbox: true`: Playwright turns it off on Linux
   otherwise), and a test checks the arguments that the app got. On Linux they
   need a display (`xvfb-run`); as root, as in a container, where Chromium
   refuses the sandbox, set `KUNKODO_E2E_NO_SANDBOX=1`.

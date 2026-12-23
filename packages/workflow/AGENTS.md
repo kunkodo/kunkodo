@@ -8,7 +8,9 @@ It owns `effect/workflow` and `effect/cluster` (decision 0023).
 `kunkodo_workflow` SQL message storage prefix. The app provides the `SqlClient`.
 `DataWorkflow@1` interprets a pinned definition by calling the same step
 functions a workflow written in code calls. Activities are named
-`stepId#iteration`. Agent steps wait on a durable deferred for their turn.
+`stepId#iteration`. Agent steps wait on a durable deferred for their turn. The
+app provides what the steps do as services (`Steps.ts`): `AgentSteps`,
+`OutsideWrites` and `RunProjection`.
 
 - **Boundary:** never query the engine's `kunkodo_workflow_*` tables. Read the
   Agent Manager's run and step projection.

@@ -185,7 +185,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `managerId` and `enablementId` and act for the engineer; those that change
   what it follows also its `workflowId` and the `expectedRevision`.
 - **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
-  workflows 0010), authored `{ type: "workflow", name }`.
+  workflows 0010), authored `{ type: "workflow", name }`. Its comment carries
+  the marker of `WorkflowComment.ts` (workflows 0016), by which the Agent
+  Manager finds it again and starts no run from it: a leading HTML comment, or
+  at Jira the fragment of a link on the first text, which the Coordinator reads
+  back as that comment. The client sets, removes and lists the Agent Manager's
+  write tokens (`SetForgeWriteToken`, `ForgeWriteAccount`): an account is named,
+  and a token never answered.
 - **What an Agent Manager runs** (`WorkflowRun.ts`, workflows 0011, 0019):
   `WorkflowRunUpdates` is one log of changes to its runs, their steps and what
   is enabled, each with the state it leaves, then `caught_up`, then live. Only

@@ -148,11 +148,22 @@ Settled with the operator during the epic:
 Each service's version is raised once for the epic: the Agent Manager from 0.9.0
 to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 
+## Live runs
+
+Step 8, on Linux with Claude Code 2.1.345 and Codex 0.178.0, each once, with a
+fake GitHub for the writes:
+
+- **An agent step** (started by hand, one decision written, its last message
+  posted): passed with Claude and with Codex.
+- **A run cancelled during its agent's turn:** passed with Claude and with
+  Codex.
+- **A workflow written and then changed by chat:** passed with Claude. Failed
+  with Codex, and failed again on the one rerun (see the backlog).
+
 ## Backlog
 
-- **Persistent links to a selected library version.** The run has a route of its
-  own. The Workflows page's library selection is local to the page.
-
+- **Persistent links to a selected library version** (0023). The run has a route
+  of its own. The Workflows page's library selection is local to the page.
 - **A retention policy for engine history,** if one is ever wanted: a run's
   engine rows are kept after it ends (0012), so the Agent Manager's database
   grows with runs.
@@ -168,13 +179,12 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
   the id when the Coordinator confirms it.
 - **Flagging every step after an unvouched event** (0015): only the turn that
   held the event flags its decisions, not a later step in the same session.
-
 - **Gates** (0001): approval gating later work (decision-review 0001), a
   yes-or-no approval request on a run, and gates an outside reply can satisfy,
   with a rule for which authors' replies count (only the design doc says "only
   if vouched for"); each with an expiry, in the inbox.
 - **Waiting for an event in a run,** and a workflow run as a subscriber (0001,
-  0004).
+  0004, 0012).
 - **Code workflows,** and the one-way conversion of a data workflow to code
   (0002).
 - **Editing the step list in the app** (0002).
@@ -183,6 +193,14 @@ to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 - **An event for an agent's supersede** (0009): only a person's supersede
   records one today, for sessions and workflows alike.
 - **Removing or archiving a workflow** from the library (0008).
+- **The Codex live test of authoring by chat fails** (0014; Codex 0.178.0,
+  Linux). In step 8 it failed in both of its runs. The first failure said only
+  that a request was not the expected one. The second was about the turn that
+  saves the first version: Codex asked to use another tool than
+  `write_workflow`, though told to use only Kunkodo's, and the test refused it.
+  Which tool is not known: the failure now names it when it is a shell or one of
+  Kunkodo's. Find out, and then settle whether the tools' descriptions or the
+  test's words lead Codex there.
 - **A pull request linked both as itself and as an issue** (`/pull/8` and
   `/issues/8`) is two items to a workflow, so each of its comments is two events
   (0009).

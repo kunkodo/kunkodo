@@ -82,7 +82,10 @@ both groups. An authenticated client can ask the process to stop with
   read as its stored provider's (`itemUrlsOf`), whatever Jira sites are known
   now. Their events are `workflow_event` changes, streamed only to their Agent
   Manager when `Events` names it. `WriteWorkflowPointer` writes a run's
-  `workflow_pointer`, with the workflow's name from the library.
+  `workflow_pointer`, with the workflow's name from the library. The Agent
+  Manager makes a run's outside writes, with its own tokens: it asks here which
+  Jira sites are known (`ListJiraSites`) and whether the workstream links an
+  item now (`IsWorkflowItemLinked`).
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the
@@ -111,8 +114,8 @@ both groups. An authenticated client can ask the process to stop with
   checks name no one. Reasons and logs are Kunkodo's words only. Status, last
   poll and rate limit left are in memory, for `ListIntegrations`. Unit tests use
   `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
-  desktop end-to-end suite runs the built Coordinator against a loopback fake
-  for both providers.
+  Agent Manager's and the desktop's end-to-end suites run the built Coordinator
+  against a loopback fake for both providers.
 - **Evidence, stale and pointers** (evidence-pointers-jira 0002–0004).
   `WriteSessionEvidence` and `WriteSessionPointer` take what the Agent Manager
   records of an ordinary session's turn, never a checker's: its turn must be the
@@ -191,7 +194,8 @@ both groups. An authenticated client can ask the process to stop with
   `catchingUp`, for items left to later rounds. 0.8.0 is raised once for epic 6
   (workflows): the library of workflows and its calls, enabled workflows as
   subscribers with their events and calls, a `subscriber` on every event record,
-  `managerId` on `Events`, and `workflow_pointer` entries.
+  `managerId` on `Events`, `workflow_pointer` entries, and `ListJiraSites` and
+  `IsWorkflowItemLinked` for the Agent Manager's writes.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public
