@@ -573,7 +573,7 @@ describe("Workstream schemas", () => {
     })
   )
 
-  // evidence-pointers-jira 0017: agents read evidence without its patch.
+  // workflows 0024: agents read evidence without its patch.
   it.effect("outlines evidence for agents, without its patch and hunks", () =>
     Effect.gen(function* () {
       const byManager = { ...entry, author: { type: "agent", name: "Claude" } } as const

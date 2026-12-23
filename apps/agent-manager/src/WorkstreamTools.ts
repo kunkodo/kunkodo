@@ -33,7 +33,7 @@ const DecisionView = Schema.Struct({
 
 /**
  * An entry, and for a decision its status as derived from the log. Evidence
- * comes outlined, without its patch and hunks (evidence-pointers-jira 0017).
+ * comes outlined, without its patch and hunks (workflows 0024).
  */
 export const EntryView = Schema.Struct({
   entry: OutlinedEntry,

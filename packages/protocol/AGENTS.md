@@ -166,7 +166,7 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `decision_stale` event for its followers. A check from before verdicts has no
   `stale`. An agent reads entries through the Agent Manager's tools as
   `OutlinedEntry` (`outlineEntry`): evidence without its patch and its files'
-  hunks (0017).
+  hunks (workflows 0024).
 - **Workflows** (`WorkflowDefinition.ts`, `Workflow.ts`, workflows 0002, 0008):
   `readWorkflowDefinition` is the one reader of a definition as it is written,
   for the Coordinator and the interpreter alike: closed, bounded, checked over

@@ -120,7 +120,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Evidence outlined for agents.** `get_workstream` gives evidence without its
   patch and its files' hunks, keeping the decisions, commits, files with their
   counts, test runs, `cut` and the span; no other agent-facing read carries
-  evidence; the checker's touched files named ten to a decision: 0017.
+  evidence; the checker's touched files named ten to a decision: 0017,
+  superseded by [workflows](../workflows/workstream.md) 0024, which restates it
+  with the answer in pages.
 
 Settled with the operator during the epic:
 

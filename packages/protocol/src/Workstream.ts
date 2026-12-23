@@ -602,7 +602,7 @@ export type EvidenceEntryInput = typeof EvidenceEntryInput.Type
 /**
  * Evidence as an agent reads it through the Agent Manager's tools: without
  * the patch and the files' hunks, which can make one entry 200,000
- * characters long (evidence-pointers-jira 0017). The commits, the files with
+ * characters long (workflows 0024). The commits, the files with
  * their change and counts, the test runs, `cut` and the span stay.
  */
 export const EvidenceOutline = Schema.Struct(

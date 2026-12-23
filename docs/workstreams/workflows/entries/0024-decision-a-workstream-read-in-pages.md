@@ -12,7 +12,8 @@ session:
   }
 authority: own-call
 needs_review: true
-supersedes: []
+supersedes:
+  - 01a29cbc-49f0-7c1f-ba24-3f2fe1afa69a # evidence outlined for agents (evidence-pointers-jira 0017)
 links:
   - docs/workstreams/workflows/entries/0014-decision-authoring-by-chat.md
   - docs/workstreams/evidence-pointers-jira/entries/0017-decision-evidence-outlined-for-agents.md
@@ -45,9 +46,28 @@ can add an entry for each of its writes:
   for one entry, and for a workstream with a long brief or many links.
 - **`item` reads one in full,** an entry by its id or the workstream by its own,
   as it is or, where it is too long for that, as its JSON in parts.
-- **Evidence stays as evidence-pointers-jira 0017 outlines it,** without its
-  patch and hunks. With all its lists full it is about 55,000 characters, so a
-  page then shows it outlined further, and `item` gives all of what 0017 keeps.
+
+**evidence-pointers-jira 0017, restated.** It is superseded whole, since two
+parts of it no longer hold: that every kind but evidence is given whole, and
+that evidence's outline is not cut further. Both let one entry pass what an
+agent is shown. What holds:
+
+- **`get_workstream` gives evidence outlined:** the entry as the log has it,
+  without the patch (`diff`) and without each file's `hunks`. The decision
+  lists, the project, the commits, the files with their change, previous path,
+  binary flag and line counts, the test runs, `cut` and the span stay. The
+  protocol defines the shape (`EvidenceOutline`, `OutlinedEntry`,
+  `outlineEntry`). With all its lists full it is about 55,000 characters, so a
+  page then shows it cut as above, and `item` gives all of it.
+- **Any other kind is given whole where a page has room for it,** and a kind
+  from a later Coordinator with its raw body.
+- **No other agent-facing read carries evidence.** `list_workstreams` and
+  `get_session_workstream` give workstreams only, the write tools give back the
+  entry written (never evidence), and the stale notice names decisions, turns
+  and at most ten files each. The checker is given evidence through its prompt,
+  with its share of 60,000 characters of patches, at most 50 of each evidence's
+  files, and at most ten of the files the session touched for each decision,
+  with a count of the rest.
 
 ## Options rejected
 
@@ -69,6 +89,10 @@ can add an entry for each of its writes:
 - **A filter by kind,** beside the pages. It would spare an agent that only
   wants decisions the pointers and evidence between them. The pages bound the
   answer without it, so it waits in the backlog.
+
+- **Evidence with its patch, with an empty patch, or through a tool of its own**
+  (0017). The patch is in the agent's own checkout and the checker's prompt, an
+  empty one would say that there was none, and no agent needs it here.
 
 ## Rationale
 
