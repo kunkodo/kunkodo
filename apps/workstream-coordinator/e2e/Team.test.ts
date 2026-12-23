@@ -6,7 +6,9 @@ import {
   ClientCoordinatorRpcs,
   desktopOrigin,
   MachineCredential,
+  ManagerCoordinatorRpcs,
   ManagerId,
+  SessionId,
   machineParameter
 } from "@kunkodo/protocol"
 import { Effect, FileSystem, Redacted, Schema } from "effect"
@@ -28,9 +30,9 @@ import {
 
 const decodeCredential = Schema.decodeEffect(Schema.fromJsonString(MachineCredential))
 
-const rpcOn = (server: BuiltServer, proof: ReturnType<typeof proofFor>) =>
+const rpcOn = (server: BuiltServer, proof: ReturnType<typeof proofFor>, path?: string) =>
   layerWebSocketProtocol(
-    urlOf(server),
+    urlOf(server, path),
     proof.pipe(
       Effect.mapError(
         (cause) =>
@@ -130,8 +132,17 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
       const teammate = yield* decodeCredential(enrolled.text)
       const secret = Redacted.make(teammate.secret)
       const offer = () => proofFor(server, secret, "workstream-coordinator", teammate.machineId)
-      // The router takes many spellings of a path; each reaches the manager
-      // route, which refuses a machine whatever the spelling.
+      // The router takes many spellings of a path. By each that opens, the
+      // manager group knows the machine: another's session stays another's.
+      const sessionId = SessionId.make("01a2a399-c3c7-7787-936f-2593fcbeb201")
+      yield* Effect.gen(function* () {
+        const manager = yield* RpcClient.make(ManagerCoordinatorRpcs)
+        yield* manager.CreateSessionWorkstream({ sessionId, title: "Local", idempotencyKey: "own" })
+      }).pipe(
+        Effect.provide(rpcOn(server, proofFor(server, yield* tokenOf(server)), "/rpc/manager")),
+        Effect.scoped
+      )
+      let opened = 0
       for (const path of [
         "/rpc/manager",
         "/rpc/manager/",
@@ -142,10 +153,21 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
         "/rpc/%6danager",
         "/rpc/manager?x=1"
       ]) {
-        const answer = yield* requestTo(server, yield* offer(), {}, path)
-        assert.notStrictEqual(answer.status, 101, path)
-        assert.include([403, 404], answer.status, path)
+        const { status } = yield* requestTo(server, yield* offer(), {}, path)
+        if (status !== 101) {
+          assert.strictEqual(status, 404, path)
+          continue
+        }
+        opened++
+        const refused = yield* Effect.gen(function* () {
+          const manager = yield* RpcClient.make(ManagerCoordinatorRpcs)
+          return yield* manager
+            .EndSessionSubscriptions({ sessionId, idempotencyKey: "close" })
+            .pipe(Effect.flip)
+        }).pipe(Effect.provide(rpcOn(server, offer(), path)), Effect.scoped)
+        assert.strictEqual(refused._tag, "SessionNotOnMachine", path)
       }
+      assert.isAbove(opened, 1)
       const { workstream } = yield* client.CreateWorkstream({
         title: "Ada's",
         idempotencyKey: "same"

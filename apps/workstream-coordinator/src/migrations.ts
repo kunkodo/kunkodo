@@ -500,6 +500,27 @@ export const migrationSteps = {
         used BIGINT
       )
     `
+    // The machine each session is on, null for the Coordinator's own: whose
+    // Agent Manager writes for it and is told its events. The sessions known
+    // so far are its own, from every record that names one.
+    yield* sql`
+      CREATE TABLE session_machines (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        machine_id TEXT REFERENCES machines(id)
+      )
+    `
+    yield* sql`
+      INSERT INTO session_machines (session_id)
+      SELECT session_id FROM session_attachments
+      UNION SELECT session_id FROM session_detachments
+      UNION SELECT session_id FROM session_closures
+      UNION SELECT session_id FROM checker_sessions
+      UNION SELECT SUBSTR(subscriber_key, 9) FROM subscriptions
+        WHERE subscriber_key LIKE 'session:%'
+      UNION SELECT SUBSTR(subscriber_key, 9) FROM events WHERE subscriber_key LIKE 'session:%'
+      UNION SELECT SUBSTR(scope, 9) FROM idempotency_keys WHERE scope LIKE 'session:%'
+    `
+    yield* sql`ALTER TABLE workflow_enablements ADD COLUMN machine_id TEXT REFERENCES machines(id)`
     yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
     yield* sql`CREATE INDEX invitations_by_machine ON invitations (invited_by_machine)`
     // INTEGER is 32 bits on Postgres and 64 on SQLite, and a cursor is a

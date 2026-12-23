@@ -141,10 +141,11 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   transcripts, goes in `desktop/` under the data root, which is made private and
   never a link (`ensurePrivateDirectorySync`); the Agent Manager's log is opened
   without following a link, as 0600 (`openPrivateAppend`), and so is the
-  Coordinator's. The ports default to 7420 and 7430. Not packaged (development,
-  and the tests), the defaults are `<data root>-development` and ports 7421 and
-  7431, so a development build never runs its services on the engineer's real
-  data.
+  Coordinator's. An inherited `KUNKODO_COORDINATOR_URL` is dropped: the page and
+  the Agent Manager use one Coordinator, and the app says which. The ports
+  default to 7420 and 7430. Not packaged (development, and the tests), the
+  defaults are `<data root>-development` and ports 7421 and 7431, so a
+  development build never runs its services on the engineer's real data.
 - **Build:** everything but Electron is bundled into `out/`
   (`externalizeDeps: false`); `out/agent-manager/main.js` is the Agent Manager
   and `out/workstream-coordinator/main.js` the Coordinator, copied from each

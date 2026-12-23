@@ -27,7 +27,7 @@ import {
   ManagerServerRpcs
 } from "./RpcHandlers.ts"
 import { fakeForge } from "./test/FakeForge.ts"
-import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { enrolledMachine, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 
 const expected = { status: "ok", version: packageJson.version } as const
 const defects = HideDefects.layer("Workstream Coordinator")
@@ -87,11 +87,76 @@ describe("Coordinator RPC handlers", () => {
       const { client, manager } = yield* clients
       const { id: changeLogId } = yield* ChangeLog
       assert.deepStrictEqual(yield* client.Health(), { ...expected, changeLogId })
-      assert.deepStrictEqual(yield* manager.Health(), { ...expected, changeLogId })
+      yield* TestClock.adjust(10)
+      const { headCursor } = yield* client.ReadChanges({ limit: 1 })
+      assert.deepStrictEqual(yield* manager.Health(), {
+        ...expected,
+        changeLogId,
+        headCursor,
+        time: 10
+      })
       assert.strictEqual((yield* client.ReadChanges({ limit: 1 })).changeLogId, changeLogId)
       const shutdown = yield* Shutdown
       assert.deepStrictEqual(yield* client.Shutdown(), {})
       yield* shutdown.requested
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("binds the manager group to the machine that the connection proved", () =>
+    Effect.gen(function* () {
+      const { client, manager } = yield* clients
+      const team = yield* TeamStore
+      const enrolled = ManagerId.make("as-enrolled")
+      const machineId = yield* enrolledMachine("Laptop", enrolled)
+      const credential = yield* team.credential(machineId)
+      assert(credential !== undefined)
+      const { memberId } = credential
+      const laptop = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+        Effect.provideService(call, ConnectionPrincipal, {
+          type: "machine",
+          machineId,
+          memberId,
+          managerId: enrolled
+        })
+      const sessionId = newSessionId()
+      const { workstream } = yield* laptop(
+        manager.CreateSessionWorkstream({ sessionId, title: "T", idempotencyKey: "start" })
+      )
+      const close = manager.EndSessionSubscriptions({ sessionId, idempotencyKey: "close" })
+      assert.strictEqual((yield* Effect.flip(close))._tag, "SessionNotOnMachine")
+      // Reads are open: it is in a workstream that every member reads.
+      assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId }), { workstream })
+
+      // The connection's name for the Agent Manager, not the payload's.
+      const { workflow } = yield* laptop(
+        manager.WriteWorkflowVersion({
+          session: { id: sessionId, turn: 1 },
+          agent: "Codex",
+          definition: workflowDefinition("Answer"),
+          idempotencyKey: "workflow"
+        })
+      )
+      const claimed = ManagerId.make("0f".repeat(16))
+      const { subscription } = yield* laptop(
+        manager.SubscribeWorkflow({
+          managerId: claimed,
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000099"),
+          workflowId: workflow.id,
+          version: 1,
+          workstreamId: workstream.id,
+          expectedRevision: 0,
+          idempotencyKey: "enable"
+        })
+      )
+      assert.include(subscription.subscriber, { type: "workflow", managerId: enrolled })
+
+      // Refused in the write's own transaction, whatever its socket does.
+      yield* client.RevokeMachine({ machineId, idempotencyKey: "revoke" })
+      const revoked = yield* Effect.flip(laptop(close))
+      assert.include(revoked, {
+        _tag: "StoreError",
+        message: "An active Coordinator member is required."
+      })
     }).pipe(Effect.provide(handlers))
   )
 

@@ -19,6 +19,7 @@ import {
   SessionAlreadyAttached,
   SessionNotAttached,
   SessionNotChecker,
+  SessionNotOnMachine,
   SubscriptionNotFound,
   TurnEvidenceExists,
   WorkflowActionNotOnItem,
@@ -28,7 +29,7 @@ import {
   WorkflowVersionConflict,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
-import { CoordinatorHealth } from "./Health.ts"
+import { ManagerCoordinatorHealth } from "./Health.ts"
 import {
   EnablementId,
   EventId,
@@ -93,6 +94,15 @@ import {
 // that made it, and act for the engineer, who enabled it: no agent reaches
 // them (workflows 0002, 0004). Their idempotency keys are scoped to the
 // enablement.
+//
+// Every write is for a session or an enablement of the machine that the
+// connection proved, which the Coordinator checks in the write's transaction
+// (team-coordinator 0004). The first write that names a session, or an
+// enablement, makes it that machine's; on another machine's it fails with
+// `SessionNotOnMachine` or `EnablementMismatch`. The reads are open to every
+// machine, as they are to every member. A call's `managerId` says only how the
+// Agent Manager names itself: the one its machine was enrolled with stands in
+// its place, and nothing is allowed by it.
 //
 // Idempotency keys are scoped to the session. A retry answers as the first
 // call did; a key used before for another call fails with
@@ -159,7 +169,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   Rpc.make("ListJiraSites", {
     success: Schema.Struct({ hosts: Schema.Array(ForgeHost) })
   }),
-  Rpc.make("Health", { success: CoordinatorHealth }),
+  Rpc.make("Health", { success: ManagerCoordinatorHealth }),
   Rpc.make("ListWorkstreams", {
     payload: { sessionId: SessionId },
     success: Schema.Struct({ workstreams: Schema.Array(Workstream) }),
@@ -204,6 +214,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       InvalidDecisionReference,
       InvalidDecisionSourceTrust,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -221,6 +232,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       NotSessionWorkstream,
       InvalidDecisionReference,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -242,6 +254,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       TurnEvidenceExists,
       InvalidDecisionReference,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -262,6 +275,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       NotSessionWorkstream,
       NotSessionTurn,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -281,6 +295,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       CheckerWriteForbidden,
       SessionAlreadyAttached,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -300,6 +315,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       WorkstreamNotFound,
       SessionAlreadyAttached,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -323,6 +339,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       NotSessionWorkstream,
       InvalidDecisionReference,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -339,6 +356,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       CheckerSubscriptionForbidden,
       SubscriptionNotFound,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -360,7 +378,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       subscriptions: Schema.Array(Subscription),
       cursor: Schema.NullOr(ChangeCursor)
     }),
-    error: Schema.Union([IdempotencyKeyReused, StoreError])
+    error: Schema.Union([IdempotencyKeyReused, SessionNotOnMachine, StoreError])
   }),
   // What became of an event for the session (0003): handed to it, or not and
   // why. A report the event has already had answers as it is; another
@@ -374,19 +392,26 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       idempotencyKey: CoordinatorIdempotencyKey
     },
     success: Schema.Struct({ record: EventRecord, ...Logged }),
-    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+    error: Schema.Union([
+      EventNotFound,
+      EventDeliveryConflict,
+      IdempotencyKeyReused,
+      SessionNotOnMachine,
+      StoreError
+    ])
   }),
-  // The events still pending, for every session, each at the cursor of the
-  // change that recorded it, after `afterCursor` (default 0): those in the
-  // log, then each new one, live. Each comes as it is when it is read, and
+  // The events still pending for the connection's machine, each at the cursor
+  // of the change that recorded it, after `afterCursor` (default 0): those in
+  // the log, then each new one, live. They are its sessions', never another
+  // machine's (team-coordinator 0018). Each comes as it is when it is read, and
   // one delivered, undelivered or dismissed by then, or for a session that
-  // has become a checker, is passed over, so a
-  // reader that resumes from its own cursor gets each event once it still
-  // needs handling. The Agent Manager keeps the cursor, and delivers those of
-  // the sessions it has (0003). It does not end by itself.
+  // has become a checker, is passed over, so a reader that resumes from its own
+  // cursor gets each event once it still needs handling. The Agent Manager
+  // keeps the cursor, for the log that `Health` names on the same connection.
+  // It does not end by itself.
   //
-  // With `managerId`, the events of the workflows enabled on that Agent
-  // Manager too, in the same order (workflows 0004). Without it none of a
+  // With `managerId`, whatever it is, the events of the workflows enabled on
+  // the machine too, in the same order (workflows 0004). Without it none of a
   // workflow's: an Agent Manager from before workflows could not read one
   // (`EventRecord`). They stay pending.
   Rpc.make("Events", {
@@ -434,6 +459,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       WorkflowNameTaken,
       WorkflowVersionConflict,
       IdempotencyKeyReused,
+      SessionNotOnMachine,
       StoreError
     ])
   }),
@@ -480,7 +506,13 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   Rpc.make("ReportWorkflowEventDelivery", {
     payload: { ...enablementFields, eventId: EventId, outcome: WorkflowDeliveryOutcome },
     success: Schema.Struct({ record: EventRecord, ...Logged }),
-    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+    error: Schema.Union([
+      EnablementMismatch,
+      EventNotFound,
+      EventDeliveryConflict,
+      IdempotencyKeyReused,
+      StoreError
+    ])
   }),
   // What a run of the enabled workflow wrote outside (workflows 0005), as an
   // entry of the workstream the run is for, authored as the workflow. The

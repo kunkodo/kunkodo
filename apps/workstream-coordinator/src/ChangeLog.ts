@@ -115,6 +115,8 @@ export class ChangeLog extends Context.Service<
      * log is the whole record, so a client must not pass over it.
      */
     read(range: ChangeRange): Effect.Effect<ReadonlyArray<ChangeEnvelope>, StoreError>
+    /** The cursor of the last change, or 0. */
+    readonly readHead: Effect.Effect<number, StoreError>
     /** `read`, and the log's head, from one snapshot, with the log's id. */
     readPage(range: ChangeRange): Effect.Effect<ChangePage, StoreError>
   }
@@ -168,7 +170,11 @@ export class ChangeLog extends Context.Service<
         Request: Schema.Void,
         Result: Schema.Struct({ head: Schema.Natural }),
         execute: () => sql`SELECT COALESCE(MAX(cursor), 0) AS head FROM changes`
-      })
+      })(undefined).pipe(
+        Effect.map(({ head }) => head),
+        // An aggregate always has a row.
+        Effect.catchTag("NoSuchElementError", Effect.die)
+      )
 
       const read = Effect.fn("ChangeLog.read")(
         function* (range: ChangeRange) {
@@ -179,10 +185,7 @@ export class ChangeLog extends Context.Service<
 
       const readPage = Effect.fn("ChangeLog.readPage")(
         function* (range: ChangeRange) {
-          // An aggregate always has a row.
-          const { head } = yield* findHead(undefined).pipe(
-            Effect.catchTag("NoSuchElementError", Effect.die)
-          )
+          const head = yield* findHead
           const changes = yield* findRange({ ...range, upTo: head })
           return { changeLogId: id, changes, headCursor: head }
         },
@@ -190,7 +193,12 @@ export class ChangeLog extends Context.Service<
         Effect.catchTags(storeFailures("ChangeLog.readPage"))
       )
 
-      return ChangeLog.of({ id, read, readPage })
+      const readHead = findHead.pipe(
+        Effect.catchTags(storeFailures("ChangeLog.readHead")),
+        Effect.withSpan("ChangeLog.readHead")
+      )
+
+      return ChangeLog.of({ id, read, readHead, readPage })
     })
   )
 }

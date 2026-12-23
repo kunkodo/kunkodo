@@ -14,7 +14,13 @@ import {
 } from "@kunkodo/protocol"
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import {
+  CoordinatorConnection,
+  CoordinatorConnectionError,
+  coordinatorLogOf,
+  type ManagerClient
+} from "./CoordinatorConnection.ts"
+import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { followsEvents, laterDefinition, PinnedDefinition } from "./PinnedDefinition.ts"
 import { ProjectStore } from "./ProjectStore.ts"
@@ -46,6 +52,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore
   const ids = yield* IdGenerator
   const managerId = ManagerId.make(yield* sessions.storeId)
+  const cursors = yield* CoordinatorEventStore
   const lock = yield* Semaphore.make(1)
   const signals = yield* WorkflowSignals
   const feed = yield* WorkflowStore
@@ -75,20 +82,6 @@ const make = Effect.gen(function* () {
       FROM workflow_enablements WHERE
       (${onlySyncing ? 1 : 0} = 0 OR json_extract(value, '$.syncing') = 1) ORDER BY id`
   })
-  const readCursor = SqlSchema.findOneOption({
-    Request: Schema.Void,
-    Result: Schema.Struct({ cursor: Schema.Natural }),
-    execute: () => sql`SELECT cursor FROM workflow_event_cursor`
-  })
-  // Only from where the reader last left it: a subscription confirmed since
-  // may have moved it back.
-  const advance = Effect.fn("WorkflowEnablements.advance")(
-    function* (from: number, to: number) {
-      yield* sql`UPDATE workflow_event_cursor SET cursor = ${to} WHERE cursor = ${from}`
-    },
-    Effect.catchTag("SqlError", storeFailures("WorkflowEnablements.advance").SqlError)
-  )
-
   const write = SqlSchema.void({
     Request: Row,
     execute: ({
@@ -303,66 +296,67 @@ const make = Effect.gen(function* () {
           revision: confirmedRevision,
           followed
         })
-      const result = yield* (
+      const change = (client: ManagerClient) =>
         following
-          ? coordinator.manager((client) =>
-              client.SubscribeWorkflow({
-                ...fields,
-                version: value.version,
-                workstreamId: value.workstreamId
-              })
-            )
-          : coordinator.manager((client) =>
-              client.EndWorkflowSubscription({
-                ...fields,
-                reason: wasEnabled ? "workflow_moved" : "workflow_disabled"
-              })
-            )
-      ).pipe(
-        Effect.asSome,
-        Effect.catchTags({
-          EnablementDisabled: () =>
-            save({
-              ...row,
-              value: { ...value, syncing: false, enabled: false },
-              followed: 0,
-              retiring: 0
-            }).pipe(Effect.as(Option.none())),
-          WorkstreamNotFound: () =>
-            (row.retiring
-              ? apply(revision, row.followed)
-              : save({
-                  ...row,
-                  value: {
-                    ...value,
-                    syncing: false,
-                    syncError: "The Coordinator could not find the workstream."
-                  }
-                })
-            ).pipe(Effect.as(Option.none()))
-        }),
-        Effect.catchTag("EnablementRevisionConflict", (conflict) =>
-          (row.retiring
-            ? apply(conflict.revision, row.followed)
-            : save({ ...row, revision: conflict.revision })
-          ).pipe(Effect.as(Option.none()))
+          ? client.SubscribeWorkflow({
+              ...fields,
+              version: value.version,
+              workstreamId: value.workstreamId
+            })
+          : client.EndWorkflowSubscription({
+              ...fields,
+              reason: wasEnabled ? "workflow_moved" : "workflow_disabled"
+            })
+      // The answer's cursor is of the log that the same connection names.
+      const result = yield* coordinator
+        .manager((client) =>
+          Effect.gen(function* () {
+            const { id: logId } = yield* coordinatorLogOf(client)
+            const { revision: confirmed, cursor } = yield* change(client)
+            return { logId, revision: confirmed, cursor }
+          })
         )
-      )
+        .pipe(
+          Effect.asSome,
+          Effect.catchTags({
+            EnablementDisabled: () =>
+              save({
+                ...row,
+                value: { ...value, syncing: false, enabled: false },
+                followed: 0,
+                retiring: 0
+              }).pipe(Effect.as(Option.none())),
+            WorkstreamNotFound: () =>
+              (row.retiring
+                ? apply(revision, row.followed)
+                : save({
+                    ...row,
+                    value: {
+                      ...value,
+                      syncing: false,
+                      syncError: "The Coordinator could not find the workstream."
+                    }
+                  })
+              ).pipe(Effect.as(Option.none()))
+          }),
+          Effect.catchTag("EnablementRevisionConflict", (conflict) =>
+            (row.retiring
+              ? apply(conflict.revision, row.followed)
+              : save({ ...row, revision: conflict.revision })
+            ).pipe(Effect.as(Option.none()))
+          )
+        )
       if (Option.isNone(result)) return
       const moved = yield* sql.withTransaction(
         Effect.gen(function* () {
-          const { revision: confirmedRevision, cursor } = result.value
+          const { logId, revision: confirmedRevision, cursor } = result.value
           yield* apply(confirmedRevision, following ? 1 : 0)
           if (!following || cursor === null) return false
           // All enablements share the reader. A reply that was lost can give
           // a subscription from before the cursor, with events already
           // recorded for it: read on from there. What was delivered since is
           // no longer pending, so it does not come again.
-          const at = yield* readCursor()
-          if (Option.isSome(at) && at.value.cursor <= cursor) return false
-          yield* sql`INSERT INTO workflow_event_cursor (singleton, cursor) VALUES (1, ${cursor})
-            ON CONFLICT (singleton) DO UPDATE SET cursor = excluded.cursor`
-          return true
+          return yield* cursors.moveBack("workflows", logId, cursor)
         })
       )
       if (moved) yield* signals.eventsReady.open
@@ -447,11 +441,9 @@ const make = Effect.gen(function* () {
     chooseVersion,
     get,
     sync,
-    advance,
     withLock: lock.withPermits(1),
     find: (id: EnablementId) =>
       find(id).pipe(Effect.catchTags(storeFailures("WorkflowEnablements.find"))),
-    cursor: readCursor().pipe(Effect.catchTags(storeFailures("WorkflowEnablements.cursor"))),
     list,
     answer
   }

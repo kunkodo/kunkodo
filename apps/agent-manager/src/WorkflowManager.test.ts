@@ -8,6 +8,7 @@ import { assert, it } from "@effect/vitest"
 import {
   type AgentEvent,
   type AgentKind,
+  ChangeLogId,
   EnablementRevisionConflict,
   type EventEnvelope,
   EntryId,
@@ -715,7 +716,7 @@ it.live(
       const dispute = Effect.fn("dispute")(function* (in_: WorkstreamId) {
         const add = (body: Parameters<typeof store.writeEntry>[1]["body"], key: string) =>
           store.writeEntry(
-            { scope: { client: true }, key: `${in_}:${key}` },
+            { scope: { client: true }, machine: null, key: `${in_}:${key}` },
             { workstreamId: in_, author: engineer, body }
           )
         const { entry } = yield* add(
@@ -1244,6 +1245,75 @@ it.live(
         )
         assert.strictEqual((yield* workflows.list()).runs.length, 2)
         first.emit(ended)
+      }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 15_000 }
+)
+
+it.live(
+  "reads the workflows' events of another change log from its start, whatever name they carry",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const asked: Array<readonly [string, number]> = []
+      let log = { changeLogId: ChangeLogId.make(authorId), headCursor: 50 }
+      const incoming = yield* Queue.unbounded<EventEnvelope>()
+      const fixture = yield* eventFixture(
+        {
+          name: "Example",
+          trigger: { type: "event", kinds: ["decision_disputed"] },
+          steps: [write]
+        },
+        {
+          Health: () => Effect.sync(() => ({ status: "ok", version: "0.9.0", time: 1, ...log })),
+          Events: ({ managerId, afterCursor = 0 }) => {
+            if (managerId === undefined) return Stream.never
+            asked.push([log.changeLogId, afterCursor])
+            return Stream.fromQueue(incoming)
+          },
+          ReportWorkflowEventDelivery: () => Effect.die("Its answer is lost")
+        }
+      )
+      const subscriber = yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const enabled = yield* Queue.take(fixture.subscribed)
+        while (asked.length === 0) yield* Effect.sleep("10 millis")
+        // From the subscription's own place in the log that its answer is of.
+        assert.deepStrictEqual(asked, [[log.changeLogId, 42]])
+        return enabled
+      }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
+
+      log = { changeLogId: ChangeLogId.make(workstreamId), headCursor: 5 }
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        while (asked.length === 1) yield* Effect.sleep("10 millis")
+        assert.deepStrictEqual(asked.at(-1), [log.changeLogId, 0])
+        // Named as its machine was enrolled, which is not this store's own id.
+        yield* Queue.offer(incoming, {
+          cursor: 3,
+          record: {
+            id: EventId.make("01a29e15-8a35-7399-a92d-000000000099"),
+            subscriber: { ...subscriber, managerId: ManagerId.make("as-enrolled") },
+            event: {
+              type: "decision_disputed",
+              workstreamId,
+              decisionId: EntryId.make("01a29e15-8a35-7399-a92d-bd877c493739"),
+              author: { type: "person", name: "Engineer" },
+              reason: ""
+            },
+            delivery: { type: "pending" },
+            createdAt: 1
+          }
+        })
+        while ((yield* workflows.list()).runs.length === 0) yield* Effect.sleep("10 millis")
       }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 15_000 }

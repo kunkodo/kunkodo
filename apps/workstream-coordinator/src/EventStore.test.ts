@@ -24,7 +24,7 @@ import type { ForgeActor, ForgeComment, ForgeReading } from "./ForgeReading.ts"
 import { EventStore } from "./EventStore.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { dialects } from "./test/Dialects.ts"
-import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { managed, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -33,8 +33,7 @@ const claude = { type: "agent", name: "Claude" } as const
 
 let keys = 0
 const key = () => `key-${++keys}`
-const fresh = (): Idempotency => ({ scope: { client: true }, key: key() })
-const forSession = (session: SessionId): Idempotency => ({ scope: { session }, key: key() })
+const fresh = (): Idempotency => ({ scope: { client: true }, machine: null, key: key() })
 
 const decisionBody = (supersedes: ReadonlyArray<EntryId> = []) =>
   ({
@@ -58,8 +57,10 @@ const item = forgeItemRefOf(pullRequest)!
 const setup = Effect.gen(function* () {
   const store = yield* WorkstreamStore
   const sessionId = newSessionId()
-  const { workstream } = yield* store.createSessionWorkstream(key(), sessionId, { title: "W" })
-  const decision = yield* store.writeSessionEntry(key(), {
+  const { workstream } = yield* store.createSessionWorkstream(managed(key()), sessionId, {
+    title: "W"
+  })
+  const decision = yield* store.writeSessionEntry(managed(key()), {
     session: { id: sessionId, turn: 1 },
     agent: "Claude",
     workstreamId: workstream.id,
@@ -154,7 +155,7 @@ const libraryWorkflow = Effect.fnUntraced(function* (
   const name = `Workflow ${key()}`
   let workflowId: WorkflowId | undefined
   for (const [index, trigger] of triggers.entries()) {
-    const { workflow } = yield* library.writeVersion(key(), {
+    const { workflow } = yield* library.writeVersion(managed(key()), {
       session,
       agent: "Claude",
       definition: workflowDefinition(name, trigger),
@@ -181,7 +182,7 @@ const enableOn = Effect.fnUntraced(function* (
     workstreamId,
     createdBy: engineer
   }
-  const { subscription, revision } = yield* events.subscribeWorkflow(key(), {
+  const { subscription, revision } = yield* events.subscribeWorkflow(managed(key()), {
     ...enablement,
     expectedRevision: 0
   })
@@ -229,7 +230,7 @@ for (const [name, client] of dialects) {
         const { store, sessionId, workstreamId } = yield* setup
         const events = yield* EventStore
         const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
-        const written = yield* store.writeSessionEntry(key(), {
+        const written = yield* store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 2 },
           agent: "Claude",
           workstreamId,
@@ -248,7 +249,7 @@ for (const [name, client] of dialects) {
           createdAt: written.entry.createdAt
         })
         // A note subscribes it to nothing.
-        yield* store.writeSessionEntry(key(), {
+        yield* store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 2 },
           agent: "Claude",
           workstreamId,
@@ -391,7 +392,7 @@ for (const [name, client] of dialects) {
         assert.strictEqual(nowhere._tag, "SessionNotAttached")
 
         const checker = newSessionId()
-        yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+        yield* store.attachStartedSession(managed(key()), checker, workstreamId, "checker")
         const refused = yield* events
           .subscribe(fresh(), {
             sessionId: checker,
@@ -420,7 +421,7 @@ for (const [name, client] of dialects) {
 
         // Two addresses of one item are one target; following it again
         // answers with the subscription it has.
-        const first = yield* events.subscribe(forSession(sessionId), {
+        const first = yield* events.subscribe(managed(key()), {
           sessionId,
           target: forge(workstreamId, `${pullRequest}/files?w=1#top`),
           createdBy: claude
@@ -458,14 +459,14 @@ for (const [name, client] of dialects) {
           yield* store.attachSession(fresh(), other, workstreamId)
 
           const notTheirs = yield* events
-            .unsubscribe(forSession(other), own.id, other)
+            .unsubscribe(managed(key()), own.id, other)
             .pipe(Effect.flip)
           assert.deepInclude(notTheirs, { _tag: "SubscriptionNotFound", subscriptionId: own.id })
           const missing = yield* events.unsubscribe(fresh(), missingSubscription).pipe(Effect.flip)
           assert.strictEqual(missing._tag, "SubscriptionNotFound")
 
           yield* TestClock.adjust(10)
-          const removed = yield* events.unsubscribe(forSession(sessionId), own.id, sessionId)
+          const removed = yield* events.unsubscribe(managed(key()), own.id, sessionId)
           assert.deepStrictEqual(removed.subscription, {
             ...own,
             ended: { at: own.createdAt + 10, reason: "removed" }
@@ -487,7 +488,7 @@ for (const [name, client] of dialects) {
             createdBy: engineer
           })
           const closeKey = key()
-          const closed = yield* events.endSessionSubscriptions(closeKey, sessionId)
+          const closed = yield* events.endSessionSubscriptions(managed(closeKey), sessionId)
           assert.deepStrictEqual(
             closed.subscriptions.map(({ id, ended }) => [id, ended?.reason]),
             [
@@ -496,8 +497,11 @@ for (const [name, client] of dialects) {
             ]
           )
           assert.strictEqual(closed.cursor, forgeFollowed.cursor + 2)
-          assert.deepStrictEqual(yield* events.endSessionSubscriptions(closeKey, sessionId), closed)
-          assert.deepStrictEqual(yield* events.endSessionSubscriptions(key(), sessionId), {
+          assert.deepStrictEqual(
+            yield* events.endSessionSubscriptions(managed(closeKey), sessionId),
+            closed
+          )
+          assert.deepStrictEqual(yield* events.endSessionSubscriptions(managed(key()), sessionId), {
             subscriptions: [],
             cursor: null
           })
@@ -536,7 +540,7 @@ for (const [name, client] of dialects) {
           assert.isDefined(second)
 
           const elsewhere = yield* events
-            .reportDelivery(key(), {
+            .reportDelivery(managed(key()), {
               sessionId: newSessionId(),
               eventId: first.id,
               outcome: { type: "delivered" }
@@ -545,7 +549,7 @@ for (const [name, client] of dialects) {
           assert.deepInclude(elsewhere, { _tag: "EventNotFound", eventId: first.id })
 
           yield* TestClock.adjust(3)
-          const delivered = yield* events.reportDelivery(key(), {
+          const delivered = yield* events.reportDelivery(managed(key()), {
             sessionId,
             eventId: first.id,
             outcome: { type: "delivered" }
@@ -555,7 +559,7 @@ for (const [name, client] of dialects) {
             delivery: { type: "delivered", at: first.createdAt + 3 }
           })
           assert.deepStrictEqual(
-            yield* events.reportDelivery(key(), {
+            yield* events.reportDelivery(managed(key()), {
               sessionId,
               eventId: first.id,
               outcome: { type: "delivered" }
@@ -563,7 +567,7 @@ for (const [name, client] of dialects) {
             delivered
           )
           const conflict = yield* events
-            .reportDelivery(key(), {
+            .reportDelivery(managed(key()), {
               sessionId,
               eventId: first.id,
               outcome: { type: "undelivered", reason: "session_closed" }
@@ -573,7 +577,7 @@ for (const [name, client] of dialects) {
 
           const notYet = yield* events.dismissEvent(fresh(), second.id, engineer).pipe(Effect.flip)
           assert.deepInclude(notYet, { _tag: "EventDeliveryConflict", delivery: "pending" })
-          const undelivered = yield* events.reportDelivery(key(), {
+          const undelivered = yield* events.reportDelivery(managed(key()), {
             sessionId,
             eventId: second.id,
             outcome: { type: "undelivered", reason: "session_closed" }
@@ -589,7 +593,7 @@ for (const [name, client] of dialects) {
             dismissed
           )
           const late = yield* events
-            .reportDelivery(key(), {
+            .reportDelivery(managed(key()), {
               sessionId,
               eventId: second.id,
               outcome: { type: "delivered" }
@@ -627,7 +631,7 @@ for (const [name, client] of dialects) {
           change.type === "event" ? [change.record] : []
         )
         // The first is handled before the stream reads it: passed over.
-        yield* events.reportDelivery(key(), {
+        yield* events.reportDelivery(managed(key()), {
           sessionId,
           eventId: recorded[0]!.id,
           outcome: { type: "delivered" }
@@ -635,7 +639,7 @@ for (const [name, client] of dialects) {
         // The next is written only once the replayed one is read, so it can
         // come only through the live part of the stream.
         const replayed = yield* Deferred.make<void>()
-        const fiber = yield* events.pendingEvents(0).pipe(
+        const fiber = yield* events.pendingEvents({ machine: null }).pipe(
           Stream.tap(() => Deferred.succeed(replayed, undefined)),
           Stream.take(2),
           Stream.runCollect,
@@ -651,7 +655,7 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual([...streamed][0]?.record, recorded[1])
         // From a later cursor, only what comes after it.
         const later = yield* events
-          .pendingEvents(second.cursor)
+          .pendingEvents({ machine: null, afterCursor: second.cursor })
           .pipe(Stream.take(1), Stream.runCollect)
         assert.deepStrictEqual(
           [...later].map(({ cursor }) => cursor),
@@ -665,7 +669,7 @@ for (const [name, client] of dialects) {
         const { store, sessionId, workstreamId, decision } = yield* setup
         const events = yield* EventStore
         const close = key()
-        yield* events.endSessionSubscriptions(close, sessionId)
+        yield* events.endSessionSubscriptions(managed(close), sessionId)
         const refused = yield* events
           .subscribe(fresh(), {
             sessionId,
@@ -675,7 +679,7 @@ for (const [name, client] of dialects) {
           .pipe(Effect.flip)
         assert.deepInclude(refused, { _tag: "SessionClosed", sessionId })
         // Its agent's later decision is written, and followed by nobody.
-        yield* store.writeSessionEntry(key(), {
+        yield* store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 2 },
           agent: "Claude",
           workstreamId,
@@ -684,15 +688,18 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual(yield* events.listSubscriptions(sessionId), [])
         // Closing it again ends nothing: nothing was followed since.
         assert.deepStrictEqual(
-          yield* events.endSessionSubscriptions(close, sessionId),
-          yield* events.endSessionSubscriptions(close, sessionId)
+          yield* events.endSessionSubscriptions(managed(close), sessionId),
+          yield* events.endSessionSubscriptions(managed(close), sessionId)
         )
-        assert.strictEqual((yield* events.endSessionSubscriptions(key(), sessionId)).cursor, null)
+        assert.strictEqual(
+          (yield* events.endSessionSubscriptions(managed(key()), sessionId)).cursor,
+          null
+        )
 
         // A session closed before the Coordinator knew of it, as the Agent
         // Manager reports on connecting.
         const unseen = newSessionId()
-        yield* events.endSessionSubscriptions(key(), unseen)
+        yield* events.endSessionSubscriptions(managed(key()), unseen)
         yield* store.attachSession(fresh(), unseen, workstreamId)
         const late = yield* events
           .subscribe(fresh(), {
@@ -750,14 +757,14 @@ for (const [name, client] of dialects) {
             })
           yield* dispute()
           yield* store.detachSession(fresh(), sessionId)
-          yield* store.attachStartedSession(key(), sessionId, workstreamId, "checker")
+          yield* store.attachStartedSession(managed(key()), sessionId, workstreamId, "checker")
           const refused = yield* events.listSubscriptions(sessionId).pipe(Effect.flip)
           assert.deepInclude(refused, { _tag: "CheckerSubscriptionForbidden", sessionId })
           const [own] = (yield* changesAfter(0)).flatMap((change) =>
             change.type === "subscription" ? [change.subscription] : []
           )
           const unsubscribing = yield* events
-            .unsubscribe(forSession(sessionId), own!.id, sessionId)
+            .unsubscribe(managed(key()), own!.id, sessionId)
             .pipe(Effect.flip)
           assert.deepInclude(unsubscribing, { _tag: "CheckerSubscriptionForbidden", sessionId })
           const ended = (yield* changesAfter(0)).flatMap((change) =>
@@ -778,7 +785,9 @@ for (const [name, client] of dialects) {
             createdBy: engineer
           })
           yield* dispute()
-          const [first] = yield* events.pendingEvents(0).pipe(Stream.take(1), Stream.runCollect)
+          const [first] = yield* events
+            .pendingEvents({ machine: null })
+            .pipe(Stream.take(1), Stream.runCollect)
           assert.strictEqual(subscriberSession(first!.record.subscriber), other)
         })
     )
@@ -1061,7 +1070,7 @@ for (const [name, client] of dialects) {
         const events = yield* EventStore
         const sites = yield* JiraSites
         const added = "https://jira.example.test/browse/OPS-7"
-        const decide = store.writeSessionEntry(key(), {
+        const decide = store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 2 },
           agent: "Claude",
           workstreamId,
@@ -1074,7 +1083,7 @@ for (const [name, client] of dialects) {
         )
         assert.notInclude([...(yield* events.followedForgeItems)], added)
         yield* sites.publish(["jira.example.test"])
-        const after = yield* store.writeSessionEntry(key(), {
+        const after = yield* store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 3 },
           agent: "Claude",
           workstreamId,
@@ -1112,7 +1121,7 @@ for (const [name, client] of dialects) {
         const giteaShaped = "https://jira.example.test/team/app/issues/1?selectedIssue=OPS-4"
         const giteaPull = "https://jira.example.test/team/app/pulls/2"
         const decide = (turn: number) =>
-          store.writeSessionEntry(key(), {
+          store.writeSessionEntry(managed(key()), {
             session: { id: sessionId, turn },
             agent: "Claude",
             workstreamId,
@@ -1156,7 +1165,7 @@ for (const [name, client] of dialects) {
         // A pointer to a Gitea's item at the site is refused, and writes nothing.
         const head = yield* headOfLog
         const refused = yield* store
-          .writeSessionPointer(key(), {
+          .writeSessionPointer(managed(key()), {
             session: { id: sessionId, turn: 3 },
             agent: "Claude",
             workstreamId,
@@ -1255,7 +1264,7 @@ for (const [name, client] of dialects) {
         yield* refuseInserts("subscriptions", 0)
         const head = (yield* (yield* ChangeLog).readPage({ limit: 1 })).headCursor
         const exit = yield* Effect.exit(
-          store.writeSessionEntry(key(), {
+          store.writeSessionEntry(managed(key()), {
             session: { id: sessionId, turn: 2 },
             agent: "Claude",
             workstreamId,
@@ -1318,10 +1327,10 @@ for (const [name, client] of dialects) {
               createdBy: engineer
             })
           }
-          yield* events.endSessionSubscriptions(key(), gone)
-          yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+          yield* events.endSessionSubscriptions(managed(key()), gone)
+          yield* store.attachStartedSession(managed(key()), checker, workstreamId, "checker")
           const check = (verdict: "holds" | "upended", turn: number) =>
-            store.writeSessionCheck(key(), {
+            store.writeSessionCheck(managed(key()), {
               session: { id: checker, turn: 1 },
               agent: "Codex",
               workstreamId,
@@ -1376,7 +1385,7 @@ for (const [name, client] of dialects) {
           target: string,
           action: PointerEntryInput["action"] = "commented"
         ) =>
-          store.writeSessionPointer(key(), {
+          store.writeSessionPointer(managed(key()), {
             session: { id: session, turn: 2 },
             agent: "Claude",
             workstreamId,
@@ -1423,14 +1432,14 @@ for (const [name, client] of dialects) {
         // A closed session's pointer is kept, and follows nothing.
         const closed = newSessionId()
         yield* store.attachSession(fresh(), closed, workstreamId)
-        yield* events.endSessionSubscriptions(key(), closed)
+        yield* events.endSessionSubscriptions(managed(key()), closed)
         const late = yield* pointer(closed, issueAt(7), "issue_opened")
         assert.deepStrictEqual(types(yield* changesAfter(late.cursor - 1)), ["entry"])
         assert.deepStrictEqual(yield* events.listSubscriptions(closed), [])
 
         // Never a checker's.
         const checker = newSessionId()
-        yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+        yield* store.attachStartedSession(managed(key()), checker, workstreamId, "checker")
         assert.deepInclude(yield* Effect.flip(pointer(checker, issueAt(8))), {
           _tag: "CheckerWriteForbidden"
         })
@@ -1439,7 +1448,7 @@ for (const [name, client] of dialects) {
         // fill it: the store reads it from the target all the same.
         const direct = newSessionId()
         yield* store.attachSession(fresh(), direct, workstreamId)
-        const bare = yield* store.writeSessionPointer(key(), {
+        const bare = yield* store.writeSessionPointer(managed(key()), {
           session: { id: direct, turn: 2 },
           agent: "Claude",
           workstreamId,
@@ -1458,7 +1467,7 @@ for (const [name, client] of dialects) {
             forge: { provider: "github", repo: "kunkodo/kunkodo", number: 9 }
           }
         })
-        yield* events.endSessionSubscriptions(key(), direct)
+        yield* events.endSessionSubscriptions(managed(key()), direct)
 
         // Each pointer's item is polled, followed or not.
         yield* events.unsubscribe(fresh(), following!.id)
@@ -1493,7 +1502,7 @@ for (const [name, client] of dialects) {
         })
         yield* events.unsubscribe(fresh(), ended.subscription.id)
         const decide = (links: ReadonlyArray<string>, supersedes: ReadonlyArray<EntryId> = []) =>
-          store.writeSessionEntry(key(), {
+          store.writeSessionEntry(managed(key()), {
             session: { id: sessionId, turn: 2 },
             agent: "Claude",
             workstreamId: other,
@@ -1506,7 +1515,7 @@ for (const [name, client] of dialects) {
         yield* decide([issueAt(3), issueAt(3)], [old.entry.id])
         // A caller that leaves a link's item out, as the RPC's decoding would
         // fill it: the store reads it from the target all the same.
-        const bare = yield* store.writeSessionEntry(key(), {
+        const bare = yield* store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 2 },
           agent: "Claude",
           workstreamId: other,
@@ -1546,7 +1555,7 @@ for (const [name, client] of dialects) {
         )
         const enablement = { managerId, enablementId: newEnablement(), workflowId }
         const follow = (version: number, expectedRevision: number, workstream = workstreamId) =>
-          events.subscribeWorkflow(key(), {
+          events.subscribeWorkflow(managed(key()), {
             ...enablement,
             expectedRevision,
             version,
@@ -1615,7 +1624,11 @@ for (const [name, client] of dialects) {
 
         // Moved to a version no event starts, it can follow again.
         const end = (reason: "workflow_disabled" | "workflow_moved", expectedRevision: number) =>
-          events.endWorkflowSubscription(key(), { ...enablement, expectedRevision, reason })
+          events.endWorkflowSubscription(managed(key()), {
+            ...enablement,
+            expectedRevision,
+            reason
+          })
         const stopped = yield* end("workflow_moved", 3)
         assert.deepInclude(stopped.subscription?.ended, { reason: "workflow_moved" })
         assert.deepStrictEqual(yield* end("workflow_moved", 4), {
@@ -1644,11 +1657,19 @@ for (const [name, client] of dialects) {
         })
         const unseen = { ...enablement, enablementId: newEnablement(), expectedRevision: 0 }
         assert.deepStrictEqual(
-          yield* events.endWorkflowSubscription(key(), { ...unseen, reason: "workflow_disabled" }),
+          yield* events.endWorkflowSubscription(managed(key()), {
+            ...unseen,
+            reason: "workflow_disabled"
+          }),
           { revision: 1, subscription: null, cursor: null }
         )
         const late = yield* events
-          .subscribeWorkflow(key(), { ...unseen, version: 1, workstreamId, createdBy: engineer })
+          .subscribeWorkflow(managed(key()), {
+            ...unseen,
+            version: 1,
+            workstreamId,
+            createdBy: engineer
+          })
           .pipe(Effect.flip)
         assert.strictEqual(late._tag, "EnablementDisabled")
       })
@@ -1669,7 +1690,7 @@ for (const [name, client] of dialects) {
         )
         const enablement = { managerId, enablementId: newEnablement(), workflowId }
         const follow = (version: number, expectedRevision: number, idempotencyKey = key()) =>
-          events.subscribeWorkflow(idempotencyKey, {
+          events.subscribeWorkflow(managed(idempotencyKey), {
             ...enablement,
             expectedRevision,
             version,
@@ -1682,7 +1703,7 @@ for (const [name, client] of dialects) {
         const third = yield* follow(3, 1, retried)
         const head = yield* headOfLog
         const delayed = yield* events
-          .endWorkflowSubscription(key(), {
+          .endWorkflowSubscription(managed(key()), {
             ...enablement,
             expectedRevision: 1,
             reason: "workflow_moved"
@@ -1707,7 +1728,7 @@ for (const [name, client] of dialects) {
         assert.deepStrictEqual(yield* events.followedForgeItems, [pullRequest])
         // One the Coordinator has never seen has no revision yet.
         const unseen = yield* events
-          .subscribeWorkflow(key(), {
+          .subscribeWorkflow(managed(key()), {
             ...enablement,
             enablementId: newEnablement(),
             expectedRevision: 1,
@@ -1738,8 +1759,11 @@ for (const [name, client] of dialects) {
           for (const [over, problem] of others) {
             const change = { ...enabled, ...over, expectedRevision }
             for (const call of [
-              events.subscribeWorkflow(key(), change),
-              events.endWorkflowSubscription(key(), { ...change, reason: "workflow_disabled" })
+              events.subscribeWorkflow(managed(key()), change),
+              events.endWorkflowSubscription(managed(key()), {
+                ...change,
+                reason: "workflow_disabled"
+              })
             ]) {
               assert.deepInclude(yield* Effect.flip(call), { _tag: "EnablementMismatch", problem })
             }
@@ -1747,7 +1771,10 @@ for (const [name, client] of dialects) {
           assert.strictEqual(yield* headOfLog, head)
         })
         yield* refused(1)
-        yield* events.endWorkflowSubscription(key(), { ...enabled, reason: "workflow_moved" })
+        yield* events.endWorkflowSubscription(managed(key()), {
+          ...enabled,
+          reason: "workflow_moved"
+        })
         yield* refused(2)
       })
     )
@@ -1768,7 +1795,7 @@ for (const [name, client] of dialects) {
         )
         const enablement = { managerId, enablementId: newEnablement(), workflowId }
         const follow = (version: number, expectedRevision: number) =>
-          events.subscribeWorkflow(key(), {
+          events.subscribeWorkflow(managed(key()), {
             ...enablement,
             expectedRevision,
             version,
@@ -1795,7 +1822,7 @@ for (const [name, client] of dialects) {
         yield* read(issueAt(2), 6, 16, 26)
         assert.deepStrictEqual(yield* workflowCommentsAfter(head), ["at-16", "at-26"])
         // Not while a version that follows nothing was enabled.
-        yield* events.endWorkflowSubscription(key(), {
+        yield* events.endWorkflowSubscription(managed(key()), {
           ...enablement,
           expectedRevision: 3,
           reason: "workflow_moved"
@@ -1872,9 +1899,9 @@ for (const [name, client] of dialects) {
             body: { type: "review", verdict: "approve", targets: [decision.id], text: "" }
           })
           const checker = newSessionId()
-          yield* store.attachStartedSession(key(), checker, workstreamId, "checker")
+          yield* store.attachStartedSession(managed(key()), checker, workstreamId, "checker")
           head = yield* headOfLog
-          yield* store.writeSessionCheck(key(), {
+          yield* store.writeSessionCheck(managed(key()), {
             session: { id: checker, turn: 1 },
             agent: "Codex",
             workstreamId,
@@ -1895,7 +1922,7 @@ for (const [name, client] of dialects) {
           // An agent's supersede records no event for a session, nor for a
           // workflow; the engineer's does.
           head = yield* headOfLog
-          const byAgent = yield* store.writeSessionEntry(key(), {
+          const byAgent = yield* store.writeSessionEntry(managed(key()), {
             session: { id: sessionId, turn: 4 },
             agent: "Claude",
             workstreamId,
@@ -1914,7 +1941,10 @@ for (const [name, client] of dialects) {
           })
 
           // Disabled, it is told no more.
-          yield* events.endWorkflowSubscription(key(), { ...every, reason: "workflow_disabled" })
+          yield* events.endWorkflowSubscription(managed(key()), {
+            ...every,
+            reason: "workflow_disabled"
+          })
           head = yield* headOfLog
           yield* dispute()
           assert.deepStrictEqual(types(yield* changesAfter(head)), ["entry"])
@@ -1952,7 +1982,7 @@ for (const [name, client] of dialects) {
           target: forge(workstreamId, issueAt(1)),
           createdBy: engineer
         })
-        yield* store.writeSessionPointer(key(), {
+        yield* store.writeSessionPointer(managed(key()), {
           session: { id: sessionId, turn: 1 },
           agent: "Claude",
           workstreamId,
@@ -2158,7 +2188,7 @@ for (const [name, client] of dialects) {
           ["pushed", "commit", pushedCommit]
         ] as const
         for (const [action, kind, target] of acted) {
-          yield* store.writeSessionPointer(key(), {
+          yield* store.writeSessionPointer(managed(key()), {
             session: { id: sessionId, turn: 1 },
             agent: "Claude",
             workstreamId,
@@ -2509,94 +2539,97 @@ for (const [name, client] of dialects) {
           workstreamId,
           links: [makeLink({ target: pullRequest })]
         })
-        yield* events.endWorkflowSubscription(key(), { ...enabled, reason: "workflow_disabled" })
+        yield* events.endWorkflowSubscription(managed(key()), {
+          ...enabled,
+          reason: "workflow_disabled"
+        })
         assert.deepStrictEqual(yield* events.followedForgeItems, [])
       })
     )
 
-    it.effect("streams a workflow's events to its Agent Manager alone, and takes its report", () =>
-      Effect.gen(function* () {
-        const { store, sessionId, workstreamId, decision } = yield* setup
-        const events = yield* EventStore
-        const { enablementId } = yield* enableOn(workstreamId, "decision_disputed")
-        yield* store.writeEntry(fresh(), {
-          workstreamId,
-          author: engineer,
-          body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
-          tellAgent: true
-        })
-        // A session's event after it, for a stream that passes over it to end on.
-        yield* store.writeEntry(fresh(), {
-          workstreamId,
-          author: engineer,
-          body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
-          tellAgent: true
-        })
-        const streamed = (manager?: ManagerId) =>
-          events.pendingEvents(0, manager).pipe(
-            Stream.take(manager === managerId ? 4 : 2),
-            Stream.runCollect,
-            Effect.map((found) => found.map(({ record }) => record.subscriber.type))
+    it.effect(
+      "streams a workflow's events to a reader that asks for them, and takes its report",
+      () =>
+        Effect.gen(function* () {
+          const { store, sessionId, workstreamId, decision } = yield* setup
+          const events = yield* EventStore
+          const { enablementId } = yield* enableOn(workstreamId, "decision_disputed")
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
+            tellAgent: true
+          })
+          // A session's event after it, for a stream that passes over it to end on.
+          yield* store.writeEntry(fresh(), {
+            workstreamId,
+            author: engineer,
+            body: { type: "review", verdict: "dispute", targets: [decision.id], text: "" },
+            tellAgent: true
+          })
+          const streamed = (workflows: boolean) =>
+            events.pendingEvents({ machine: null, workflows }).pipe(
+              Stream.take(workflows ? 4 : 2),
+              Stream.runCollect,
+              Effect.map((found) => found.map(({ record }) => record.subscriber.type))
+            )
+          // One from before workflows does not ask for them, and could not read one.
+          assert.deepStrictEqual(yield* streamed(false), ["session", "session"])
+          assert.deepStrictEqual(yield* streamed(true), [
+            "session",
+            "workflow",
+            "session",
+            "workflow"
+          ])
+
+          const pending = (yield* changesAfter(0)).flatMap((change) =>
+            change.type === "workflow_event" ? [change.record] : []
           )
-        const sessions = ["session", "session"]
-        // One from before workflows names no manager, and could not read one.
-        assert.deepStrictEqual(yield* streamed(), sessions)
-        assert.deepStrictEqual(yield* streamed(ManagerId.make("another")), sessions)
-        assert.deepStrictEqual(yield* streamed(managerId), [
-          "session",
-          "workflow",
-          "session",
-          "workflow"
-        ])
+          const [first, second] = pending
+          const report = (over: object = {}) =>
+            events.reportWorkflowDelivery(managed(key()), {
+              managerId,
+              enablementId,
+              eventId: first!.id,
+              outcome: { type: "delivered" },
+              ...over
+            })
+          for (const over of [
+            { managerId: ManagerId.make("another") },
+            { enablementId: newEnablement() }
+          ]) {
+            assert.strictEqual((yield* Effect.flip(report(over)))._tag, "EventNotFound")
+          }
+          const asSession = yield* events
+            .reportDelivery(managed(key()), {
+              sessionId,
+              eventId: first!.id,
+              outcome: { type: "delivered" }
+            })
+            .pipe(Effect.flip)
+          assert.strictEqual(asSession._tag, "EventNotFound")
 
-        const pending = (yield* changesAfter(0)).flatMap((change) =>
-          change.type === "workflow_event" ? [change.record] : []
-        )
-        const [first, second] = pending
-        const report = (over: object = {}) =>
-          events.reportWorkflowDelivery(key(), {
-            managerId,
-            enablementId,
-            eventId: first!.id,
-            outcome: { type: "delivered" },
-            ...over
-          })
-        for (const over of [
-          { managerId: ManagerId.make("another") },
-          { enablementId: newEnablement() }
-        ]) {
-          assert.strictEqual((yield* Effect.flip(report(over)))._tag, "EventNotFound")
-        }
-        const asSession = yield* events
-          .reportDelivery(key(), {
-            sessionId,
-            eventId: first!.id,
-            outcome: { type: "delivered" }
-          })
-          .pipe(Effect.flip)
-        assert.strictEqual(asSession._tag, "EventNotFound")
-
-        const head = yield* headOfLog
-        const delivered = yield* report()
-        assert.strictEqual(delivered.record.delivery.type, "delivered")
-        assert.deepStrictEqual(types(yield* changesAfter(head)), ["workflow_event"])
-        assert.deepStrictEqual(yield* report(), delivered)
-        const ownWrite = { type: "undelivered", reason: "own_write" } as const
-        assert.strictEqual(
-          (yield* Effect.flip(report({ outcome: ownWrite })))._tag,
-          "EventDeliveryConflict"
-        )
-        const skipped = yield* report({ eventId: second!.id, outcome: ownWrite })
-        assert.deepInclude(skipped.record.delivery, ownWrite)
-        assert.deepStrictEqual(
-          yield* events.pendingEvents(0, managerId).pipe(
-            Stream.take(2),
-            Stream.runCollect,
-            Effect.map((found) => found.map(({ record }) => record.subscriber.type))
-          ),
-          sessions
-        )
-      })
+          const head = yield* headOfLog
+          const delivered = yield* report()
+          assert.strictEqual(delivered.record.delivery.type, "delivered")
+          assert.deepStrictEqual(types(yield* changesAfter(head)), ["workflow_event"])
+          assert.deepStrictEqual(yield* report(), delivered)
+          const ownWrite = { type: "undelivered", reason: "own_write" } as const
+          assert.strictEqual(
+            (yield* Effect.flip(report({ outcome: ownWrite })))._tag,
+            "EventDeliveryConflict"
+          )
+          const skipped = yield* report({ eventId: second!.id, outcome: ownWrite })
+          assert.deepInclude(skipped.record.delivery, ownWrite)
+          assert.deepStrictEqual(
+            yield* events.pendingEvents({ machine: null, workflows: true }).pipe(
+              Stream.take(2),
+              Stream.runCollect,
+              Effect.map((found) => found.map(({ record }) => record.subscriber.type))
+            ),
+            ["session", "session"]
+          )
+        })
     )
   })
 }

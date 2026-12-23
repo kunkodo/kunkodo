@@ -161,6 +161,7 @@ export const EvidenceLive = Layer.effectDiscard(
           SessionNotFound: refuse,
           NotSessionWorkstream: refuse,
           NotSessionTurn: refuse,
+          SessionNotOnMachine: refuse,
           TurnEvidenceExists: refuse,
           IdempotencyKeyReused: refuse,
           WorkstreamNotFound: refuse,

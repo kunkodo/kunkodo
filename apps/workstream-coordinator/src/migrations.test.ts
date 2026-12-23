@@ -20,7 +20,7 @@ import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { StoresLive } from "./Stores.ts"
 import { dialects } from "./test/Dialects.ts"
-import { runMigrationsThrough, workflowDefinition } from "./test/TestStores.ts"
+import { managed, runMigrationsThrough, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -35,6 +35,7 @@ const forgeLink = (target: string) => ({
   forge: { provider: "github", repo: "a/b", number: 1 }
 })
 
+const sessionAt = (n: number) => SessionId.make(`01a28d6d-51b4-7691-9683-4d6a4c07cf5${n}`)
 const pullAt = (n: number) => `https://github.com/a/b/pull/${n}`
 const issueUrl = (n: number) => `https://github.com/a/b/issues/${n}`
 const issueLink = (target: string, forge: object) => ({ kind: "issue", target, forge })
@@ -222,7 +223,7 @@ for (const [name, client] of dialects) {
           })
           const store = yield* WorkstreamStore
           const disputed = yield* store.writeEntry(
-            { scope: { client: true }, key: "dispute" },
+            { scope: { client: true }, machine: null, key: "dispute" },
             {
               workstreamId,
               author: { type: "person", name: "Ada" },
@@ -374,9 +375,11 @@ for (const [name, client] of dialects) {
         const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         yield* Effect.gen(function* () {
           const events = yield* EventStore
-          const [pending] = yield* events.pendingEvents().pipe(Stream.take(1), Stream.runCollect)
+          const [pending] = yield* events
+            .pendingEvents({ machine: null })
+            .pipe(Stream.take(1), Stream.runCollect)
           assert.deepStrictEqual(pending?.record.subscriber, { type: "session", sessionId })
-          const reported = yield* events.reportDelivery("report", {
+          const reported = yield* events.reportDelivery(managed("report"), {
             sessionId,
             eventId,
             outcome: { type: "delivered" }
@@ -384,6 +387,77 @@ for (const [name, client] of dialects) {
           assert.strictEqual(reported.record.delivery.type, "delivered")
         }).pipe(Effect.provideContext(stores))
       })
+    )
+
+    it.effect(
+      "keeps every session and enablement known before for the Coordinator's own machine",
+      () =>
+        Effect.gen(function* () {
+          yield* runMigrationsThrough(6)
+          const sql = yield* SqlClient.SqlClient
+          const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+          yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES (${workstreamId}, 'Before', '', 'active', '[]', 1, 1)
+        `
+          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
+          // One known by each of the records that name a session, and one by all.
+          yield* sql`
+          INSERT INTO session_attachments (session_id, workstream_id, attached_at, cursor)
+          VALUES (${sessionAt(0)}, ${workstreamId}, 1, 1), (${sessionAt(1)}, ${workstreamId}, 1, 1)
+        `
+          yield* sql`
+          INSERT INTO session_detachments (session_id, detached_at, cursor)
+          VALUES (${sessionAt(0)}, 1, 1), (${sessionAt(2)}, 1, 1)
+        `
+          yield* sql`
+          INSERT INTO session_closures (session_id, closed_at)
+          VALUES (${sessionAt(0)}, 1), (${sessionAt(3)}, 1)
+        `
+          yield* sql`
+          INSERT INTO checker_sessions (session_id) VALUES (${sessionAt(0)}), (${sessionAt(4)})
+        `
+          for (const n of [0, 5]) {
+            yield* sql`
+            INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
+            VALUES (${`subscription-${n}`}, ${`session:${sessionAt(n)}`}, 'decision:x', '{}', 1)
+          `
+          }
+          yield* sql`
+          INSERT INTO events (id, subscriber_key, delivery, record_json, created_cursor, cursor)
+          VALUES ('event', ${`session:${sessionAt(6)}`}, 'delivered', '{}', 1, 1)
+        `
+          for (const scope of [`session:${sessionAt(0)}`, `session:${sessionAt(7)}`, "client"]) {
+            yield* sql`
+            INSERT INTO idempotency_keys (scope, idempotency_key, operation, response_json)
+            VALUES (${scope}, 'key', 'WriteSessionEntry', '{}')
+          `
+          }
+          yield* sql`
+          INSERT INTO workflow_enablements
+            (enablement_id, manager_id, workflow_id, revision, kinds_json)
+          VALUES ('enablement', 'manager', 'workflow', 1, '[]')
+        `
+          yield* runMigrations
+          const Owned = Schema.Struct({ id: Schema.String, machine: Schema.Null })
+          const owned = SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Owned,
+            execute: () =>
+              sql`SELECT session_id AS id, machine_id AS machine FROM session_machines ORDER BY session_id`
+          })
+          assert.deepStrictEqual(
+            (yield* owned(undefined)).map(({ id }) => id),
+            Array.from({ length: 8 }, (_, n) => sessionAt(n))
+          )
+          const enabled = SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Owned,
+            execute: () =>
+              sql`SELECT enablement_id AS id, machine_id AS machine FROM workflow_enablements`
+          })
+          assert.deepStrictEqual(yield* enabled(undefined), [{ id: "enablement", machine: null }])
+        })
     )
 
     // A custom Jira site is known only from its token, which the migration does
@@ -421,12 +495,12 @@ for (const [name, client] of dialects) {
         const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         yield* Effect.gen(function* () {
           const events = yield* EventStore
-          const { workflow } = yield* (yield* WorkflowStore).writeVersion("write", {
+          const { workflow } = yield* (yield* WorkflowStore).writeVersion(managed("write"), {
             session: { id: SessionId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf35"), turn: 1 },
             agent: "Claude",
             definition: workflowDefinition("Answer")
           })
-          yield* events.subscribeWorkflow("follow", {
+          yield* events.subscribeWorkflow(managed("follow"), {
             managerId: ManagerId.make("manager"),
             enablementId: EnablementId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf38"),
             workflowId: workflow.id,

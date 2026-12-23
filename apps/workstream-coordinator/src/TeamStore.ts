@@ -26,6 +26,7 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { makeWrites } from "./Keyed.ts"
 import { MachineConnections } from "./MachineConnections.ts"
+import { machineOf } from "./SessionMachines.ts"
 import { makeTeamRows } from "./TeamRows.ts"
 
 const invitationLifetime = 24 * 60 * 60 * 1000
@@ -125,7 +126,10 @@ const makeTeamStore = Effect.gen(function* () {
 
   const credential = Effect.fn("TeamStore.credential")(
     function* (id: MachineId) {
-      return Option.getOrUndefined(yield* rows.credential(id))
+      const found = Option.getOrUndefined(yield* rows.credential(id))
+      if (found === undefined) return undefined
+      const { managerId, ...proven } = found
+      return managerId === null ? proven : { ...proven, managerId }
     },
     Effect.catchTags(teamFailures("credential"))
   )
@@ -268,7 +272,7 @@ const makeTeamStore = Effect.gen(function* () {
       return yield* keyed(
         operation,
         receipt,
-        { scope: { member: id }, key },
+        { scope: { member: id }, machine: machineOf(principal), key },
         write(id),
         findActor(principal, admin).pipe(Effect.asVoid)
       )

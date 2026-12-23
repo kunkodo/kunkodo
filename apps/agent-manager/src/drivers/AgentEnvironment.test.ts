@@ -18,6 +18,7 @@ describe("agentEnvironment", () => {
       KUNKODO_CLAUDE_PATH: "/bin/claude",
       KUNKODO_CODEX_PATH: "/bin/codex",
       KUNKODO_COORDINATOR_PORT: "7430",
+      KUNKODO_COORDINATOR_URL: "https://team.example",
       KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "http://localhost:5173",
       KUNKODO_COORDINATOR_DATABASE_URL: "postgres://kunkodo:s3cret@db.example/kunkodo",
       KUNKODO_ENGINEER_NAME: "Ada",

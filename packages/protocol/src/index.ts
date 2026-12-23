@@ -8,7 +8,7 @@ export * from "./Content.ts"
 export * from "./CoordinatorErrors.ts"
 export * from "./DecisionStatus.ts"
 export * from "./CoordinatorUrl.ts"
-export { CoordinatorHealth, HealthStatus } from "./Health.ts"
+export { CoordinatorHealth, HealthStatus, ManagerCoordinatorHealth } from "./Health.ts"
 export * from "./Ids.ts"
 export * from "./Integration.ts"
 export {

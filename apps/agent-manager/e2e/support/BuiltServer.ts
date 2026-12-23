@@ -9,6 +9,8 @@ import {
   authorityOf,
   challengeUrl,
   ClientCoordinatorRpcs,
+  enrollmentPath,
+  MachineCredential,
   makeNonce,
   ManagerCoordinatorRpcs,
   proveClient,
@@ -17,7 +19,7 @@ import {
   subprotocolsWith,
   verifyServer
 } from "@kunkodo/protocol"
-import { Effect, Layer, type Redacted, Schema, Stream } from "effect"
+import { Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient } from "effect/rpc"
@@ -241,10 +243,18 @@ export type Client = Effect.Success<ReturnType<typeof connect>>
 
 const coordinatorProtocol = Effect.fnUntraced(function* (
   server: BuiltServer,
-  group: "client" | "manager"
+  group: "client" | "manager",
+  machine?: MachineCredential
 ) {
   const url = `ws://127.0.0.1:${server.port}/rpc/${group}`
-  const proof = proveAccess("workstream-coordinator", url, tokenOf(server)).pipe(
+  const secret =
+    machine === undefined
+      ? tokenOf(server)
+      : Effect.succeed({
+          machineId: machine.machineId,
+          secret: Redacted.make(machine.secret)
+        })
+  const proof = proveAccess("workstream-coordinator", url, secret).pipe(
     Effect.mapError(
       (cause) =>
         new Socket.SocketError({
@@ -267,10 +277,33 @@ export const connectCoordinator = Effect.fn("connectCoordinator")(function* (ser
   return yield* RpcClient.make(ClientCoordinatorRpcs).pipe(Effect.provide(protocol))
 })
 
-/** As an Agent Manager connects, to write what an agent would have. */
-export const connectAsManager = Effect.fn("connectAsManager")(function* (server: BuiltServer) {
-  const protocol = yield* coordinatorProtocol(server, "manager")
+/**
+ * As an Agent Manager connects, to write what an agent would have: this
+ * machine's own, or an enrolled one's.
+ */
+export const connectAsManager = Effect.fn("connectAsManager")(function* (
+  server: BuiltServer,
+  machine?: MachineCredential
+) {
+  const protocol = yield* coordinatorProtocol(server, "manager", machine)
   return yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(Effect.provide(protocol))
+})
+
+/** Enrols another machine of the engineer's, as its desktop would with the code. */
+export const enrolMachine = Effect.fn("enrolMachine")(function* (
+  server: BuiltServer,
+  coordinator: Effect.Success<ReturnType<typeof connectCoordinator>>,
+  label: string
+) {
+  const { code } = yield* coordinator.Invite({ idempotencyKey: `invite ${label}` })
+  const text = yield* Effect.tryPromise(() =>
+    fetch(`http://127.0.0.1:${server.port}${enrollmentPath}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, label })
+    }).then((response) => response.text())
+  )
+  return yield* Schema.decodeEffect(Schema.fromJsonString(MachineCredential))(text)
 })
 
 /**

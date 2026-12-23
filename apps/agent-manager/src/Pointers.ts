@@ -92,6 +92,7 @@ export const PointersLive = Layer.effectDiscard(
           SessionNotFound: refuse,
           NotSessionWorkstream: refuse,
           NotSessionTurn: refuse,
+          SessionNotOnMachine: refuse,
           IdempotencyKeyReused: refuse
         })
       )

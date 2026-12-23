@@ -498,5 +498,41 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE INDEX workflow_pending_pointers ON workflow_outside_writes (key) WHERE phase = 'confirmed'
     `
+  }),
+
+  // What was handled of the Coordinator's change log, for each log apart by its
+  // identity (team-coordinator 0004): the cursors of the two readers of its
+  // events, and the closed sessions it has confirmed. What was kept so far is
+  // of a log that had none, under an empty text.
+  "0018_coordinator_logs": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE coordinator_cursors (
+        log_id TEXT NOT NULL,
+        reader TEXT NOT NULL CHECK (reader IN ('sessions', 'workflows')),
+        cursor INTEGER NOT NULL CHECK (cursor >= 0),
+        PRIMARY KEY (log_id, reader)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      INSERT INTO coordinator_cursors (log_id, reader, cursor)
+      SELECT '', 'sessions', cursor FROM coordinator_events
+      UNION ALL SELECT '', 'workflows', cursor FROM workflow_event_cursor
+    `
+    yield* sql`DROP TABLE coordinator_events`
+    yield* sql`DROP TABLE workflow_event_cursor`
+    yield* sql`
+      CREATE TABLE coordinator_closures (
+        log_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        PRIMARY KEY (log_id, session_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      INSERT INTO coordinator_closures (log_id, session_id)
+      SELECT '', id FROM sessions WHERE closure_reported = 1
+    `
+    yield* sql`DROP INDEX sessions_pending_closure`
+    yield* sql`ALTER TABLE sessions DROP COLUMN closure_reported`
   })
 })

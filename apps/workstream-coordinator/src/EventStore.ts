@@ -20,7 +20,6 @@ import {
   type ForgeItemRef,
   ForgeItemNotRecognised,
   forgeItemRefOf,
-  type IdempotencyKey,
   type IdempotencyKeyReused,
   type InvalidDecisionReference,
   type ManagerId,
@@ -28,6 +27,7 @@ import {
   SessionId,
   SessionClosed,
   SessionNotAttached,
+  type SessionNotOnMachine,
   type StoreError,
   Subscription,
   type SubscriptionId,
@@ -50,7 +50,14 @@ import { type EventRow, type KnownTarget, makeEventRows, SubscriptionRow } from 
 import { type ForgeActor, ForgeReading, StaleForgeReading } from "./ForgeReading.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { type Idempotency, makeWrites, resolveAuthor, type WriteAuthor } from "./Keyed.ts"
+import {
+  type Idempotency,
+  makeWrites,
+  type ManagerWrite,
+  resolveAuthor,
+  type WriteAuthor
+} from "./Keyed.ts"
+import { makeSessionMachines, type OwningMachine } from "./SessionMachines.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { type Enablement, makeWorkflowRows } from "./WorkflowRows.ts"
 
@@ -124,10 +131,11 @@ export class EventStore extends Context.Service<
     /**
      * Has the session follow the target, in the workstream it is in now. A
      * checker session never, nor one that closed. A target it follows already
-     * answers as it is.
+     * answers as it is. For a member, or for an Agent Manager, whose machine's
+     * the session has to be.
      */
     subscribe(
-      idempotency: Idempotency,
+      from: Idempotency | ManagerWrite,
       input: {
         readonly sessionId: SessionId
         readonly target: SubscriptionTargetInput
@@ -141,6 +149,7 @@ export class EventStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -150,12 +159,16 @@ export class EventStore extends Context.Service<
      * not found here: it ends with `endWorkflowSubscription`.
      */
     unsubscribe(
-      idempotency: Idempotency,
+      from: Idempotency | ManagerWrite,
       subscriptionId: SubscriptionId,
       sessionId?: SessionId
     ): Effect.Effect<
       WrittenSubscription,
-      CheckerSubscriptionForbidden | SubscriptionNotFound | IdempotencyKeyReused | StoreError
+      | CheckerSubscriptionForbidden
+      | SubscriptionNotFound
+      | SessionNotOnMachine
+      | IdempotencyKeyReused
+      | StoreError
     >
     /** The session's live subscriptions, oldest first. */
     listSubscriptions(
@@ -163,12 +176,12 @@ export class EventStore extends Context.Service<
     ): Effect.Effect<ReadonlyArray<Subscription>, CheckerSubscriptionForbidden | StoreError>
     /** Ends every live subscription of a session that closed. */
     endSessionSubscriptions(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       sessionId: SessionId
-    ): Effect.Effect<EndedSubscriptions, IdempotencyKeyReused | StoreError>
+    ): Effect.Effect<EndedSubscriptions, SessionNotOnMachine | IdempotencyKeyReused | StoreError>
     /** The Agent Manager's report of an event for the session. */
     reportDelivery(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: {
         readonly sessionId: SessionId
         readonly eventId: EventId
@@ -176,7 +189,11 @@ export class EventStore extends Context.Service<
       }
     ): Effect.Effect<
       WrittenEvent,
-      EventNotFound | EventDeliveryConflict | IdempotencyKeyReused | StoreError
+      | SessionNotOnMachine
+      | EventNotFound
+      | EventDeliveryConflict
+      | IdempotencyKeyReused
+      | StoreError
     >
     /**
      * Has an enabled workflow follow the workstream, for the event kinds that
@@ -185,7 +202,7 @@ export class EventStore extends Context.Service<
      * from the revision expected: a change that comes late changes nothing.
      */
     subscribeWorkflow(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: EnablementChange & {
         readonly version: number
         readonly workstreamId: WorkstreamId
@@ -200,12 +217,12 @@ export class EventStore extends Context.Service<
      * good, when it was disabled.
      */
     endWorkflowSubscription(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: EnablementChange & { readonly reason: WorkflowSubscriptionEndReason }
     ): Effect.Effect<EndedWorkflowSubscription, EnablementChangeError>
     /** The Agent Manager's report of an event for the enabled workflow. */
     reportWorkflowDelivery(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: {
         readonly managerId: ManagerId
         readonly enablementId: EnablementId
@@ -214,7 +231,7 @@ export class EventStore extends Context.Service<
       }
     ): Effect.Effect<
       WrittenEvent,
-      EventNotFound | EventDeliveryConflict | IdempotencyKeyReused | StoreError
+      EnablementMismatch | EventNotFound | EventDeliveryConflict | IdempotencyKeyReused | StoreError
     >
     /** The engineer puts away an event that was not delivered. */
     dismissEvent(
@@ -241,16 +258,18 @@ export class EventStore extends Context.Service<
       StaleForgeReading | ForgeItemNotRecognised | StoreError
     >
     /**
-     * The events still pending, at the cursor that recorded each, after
-     * `afterCursor`: those in the log, then each new one. Each as it is when
-     * read; one no longer pending is passed over. It does not end by itself.
-     * Those of the workflows enabled on an Agent Manager only when it is
-     * named; without, they stay pending.
+     * The events still pending for a machine, at the cursor that recorded
+     * each, after `afterCursor`: those in the log, then each new one. Each as
+     * it is when read; one no longer pending is passed over. It does not end
+     * by itself. They are the events of the machine's sessions, and with
+     * `workflows` those of the workflows enabled on it, which stay pending
+     * without. Another machine's are never given out (team-coordinator 0018).
      */
-    pendingEvents(
-      afterCursor?: number,
-      managerId?: ManagerId
-    ): Stream.Stream<EventEnvelope, StoreError>
+    pendingEvents(reader: {
+      readonly machine: OwningMachine
+      readonly afterCursor?: number | undefined
+      readonly workflows?: boolean
+    }): Stream.Stream<EventEnvelope, StoreError>
     /**
      * What is kept of a forge item, by its address as `forgeItemRefOf` writes
      * it, and the version of the reading kept: what a poller bases its next
@@ -283,7 +302,12 @@ export class EventStore extends Context.Service<
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
       const jiraSites = yield* JiraSites
-      const { keyed, unkeyed } = makeWrites("EventStore", sql, feed)
+      const { keyed, keyedForSession, keyedForEnablement, unkeyed } = makeWrites(
+        "EventStore",
+        sql,
+        feed
+      )
+      const sessionMachines = makeSessionMachines(sql)
       const rows = makeEventRows(sql, makeAppendChange(sql), ids)
       const { requireVersion, findEnablement, requireEnablement, saveEnablement } =
         makeWorkflowRows(sql)
@@ -333,18 +357,31 @@ export class EventStore extends Context.Service<
         return { type: "forge_item", workstreamId: target.workstreamId, item } as const
       })
 
+      // A member's write, or one of an Agent Manager's for its session.
+      const keyedFrom = <E, R>(
+        operation: string,
+        from: Idempotency | ManagerWrite,
+        sessionId: SessionId | undefined,
+        write: Effect.Effect<WrittenSubscription, E, R>
+      ) => {
+        if ("scope" in from) return keyed(operation, WrittenSubscription, from, write)
+        return sessionId === undefined
+          ? Effect.die(new Error(`${operation} on the manager group is for a session`))
+          : keyedForSession(operation, WrittenSubscription, from, sessionId, write)
+      }
+
       const subscribe = (
-        idempotency: Idempotency,
+        from: Idempotency | ManagerWrite,
         input: {
           readonly sessionId: SessionId
           readonly target: SubscriptionTargetInput
           readonly createdBy: WriteAuthor
         }
       ) =>
-        keyed(
+        keyedFrom(
           "Subscribe",
-          WrittenSubscription,
-          idempotency,
+          from,
+          input.sessionId,
           Effect.gen(function* () {
             const target = yield* resolveTarget(input.sessionId, input.target)
             const now = yield* Clock.currentTimeMillis
@@ -358,14 +395,14 @@ export class EventStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("EventStore.Subscribe")))
 
       const unsubscribe = (
-        idempotency: Idempotency,
+        from: Idempotency | ManagerWrite,
         subscriptionId: SubscriptionId,
         sessionId?: SessionId
       ) =>
-        keyed(
+        keyedFrom(
           "Unsubscribe",
-          WrittenSubscription,
-          idempotency,
+          from,
+          sessionId,
           Effect.gen(function* () {
             if (sessionId !== undefined && (yield* rows.isChecker(sessionId))) {
               return yield* new CheckerSubscriptionForbidden({ sessionId })
@@ -397,11 +434,12 @@ export class EventStore extends Context.Service<
         Effect.catchTags(storeFailures("EventStore.listSubscriptions"))
       )
 
-      const endSessionSubscriptions = (key: IdempotencyKey, sessionId: SessionId) =>
-        keyed(
+      const endSessionSubscriptions = (from: ManagerWrite, sessionId: SessionId) =>
+        keyedForSession(
           "EndSessionSubscriptions",
           EndedSubscriptions,
-          { scope: { session: sessionId }, key },
+          from,
+          sessionId,
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             // Kept, so that it follows nothing again: the Agent Manager may
@@ -414,8 +452,11 @@ export class EventStore extends Context.Service<
       // The enablement a change is for, as it is before the change, which the
       // caller applies in this transaction, from the revision the Agent
       // Manager expected.
-      const enablementAt = Effect.fnUntraced(function* (change: EnablementChange) {
-        const enablement = yield* requireEnablement(change)
+      const enablementAt = Effect.fnUntraced(function* (
+        machine: OwningMachine,
+        change: EnablementChange
+      ) {
+        const enablement = yield* requireEnablement(machine, change)
         const { enablementId, revision, disabledAt } = enablement
         if (disabledAt === null && revision !== change.expectedRevision) {
           return yield* new EnablementRevisionConflict({ enablementId, revision })
@@ -424,20 +465,21 @@ export class EventStore extends Context.Service<
       })
 
       const subscribeWorkflow = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         input: EnablementChange & {
           readonly version: number
           readonly workstreamId: WorkstreamId
           readonly createdBy: WriteAuthor
         }
       ) =>
-        keyed(
+        keyedForEnablement(
           "SubscribeWorkflow",
           WrittenWorkflowSubscription,
-          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
+          from,
+          input,
           Effect.gen(function* () {
             const { managerId, enablementId, workflowId, version, workstreamId } = input
-            const enablement = yield* enablementAt(input)
+            const enablement = yield* enablementAt(from.machine, input)
             if (enablement.disabledAt !== null) {
               return yield* new EnablementDisabled({ enablementId })
             }
@@ -500,16 +542,17 @@ export class EventStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("EventStore.SubscribeWorkflow")))
 
       const endWorkflowSubscription = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         input: EnablementChange & { readonly reason: WorkflowSubscriptionEndReason }
       ) =>
-        keyed(
+        keyedForEnablement(
           "EndWorkflowSubscription",
           EndedWorkflowSubscription,
-          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
+          from,
+          input,
           Effect.gen(function* () {
             const { enablementId, reason } = input
-            const enablement = yield* enablementAt(input)
+            const enablement = yield* enablementAt(from.machine, input)
             if (enablement.disabledAt !== null) {
               if (reason !== "workflow_disabled") {
                 return yield* new EnablementDisabled({ enablementId })
@@ -568,17 +611,18 @@ export class EventStore extends Context.Service<
       })
 
       const reportDelivery = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         input: {
           readonly sessionId: SessionId
           readonly eventId: EventId
           readonly outcome: DeliveryOutcome
         }
       ) =>
-        keyed(
+        keyedForSession(
           "ReportEventDelivery",
           WrittenEvent,
-          { scope: { session: input.sessionId }, key },
+          from,
+          input.sessionId,
           Effect.gen(function* () {
             const row = yield* requireEvent(
               input.eventId,
@@ -589,7 +633,7 @@ export class EventStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("EventStore.ReportEventDelivery")))
 
       const reportWorkflowDelivery = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         input: {
           readonly managerId: ManagerId
           readonly enablementId: EnablementId
@@ -597,10 +641,11 @@ export class EventStore extends Context.Service<
           readonly outcome: WorkflowDeliveryOutcome
         }
       ) =>
-        keyed(
+        keyedForEnablement(
           "ReportWorkflowEventDelivery",
           WrittenEvent,
-          { scope: { enablement: input.enablementId, managerId: input.managerId }, key },
+          from,
+          input,
           Effect.gen(function* () {
             const row = yield* requireEvent(
               input.eventId,
@@ -802,7 +847,7 @@ export class EventStore extends Context.Service<
       const currentPending = Effect.fnUntraced(function* (
         cursor: number,
         eventId: EventId,
-        managerId: ManagerId | undefined
+        machine: OwningMachine
       ) {
         const found = yield* rows.findEvent(eventId)
         if (Option.isNone(found) || found.value.record.delivery.type !== "pending") {
@@ -811,24 +856,37 @@ export class EventStore extends Context.Service<
         const { subscriber } = found.value.record
         switch (subscriber.type) {
           case "session":
+            if (!(yield* sessionMachines.has(machine, subscriber.sessionId)))
+              return Option.none<EventEnvelope>()
             // A session that became a checker is never told (0003).
             if (yield* rows.isChecker(subscriber.sessionId)) return Option.none<EventEnvelope>()
             break
-          case "workflow":
-            if (subscriber.managerId !== managerId) return Option.none<EventEnvelope>()
+          case "workflow": {
+            const enablement = yield* findEnablement(subscriber.enablementId)
+            if (Option.isNone(enablement) || enablement.value.machine !== machine)
+              return Option.none<EventEnvelope>()
             break
+          }
           case "unknown":
             return Option.none<EventEnvelope>()
         }
         return Option.some({ cursor, record: found.value.record })
       })
 
-      const pendingEvents = (afterCursor = 0, managerId?: ManagerId) =>
+      const pendingEvents = ({
+        machine,
+        afterCursor,
+        workflows = false
+      }: {
+        readonly machine: OwningMachine
+        readonly afterCursor?: number | undefined
+        readonly workflows?: boolean
+      }) =>
         feed.subscribe(afterCursor).pipe(
           Stream.mapEffect(({ cursor, change }) =>
-            (change.type === "event" || change.type === "workflow_event") &&
+            (change.type === "event" || (workflows && change.type === "workflow_event")) &&
             change.record.delivery.type === "pending"
-              ? currentPending(cursor, change.record.id, managerId).pipe(
+              ? currentPending(cursor, change.record.id, machine).pipe(
                   Effect.catchTags(storeFailures("EventStore.pendingEvents"))
                 )
               : Effect.succeed(Option.none<EventEnvelope>())

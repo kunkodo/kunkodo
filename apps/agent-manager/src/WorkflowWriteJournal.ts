@@ -81,13 +81,14 @@ const make = Effect.gen(function* () {
       key: string,
       run: WorkflowRunContext,
       pointer: WriteWorkflowPointerInput,
-      state?: WorkflowStateWrite
+      state?: { readonly write: WorkflowStateWrite; readonly at: number }
     ) {
       const encoded = yield* Schema.encodeEffect(PointerJson)(pointer)
       const sentAt = yield* Clock.currentTimeMillis
       yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase, sent_at) VALUES (${key}, ${encoded}, 'pending', ${sentAt})
         ON CONFLICT (key) DO NOTHING`
-      if (state !== undefined) yield* events.recordStateWrite(run.workflowId, key, state)
+      if (state !== undefined)
+        yield* events.recordStateWrite(run.workflowId, key, state.write, state.at)
     },
     sql.withTransaction,
     Effect.catchTags(storeFailures("WorkflowWriteJournal.begin"))

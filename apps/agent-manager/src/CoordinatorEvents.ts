@@ -13,6 +13,8 @@ import { Duration, Effect, FiberMap, Schedule, Semaphore, Stream } from "effect"
 import {
   CoordinatorConnection,
   CoordinatorConnectionError,
+  type CoordinatorLog,
+  coordinatorLogOf,
   type ManagerClient
 } from "./CoordinatorConnection.ts"
 import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
@@ -42,34 +44,45 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
   const closures = yield* FiberMap.make<SessionId>()
   const closureCalls = yield* Semaphore.make(4)
 
+  // Which Coordinator answers is known only once connected: the closure is
+  // confirmed to the log that it was written to.
+  const report = Effect.fnUntraced(function* (
+    sessionId: SessionId,
+    client: ManagerClient,
+    log: CoordinatorLog
+  ) {
+    if (!(yield* store.closurePending(log.id, sessionId))) return
+    yield* client.EndSessionSubscriptions({ sessionId, idempotencyKey: "session-closed" }).pipe(
+      Effect.asVoid,
+      // It is another machine's there, as after this one was enrolled anew:
+      // no subscription of it is this one's to end, now or later.
+      Effect.catchTag("SessionNotOnMachine", () =>
+        Effect.logWarning(
+          `The Coordinator has session ${sessionId} on another machine, so its closure is not reported.`
+        )
+      )
+    )
+    yield* store.markClosureReported(log.id, sessionId)
+  })
+  // An older Coordinator can reject this RPC as a defect until upgraded.
+  const confirming = <E, R>(reporting: Effect.Effect<void, E, R>) =>
+    reporting.pipe(Effect.catchDefect(unconfirmed), closureCalls.withPermits(1))
+
   const recordClosure = Effect.fn("CoordinatorEvents.recordClosure")(function* (
     sessionId: SessionId,
-    connected?: ManagerClient
+    connected?: { readonly client: ManagerClient; readonly log: CoordinatorLog }
   ) {
-    const end = (client: ManagerClient) =>
-      client.EndSessionSubscriptions({ sessionId, idempotencyKey: "session-closed" })
-    // An older Coordinator can reject this RPC as a defect until upgraded.
-    const confirm = Effect.fnUntraced(function* (report: Effect.Effect<unknown, unknown>) {
-      if (!(yield* store.closurePending(sessionId))) return
-      yield* report.pipe(Effect.catchDefect(unconfirmed))
-      yield* store.markClosureReported(sessionId)
-    })
-    const retry = confirm(coordinator.manager(end)).pipe(
-      closureCalls.withPermits(1),
-      Effect.retry(closureRetry)
-    )
+    const retry = coordinator
+      .manager((client) =>
+        Effect.flatMap(coordinatorLogOf(client), (log) => report(sessionId, client, log))
+      )
+      .pipe(confirming, Effect.retry(closureRetry))
     const reconcile =
       connected === undefined
         ? retry
-        : confirm(
-            end(connected).pipe(
-              Effect.timeoutOrElse({
-                duration: "10 seconds",
-                orElse: unconfirmed
-              })
-            )
-          ).pipe(
-            closureCalls.withPermits(1),
+        : report(sessionId, connected.client, connected.log).pipe(
+            Effect.timeoutOrElse({ duration: "10 seconds", orElse: unconfirmed }),
+            confirming,
             Effect.catch(() => retry)
           )
     yield* FiberMap.run(closures, sessionId, { onlyIfMissing: true })(reconcile)
@@ -77,10 +90,22 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
 
   let delay = firstDelay
   let failuresSinceConnect = 0
-  const connected = Effect.fnUntraced(function* (client: ManagerClient) {
+  // The log that the open stream reads, and where the reader is in it.
+  let log: CoordinatorLog = { id: "", headCursor: undefined }
+  let position = 0
+  const connected = Effect.fnUntraced(function* (current: CoordinatorLog, client: ManagerClient) {
     delay = firstDelay
     failuresSinceConnect = 0
-    for (const sessionId of yield* store.pendingClosures) yield* recordClosure(sessionId, client)
+    log = current
+    // First: a log that went back has its closures reported again too.
+    position = yield* store.resume("sessions", log)
+    for (const sessionId of yield* store.pendingClosures(log.id))
+      yield* recordClosure(sessionId, { client, log })
+    return position
+  })
+  const advance = Effect.fnUntraced(function* (cursor: number) {
+    yield* store.advance("sessions", log.id, position, cursor)
+    position = cursor
   })
 
   let failedCursor: number | undefined
@@ -95,7 +120,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
       yield* Effect.logWarning(
         `Coordinator event ${id} at cursor ${cursor} is not for a session. It remains pending.`
       )
-      return yield* store.advance(cursor)
+      return yield* advance(cursor)
     }
     const accept = Effect.gen(function* () {
       if (event.type === "unknown") return
@@ -141,7 +166,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
           )
       }
       // For an event we cannot route or read, its durable outcome is still pending.
-      yield* store.advance(cursor)
+      yield* advance(cursor)
       failedCursor = undefined
     }).pipe(
       Effect.tapError((error) => {
@@ -158,8 +183,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
   })
 
   const consume = Effect.gen(function* () {
-    const afterCursor = yield* store.cursor
-    yield* coordinator.events(afterCursor, connected).pipe(Stream.runForEach(deliver))
+    yield* coordinator.events(connected).pipe(Stream.runForEach(deliver))
   }).pipe(
     Effect.catch((error) => {
       failuresSinceConnect++

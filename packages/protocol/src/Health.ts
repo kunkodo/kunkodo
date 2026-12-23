@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { ChangeLogId } from "./Ids.ts"
+import { Timestamp } from "./Session.ts"
 
 /**
  * What every service's `Health` RPC returns: whether it is up, and which
@@ -22,3 +23,17 @@ export const CoordinatorHealth = Schema.Struct({
   changeLogId: Schema.optionalKey(ChangeLogId)
 })
 export type CoordinatorHealth = typeof CoordinatorHealth.Type
+
+/**
+ * What an Agent Manager is told besides (team-coordinator 0004): where the
+ * log ends, since a cursor past it was read from another log, as when a
+ * backup was restored; and the Coordinator's clock, for what the Agent
+ * Manager compares with the times of its events. Coordinators before 0.9.0
+ * leave both out, and so does one that cannot read its log's end.
+ */
+export const ManagerCoordinatorHealth = Schema.Struct({
+  ...CoordinatorHealth.fields,
+  headCursor: Schema.optionalKey(Schema.Natural),
+  time: Schema.optionalKey(Timestamp)
+})
+export type ManagerCoordinatorHealth = typeof ManagerCoordinatorHealth.Type

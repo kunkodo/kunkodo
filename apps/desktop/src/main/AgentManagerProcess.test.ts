@@ -226,7 +226,11 @@ describe("AgentManagerProcess", () => {
   it("gives the Coordinator its own port and drops the inherited Agent Manager port", () => {
     assert.deepStrictEqual(
       environmentFor(
-        { KUNKODO_AGENT_MANAGER_PORT: "7420", KUNKODO_COORDINATOR_PORT: "7430" },
+        {
+          KUNKODO_AGENT_MANAGER_PORT: "7420",
+          KUNKODO_COORDINATOR_PORT: "7430",
+          KUNKODO_COORDINATOR_URL: "https://team.example"
+        },
         { dataRoot: "/data", service: "workstream-coordinator", port: 7431, coordinatorPort: 7431 }
       ),
       {

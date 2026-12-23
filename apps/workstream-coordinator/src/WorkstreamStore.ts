@@ -18,7 +18,6 @@ import {
   type EntrySessionStamp,
   type EvidenceEntryInput,
   forgeItemRefOf,
-  type IdempotencyKey,
   type IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
@@ -34,6 +33,7 @@ import {
   SessionId,
   SessionNotAttached,
   SessionNotChecker,
+  type SessionNotOnMachine,
   StoreError,
   TurnEvidenceExists,
   Workstream,
@@ -55,11 +55,18 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { type Idempotency, makeWrites, resolveAuthor, type WriteAuthor } from "./Keyed.ts"
+import {
+  type Idempotency,
+  makeWrites,
+  type ManagerWrite,
+  resolveAuthor,
+  type WriteAuthor
+} from "./Keyed.ts"
+import { makeSessionMachines } from "./SessionMachines.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { makeWorkflowRows } from "./WorkflowRows.ts"
 
-export type { Idempotency, KeyScope } from "./Keyed.ts"
+export type { Idempotency, KeyScope, ManagerWrite } from "./Keyed.ts"
 
 type AgentName = typeof DisplayName.Type
 
@@ -232,7 +239,7 @@ export class WorkstreamStore extends Context.Service<
      * (events-integrations 0002); the cursor is that subscription's change.
      */
     writeSessionEntry(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       entry: SessionEntry<AgentEntryInput>
     ): Effect.Effect<
       WrittenEntry,
@@ -241,6 +248,7 @@ export class WorkstreamStore extends Context.Service<
       | NotSessionWorkstream
       | InvalidDecisionReference
       | InvalidDecisionSourceTrust
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -252,7 +260,7 @@ export class WorkstreamStore extends Context.Service<
      * (evidence-pointers-jira 0003); the cursor is the last change's.
      */
     writeSessionCheck(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       entry: SessionEntry<CheckEntryInput>
     ): Effect.Effect<
       WrittenEntry,
@@ -260,6 +268,7 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | InvalidDecisionReference
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -272,7 +281,7 @@ export class WorkstreamStore extends Context.Service<
      * turns, which no evidence lists yet.
      */
     writeSessionEvidence(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       entry: SessionEntry<EvidenceEntryInput>
     ): Effect.Effect<
       WrittenEntry,
@@ -282,6 +291,7 @@ export class WorkstreamStore extends Context.Service<
       | NotSessionTurn
       | TurnEvidenceExists
       | InvalidDecisionReference
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -292,7 +302,7 @@ export class WorkstreamStore extends Context.Service<
      * the cursor is that subscription's when it is new.
      */
     writeSessionPointer(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       entry: SessionEntry<PointerEntryInput>
     ): Effect.Effect<
       WrittenEntry,
@@ -301,6 +311,7 @@ export class WorkstreamStore extends Context.Service<
       | SessionNotAttached
       | NotSessionWorkstream
       | NotSessionTurn
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -311,7 +322,7 @@ export class WorkstreamStore extends Context.Service<
      * be: an enablement not seen before is theirs from then on.
      */
     writeWorkflowPointer(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: {
         readonly enablementId: EnablementId
         readonly workflowId: WorkflowId
@@ -332,7 +343,7 @@ export class WorkstreamStore extends Context.Service<
     /**
      * Attaches a session, or moves it, leaving every stage as it is. In that
      * workstream already, it changes nothing, and answers with the cursor that
-     * attached it.
+     * attached it. One that no machine has yet is the member's machine's.
      */
     attachSession(
       idempotency: Idempotency,
@@ -351,12 +362,16 @@ export class WorkstreamStore extends Context.Service<
      * is in none. Its key is in the session's scope.
      */
     createSessionWorkstream(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       sessionId: SessionId,
       input: Omit<NewWorkstream, "stage">
     ): Effect.Effect<
       StartedSession,
-      CheckerWriteForbidden | SessionAlreadyAttached | IdempotencyKeyReused | StoreError
+      | CheckerWriteForbidden
+      | SessionAlreadyAttached
+      | SessionNotOnMachine
+      | IdempotencyKeyReused
+      | StoreError
     >
     /**
      * Attaches a session that is starting now, and is in no workstream. A
@@ -364,13 +379,17 @@ export class WorkstreamStore extends Context.Service<
      * session's scope. A checker declaration survives moves and detachment.
      */
     attachStartedSession(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       sessionId: SessionId,
       workstreamId: WorkstreamId,
       role?: "checker"
     ): Effect.Effect<
       StartedSession,
-      WorkstreamNotFound | SessionAlreadyAttached | IdempotencyKeyReused | StoreError
+      | WorkstreamNotFound
+      | SessionAlreadyAttached
+      | SessionNotOnMachine
+      | IdempotencyKeyReused
+      | StoreError
     >
   }
 >()("kunkodo/workstream-coordinator/WorkstreamStore") {
@@ -383,7 +402,12 @@ export class WorkstreamStore extends Context.Service<
       // Links are recognised at their write with the Jira sites known then
       // (evidence-pointers-jira 0013); what was written stays as it was.
       const jiraSites = yield* JiraSites
-      const { keyed } = makeWrites("WorkstreamStore", sql, feed)
+      const { keyed, keyedForSession, keyedForEnablement } = makeWrites(
+        "WorkstreamStore",
+        sql,
+        feed
+      )
+      const sessionMachines = makeSessionMachines(sql)
       const appendChange = makeAppendChange(sql)
       const events = makeEventRows(sql, appendChange, ids)
       const { requireVersion, requireEnablement, saveEnablement } = makeWorkflowRows(sql)
@@ -1027,11 +1051,12 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const writeSessionEntry = (key: IdempotencyKey, entry: SessionEntry<AgentEntryInput>) =>
-        keyed(
+      const writeSessionEntry = (from: ManagerWrite, entry: SessionEntry<AgentEntryInput>) =>
+        keyedForSession(
           "WriteSessionEntry",
           WrittenEntry,
-          { scope: { session: entry.session.id }, key },
+          from,
+          entry.session.id,
           Effect.gen(function* () {
             yield* requireOrdinarySession(entry.session.id)
             yield* requireSessionWorkstream(entry.session.id, entry.workstreamId)
@@ -1084,11 +1109,12 @@ export class WorkstreamStore extends Context.Service<
         return last
       })
 
-      const writeSessionCheck = (key: IdempotencyKey, entry: SessionEntry<CheckEntryInput>) =>
-        keyed(
+      const writeSessionCheck = (from: ManagerWrite, entry: SessionEntry<CheckEntryInput>) =>
+        keyedForSession(
           "WriteSessionCheck",
           WrittenEntry,
-          { scope: { session: entry.session.id }, key },
+          from,
+          entry.session.id,
           Effect.gen(function* () {
             const { session, workstreamId } = entry
             if (Option.isNone(yield* findChecker(session.id))) {
@@ -1163,11 +1189,12 @@ export class WorkstreamStore extends Context.Service<
         }
       })
 
-      const writeSessionEvidence = (key: IdempotencyKey, entry: SessionEntry<EvidenceEntryInput>) =>
-        keyed(
+      const writeSessionEvidence = (from: ManagerWrite, entry: SessionEntry<EvidenceEntryInput>) =>
+        keyedForSession(
           "WriteSessionEvidence",
           WrittenEntry,
-          { scope: { session: entry.session.id }, key },
+          from,
+          entry.session.id,
           Effect.gen(function* () {
             yield* requireManagerWrite(entry)
             yield* checkEvidence(entry.workstreamId, entry.body)
@@ -1194,11 +1221,12 @@ export class WorkstreamStore extends Context.Service<
         return { link, item }
       })
 
-      const writeSessionPointer = (key: IdempotencyKey, input: SessionEntry<PointerEntryInput>) =>
-        keyed(
+      const writeSessionPointer = (from: ManagerWrite, input: SessionEntry<PointerEntryInput>) =>
+        keyedForSession(
           "WriteSessionPointer",
           WrittenEntry,
-          { scope: { session: input.session.id }, key },
+          from,
+          input.session.id,
           Effect.gen(function* () {
             // Through the input's schema, as the RPC decodes it, whoever
             // calls: its forge item is read from the target here, never
@@ -1219,7 +1247,7 @@ export class WorkstreamStore extends Context.Service<
             // so replies reach it; a push or a merge is recorded, and its
             // item polled, without following it (0007).
             if (!followedActions.has(body.action)) return written
-            // A closed session follows nothing again (events-integrations 0007).
+            // A closed session follows nothing again (team-coordinator 0018).
             if (yield* events.isClosed(entry.session.id)) return written
             // From its workstream.
             const followed = yield* events.subscribe(
@@ -1234,7 +1262,7 @@ export class WorkstreamStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionPointer")))
 
       const writeWorkflowPointer = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         {
           enablementId,
           workflowId,
@@ -1249,10 +1277,11 @@ export class WorkstreamStore extends Context.Service<
           readonly body: WorkflowPointerInput
         }
       ) =>
-        keyed(
+        keyedForEnablement(
           "WriteWorkflowPointer",
           WrittenEntry,
-          { scope: { enablement: enablementId, managerId: body.run.managerId }, key },
+          from,
+          { enablementId, managerId: body.run.managerId },
           Effect.gen(function* () {
             yield* requireWorkstream(workstreamId)
             const stored = yield* requireVersion(workflowId, version)
@@ -1279,7 +1308,9 @@ export class WorkstreamStore extends Context.Service<
             // and of that workflow; saved, so that one seen first here, as one
             // started by hand is, stays so.
             const { managerId } = run
-            yield* saveEnablement(yield* requireEnablement({ managerId, enablementId, workflowId }))
+            yield* saveEnablement(
+              yield* requireEnablement(from.machine, { managerId, enablementId, workflowId })
+            )
             // It names no decision, and nobody follows its item for it.
             return yield* appendEntry(
               {
@@ -1309,6 +1340,8 @@ export class WorkstreamStore extends Context.Service<
           idempotency,
           Effect.gen(function* () {
             yield* requireWorkstream(workstreamId)
+            // The app can be the first to name a session of its machine's.
+            yield* sessionMachines.claim(sessionId, idempotency.machine)
             const current = yield* findAttachment(sessionId)
             if (Option.isSome(current) && current.value.workstreamId === workstreamId) {
               return { attachment: toAttachment(current.value), cursor: current.value.cursor }
@@ -1350,14 +1383,15 @@ export class WorkstreamStore extends Context.Service<
       })
 
       const createSessionWorkstream = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         sessionId: SessionId,
         input: Omit<NewWorkstream, "stage">
       ) =>
-        keyed(
+        keyedForSession(
           "CreateSessionWorkstream",
           StartedSession,
-          { scope: { session: sessionId }, key },
+          from,
+          sessionId,
           Effect.gen(function* () {
             yield* requireOrdinarySession(sessionId)
             yield* requireUnattached(sessionId)
@@ -1369,15 +1403,16 @@ export class WorkstreamStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.CreateSessionWorkstream")))
 
       const attachStartedSession = (
-        key: IdempotencyKey,
+        from: ManagerWrite,
         sessionId: SessionId,
         workstreamId: WorkstreamId,
         role?: "checker"
       ) =>
-        keyed(
+        keyedForSession(
           "AttachStartedSession",
           StartedSession,
-          { scope: { session: sessionId }, key },
+          from,
+          sessionId,
           Effect.gen(function* () {
             const current = yield* requireWorkstream(workstreamId)
             yield* requireUnattached(sessionId)

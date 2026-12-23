@@ -1,5 +1,5 @@
 import { type AgentEvent, canonicalItemUrl, WorkflowId } from "@kunkodo/protocol"
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { storeFailures } from "./StoreFailure.ts"
 
@@ -22,8 +22,10 @@ const stateItem = (url: string) => canonicalItemUrl(url).replace(/\/pulls?\/(\d+
  * a write mark a change of state, so a receipt says what the workflow set. It
  * holds in every workstream from the write until an event shows the item in
  * another state, which `ended_at` keeps: an event told late is still judged
- * by when it was recorded. The two services' clocks have to agree for that,
- * and do on one machine.
+ * by when it was recorded. Every time here is the Coordinator's: an event's is
+ * when it recorded it, and a write's or a reading's is what it answered then
+ * (`coordinatorTime`), so that this machine's clock decides nothing
+ * (team-coordinator 0019).
  */
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -45,8 +47,7 @@ const make = Effect.gen(function* () {
     `
   })
   const recordStateWrite = Effect.fn("WorkflowEventOrigin.recordStateWrite")(
-    function* (workflowId: WorkflowId, key: string, write: WorkflowStateWrite) {
-      const at = yield* Clock.currentTimeMillis
+    function* (workflowId: WorkflowId, key: string, write: WorkflowStateWrite, at: number) {
       yield* sql`INSERT INTO workflow_state_writes (workflow_id, write_key, item, state, status, at)
       VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state}, ${write.status ?? null}, ${at})
       ON CONFLICT (write_key) DO UPDATE
@@ -63,13 +64,12 @@ const make = Effect.gen(function* () {
   )
 
   /**
-   * Notes that Kunkodo's own reading, after a write whose answer was lost,
+   * Notes at which time Kunkodo's own reading, after a write whose answer was lost,
    * found the item in another state. The write can still land, so the receipt
    * holds until `giveUp`.
    */
   const readUnmade = Effect.fn("WorkflowEventOrigin.readUnmade")(
-    function* (key: string) {
-      const at = yield* Clock.currentTimeMillis
+    function* (key: string, at: number) {
       yield* sql`UPDATE workflow_state_writes SET unmade_at = ${at} WHERE write_key = ${key}`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.readUnmade").SqlError)

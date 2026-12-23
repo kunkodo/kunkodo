@@ -3,18 +3,21 @@ import { ConnectionPrincipal, HideDefects, type Principal, Shutdown } from "@kun
 import {
   type Author,
   ClientCoordinatorRpcs,
+  type IdempotencyKey,
   ManagerCoordinatorRpcs,
+  type ManagerId,
   StoreError,
   TeamAccessDenied
 } from "@kunkodo/protocol"
-import { Effect, Option } from "effect"
+import { Clock, Effect, Option, Stream } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { TeamStore } from "./TeamStore.ts"
 import { EventStore } from "./EventStore.ts"
 import { Integrations } from "./Integrations.ts"
-import type { Idempotency } from "./WorkstreamStore.ts"
+import { machineOf } from "./SessionMachines.ts"
+import type { Idempotency, ManagerWrite } from "./WorkstreamStore.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -22,12 +25,11 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
 export const maxChangesPerRead = 1000
 
 /** `Health`, on both groups: with the log that a cursor kept by the caller has to be of. */
-const healthOf = Effect.map(
-  ChangeLog,
-  ({ id }) =>
-    () =>
-      Effect.succeed({ status: "ok" as const, version: packageJson.version, changeLogId: id })
-)
+const healthOf = Effect.map(ChangeLog, ({ id }) => ({
+  status: "ok" as const,
+  version: packageJson.version,
+  changeLogId: id
+}))
 
 export const ClientServerRpcs = ClientCoordinatorRpcs.middleware(HideDefects)
 export const ManagerServerRpcs = ManagerCoordinatorRpcs.middleware(HideDefects)
@@ -54,6 +56,16 @@ const authorOf = (team: typeof TeamStore.Service, who: Principal) =>
     memberId: id
   }))
 
+/**
+ * How a record names the Agent Manager of an enabled workflow: as its machine
+ * was enrolled with it. Only the local token's, and a machine enrolled with
+ * none, are named as the call has it, since nothing in the connection says. An
+ * older Agent Manager looks for that name on its events. Nothing is allowed by
+ * it: whose an enablement is goes by the machine (team-coordinator 0017).
+ */
+const managerNameOf = (who: Principal, given: ManagerId): ManagerId =>
+  (who.type === "machine" ? who.managerId : undefined) ?? given
+
 /** The client group's writes belong to the member authenticated at upgrade. */
 export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
   Effect.gen(function* () {
@@ -76,12 +88,18 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
         const who = yield* principal.pipe(Effect.mapError(memberRefused))
         const { id } = yield* memberOf(team, who)
         return yield* call(
-          { scope: { member: id }, key, authorize: Effect.asVoid(memberOf(team, who)) },
+          {
+            scope: { member: id },
+            key,
+            authorize: Effect.asVoid(memberOf(team, who)),
+            machine: machineOf(who)
+          },
           authorOf(team, who)
         )
       })
+    const health = yield* healthOf
     return ClientServerRpcs.of({
-      Health: yield* healthOf,
+      Health: () => Effect.succeed(health),
       Shutdown: () =>
         Effect.gen(function* () {
           const who = yield* principal
@@ -130,11 +148,15 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
       Subscribe: ({ sessionId, target, idempotencyKey }) =>
         asMember(idempotencyKey, (key, createdBy) =>
           events.subscribe(key, { sessionId, target, createdBy })
-        ),
-      // Only a session named is refused as a checker: the engineer names none.
+        ).pipe(Effect.catchTag("SessionNotOnMachine", Effect.die)),
+      // A member's writes are for any machine's sessions, and only a session
+      // named is refused as a checker: the engineer names none.
       Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
         asMember(idempotencyKey, (key) => events.unsubscribe(key, subscriptionId)).pipe(
-          Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)
+          Effect.catchTags({
+            CheckerSubscriptionForbidden: Effect.die,
+            SessionNotOnMachine: Effect.die
+          })
         ),
       DismissEvent: ({ eventId, idempotencyKey }) =>
         asMember(idempotencyKey, (key, author) => events.dismissEvent(key, eventId, author)),
@@ -159,6 +181,10 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
  * the enabled workflow that the Agent Manager names. The limits on what an
  * agent may do are in the store's methods that these call (0003, 0013). What
  * an enabled workflow follows, it follows for the engineer who enabled it.
+ *
+ * Whose call it is comes from the connection's principal alone, never from
+ * the path it came in by or from its payload: the stores refuse a write for a
+ * session or an enablement of another machine's (team-coordinator 0004).
  */
 export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
   Effect.gen(function* () {
@@ -166,13 +192,33 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const events = yield* EventStore
     const workflows = yield* WorkflowStore
     const team = yield* TeamStore
+    const log = yield* ChangeLog
     const jiraSites = yield* JiraSites
+    const health = yield* healthOf
+    const connection = principal.pipe(Effect.mapError(memberRefused))
+
+    const asMachine = <A, E>(
+      key: IdempotencyKey,
+      call: (from: ManagerWrite, who: Principal) => Effect.Effect<A, E>
+    ) =>
+      Effect.flatMap(connection, (who) =>
+        call({ key, machine: machineOf(who), authorize: Effect.asVoid(memberOf(team, who)) }, who)
+      )
+
     return ManagerServerRpcs.of({
       IsWorkflowItemLinked: ({ workstreamId, address }) =>
         events.isWorkflowItemLinked(workstreamId, address),
       ListJiraSites: () =>
         Effect.map(jiraSites.current, (sites) => ({ hosts: [...sites].toSorted() })),
-      Health: yield* healthOf,
+      Health: () =>
+        Effect.gen(function* () {
+          const time = yield* Clock.currentTimeMillis
+          return yield* log.readHead.pipe(
+            Effect.map((headCursor) => ({ ...health, headCursor, time })),
+            // The store logged why. The service itself is up.
+            Effect.catchTag("StoreError", () => Effect.succeed({ ...health, time }))
+          )
+        }),
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
       GetWorkstream: ({ workstreamId }) => store.getWorkstream(workstreamId),
       ListEntries: ({ workstreamId }) =>
@@ -183,54 +229,91 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
           if (workstream !== null) return { workstream }
           return { workstream, detachedAt: yield* store.lastDetachedAt(sessionId) }
         }),
-      WriteSessionEntry: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
-        store.writeSessionEntry(idempotencyKey, { session, agent, workstreamId, body: entry }),
-      WriteSessionCheck: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
-        store.writeSessionCheck(idempotencyKey, { session, agent, workstreamId, body: entry }),
-      WriteSessionEvidence: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
-        store.writeSessionEvidence(idempotencyKey, { session, agent, workstreamId, body: entry }),
-      WriteSessionPointer: ({ session, agent, workstreamId, entry, idempotencyKey }) =>
-        store.writeSessionPointer(idempotencyKey, { session, agent, workstreamId, body: entry }),
+      WriteSessionEntry: ({ idempotencyKey, entry, ...input }) =>
+        asMachine(idempotencyKey, (from) =>
+          store.writeSessionEntry(from, { ...input, body: entry })
+        ),
+      WriteSessionCheck: ({ idempotencyKey, entry, ...input }) =>
+        asMachine(idempotencyKey, (from) =>
+          store.writeSessionCheck(from, { ...input, body: entry })
+        ),
+      WriteSessionEvidence: ({ idempotencyKey, entry, ...input }) =>
+        asMachine(idempotencyKey, (from) =>
+          store.writeSessionEvidence(from, { ...input, body: entry })
+        ),
+      WriteSessionPointer: ({ idempotencyKey, entry, ...input }) =>
+        asMachine(idempotencyKey, (from) =>
+          store.writeSessionPointer(from, { ...input, body: entry })
+        ),
       CreateSessionWorkstream: ({ sessionId, idempotencyKey, ...input }) =>
-        store.createSessionWorkstream(idempotencyKey, sessionId, input),
+        asMachine(idempotencyKey, (from) => store.createSessionWorkstream(from, sessionId, input)),
       AttachStartedSession: ({ sessionId, workstreamId, role, idempotencyKey }) =>
-        store.attachStartedSession(idempotencyKey, sessionId, workstreamId, role),
+        asMachine(idempotencyKey, (from) =>
+          store.attachStartedSession(from, sessionId, workstreamId, role)
+        ),
       Subscribe: ({ sessionId, agent, target, idempotencyKey }) =>
-        events.subscribe(
-          { scope: { session: sessionId }, key: idempotencyKey },
-          { sessionId, target, createdBy: { type: "agent", name: agent } }
+        asMachine(idempotencyKey, (from) =>
+          events.subscribe(from, {
+            sessionId,
+            target,
+            createdBy: { type: "agent", name: agent }
+          })
         ),
       Unsubscribe: ({ sessionId, subscriptionId, idempotencyKey }) =>
-        events.unsubscribe(
-          { scope: { session: sessionId }, key: idempotencyKey },
-          subscriptionId,
-          sessionId
-        ),
+        asMachine(idempotencyKey, (from) => events.unsubscribe(from, subscriptionId, sessionId)),
       ListSubscriptions: ({ sessionId }) =>
         Effect.map(events.listSubscriptions(sessionId), (subscriptions) => ({ subscriptions })),
       EndSessionSubscriptions: ({ sessionId, idempotencyKey }) =>
-        events.endSessionSubscriptions(idempotencyKey, sessionId),
-      ReportEventDelivery: ({ sessionId, eventId, outcome, idempotencyKey }) =>
-        events.reportDelivery(idempotencyKey, { sessionId, eventId, outcome }),
-      Events: ({ afterCursor, managerId }) => events.pendingEvents(afterCursor, managerId),
+        asMachine(idempotencyKey, (from) => events.endSessionSubscriptions(from, sessionId)),
+      ReportEventDelivery: ({ idempotencyKey, ...input }) =>
+        asMachine(idempotencyKey, (from) => events.reportDelivery(from, input)),
+      // Naming itself at all says that the reader knows workflows' events.
+      Events: ({ afterCursor, managerId }) =>
+        Stream.unwrap(
+          Effect.map(connection, (who) =>
+            events.pendingEvents({
+              machine: machineOf(who),
+              afterCursor,
+              workflows: managerId !== undefined
+            })
+          )
+        ),
       ListWorkflows: () => Effect.map(workflows.listWorkflows, (found) => ({ workflows: found })),
       GetWorkflow: ({ workflowId, version }) => workflows.getWorkflow(workflowId, version),
       WriteWorkflowVersion: ({ idempotencyKey, ...input }) =>
-        workflows.writeVersion(idempotencyKey, input),
-      SubscribeWorkflow: ({ idempotencyKey, ...input }) =>
-        Effect.gen(function* () {
-          const who = yield* principal.pipe(Effect.mapError(memberRefused))
-          return yield* events.subscribeWorkflow(idempotencyKey, {
+        asMachine(idempotencyKey, (from) => workflows.writeVersion(from, input)),
+      SubscribeWorkflow: ({ idempotencyKey, managerId, ...input }) =>
+        asMachine(idempotencyKey, (from, who) =>
+          events.subscribeWorkflow(from, {
             ...input,
+            managerId: managerNameOf(who, managerId),
             createdBy: authorOf(team, who)
           })
-        }),
-      EndWorkflowSubscription: ({ idempotencyKey, ...input }) =>
-        events.endWorkflowSubscription(idempotencyKey, input),
-      ReportWorkflowEventDelivery: ({ idempotencyKey, ...input }) =>
-        events.reportWorkflowDelivery(idempotencyKey, input),
+        ),
+      EndWorkflowSubscription: ({ idempotencyKey, managerId, ...input }) =>
+        asMachine(idempotencyKey, (from, who) =>
+          events.endWorkflowSubscription(from, {
+            ...input,
+            managerId: managerNameOf(who, managerId)
+          })
+        ),
+      ReportWorkflowEventDelivery: ({ idempotencyKey, managerId, ...input }) =>
+        asMachine(idempotencyKey, (from, who) =>
+          events.reportWorkflowDelivery(from, {
+            ...input,
+            managerId: managerNameOf(who, managerId)
+          })
+        ),
       WriteWorkflowPointer: ({ idempotencyKey, entry, ...input }) =>
-        store.writeWorkflowPointer(idempotencyKey, { ...input, body: entry })
+        asMachine(idempotencyKey, (from, who) =>
+          store.writeWorkflowPointer(from, {
+            ...input,
+            body: {
+              ...entry,
+              run: { ...entry.run, managerId: managerNameOf(who, entry.run.managerId) }
+            }
+          })
+        )
     })
   })
 )

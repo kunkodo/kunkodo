@@ -20,7 +20,7 @@ for (const [dialect, db] of dialects) {
           const team = yield* TeamStore
           const store = yield* WorkstreamStore
           const old = yield* store.createWorkstream(
-            { scope: { client: true }, key: "create" },
+            { scope: { client: true }, machine: null, key: "create" },
             { title: "Before upgrading" }
           )
           let wroteAdminCode = false
@@ -34,7 +34,7 @@ for (const [dialect, db] of dialects) {
           const engineer = yield* team.actor(local)
           assert.include(engineer, { role: "admin", name: "Ada" })
           const replay = yield* store.createWorkstream(
-            { scope: { member: engineer.id }, key: "create" },
+            { scope: { member: engineer.id }, machine: null, key: "create" },
             { title: "Retry" }
           )
           assert.deepStrictEqual(replay, old)

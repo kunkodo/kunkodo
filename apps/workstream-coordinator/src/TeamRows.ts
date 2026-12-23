@@ -123,9 +123,13 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
 
   const credential = SqlSchema.findOneOption({
     Request: MachineId,
-    Result: Schema.Struct({ memberId: MemberId, secret: Schema.RedactedFromValue(AccessNonce) }),
+    Result: Schema.Struct({
+      memberId: MemberId,
+      managerId: Schema.NullOr(ManagerId),
+      secret: Schema.RedactedFromValue(AccessNonce)
+    }),
     execute: (id) => sql`
-      SELECT m.member_id AS "memberId", m.secret FROM machines m
+      SELECT m.member_id AS "memberId", m.manager_id AS "managerId", m.secret FROM machines m
       JOIN members p ON p.id = m.member_id
       WHERE m.id = ${id} AND m.revoked IS NULL AND p.revoked IS NULL
     `

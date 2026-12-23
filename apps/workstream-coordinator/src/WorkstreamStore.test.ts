@@ -29,7 +29,7 @@ import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
-import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { managed, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -37,7 +37,7 @@ const engineer = { type: "person", name: "Ada" } as const
 
 let keys = 0
 const newKey = () => `key-${++keys}`
-const fresh = (): Idempotency => ({ scope: { client: true }, key: newKey() })
+const fresh = (): Idempotency => ({ scope: { client: true }, machine: null, key: newKey() })
 
 const note = (text: string) => ({ type: "note", text }) as const
 
@@ -222,9 +222,13 @@ for (const [name, client] of dialects) {
 
         // A session's keys are its own: the same key is new there.
         const sessionId = newSessionId()
-        const started = yield* store.createSessionWorkstream(key.key, sessionId, { title: "S" })
+        const started = yield* store.createSessionWorkstream(managed(key.key), sessionId, {
+          title: "S"
+        })
         assert.notStrictEqual(started.workstream.id, id)
-        const other = yield* store.createSessionWorkstream(key.key, newSessionId(), { title: "T" })
+        const other = yield* store.createSessionWorkstream(managed(key.key), newSessionId(), {
+          title: "T"
+        })
         assert.notStrictEqual(other.workstream.id, started.workstream.id)
       })
     )
@@ -343,9 +347,11 @@ for (const [name, client] of dialects) {
       Effect.gen(function* () {
         const store = yield* WorkstreamStore
         const sessionId = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("k", sessionId, { title: "W" })
+        const { workstream } = yield* store.createSessionWorkstream(managed("k"), sessionId, {
+          title: "W"
+        })
         const byAgent = (body: AgentEntryInput, key: string) =>
-          store.writeSessionEntry(key, {
+          store.writeSessionEntry(managed(key), {
             session: { id: sessionId, turn: 1 },
             agent: "claude",
             workstreamId: workstream.id,
@@ -389,12 +395,12 @@ for (const [name, client] of dialects) {
         Effect.gen(function* () {
           const store = yield* WorkstreamStore
           const reporter = newSessionId()
-          const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          const { workstream } = yield* store.createSessionWorkstream(managed("start"), reporter, {
             title: "W"
           })
           const workstreamId = workstream.id
           const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
-          const report = yield* store.writeSessionEntry("report", {
+          const report = yield* store.writeSessionEntry(managed("report"), {
             session: { id: reporter, turn: 1 },
             agent: "Claude",
             workstreamId,
@@ -414,25 +420,25 @@ for (const [name, client] of dialects) {
           } as const
 
           const ordinary = yield* store
-            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .writeSessionCheck(managed("check"), { ...entry, session: { id: reporter, turn: 2 } })
             .pipe(Effect.flip)
           assert.deepInclude(ordinary, { _tag: "SessionNotChecker", sessionId: reporter })
           const failedDeclaration = yield* store
-            .attachStartedSession("declare", reporter, workstreamId, "checker")
+            .attachStartedSession(managed("declare"), reporter, workstreamId, "checker")
             .pipe(Effect.flip)
           assert.strictEqual(failedDeclaration._tag, "SessionAlreadyAttached")
           const stillOrdinary = yield* store
-            .writeSessionCheck("check", { ...entry, session: { id: reporter, turn: 2 } })
+            .writeSessionCheck(managed("check"), { ...entry, session: { id: reporter, turn: 2 } })
             .pipe(Effect.flip)
           assert.strictEqual(stillOrdinary._tag, "SessionNotChecker")
 
-          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          yield* store.attachStartedSession(managed("start"), checker, workstreamId, "checker")
           const forbidden = yield* store
-            .writeSessionEntry("note", { ...entry, body: note("No.") })
+            .writeSessionEntry(managed("note"), { ...entry, body: note("No.") })
             .pipe(Effect.flip)
           assert.deepInclude(forbidden, { _tag: "CheckerWriteForbidden", sessionId: checker })
           const head = (yield* allChanges).headCursor
-          const written = yield* store.writeSessionCheck("check", entry)
+          const written = yield* store.writeSessionCheck(managed("check"), entry)
           assert.strictEqual(written.cursor, head + 1)
           assert.deepInclude(written.entry, {
             author: { type: "agent", name: entry.agent },
@@ -450,24 +456,24 @@ for (const [name, client] of dialects) {
           )
 
           const reused = yield* store
-            .writeSessionEntry("check", { ...entry, body: note("No.") })
+            .writeSessionEntry(managed("check"), { ...entry, body: note("No.") })
             .pipe(Effect.flip)
           assert.deepInclude(reused, {
             _tag: "IdempotencyKeyReused",
             operation: "WriteSessionCheck"
           })
           yield* store.attachSession(fresh(), checker, other)
-          const moved = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          const moved = yield* store.writeSessionCheck(managed("new"), entry).pipe(Effect.flip)
           assert.deepInclude(moved, { _tag: "NotSessionWorkstream", current: other })
           yield* store.detachSession(fresh(), checker)
-          const unattached = yield* store.writeSessionCheck("new", entry).pipe(Effect.flip)
+          const unattached = yield* store.writeSessionCheck(managed("new"), entry).pipe(Effect.flip)
           assert.deepInclude(unattached, { _tag: "SessionNotAttached", sessionId: checker })
           const create = yield* store
-            .createSessionWorkstream("new", checker, { title: "No" })
+            .createSessionWorkstream(managed("new"), checker, { title: "No" })
             .pipe(Effect.flip)
           assert.deepInclude(create, { _tag: "CheckerWriteForbidden", sessionId: checker })
           const finalHead = (yield* allChanges).headCursor
-          assert.deepStrictEqual(yield* store.writeSessionCheck("check", entry), written)
+          assert.deepStrictEqual(yield* store.writeSessionCheck(managed("check"), entry), written)
           assert.strictEqual((yield* allChanges).headCursor, finalHead)
         })
     )
@@ -477,14 +483,14 @@ for (const [name, client] of dialects) {
         const store = yield* WorkstreamStore
         const reporter = newSessionId()
         const checker = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+        const { workstream } = yield* store.createSessionWorkstream(managed("start"), reporter, {
           title: "W"
         })
         const own = workstream.id
         const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
-        yield* store.attachStartedSession("start", checker, own, "checker")
+        yield* store.attachStartedSession(managed("start"), checker, own, "checker")
         const decide = (key: string, workstreamId: WorkstreamId) =>
-          store.writeSessionEntry(key, {
+          store.writeSessionEntry(managed(key), {
             session: { id: reporter, turn: 1 },
             agent: "Claude",
             workstreamId,
@@ -510,7 +516,7 @@ for (const [name, client] of dialects) {
             })),
             undeclared: ""
           }
-          return store.writeSessionCheck("check", {
+          return store.writeSessionCheck(managed("check"), {
             session: { id: checker, turn: 1 },
             agent: "Codex",
             workstreamId: own,
@@ -541,14 +547,14 @@ for (const [name, client] of dialects) {
       Effect.gen(function* () {
         const store = yield* WorkstreamStore
         const sessionId = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
+        const { workstream } = yield* store.createSessionWorkstream(managed("start"), sessionId, {
           title: "W"
         })
         const body = { ...decision(), authority: "externally-informed" } as const
         const writePerson = (input: PersonEntryInput) =>
           store.writeEntry(fresh(), { workstreamId: workstream.id, body: input, author: engineer })
         const writeAgent = (input: AgentEntryInput) =>
-          store.writeSessionEntry("decision", {
+          store.writeSessionEntry(managed("decision"), {
             workstreamId: workstream.id,
             body: input,
             session: { id: sessionId, turn: 1 },
@@ -586,13 +592,13 @@ for (const [name, client] of dialects) {
         const store = yield* WorkstreamStore
         const reporter = newSessionId()
         const checker = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+        const { workstream } = yield* store.createSessionWorkstream(managed("start"), reporter, {
           title: "W"
         })
         const { id: workstreamId } = workstream
-        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+        yield* store.attachStartedSession(managed("start"), checker, workstreamId, "checker")
         const write = (turn: number) =>
-          store.writeSessionEntry(String(turn), {
+          store.writeSessionEntry(managed(String(turn)), {
             session: { id: reporter, turn },
             agent: "Codex",
             workstreamId,
@@ -606,7 +612,7 @@ for (const [name, client] of dialects) {
           body: decision()
         })
         const check = (decisionId: EntryId) =>
-          store.writeSessionCheck("check", {
+          store.writeSessionCheck(managed("check"), {
             session: { id: checker, turn: 1 },
             workstreamId,
             agent: "Claude",
@@ -639,14 +645,14 @@ for (const [name, client] of dialects) {
           const sessionId = newSessionId()
           const other = newSessionId()
           const checker = newSessionId()
-          const { workstream } = yield* store.createSessionWorkstream("start", sessionId, {
+          const { workstream } = yield* store.createSessionWorkstream(managed("start"), sessionId, {
             title: "W"
           })
           const workstreamId = workstream.id
           yield* store.attachSession(fresh(), other, workstreamId)
-          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          yield* store.attachStartedSession(managed("start"), checker, workstreamId, "checker")
           const decide = (session: SessionId, turn: number) =>
-            store.writeSessionEntry(newKey(), {
+            store.writeSessionEntry(managed(newKey()), {
               session: { id: session, turn },
               agent: "Claude",
               workstreamId,
@@ -666,7 +672,7 @@ for (const [name, client] of dialects) {
             into = workstreamId,
             idempotencyKey = newKey()
           ) =>
-            store.writeSessionEvidence(idempotencyKey, {
+            store.writeSessionEvidence(managed(idempotencyKey), {
               session,
               agent: "Claude",
               workstreamId: into,
@@ -764,12 +770,12 @@ for (const [name, client] of dialects) {
         const store = yield* WorkstreamStore
         const reporter = newSessionId()
         const checker = newSessionId()
-        const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+        const { workstream } = yield* store.createSessionWorkstream(managed("start"), reporter, {
           title: "W"
         })
         const workstreamId = workstream.id
-        yield* store.attachStartedSession("start", checker, workstreamId, "checker")
-        const declared = (yield* store.writeSessionEntry(newKey(), {
+        yield* store.attachStartedSession(managed("start"), checker, workstreamId, "checker")
+        const declared = (yield* store.writeSessionEntry(managed(newKey()), {
           session: { id: reporter, turn: 1 },
           agent: "Codex",
           workstreamId,
@@ -795,7 +801,7 @@ for (const [name, client] of dialects) {
           stale: NonNullable<CheckEntryInput["stale"]>,
           idempotencyKey = newKey()
         ) =>
-          store.writeSessionCheck(idempotencyKey, {
+          store.writeSessionCheck(managed(idempotencyKey), {
             session: { id: checker, turn: 1 },
             workstreamId,
             agent: "Claude",
@@ -853,7 +859,7 @@ for (const [name, client] of dialects) {
 
         // A turn upends only what came before it: never a decision its own
         // session wrote in that turn or a later one, approved or not.
-        const ownLater = (yield* store.writeSessionEntry(newKey(), {
+        const ownLater = (yield* store.writeSessionEntry(managed(newKey()), {
           session: { id: reporter, turn: 5 },
           agent: "Codex",
           workstreamId,
@@ -896,11 +902,11 @@ for (const [name, client] of dialects) {
         ] as const) {
           const reporter = newSessionId()
           const checker = newSessionId()
-          const { workstream } = yield* store.createSessionWorkstream("start", reporter, {
+          const { workstream } = yield* store.createSessionWorkstream(managed("start"), reporter, {
             title: "W"
           })
           const workstreamId = workstream.id
-          yield* store.attachStartedSession("start", checker, workstreamId, "checker")
+          yield* store.attachStartedSession(managed("start"), checker, workstreamId, "checker")
           const approved = (yield* store.writeEntry(fresh(), {
             workstreamId,
             author: engineer,
@@ -922,7 +928,7 @@ for (const [name, client] of dialects) {
           `
           const before = (yield* store.listEntries(workstreamId)).length
           const error = yield* Effect.flip(
-            store.writeSessionCheck(newKey(), {
+            store.writeSessionCheck(managed(newKey()), {
               session: { id: checker, turn: 1 },
               workstreamId,
               agent: "Claude",
@@ -947,7 +953,7 @@ for (const [name, client] of dialects) {
         const sessionId = newSessionId()
         const other = (yield* store.createWorkstream(fresh(), { title: "Other" })).workstream.id
         const write = (workstreamId: WorkstreamId, key: string) =>
-          store.writeSessionEntry(key, {
+          store.writeSessionEntry(managed(key), {
             session: { id: sessionId, turn: 4 },
             agent: "codex",
             workstreamId,
@@ -957,7 +963,9 @@ for (const [name, client] of dialects) {
         const unattached = yield* write(other, "a").pipe(Effect.flip)
         assert.deepInclude(unattached, { _tag: "SessionNotAttached", sessionId })
 
-        const started = yield* store.createSessionWorkstream("b", sessionId, { title: "Mine" })
+        const started = yield* store.createSessionWorkstream(managed("b"), sessionId, {
+          title: "Mine"
+        })
         const own = started.workstream.id
         const elsewhere = yield* write(other, "c").pipe(Effect.flip)
         assert.deepInclude(elsewhere, {
@@ -974,14 +982,16 @@ for (const [name, client] of dialects) {
 
         // No second workstream for it, and no attaching it elsewhere.
         const again = yield* store
-          .createSessionWorkstream("e", sessionId, { title: "Again" })
+          .createSessionWorkstream(managed("e"), sessionId, { title: "Again" })
           .pipe(Effect.flip)
         assert.deepInclude(again, {
           _tag: "SessionAlreadyAttached",
           sessionId,
           workstreamId: own
         })
-        const moved = yield* store.attachStartedSession("f", sessionId, other).pipe(Effect.flip)
+        const moved = yield* store
+          .attachStartedSession(managed("f"), sessionId, other)
+          .pipe(Effect.flip)
         assert.deepInclude(moved, { _tag: "SessionAlreadyAttached", workstreamId: own })
 
         // Moved by the engineer, it writes to where it is now. A retry of a
@@ -1002,7 +1012,7 @@ for (const [name, client] of dialects) {
           const sessionId = newSessionId()
           yield* TestClock.adjust(10)
           const started = yield* store.attachStartedSession(
-            `start-${stage}`,
+            managed(`start-${stage}`),
             sessionId,
             workstream.id
           )
@@ -1029,7 +1039,9 @@ for (const [name, client] of dialects) {
 
         // An agent's new workstream is active, with its session in it.
         const sessionId = newSessionId()
-        const created = yield* store.createSessionWorkstream("new", sessionId, { title: "New" })
+        const created = yield* store.createSessionWorkstream(managed("new"), sessionId, {
+          title: "New"
+        })
         assert.strictEqual(created.workstream.stage, "active")
         assert.deepStrictEqual(yield* store.findSessionWorkstream(sessionId), created.workstream)
       })
@@ -1076,7 +1088,7 @@ for (const [name, client] of dialects) {
         const missing = WorkstreamId.make("01a27717-87aa-71ce-9bc3-15f47b72d671")
         for (const call of [
           store.attachSession(fresh(), sessionId, missing),
-          store.attachStartedSession("x", sessionId, missing)
+          store.attachStartedSession(managed("x"), sessionId, missing)
         ]) {
           assert.strictEqual((yield* Effect.flip(call))._tag, "WorkstreamNotFound")
         }
@@ -1090,7 +1102,7 @@ for (const [name, client] of dialects) {
           const store = yield* WorkstreamStore
           const library = yield* WorkflowStore
           const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
-          const { workflow } = yield* library.writeVersion(newKey(), {
+          const { workflow } = yield* library.writeVersion(managed(newKey()), {
             session: { id: newSessionId(), turn: 1 },
             agent: "Codex",
             definition: workflowDefinition("Answer comments")
@@ -1115,7 +1127,7 @@ for (const [name, client] of dialects) {
           })
           const key = newKey()
           const comment = `${pull}#issuecomment-5`
-          const written = yield* store.writeWorkflowPointer(key, {
+          const written = yield* store.writeWorkflowPointer(managed(key), {
             ...pointer,
             body: body(comment)
           })
@@ -1134,7 +1146,7 @@ for (const [name, client] of dialects) {
           })
           // A retry is the same write, and nobody follows the item for it.
           assert.deepStrictEqual(
-            yield* store.writeWorkflowPointer(key, { ...pointer, body: body(comment) }),
+            yield* store.writeWorkflowPointer(managed(key), { ...pointer, body: body(comment) }),
             written
           )
           const { changes, headCursor } = yield* allChanges
@@ -1145,7 +1157,7 @@ for (const [name, client] of dialects) {
 
           const refused = (over: Partial<Parameters<typeof store.writeWorkflowPointer>[1]>) =>
             store
-              .writeWorkflowPointer(newKey(), { ...pointer, body: body(pull), ...over })
+              .writeWorkflowPointer(managed(newKey()), { ...pointer, body: body(pull), ...over })
               .pipe(Effect.flip)
           assert.deepInclude(yield* refused({ version: 2 }), {
             _tag: "WorkflowNotFound",
@@ -1176,18 +1188,18 @@ for (const [name, client] of dialects) {
         const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
         const session = { id: newSessionId(), turn: 1 }
         const definition = workflowDefinition("Answer")
-        const { workflow } = yield* library.writeVersion(newKey(), {
+        const { workflow } = yield* library.writeVersion(managed(newKey()), {
           session,
           agent: "Codex",
           definition
         })
-        const second = yield* library.writeVersion(newKey(), {
+        const second = yield* library.writeVersion(managed(newKey()), {
           session,
           agent: "Codex",
           definition,
           versionOf: { workflowId: workflow.id, basedOn: 1 }
         })
-        const other = yield* library.writeVersion(newKey(), {
+        const other = yield* library.writeVersion(managed(newKey()), {
           session,
           agent: "Codex",
           definition: workflowDefinition("Other")
@@ -1199,7 +1211,7 @@ for (const [name, client] of dialects) {
           over: { managerId?: ManagerId; workflowId?: WorkflowId; version?: number } = {},
           key = newKey()
         ) =>
-          store.writeWorkflowPointer(key, {
+          store.writeWorkflowPointer(managed(key), {
             enablementId,
             workflowId: over.workflowId ?? workflow.id,
             version: over.version ?? 1,
@@ -1222,7 +1234,7 @@ for (const [name, client] of dialects) {
         }
         // One that follows events, and one started by hand that the
         // Coordinator first sees with a run's pointer.
-        yield* events.subscribeWorkflow(newKey(), {
+        yield* events.subscribeWorkflow(managed(newKey()), {
           ...followed,
           expectedRevision: 0,
           version: second.workflow.latestVersion,
@@ -1249,7 +1261,7 @@ for (const [name, client] of dialects) {
           assert.deepStrictEqual(yield* write(enablementId, {}, key), own)
         }
         const taken = yield* events
-          .subscribeWorkflow(newKey(), {
+          .subscribeWorkflow(managed(newKey()), {
             managerId: b,
             enablementId: byHand,
             workflowId: workflow.id,
@@ -1261,7 +1273,7 @@ for (const [name, client] of dialects) {
           .pipe(Effect.flip)
         assert.strictEqual(taken._tag, "EnablementMismatch")
         // Its owner may still have it follow, from its first revision.
-        const own = yield* events.subscribeWorkflow(newKey(), {
+        const own = yield* events.subscribeWorkflow(managed(newKey()), {
           ...followed,
           enablementId: byHand,
           expectedRevision: 0,
@@ -1271,7 +1283,7 @@ for (const [name, client] of dialects) {
         })
         assert.strictEqual(own.revision, 1)
         // Disabled meanwhile, its last runs' writes are still recorded.
-        yield* events.endWorkflowSubscription(newKey(), {
+        yield* events.endWorkflowSubscription(managed(newKey()), {
           ...followed,
           expectedRevision: 1,
           reason: "workflow_disabled"
@@ -1290,13 +1302,13 @@ for (const [name, client] of dialects) {
         const sites = yield* JiraSites
         yield* sites.publish(["jira.acme.example"])
         const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
-        const { workflow } = yield* library.writeVersion(newKey(), {
+        const { workflow } = yield* library.writeVersion(managed(newKey()), {
           session: { id: newSessionId(), turn: 1 },
           agent: "Codex",
           definition: workflowDefinition("Move it")
         })
         const write = (action: WorkflowPointerInput["action"], target: string) =>
-          store.writeWorkflowPointer(newKey(), {
+          store.writeWorkflowPointer(managed(newKey()), {
             enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
             workflowId: workflow.id,
             version: 1,

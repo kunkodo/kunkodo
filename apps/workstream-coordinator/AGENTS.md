@@ -26,6 +26,15 @@ stop with `Shutdown`.
   after 24 hours and the store keeps them hashed. Membership and machine changes
   go into the change log in the authorizing transaction, and revocation closes
   machine sockets after commit.
+- **Whose a session is** (team-coordinator 0004, 0017; `src/SessionMachines.ts`,
+  `src/Keyed.ts`). Each session and each enablement belongs for good to the
+  machine of the connection that first wrote for it: an enrolled one's id, or
+  null for the Coordinator's own, under the local token. Every write of the
+  manager group goes through `keyedForSession` or `keyedForEnablement`, which
+  refuse another machine's in the write's transaction, before its key is looked
+  up: use no other way for a new one. Take the machine from the connection's
+  principal inside the RPC group (`machineOf`), never from the path or from the
+  payload, whose `managerId` is only a name. Its reads are open.
 - **The Agent Manager.** Its group acts for a session, and the agent's limits
   (0003, 0013) are checked in the store. A detach also keeps when the session
   was last detached (`session_detachments`), which `FindSessionWorkstream` on
@@ -37,30 +46,31 @@ stop with `Shutdown`.
   that role and an attachment to the workstream. Results name decisions from the
   checked session in that workstream through the checked turn.
   `CheckerWriteForbidden` refuses ordinary agent writes from that role.
-- **Subscriptions and events** (events-integrations 0002–0004, 0007, 0008;
-  `src/EventStore.ts`, `src/EventRows.ts`). A session follows a decision or a
-  forge item (by its address, `recogniseForgeItem`) from the workstream it is in
-  now; never a checker, and never again once closed (`session_closures`, kept by
-  `EndSessionSubscriptions`, also for a session never seen). Declaring a checker
-  ends its subscriptions in that transaction. Writing a decision for a session
-  subscribes the session to it, and a person's dispute or supersede written with
-  `tellAgent` records an event for each live subscriber of each decision it
-  names, both in that write's transaction. Migration 0004 has agent sessions
-  follow the decisions they wrote before it. An event's delivery goes from
-  `pending` to `delivered` or `undelivered` (the Agent Manager's report), and an
-  undelivered one to `dismissed` (the engineer). A forge refresh takes one
-  closed reading of an item (`src/ForgeReading.ts`): the store reads the item
-  from its address, refuses a reading based on a version no longer kept
-  (`StaleForgeReading`), and records one event per state, head or checks that
-  changed from the reading kept and one per comment not seen before
-  (`forge_comments`), to each subscription that began by the comment's
+- **Subscriptions and events** (events-integrations 0002–0004, 0008,
+  team-coordinator 0018; `src/EventStore.ts`, `src/EventRows.ts`). A session
+  follows a decision or a forge item (by its address, `recogniseForgeItem`) from
+  the workstream it is in now; never a checker, and never again once closed
+  (`session_closures`, kept by `EndSessionSubscriptions`, also for a session
+  never seen). Declaring a checker ends its subscriptions in that transaction.
+  Writing a decision for a session subscribes the session to it, and a person's
+  dispute or supersede written with `tellAgent` records an event for each live
+  subscriber of each decision it names, both in that write's transaction.
+  Migration 0004 has agent sessions follow the decisions they wrote before it.
+  An event's delivery goes from `pending` to `delivered` or `undelivered` (the
+  Agent Manager's report), and an undelivered one to `dismissed` (the engineer).
+  A forge refresh takes one closed reading of an item (`src/ForgeReading.ts`):
+  the store reads the item from its address, refuses a reading based on a
+  version no longer kept (`StaleForgeReading`), and records one event per state,
+  head or checks that changed from the reading kept and one per comment not seen
+  before (`forge_comments`), to each subscription that began by the comment's
   `createdAt`; a first reading records no state, head or checks event. The
   metadata is appended only when it differs but for when it was read. These rows
   change, unlike entries: each change appends the row's new full state to the
   log in the same transaction. The manager group's `Events` reads the log for
-  the events still pending, as they are when read, but never a checker's. Both
-  groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
-  has its own handlers, and so do the tests.
+  the events still pending for the connection's machine, as they are when read,
+  but never a checker's nor another machine's. Both groups have calls of the
+  same name (`Subscribe`, `Unsubscribe`): each server has its own handlers, and
+  so do the tests.
 - **Workflows** (workflows 0002, 0004, 0008–0010; `src/WorkflowStore.ts`,
   `src/WorkflowRows.ts`, `src/EventStore.ts`). The library is in no workstream:
   `workflows`, unique by `name_key`, and `workflow_versions`, never changed, as
@@ -88,9 +98,9 @@ stop with `Shutdown`.
   followed: never work either out from the log. An item is polled for a workflow
   only while one follows its workstream for a forge's events. A stored link is
   read as its stored provider's (`itemUrlsOf`), whatever Jira sites are known
-  now. Their events are `workflow_event` changes, streamed only to their Agent
-  Manager when `Events` names it. `WriteWorkflowPointer` writes a run's
-  `workflow_pointer`, with the workflow's name from the library. The Agent
+  now. Their events are `workflow_event` changes, streamed only to their
+  machine, when `Events` gives a `managerId`. `WriteWorkflowPointer` writes a
+  run's `workflow_pointer`, with the workflow's name from the library. The Agent
   Manager makes a run's outside writes, with its own tokens: it asks here which
   Jira sites are known (`ListJiraSites`) and whether the workstream links an
   item now (`IsWorkflowItemLinked`).
@@ -191,6 +201,8 @@ stop with `Shutdown`.
   `0007_team_coordinator` writes one UUIDv7 row to `change_log`, never changed.
   `ChangeLog.id` has it, and `Health` on both groups and `ReadChanges` answer it
   as `changeLogId`: a cursor means something only in the log it was read from.
+  The manager group's `Health` also answers the log's last cursor and the
+  Coordinator's time.
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
@@ -209,7 +221,9 @@ stop with `Shutdown`.
   `managerId` on `Events`, `workflow_pointer` entries, and `ListJiraSites` and
   `IsWorkflowItemLinked` for the Agent Manager's writes. 0.9.0 is raised once
   for epic 7 (team-coordinator): `changeLogId` on `Health` and `ReadChanges`,
-  team members and machines with their changes and RPCs, and machine proofs.
+  team members and machines with their changes and RPCs, machine proofs, and the
+  manager group for enrolled machines, each for its own sessions
+  (`SessionNotOnMachine`, and `headCursor` and `time` on its `Health`).
 
 - **Access:** `@kunkodo/local-server` uses proofs specific to the Coordinator.
   `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.

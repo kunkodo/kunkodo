@@ -5,6 +5,7 @@ import {
   type AccessService,
   type AccessKey,
   type MachineId,
+  type ManagerId,
   type MemberId,
   accessKey,
   challengeLifetime,
@@ -29,10 +30,13 @@ const mostChallenges = 1024
 export interface AccessOptions {
   readonly capacity?: number
   readonly lifetime?: Duration.Input
-  readonly machineCredential?: (
-    id: MachineId
-  ) => Effect.Effect<
-    { readonly memberId: MemberId; readonly secret: Redacted.Redacted<string> } | undefined
+  readonly machineCredential?: (id: MachineId) => Effect.Effect<
+    | {
+        readonly memberId: MemberId
+        readonly secret: Redacted.Redacted<string>
+        readonly managerId?: ManagerId
+      }
+    | undefined
   >
 }
 
@@ -150,7 +154,8 @@ export class ClientAccess extends Context.Service<
             return yield* issue(authority, clientNonce, service, proofKey, {
               type: "machine",
               machineId,
-              memberId: credential.memberId
+              memberId: credential.memberId,
+              ...(credential.managerId === undefined ? {} : { managerId: credential.managerId })
             })
           },
           Effect.provideService(Mac.Mac, mac)

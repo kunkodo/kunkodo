@@ -114,6 +114,14 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   machine id and secret for one invitation code. That id goes in the challenge
   query. The invitation code appears only in the first `Invite` reply, and never
   in a change or a replayed receipt.
+- **A machine's Agent Manager** (team-coordinator 0004, 0017;
+  `ManagerCoordinatorRpcs.ts`): every write of the manager group is for a
+  session or an enablement of the machine that the connection proved. A new one
+  has `SessionNotOnMachine` or `EnablementMismatch` among its errors, and no
+  field that says which machine it is. `Health` on that group carries the change
+  log's last cursor and the Coordinator's time. `CoordinatorUrl` reads the
+  address of a Coordinator for every client: `https`, or `http` at a loopback
+  address.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as
@@ -152,9 +160,10 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   undelivered event; `WriteEntry`'s `tellAgent` records a dispute's or a
   supersede's events. The manager group subscribes and lists for its session,
   ends a closed session's subscriptions, reports each event's delivery and
-  streams the pending events from a cursor (`Events`). An entry's `session` may
-  carry the Agent Manager's `unvouchedEvent` stamp, which raises the
-  `unvouched_event` review reason (0005).
+  streams the pending events of the connection's machine from a cursor
+  (`Events`). An entry's `session` may carry the Agent Manager's
+  `unvouchedEvent` stamp, which raises the `unvouched_event` review reason
+  (0005).
 - **Evidence, stale and pointers** (`Workstream.ts`, `DecisionStatus.ts`;
   evidence-pointers-jira 0002–0004): an `evidence` entry is what the Agent
   Manager saw a turn that wrote decisions do (its commits, files with their
@@ -189,8 +198,9 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   for anyone else must never be an `event` change or reach an `Events` reader
   that gave no `managerId`: such a reader fails on it for good. It is a
   `workflow_event`. The manager group's calls for an enabled workflow name its
-  `managerId` and `enablementId` and act for the engineer; those that change
-  what it follows also its `workflowId` and the `expectedRevision`.
+  `managerId`, which decides nothing, and `enablementId` and act for the
+  engineer; those that change what it follows also its `workflowId` and the
+  `expectedRevision`.
 - **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
   workflows 0010), authored `{ type: "workflow", name }`. Its comment carries
   the marker of `WorkflowComment.ts` (workflows 0016), by which the Agent

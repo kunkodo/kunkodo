@@ -1,7 +1,6 @@
 import { assert, it } from "@effect/vitest"
 import { forgeItemRefOf, WorkflowId, WorkstreamId } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
-import { TestClock } from "effect/testing"
 import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { TestStores } from "./test/TestStores.ts"
 
@@ -32,8 +31,7 @@ it.effect("takes a state for the workflow's own until the item is seen in anothe
     const origin = yield* WorkflowEventOrigin
     const own = (...change: Parameters<typeof changed>) =>
       origin.ownWrite(changed(...change), workflow)
-    yield* TestClock.adjust(100)
-    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" })
+    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" }, 100)
     // As often as it is told, however late, at either of its addresses.
     assert.isTrue(yield* own(pull, 100, "closed"))
     assert.isTrue(yield* own(pull, 100, "closed"))
@@ -62,9 +60,8 @@ it.effect("knows both of two writes when the first is told of after the second",
       yield* origin.observe(change)
       return yield* origin.ownWrite(change, workflow)
     })
-    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" })
-    yield* TestClock.adjust(1000)
-    yield* origin.recordStateWrite(workflow, "run:reopen", { itemUrl: pull, state: "open" })
+    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" }, 0)
+    yield* origin.recordStateWrite(workflow, "run:reopen", { itemUrl: pull, state: "open" }, 1000)
     assert.isTrue(yield* tell(1500, "closed"))
     assert.isTrue(yield* tell(2000, "open"))
     // Closed again, which is no longer the first write's, and so opened again.
@@ -76,12 +73,13 @@ it.effect("knows both of two writes when the first is told of after the second",
 it.effect("takes no more than a change to each state for writes that nothing was told of", () =>
   Effect.gen(function* () {
     const origin = yield* WorkflowEventOrigin
-    for (const run of [1, 2]) {
-      yield* TestClock.adjust(1000)
-      yield* origin.recordStateWrite(workflow, `${run}:close`, { itemUrl: pull, state: "closed" })
-      yield* TestClock.adjust(1000)
-      yield* origin.recordStateWrite(workflow, `${run}:reopen`, { itemUrl: pull, state: "open" })
-    }
+    for (const [key, state, at] of [
+      ["1:close", "closed", 1000],
+      ["1:reopen", "open", 2000],
+      ["2:close", "closed", 3000],
+      ["2:reopen", "open", 4000]
+    ] as const)
+      yield* origin.recordStateWrite(workflow, key, { itemUrl: pull, state }, at)
     // The item was open before and after, so the Coordinator had nothing to
     // tell. The changes from here on are others', which nothing says of the
     // first two: they could be the writes', told late.
@@ -99,11 +97,10 @@ it.effect("ends a receipt that a reading spoke against only once the write is gi
   Effect.gen(function* () {
     const origin = yield* WorkflowEventOrigin
     const own = (createdAt: number) => origin.ownWrite(changed(pull, createdAt, "closed"), workflow)
-    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" })
+    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" }, 0)
     yield* origin.giveUp("run:close")
     assert.isTrue(yield* own(day))
-    yield* TestClock.adjust(1000)
-    yield* origin.readUnmade("run:close")
+    yield* origin.readUnmade("run:close", 1000)
     assert.isTrue(yield* own(day))
     yield* origin.giveUp("run:close")
     assert.isTrue(yield* own(999))
@@ -115,13 +112,13 @@ it.effect("tells a Jira issue's statuses apart, and forgets a write that was ref
   Effect.gen(function* () {
     const origin = yield* WorkflowEventOrigin
     const write = { itemUrl: issue, state: "open", status: "In Review" }
-    yield* origin.recordStateWrite(workflow, "run:move", write)
+    yield* origin.recordStateWrite(workflow, "run:move", write, 0)
     assert.isTrue(yield* origin.ownWrite(changed(issue, 1, "open", "In Review"), workflow))
     assert.isFalse(yield* origin.ownWrite(changed(issue, 1, "open", "Blocked"), workflow))
     yield* origin.observe(changed(issue, 2, "open", "Blocked"))
     assert.isFalse(yield* origin.ownWrite(changed(issue, 3, "open", "In Review"), workflow))
 
-    yield* origin.recordStateWrite(workflow, "run:again", write)
+    yield* origin.recordStateWrite(workflow, "run:again", write, 0)
     yield* origin.discardStateWrite("run:again")
     assert.isFalse(yield* origin.ownWrite(changed(issue, 3, "open", "In Review"), workflow))
   }).pipe(Effect.provide(layer))

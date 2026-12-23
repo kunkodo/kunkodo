@@ -1,9 +1,11 @@
-import { SessionId } from "@kunkodo/protocol"
-import { Layer, type Schema } from "effect"
+import { type MachineId, type ManagerId, SessionId } from "@kunkodo/protocol"
+import { Effect, Layer, type Schema } from "effect"
 import { Migrator, type SqlClient } from "effect/sql"
+import type { ManagerWrite } from "../Keyed.ts"
 import { JiraSites } from "../JiraSites.ts"
 import { migrationSteps, runMigrations } from "../migrations.ts"
 import { StoresLive } from "../Stores.ts"
+import { TeamStore } from "../TeamStore.ts"
 
 /**
  * The stores on a migrated database of the given dialect (`Dialects.ts`),
@@ -26,6 +28,30 @@ export const runMigrationsThrough = (last: number) =>
       )
     )
   })
+
+/** A write of the Agent Manager's on a machine: the Coordinator's own unless one is named. */
+export const managed = (key: string, machine: MachineId | null = null): ManagerWrite => ({
+  key,
+  machine,
+  authorize: Effect.void
+})
+
+/** Another machine of the engineer's, enrolled under the label, which no other has. */
+export const enrolledMachine = Effect.fn("enrolledMachine")(function* (
+  label: string,
+  managerId?: ManagerId
+) {
+  const team = yield* TeamStore
+  yield* team.initialize("Ada")
+  const { code } = yield* team.invite({ type: "local" }, `invite ${label}`)
+  if (code === undefined) return yield* Effect.die("The label was used before")
+  const { machineId } = yield* team.enroll({
+    code,
+    label,
+    ...(managerId === undefined ? {} : { managerId })
+  })
+  return machineId
+})
 
 let sessions = 0
 /** A new session id: the Coordinator never checks that a session exists. */

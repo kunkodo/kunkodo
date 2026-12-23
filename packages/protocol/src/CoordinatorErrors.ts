@@ -75,6 +75,16 @@ export class NotSessionTurn extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("NotSessionTurn", { sessionId: SessionId, turn: EntrySession }) {}
 
+/**
+ * The session is another machine's: a session belongs for good to the machine
+ * whose Agent Manager first told the Coordinator of it, and only that machine
+ * writes for it (team-coordinator 0004). Nothing was written.
+ */
+export class SessionNotOnMachine extends Schema.TaggedError<
+  SessionNotOnMachine,
+  { readonly brand: unique symbol }
+>()("SessionNotOnMachine", { sessionId: SessionId }) {}
+
 /** The Agent Manager has not declared this session a checker. */
 export class SessionNotChecker extends Schema.TaggedError<
   SessionNotChecker,
@@ -214,8 +224,9 @@ export class EnablementDisabled extends Schema.TaggedError<
 >()("EnablementDisabled", { enablementId: EnablementId }) {}
 
 /**
- * The enablement is another Agent Manager's, or of another workflow: it keeps
- * both for good. Nothing was written.
+ * The enablement is another machine's, or another Agent Manager's
+ * (`other_manager`), or of another workflow: it keeps them for good. Nothing
+ * was written.
  */
 export class EnablementMismatch extends Schema.TaggedError<
   EnablementMismatch,

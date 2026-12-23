@@ -149,7 +149,7 @@ const largestWorkflow = {
 } as const
 
 let keys = 0
-const key = () => ({ scope: { client: true }, key: `log-${++keys}` }) as const
+const key = () => ({ scope: { client: true }, machine: null, key: `log-${++keys}` }) as const
 
 for (const [name, client] of dialects) {
   layer(storesOn(client), { buildPerTest: true })(name, (it) => {
@@ -160,7 +160,11 @@ for (const [name, client] of dialects) {
         // Each key twice.
         const written = yield* Effect.forEach(
           Array.from({ length: 40 }, (_, i) => `at-once-${i % 20}`),
-          (once) => store.createWorkstream({ scope: { client: true }, key: once }, { title: once }),
+          (once) =>
+            store.createWorkstream(
+              { scope: { client: true }, machine: null, key: once },
+              { title: once }
+            ),
           { concurrency: "unbounded" }
         )
         const { changes, headCursor } = yield* log.readPage({ limit: 100 })

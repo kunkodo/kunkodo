@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { CoordinatorHealth, HealthStatus } from "./Health.ts"
+import { CoordinatorHealth, HealthStatus, ManagerCoordinatorHealth } from "./Health.ts"
 import { ChangeLogId } from "./Ids.ts"
 
 describe("HealthStatus", () => {
@@ -21,6 +21,20 @@ describe("CoordinatorHealth", () => {
     Effect.gen(function* () {
       yield* assertRoundTrip(CoordinatorHealth, { status: "ok", version: "0.9.0", changeLogId })
       yield* assertRoundTrip(CoordinatorHealth, { status: "ok", version: "0.8.0" })
+    })
+  )
+
+  it.effect("tells an Agent Manager the log's end and the time, which older ones leave out", () =>
+    Effect.gen(function* () {
+      const health = {
+        status: "ok",
+        version: "0.9.0",
+        changeLogId,
+        headCursor: 0,
+        time: 1
+      } as const
+      yield* assertRoundTrip(ManagerCoordinatorHealth, health)
+      yield* assertRoundTrip(ManagerCoordinatorHealth, { status: "ok", version: "0.8.0" })
     })
   )
 

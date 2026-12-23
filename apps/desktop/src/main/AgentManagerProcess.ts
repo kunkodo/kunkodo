@@ -52,7 +52,9 @@ const coordinatorSettings = new Set([
  * What a local service is started with: this app's environment, without
  * Electron's own settings for this process or an inherited Agent Manager port
  * (only the Agent Manager is given one), without the Coordinator's own
- * settings for the Agent Manager, and with its data root and ports,
+ * settings for the Agent Manager, without an inherited address of a joined
+ * Coordinator, since the page and the Agent Manager use one and the app says
+ * which, and with its data root and ports,
  * and the PATH that the packaged app found for it (`LoginShellPath.ts`).
  * `ELECTRON_RUN_AS_NODE` makes Electron's binary a plain Node, the one that
  * Electron bundles (decision 0025).
@@ -73,6 +75,7 @@ export const environmentFor = (
       value === undefined ||
       name.startsWith("ELECTRON_") ||
       name === "KUNKODO_AGENT_MANAGER_PORT" ||
+      name === "KUNKODO_COORDINATOR_URL" ||
       (service === "agent-manager" && coordinatorSettings.has(name))
     )
       continue

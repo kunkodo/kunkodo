@@ -19,6 +19,7 @@ import {
 import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
+import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { laterDefinition } from "./PinnedDefinition.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
@@ -36,6 +37,7 @@ const make = Effect.gen(function* () {
   const agents = yield* WorkflowAgentSteps
   const writes = yield* WorkflowWriteRuntime
   const coordinator = yield* CoordinatorConnection
+  const cursors = yield* CoordinatorEventStore
   const origins = yield* WorkflowEventOrigin
   const signals = yield* WorkflowSignals
   const storeId = enablements.managerId
@@ -193,11 +195,13 @@ const make = Effect.gen(function* () {
 
   const deliver = Effect.fn("WorkflowManager.deliver")(function* (
     envelope: EventEnvelope,
-    from: number
+    advance: Effect.Effect<void, StoreError>
   ) {
     const { subscriber, id } = envelope.record
-    if (subscriber.type !== "workflow" || subscriber.managerId !== enablements.managerId)
-      return yield* enablements.advance(from, envelope.cursor)
+    // The other events of the stream, its sessions', have a reader of their
+    // own. Every workflow's is of one enabled on this machine: the Coordinator
+    // goes by the connection, and names the Agent Manager as it was enrolled.
+    if (subscriber.type !== "workflow") return yield* advance
     // Whatever becomes of the event, it says how the item is now.
     yield* origins.observe(envelope.record)
     const outcome = yield* enablements.withLock(outcomeOf(envelope))
@@ -205,7 +209,7 @@ const make = Effect.gen(function* () {
       yield* Effect.logWarning(
         `Workflow event ${id} remains pending: its workflow's version is from a later Kunkodo.`
       )
-      return yield* enablements.advance(from, envelope.cursor)
+      return yield* advance
     }
     yield* coordinator
       .manager((client) =>
@@ -218,7 +222,7 @@ const make = Effect.gen(function* () {
         })
       )
       .pipe(Effect.catchTag("EventDeliveryConflict", () => Effect.void))
-    yield* enablements.advance(from, envelope.cursor)
+    yield* advance
   })
 
   let eventDelay = retryDelay
@@ -226,25 +230,28 @@ const make = Effect.gen(function* () {
     eventDelay = retryDelay
   })
   const consumeEvents = Effect.gen(function* () {
-    const after = yield* enablements.cursor
     // Nothing to read until the first subscription is confirmed.
-    if (Option.isNone(after)) return yield* Effect.never
-    let position = after.value.cursor
+    if (!(yield* cursors.hasRead("workflows"))) return yield* Effect.never
+    let logId = ""
+    let position = 0
     let connectedAt: number | undefined
     yield* coordinator
       .events(
-        position,
-        () =>
+        (log) =>
           Effect.gen(function* () {
             connectedAt = yield* Clock.currentTimeMillis
+            logId = log.id
+            position = yield* cursors.resume("workflows", log)
+            return position
           }),
         enablements.managerId
       )
       .pipe(
         Stream.runForEach((envelope) =>
           Effect.gen(function* () {
-            yield* deliver(envelope, position)
-            position = envelope.cursor
+            const { cursor } = envelope
+            yield* deliver(envelope, cursors.advance("workflows", logId, position, cursor))
+            position = cursor
             yield* resetEventDelay
           })
         ),
