@@ -12,12 +12,12 @@ import {
   exampleDefinition,
   libraryPage,
   libraryPageSize,
-  maxAnswerBytes,
   modeProblems,
   refusedDefinition,
   showDefinition,
   showStep
 } from "./WorkflowTools.ts"
+import { maxAnswerBytes } from "./ToolAnswers.ts"
 
 const between = (from: string, to: string) =>
   definitionGuide.slice(definitionGuide.indexOf(from), definitionGuide.indexOf(to))

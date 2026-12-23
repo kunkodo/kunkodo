@@ -238,9 +238,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Follow pushed commits' checks too?** A session follows only what it opened
   or commented on (0004, 0007): a push's commit is polled, but what happens to
   it, such as its checks, does not reach the session that pushed it.
-- **`get_workstream` reads the whole log.** Evidence is outlined (0017), but an
-  agent still gets every entry of a long workstream in one answer; a page or a
-  filter by kind would bound it.
+- ~~**`get_workstream` reads the whole log.** Evidence is outlined (0017), but
+  an agent still gets every entry of a long workstream in one answer; a page or
+  a filter by kind would bound it.~~ Done in workflows 0024: it answers in
+  pages, each as much as an agent is shown.
 
 ## Left to later epics
 

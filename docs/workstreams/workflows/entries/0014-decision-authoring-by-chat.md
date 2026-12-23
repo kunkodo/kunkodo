@@ -70,7 +70,10 @@ leave it open:
   workflow.
 - **`list_workflows`** gives as many as fit, at most 50, in the order they were
   made, each with its id, name, latest version and times, and the id to go on
-  after. An id never changes, so a workflow renamed or added between two pages
+  after. A name longer than the 100 characters one can have today, as a later
+  Coordinator may allow, is cut to its start with `nameLength` beside it, in
+  this list and in what `get_workflow` answers, so that one row cannot pass the
+  bound. An id never changes, so a workflow renamed or added between two pages
   is not missed. The Agent Manager cuts the pages from the Coordinator's whole
   list.
 - **A definition is at most 60,000 characters of JSON,** not the 200,000 of

@@ -20,14 +20,10 @@ import {
   type WorkflowNameTaken,
   type WorkflowNotFound,
   type WorkstreamNotFound,
-  Attachment,
   Author,
   CoordinatorIdempotencyKey,
-  DecisionReviewReason,
-  DecisionStatus,
   deriveDecisionStates,
   Entry,
-  OutlinedEntry,
   outlineEntry,
   EntryId,
   EntrySessionStamp,
@@ -47,7 +43,6 @@ import {
   type SessionWorkstreamStart,
   sourceTrustRequired,
   Timestamp,
-  Workflow,
   WorkflowDefinition,
   WorkflowId,
   workflowNameKey,
@@ -66,6 +61,7 @@ import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
+import { TextPart } from "./ToolAnswers.ts"
 import {
   definitionGuide,
   libraryPage,
@@ -73,9 +69,18 @@ import {
   modeProblems,
   refusedDefinition,
   showDefinition,
+  ShownWorkflow,
+  shownName,
+  shownWorkflow,
   showStep,
   stepAgents
 } from "./WorkflowTools.ts"
+import {
+  type EntryView,
+  WorkstreamAnswer,
+  workstreamItem,
+  workstreamPage
+} from "./WorkstreamTools.ts"
 
 // The tools of Kunkodo's MCP server (workstream-coordinator-core 0003, 0018).
 // Every call is on behalf of the session whose token came with it, which the
@@ -156,28 +161,6 @@ const linkInputs = (links: ToolLinks): typeof LinkInputs.Encoded =>
     ...(label === undefined ? {} : { label })
   }))
 
-const DecisionView = Schema.Struct({
-  status: DecisionStatus,
-  supersededBy: Schema.Array(EntryId),
-  reviewedBy: Schema.Array(EntryId),
-  needsReview: Schema.Boolean,
-  reviewReasons: Schema.Array(DecisionReviewReason)
-})
-
-/**
- * An entry, and for a decision its status as derived from the log. Evidence
- * comes outlined, without its patch and hunks (evidence-pointers-jira 0017).
- */
-const EntryView = Schema.Struct({
-  entry: OutlinedEntry,
-  decision: Schema.optionalKey(DecisionView)
-})
-
-const WorkstreamView = {
-  sessions: Schema.Array(Attachment),
-  entries: Schema.Array(EntryView)
-}
-
 /** It reads and changes nothing. */
 const readOnly = Context.make(Tool.Readonly, true).pipe(
   Context.add(Tool.Destructive, false),
@@ -208,9 +191,27 @@ const ListWorkstreams = Tool.make("list_workstreams", {
 const GetWorkstream = Tool.make("get_workstream", {
   ...common(),
   description:
-    "Reads a workstream's full record: its brief, stage and links, its sessions, and all entries in order with decision status. Evidence entries come without their patch and their files' hunks: the commits, the files changed with their line counts, the test runs and the transcript span. For just your session's workstream id and summary, use get_session_workstream.",
-  parameters: Schema.Struct({ workstreamId: WorkstreamId }),
-  success: Schema.Struct({ workstream: Workstream, ...WorkstreamView })
+    "Reads a workstream's record: its brief, stage and links, the sessions put in it last, and its entries in log order, each decision with its status now. A long record comes in pages: while there is a `nextEntry`, go on with it as `fromEntry`, since later entries can bear on the same thing. What is too long for a page comes as { cutId, kind, outline }, with a long text as { cut, length } and a long list ending in { more }: read it in full with `item`. Evidence entries come without their patch and their files' hunks: the commits, the files changed with their line counts, the test runs and the transcript span. For just your session's workstream id and summary, use get_session_workstream.",
+  parameters: Schema.Struct({
+    workstreamId: WorkstreamId,
+    fromEntry: Schema.optionalKey(
+      EntryId.annotate({
+        description: "Optional. For the next page: `nextEntry` of the page before."
+      })
+    ),
+    item: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Optional. The id of one entry, or the workstream's own, to read just that in full: as `item`, or where it is long as the parts of its JSON, in `text`."
+      })
+    ),
+    from: Schema.optionalKey(
+      Schema.Natural.annotate({
+        description: "Optional. With `item`: the `next` of the part before."
+      })
+    )
+  }),
+  success: WorkstreamAnswer
 })
   .annotate(Tool.Title, "Read a workstream")
   .annotateMerge(readOnly)
@@ -486,7 +487,7 @@ const GetWorkflow = Tool.make("get_workflow", {
     )
   }),
   success: Schema.Struct({
-    workflow: Workflow,
+    workflow: ShownWorkflow,
     version: Schema.Struct({
       version: WorkflowVersionNumber,
       name: Schema.String,
@@ -499,14 +500,7 @@ const GetWorkflow = Tool.make("get_workflow", {
     outline: Schema.optionalKey(Schema.JsonObject),
     nextStep: Schema.optionalKey(Schema.Natural),
     step: Schema.optionalKey(Schema.Json),
-    text: Schema.optionalKey(
-      Schema.Struct({
-        from: Schema.Natural,
-        part: Schema.String,
-        length: Schema.Natural,
-        next: Schema.optionalKey(Schema.Natural)
-      })
-    )
+    text: Schema.optionalKey(TextPart)
   })
 })
   .annotate(Tool.Title, "Read a workflow")
@@ -523,7 +517,7 @@ const ListWorkflows = Tool.make("list_workflows", {
     )
   }),
   success: Schema.Struct({
-    workflows: Schema.Array(Workflow),
+    workflows: Schema.Array(ShownWorkflow),
     next: Schema.optionalKey(WorkflowId)
   })
 })
@@ -778,7 +772,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
     const drivers = yield* AgentDrivers
     const ids = yield* IdGenerator
 
-    const detail = (sessionId: SessionId, id: WorkstreamId) =>
+    const record = (sessionId: SessionId, id: WorkstreamId) =>
       coordinator.manager((client) =>
         Effect.all([
           client.GetWorkstream({ sessionId, workstreamId: id }),
@@ -789,7 +783,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             return {
               workstream,
               sessions,
-              entries: entries.map((entry) => {
+              entries: entries.map((entry): EntryView => {
                 const state = states.get(entry.id)
                 const outlined = outlineEntry(entry)
                 return state === undefined
@@ -841,11 +835,11 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
           )
           // For the turn that wrote it, which the entry says: a repeat of its
           // key, in a later turn too, is answered with the first entry.
-          const { id: decisionId, session, workstreamId } = written.entry
-          if (valid.type === "decision" && session?.id === sessionId)
+          const first = written.entry
+          if (valid.type === "decision" && first.session?.id === sessionId)
             yield* checkerStore.recordWorkflowDecision(
-              { sessionId, turn: session.turn, workstreamId },
-              decisionId
+              { sessionId, turn: first.session.turn, workstreamId: first.workstreamId },
+              first.id
             )
           return written
         })
@@ -895,11 +889,20 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             return yield* coordinator.manager((client) => client.ListWorkstreams({ sessionId }))
           })
         ),
-      get_workstream: ({ workstreamId: id }) =>
+      get_workstream: ({ workstreamId: id, fromEntry, item, from }) =>
         read(
           Effect.gen(function* () {
             const { sessionId } = yield* McpCaller
-            return yield* detail(sessionId, id)
+            // The whole log, whatever is shown of it: a decision's status can
+            // come from any later entry.
+            const whole = yield* record(sessionId, id)
+            const missing = (entry: string) =>
+              fail(`The workstream ${id} has no entry ${entry.slice(0, 100)}.`)
+            if (item !== undefined)
+              return workstreamItem(whole, item, from) ?? (yield* missing(item))
+            if (fromEntry === undefined) return workstreamPage(whole)
+            const at = whole.entries.findIndex(({ entry }) => entry.id === fromEntry)
+            return at === -1 ? yield* missing(fromEntry) : workstreamPage(whole, at)
           })
         ),
       get_session_workstream: () =>
@@ -1009,7 +1012,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               )
             return {
               workflowId: workflow.id,
-              name: workflow.name,
+              name: shownName(workflow.name),
               version: version.version,
               nextStep:
                 version.version === 1
@@ -1044,18 +1047,19 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const { body } = version
             if (body.type !== "data")
               return yield* fail(
-                `Version ${version.version} of ${workflow.name} uses features this Agent Manager does not know, and cannot be read here.`
+                `Version ${version.version} of ${shownName(workflow.name)} uses features this Agent Manager does not know, and cannot be read here.`
               )
             // As the Coordinator sent it, with any part this build does not know.
             const { name, ...definition } = yield* Schema.encodeEffect(WorkflowDefinition)(
               body.definition
             ).pipe(Effect.orDie)
+            const { author } = version
             const head = {
-              workflow,
+              workflow: shownWorkflow(workflow),
               version: {
                 version: version.version,
-                name,
-                author: version.author,
+                name: shownName(name),
+                author: { ...author, name: shownName(author.name) },
                 session: version.session,
                 createdAt: version.createdAt
               }
@@ -1065,7 +1069,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const found = definition.steps.find((step) => "id" in step && step.id === stepId)
             if (found === undefined)
               return yield* fail(
-                `Version ${version.version} of ${workflow.name} has no step ${JSON.stringify(stepId.slice(0, 200))}. Read it without \`step\` to see its steps.`
+                `Version ${version.version} of ${shownName(workflow.name)} has no step ${JSON.stringify(stepId.slice(0, 200))}. Read it without \`step\` to see its steps.`
               )
             return { ...head, ...showStep(head, found, from) }
           })

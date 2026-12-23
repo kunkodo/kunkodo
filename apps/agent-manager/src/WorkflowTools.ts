@@ -5,11 +5,25 @@ import {
   maxLabels,
   maxWorkflowProblems,
   maxWorkflowSteps,
-  type Workflow,
+  maxWorkflowNameLength,
+  Workflow,
   type WorkflowId,
   workflowResultFields
 } from "@kunkodo/protocol"
 import { Option, Schema } from "effect"
+import {
+  bytesOf,
+  cutText,
+  fits,
+  isObject,
+  type Json,
+  maxAnswerBytes,
+  maxOutlined,
+  outline,
+  outlinedText,
+  startOf,
+  textPart
+} from "./ToolAnswers.ts"
 
 // What Kunkodo's tools for workflows say and check beside the Coordinator
 // (workflows 0002, 0014). The tools themselves are in `KunkodoTools.ts`.
@@ -110,15 +124,6 @@ export const modeProblems = (
       })
   })
 
-/**
- * The most a tool answers with, in bytes of UTF-8 as JSON. Codex 0.178.0 cuts
- * the middle out of an answer over 12,000, its own first lines included
- * (0014), and Claude Code saves one over 50,000 characters to a file.
- */
-export const maxAnswerBytes = 11_000
-const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
-const fits = (value: unknown) => bytesOf(value) <= maxAnswerBytes
-
 /** Why a definition was not saved, with what to change in it, as many problems as fit. */
 export const refusedDefinition = (problems: ReadonlyArray<string>) => {
   const told = (count: number) => {
@@ -134,6 +139,24 @@ export const refusedDefinition = (problems: ReadonlyArray<string>) => {
   return told(count)
 }
 
+/**
+ * A name as the tools show it: whole as far as names go today, and its start
+ * where a later Coordinator has a longer one.
+ */
+export const shownName = (name: string) => startOf(name, maxWorkflowNameLength)
+
+/** `nameLength` says that the name is only the start of one that long. */
+export const ShownWorkflow = Schema.Struct({
+  ...Workflow.fields,
+  nameLength: Schema.optionalKey(Schema.Natural)
+})
+export const shownWorkflow = (workflow: Workflow): typeof ShownWorkflow.Type => {
+  const { name } = workflow
+  return name.length <= maxWorkflowNameLength
+    ? workflow
+    : { ...workflow, name: shownName(name), nameLength: name.length }
+}
+
 /** The most workflows one `list_workflows` answers with. */
 export const libraryPageSize = 50
 
@@ -147,6 +170,7 @@ export const libraryPage = (workflows: ReadonlyArray<Workflow>, after?: Workflow
   const rest = workflows
     .filter(({ id }) => after === undefined || id > after)
     .toSorted((a, b) => (a.id < b.id ? -1 : 1))
+    .map(shownWorkflow)
   const page = (count: number) => {
     const last = rest[count - 1]
     return {
@@ -159,37 +183,13 @@ export const libraryPage = (workflows: ReadonlyArray<Workflow>, after?: Workflow
   return page(count)
 }
 
-/** How much of a text an outline shows. */
-const outlinedText = 200
-/** The most bytes of one step in an outline: a step with many long labels passes it. */
-const maxOutlinedStep = 4000
-
-type Json = Schema.Json
-const isObject = (value: Json | undefined): value is Schema.JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-
-/** The start of a text, never half of a character, and how long it is. */
-const cutText = (text: string) => ({
-  cut: text.slice(0, outlinedText).replace(/[\uD800-\uDBFF]$/, ""),
-  length: text.length
-})
-
-/** The value with each long text in it cut to its start and its length. */
-const outline = (value: Json): Json => {
-  if (typeof value === "string") return value.length > outlinedText ? cutText(value) : value
-  if (Array.isArray(value)) return value.map(outline)
-  return isObject(value)
-    ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, outline(field)]))
-    : value
-}
-
 /**
  * One step or a trigger, outlined. One that is long whatever is cut, such as a
  * step of a later version, is the start of its JSON.
  */
 const outlinePart = (part: Json): Json => {
   const outlined = outline(part)
-  if (bytesOf(outlined) <= maxOutlinedStep) return outlined
+  if (bytesOf(outlined) <= maxOutlined) return outlined
   const { id, type } = isObject(part) ? part : {}
   return {
     ...(typeof id === "string" ? { id: id.slice(0, outlinedText) } : {}),
@@ -260,18 +260,8 @@ export const showStep = (head: Schema.JsonObject, step: Json, from = 0) => {
   const long = isObject(step) ? longText(step) : undefined
   if (long === undefined) return { step: outlinePart(step) }
   const { text } = long
-  const answer = (part: string, next?: number) => ({
-    step: long.without(cutText(text)),
-    text: { from, part, length: text.length, ...(next === undefined ? {} : { next }) }
-  })
-  let left = maxAnswerBytes - bytesOf({ ...head, ...answer("", text.length) })
-  if (left < 100) return { step: outlinePart(step) }
-  let end = from
-  for (const character of text.slice(from)) {
-    // Its bytes in JSON, without the quotes around it.
-    left -= bytesOf(character) - 2
-    if (left < 0) break
-    end += character.length
-  }
-  return answer(text.slice(from, end), end < text.length ? end : undefined)
+  const cut = { step: long.without(cutText(text)) }
+  const room = maxAnswerBytes - bytesOf({ ...head, ...cut, text: 0 })
+  if (room < 200) return { step: outlinePart(step) }
+  return { ...cut, text: textPart(text, from, room) }
 }

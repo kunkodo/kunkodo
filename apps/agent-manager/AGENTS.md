@@ -250,7 +250,8 @@ its client (client decision 0002). Settings come from `Config`
     with 3 seconds to prove access and 10 for the calls, and retries nothing.
     Failures reach the model as tool errors with our own text (`explain`).
     `get_session_workstream` returns the workstream with its id in one lookup.
-    `get_workstream` also loads the sessions and entry log.
+    `get_workstream` also loads the sessions and the whole entry log, for each
+    page it answers with (`src/WorkstreamTools.ts`, workflows 0024).
   - How each agent gets it is in `src/AgentMcp.ts`, in the options of the
     session's own process only: Claude's `mcpServers` (with `alwaysLoad`) and
     `allowedTools` for the reads, Codex's thread config
@@ -280,7 +281,8 @@ its client (client decision 0002). Settings come from `Config`
     it. An outline never has a definition's shape: it would replace the whole.
   - Keep a tool's description under 4,096 characters, where Claude Code cuts it.
     Codex cuts the middle out of an answer over 12,000 bytes: the workflow tools
-    stay under `maxAnswerBytes`, with a page, an outline or a part of a text.
+    and `get_workstream` stay under `maxAnswerBytes` (`src/ToolAnswers.ts`),
+    with a page, an outline or a part of a text.
   - `kunkodoApproval` runs before the MCP server has checked the call: show only
     what it has decoded, and bound it.
 - **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,

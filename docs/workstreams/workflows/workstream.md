@@ -96,6 +96,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Workflow screen details** (0023): version and enablement choices, write
   consent alongside the offer, run attempts and links, and separate write
   credentials in Settings.
+- **A workstream read in pages** (0024): `get_workstream` answers in log order
+  with as much as an agent is shown, each decision with its status from the
+  whole log, and an outline of what is too long, which can be read in parts.
 
 Settled with the operator during the epic:
 
@@ -169,6 +172,9 @@ fake GitHub for the writes:
 - **A Jira pointer at an added site when the Coordinator does not answer**
   (0016): a turn that ends then, with the sites not read since the Agent Manager
   started, gives no pointer for its Atlassian MCP calls there.
+- **Reading only a workstream's decisions** (0024): a filter by kind on
+  `get_workstream` would spare an agent the pages of pointers and evidence
+  between them.
 - **Persistent links to a selected library version** (0023). The run has a route
   of its own. The Workflows page's library selection is local to the page.
 - **A retention policy for engine history,** if one is ever wanted: a run's
