@@ -40,9 +40,13 @@ links:
   and nothing is kept. The form for write tokens asks for no cloudId.
 - The Coordinator's manager group lists Jira hosts through `ListJiraSites`. The
   Agent Manager reads the list when it admits an enablement version and when it
-  first resolves a write target. `IsWorkflowItemLinked` checks an explicit
-  address against the workstream's current items using its canonical address. A
-  step iteration pins the item it was allowed to write.
+  first resolves a write target. It also reads it as a turn ends whose agent
+  called Atlassian's MCP server, so that an issue made or commented on at an
+  added site becomes a pointer entry, for Claude and Codex alike. That wait is
+  at most three seconds, and without an answer the sites last read count.
+  `IsWorkflowItemLinked` checks an explicit address against the workstream's
+  current items using its canonical address. A step iteration pins the item it
+  was allowed to write.
 - Jira's marker is the fragment in a link mark on a zero-width text node at the
   start of the ADF document. The link targets the same issue. The Coordinator
   turns this fragment into the same leading Markdown comment marker GitHub and

@@ -204,9 +204,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   until it is linked by its new address (0013).
 - **A cloudId given by the engineer** is not checked to be the site's; a wrong
   one reads another site's issues by the same keys (0013).
-- **Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer to
-  an issue at an added site waits until the Manager is given the sites (0013).
-  The client can read the sites from the integrations listing (0015).
+- ~~**Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer
+  to an issue at an added site waits until the Manager is given the sites
+  (0013). The client can read the sites from the integrations listing (0015).~~
+  Done in workflows 0016: the Agent Manager asks the Coordinator for them.
 - **Pointers whose call is not in the transcript.** The chat shows them at its
   end, not at their turn: the transcript does not number turns (0016).
 - **The checker's findings not told, in the inbox.** "Agents not told yet" lists

@@ -166,6 +166,9 @@ fake GitHub for the writes:
 
 ## Backlog
 
+- **A Jira pointer at an added site when the Coordinator does not answer**
+  (0016): a turn that ends then, with the sites not read since the Agent Manager
+  started, gives no pointer for its Atlassian MCP calls there.
 - **Persistent links to a selected library version** (0023). The run has a route
   of its own. The Workflows page's library selection is local to the page.
 - **A retention policy for engine history,** if one is ever wanted: a run's

@@ -493,6 +493,17 @@ describe("Workstream schemas", () => {
       // writer may leave it out.
       assert.deepStrictEqual(decoded, pointer)
       yield* Schema.encodeEffect(PointerEntryInput)({ ...pointer, link: written })
+      // At a host only the Coordinator can tell is a Jira site: it reads the item.
+      const added = {
+        ...pointer,
+        action: "issue_opened",
+        link: { kind: "issue", target: "https://jira.example.test/browse/OPS-12" }
+      } as const
+      assert.deepStrictEqual(yield* Schema.decodeEffect(PointerEntryInput)(added), added)
+      yield* assertRejected(PointerEntryInput, {
+        ...added,
+        link: { kind: "issue", target: "https://jira.example.test/about" }
+      })
       for (const input of [PersonEntryInput, AgentEntryInput, CheckEntryInput]) {
         yield* assertRejected(input, evidence)
         yield* assertRejected(input, { ...pointer, link: written })

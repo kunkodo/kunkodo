@@ -499,6 +499,25 @@ export class SessionManager extends Context.Service<
         )
       )
 
+      // The Jira sites the engineer added, which the Coordinator knows. The
+      // turn's end waits for them no longer than a prompt does for a notice,
+      // and then goes by the last answer.
+      let lastJiraSites: ReadonlySet<string> = new Set()
+      const jiraSites = coordinator
+        .manager((client) => client.ListJiraSites())
+        .pipe(
+          Effect.map(({ hosts }) => (lastJiraSites = new Set(hosts))),
+          Effect.interruptible,
+          Effect.timeout(noticeWait),
+          Effect.catch((error) =>
+            Effect.logWarning("The Jira sites the engineer added could not be read", error).pipe(
+              Effect.map(() => lastJiraSites)
+            )
+          ),
+          // A Coordinator from before the call refuses it as a defect.
+          Effect.catchDefect(() => Effect.sync(() => lastJiraSites))
+        )
+
       const checkTurn = Effect.fn("SessionManager.checkTurn")(
         function* (sessionId: SessionId, recovering: boolean) {
           const session = yield* sessions.get(sessionId)
@@ -523,7 +542,13 @@ export class SessionManager extends Context.Service<
                   : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
               // The checker's setting at this boundary decides its check.
               const { enabled } = yield* checkerStore.settings
-              const observations = yield* pointersBetween(log, sessionId, turn, logCursor).pipe(
+              const observations = yield* pointersBetween(
+                log,
+                sessionId,
+                turn,
+                logCursor,
+                jiraSites
+              ).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("The turn's pointer calls could not be read", error).pipe(
                     Effect.as([])

@@ -150,10 +150,11 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - A close drops queued events even after the Coordinator records them as
   delivered. The notification records acceptance into the queue, and there is no
   record of whether the agent received it before close.
-- A passing store error while the Agent Manager accepts an event is treated as
+- ~~A passing store error while the Agent Manager accepts an event is treated as
   permanent: the event is passed over, left pending, and never read again once
   the cursor moves on. Pass over only a session that cannot be read, or re-read
-  pending events below the cursor (0009).
+  pending events below the cursor (0009).~~ Done in workflows 0011: only a
+  session that cannot be read is passed over.
 - The Agent Manager's reconnect delay starts over on every connection, not on
   progress, so a stream that fails on the same event each time reconnects every
   second, logging a warning and reconciling closures each time. Start the delay

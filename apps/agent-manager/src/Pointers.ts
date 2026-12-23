@@ -1,4 +1,4 @@
-import { type SessionId, type WorkstreamId } from "@kunkodo/protocol"
+import { type JiraSites, type SessionId, type WorkstreamId } from "@kunkodo/protocol"
 import { Cause, Effect, Layer, Option } from "effect"
 import { authorNames } from "./AgentDrivers.ts"
 import { CheckerStore, type PendingPointers } from "./CheckerStore.ts"
@@ -8,12 +8,17 @@ import { PointerActions } from "./PointerActions.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { UpdateLog } from "./UpdateLog.ts"
 
-/** Reads only the completed turn, including the output chunks Codex streamed. */
+/**
+ * Reads only the completed turn, including the output chunks Codex streamed.
+ * `sites` are the Jira sites the engineer added, asked for only when the turn
+ * called Atlassian's server.
+ */
 export const pointersBetween = Effect.fnUntraced(function* (
   log: UpdateLog["Service"],
   id: SessionId,
   turn: number,
-  to: number
+  to: number,
+  sites: Effect.Effect<JiraSites>
 ) {
   const start = yield* log.turnStart(id, turn)
   if (Option.isNone(start)) return []
@@ -30,6 +35,7 @@ export const pointersBetween = Effect.fnUntraced(function* (
     }
     afterCursor = last.cursor
   }
+  if (actions.namesJira) actions.sites = yield* sites
   return actions.observations
 })
 

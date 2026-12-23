@@ -291,11 +291,13 @@ its client (client decision 0002). Settings come from `Config`
   after capture are due at the next boundary.
 - **Pointer entries** (`src/PointerActions.ts`, `src/Pointers.ts`,
   evidence-pointers-jira 0004, 0012): read successful shell and known MCP calls
-  from the ordinary turn's transcript. Corroborate pushes with moved
-  remote-tracking refs since prompt dispatch and the pushing checkout's HEAD.
-  Replace the dispatch baseline with pending actions in the boundary
-  transaction. The worker binds the current workstream before the first write
-  and retries the same action and key in session order, including after restart.
+  from the ordinary turn's transcript. A turn that called Atlassian's server
+  asks the Coordinator for the Jira sites the engineer added. Corroborate pushes
+  with moved remote-tracking refs since prompt dispatch and the pushing
+  checkout's HEAD. Replace the dispatch baseline with pending actions in the
+  boundary transaction. The worker binds the current workstream before the first
+  write and retries the same action and key in session order, including after
+  restart.
 - **Stale** (`src/StaleOverlap.ts`, evidence-pointers-jira 0003, 0010, 0011):
   decided at the boundary, from the Agent Manager's own records, with no
   Coordinator call. The boundary's transaction keeps each workstream whose

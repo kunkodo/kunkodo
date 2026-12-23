@@ -1,6 +1,7 @@
 import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
 import {
+  anyJiraSite,
   forgeItemOf,
   isForgeLinkKind,
   isWebAddress,
@@ -8,6 +9,7 @@ import {
   knownLinkKinds,
   legacyLinkKind,
   maxForgeRepoLength,
+  noJiraSites,
   recogniseLink
 } from "./LinkRecognition.ts"
 import {
@@ -658,9 +660,12 @@ export const PointerEntryInput = Schema.Struct({
   link: LinkInput
 }).check(
   // Read from the target, not from `forge`, which a writer may leave out:
-  // the Coordinator reads it again.
+  // the Coordinator reads it again, with the Jira sites the engineer added,
+  // and refuses an address that is no item's at any of them.
   Schema.makeFilter(({ action, link }) =>
-    forgeItemOf(link.kind, link.target) === undefined
+    [noJiraSites, anyJiraSite].every(
+      (sites) => forgeItemOf(link.kind, link.target, sites) === undefined
+    )
       ? { path: ["link"], issue: "Expected the address of a pull request, issue or commit" }
       : pointerKinds[action].includes(link.kind)
         ? undefined
