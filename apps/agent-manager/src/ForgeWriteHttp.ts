@@ -106,7 +106,18 @@ const make = Effect.gen(function* () {
     execute: () =>
       sql`SELECT host, retry_at AS "retryAt", write_at AS "writeAt" FROM workflow_write_hosts`
   })(undefined)
-  const meters = new Map(kept.map((meter) => [meter.host, makeMeter(meter)]))
+  // Bounded again as it is read: the clock may have been set back since.
+  const start = yield* Clock.currentTimeMillis
+  const meters = new Map(
+    kept.map(({ host, retryAt: until, writeAt }) => [
+      host,
+      makeMeter({
+        host,
+        retryAt: Math.min(until, start + maxDeadline),
+        writeAt: Math.min(writeAt, start + 1000)
+      })
+    ])
+  )
   // Creation happens in one synchronous turn, before any permit is awaited.
   const meterFor = (host: string) => {
     const prior = meters.get(host)

@@ -20,6 +20,7 @@ import { ForgeWriteHttp, ForgeWritePending, ForgeWriteRefused } from "./ForgeWri
 import { forgeWriteApi, ForgeWriteTokens, jiraWriteApi } from "./ForgeWriteTokens.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { type ApplyWrite, writeForge, writeJira } from "./WorkflowWriteActions.ts"
+import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkflowWritePointers } from "./WorkflowWritePointers.ts"
 import { WorkflowWriteJournal } from "./WorkflowWriteJournal.ts"
@@ -49,6 +50,7 @@ const make = Effect.gen(function* () {
   const journal = yield* WorkflowWriteJournal
   const pointers = yield* WorkflowWritePointers
   const http = yield* ForgeWriteHttp
+  const origins = yield* WorkflowEventOrigin
   const managerId = ManagerId.make(yield* sessions.storeId)
   const active = yield* FiberMap.make<WorkflowRunId, WorkflowWriteResult, WorkflowStepError>()
 
@@ -89,6 +91,15 @@ const make = Effect.gen(function* () {
   const recordPointer = (key: string) =>
     pointers.awaitPointer(key).pipe(Effect.catchTag("ForgeWritePending", () => Effect.void))
 
+  // What a reading after a lost answer says of the write is kept for its receipt.
+  const readBack = <E>(idempotencyKey: string, verify: Effect.Effect<boolean, E>) =>
+    Effect.tap(verify, (landed) => (landed ? Effect.void : origins.readUnmade(idempotencyKey)))
+  /** The write is no longer waited for: its receipt goes by the last reading of it. */
+  const giveUp = Effect.fn("WorkflowOutsideWrites.giveUp")(function* (key: string) {
+    const sent = yield* journal.pendingWrite(key)
+    if (sent !== undefined) yield* origins.giveUp(sent.pointer.idempotencyKey)
+  })
+
   const applyWrite = (
     key: string,
     run: WorkflowRunContext,
@@ -106,8 +117,16 @@ const make = Effect.gen(function* () {
         // This deadline belongs to the pending mutation. The step may
         // have more writes to make once it is confirmed.
         const remaining = yield* confirmationRemaining(prior.sentAt ?? createdAt)
-        if (remaining <= 0) return yield* refused(confirmationReason(item.url))
-        const confirmed = yield* verify(prior.pointer.entry.action).pipe(
+        const reading = readBack(idempotencyKey, verify(prior.pointer.entry.action))
+        if (remaining <= 0) {
+          // Too late to confirm it, as after a long stop: only for its receipt.
+          yield* reading.pipe(
+            Effect.timeoutOption(settlementTime),
+            Effect.catchTag("ForgeWriteRefused", () => Effect.void)
+          )
+          return yield* refused(confirmationReason(item.url))
+        }
+        const confirmed = yield* reading.pipe(
           Effect.catchTag("ForgeWriteRefused", () => Effect.fail(pending())),
           Effect.timeoutOrElse({
             duration: remaining,
@@ -228,9 +247,13 @@ const make = Effect.gen(function* () {
         yield* Effect.sleep(Math.min(delay, left))
       }
     },
+    (writing, _run, origin) =>
+      writing.pipe(
+        Effect.catchTag("ForgeWriteRefused", ({ message }) =>
+          Effect.as(giveUp(stepKey(origin)), { outcome: "failed" as const, reason: message })
+        )
+      ),
     Effect.catchTags({
-      ForgeWriteRefused: ({ message }) =>
-        Effect.succeed({ outcome: "failed" as const, reason: message }),
       StoreError: () =>
         Effect.fail(
           new WorkflowStepError({ reason: "Kunkodo could not keep the workflow's outside write." })
@@ -279,7 +302,8 @@ const make = Effect.gen(function* () {
     let landed = false
     const verifyOnly: ApplyWrite = Effect.fn("WorkflowOutsideWrites.verifyCancelled")(
       function* (identity, verify) {
-        if (`${key}:${identity}` === idempotencyKey) landed = yield* verify(entry.action)
+        if (`${key}:${identity}` === idempotencyKey)
+          landed = yield* readBack(idempotencyKey, verify(entry.action))
       }
     )
     const read = http.serialized(
@@ -316,7 +340,10 @@ const make = Effect.gen(function* () {
       }),
       Effect.timeoutOption(settlementTime)
     )
-    if (!landed) return confirmationReason(address)
+    if (!landed) {
+      yield* giveUp(key)
+      return confirmationReason(address)
+    }
     yield* journal.advance(idempotencyKey, "confirmed")
   })
 

@@ -459,6 +459,7 @@ export const migrations = Migrator.fromRecord({
         state TEXT NOT NULL,
         status TEXT,
         at INTEGER NOT NULL,
+        unmade_at INTEGER,
         ended_at INTEGER
       ) STRICT
     `

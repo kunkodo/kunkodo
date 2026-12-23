@@ -22,7 +22,8 @@ const stateItem = (url: string) => canonicalItemUrl(url).replace(/\/pulls?\/(\d+
  * a write mark a change of state, so a receipt says what the workflow set. It
  * holds in every workstream from the write until an event shows the item in
  * another state, which `ended_at` keeps: an event told late is still judged
- * by when it was recorded.
+ * by when it was recorded. The two services' clocks have to agree for that,
+ * and do on one machine.
  */
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -48,7 +49,8 @@ const make = Effect.gen(function* () {
       const at = yield* Clock.currentTimeMillis
       yield* sql`INSERT INTO workflow_state_writes (workflow_id, write_key, item, state, status, at)
       VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state}, ${write.status ?? null}, ${at})
-      ON CONFLICT (write_key) DO UPDATE SET at = excluded.at, ended_at = NULL`
+      ON CONFLICT (write_key) DO UPDATE
+        SET at = excluded.at, unmade_at = NULL, ended_at = NULL`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.recordStateWrite").SqlError)
   )
@@ -61,10 +63,32 @@ const make = Effect.gen(function* () {
   )
 
   /**
+   * Notes that Kunkodo's own reading, after a write whose answer was lost,
+   * found the item in another state. The write can still land, so the receipt
+   * holds until `giveUp`.
+   */
+  const readUnmade = Effect.fn("WorkflowEventOrigin.readUnmade")(
+    function* (key: string) {
+      const at = yield* Clock.currentTimeMillis
+      yield* sql`UPDATE workflow_state_writes SET unmade_at = ${at} WHERE write_key = ${key}`
+    },
+    Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.readUnmade").SqlError)
+  )
+
+  /** Ends the receipt of a write no longer waited for, as of the last such reading. */
+  const giveUp = Effect.fn("WorkflowEventOrigin.giveUp")(
+    function* (key: string) {
+      yield* sql`UPDATE workflow_state_writes SET ended_at = unmade_at
+        WHERE write_key = ${key} AND ended_at IS NULL`
+    },
+    Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.giveUp").SqlError)
+  )
+
+  /**
    * Ends the receipts of every workflow for an item that is now in another
-   * state: but where a workflow set that one too, only its receipts from
-   * before. Of two writes soon after each other, the first can be told of
-   * after the second was made.
+   * state. Of a workflow's two writes soon after each other, the first can be
+   * told of after the second was made. So its last write holds through an
+   * event in the state of a write before it, whose receipt is live still.
    */
   const observe = Effect.fn("WorkflowEventOrigin.observe")(
     function* ({ event, createdAt }: RecordedEvent) {
@@ -73,11 +97,19 @@ const make = Effect.gen(function* () {
       yield* sql`UPDATE workflow_state_writes AS receipt SET ended_at = ${createdAt}
         WHERE item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
           AND (state <> ${event.state} OR status IS NOT ${status})
-          AND NOT EXISTS (
-            SELECT 1 FROM workflow_state_writes AS own
-            WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
-              AND own.state = ${event.state} AND own.status IS ${status}
-              AND own.ended_at IS NULL AND own.at < receipt.at
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM workflow_state_writes AS own
+              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+                AND own.state = ${event.state} AND own.status IS ${status}
+                AND own.ended_at IS NULL AND own.at < receipt.at
+            )
+            OR EXISTS (
+              SELECT 1 FROM workflow_state_writes AS own
+              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+                AND own.state = ${event.state} AND own.status IS ${status}
+                AND own.at > receipt.at AND own.at <= ${createdAt}
+            )
           )`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.observe").SqlError)
@@ -98,7 +130,7 @@ const make = Effect.gen(function* () {
     Effect.catchTags(storeFailures("WorkflowEventOrigin.ownWrite"))
   )
 
-  return { observe, ownWrite, recordStateWrite, discardStateWrite }
+  return { observe, ownWrite, recordStateWrite, discardStateWrite, readUnmade, giveUp }
 })
 
 export class WorkflowEventOrigin extends Context.Service<

@@ -73,6 +73,44 @@ it.effect("knows both of two writes when the first is told of after the second",
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("takes no more than a change to each state for writes that nothing was told of", () =>
+  Effect.gen(function* () {
+    const origin = yield* WorkflowEventOrigin
+    for (const run of [1, 2]) {
+      yield* TestClock.adjust(1000)
+      yield* origin.recordStateWrite(workflow, `${run}:close`, { itemUrl: pull, state: "closed" })
+      yield* TestClock.adjust(1000)
+      yield* origin.recordStateWrite(workflow, `${run}:reopen`, { itemUrl: pull, state: "open" })
+    }
+    // The item was open before and after, so the Coordinator had nothing to
+    // tell. The changes from here on are others', which nothing says of the
+    // first two: they could be the writes', told late.
+    const told: Array<boolean> = []
+    for (const [index, state] of ["closed", "open", "closed", "open", "closed"].entries()) {
+      const change = changed(pull, (index + 1) * day, state)
+      yield* origin.observe(change)
+      told.push(yield* origin.ownWrite(change, workflow))
+    }
+    assert.deepStrictEqual(told, [true, true, false, false, false])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("ends a receipt that a reading spoke against only once the write is given up", () =>
+  Effect.gen(function* () {
+    const origin = yield* WorkflowEventOrigin
+    const own = (createdAt: number) => origin.ownWrite(changed(pull, createdAt, "closed"), workflow)
+    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" })
+    yield* origin.giveUp("run:close")
+    assert.isTrue(yield* own(day))
+    yield* TestClock.adjust(1000)
+    yield* origin.readUnmade("run:close")
+    assert.isTrue(yield* own(day))
+    yield* origin.giveUp("run:close")
+    assert.isTrue(yield* own(999))
+    assert.isFalse(yield* own(1000))
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("tells a Jira issue's statuses apart, and forgets a write that was refused", () =>
   Effect.gen(function* () {
     const origin = yield* WorkflowEventOrigin

@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import {
   EnablementId,
   EntryId,
+  forgeItemRefOf,
   StoreError,
   type WorkflowPointerInput,
   ProjectId,
@@ -16,6 +17,7 @@ import {
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep } from "@kunkodo/workflow"
 import { Clock, Effect, Fiber, FileSystem, Layer, Redacted, type Scope } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
@@ -25,7 +27,7 @@ import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { fakeForgeWriteProvider, jiraEmail, writeSecret } from "./test/FakeForgeWriteProvider.ts"
 import { storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
 import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
-import { WorkflowOutsideWrites } from "./WorkflowOutsideWrites.ts"
+import { WorkflowOutsideWrites, WorkflowWriteRuntime } from "./WorkflowOutsideWrites.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { agentEnvironment } from "./drivers/AgentEnvironment.ts"
 
@@ -643,6 +645,121 @@ it.effect("publishes confirming and ends an unconfirmed write after one hour", (
     assert.lengthOf(forge.comments.github, 1)
   }).pipe(Effect.provide(at))
 })
+
+/** Somebody else closes the pull request then: whether that is taken for the run's write. */
+const closeTaken = Effect.fnUntraced(function* (createdAt: number) {
+  const origins = yield* WorkflowEventOrigin
+  const author = { provider: "github", login: "someone", trust: "vouched" } as const
+  const { workstreamId, workflowId } = run
+  const item = forgeItemRefOf(targets.github)!
+  const event = {
+    type: "forge_state_changed",
+    workstreamId,
+    item,
+    author,
+    state: "closed"
+  } as const
+  return yield* origins.ownWrite({ createdAt, event }, workflowId)
+})
+const week = 7 * 24 * 60 * 60_000
+const close = step("github", { type: "state", state: "closed" })
+/** GitHub answers each PATCH with 502: `lands` says whether it makes the change all the same. */
+const badGateway = (lands: () => boolean) => (fetcher: typeof fetch) =>
+  (async (input, init) => {
+    if (init?.method !== "PATCH") return fetcher(input, init)
+    if (lands()) await fetcher(input, init)
+    return new Response(null, { status: 502 })
+  }) satisfies typeof fetch
+const beginStep = Effect.gen(function* () {
+  yield* setToken("github")
+  const store = yield* WorkflowStore
+  yield* store.projection.startStep({ runId: run.runId, stepId: close.id, iteration: 0 }, "write")
+})
+
+it.effect("takes a close for its own only while one that was never confirmed is waited for", () => {
+  const { forge, at, reserve } = fixture(badGateway(() => false))
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* beginStep
+    const writing = yield* Effect.forkChild(writeStep(close))
+    yield* TestClock.adjust("30 minutes")
+    // It read the pull request open, and the close can still land.
+    assert.isTrue(yield* closeTaken(30 * 60_000))
+    yield* TestClock.adjust("31 minutes")
+    assert.strictEqual((yield* Fiber.join(writing)).outcome, "failed")
+    assert.strictEqual(forge.state.github, "open")
+    assert.isFalse(yield* closeTaken(week))
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("keeps a close that landed without an answer for its own", () => {
+  const { at, reserve } = fixture(badGateway(() => true))
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* beginStep
+    const writing = yield* Effect.forkChild(writeStep(close))
+    yield* TestClock.adjust("1 minute")
+    assert.deepStrictEqual(yield* Fiber.join(writing), { outcome: "done" })
+    assert.isTrue(yield* closeTaken(week))
+  }).pipe(Effect.provide(at))
+})
+
+for (const landed of [false, true])
+  it.effect(`reads a close back for its receipt after a stop of hours: ${landed}`, () => {
+    const { at, reserve } = fixture(badGateway(() => landed))
+    return Effect.gen(function* () {
+      yield* reserve
+      yield* beginStep
+      const writing = yield* Effect.forkChild(writeStep(close))
+      yield* TestClock.adjust("500 millis")
+      yield* Fiber.interrupt(writing)
+      yield* TestClock.adjust("3 hours")
+      // Too late to confirm the write, but not to see whose a close now is.
+      assert.strictEqual((yield* writeStep(close)).outcome, "failed")
+      assert.strictEqual(yield* closeTaken(week), landed)
+    }).pipe(Effect.provide(at))
+  })
+
+it.effect("ends the receipt of a close that a cancelled run's reading finds unmade", () => {
+  const { at } = fixture(badGateway(() => false))
+  return Effect.gen(function* () {
+    const store = yield* WorkflowStore
+    yield* store.reserve(run, {
+      name: run.workflowName,
+      trigger: { type: "manual" },
+      steps: [close]
+    })
+    yield* beginStep
+    yield* Effect.forkChild(writeStep(close))
+    yield* TestClock.adjust("500 millis")
+    const writes = yield* WorkflowWriteRuntime
+    const origin = { runId: run.runId, stepId: close.id, iteration: 0 } as const
+    assert.include(yield* writes.stop(run.runId, origin), targets.github)
+    assert.isFalse(yield* closeTaken(week))
+  }).pipe(Effect.provide(at))
+})
+
+it.effect("holds a kept rate limit for a day at most, though it says years", () =>
+  Effect.gen(function* () {
+    const { sentAt, start } = yield* restartable
+    const comment = step("github", { type: "comment", text: "Later." })
+    yield* start(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO workflow_write_hosts (host, retry_at, write_at)
+          VALUES ('github.com', ${520 * week}, ${520 * week})`
+      })
+    )
+    yield* start(
+      Effect.gen(function* () {
+        assert.strictEqual((yield* writeStep(comment)).outcome, "failed")
+        yield* TestClock.adjust("1 day")
+        assert.deepStrictEqual(yield* writeStep(comment, 1), { outcome: "done" })
+      })
+    )
+    assert.deepStrictEqual(sentAt, [week / 7])
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 it.effect("preserves the full accepted literal and marks an agent comment that was cut", () => {
   const { forge, at, reserve } = fixture()

@@ -99,6 +99,7 @@ Recorded as the epic goes, for the operator's review at the end:
 - **A workstream read in pages** (0024): `get_workstream` answers in log order
   with as much as an agent is shown, each decision with its status from the
   whole log, and an outline of what is too long, which can be read in parts.
+  Supersedes evidence-pointers-jira 0017, restating what holds of it.
 
 Settled with the operator during the epic:
 
@@ -182,6 +183,9 @@ fake GitHub for the writes:
   grows with runs.
 - **Older runs on demand** (0019): a client holds every run its Agent Manager
   has, with the steps, which a long history makes slow to read again.
+- **A Coordinator on another machine** (0011, epic 7): a workflow's receipt for
+  a state it set compares the Agent Manager's clock with the Coordinator's, and
+  allows for no difference between them.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **Outside writes that land after cancellation's read-back** (0016): record a

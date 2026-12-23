@@ -114,15 +114,30 @@ links:
   of the item in that state is the workflow's own write, in every workstream and
   for every enablement of it on this Agent Manager, however often and however
   late it is told. A later event of the item in another state, for any workflow,
-  ends the receipt, unless the workflow set that state too and before it: of two
-  writes soon after each other, the first can be told of once the second is
-  made. The next event in the written state is then somebody else's and can
-  start a run. "Later" goes by when the Coordinator recorded an event, so one
-  delivered late or read again is judged as of its own time. Receipts belong to
-  the Agent Manager that made the write. Two costs are accepted. When others
-  reopen and close an item again with no reading of it in between, that close
-  still counts as the workflow's own. And a reading made just before the write
-  but recorded just after it, in another state, ends the receipt early.
+  ends the receipt. The next event in the written state is then somebody else's
+  and can start a run. Of a workflow's two writes soon after each other, the
+  first can be told of once the second is made, so the workflow's last write
+  holds through an event in the state of a write before it, and its earlier ones
+  do not. "Later" goes by when the Coordinator recorded an event, so one
+  delivered late or read again is judged as of its own time. That compares the
+  Coordinator's clock with the Agent Manager's, which have to agree. They run on
+  one machine in this epic, and no allowance is made. Receipts belong to the
+  Agent Manager that made the write.
+- **A receipt ends with a write that never took effect.** While a write whose
+  answer was lost is waited for, each reading that finds the item in another
+  state is noted. The receipt holds meanwhile, since the write can still land
+  and the workflow would then run on it. When the write is given up, after its
+  hour or when the run is cancelled, the receipt ends as of the last such
+  reading. A step taken up again after its hour reads the item once more for
+  this alone. With no reading at all the receipt stays, since nothing says that
+  the write was not made.
+- **Accepted costs of the receipts.** When others reopen and close an item again
+  with no reading of it in between, that close still counts as the workflow's
+  own. When a workflow closes and reopens an item with no reading in between, so
+  do the next close and the next reopening, once each: nothing tells them from
+  the workflow's own told late. A reading made just before the write but
+  recorded just after it, in another state, ends the receipt early. A write that
+  lands after it was given up is taken for somebody else's.
 - **Keep engine history when a run ends** (0012). The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
   activities of a run that is still waiting. `clearAddress` deletes completed
@@ -132,7 +147,10 @@ links:
 ## Options rejected
 
 - **Hold the shared cursor until every earlier subscription is confirmed.** One
-  that stays unconfirmed would stop every other workflow's events.
+  that stays unconfirmed would stop every other workflow's events from the
+  start. As chosen, they wait only from when the reader comes to an event of the
+  unconfirmed enablement, which it cannot deliver yet. Nothing is lost either
+  way.
 - **Start a run with every version whose trigger recorded an event.** That would
   run code that the engineer replaced while an event was pending.
 - **Use the session's latest turn or cancel the whole session.** A prompt can
@@ -148,6 +166,9 @@ links:
   Coordinator that was off, or a slow round of polling. The workflow then ran on
   its own write (the same review). A longer time only makes that rarer, and
   takes more of other people's changes for the workflow's.
+- **End the receipt at the first reading that finds the write unmade.** The
+  write can land between that reading and the next, and the Coordinator can tell
+  of it first. The workflow would then run on its own write.
 - **Match agent comments with a time window.** The window can mistake an
   unrelated comment on the item for the agent's. Late events and comments from
   pending turns can still loop. Waiting for an active turn delays processing of
