@@ -182,7 +182,7 @@ describe("AgentManagerProcess", () => {
     )
   })
 
-  it("gives the forge and Coordinator settings to the Coordinator only", () => {
+  it("gives the Coordinator its own settings alone, and both services the loopback origins", () => {
     const inherited = {
       PATH: "/bin",
       KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "http://localhost:5173",
@@ -202,7 +202,8 @@ describe("AgentManagerProcess", () => {
         ELECTRON_RUN_AS_NODE: "1",
         KUNKODO_DATA_DIR: "/data",
         KUNKODO_AGENT_MANAGER_PORT: "7420",
-        KUNKODO_COORDINATOR_PORT: "7431"
+        KUNKODO_COORDINATOR_PORT: "7431",
+        KUNKODO_FORGE_LOOPBACK_ORIGINS: inherited.KUNKODO_FORGE_LOOPBACK_ORIGINS
       }
     )
     assert.deepStrictEqual(

@@ -40,6 +40,7 @@ import {
   workstreams
 } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
+import { runId, workflowRun } from "../test/workflowFixtures.ts"
 import { SessionLayout, SessionView } from "./SessionPage.tsx"
 import { findOption } from "../test/options.ts"
 
@@ -1794,7 +1795,7 @@ export const StaleFindingNotDelivered = meta.story({
       events: [
         {
           id: eventId(40),
-          sessionId: sessionId(1),
+          subscriber: { type: "session", sessionId: sessionId(1) },
           subscriptionId: subscriptionId(1),
           event: {
             type: "decision_stale",
@@ -1961,5 +1962,46 @@ FollowAddressProblem.test(
     await bar.findByText(/Follow waits until then/)
     await expect(address).not.toHaveAttribute("aria-invalid", "true")
     await expect(bar.queryByText(/is not the address of a pull request/)).toBeNull()
+  }
+)
+
+/** The run link and the trigger card that introduces its step's prompt. */
+export const WorkflowSession = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      client: () => ({
+        projects: [project(1)],
+        sessions: [session(1, { title: "Check release notes", workflow: workflowOrigin })],
+        workflows: { runs: [workflowRun()] }
+      }),
+      chats: () => ({
+        [sessionId(1)]: fakeChat([
+          {
+            ...stamp("release-prompt"),
+            type: "user_message",
+            messageId: "release-prompt" as UserMessageId,
+            content: [{ type: "text", text: "Check the release notes against the last build." }],
+            workflow: { step: workflowOrigin, trigger: { type: "event", event: unvouchedComment } }
+          }
+        ])
+      })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByRole("link", { name: "workflow run" })
+    await canvas.findByText("Workflow step")
+    await expect(canvas.getByText("Not vouched for")).toBeVisible()
+  }
+})
+
+const workflowOrigin = { runId, stepId: "check", iteration: 0 }
+
+WorkflowSession.test(
+  "Opens the run from the session’s origin",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("link", { name: "workflow run" }))
+    await canvas.findByRole("heading", { name: "Check release" })
   }
 )

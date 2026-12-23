@@ -1,3 +1,4 @@
+import { jiraWorkflowCommentMarker } from "@kunkodo/protocol"
 import {
   type ForgeItemRef,
   ForgeLogin,
@@ -209,8 +210,12 @@ export const documentText = (body: unknown): string => {
     if (found === undefined || depth > 64 || length >= 2 * maxTextLength) return
     const attrs = record(found.attrs)
     switch (found.type) {
-      case "text":
-        return said(found.text)
+      case "text": {
+        const marker = length === 0 ? jiraWorkflowCommentMarker(found) : undefined
+        if (marker !== undefined) said(`${marker}\n\n`)
+        if (marker === undefined || found.text !== "\u200B") said(found.text)
+        return
+      }
       case "hardBreak":
         return said("\n")
       case "mention":

@@ -218,7 +218,10 @@ describe("fromAppOnly", () => {
       "session-attachments",
       "subscriptions",
       "events",
-      "forge-items"
+      "forge-items",
+      "workflow-versions",
+      "workflow-enablements",
+      "workflow-runs"
     ]) {
       const request = {
         v: 6,

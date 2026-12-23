@@ -6,7 +6,8 @@ import {
   type SessionId,
   type SessionIsChecker,
   type SessionNotFound,
-  type StoreError
+  type StoreError,
+  subscriberSession
 } from "@kunkodo/protocol"
 import { Duration, Effect, FiberMap, Schedule, Semaphore, Stream } from "effect"
 import {
@@ -87,7 +88,15 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
     cursor,
     record
   }: EventEnvelope) {
-    const { sessionId, event, id } = record
+    const { subscriber, event, id } = record
+    const sessionId = subscriberSession(subscriber)
+    // The separate workflow reader supplies a manager id and handles its events.
+    if (sessionId === undefined) {
+      yield* Effect.logWarning(
+        `Coordinator event ${id} at cursor ${cursor} is not for a session. It remains pending.`
+      )
+      return yield* store.advance(cursor)
+    }
     const accept = Effect.gen(function* () {
       if (event.type === "unknown") return
       return yield* sendEvent(sessionId, event, `coordinator-event:${id}`).pipe(
@@ -104,10 +113,14 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
         })
       )
     }).pipe(
-      Effect.catchTag("StoreError", () =>
-        Effect.logWarning(
-          `Could not accept Coordinator event ${id} at cursor ${cursor}. It remains pending.`
-        ).pipe(Effect.as(undefined))
+      Effect.catchTag("StoreError", (error) =>
+        Effect.gen(function* () {
+          if (yield* sessions.readable(sessionId)) return yield* error
+          yield* Effect.logWarning(
+            `Session ${sessionId} could not be read for Coordinator event ${id}.`
+          )
+          return undefined
+        })
       )
     )
     yield* Effect.gen(function* () {
@@ -127,7 +140,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
             Effect.catchTag("EventDeliveryConflict", () => Effect.void)
           )
       }
-      // For an event we cannot route, read or accept, its durable outcome is still pending.
+      // For an event we cannot route or read, its durable outcome is still pending.
       yield* store.advance(cursor)
       failedCursor = undefined
     }).pipe(

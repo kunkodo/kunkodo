@@ -10,112 +10,41 @@ import {
   type SessionId,
   type SessionListCursor,
   type SessionUpdateEnvelope,
+  subscriberSession,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Fiber, Layer, Redacted, type Scope, Stream } from "effect"
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { Effect, Fiber, Layer, Option, Redacted, type Scope, Stream } from "effect"
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { kunkodoInstructions } from "../src/AgentMcp.ts"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
 import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
-import { isolatedGit } from "../src/test/TestGit.ts"
 import { statelessRequest } from "../src/test/McpHttp.ts"
 import { brief, text } from "../src/test/TestManager.ts"
+import { exampleDefinition } from "../src/WorkflowTools.ts"
 import {
   type Client,
   connect,
   connectCoordinator,
-  endingAllIn,
   follow,
   isAnswer,
   isEnd,
   isRequest,
-  makeRepository,
-  makeServers,
   opensFor,
   proofFor,
-  somePort,
-  temporaryFolder,
   textOf,
   tokenOf,
   until,
   urlOf
 } from "./support/BuiltServer.ts"
-import { installFakeCodex } from "./support/FakeCodexHome.ts"
+import { inPlace, isRequestOrEnd, type Place } from "./support/Place.ts"
 import { processesIn } from "./support/Processes.ts"
-
-/** What a test has to itself. */
-interface Place {
-  readonly folder: string
-  readonly repository: ReturnType<typeof makeRepository>
-  readonly codex: ReturnType<typeof installFakeCodex>
-  readonly start: ReturnType<typeof makeServers>["start"]
-  /** On a port that the test names: the one that a client still tries. */
-  readonly startOn: ReturnType<typeof makeServers>["startOn"]
-  readonly startCoordinator: ReturnType<typeof makeServers>["start"]
-  /** What its servers have logged. */
-  readonly log: () => string
-}
 
 const e2e = <E>(
   name: string,
   test: (place: Place) => Effect.Effect<void, E, Scope.Scope>,
   coordinatorEnvironment: NodeJS.ProcessEnv = {}
-) =>
-  it.live(name, () =>
-    Effect.gen(function* () {
-      const folder = yield* temporaryFolder(tmpdir())
-      // All of it is the test's own.
-      yield* endingAllIn(folder)
-      const [home, temp] = [join(folder, "home"), join(folder, "tmp")]
-      mkdirSync(home)
-      mkdirSync(temp)
-      const codex = installFakeCodex(folder)
-      // Nothing of the engineer's but PATH, which has git.
-      const coordinatorPort = somePort()
-      const environment = {
-        PATH: process.env.PATH,
-        HOME: home,
-        TMPDIR: temp,
-        KUNKODO_CLAUDE_PATH: join(folder, "no claude"),
-        ...codex.environment,
-        ...isolatedGit,
-        KUNKODO_COORDINATOR_PORT: String(coordinatorPort)
-      }
-      const { start, startOn, log } = makeServers(folder, environment)
-      const coordinator = makeServers(
-        folder,
-        { ...environment, ...coordinatorEnvironment },
-        "workstream-coordinator"
-      )
-      const startCoordinator = coordinator.startOn(coordinatorPort)
-      const repository = makeRepository(join(folder, "my project"))
-      const forbidden = () =>
-        codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
-      // At once: the driver copes with a refusal, or tries again for long.
-      const refused = until(() => forbidden().length > 0).pipe(
-        Effect.andThen(
-          Effect.suspend(() =>
-            Effect.die(new Error(`Forbidden by the fake Codex: ${forbidden().join(", ")}`))
-          )
-        )
-      )
-      yield* Effect.raceFirst(
-        test({ folder, repository, codex, start, startOn, startCoordinator, log }),
-        refused
-      ).pipe(
-        Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
-        Effect.onError(() =>
-          Effect.sync(() => {
-            console.error(`The log of the servers in "${name}":\n${log()}`)
-            const coordinatorLog = coordinator.log()
-            if (coordinatorLog !== "") console.error(coordinatorLog)
-          })
-        )
-      )
-    })
-  )
+) => it.live(name, () => inPlace(name, test, { coordinatorEnvironment }))
 
 /** A project and a session in it, with a worktree of its own. */
 const newSession = Effect.fnUntraced(function* (client: Client, { repository }: Place) {
@@ -568,6 +497,141 @@ e2e(
     })
 )
 
+e2e("lets the fake Codex save a workflow in the library through MCP and read it back", (place) =>
+  Effect.gen(function* () {
+    const coordinator = yield* connectCoordinator(yield* place.startCoordinator)
+    const client = yield* connect(yield* place.start)
+    const { sessionId } = yield* newSession(client, place)
+    let cursor = 0
+    /** Calls one tool in a turn of its own, allowing it if that is asked. */
+    const mcp = Effect.fnUntraced(function* (tool: string, input: object, asks = false) {
+      const { cursor: sent } = yield* prompt(
+        client,
+        sessionId,
+        `mcp ${tool} ${JSON.stringify(input)}`
+      )
+      let log = yield* follow(client, sessionId, Math.max(cursor, sent - 1), isRequestOrEnd)
+      const last = log.at(-1)?.update
+      assert.strictEqual(last?.sessionUpdate === "permission_request", asks, tool)
+      if (last?.sessionUpdate === "permission_request") {
+        assert.strictEqual(last.request.title, "Save a workflow in the library?")
+        assert.include(last.request.description ?? "", "Saving it runs nothing.")
+        yield* allow(client, last.request)
+        log = yield* follow(client, sessionId, log.at(-1)?.cursor ?? 0, isEnd)
+      }
+      cursor = log.at(-1)?.cursor ?? cursor
+      return textOf(log)
+    })
+
+    // Turn 1: a wrong one is refused with what to change, and nothing is saved.
+    const { trigger, steps } = exampleDefinition
+    const wrong = yield* mcp(
+      "write_workflow",
+      { name: "Review decisions", definition: { trigger, steps: steps.slice(1) } },
+      true
+    )
+    assert.match(wrong, /^error: Nothing was saved\. Change this in the workflow/)
+    assert.include(wrong, 'names the step "review", which is not in the workflow')
+    assert.deepStrictEqual((yield* coordinator.ListWorkflows({})).workflows, [])
+
+    // Turn 2: the session is in no workstream, which the library does not need.
+    const saved = JSON.parse(
+      yield* mcp(
+        "write_workflow",
+        { name: "Review decisions", definition: exampleDefinition },
+        true
+      )
+    )
+    assert.strictEqual(saved.version, 1)
+    const { workflow, version } = yield* coordinator.GetWorkflow({ workflowId: saved.workflowId })
+    assert.strictEqual(workflow.name, "Review decisions")
+    assert.deepStrictEqual(version.author, { type: "agent", name: "Codex" })
+    assert.deepStrictEqual(version.session, { id: sessionId, turn: 2 })
+    assert.deepStrictEqual<unknown>(version.body, {
+      type: "data",
+      definition: { name: "Review decisions", ...exampleDefinition }
+    })
+    // Saved is not enabled.
+    assert.deepStrictEqual((yield* client.ListWorkflowEnablements({})).enablements, [])
+
+    // It is listed and read without asking, and what is read makes the next version.
+    const listed = JSON.parse(yield* mcp("list_workflows", {}))
+    assert.deepStrictEqual(listed, { workflows: [workflow] })
+    const read = JSON.parse(yield* mcp("get_workflow", { name: "review decisions" }))
+    assert.deepStrictEqual(read.definition, exampleDefinition)
+    const next = {
+      name: "Review decisions",
+      definition: { ...read.definition, trigger: { type: "manual" } },
+      basedOn: { workflowId: read.workflow.id, version: read.version.version }
+    }
+    assert.strictEqual(JSON.parse(yield* mcp("write_workflow", next, true)).version, 2)
+    // The same call again saves nothing twice.
+    assert.include(yield* mcp("write_workflow", next, true), "has a newer version, 2")
+    const latest = yield* coordinator.GetWorkflow({ workflowId: workflow.id })
+    assert.strictEqual(latest.workflow.latestVersion, 2)
+    assert(latest.version.body.type === "data")
+    assert.deepStrictEqual(latest.version.body.definition.trigger, { type: "manual" })
+
+    // Enabled by the engineer, its step is told what started the run, by the
+    // rule for events, and then does as its prompt says.
+    const step = { ...exampleDefinition.steps[0], mode: "workspace", prompt: "say done" }
+    yield* mcp(
+      "write_workflow",
+      {
+        ...next,
+        definition: { trigger: { type: "manual" }, steps: [step] },
+        basedOn: { workflowId: workflow.id, version: 2 }
+      },
+      true
+    )
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Reviewed",
+      idempotencyKey: "reviewed"
+    })
+    const [project] = yield* client.ListProjects({})
+    assert(project !== undefined)
+    const { enablement } = yield* client.EnableWorkflow({
+      workflowId: workflow.id,
+      version: 3,
+      projectId: project.id,
+      workstreamId: workstream.id,
+      idempotencyKey: "enable"
+    })
+    const {
+      run: { runId }
+    } = yield* client.StartWorkflowRun({
+      enablementId: enablement.id,
+      idempotencyKey: "start"
+    })
+    yield* client.WorkflowRunUpdates({}).pipe(
+      Stream.filter(({ change }) => change.type === "run_status" && change.status.endedAt !== null),
+      Stream.take(1),
+      Stream.runDrain
+    )
+    const { run, steps: ran } = yield* client.GetWorkflowRun({ runId })
+    assert.strictEqual(run.state, "completed")
+    assert.deepStrictEqual<unknown>(
+      ran.map(({ result }) => result),
+      [{ ended: "completed", decisions: [], lastMessage: "done" }]
+    )
+    // A client reads the same in one call, and each action's receipt is a
+    // cursor of the feed it follows from there.
+    const { runs, position, next: more } = yield* client.ListWorkflowRuns({})
+    assert.deepStrictEqual(runs, [{ run, steps: ran }])
+    assert.isNull(more)
+    const disabled = yield* client.DisableWorkflow({ enablementId: enablement.id })
+    assert.isAbove(disabled.position.cursor, position.cursor)
+    const heard = yield* client.WorkflowRunUpdates({ after: position }).pipe(
+      Stream.filter((update) => update.cursor >= disabled.position.cursor),
+      Stream.runHead
+    )
+    assert.deepStrictEqual(Option.getOrUndefined(heard)?.change, {
+      type: "enablement",
+      enablement: disabled.enablement
+    })
+  })
+)
+
 e2e("reports a replayed dispute as undelivered after its session closed offline", (place) =>
   Effect.gen(function* () {
     const runningCoordinator = yield* place.startCoordinator
@@ -634,7 +698,7 @@ e2e("reports a replayed dispute as undelivered after its session closed offline"
     const { changes } = yield* back.ReadChanges({ afterCursor: cursor, limit: 100 })
     const pending = changes.find(({ change }) => change.type === "event")?.change
     assert(pending?.type === "event")
-    assert.strictEqual(pending.record.sessionId, session.id)
+    assert.strictEqual(subscriberSession(pending.record.subscriber), session.id)
     assert.strictEqual(pending.record.subscriptionId, subscription.id)
     assert.strictEqual(pending.record.event.type, "decision_disputed")
     assert.strictEqual(pending.record.delivery.type, "pending")
@@ -783,8 +847,6 @@ e2e(
       assert.deepStrictEqual(notices(reported.updates), [])
     })
 )
-
-const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)
 
 /** The titles of the notices in a log. */
 const notices = (log: ReadonlyArray<SessionUpdateEnvelope>) =>

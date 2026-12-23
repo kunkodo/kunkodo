@@ -1,3 +1,5 @@
+import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
+import { WorkflowManager } from "./WorkflowManager.ts"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
 import { ClientManagerRpcs, GitError } from "@kunkodo/protocol"
 import { Effect } from "effect"
@@ -27,6 +29,8 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
     const repositories = yield* Repositories
     const shutdown = yield* Shutdown
     const checker = yield* Checker
+    const workflows = yield* WorkflowManager
+    const writeTokens = yield* ForgeWriteTokens
 
     const registerProject = Effect.fn("RegisterProject")(function* (name: string, given: string) {
       const gitFailed = (error: Parameters<typeof explainGitError>[0]) =>
@@ -57,6 +61,28 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
       SetAgentDefaultMode: ({ agent, mode }) => manager.setAgentDefaultMode(agent, mode),
       GetCheckerSettings: () => checker.settings,
       SetCheckerSettings: (change) => checker.setSettings(change),
+      EnableWorkflow: (input) =>
+        Effect.flatMap(workflows.enable(input), ({ id }) => workflows.enablementAnswer(id)),
+      DisableWorkflow: ({ enablementId }) =>
+        Effect.andThen(workflows.disable(enablementId), workflows.enablementAnswer(enablementId)),
+      ChooseWorkflowVersion: (input) =>
+        Effect.andThen(
+          workflows.chooseVersion(input),
+          workflows.enablementAnswer(input.enablementId)
+        ),
+      ListWorkflowEnablements: (input) => workflows.enablements(input),
+      StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
+        Effect.flatMap(workflows.manualStart(enablementId, idempotencyKey), ({ runId }) =>
+          workflows.answer(runId)
+        ),
+      CancelWorkflowRun: ({ runId }) =>
+        Effect.andThen(workflows.cancel(runId), workflows.answer(runId)),
+      SetForgeWriteToken: (input) => writeTokens.set(input),
+      RemoveForgeWriteToken: (key) => Effect.as(writeTokens.remove(key), {}),
+      ListForgeWriteTokens: () => Effect.map(writeTokens.list, (accounts) => ({ accounts })),
+      GetWorkflowRun: ({ runId, afterStepCursor }) => workflows.read(runId, afterStepCursor),
+      ListWorkflowRuns: ({ after }) => workflows.list(after),
+      WorkflowRunUpdates: ({ after }) => workflows.updates(after),
       CreateSession: (options) => manager.create(options),
       ListSessions: (options) => manager.list(options),
       GetSession: ({ sessionId }) => manager.get(sessionId),

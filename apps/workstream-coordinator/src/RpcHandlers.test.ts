@@ -2,8 +2,15 @@ import { NodeServices } from "@effect/platform-node"
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
 import { HideDefects, Shutdown } from "@kunkodo/local-server"
-import { makeLink, ProjectId, ToolCallId } from "@kunkodo/protocol"
-import { Duration, Effect, FileSystem, Layer, Redacted, Stream } from "effect"
+import {
+  EnablementId,
+  makeLink,
+  ManagerId,
+  ProjectId,
+  ToolCallId,
+  WorkflowRunId
+} from "@kunkodo/protocol"
+import { Duration, Effect, FileSystem, Layer, Redacted, type Schema, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
@@ -18,7 +25,7 @@ import {
   ManagerServerRpcs
 } from "./RpcHandlers.ts"
 import { fakeForge } from "./test/FakeForge.ts"
-import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 
 const expected = { status: "ok", version: packageJson.version }
 const defects = HideDefects.layer("Workstream Coordinator")
@@ -375,7 +382,7 @@ describe("Coordinator RPC handlers", () => {
       const [pending] = yield* manager.Events({}).pipe(Stream.take(1), Stream.runCollect)
       assert.strictEqual(pending?.cursor, dispute.cursor)
       assert.deepInclude(pending?.record, {
-        sessionId,
+        subscriber: { type: "session", sessionId },
         sourceEntryId: dispute.entry.id,
         delivery: { type: "pending" }
       })
@@ -399,6 +406,125 @@ describe("Coordinator RPC handlers", () => {
       )
       assert.deepStrictEqual(yield* manager.ListSubscriptions({ sessionId }), { subscriptions: [] })
     }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect(
+    "keeps a workflow an agent wrote, and has it follow for the engineer who enabled it",
+    () =>
+      Effect.gen(function* () {
+        const { client, manager } = yield* clients
+        const session = { id: newSessionId(), turn: 1 }
+        const write = (definition: Schema.Json, idempotencyKey: string) =>
+          manager.WriteWorkflowVersion({ session, agent: "Codex", definition, idempotencyKey })
+        // What is no definition at all is refused in words too, not as a defect.
+        assert.deepInclude(yield* Effect.flip(write("answer comments", "bad")), {
+          _tag: "InvalidWorkflowDefinition",
+          problems: ["The definition: Expected object"]
+        })
+        const definition = workflowDefinition("Answer", {
+          type: "event",
+          kinds: ["decision_disputed"]
+        })
+        const { workflow, version } = yield* write(definition, "good")
+        for (const reader of [client, manager]) {
+          assert.deepStrictEqual(yield* reader.ListWorkflows({}), { workflows: [workflow] })
+          assert.deepStrictEqual(yield* reader.GetWorkflow({ workflowId: workflow.id }), {
+            workflow,
+            version
+          })
+        }
+
+        const started = yield* manager.CreateSessionWorkstream({
+          sessionId: session.id,
+          title: "T",
+          idempotencyKey: "workstream"
+        })
+        const workstreamId = started.workstream.id
+        assert.deepStrictEqual(yield* manager.ListJiraSites(), { hosts: [] })
+        assert.isFalse(
+          yield* manager.IsWorkflowItemLinked({
+            workstreamId,
+            address: "https://github.com/a/b/issues/1"
+          })
+        )
+
+        const enablement = {
+          managerId: ManagerId.make("0f".repeat(16)),
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+          workflowId: workflow.id
+        }
+        const followed = yield* manager.SubscribeWorkflow({
+          ...enablement,
+          expectedRevision: 0,
+          version: 1,
+          workstreamId,
+          idempotencyKey: "follow"
+        })
+        assert.deepStrictEqual(followed.subscription.createdBy, { type: "person", name: "Ada" })
+        const decision = yield* client.WriteEntry({
+          workstreamId,
+          entry: {
+            type: "decision",
+            choice: "c",
+            optionsRejected: "",
+            rationale: "r",
+            authority: "own-call",
+            needsReview: false,
+            supersedes: [],
+            links: [{ kind: "issue", target: "http://www.github.com/A/B/issues/1" }]
+          },
+          idempotencyKey: "decide"
+        })
+        assert.isTrue(
+          yield* manager.IsWorkflowItemLinked({
+            workstreamId,
+            address: "https://github.com/a/b/issues/1#comments"
+          })
+        )
+        const dispute = yield* client.WriteEntry({
+          workstreamId,
+          entry: { type: "review", verdict: "dispute", targets: [decision.entry.id], text: "" },
+          idempotencyKey: "dispute"
+        })
+        const [pending] = yield* manager
+          .Events({ managerId: enablement.managerId })
+          .pipe(Stream.take(1), Stream.runCollect)
+        assert.strictEqual(pending?.cursor, dispute.cursor)
+        const reported = yield* manager.ReportWorkflowEventDelivery({
+          managerId: enablement.managerId,
+          enablementId: enablement.enablementId,
+          eventId: pending!.record.id,
+          outcome: { type: "delivered" },
+          idempotencyKey: "report"
+        })
+        assert.strictEqual(reported.record.delivery.type, "delivered")
+
+        const pointer = yield* manager.WriteWorkflowPointer({
+          enablementId: enablement.enablementId,
+          workflowId: workflow.id,
+          version: 1,
+          workstreamId,
+          entry: {
+            run: {
+              managerId: enablement.managerId,
+              runId: WorkflowRunId.make(`event:${pending!.record.id}`),
+              stepId: "answer",
+              iteration: 0
+            },
+            action: { type: "closed" },
+            link: { kind: "issue", target: "https://github.com/a/b/issues/1" }
+          },
+          idempotencyKey: "pointer"
+        })
+        assert.deepStrictEqual(pointer.entry.author, { type: "workflow", name: "Answer" })
+        const ended = yield* manager.EndWorkflowSubscription({
+          ...enablement,
+          expectedRevision: followed.revision,
+          reason: "workflow_disabled",
+          idempotencyKey: "end"
+        })
+        assert.strictEqual(ended.subscription?.ended?.reason, "workflow_disabled")
+      }).pipe(Effect.provide(handlers))
   )
 
   it.effect("keeps a forge token, and never answers with it", () =>

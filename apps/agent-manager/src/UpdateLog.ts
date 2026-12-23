@@ -1,4 +1,6 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
+  droppedPromptsNotice,
   IdempotencyKey,
   Prompt,
   PromptOrigin,
@@ -22,6 +24,7 @@ import {
   keyScopeOf,
   makeSessionLog,
   ownTransaction,
+  promptWaits,
   StoredUpdate
 } from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
@@ -228,6 +231,8 @@ export class UpdateLog extends Context.Service<
      * `SessionStore.close`.
      */
     dispatchNext(sessionId: SessionId): Effect.Effect<Option.Option<DispatchedPrompt>, StoreError>
+    failWorkflowPrompts(sessionId: SessionId): Effect.Effect<void, StoreError>
+    dropPrompt(sessionId: SessionId, messageId: UserMessageId): Effect.Effect<void, StoreError>
     /** The running update that started this turn, when recorded at dispatch. */
     turnStart(sessionId: SessionId, turn: number): Effect.Effect<Option.Option<number>, StoreError>
     /**
@@ -275,7 +280,7 @@ export class UpdateLog extends Context.Service<
     UpdateLog,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* WorkflowSignals).changed.open)
       const committed = ownTransaction(sql)
 
       const findRange = SqlSchema.findAll({
@@ -369,7 +374,7 @@ export class UpdateLog extends Context.Service<
             JOIN session_updates u ON u.session_id = p.session_id AND u.cursor = p.cursor
             JOIN sessions s ON s.id = p.session_id
             WHERE p.session_id = ${sessionId} AND s.state = 'idle' AND s.closed_at IS NULL
-              AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+              AND ${promptWaits(sql)}
             ORDER BY p.cursor
             LIMIT 1
           `
@@ -398,6 +403,54 @@ export class UpdateLog extends Context.Service<
             ORDER BY cursor LIMIT 1 OFFSET ${offset}`
       })
 
+      const dropPromptRow = SqlSchema.findOneOption({
+        Result: Schema.Struct({ id: UserMessageId }),
+        Request: Schema.Struct({ sessionId: SessionId, messageId: UserMessageId, at: Timestamp }),
+        execute: ({ sessionId, messageId, at }) => sql`
+          UPDATE prompts SET dropped_at = ${at} WHERE session_id = ${sessionId}
+          AND message_id = ${messageId} AND dispatched_at IS NULL AND dropped_at IS NULL
+          RETURNING message_id AS id
+        `
+      })
+      const dropPrompt = Effect.fn("UpdateLog.dropPrompt")(
+        function* (sessionId: SessionId, messageId: UserMessageId) {
+          const at = yield* Clock.currentTimeMillis
+          const dropped = yield* dropPromptRow({ sessionId, messageId, at })
+          if (Option.isSome(dropped))
+            yield* log.appendExisting(sessionId, droppedPromptsNotice([messageId]), at)
+        },
+        committed,
+        Effect.catchTags(storeFailures("UpdateLog.dropPrompt"))
+      )
+
+      const failPendingWorkflowPrompts = SqlSchema.findAll({
+        Request: Schema.Struct({ sessionId: SessionId, at: Timestamp }),
+        Result: Schema.Struct({ id: UserMessageId }),
+        execute: ({ sessionId, at }) => sql`
+          UPDATE prompts SET dropped_at = ${at}, workflow_failure = 1
+          WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+            AND EXISTS (
+              SELECT 1 FROM session_updates u WHERE u.session_id = prompts.session_id AND u.cursor = prompts.cursor
+                AND json_valid(u.update_json) AND json_extract(u.update_json, '$.origin.type') = 'workflow'
+            )
+          RETURNING message_id AS id
+        `
+      })
+      const failWorkflowPrompts = Effect.fn("UpdateLog.failWorkflowPrompts")(
+        function* (sessionId: SessionId) {
+          const at = yield* Clock.currentTimeMillis
+          const dropped = yield* failPendingWorkflowPrompts({ sessionId, at })
+          if (dropped.length > 0)
+            yield* log.appendExisting(
+              sessionId,
+              droppedPromptsNotice(dropped.map(({ id }) => id)),
+              at
+            )
+        },
+        committed,
+        Effect.catchTags(storeFailures("UpdateLog.failWorkflowPrompts"))
+      )
+
       const turnStart = (sessionId: SessionId, turn: number) =>
         findTurnStart({ sessionId, offset: turn - 1 }).pipe(
           Effect.map(Option.flatMap(({ cursor }) => Option.fromNullishOr(cursor))),
@@ -422,8 +475,8 @@ export class UpdateLog extends Context.Service<
         Result: Schema.Struct({ found: Schema.Literal(1) }),
         execute: (sessionId) =>
           sql`
-            SELECT 1 AS found FROM prompts
-            WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+            SELECT 1 AS found FROM prompts p
+            WHERE p.session_id = ${sessionId} AND ${promptWaits(sql)}
             LIMIT 1
           `
       })
@@ -582,6 +635,8 @@ export class UpdateLog extends Context.Service<
         hasUndispatched,
         dispatchNext,
         turnStart,
+        dropPrompt,
+        failWorkflowPrompts,
         dropUndispatched,
         read,
         readToolUpdates,

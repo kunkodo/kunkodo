@@ -33,6 +33,7 @@ import {
 } from "./Feed.ts"
 import { CoordinatorClient, type CoordinatorOptions } from "./CoordinatorClient.ts"
 import { checkerSettingsClient } from "./CheckerSettingsClient.ts"
+import { workflowsClient, writeTokensClient } from "./WorkflowsClient.ts"
 import { workstreamClientFromRuntime } from "./WorkstreamClient.ts"
 import { notifySafely } from "./notifySafely.ts"
 import { RetryNow } from "./RetryNow.ts"
@@ -529,6 +530,12 @@ export function clientFromRuntime(
     reloadOnCommitFailure: true,
     reconnect
   })
+  const workflows = workflowsClient(runtime, wrap, reconnect)
+  const {
+    start: _start,
+    cleanup: stopWriteTokens,
+    ...writeTokens
+  } = writeTokensClient(runtime, reconnect)
   function call<A, E>(send: (rpc: Manager) => Effect.Effect<A, E>, signal?: AbortSignal) {
     return runtime.runPromise(
       Effect.gen(function* () {
@@ -549,8 +556,13 @@ export function clientFromRuntime(
     sessions: sessions.collection,
     listState: sessions.state,
     session,
+    workflows,
+    /** Read while a view is open (`open`), apart from the Coordinator's tokens. */
+    writeTokens,
     async cleanup() {
+      stopWriteTokens()
       await Promise.all([
+        workflows.cleanup(),
         projects.collection.cleanup(),
         sessions.collection.cleanup(),
         ...Array.from(views.values(), (view) => view.entries.cleanup())

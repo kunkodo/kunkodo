@@ -12,7 +12,7 @@ import {
   KnownForgeItemState,
   KnownForgeTrust
 } from "./Forge.ts"
-import { EntryId, WorkstreamId } from "./Ids.ts"
+import { EntryId, IdempotencyKey, SessionId, WorkflowStepOrigin, WorkstreamId } from "./Ids.ts"
 import {
   Author,
   EntrySession,
@@ -155,6 +155,10 @@ export const KnownAgentEvent = Schema.Union([
 ])
 export type KnownAgentEvent = typeof KnownAgentEvent.Type
 
+/** Every kind of event the Coordinator records: what a workflow can start on (workflows 0004). */
+export const agentEventKinds = KnownAgentEvent.members.map((event) => event.fields.type.literal)
+export type AgentEventKind = KnownAgentEvent["type"]
+
 const ReadAgentEvent = Schema.Union([
   DecisionDisputed,
   DecisionSuperseded,
@@ -171,9 +175,50 @@ export type AgentEvent = typeof AgentEvent.Type
 
 const KnownOrigin = Schema.Struct({ type: Schema.Literal("event"), event: AgentEvent })
 
+/** What started a workflow's run (workflows 0004). */
+export const WorkflowTriggerInput = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("event"), event: AgentEvent }),
+  Schema.Struct({
+    type: Schema.Literal("decisions_written"),
+    sessionId: SessionId,
+    turn: Schema.Natural,
+    decisions: Schema.Array(EntryId)
+  }),
+  // The engineer started it, with `StartWorkflowRun`'s key: a client whose reply
+  // was lost knows its run by it.
+  Schema.Struct({ type: Schema.Literal("manual"), key: IdempotencyKey })
+])
+export type WorkflowTriggerInput = typeof WorkflowTriggerInput.Type
+/** As it is read, open. */
+export const WorkflowTrigger = Schema.Union([
+  WorkflowTriggerInput,
+  unknownType(["event", "decisions_written", "manual"])
+])
+export type WorkflowTrigger = typeof WorkflowTrigger.Type
+
 /**
  * Where a prompt came from, when it was not the engineer's own words: an
- * event, which a client shows as a card. Open, as the event is.
+ * event, which a client shows as a card, or a workflow's step. The first
+ * prompt a step sends to a new session has what started the run as `trigger`,
+ * and the first block of its content is that trigger as the agent is told it
+ * (workflows 0015): a client shows the trigger in its place. Open, as the
+ * event is.
  */
-export const PromptOrigin = Schema.Union([KnownOrigin, unknownType(["event"])])
+export const PromptOrigin = Schema.Union([
+  KnownOrigin,
+  Schema.Struct({
+    type: Schema.Literal("workflow"),
+    step: WorkflowStepOrigin,
+    trigger: Schema.optionalKey(WorkflowTrigger)
+  }),
+  unknownType(["event", "workflow"])
+])
 export type PromptOrigin = typeof PromptOrigin.Type
+
+/** The event a prompt held, whether it came to the session or started its run. */
+export const promptEvent = (origin: PromptOrigin | undefined): AgentEvent | undefined => {
+  if (origin?.type === "event") return origin.event
+  return origin?.type === "workflow" && origin.trigger?.type === "event"
+    ? origin.trigger.event
+    : undefined
+}

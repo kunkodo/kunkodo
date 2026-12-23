@@ -37,7 +37,11 @@ export const fakeCoordinator = (
           (handlers as Record<string, unknown>)[tag] ??
             (tag === "EndSessionSubscriptions"
               ? () => Effect.succeed({ subscriptions: [], cursor: null })
-              : notFaked(tag))
+              : tag === "ListJiraSites"
+                ? () => Effect.succeed({ hosts: [] })
+                : tag === "IsWorkflowItemLinked"
+                  ? () => Effect.succeed(true)
+                  : notFaked(tag))
         ])
       ) as RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ManagerCoordinatorRpcs>>
       // The handlers need nothing: the fakes are plain effects.
@@ -50,10 +54,15 @@ export const fakeCoordinator = (
       return CoordinatorConnection.of({
         start,
         manager: (use) => use(client) as never,
-        events: (afterCursor, connected) =>
+        events: (afterCursor, connected, managerId) =>
           handlers.Events === undefined
             ? Stream.never
-            : Stream.unwrap(Effect.as(connected(client), client.Events({ afterCursor })))
+            : Stream.unwrap(
+                Effect.as(
+                  connected(client),
+                  client.Events({ afterCursor, ...(managerId === undefined ? {} : { managerId }) })
+                )
+              )
       })
     })
   )

@@ -1,4 +1,6 @@
 import {
+  type WorkflowRunContext,
+  type WorkflowStepOrigin,
   type AgentEvent,
   AgentCliMissing,
   AgentCliTooOld,
@@ -65,7 +67,7 @@ import { resolve } from "node:path"
 import { AgentDefaultsStore } from "./AgentDefaultsStore.ts"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
-import { eventPrompt } from "./AgentEvents.ts"
+import { eventPrompt, triggerPrompt } from "./AgentEvents.ts"
 import { CheckerStore, turnPoint } from "./CheckerStore.ts"
 import { startCoordinatorEvents } from "./CoordinatorEvents.ts"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
@@ -101,6 +103,11 @@ export interface CreateSession {
    * attached to the workstream as a checker.
    */
   readonly checker?: NewChecker
+  /**
+   * Makes the session a run's, for its step. Its first prompt begins with
+   * what started the run (workflows 0015).
+   */
+  readonly workflow?: { readonly step: WorkflowStepOrigin; readonly run: WorkflowRunContext }
 }
 
 /** What a checker session checks, and the folder it reads. */
@@ -279,6 +286,19 @@ export class SessionManager extends Context.Service<
       { readonly messageId: UserMessageId; readonly cursor: number },
       SessionNotFound | SessionClosed | SessionIsChecker | StoreError
     >
+    workflowPrompt(
+      sessionId: SessionId,
+      prompt: Prompt,
+      key: IdempotencyKey,
+      origin: WorkflowStepOrigin
+    ): Effect.Effect<
+      { readonly messageId: UserMessageId; readonly cursor: number },
+      SessionNotFound | SessionClosed | StoreError
+    >
+    cancelWorkflowPrompt(
+      sessionId: SessionId,
+      messageId: UserMessageId
+    ): Effect.Effect<void, SessionNotFound | StoreError>
     /** Returns once the turn has ended. Does nothing when there is none. */
     cancel(sessionId: SessionId): Effect.Effect<void, SessionNotFound | SessionClosed | StoreError>
     /** Cancels, ends the agent process and closes the session for good. */
@@ -368,6 +388,32 @@ export class SessionManager extends Context.Service<
        * before its first prompt (decision-review 0013).
        */
       const prepare = Effect.fnUntraced(function* (session: Session) {
+        if (session.workflow !== undefined) {
+          const creation = yield* sessions.findWorkflowCreation(session.workflow)
+          if (Option.getOrUndefined(creation)?.workstream?.type === "attached") return
+          const workstreamId = yield* sessions.workflowWorkstream(session.workflow)
+          if (Option.isNone(workstreamId))
+            return yield* new AgentError({
+              agent: session.agent,
+              message: "The workflow's workstream could not be found."
+            })
+          const outcome = yield* coordinator.start(
+            session.id,
+            {
+              type: "existing",
+              workstreamId: workstreamId.value
+            },
+            session.title ?? "Workflow"
+          )
+          if (outcome.type !== "attached")
+            return yield* new AgentError({
+              agent: session.agent,
+              message: "The workflow session could not join its workstream."
+            })
+          yield* sessions.setWorkstreamStart(session.id, outcome)
+          yield* feed.wake(session.id)
+          return
+        }
         if (session.checker === undefined) return
         const run = yield* checkerStore.run(session.id)
         if (Option.isNone(run) || run.value.attached) return
@@ -453,6 +499,25 @@ export class SessionManager extends Context.Service<
         )
       )
 
+      // The Jira sites the engineer added, which the Coordinator knows. The
+      // turn's end waits for them no longer than a prompt does for a notice,
+      // and then goes by the last answer.
+      let lastJiraSites: ReadonlySet<string> = new Set()
+      const jiraSites = coordinator
+        .manager((client) => client.ListJiraSites())
+        .pipe(
+          Effect.map(({ hosts }) => (lastJiraSites = new Set(hosts))),
+          Effect.interruptible,
+          Effect.timeout(noticeWait),
+          Effect.catch((error) =>
+            Effect.logWarning("The Jira sites the engineer added could not be read", error).pipe(
+              Effect.map(() => lastJiraSites)
+            )
+          ),
+          // A Coordinator from before the call refuses it as a defect.
+          Effect.catchDefect(() => Effect.sync(() => lastJiraSites))
+        )
+
       const checkTurn = Effect.fn("SessionManager.checkTurn")(
         function* (sessionId: SessionId, recovering: boolean) {
           const session = yield* sessions.get(sessionId)
@@ -477,7 +542,13 @@ export class SessionManager extends Context.Service<
                   : yield* changedSince(sessionId, session.checkout.path, turn, captured.tree)
               // The checker's setting at this boundary decides its check.
               const { enabled } = yield* checkerStore.settings
-              const observations = yield* pointersBetween(log, sessionId, turn, logCursor).pipe(
+              const observations = yield* pointersBetween(
+                log,
+                sessionId,
+                turn,
+                logCursor,
+                jiraSites
+              ).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("The turn's pointer calls could not be read", error).pipe(
                     Effect.as([])
@@ -791,7 +862,8 @@ export class SessionManager extends Context.Service<
           firstPrompt,
           checkout: type = "worktree",
           model,
-          checker
+          checker,
+          workflow
         } = options
         const { path: projectPath } = yield* projects.get(projectId)
         const driver = yield* drivers.get(agent)
@@ -816,7 +888,12 @@ export class SessionManager extends Context.Service<
           firstPrompt === undefined
             ? undefined
             : {
-                prompt: firstPrompt.prompt,
+                prompt: (workflow === undefined
+                  ? firstPrompt.prompt
+                  : [
+                      { type: "text", text: triggerPrompt(workflow.run) },
+                      ...firstPrompt.prompt
+                    ]) satisfies Prompt,
                 idempotencyKey: firstPrompt.idempotencyKey,
                 messageId: yield* ids.userMessageId,
                 workstream: wantsWorkstream ? unconfirmed : null
@@ -842,7 +919,8 @@ export class SessionManager extends Context.Service<
                 ...(title === undefined ? {} : { title })
               },
               first,
-              checker
+              checker,
+              workflow && { step: workflow.step, trigger: workflow.run.trigger }
             )
             .pipe(Effect.onError(() => discard))
           yield* feed.wake(id)
@@ -895,7 +973,7 @@ export class SessionManager extends Context.Service<
       })
 
       const create = Effect.fn("SessionManager.create")(function* (options: CreateSession) {
-        const { checker } = options
+        const { checker, workflow } = options
         // One checker per session, workstream and turn, independent of client keys.
         if (checker !== undefined)
           return yield* Effect.gen(function* () {
@@ -911,6 +989,19 @@ export class SessionManager extends Context.Service<
               })
             )
           }).pipe(Effect.scoped)
+        if (workflow !== undefined) {
+          return yield* Effect.scoped(
+            Effect.gen(function* () {
+              const lock = yield* RcMap.get(creating, JSON.stringify(workflow.step))
+              return yield* lock.withPermit(
+                Effect.gen(function* () {
+                  const prior = yield* sessions.findWorkflowCreation(workflow.step)
+                  return Option.isSome(prior) ? prior.value : yield* createNew(options)
+                })
+              )
+            })
+          )
+        }
         const key = options.firstPrompt?.idempotencyKey
         if (key === undefined) return yield* createNew(options)
         return yield* Effect.gen(function* () {
@@ -990,6 +1081,9 @@ export class SessionManager extends Context.Service<
           actors.prompt(sessionId, prompt, idempotencyKey),
         sendEvent,
         cancel: actors.cancel,
+        workflowPrompt: (sessionId, prompt, key, step) =>
+          actors.prompt(sessionId, prompt, key, { type: "workflow", step }),
+        cancelWorkflowPrompt: actors.cancelWorkflowPrompt,
         close,
         rename: actors.rename,
         setConfig: actors.setConfig,

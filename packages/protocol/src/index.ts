@@ -10,7 +10,11 @@ export * from "./DecisionStatus.ts"
 export { HealthStatus } from "./Health.ts"
 export * from "./Ids.ts"
 export * from "./Integration.ts"
-export { EventEnvelope, ManagerCoordinatorRpcs } from "./ManagerCoordinatorRpcs.ts"
+export {
+  EventEnvelope,
+  ManagerCoordinatorRpcs,
+  WriteWorkflowPointerInput
+} from "./ManagerCoordinatorRpcs.ts"
 export * from "./Forge.ts"
 export * from "./ManagerErrors.ts"
 export * from "./Permission.ts"
@@ -22,5 +26,10 @@ export * from "./SessionList.ts"
 export * from "./SessionUpdate.ts"
 export * from "./Subscription.ts"
 export { atLeast, compareVersions } from "./Version.ts"
+export * from "./Workflow.ts"
+export * from "./WorkflowDefinition.ts"
 export * from "./Workstream.ts"
 export * from "./LinkRecognition.ts"
+
+export * from "./WorkflowRun.ts"
+export * from "./WorkflowComment.ts"

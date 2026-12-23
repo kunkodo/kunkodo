@@ -1,4 +1,7 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
+  WorkflowStepOrigin,
+  type WorkflowTriggerInput,
   AgentKind,
   Checkout,
   type CreatedSession,
@@ -34,6 +37,7 @@ import {
   internalError,
   makeSessionLog,
   nextRevision,
+  promptWaits,
   ownTransaction
 } from "./SessionLog.ts"
 import { TouchKey } from "./StaleOverlap.ts"
@@ -55,6 +59,12 @@ interface InitialMessage {
   readonly messageId: UserMessageId
   readonly prompt: Prompt
   readonly workstream: SessionWorkstreamStart | null
+}
+
+/** The step whose session a new one is, and what started its run (workflows 0015). */
+export interface WorkflowPrompt {
+  readonly step: WorkflowStepOrigin
+  readonly trigger: WorkflowTriggerInput
 }
 
 /** What makes a new session a checker (`CheckerStore.run` reads it back). */
@@ -114,23 +124,26 @@ const SessionRow = Schema.Struct({
   headCursor: Schema.Natural,
   config: Schema.fromJsonString(SessionConfig),
   checker: Schema.NullOr(Schema.fromJsonString(SessionChecker)),
+  workflow: Schema.NullOr(Schema.fromJsonString(WorkflowStepOrigin)),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
 type SessionRow = typeof SessionRow.Type
 
-const toSession = ({ title, closedAt, checker, ...row }: SessionRow): Session => ({
+const toSession = ({ title, closedAt, checker, workflow, ...row }: SessionRow): Session => ({
   ...row,
   ...(title === null ? {} : { title }),
   ...(closedAt === null ? {} : { closedAt }),
-  ...(checker === null ? {} : { checker })
+  ...(checker === null ? {} : { checker }),
+  ...(workflow === null ? {} : { workflow })
 })
 
 const toRow = (session: Session): SessionRow => ({
   ...session,
   title: session.title ?? null,
   closedAt: session.closedAt ?? null,
-  checker: session.checker ?? null
+  checker: session.checker ?? null,
+  workflow: session.workflow ?? null
 })
 
 const unchanged = (session: Session): SessionChange => ({ session, envelopes: [] })
@@ -231,9 +244,17 @@ export class SessionStore extends Context.Service<
     create(
       session: NewSession,
       first?: InitialMessage,
-      checker?: NewCheckerRun
+      checker?: NewCheckerRun,
+      workflow?: WorkflowPrompt
     ): Effect.Effect<Session, ProjectNotFound | StoreError>
     /** The original session for a creation key and the outcome of its Coordinator write. */
+    readable(sessionId: SessionId): Effect.Effect<boolean, StoreError>
+    workflowWorkstream(
+      origin: WorkflowStepOrigin
+    ): Effect.Effect<Option.Option<WorkstreamId>, StoreError>
+    findWorkflowCreation(
+      origin: WorkflowStepOrigin
+    ): Effect.Effect<Option.Option<CreatedSession>, StoreError>
     findCreation(key: IdempotencyKey): Effect.Effect<Option.Option<CreatedSession>, StoreError>
     /** The checker session of an interval, if one was created. */
     findChecker(
@@ -390,7 +411,7 @@ export class SessionStore extends Context.Service<
     SessionStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* WorkflowSignals).changed.open)
       const committed = ownTransaction(sql)
 
       // The (session_id, cursor) primary key gives one indexed lookup per
@@ -403,6 +424,7 @@ export class SessionStore extends Context.Service<
            'turn', c.checked_turn
          )
          FROM checker_runs c WHERE c.session_id = sessions.id) AS checker,
+        workflow_origin AS workflow,
         created_at AS "createdAt", updated_at AS "updatedAt"
       `
 
@@ -421,11 +443,11 @@ export class SessionStore extends Context.Service<
           sql`
             INSERT INTO sessions
               (id, project_id, agent, title, checkout, state, closed_at, config, created_at, updated_at,
-               revision)
+               revision, workflow_origin)
             VALUES
               (${row.id}, ${row.projectId}, ${row.agent}, ${row.title}, ${row.checkout},
                ${row.state}, ${row.closedAt}, ${row.config}, ${row.createdAt}, ${row.updatedAt},
-               ${nextRevision(sql)})
+               ${nextRevision(sql)}, ${row.workflow})
             RETURNING ${columns}
           `
       })
@@ -542,8 +564,7 @@ export class SessionStore extends Context.Service<
             SELECT id FROM sessions
             WHERE closed_at IS NULL AND EXISTS (
               SELECT 1 FROM prompts p
-              WHERE p.session_id = sessions.id
-                AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+              WHERE p.session_id = sessions.id AND ${promptWaits(sql)}
             )
             ORDER BY created_at, id
           `
@@ -652,8 +673,8 @@ export class SessionStore extends Context.Service<
                WHERE p.session_id = sessions.id AND p.outcome IS NULL) AS "pendingPermissions",
               (SELECT COUNT(*) FROM question_requests q
                WHERE q.session_id = sessions.id AND q.resolved IS NULL) AS "pendingQuestions",
-              (SELECT c.workstream_start FROM session_creations c
-               WHERE c.session_id = sessions.id) AS "workstreamStart"
+              COALESCE(workflow_workstream_start, (SELECT c.workstream_start FROM session_creations c
+               WHERE c.session_id = sessions.id)) AS "workstreamStart"
             FROM sessions
             WHERE revision > ${afterRevision}
             ORDER BY revision
@@ -691,7 +712,12 @@ export class SessionStore extends Context.Service<
       })
 
       const create = Effect.fn("SessionStore.create")(
-        function* (input: NewSession, first?: InitialMessage, checker?: NewCheckerRun) {
+        function* (
+          input: NewSession,
+          first?: InitialMessage,
+          checker?: NewCheckerRun,
+          workflow?: WorkflowPrompt
+        ) {
           // Read once, so that the project checked is the one inserted.
           const { projectId } = input
           const project = yield* findLiveProject(projectId)
@@ -708,6 +734,7 @@ export class SessionStore extends Context.Service<
             headCursor: 0,
             config: input.config,
             checker: null,
+            workflow: workflow?.step ?? null,
             createdAt: now,
             updatedAt: now
             // An insert that succeeds returns its row.
@@ -729,11 +756,18 @@ export class SessionStore extends Context.Service<
           }
           if (first === undefined) return toSession(created)
           const envelope = yield* log
-            .enqueuePrompt(input.id, first.messageId, first.prompt, first.idempotencyKey, now)
+            .enqueuePrompt(
+              input.id,
+              first.messageId,
+              first.prompt,
+              first.idempotencyKey,
+              now,
+              workflow === undefined ? undefined : { type: "workflow", ...workflow }
+            )
             .pipe(Effect.catchTag("SessionNotFound", Effect.die))
           // A checker is found by its checked interval, never by a key that a client
           // could also send (`findChecker`).
-          if (checker === undefined)
+          if (checker === undefined && workflow === undefined)
             yield* insertCreation({
               key: first.idempotencyKey,
               sessionId: input.id,
@@ -757,6 +791,52 @@ export class SessionStore extends Context.Service<
         },
         Effect.catchTags(storeFailures("SessionStore.findCreation"))
       )
+
+      const readable = (sessionId: SessionId) =>
+        find(sessionId).pipe(
+          Effect.map(Option.isSome),
+          Effect.catchTag("SchemaError", () => Effect.succeed(false)),
+          Effect.catchTag("SqlError", storeFailures("SessionStore.readable").SqlError)
+        )
+      const findWorkflowWorkstream = SqlSchema.findOneOption({
+        Request: WorkflowStepOrigin,
+        Result: Schema.Struct({ id: WorkstreamId }),
+        execute: ({ runId }) =>
+          sql`SELECT json_extract(value, '$.workstreamId') AS id FROM workflow_runs WHERE id = ${runId}`
+      })
+      const workflowWorkstream = (origin: WorkflowStepOrigin) =>
+        findWorkflowWorkstream(origin).pipe(
+          Effect.map(Option.map(({ id }) => id)),
+          Effect.catchTags(storeFailures("SessionStore.workflowWorkstream"))
+        )
+
+      const findWorkflowRow = SqlSchema.findOneOption({
+        Request: Schema.fromJsonString(WorkflowStepOrigin),
+        Result: CreationRow,
+        execute: (origin) => sql`
+          SELECT id AS "sessionId", workflow_workstream_start AS workstream
+          FROM sessions WHERE workflow_origin = ${origin}
+        `
+      })
+      const findWorkflowCreation = Effect.fn("SessionStore.findWorkflowCreation")(
+        function* (origin: WorkflowStepOrigin) {
+          const creation = yield* findWorkflowRow(origin)
+          if (Option.isNone(creation)) return Option.none<CreatedSession>()
+          const { sessionId, workstream } = creation.value
+          const session = yield* load(sessionId).pipe(
+            Effect.catchTag("SessionNotFound", Effect.die)
+          )
+          return Option.some(workstream === null ? session : { ...session, workstream })
+        },
+        Effect.catchTags(storeFailures("SessionStore.findWorkflowCreation"))
+      )
+      const updateWorkflowWorkstream = SqlSchema.void({
+        Request: CreationRow,
+        execute: ({ sessionId, workstream }) => sql`
+          UPDATE sessions SET workflow_workstream_start = ${workstream}
+          WHERE id = ${sessionId} AND workflow_origin IS NOT NULL
+        `
+      })
 
       const findCheckerRow = SqlSchema.findOneOption({
         Request: Schema.Struct({
@@ -787,6 +867,7 @@ export class SessionStore extends Context.Service<
       const setWorkstreamStart = Effect.fn("SessionStore.setWorkstreamStart")(
         function* (sessionId: SessionId, workstream: SessionWorkstreamStart) {
           yield* updateWorkstreamStart({ sessionId, workstream })
+          yield* updateWorkflowWorkstream({ sessionId, workstream })
           yield* touchRevision(sessionId)
         },
         committed,
@@ -1012,6 +1093,9 @@ export class SessionStore extends Context.Service<
       return SessionStore.of({
         create,
         findCreation,
+        findWorkflowCreation,
+        readable,
+        workflowWorkstream,
         findChecker,
         setWorkstreamStart,
         get,

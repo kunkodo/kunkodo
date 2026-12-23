@@ -1,3 +1,4 @@
+import { ForgeHost } from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor } from "./Change.ts"
@@ -6,6 +7,9 @@ import {
   ForgeItemNotRecognised,
   CheckerWriteForbidden,
   EventDeliveryConflict,
+  EnablementDisabled,
+  EnablementMismatch,
+  EnablementRevisionConflict,
   EventNotFound,
   IdempotencyKeyReused,
   InvalidDecisionReference,
@@ -17,18 +21,35 @@ import {
   SessionNotChecker,
   SubscriptionNotFound,
   TurnEvidenceExists,
+  WorkflowActionNotOnItem,
+  WorkflowFollowsNothing,
+  WorkflowNameTaken,
+  WorkflowNotFound,
+  WorkflowVersionConflict,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
 import { HealthStatus } from "./Health.ts"
-import { EventId, SessionId, SubscriptionId, WorkstreamId } from "./Ids.ts"
+import {
+  EnablementId,
+  EventId,
+  ManagerId,
+  SessionId,
+  SubscriptionId,
+  WorkflowId,
+  WorkstreamId
+} from "./Ids.ts"
 import { SessionClosed, StoreError } from "./ManagerErrors.ts"
 import { Timestamp } from "./Session.ts"
 import {
   DeliveryOutcome,
   EventRecord,
   Subscription,
-  SubscriptionTargetInput
+  SubscriptionTargetInput,
+  WorkflowDeliveryOutcome,
+  WorkflowSubscriptionEndReason
 } from "./Subscription.ts"
+import { Workflow, WorkflowVersion } from "./Workflow.ts"
+import { InvalidWorkflowDefinition } from "./WorkflowDefinition.ts"
 import {
   AgentEntryInput,
   AgentName,
@@ -41,12 +62,14 @@ import {
   PointerEntryInput,
   CoordinatorIdempotencyKey,
   Markdown,
+  WorkflowPointerInput,
+  WorkflowVersionNumber,
   Workstream,
   WorkstreamTitle
 } from "./Workstream.ts"
 
-// Every call is made on behalf of a session that the Agent Manager names: for
-// its agent, through the MCP server, or as it creates the session. What an
+// Every call but those for a workflow the engineer enabled (below) is made on
+// behalf of a session that the Agent Manager names: for its agent, through the MCP server, or as it creates the session. What an
 // agent may do is limited here, not only in the MCP server
 // (workstream-coordinator-core 0003, 0013):
 //
@@ -62,7 +85,14 @@ import {
 //   session;
 // - it subscribes its session only, to a decision or a forge item in its
 //   session's workstream, and a checker session never
-//   (events-integrations 0002).
+//   (events-integrations 0002);
+// - it writes a version of a workflow in the library, which is in no
+//   workstream, and a checker session never (workflows 0002).
+//
+// The calls for an enabled workflow name the enablement and the Agent Manager
+// that made it, and act for the engineer, who enabled it: no agent reaches
+// them (workflows 0002, 0004). Their idempotency keys are scoped to the
+// enablement.
 //
 // Idempotency keys are scoped to the session. A retry answers as the first
 // call did; a key used before for another call fails with
@@ -73,6 +103,28 @@ const ReadError = Schema.Union([WorkstreamNotFound, StoreError])
 
 const Started = Schema.Struct({ workstream: Workstream, attachment: Attachment, ...Logged })
 const Written = Schema.Struct({ entry: Entry, ...Logged })
+const enablementFields = {
+  managerId: ManagerId,
+  enablementId: EnablementId,
+  idempotencyKey: CoordinatorIdempotencyKey
+}
+// A change of what an enablement follows. The Coordinator counts them: each
+// one applied answers with the enablement's new `revision`, and takes the one
+// the Agent Manager last had, 0 before the first. One that comes late, after
+// another, is refused with `EnablementRevisionConflict` and changes nothing
+// (workflows 0009). A lost answer is asked for again with the same key.
+const enablementChangeFields = {
+  ...enablementFields,
+  workflowId: WorkflowId,
+  expectedRevision: Schema.Natural
+}
+const enablementErrors = [
+  EnablementDisabled,
+  EnablementMismatch,
+  EnablementRevisionConflict,
+  IdempotencyKeyReused,
+  StoreError
+] as const
 const sessionWriteFields = {
   session: EntrySessionStamp,
   agent: AgentName,
@@ -88,7 +140,25 @@ export type EventEnvelope = typeof EventEnvelope.Type
  * Agent Manager ↔ Workstream Coordinator (decision 0021). The Agent Manager
  * is always the client; the Coordinator never calls it.
  */
+export const WriteWorkflowPointerInput = Schema.Struct({
+  enablementId: EnablementId,
+  workflowId: WorkflowId,
+  version: WorkflowVersionNumber,
+  workstreamId: WorkstreamId,
+  entry: WorkflowPointerInput,
+  idempotencyKey: CoordinatorIdempotencyKey
+})
+export type WriteWorkflowPointerInput = typeof WriteWorkflowPointerInput.Type
+
 export const ManagerCoordinatorRpcs = RpcGroup.make(
+  Rpc.make("IsWorkflowItemLinked", {
+    payload: { workstreamId: WorkstreamId, address: Schema.String.check(Schema.isMaxLength(2048)) },
+    success: Schema.Boolean,
+    error: StoreError
+  }),
+  Rpc.make("ListJiraSites", {
+    success: Schema.Struct({ hosts: Schema.Array(ForgeHost) })
+  }),
   Rpc.make("Health", { success: HealthStatus }),
   Rpc.make("ListWorkstreams", {
     payload: { sessionId: SessionId },
@@ -314,10 +384,122 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // reader that resumes from its own cursor gets each event once it still
   // needs handling. The Agent Manager keeps the cursor, and delivers those of
   // the sessions it has (0003). It does not end by itself.
+  //
+  // With `managerId`, the events of the workflows enabled on that Agent
+  // Manager too, in the same order (workflows 0004). Without it none of a
+  // workflow's: an Agent Manager from before workflows could not read one
+  // (`EventRecord`). They stay pending.
   Rpc.make("Events", {
-    payload: { afterCursor: Schema.optionalKey(Schema.Natural) },
+    payload: {
+      afterCursor: Schema.optionalKey(Schema.Natural),
+      managerId: Schema.optionalKey(ManagerId)
+    },
     stream: true,
     success: EventEnvelope,
     error: StoreError
+  }),
+  // The library (workflows 0002), by name: each workflow as it is now.
+  Rpc.make("ListWorkflows", {
+    payload: {},
+    success: Schema.Struct({ workflows: Schema.Array(Workflow) }),
+    error: StoreError
+  }),
+  // A workflow and one of its versions, the latest unless one is named.
+  Rpc.make("GetWorkflow", {
+    payload: { workflowId: WorkflowId, version: Schema.optionalKey(WorkflowVersionNumber) },
+    success: Schema.Struct({ workflow: Workflow, version: WorkflowVersion }),
+    error: Schema.Union([WorkflowNotFound, StoreError])
+  }),
+  // Saves a definition the session's agent, named `agent`, wrote in the turn
+  // given, as a new workflow, or as the next version of `versionOf`'s, which
+  // `basedOn` must still be the latest of. The definition is sent as the
+  // agent gave it: the Coordinator reads it (`readWorkflowDefinition`), and
+  // says what is wrong with it. Saving runs nothing: the engineer enables a
+  // version (0002).
+  Rpc.make("WriteWorkflowVersion", {
+    payload: {
+      session: EntrySessionStamp,
+      agent: AgentName,
+      versionOf: Schema.optionalKey(
+        Schema.Struct({ workflowId: WorkflowId, basedOn: WorkflowVersionNumber })
+      ),
+      definition: Schema.Json,
+      idempotencyKey: CoordinatorIdempotencyKey
+    },
+    success: Schema.Struct({ workflow: Workflow, version: WorkflowVersion, ...Logged }),
+    error: Schema.Union([
+      CheckerWriteForbidden,
+      InvalidWorkflowDefinition,
+      WorkflowNotFound,
+      WorkflowNameTaken,
+      WorkflowVersionConflict,
+      IdempotencyKeyReused,
+      StoreError
+    ])
+  }),
+  // Has an enabled workflow follow the workstream it is enabled for, for the
+  // event kinds that start the version, which the Coordinator reads from its
+  // library (workflows 0004). An enablement follows one workstream: called
+  // again for another version, its live subscription becomes that version's;
+  // for another workstream, it ends as `workflow_moved` and a new one is made.
+  // For what it follows already, it answers with that subscription, its last
+  // cursor and the revision as it is. An enablement keeps its Agent Manager
+  // and its workflow for good.
+  Rpc.make("SubscribeWorkflow", {
+    payload: {
+      ...enablementChangeFields,
+      version: WorkflowVersionNumber,
+      workstreamId: WorkstreamId
+    },
+    success: Schema.Struct({
+      subscription: Subscription,
+      revision: Schema.Natural,
+      ...Logged
+    }),
+    error: Schema.Union([
+      ...enablementErrors,
+      WorkflowFollowsNothing,
+      WorkflowNotFound,
+      WorkstreamNotFound
+    ])
+  }),
+  // Ends the enablement's live subscription and answers with it, or null when
+  // it has none. A disabled enablement follows nothing again, one the
+  // Coordinator has not seen included; disabling it again answers as it is.
+  Rpc.make("EndWorkflowSubscription", {
+    payload: { ...enablementChangeFields, reason: WorkflowSubscriptionEndReason },
+    success: Schema.Struct({
+      revision: Schema.Natural,
+      subscription: Schema.NullOr(Subscription),
+      cursor: Schema.NullOr(ChangeCursor)
+    }),
+    error: Schema.Union(enablementErrors)
+  }),
+  // What became of an event for the enabled workflow: a run was durably
+  // started, or none was and why. As `ReportEventDelivery` otherwise.
+  Rpc.make("ReportWorkflowEventDelivery", {
+    payload: { ...enablementFields, eventId: EventId, outcome: WorkflowDeliveryOutcome },
+    success: Schema.Struct({ record: EventRecord, ...Logged }),
+    error: Schema.Union([EventNotFound, EventDeliveryConflict, IdempotencyKeyReused, StoreError])
+  }),
+  // What a run of the enabled workflow wrote outside (workflows 0005), as an
+  // entry of the workstream the run is for, authored as the workflow. The
+  // enablement may have been disabled meanwhile, or follow nothing: the write
+  // was made all the same. What was done must be something that is done to
+  // such an item (`WorkflowActionNotOnItem`), and the enablement the run's
+  // Agent Manager's and of the workflow (`EnablementMismatch`); one not seen
+  // before is theirs from then on.
+  Rpc.make("WriteWorkflowPointer", {
+    payload: WriteWorkflowPointerInput,
+    success: Written,
+    error: Schema.Union([
+      EnablementMismatch,
+      ForgeItemNotRecognised,
+      WorkflowActionNotOnItem,
+      WorkflowNotFound,
+      WorkstreamNotFound,
+      IdempotencyKeyReused,
+      StoreError
+    ])
   })
 )

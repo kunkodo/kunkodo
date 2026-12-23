@@ -129,10 +129,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   records events and the Agent Manager delivers them (events-integrations 0003).
   The prompt's `user_message` carries an open `origin`. A client shows an event
   as a card. An older one drops `origin` and shows the element as a user
-  message. Forge events (`ForgeEvent`) carry the item by its address
-  (`ForgeItemRef`, `Forge.ts`) and the author with their trust (0005), whose
-  login is null only when the forge names no one, and then unvouched; written
-  closed (`KnownAgentEvent`), read open in kind, trust, state and checks.
+  message. A workflow step's origin can carry what started its run as `trigger`,
+  which the first block of the content then tells the agent (workflows 0015);
+  `promptEvent` reads the event of either origin. Forge events (`ForgeEvent`)
+  carry the item by its address (`ForgeItemRef`, `Forge.ts`) and the author with
+  their trust (0005), whose login is null only when the forge names no one, and
+  then unvouched; written closed (`KnownAgentEvent`), read open in kind, trust,
+  state and checks.
 - **Subscriptions and event records** (`Subscription.ts`, `Change.ts`;
   events-integrations 0002–0004): the Coordinator keeps them, and the change log
   carries each one's full state as it changes (`subscription`, `event`,
@@ -163,5 +166,38 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   `decision_stale` event for its followers. A check from before verdicts has no
   `stale`. An agent reads entries through the Agent Manager's tools as
   `OutlinedEntry` (`outlineEntry`): evidence without its patch and its files'
-  hunks (0017).
+  hunks (workflows 0024).
+- **Workflows** (`WorkflowDefinition.ts`, `Workflow.ts`, workflows 0002, 0008):
+  `readWorkflowDefinition` is the one reader of a definition as it is written,
+  for the Coordinator and the interpreter alike: closed, bounded, checked over
+  every way a run can go, and refused as `InvalidWorkflowDefinition` with
+  problems in words. `WorkflowDefinition` is how it is read, open and without
+  the bounds: refuse to run one with an `unknown` part. A new step kind, target
+  or action goes in both, and in the relation checks. Never add an expression or
+  a step that only data has.
+- **An enabled workflow is a subscriber** (`Subscription.ts`, workflows 0009),
+  and the only one that follows a `workstream`. Name an event's session with
+  `subscriberSession(record.subscriber)`. `EventRecord` writes a session's
+  `sessionId` too, since a reader from before workflows requires it. An event
+  for anyone else must never be an `event` change or reach an `Events` reader
+  that gave no `managerId`: such a reader fails on it for good. It is a
+  `workflow_event`. The manager group's calls for an enabled workflow name its
+  `managerId` and `enablementId` and act for the engineer; those that change
+  what it follows also its `workflowId` and the `expectedRevision`.
+- **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
+  workflows 0010), authored `{ type: "workflow", name }`. Its comment carries
+  the marker of `WorkflowComment.ts` (workflows 0016), by which the Agent
+  Manager finds it again and starts no run from it: a leading HTML comment, or
+  at Jira the fragment of a link on the first text, which the Coordinator reads
+  back as that comment. The client sets, removes and lists the Agent Manager's
+  write tokens (`SetForgeWriteToken`, `ForgeWriteAccount`): an account is named,
+  and a token never answered.
+- **What an Agent Manager runs** (`WorkflowRun.ts`, workflows 0011, 0019):
+  `WorkflowRunUpdates` is one log of changes to its runs, their steps and what
+  is enabled, each with the state it leaves, then `caught_up`, then live. Only
+  the latest changes are kept: a position the feed cannot go on from, or one of
+  another store, gets `reset`, and the client reads the pages of
+  `ListWorkflowRuns` and `ListWorkflowEnablements` and follows from the first
+  page's `position`. Each action answers with its row and the feed's position.
+  States are open: whether a run or a step has ended is in `endedAt`.
 - **Tests:** each schema round-trips through JSON.

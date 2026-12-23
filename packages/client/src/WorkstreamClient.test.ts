@@ -78,7 +78,7 @@ const subscription: Subscription = {
 const disputeEvent: EventRecord = {
   id: EventId.make("01960000-1111-7111-8111-111111111141"),
   subscriptionId: subscription.id,
-  sessionId,
+  subscriber: { type: "session", sessionId },
   createdAt: 11,
   event: {
     type: "decision_disputed",
@@ -172,7 +172,8 @@ describe("workstream client", () => {
         client.attachmentState,
         client.subscriptionState,
         client.eventState,
-        client.forgeItemState
+        client.forgeItemState,
+        client.workflowVersionState
       ]
       yield* until(() => feeds.every((state) => state.getSnapshot().position?.last.cursor === 9))
       assert.deepInclude(client.events.get(disputeEvent.id), { delivery: { type: "pending" } })
@@ -183,8 +184,8 @@ describe("workstream client", () => {
       yield* until(retrying)
       assert.isUndefined(client.membership(sessionId))
       yield* TestClock.adjust(250)
-      yield* until(() => log.afters.length === 12)
-      assert.deepEqual(log.afters, [...Array(6).fill(0), ...Array(6).fill(9)])
+      yield* until(() => log.afters.length === feeds.length * 2)
+      assert.deepEqual(log.afters, [...feeds.map(() => 0), ...feeds.map(() => 9)])
       const merged = log.append({
         type: "forge_item",
         metadata: { item, title: "First", state: "merged", fetchedAt: 13 }
@@ -252,10 +253,12 @@ describe("workstream client", () => {
           client.eventState.getSnapshot().status === "live" &&
           client.subscriptionState.getSnapshot().status === "live"
       )
-      assert.deepStrictEqual(client.eventsForSession(sessionId), [{ ...undelivered, cursor: 1 }])
+      assert.deepStrictEqual(client.eventsForSession(sessionId), [
+        { ...undelivered, sessionId, cursor: 1 }
+      ])
       assert.deepStrictEqual(client.eventsForDecision(decision.id), [])
       assert.deepStrictEqual(client.staleEventsForDecision(decision.id), [
-        { ...undelivered, cursor: 1 }
+        { ...undelivered, sessionId, cursor: 1 }
       ])
       const add = yield* Effect.forkChild(
         Effect.tryPromise(() =>
@@ -295,7 +298,9 @@ describe("workstream client", () => {
       log.append({ type: "event", record: dismissed })
       assert.strictEqual((yield* Fiber.join(dismiss)).confirmation, "confirmed")
       assert.strictEqual(client.events.get(undelivered.id)?.delivery.type, "dismissed")
-      assert.deepStrictEqual(client.eventsForEntry(checkId), [{ ...dismissed, cursor: 4 }])
+      assert.deepStrictEqual(client.eventsForEntry(checkId), [
+        { ...dismissed, sessionId, cursor: 4 }
+      ])
       assert.deepStrictEqual(client.pending.getSnapshot(), [])
     })
   )
@@ -1445,7 +1450,7 @@ describe("decision writes", () => {
       const reopened = yield* fakeCoordinator(log)
       reopened.start()
       yield* until(() => reopened.eventState.getSnapshot().status === "live")
-      assert.deepStrictEqual(reopened.eventsForWrite(answer), [{ ...delivered, cursor }])
+      assert.deepStrictEqual(reopened.eventsForWrite(answer), [{ ...delivered, sessionId, cursor }])
       assert.deepStrictEqual(reopened.decisionWrites.getSnapshot(), [])
 
       yield* Effect.tryPromise(() =>

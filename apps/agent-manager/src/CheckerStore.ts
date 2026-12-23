@@ -155,6 +155,10 @@ export class CheckerStore extends Context.Service<
       effect: Effect.Effect<A, E, R>
     ): Effect.Effect<A, E, R>
     /** Durable before calling the Coordinator, including when its reply is lost. */
+    recordWorkflowDecision(
+      interval: CheckedInterval,
+      decisionId: EntryId
+    ): Effect.Effect<void, StoreError>
     recordDecisionWrite(interval: CheckedInterval): Effect.Effect<void, StoreError>
     /**
      * Keeps the snapshot and makes unprocessed attempts through this turn due
@@ -752,6 +756,14 @@ export class CheckerStore extends Context.Service<
         Effect.catchTags(storeFailures("CheckerStore.markChecked"))
       )
 
+      const recordWorkflowDecision = SqlSchema.void({
+        Request: Schema.Struct({ ...CheckedInterval.fields, decisionId: EntryId }),
+        execute: ({ sessionId, turn, workstreamId, decisionId }) => sql`
+          INSERT INTO workflow_decisions (session_id, turn, workstream_id, decision_id)
+          VALUES (${sessionId}, ${turn}, ${workstreamId}, ${decisionId}) ON CONFLICT DO NOTHING
+        `
+      })
+
       const recordDecisionWrite = Effect.fn("CheckerStore.recordDecisionWrite")(
         function* (interval: CheckedInterval) {
           yield* insertDecisionWrite(interval)
@@ -879,6 +891,10 @@ export class CheckerStore extends Context.Service<
           ),
         withDecisionWrites,
         recordDecisionWrite,
+        recordWorkflowDecision: (interval, decisionId) =>
+          recordWorkflowDecision({ ...interval, decisionId }).pipe(
+            Effect.catchTags(storeFailures("CheckerStore.recordWorkflowDecision"))
+          ),
         recordTurn,
         duePending,
         nextPending: duePending.pipe(

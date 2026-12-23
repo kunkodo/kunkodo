@@ -97,6 +97,18 @@ const settingsRoute = createRoute({
   component: SettingsPage
 })
 
+const workflowsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workflows",
+  component: lazyRouteComponent(() => import("./pages/WorkflowsPage.tsx"), "WorkflowsPage")
+})
+
+const workflowRunRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/workflows/runs/$runId",
+  component: lazyRouteComponent(() => import("./pages/WorkflowRunPage.tsx"), "WorkflowRunPage")
+})
+
 const routeTree = rootRoute.addChildren([
   homeRoute,
   projectsRoute,
@@ -105,6 +117,8 @@ const routeTree = rootRoute.addChildren([
   newWorkstreamRoute,
   workstreamRoute,
   inboxRoute,
+  workflowsRoute,
+  workflowRunRoute,
   settingsRoute
 ])
 

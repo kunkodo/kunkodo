@@ -7,8 +7,11 @@ import {
   CheckerWriteForbidden,
   type CheckEntryInput,
   decisionSourceTrustProblem,
+  type DecisionEvent,
   deriveDecisionStates,
   type DisplayName,
+  type EnablementId,
+  type EnablementMismatch,
   Entry,
   EntryId,
   EntrySession,
@@ -19,7 +22,6 @@ import {
   type IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
-  type KnownAgentEvent,
   type KnownWorkstreamStage,
   type KnownPointerAction,
   Link,
@@ -39,17 +41,23 @@ import {
   WorkstreamNotFound,
   ForgeItemNotRecognised,
   type JiraSites as JiraSitesSet,
-  recogniseLinksAt
+  recogniseLinksAt,
+  WorkflowActionNotOnItem,
+  type WorkflowId,
+  type WorkflowNotFound,
+  type WorkflowPointerBody,
+  WorkflowPointerInput
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { makeAppendChange } from "./ChangeLog.ts"
-import { decisionTargetKey, makeEventRows } from "./EventRows.ts"
+import { makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { type Idempotency, makeWrites } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
+import { makeWorkflowRows } from "./WorkflowRows.ts"
 
 export type { Idempotency, KeyScope } from "./Keyed.ts"
 
@@ -195,8 +203,9 @@ export class WorkstreamStore extends Context.Service<
      * written answers as the first call did, before that check. With
      * `tellAgent`, a dispute or a supersede records an event for each live
      * subscriber of each decision it disputes or supersedes, in the same
-     * transaction (events-integrations 0003); the cursor is the last
-     * change's.
+     * transaction (events-integrations 0003); with or without it, one for
+     * each enabled workflow that follows the workstream for such an event
+     * (workflows 0009). The cursor is the last change's.
      */
     writeEntry(
       idempotency: Idempotency,
@@ -296,6 +305,31 @@ export class WorkstreamStore extends Context.Service<
       | StoreError
     >
     /**
+     * What a run of an enabled workflow wrote outside, by the workflow
+     * (workflows 0005, 0010), to the workstream the run is for. Its key is in
+     * the enablement's scope, whose Agent Manager and workflow the run's must
+     * be: an enablement not seen before is theirs from then on.
+     */
+    writeWorkflowPointer(
+      key: IdempotencyKey,
+      input: {
+        readonly enablementId: EnablementId
+        readonly workflowId: WorkflowId
+        readonly version: number
+        readonly workstreamId: WorkstreamId
+        readonly body: WorkflowPointerInput
+      }
+    ): Effect.Effect<
+      WrittenEntry,
+      | EnablementMismatch
+      | ForgeItemNotRecognised
+      | WorkflowActionNotOnItem
+      | WorkflowNotFound
+      | WorkstreamNotFound
+      | IdempotencyKeyReused
+      | StoreError
+    >
+    /**
      * Attaches a session, or moves it, leaving every stage as it is. In that
      * workstream already, it changes nothing, and answers with the cursor that
      * attached it.
@@ -352,6 +386,7 @@ export class WorkstreamStore extends Context.Service<
       const { keyed } = makeWrites("WorkstreamStore", sql, feed)
       const appendChange = makeAppendChange(sql)
       const events = makeEventRows(sql, appendChange, ids)
+      const { requireVersion, requireEnablement, saveEnablement } = makeWorkflowRows(sql)
 
       const findWorkstreams = SqlSchema.findAll({
         Request: Schema.Void,
@@ -610,16 +645,18 @@ export class WorkstreamStore extends Context.Service<
         stage: KnownWorkstreamStage,
         now: number
       ) {
+        const sites = yield* jiraSites.current
         const workstream: Workstream = {
           id: yield* ids.workstreamId,
           title: input.title,
           brief: input.brief ?? "",
           stage,
-          links: recogniseLinksAt(input.links ?? [], yield* jiraSites.current),
+          links: recogniseLinksAt(input.links ?? [], sites),
           createdAt: now,
           updatedAt: now
         }
         yield* insertWorkstream(workstream)
+        yield* events.keepWorkstreamLinks(workstream, now)
         const { cursor } = yield* logWorkstream(workstream, now)
         return { workstream, cursor }
       })
@@ -733,7 +770,11 @@ export class WorkstreamStore extends Context.Service<
           readonly workstreamId: WorkstreamId
           readonly author: Author
           readonly session?: EntrySessionStamp
-          readonly body: PersonEntryInput | AgentEntryInput | ManagerEntryInput
+          readonly body:
+            | PersonEntryInput
+            | AgentEntryInput
+            | ManagerEntryInput
+            | WorkflowPointerBody
         },
         given?: JiraSitesSet
       ) {
@@ -786,7 +827,7 @@ export class WorkstreamStore extends Context.Service<
           kind: body.type,
           entry: stored
         })
-        yield* events.keepLinks(stored.id, stored.body, sites)
+        yield* events.keepLinks(stored)
         return { entry: stored, cursor: envelope.cursor }
       })
 
@@ -865,18 +906,17 @@ export class WorkstreamStore extends Context.Service<
           Effect.gen(function* () {
             const current = yield* requireWorkstream(edit.workstreamId)
             const now = yield* Clock.currentTimeMillis
+            const sites = yield* jiraSites.current
             const workstream: Workstream = {
               ...current,
               title: edit.title ?? current.title,
               brief: edit.brief ?? current.brief,
               stage: edit.stage ?? current.stage,
-              links:
-                edit.links === undefined
-                  ? current.links
-                  : recogniseLinksAt(edit.links, yield* jiraSites.current),
+              links: edit.links === undefined ? current.links : recogniseLinksAt(edit.links, sites),
               updatedAt: now
             }
             yield* updateWorkstreamRow(workstream)
+            if (edit.links !== undefined) yield* events.keepWorkstreamLinks(workstream, now)
             const { cursor } = yield* logWorkstream(workstream, now)
             return { workstream, cursor }
           })
@@ -903,45 +943,33 @@ export class WorkstreamStore extends Context.Service<
       })
 
       // The events a person's dispute or supersede records for the live
-      // subscribers of each decision it names (0003). The cursor of the last,
-      // or none.
-      const tellSubscribers = Effect.fnUntraced(function* (written: Entry) {
+      // subscribers of each decision it names (0003): the sessions, when the
+      // engineer has them told, and the enabled workflows. The cursor of the
+      // last, or none.
+      const tellSubscribers = Effect.fnUntraced(function* (written: Entry, sessions: boolean) {
         const { id, workstreamId, author, body, createdAt } = written
+        const happened: ReadonlyArray<DecisionEvent> =
+          body.type === "review" && body.verdict === "dispute"
+            ? body.targets.map((decisionId) => ({
+                type: "decision_disputed",
+                workstreamId,
+                decisionId,
+                author,
+                reason: body.text
+              }))
+            : body.type === "decision"
+              ? body.supersedes.map((decisionId) => ({
+                  type: "decision_superseded",
+                  workstreamId,
+                  decisionId,
+                  author,
+                  newDecisionId: id,
+                  choice: body.choice
+                }))
+              : []
         let last: number | undefined
-        const tell = Effect.fnUntraced(function* (
-          decisionId: EntryId,
-          event: (decisionId: EntryId) => KnownAgentEvent
-        ) {
-          const cursor = yield* events.notify(
-            decisionTargetKey(decisionId),
-            () => event(decisionId),
-            createdAt,
-            id
-          )
-          if (cursor !== undefined) last = cursor
-        })
-        if (body.type === "review" && body.verdict === "dispute") {
-          for (const target of body.targets) {
-            yield* tell(target, (decisionId) => ({
-              type: "decision_disputed",
-              workstreamId,
-              decisionId,
-              author,
-              reason: body.text
-            }))
-          }
-        }
-        if (body.type === "decision") {
-          for (const target of body.supersedes) {
-            yield* tell(target, (decisionId) => ({
-              type: "decision_superseded",
-              workstreamId,
-              decisionId,
-              author,
-              newDecisionId: id,
-              choice: body.choice
-            }))
-          }
+        for (const event of happened) {
+          last = (yield* events.notify(event, createdAt, { sourceEntryId: id, sessions })) ?? last
         }
         return last
       })
@@ -970,8 +998,7 @@ export class WorkstreamStore extends Context.Service<
             if (entry.body.type === "review" && seenThrough !== undefined)
               yield* checkReviewConflict(entry.workstreamId, entry.body.targets, seenThrough)
             const written = yield* appendOrdinaryEntry(entry)
-            if (tellAgent !== true) return written
-            const last = yield* tellSubscribers(written.entry)
+            const last = yield* tellSubscribers(written.entry, tellAgent === true)
             return last === undefined ? written : { ...written, cursor: last }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteEntry")))
@@ -1025,8 +1052,9 @@ export class WorkstreamStore extends Context.Service<
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEntry")))
 
       // Each decision the check found upended goes stale: every live follower
-      // is told (0003), the session whose turn upended it included. The
-      // cursor of the last event, or none.
+      // is told (0003), the session whose turn upended it included, and so is
+      // each enabled workflow that follows the workstream for it. The cursor
+      // of the last event, or none.
       const tellStale = Effect.fnUntraced(function* ({
         id,
         workstreamId,
@@ -1038,21 +1066,17 @@ export class WorkstreamStore extends Context.Service<
         let last: number | undefined
         for (const { decisionId, verdict, reason } of body.stale ?? []) {
           if (verdict !== "upended") continue
-          const cursor = yield* events.notify(
-            decisionTargetKey(decisionId),
-            () => ({
-              type: "decision_stale",
-              workstreamId,
-              decisionId,
-              author,
-              checkId: id,
-              turn: body.checkedTurn,
-              reason
-            }),
-            createdAt,
-            id
-          )
-          if (cursor !== undefined) last = cursor
+          const event = {
+            type: "decision_stale",
+            workstreamId,
+            decisionId,
+            author,
+            checkId: id,
+            turn: body.checkedTurn,
+            reason
+          } as const
+          const told = { sourceEntryId: id, sessions: true }
+          last = (yield* events.notify(event, createdAt, told)) ?? last
         }
         return last
       })
@@ -1154,6 +1178,19 @@ export class WorkstreamStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionEvidence")))
 
+      // The link as it is kept, and its item: read again with the Jira
+      // sites, once for the whole write (evidence-pointers-jira 0013), so
+      // that the item kept, followed and polled is one, or the write is
+      // refused.
+      const recogniseItem = Effect.fnUntraced(function* (given: Link, sites: JiraSitesSet) {
+        const [link] = recogniseLinksAt([given], sites)
+        const item = forgeItemRefOf(given.target, sites)
+        if (link?.forge === undefined || item === undefined || item.kind !== link.kind) {
+          return yield* new ForgeItemNotRecognised({ url: given.target })
+        }
+        return { link, item }
+      })
+
       const writeSessionPointer = (key: IdempotencyKey, input: SessionEntry<PointerEntryInput>) =>
         keyed(
           "WriteSessionPointer",
@@ -1166,15 +1203,8 @@ export class WorkstreamStore extends Context.Service<
             const decoded = yield* Schema.decodeEffect(PointerEntryInput)(
               yield* Schema.encodeEffect(PointerEntryInput)(input.body)
             )
-            // Read again with the Jira sites, once for the whole write
-            // (evidence-pointers-jira 0013): the item kept, followed and
-            // polled is one, or the pointer is refused.
             const sites = yield* jiraSites.current
-            const [link] = recogniseLinksAt([decoded.link], sites)
-            const item = forgeItemRefOf(decoded.link.target, sites)
-            if (link?.forge === undefined || item === undefined || item.kind !== link.kind) {
-              return yield* new ForgeItemNotRecognised({ url: decoded.link.target })
-            }
+            const { link, item } = yield* recogniseItem(decoded.link, sites)
             const body = { ...decoded, link }
             const entry = { ...input, body }
             yield* requireManagerWrite(entry)
@@ -1199,6 +1229,71 @@ export class WorkstreamStore extends Context.Service<
             return { ...written, cursor: Math.max(written.cursor, followed.cursor) }
           })
         ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteSessionPointer")))
+
+      const writeWorkflowPointer = (
+        key: IdempotencyKey,
+        {
+          enablementId,
+          workflowId,
+          version,
+          workstreamId,
+          body
+        }: {
+          readonly enablementId: EnablementId
+          readonly workflowId: WorkflowId
+          readonly version: number
+          readonly workstreamId: WorkstreamId
+          readonly body: WorkflowPointerInput
+        }
+      ) =>
+        keyed(
+          "WriteWorkflowPointer",
+          WrittenEntry,
+          { scope: { enablement: enablementId, managerId: body.run.managerId }, key },
+          Effect.gen(function* () {
+            yield* requireWorkstream(workstreamId)
+            const stored = yield* requireVersion(workflowId, version)
+            if (stored.body.type !== "data") {
+              return yield* Effect.die("A version this Coordinator never writes")
+            }
+            const { name } = stored.body.definition
+            // Through the input's schema, as `writeSessionPointer` does.
+            const { run, action, link } = yield* Schema.decodeEffect(WorkflowPointerInput)(
+              yield* Schema.encodeEffect(WorkflowPointerInput)(body)
+            )
+            const sites = yield* jiraSites.current
+            const recognised = yield* recogniseItem(link, sites)
+            // A comment is made on any of them; a transition only at a Jira
+            // site, and labels and a state are only a forge's (0005).
+            const jira = recognised.item.forge.provider === "jira"
+            if (action.type !== "commented" && (action.type === "transitioned") !== jira) {
+              return yield* new WorkflowActionNotOnItem({
+                action: action.type,
+                url: recognised.item.url
+              })
+            }
+            // Live, disabled or following nothing, it is that Agent Manager's
+            // and of that workflow; saved, so that one seen first here, as one
+            // started by hand is, stays so.
+            const { managerId } = run
+            yield* saveEnablement(yield* requireEnablement({ managerId, enablementId, workflowId }))
+            // It names no decision, and nobody follows its item for it.
+            return yield* appendEntry(
+              {
+                workstreamId,
+                author: { type: "workflow", name },
+                body: {
+                  type: "workflow_pointer",
+                  workflow: { id: workflowId, name, version },
+                  run,
+                  action,
+                  link: recognised.link
+                }
+              },
+              sites
+            ).pipe(Effect.catchTag("InvalidDecisionReference", Effect.die))
+          })
+        ).pipe(Effect.catchTags(storeFailures("WorkstreamStore.WriteWorkflowPointer")))
 
       const attachSession = (
         idempotency: Idempotency,
@@ -1316,6 +1411,7 @@ export class WorkstreamStore extends Context.Service<
         writeSessionCheck,
         writeSessionEvidence,
         writeSessionPointer,
+        writeWorkflowPointer,
         attachSession,
         detachSession,
         createSessionWorkstream,

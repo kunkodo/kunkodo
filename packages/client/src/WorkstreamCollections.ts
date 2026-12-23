@@ -16,9 +16,15 @@ import {
   type PointerBody,
   type SessionId,
   type Subscription,
+  type Workflow,
+  type WorkflowId,
+  type WorkflowPointerBody,
+  type WorkflowRunId,
+  type WorkflowVersion,
   type Workstream,
   type WorkstreamId,
-  deriveDecisionStates
+  deriveDecisionStates,
+  subscriberSession
 } from "@kunkodo/protocol"
 import { Effect, Schema, Stream, type ManagedRuntime } from "effect"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
@@ -30,11 +36,19 @@ export type CoordinatorRuntime = ManagedRuntime.ManagedRuntime<CoordinatorClient
 export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
 export type SubscriptionRow = Subscription & { readonly cursor: number }
-export type EventRow = EventRecord & { readonly cursor: number }
+/** A session's event. An enabled workflow's has a change of its own. */
+export type EventRow = EventRecord & { readonly sessionId: SessionId; readonly cursor: number }
 export type DecisionEventRow = EventRow & { readonly event: DecisionEvent }
 export type StaleEventRow = EventRow & { readonly event: DecisionStale }
 export type ForgeItemRow = ForgeItemMetadata & { readonly cursor: number }
 export type PointerRow = EntryRow & { readonly body: PointerBody }
+
+/** A version as its change logged it: with the workflow as it was then. */
+export type WorkflowVersionRow = WorkflowVersion & {
+  readonly workflow: Workflow
+  readonly cursor: number
+}
+export type WorkflowPointerRow = EntryRow & { readonly body: WorkflowPointerBody }
 
 export type DecisionEvidence = Pick<
   EvidenceBody,
@@ -57,6 +71,37 @@ export function evidenceSessionTarget(
 ) {
   const { id: sessionId, turn } = evidence.turn
   return hasSession(sessionId) ? { sessionId, turn } : undefined
+}
+
+export const workflowVersionKey = (workflowId: WorkflowId, version: number) =>
+  `${workflowId}:${version}`
+
+/** A workflow as it is now, and every version of it, the newest first. */
+export interface LibraryWorkflow {
+  readonly workflow: Workflow
+  readonly versions: readonly WorkflowVersionRow[]
+}
+
+/**
+ * The library, by name. A workflow is what its latest version's change says, so
+ * its name and its versions are always of one reading.
+ */
+export function workflowLibrary(rows: Iterable<WorkflowVersionRow>): readonly LibraryWorkflow[] {
+  const versions = Map.groupBy(rows, (row) => row.workflowId)
+  return Array.from(versions.values(), (found) => {
+    const newestFirst = found.toSorted((left, right) => right.version - left.version)
+    return { workflow: newestFirst[0]!.workflow, versions: newestFirst }
+  }).toSorted((left, right) => left.workflow.name.localeCompare(right.workflow.name))
+}
+
+/** The outside writes a run made, in the order they were recorded. */
+export function runPointers(runId: WorkflowRunId, rows: Iterable<EntryRow>) {
+  return Array.from(rows)
+    .filter(
+      (entry): entry is WorkflowPointerRow =>
+        entry.body.type === "workflow_pointer" && entry.body.run.runId === runId
+    )
+    .toSorted((left, right) => left.cursor - right.cursor)
 }
 
 const isPointer = (entry: EntryRow): entry is PointerRow => entry.body.type === "pointer"
@@ -260,7 +305,11 @@ export function workstreamCollections(
   const events = projection<EventRow>(
     "events",
     (row) => row.id,
-    (change, cursor) => (change.type === "event" ? { ...change.record, cursor } : undefined)
+    (change, cursor) => {
+      if (change.type !== "event") return undefined
+      const sessionId = subscriberSession(change.record.subscriber)
+      return sessionId === undefined ? undefined : { ...change.record, sessionId, cursor }
+    }
   )
   const forgeItems = projection<ForgeItemRow>(
     "forge-items",
@@ -268,7 +317,26 @@ export function workstreamCollections(
     (change, cursor) => (change.type === "forge_item" ? { ...change.metadata, cursor } : undefined)
   )
 
-  return { workstreams, entries, attachments, subscriptions, events, forgeItems }
+  // Versions never change, and each change has the workflow as it is with it:
+  // one projection holds the whole library.
+  const workflowVersions = projection<WorkflowVersionRow>(
+    "workflow-versions",
+    (row) => workflowVersionKey(row.workflowId, row.version),
+    (change, cursor) =>
+      change.type === "workflow_version"
+        ? { ...change.version, workflow: change.workflow, cursor }
+        : undefined
+  )
+
+  return {
+    workstreams,
+    entries,
+    attachments,
+    subscriptions,
+    events,
+    forgeItems,
+    workflowVersions
+  }
 }
 
 /** Read from an iterable of reactive query results or from the committed collection. */

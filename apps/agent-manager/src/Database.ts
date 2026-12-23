@@ -1,3 +1,4 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { SqliteMigrator } from "@effect/sql-sqlite-node"
 import { ensurePrivateDirectory } from "@kunkodo/data-directory"
 import { exclusiveSqlite } from "@kunkodo/local-server"
@@ -17,5 +18,6 @@ const SqliteLive = Layer.unwrap(
 
 /** The database, with every migration applied before anything uses it. */
 export const DatabaseLive = SqliteMigrator.layer({ loader: migrations }).pipe(
-  Layer.provideMerge(SqliteLive)
+  Layer.provideMerge(SqliteLive),
+  Layer.merge(WorkflowSignals.layer)
 )

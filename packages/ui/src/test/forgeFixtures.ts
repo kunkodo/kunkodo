@@ -152,7 +152,7 @@ export const sessionSubscriptions: ReadonlyArray<Subscription> = [
 export const undeliveredEvents: ReadonlyArray<EventRecord> = [
   {
     id: eventId(1),
-    sessionId: sessionId(1),
+    subscriber: { type: "session", sessionId: sessionId(1) },
     subscriptionId: subscriptionId(2),
     event: merged as EventRecord["event"],
     createdAt: now - 500_000,
@@ -160,7 +160,7 @@ export const undeliveredEvents: ReadonlyArray<EventRecord> = [
   },
   {
     id: eventId(2),
-    sessionId: sessionId(1),
+    subscriber: { type: "session", sessionId: sessionId(1) },
     subscriptionId: subscriptionId(1),
     event: {
       type: "decision_disputed",

@@ -104,8 +104,23 @@ const listed = new Set<SessionUpdate["sessionUpdate"]>([
 export const nextRevision = (sql: SqlClient.SqlClient) =>
   sql`(SELECT COALESCE(MAX(revision), 0) + 1 FROM sessions)`
 
+/**
+ * Of the prompt `p`: that it waits to be sent. One of a workflow's run whose
+ * cancellation is recorded does not, whatever becomes of the Agent Manager
+ * before the prompt is dropped (workflows 0011).
+ */
+export const promptWaits = (sql: SqlClient.SqlClient) => sql`
+  p.dispatched_at IS NULL AND p.dropped_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM session_updates asked JOIN workflow_runs run
+      ON run.id = CASE WHEN json_valid(asked.update_json)
+        THEN json_extract(asked.update_json, '$.origin.step.runId') END
+    WHERE asked.session_id = p.session_id AND asked.cursor = p.cursor AND run.cancelling = 1
+  )
+`
+
 /** Statements on the update log. Each runs in the calling store's transaction. */
-export const makeSessionLog = (sql: SqlClient.SqlClient) => {
+export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effect.void) => {
   // One statement reads the last cursor and inserts the next, and it
   // inserts nothing when the session does not exist.
   const insertNext = SqlSchema.findOneOption({
@@ -149,6 +164,53 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
       sql`UPDATE sessions SET revision = ${nextRevision(sql)} WHERE id = ${sessionId}`
   })
 
+  // Pin the enabled definition in the same commit as the turn's end. A
+  // restart between this commit and the engine submission leaves a pending run.
+  const startsFromDecisions = SqlSchema.findAll({
+    Request: Schema.Struct({ sessionId: SessionId, at: Timestamp }),
+    Result: Schema.Struct({ value: Schema.String }),
+    execute: ({ sessionId, at }) => sql`
+      WITH current_turn(turn) AS (
+        SELECT COUNT(*) FROM prompts WHERE session_id = ${sessionId} AND dispatched_at IS NOT NULL
+      ),
+      matching AS (
+        SELECT 'turn:' || e.id || ':' || ${sessionId} || ':' || t.turn AS id,
+               e.id AS enablement, e.value, e.definition, t.turn
+        FROM workflow_enablements e, current_turn t
+        WHERE json_extract(e.value, '$.enabled') = 1 AND t.turn > 0
+          AND json_extract(e.definition, '$.trigger.type') = 'decisions_written'
+          AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = ${sessionId} AND s.workflow_origin IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM checker_runs c WHERE c.session_id = ${sessionId})
+          AND EXISTS (
+            SELECT 1 FROM workflow_decisions d WHERE d.session_id = ${sessionId}
+              AND d.turn = t.turn AND d.workstream_id = json_extract(e.value, '$.workstreamId')
+          )
+      )
+      INSERT INTO workflow_runs (id, value, definition)
+      SELECT m.id, json_object(
+        'runId', m.id, 'enablementId', m.enablement, 'workflowId', json_extract(m.value, '$.workflowId'),
+        'workflowName', json_extract(m.value, '$.workflowName'), 'version', json_extract(m.value, '$.version'),
+        'projectId', json_extract(m.value, '$.projectId'), 'workstreamId', json_extract(m.value, '$.workstreamId'),
+        'trigger', json_object(
+          'type', 'decisions_written', 'sessionId', ${sessionId}, 'turn', m.turn,
+          'decisions', json((SELECT json_group_array(decision_id) FROM (
+            SELECT decision_id FROM workflow_decisions d WHERE d.session_id = ${sessionId}
+              AND d.turn = m.turn AND d.workstream_id = json_extract(m.value, '$.workstreamId')
+            ORDER BY decision_id LIMIT 100
+          )))
+        ),
+        'state', 'starting', 'currentStep', NULL, 'createdAt', ${at}, 'endedAt', NULL, 'reason', NULL
+      ), m.definition FROM matching m WHERE true
+      ON CONFLICT DO NOTHING RETURNING value
+    `
+  })
+  const logDecisionRun = SqlSchema.void({
+    Request: Schema.String,
+    execute: (run) => sql`
+      INSERT INTO workflow_run_updates (change) VALUES (json_object('type', 'run', 'run', json(${run})))
+    `
+  })
+
   /**
    * Gives the update the session's next cursor. A `state_update` also sets the
    * session's state, from the row as stored: the caller's object may have
@@ -165,6 +227,12 @@ export const makeSessionLog = (sql: SqlClient.SqlClient) => {
     const stored = row.value.update
     if (stored.sessionUpdate === "state_update") {
       yield* setSessionState({ sessionId, state: stored.state, at: timestamp })
+      if (stored.state === "idle" && stored.stopReason !== undefined) {
+        const runs = yield* startsFromDecisions({ sessionId, at: timestamp })
+        for (const { value } of runs) yield* logDecisionRun(value)
+        // The worker's connection cannot read until this transaction releases it.
+        if (runs.length > 0) yield* workflowChanged
+      }
     }
     if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
     return row.value

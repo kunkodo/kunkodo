@@ -15,9 +15,11 @@ import {
   maxTestCommandLength,
   maxTextLength,
   maxToolCallIdLength,
+  maxWorkflowDefinitionLength,
   ProjectId,
   SessionId,
   ToolCallId,
+  WorkflowId,
   type Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
@@ -116,6 +118,35 @@ const largestCheck = managerEntry({
   undeclared: worst(maxTextLength)
 })
 
+// A definition is bounded by its length as JSON, where each character takes
+// at most three bytes.
+const workflowId = WorkflowId.make("01a27717-87aa-7000-8000-000000000001")
+const largestWorkflow = {
+  type: "workflow_version",
+  workflow: {
+    id: workflowId,
+    name: worst(100),
+    latestVersion: most,
+    createdAt: most,
+    updatedAt: most
+  },
+  version: {
+    workflowId,
+    version: most,
+    author: { type: "agent", name: worst(200) },
+    session: { ...session, unvouchedEvent: true },
+    createdAt: most,
+    body: {
+      type: "data",
+      definition: {
+        name: "中".repeat(maxWorkflowDefinitionLength),
+        trigger: { type: "manual" },
+        steps: []
+      }
+    }
+  }
+} as const
+
 let keys = 0
 const key = () => ({ scope: { client: true }, key: `log-${++keys}` }) as const
 
@@ -183,7 +214,8 @@ for (const [name, client] of dialects) {
           },
           { type: "entry", entry: largestEvidence },
           { type: "entry", entry: largestPointer },
-          { type: "entry", entry: largestCheck }
+          { type: "entry", entry: largestCheck },
+          largestWorkflow
         ] as const
         for (const change of changes) {
           const encoded = yield* Schema.encodeEffect(ChangeEnvelope)({

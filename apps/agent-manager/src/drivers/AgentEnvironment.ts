@@ -43,8 +43,9 @@ const nestedSession = [
 // settings name this Agent Manager's data, port and agents, and its
 // Coordinator: passed on, a Kunkodo that an agent starts, such as one it is
 // working on, would use them, and its development defaults would not keep it
-// off this one's data. The Coordinator's own settings, such as where it reads
-// a forge (events-integrations 0016), go too, should they have reached it.
+// off this one's data. Where the forges are for tests (events-integrations
+// 0016), which workflows write by, goes too, and so do the Coordinator's own
+// settings, should they have reached it.
 export const launchSettings = [
   "ELECTRON_RUN_AS_NODE",
   "KUNKODO_DATA_DIR",
@@ -69,5 +70,6 @@ export const launchSettings = [
 export function agentEnvironment(inherited: NodeJS.ProcessEnv = process.env) {
   const env = { ...inherited }
   for (const name of [...nestedSession, ...launchSettings]) delete env[name]
+  for (const name of Object.keys(env)) if (name.startsWith("KUNKODO_FORGE_")) delete env[name]
   return env
 }

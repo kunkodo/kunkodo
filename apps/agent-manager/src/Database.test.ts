@@ -64,7 +64,8 @@ const everyMigration = [
   { migration_id: 13, name: "coordinator_closures" },
   { migration_id: 14, name: "turn_evidence" },
   { migration_id: 15, name: "stale" },
-  { migration_id: 16, name: "pointer_pending" }
+  { migration_id: 16, name: "pointer_pending" },
+  { migration_id: 17, name: "workflows" }
 ]
 
 describe("Agent Manager database", () => {
@@ -100,7 +101,17 @@ describe("Agent Manager database", () => {
         "session_updates",
         "sessions",
         "stale_touches",
-        "store_identity"
+        "store_identity",
+        "workflow_decisions",
+        "workflow_enablements",
+        "workflow_event_cursor",
+        "workflow_outside_writes",
+        "workflow_run_updates",
+        "workflow_runs",
+        "workflow_state_writes",
+        "workflow_steps",
+        "workflow_write_hosts",
+        "workflow_write_targets"
       ])
     }).pipe(Effect.provide(TestLive))
   )

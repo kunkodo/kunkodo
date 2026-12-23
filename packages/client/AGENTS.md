@@ -90,12 +90,12 @@ backoff), so the package runs in browsers, Electron and Node alike.
   patch can change a finished row. Always test replay as well as live use. Keep
   the checkpoint with the finished entries it describes.
 - **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
-  event and forge item collections over the Coordinator's change feed. Pending
-  writes stay separate from the collections and confirm against their committed
-  rows and cursors. Check payloads with the Coordinator RPC schemas before
-  dispatch. Retry a lost reply only with the same input and idempotency key. A
-  live attachment feed without a row can leave the start unconfirmed while
-  permitting an explicit attachment.
+  event, forge item and workflow version collections over the Coordinator's
+  change feed. Pending writes stay separate from the collections and confirm
+  against their committed rows and cursors. Check payloads with the Coordinator
+  RPC schemas before dispatch. Retry a lost reply only with the same input and
+  idempotency key. A live attachment feed without a row can leave the start
+  unconfirmed while permitting an explicit attachment.
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
   keyed to the action, including the submitted `tellAgent` choice. Read delivery
   from events with the matching source entry id. Read a checker's stale
@@ -109,6 +109,23 @@ backoff), so the package runs in browsers, Electron and Node alike.
   derives checked intervals and session requests from the existing feeds.
   **CheckerSettingsClient.ts** saves changed fields in order and keeps the last
   confirmed settings visible.
+- **Workflows** (`client.workflows`, workflows 0019 and 0020).
+  **WorkflowCollections.ts** folds the Agent Manager's workflow feed into the
+  enablements and the runs, each run with its steps in one row. It resumes from
+  its position. On `reset` the attempt ends, so that nothing of it is kept, and
+  the next one reads every page, follows from the first page's position and
+  gives out the rows once caught up. Read whether a run or a step is under way
+  with `isUnderWay`, never from its state. `offeredVersion` needs both feeds'
+  status: don't offer a version without it. The library is the Coordinator's
+  `workflowVersions` (`workflowLibrary`). **WorkflowActions.ts** keeps the
+  latest action per slot. A `WorkflowRequestError` fails one, before the feed is
+  asked; anything else after it was sent leaves it unconfirmed, for the feed or
+  a retry with the same key to settle. One bound covers the reply and the feed,
+  and an action whose feed is not live is uncertain at once. Raise `projection`
+  when what a row folds to changes.
+- **HostTokens.ts** holds the rules for tokens, for the Coordinator's
+  (`IntegrationsClient.ts`) and this Agent Manager's write tokens
+  (`client.writeTokens`) alike. Never keep a token outside its call.
 - **Tests:** a real WebSocket round trip against an in-process
   `NodeHttpServer.layerTest` server, under `it.live`. What a connection asks,
   offers and proves, and when it tries again, with the fake listener and the

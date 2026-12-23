@@ -3,6 +3,7 @@ import { dataDirectory, readClientToken } from "@kunkodo/data-directory"
 import {
   type EventEnvelope,
   type FirstPrompt,
+  type ManagerId,
   type StoreError,
   ManagerCoordinatorRpcs,
   type SessionId,
@@ -69,7 +70,8 @@ export class CoordinatorConnection extends Context.Service<
     /** Holds one connection for the stream. Its reader owns reconnection. */
     events(
       afterCursor: number,
-      connected: (client: ManagerClient) => Effect.Effect<void, StoreError>
+      connected: (client: ManagerClient) => Effect.Effect<void, StoreError>,
+      managerId?: ManagerId
     ): Stream.Stream<
       EventEnvelope,
       CoordinatorConnectionError | RpcClientError.RpcClientError | StoreError
@@ -212,7 +214,7 @@ export class CoordinatorConnection extends Context.Service<
       return CoordinatorConnection.of({
         start: (...args) => Effect.provide(start(...args), context),
         manager: (use) => Effect.provide(manager(use), context),
-        events: (afterCursor, connected) =>
+        events: (afterCursor, connected, managerId) =>
           Stream.unwrap(
             Effect.gen(function* () {
               const client = yield* dial
@@ -223,7 +225,10 @@ export class CoordinatorConnection extends Context.Service<
                 })
               )
               yield* connected(client)
-              return client.Events({ afterCursor })
+              return client.Events({
+                afterCursor,
+                ...(managerId === undefined ? {} : { managerId })
+              })
             }).pipe(Effect.provide(context))
           )
       })

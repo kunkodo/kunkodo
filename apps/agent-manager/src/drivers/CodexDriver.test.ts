@@ -36,7 +36,9 @@ const sharedKunkodoConfig = {
 }
 const kunkodoConfig = {
   ...sharedKunkodoConfig,
-  "mcp_servers.kunkodo.tools.list_subscriptions.approval_mode": "approve"
+  "mcp_servers.kunkodo.tools.list_subscriptions.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.get_workflow.approval_mode": "approve",
+  "mcp_servers.kunkodo.tools.list_workflows.approval_mode": "approve"
 }
 const resume = { ...openOptions, nativeSessionId: thread }
 

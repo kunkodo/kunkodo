@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { assertEncodeRejected, assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { ProjectId, SessionId, WorkstreamId } from "./Ids.ts"
+import { ProjectId, SessionId, WorkflowRunId, WorkstreamId } from "./Ids.ts"
 import { AgentDefaults, AgentOptions, Project, Session } from "./Session.ts"
 
 const project: Project = {
@@ -65,6 +65,19 @@ describe("Projects and sessions", () => {
     })
   )
 
+  it.effect("links a workflow session to a run step and remains readable by older clients", () =>
+    Effect.gen(function* () {
+      const workflow = { runId: WorkflowRunId.make("run:1"), stepId: "agent", iteration: 2 }
+      yield* assertRoundTrip(Session, { ...session, workflow })
+      const { workflow: _workflow, ...olderFields } = Session.fields
+      const read = yield* Schema.decodeUnknownEffect(Schema.Struct(olderFields))({
+        ...session,
+        workflow
+      })
+      assert.deepStrictEqual(read, session)
+    })
+  )
+
   it.effect("rejects a name that UTF-8 cannot hold, and keeps one that it can", () =>
     Effect.gen(function* () {
       yield* assertRejected(Project, { ...project, name: "work\uD800" })
@@ -103,7 +116,8 @@ describe("Projects and sessions", () => {
       "projectId",
       "state",
       "title",
-      "updatedAt"
+      "updatedAt",
+      "workflow"
     ])
   })
 

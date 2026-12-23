@@ -1,8 +1,9 @@
-import { Change, Entry, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
+import { canonicalItemUrl } from "@kunkodo/protocol"
+import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
-import { linkedItemUrls } from "./EventRows.ts"
+import { linkedItemUrls, ownItemsOf, ownLinks, workstreamItemsOf } from "./EventRows.ts"
 
 /**
  * The Coordinator's migrations. One set serves both of its dialects, SQLite
@@ -312,8 +313,201 @@ export const migrationSteps = {
       )
     `
     yield* keepEarlierLinks
+  }),
+
+  // The library of workflows, and enabled workflows as subscribers (workflows
+  // 0002, 0004, 0008, 0009).
+  "0006_workflows": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // `name` is the latest version's, and `name_key` what no two workflows
+    // share (`nameKey`).
+    yield* sql`
+      CREATE TABLE workflows (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL UNIQUE,
+        latest_version INTEGER NOT NULL,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      )
+    `
+    // Never updated or deleted, as entries are not.
+    yield* sql`
+      CREATE TABLE workflow_versions (
+        workflow_id TEXT NOT NULL REFERENCES workflows (id),
+        version INTEGER NOT NULL CHECK (version > 0),
+        version_json TEXT NOT NULL,
+        cursor INTEGER NOT NULL UNIQUE REFERENCES changes (cursor),
+        PRIMARY KEY (workflow_id, version)
+      )
+    `
+    yield* sql.onDialectOrElse({
+      pg: () =>
+        Effect.gen(function* () {
+          yield* sql`
+            CREATE TRIGGER workflow_versions_immutable BEFORE UPDATE OR DELETE ON workflow_versions
+            FOR EACH ROW EXECUTE FUNCTION refuse_change()
+          `
+          yield* sql`
+            CREATE TRIGGER workflow_versions_no_truncate BEFORE TRUNCATE ON workflow_versions
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()
+          `
+        }),
+      orElse: () =>
+        Effect.gen(function* () {
+          yield* sql`
+            CREATE TRIGGER workflow_versions_no_update BEFORE UPDATE ON workflow_versions
+            BEGIN SELECT RAISE(ABORT, 'workflow_versions rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER workflow_versions_no_delete BEFORE DELETE ON workflow_versions
+            BEGIN SELECT RAISE(ABORT, 'workflow_versions rows are never changed'); END
+          `
+          yield* sql`
+            CREATE TRIGGER workflow_versions_no_replace BEFORE INSERT ON workflow_versions
+            WHEN EXISTS (
+              SELECT 1 FROM workflow_versions
+              WHERE (workflow_id = NEW.workflow_id AND version = NEW.version)
+                OR cursor = NEW.cursor OR rowid = NEW.rowid
+            )
+            BEGIN SELECT RAISE(ABORT, 'workflow_versions rows are never changed'); END
+          `
+        })
+    })
+    // What is kept of each enablement for good, a disabled one included
+    // (`Enablement`): `revision` counts the changes of what it follows, so
+    // that one that comes late is refused, and `kinds_json` says since when it
+    // follows each kind.
+    yield* sql`
+      CREATE TABLE workflow_enablements (
+        enablement_id TEXT PRIMARY KEY NOT NULL,
+        manager_id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        revision BIGINT NOT NULL,
+        kinds_json TEXT NOT NULL,
+        disabled_at BIGINT
+      )
+    `
+    // An event is for a subscriber, `session:<id>` or `workflow:<enablement
+    // id>`, and no longer only for a session. SQLite cannot drop a column's
+    // NOT NULL, so the table is made anew, on both dialects alike. The
+    // records keep their JSON: one that names only its session reads as that
+    // session's (`EventRecord`).
+    yield* sql`
+      CREATE TABLE subscriber_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        subscriber_key TEXT NOT NULL,
+        subscription_id TEXT REFERENCES subscriptions (id),
+        delivery TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        created_cursor INTEGER NOT NULL UNIQUE REFERENCES changes (cursor),
+        cursor INTEGER NOT NULL REFERENCES changes (cursor)
+      )
+    `
+    yield* sql`
+      INSERT INTO subscriber_events
+        (id, subscriber_key, subscription_id, delivery, record_json, created_cursor, cursor)
+      SELECT id, 'session:' || session_id, subscription_id, delivery, record_json,
+             created_cursor, cursor
+      FROM events
+    `
+    yield* sql`DROP TABLE events`
+    yield* sql`ALTER TABLE subscriber_events RENAME TO events`
+    yield* sql`CREATE INDEX events_subscriber ON events (subscriber_key, created_cursor)`
+    // What links each forge item in a workstream now, for the workflows that
+    // follow it: the workstream itself, a pointer to what a session opened, or
+    // a decision that is not superseded, by the entry's id. `url` is the
+    // item's canonical address, whatever address links it.
+    yield* sql`
+      CREATE TABLE workstream_links (
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        source TEXT NOT NULL,
+        url TEXT NOT NULL,
+        PRIMARY KEY (workstream_id, source, url)
+      )
+    `
+    yield* sql`CREATE INDEX workstream_links_url ON workstream_links (url, workstream_id)`
+    // Each such item once, and since when it is linked with no break.
+    yield* sql`
+      CREATE TABLE workstream_items (
+        workstream_id TEXT NOT NULL REFERENCES workstreams (id),
+        url TEXT NOT NULL,
+        linked_since BIGINT NOT NULL,
+        PRIMARY KEY (workstream_id, url)
+      )
+    `
+    yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
+    yield* keepLinkedNow
   })
 }
+
+/**
+ * What is linked in each workstream as the migration runs, but for links and
+ * pointers that cannot be read. Since now: no workflow was enabled before, so
+ * since when before that changes nothing.
+ */
+const keepLinkedNow = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const now = yield* Clock.currentTimeMillis
+  const keep = Effect.fnUntraced(function* (
+    workstreamId: string,
+    source: string,
+    items: ReadonlyArray<string>
+  ) {
+    for (const url of items) {
+      yield* sql`
+        INSERT INTO workstream_links (workstream_id, source, url)
+        VALUES (${workstreamId}, ${source}, ${url})
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
+      `
+      yield* sql`
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        VALUES (${workstreamId}, ${url}, ${now})
+        ON CONFLICT (workstream_id, url) DO NOTHING
+      `
+    }
+  })
+  const rows = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ id: Schema.String, json: Schema.String }),
+    execute: () => sql`SELECT id, links_json AS json FROM workstreams ORDER BY id`
+  })(undefined)
+  const readLinks = Schema.decodeUnknownOption(Schema.fromJsonString(Links))
+  for (const { id, json } of rows) {
+    const links = readLinks(json)
+    if (Option.isSome(links)) yield* keep(id, ownLinks, ownItemsOf(links.value))
+  }
+  const decided = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ id: Schema.String, workstreamId: Schema.String, url: Schema.String }),
+    execute: () =>
+      sql`
+        SELECT entries.id, entries.workstream_id AS "workstreamId", items.url
+        FROM linked_items AS items
+        JOIN entries ON entries.id = items.entry_id
+        WHERE entries.kind = 'decision'
+          AND NOT EXISTS (
+            SELECT 1 FROM superseded_decisions AS superseded
+            WHERE superseded.decision_id = items.entry_id
+          )
+      `
+  })(undefined)
+  for (const { id, workstreamId, url } of decided) {
+    yield* keep(workstreamId, id, [canonicalItemUrl(url)])
+  }
+  const pointers = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ json: Schema.String }),
+    execute: () => sql`SELECT entry_json AS json FROM entries WHERE kind = 'pointer'`
+  })(undefined)
+  const readEntry = Schema.decodeUnknownOption(Schema.fromJsonString(Entry))
+  for (const { json } of pointers) {
+    const entry = readEntry(json)
+    if (Option.isNone(entry)) continue
+    const { id, workstreamId, body } = entry.value
+    yield* keep(workstreamId, id, workstreamItemsOf(body))
+  }
+})
 
 /**
  * What the decisions before linked items linked and superseded, as a write

@@ -11,6 +11,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 import { _electron, type ElectronApplication, type Page } from "playwright"
+import { offline } from "../../../agent-manager/e2e/support/Environment.ts"
 import { processesIn } from "../../../agent-manager/e2e/support/Processes.ts"
 
 const main = fileURLToPath(new URL("../../out/main/index.js", import.meta.url))
@@ -76,6 +77,7 @@ export const environmentOf = (place: Place): Record<string, string> => {
   }
   return {
     ...kept,
+    ...offline,
     HOME: place.home,
     KUNKODO_DATA_DIR: place.dataRoot,
     KUNKODO_AGENT_MANAGER_PORT: String(place.port),

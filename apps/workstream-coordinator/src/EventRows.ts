@@ -1,6 +1,11 @@
 import {
+  type AgentEventKind,
   type Author,
   ChangeCursor,
+  type DecisionEvent,
+  type DecisionStale,
+  type EnablementId,
+  type Entry,
   type EntryBody,
   type EntryId,
   type EventDelivery,
@@ -8,14 +13,19 @@ import {
   ForgeItemMetadata,
   InvalidDecisionReference,
   type KnownAgentEvent,
+  type Link,
   type SessionId,
+  type Subscriber,
   Subscription,
   type SubscriptionId,
   type SubscriptionTarget,
+  type WorkflowSubscriptionEndReason,
   type EventId,
+  anyJiraSite,
   forgeItemRefOf,
-  type JiraSites,
-  type WorkstreamId
+  canonicalItemUrl,
+  noJiraSites,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
 import { type SqlClient, SqlSchema } from "effect/sql"
@@ -23,43 +33,101 @@ import type { makeAppendChange } from "./ChangeLog.ts"
 import type { IdGenerator } from "./IdGenerator.ts"
 
 /** A target this version knows: the only ones it ever writes. */
-export type KnownTarget = Extract<SubscriptionTarget, { readonly type: "decision" | "forge_item" }>
+export type KnownTarget = Exclude<SubscriptionTarget, { readonly type: "unknown" }>
+/** A subscriber this version knows. */
+export type KnownSubscriber = Exclude<Subscriber, { readonly type: "unknown" }>
 
-export const subscriberKey = (sessionId: SessionId) => `session:${sessionId}`
+const sessionKey = (sessionId: SessionId) => `session:${sessionId}`
+// An enabled workflow is one subscriber, whatever its version.
+const enablementKey = (enablementId: EnablementId) => `workflow:${enablementId}`
 
-export const decisionTargetKey = (decisionId: EntryId) => `decision:${decisionId}`
+const subscriberKey = (subscriber: KnownSubscriber) =>
+  subscriber.type === "session"
+    ? sessionKey(subscriber.sessionId)
+    : enablementKey(subscriber.enablementId)
+
+const decisionTargetKey = (decisionId: EntryId) => `decision:${decisionId}`
 // A forge item is followed from a workstream: following it from another one
 // is another subscription, whose events name that workstream.
 const forgeTargetKey = (workstreamId: WorkstreamId, url: string) =>
   `forge_item:${workstreamId}:${url}`
 
-export const targetKey = (target: KnownTarget) =>
-  target.type === "decision"
-    ? decisionTargetKey(target.decisionId)
-    : forgeTargetKey(target.workstreamId, target.item.url)
+const workstreamTargetPrefix = "workstream:"
+const workstreamTargetKey = (workstreamId: WorkstreamId) =>
+  `${workstreamTargetPrefix}${workstreamId}`
+
+const targetKey = (target: KnownTarget) => {
+  switch (target.type) {
+    case "decision":
+      return decisionTargetKey(target.decisionId)
+    case "forge_item":
+      return forgeTargetKey(target.workstreamId, target.item.url)
+    case "workstream":
+      return workstreamTargetKey(target.workstreamId)
+  }
+}
+
+/**
+ * The address of the item a stored link names. Its provider was settled when
+ * it was written, with the Jira sites known then, and one address can name a
+ * Jira's issue or a Gitea's: it is read as that provider's, whatever sites are
+ * known now.
+ */
+const itemUrlOf = ({ target, forge }: Link): string | undefined => {
+  if (forge === undefined) return undefined
+  const item = forgeItemRefOf(target, forge.provider === "jira" ? anyJiraSite : noJiraSites)
+  return item?.forge.provider === forge.provider ? item.url : undefined
+}
+
+/** The addresses of the links that the Coordinator recognised as forge items, each once. */
+export const itemUrlsOf = (links: ReadonlyArray<Link>): ReadonlyArray<string> => [
+  ...new Set(links.flatMap((link) => itemUrlOf(link) ?? []))
+]
 
 /**
  * The addresses of the forge items an entry links, which are polled while it
  * stands: a decision's links that the Coordinator recognised as forge items,
- * and a pointer's link (events-integrations 0010, evidence-pointers-jira
- * 0004). Each once. `sites` are the Jira sites the Coordinator knows at the
- * write; the migration that filled these in for earlier entries knew none.
+ * and a session's or a workflow run's pointer's link (events-integrations
+ * 0010, evidence-pointers-jira 0004, workflows 0010). Each once.
  */
-export const linkedItemUrls = (body: EntryBody, sites?: JiraSites): ReadonlyArray<string> => {
-  const links = body.type === "decision" ? body.links : body.type === "pointer" ? [body.link] : []
-  const urls = new Set<string>()
-  for (const link of links) {
-    // Only a link the Coordinator recognised as a forge item.
-    if (link.forge === undefined) continue
-    const item = forgeItemRefOf(link.target, sites)
-    if (item !== undefined) urls.add(item.url)
+export const linkedItemUrls = (body: EntryBody): ReadonlyArray<string> => {
+  switch (body.type) {
+    case "decision":
+      return itemUrlsOf(body.links)
+    case "pointer":
+    case "workflow_pointer":
+      return itemUrlsOf([body.link])
+    default:
+      return []
   }
-  return [...urls]
 }
 
-/** The session a subscription tells, when its subscriber is one. */
-export const subscribedSession = (subscription: Subscription): SessionId | undefined =>
-  subscription.subscriber.type === "session" ? subscription.subscriber.sessionId : undefined
+const commitPath = /^(.*\/commit\/)([0-9a-f]+)$/
+
+/** The commit's address by the sha its provider returned, or none for another item. */
+const commitAt = (url: string, sha: string | undefined): string | undefined => {
+  const commit = commitPath.exec(url)?.[1]
+  return commit === undefined || sha === undefined ? undefined : `${commit}${sha}`
+}
+
+const openingActions = new Set(["pull_request_opened", "issue_opened"])
+
+/**
+ * The items an entry links in its workstream, for the workflows that follow
+ * it: a decision's, and what a pointer says a session of the workstream
+ * opened, its own work (workflows 0009). Not what it commented on, pushed or
+ * merged.
+ */
+export const workstreamItemsOf = (body: EntryBody): ReadonlyArray<string> =>
+  body.type === "decision" || (body.type === "pointer" && openingActions.has(body.action))
+    ? linkedItemUrls(body).map(canonicalItemUrl)
+    : []
+
+/** The items a workstream links itself. */
+export const ownItemsOf = (links: ReadonlyArray<Link>) => itemUrlsOf(links).map(canonicalItemUrl)
+
+/** The source of the links a workstream has itself; an entry's is its id. */
+export const ownLinks = "workstream"
 
 const StoredSubscription = Schema.fromJsonString(Subscription)
 const StoredRecord = Schema.fromJsonString(EventRecord)
@@ -176,6 +244,18 @@ export const makeEventRows = (
       `
   })
 
+  // Of enabled workflows, the only ones that follow a workstream.
+  const findLiveOfWorkstreams = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: SubscriptionRow,
+    execute: () =>
+      sql`
+        SELECT ${subscriptionColumns(sql)} FROM subscriptions
+        WHERE target_key LIKE ${`${workstreamTargetPrefix}%`} AND ended_at IS NULL
+        ORDER BY cursor
+      `
+  })
+
   const findSubscription = SqlSchema.findOneOption({
     Request: Schema.String,
     Result: SubscriptionRow,
@@ -202,7 +282,7 @@ export const makeEventRows = (
   const updateSubscription = SqlSchema.void({
     Request: Schema.Struct({
       id: Schema.String,
-      endedAt: Schema.Int,
+      endedAt: Schema.NullOr(Schema.Int),
       subscription: StoredSubscription,
       cursor: ChangeCursor
     }),
@@ -223,16 +303,16 @@ export const makeEventRows = (
   const insertEvent = SqlSchema.void({
     Request: Schema.Struct({
       id: Schema.String,
-      sessionId: Schema.String,
+      subscriber: Schema.String,
       subscriptionId: Schema.NullOr(Schema.String),
       record: StoredRecord,
       cursor: ChangeCursor
     }),
-    execute: ({ id, sessionId, subscriptionId, record, cursor }) =>
+    execute: ({ id, subscriber, subscriptionId, record, cursor }) =>
       sql`
         INSERT INTO events
-          (id, session_id, subscription_id, delivery, record_json, created_cursor, cursor)
-        VALUES (${id}, ${sessionId}, ${subscriptionId}, 'pending', ${record}, ${cursor}, ${cursor})
+          (id, subscriber_key, subscription_id, delivery, record_json, created_cursor, cursor)
+        VALUES (${id}, ${subscriber}, ${subscriptionId}, 'pending', ${record}, ${cursor}, ${cursor})
       `
   })
 
@@ -303,6 +383,114 @@ export const makeEventRows = (
       `
   })
 
+  // The workstreams an item is linked in now, each since when with no break.
+  const findLinkingWorkstreams = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ workstreamId: WorkstreamId, since: Schema.Int }),
+    execute: (url) =>
+      sql`
+        SELECT workstream_id AS "workstreamId", linked_since AS since
+        FROM workstream_items WHERE url = ${url} ORDER BY workstream_id
+      `
+  })
+
+  const findWorkstreamItems = SqlSchema.findAll({
+    Request: Schema.NonEmptyArray(Schema.String),
+    Result: Schema.Struct({ url: Schema.String }),
+    execute: (workstreamIds) =>
+      sql`SELECT DISTINCT url FROM workstream_items WHERE workstream_id IN ${sql.in(workstreamIds)}`
+  })
+
+  const insertWorkstreamItem = SqlSchema.void({
+    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String, at: Schema.Int }),
+    execute: ({ workstreamId, url, at }) =>
+      sql`
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        VALUES (${workstreamId}, ${url}, ${at})
+        ON CONFLICT (workstream_id, url) DO NOTHING
+      `
+  })
+
+  const deleteUnlinkedItem = SqlSchema.void({
+    Request: Schema.Struct({ workstreamId: Schema.String, url: Schema.String }),
+    execute: ({ workstreamId, url }) =>
+      sql`
+        DELETE FROM workstream_items
+        WHERE workstream_id = ${workstreamId} AND url = ${url}
+          AND NOT EXISTS (
+            SELECT 1 FROM workstream_links
+            WHERE workstream_id = ${workstreamId} AND url = ${url}
+          )
+      `
+  })
+
+  const LinkSource = Schema.Struct({ workstreamId: Schema.String, source: Schema.String })
+
+  const findLinksOf = SqlSchema.findAll({
+    Request: LinkSource,
+    Result: Schema.Struct({ url: Schema.String }),
+    execute: ({ workstreamId, source }) =>
+      sql`
+        SELECT url FROM workstream_links
+        WHERE workstream_id = ${workstreamId} AND source = ${source}
+      `
+  })
+
+  const deleteLinksOf = SqlSchema.void({
+    Request: LinkSource,
+    execute: ({ workstreamId, source }) =>
+      sql`DELETE FROM workstream_links WHERE workstream_id = ${workstreamId} AND source = ${source}`
+  })
+
+  const insertLinkOf = SqlSchema.void({
+    Request: Schema.Struct({ ...LinkSource.fields, url: Schema.String }),
+    execute: ({ workstreamId, source, url }) =>
+      sql`
+        INSERT INTO workstream_links (workstream_id, source, url)
+        VALUES (${workstreamId}, ${source}, ${url})
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
+      `
+  })
+
+  const Renamed = Schema.Struct({ from: Schema.String, to: Schema.String })
+
+  const renameLinks = SqlSchema.void({
+    Request: Renamed,
+    execute: ({ from, to }) =>
+      sql`
+        INSERT INTO workstream_links (workstream_id, source, url)
+        SELECT workstream_id, source, CAST(${to} AS TEXT) FROM workstream_links
+        WHERE url = ${from}
+        ON CONFLICT (workstream_id, source, url) DO NOTHING
+      `
+  })
+
+  // One already there by that name is the same item: linked since the earlier.
+  const renameItems = SqlSchema.void({
+    Request: Renamed,
+    execute: ({ from, to }) =>
+      sql`
+        INSERT INTO workstream_items (workstream_id, url, linked_since)
+        SELECT workstream_id, CAST(${to} AS TEXT), linked_since FROM workstream_items
+        WHERE url = ${from}
+        ON CONFLICT (workstream_id, url) DO UPDATE
+        SET linked_since = CASE
+          WHEN excluded.linked_since < workstream_items.linked_since THEN excluded.linked_since
+          ELSE workstream_items.linked_since
+        END
+      `
+  })
+
+  const deleteLinksTo = SqlSchema.void({
+    Request: Schema.String,
+    execute: (url) => sql`DELETE FROM workstream_links WHERE url = ${url}`
+  })
+
+  const deleteItemsAt = SqlSchema.void({
+    Request: Schema.String,
+    execute: (url) => sql`DELETE FROM workstream_items WHERE url = ${url}`
+  })
+
   const insertLinkedItem = SqlSchema.void({
     Request: Schema.Struct({ entryId: Schema.String, url: Schema.String }),
     execute: ({ entryId, url }) =>
@@ -337,8 +525,11 @@ export const makeEventRows = (
   })
 
   const logEvent = Effect.fnUntraced(function* (record: EventRecord, now: number) {
-    const { change, cursor } = yield* appendChange({ type: "event", record }, now)
-    if (change.type !== "event") return yield* changed()
+    // A client from before workflows cannot read an `event` that is no
+    // session's (`EventRecord`), so any other subscriber's has its own type.
+    const type = record.subscriber.type === "session" ? "event" : "workflow_event"
+    const { change, cursor } = yield* appendChange({ type, record }, now)
+    if (change.type !== type) return yield* changed()
     return { record: change.record, cursor }
   })
 
@@ -367,22 +558,22 @@ export const makeEventRows = (
   })
 
   /**
-   * Has the session follow the target. One it follows already is answered
+   * Has the subscriber follow the target. One it follows already is answered
    * as it is, with the cursor that made it.
    */
-  const subscribe = Effect.fnUntraced(function* (
-    sessionId: SessionId,
+  const follow = Effect.fnUntraced(function* (
+    subscriber: KnownSubscriber,
     target: KnownTarget,
     createdBy: Author,
     now: number
   ) {
-    const keys = { subscriber: subscriberKey(sessionId), target: targetKey(target) }
+    const keys = { subscriber: subscriberKey(subscriber), target: targetKey(target) }
     const live = yield* findLive(keys)
     if (Option.isSome(live)) return live.value
     const { subscription, cursor } = yield* logSubscription(
       {
         id: yield* ids.subscriptionId,
-        subscriber: { type: "session", sessionId },
+        subscriber,
         target,
         createdBy,
         createdAt: now
@@ -399,10 +590,25 @@ export const makeEventRows = (
     return { subscription, cursor }
   })
 
+  /** Has a live subscription be another version's of the same enabled workflow. */
+  const moveToVersion = Effect.fnUntraced(function* (
+    row: SubscriptionRow,
+    subscriber: Extract<KnownSubscriber, { readonly type: "workflow" }>,
+    target: Extract<KnownTarget, { readonly type: "workstream" }>,
+    now: number
+  ) {
+    const { subscription, cursor } = yield* logSubscription(
+      { ...row.subscription, subscriber, target },
+      now
+    )
+    yield* updateSubscription({ id: subscription.id, endedAt: null, subscription, cursor })
+    return { subscription, cursor }
+  })
+
   /** Ends a live subscription; one ended already is answered as it is. */
   const end = Effect.fnUntraced(function* (
     row: SubscriptionRow,
-    reason: "removed" | "session_closed" | "checker",
+    reason: "removed" | "session_closed" | "checker" | WorkflowSubscriptionEndReason,
     now: number
   ) {
     if (row.subscription.ended !== undefined) return row
@@ -422,7 +628,7 @@ export const makeEventRows = (
   ) {
     const ended: Array<Subscription> = []
     let cursor: number | null = null
-    for (const row of yield* findLiveOfSubscriber(subscriberKey(sessionId))) {
+    for (const row of yield* findLiveOfSubscriber(sessionKey(sessionId))) {
       const live = yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
       const done = yield* end(live, reason, now)
       ended.push(done.subscription)
@@ -433,7 +639,7 @@ export const makeEventRows = (
 
   const recordEvent = Effect.fnUntraced(function* (
     input: {
-      readonly sessionId: SessionId
+      readonly subscriber: KnownSubscriber
       readonly subscriptionId?: SubscriptionId
       readonly sourceEntryId?: EntryId
       readonly event: KnownAgentEvent
@@ -446,7 +652,7 @@ export const makeEventRows = (
     )
     yield* insertEvent({
       id: record.id,
-      sessionId: input.sessionId,
+      subscriber: subscriberKey(input.subscriber),
       subscriptionId: input.subscriptionId ?? null,
       record,
       cursor
@@ -454,28 +660,38 @@ export const makeEventRows = (
     return { record, cursor }
   })
 
+  /** The enabled workflows that follow the workstream for events of the kind. */
+  const findWorkflowsFollowing = Effect.fnUntraced(function* (
+    workstreamId: WorkstreamId,
+    kind: AgentEventKind
+  ) {
+    const live = yield* findLiveOfTarget(workstreamTargetKey(workstreamId))
+    return live.filter(
+      ({ subscription: { target } }) => target.type === "workstream" && target.kinds.includes(kind)
+    )
+  })
+
   /**
-   * Records an event for each live subscriber of the target, made from its
-   * subscription. Answers with the cursor of the last, or none.
+   * Records what happened to a decision for each live subscriber: the
+   * sessions that follow the decision, unless they are not to be told, and
+   * the enabled workflows that follow its workstream for such an event
+   * (workflows 0004). Answers with the cursor of the last, or none.
    */
   const notify = Effect.fnUntraced(function* (
-    target: string,
-    eventFor: (subscription: Subscription) => KnownAgentEvent | undefined,
+    event: DecisionEvent | DecisionStale,
     now: number,
-    sourceEntryId?: EntryId
+    { sourceEntryId, sessions }: { readonly sourceEntryId: EntryId; readonly sessions: boolean }
   ) {
     let last: number | undefined
-    for (const { subscription } of yield* findLiveOfTarget(target)) {
-      const sessionId = subscribedSession(subscription)
-      const event = eventFor(subscription)
-      if (sessionId === undefined || event === undefined) continue
+    const followers = [
+      ...(sessions ? yield* findLiveOfTarget(decisionTargetKey(event.decisionId)) : []),
+      ...(yield* findWorkflowsFollowing(event.workstreamId, event.type))
+    ]
+    for (const { subscription } of followers) {
+      const { subscriber } = subscription
+      if (subscriber.type === "unknown") continue
       const { cursor } = yield* recordEvent(
-        {
-          sessionId,
-          subscriptionId: subscription.id,
-          ...(sourceEntryId === undefined ? {} : { sourceEntryId }),
-          event
-        },
+        { subscriber, subscriptionId: subscription.id, sourceEntryId, event },
         now
       )
       last = cursor
@@ -520,9 +736,46 @@ export const makeEventRows = (
     return { ...kept, version }
   })
 
+  /** A commit by its full sha, once a reading of the item gave it. */
+  const fullCommit = Effect.fnUntraced(function* (url: string) {
+    if (!commitPath.test(url)) return url
+    const found = Option.getOrUndefined(yield* findItem(url))
+    return commitAt(url, found?.metadata.headSha) ?? url
+  })
+
+  /**
+   * Has a source link the items in the workstream in place of what the sources
+   * given linked, and keeps since when each item is linked there (workflows
+   * 0009): one that nothing links any more is forgotten, and one linked before
+   * and after is linked since it was. Every write that adds, removes or
+   * supersedes a link ends with it, in its transaction.
+   */
+  const keepWorkstreamItems = Effect.fnUntraced(function* (
+    workstreamId: WorkstreamId,
+    source: string,
+    items: ReadonlyArray<string>,
+    replaced: ReadonlyArray<string>,
+    at: number
+  ) {
+    const before = new Set<string>()
+    for (const old of replaced) {
+      for (const { url } of yield* findLinksOf({ workstreamId, source: old })) before.add(url)
+      yield* deleteLinksOf({ workstreamId, source: old })
+    }
+    for (const item of items) {
+      const url = yield* fullCommit(item)
+      yield* insertLinkOf({ workstreamId, source, url })
+      yield* insertWorkstreamItem({ workstreamId, url, at })
+    }
+    for (const url of before) yield* deleteUnlinkedItem({ workstreamId, url })
+  })
+
   return {
     requireDecision,
-    subscribe,
+    subscribe: (sessionId: SessionId, target: KnownTarget, createdBy: Author, now: number) =>
+      follow({ type: "session", sessionId }, target, createdBy, now),
+    follow,
+    moveToVersion,
     end,
     endAllOf,
     recordEvent,
@@ -531,7 +784,56 @@ export const makeEventRows = (
     keepItem,
     findSubscription: (id: SubscriptionId) => findSubscription(id),
     findEvent: (id: EventId) => findEvent(id),
-    findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(subscriberKey(sessionId)),
+    findLiveOfSubscriber: (sessionId: SessionId) => findLiveOfSubscriber(sessionKey(sessionId)),
+    /** The enabled workflow's live subscription: it has one at most. */
+    findLiveOfEnablement: Effect.fnUntraced(function* (enablementId: EnablementId) {
+      const [row] = yield* findLiveOfSubscriber(enablementKey(enablementId))
+      return row === undefined ? undefined : yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
+    }),
+    findWorkflowsFollowing,
+    /**
+     * Has a commit linked by a short sha be the item of its full one, `sha`,
+     * which its provider returned, wherever it is linked. Before a reading of
+     * it is told to anyone, so that a workflow hears of the one item.
+     */
+    nameCommit: Effect.fnUntraced(function* (address: string, sha: string | undefined) {
+      const from = canonicalItemUrl(address)
+      const to = commitAt(from, sha)
+      if (to === undefined || to === from) return
+      yield* renameLinks({ from, to })
+      yield* deleteLinksTo(from)
+      yield* renameItems({ from, to })
+      yield* deleteItemsAt(from)
+    }),
+    /**
+     * The workstreams an item is linked in now, each since when with no break,
+     * by its canonical address alone: another address of it, polled for a
+     * session or for its link, finds the same changes again.
+     */
+    findLinkingWorkstreams,
+    /**
+     * The items linked in a workstream that an enabled workflow follows for a
+     * forge's events: polled for it, those the workstream links itself too,
+     * each by its canonical address.
+     */
+    findWorkflowItemUrls: Effect.gen(function* () {
+      const workstreams = new Set<string>()
+      for (const { subscription } of yield* findLiveOfWorkstreams(undefined)) {
+        const { target } = subscription
+        if (target.type === "workstream" && target.kinds.some((kind) => kind.startsWith("forge_")))
+          workstreams.add(target.workstreamId)
+      }
+      const [first, ...rest] = workstreams
+      if (first === undefined) return []
+      return (yield* findWorkstreamItems([first, ...rest])).map(({ url }) => url)
+    }),
+    /** Keeps the items a workstream links itself. */
+    keepWorkstreamLinks: Effect.fnUntraced(function* (
+      { id, links }: { readonly id: WorkstreamId; readonly links: ReadonlyArray<Link> },
+      at: number
+    ) {
+      yield* keepWorkstreamItems(id, ownLinks, ownItemsOf(links), [ownLinks], at)
+    }),
     findLiveOfItem,
     findItem,
     findFollowedItemUrls: Effect.map(findFollowedItemUrls(undefined), (rows) =>
@@ -545,10 +847,11 @@ export const makeEventRows = (
      * supersedes, which are polled no more: in its write's transaction, so
      * that the poller reads them without decoding the entries.
      */
-    keepLinks: Effect.fnUntraced(function* (entryId: EntryId, body: EntryBody, sites: JiraSites) {
-      for (const url of linkedItemUrls(body, sites)) yield* insertLinkedItem({ entryId, url })
-      if (body.type !== "decision") return
-      for (const decisionId of body.supersedes) yield* insertSuperseded(decisionId)
+    keepLinks: Effect.fnUntraced(function* ({ id, workstreamId, body, createdAt }: Entry) {
+      for (const url of linkedItemUrls(body)) yield* insertLinkedItem({ entryId: id, url })
+      const superseded = body.type === "decision" ? body.supersedes : []
+      for (const decisionId of superseded) yield* insertSuperseded(decisionId)
+      yield* keepWorkstreamItems(workstreamId, id, workstreamItemsOf(body), superseded, createdAt)
     }),
     isClosed: (sessionId: SessionId) => Effect.map(findClosure(sessionId), Option.isSome),
     recordClosure: (sessionId: SessionId, closedAt: number) =>

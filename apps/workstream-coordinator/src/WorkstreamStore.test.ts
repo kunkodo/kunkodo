@@ -4,13 +4,19 @@ import {
   type Change,
   type CheckEntryInput,
   deriveDecisionStates,
+  EnablementId,
   EntryId,
   type EvidenceEntryInput,
   type InvalidDecisionReference,
+  makeLink,
+  ManagerId,
   type PersonEntryInput,
   ProjectId,
   type SessionId,
   ToolCallId,
+  WorkflowId,
+  type WorkflowPointerInput,
+  WorkflowRunId,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, Stream } from "effect"
@@ -18,11 +24,13 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
+import { EventStore } from "./EventStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
-import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
 const engineer = { type: "person", name: "Ada" } as const
@@ -1072,6 +1080,268 @@ for (const [name, client] of dialects) {
         ]) {
           assert.strictEqual((yield* Effect.flip(call))._tag, "WorkstreamNotFound")
         }
+      })
+    )
+
+    it.effect(
+      "records what a workflow's run wrote outside, by the workflow, and polls its item",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* WorkstreamStore
+          const library = yield* WorkflowStore
+          const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+          const { workflow } = yield* library.writeVersion(newKey(), {
+            session: { id: newSessionId(), turn: 1 },
+            agent: "Codex",
+            definition: workflowDefinition("Answer comments")
+          })
+          const pull = "https://github.com/a/b/pull/1"
+          const run = {
+            managerId: ManagerId.make("0f".repeat(16)),
+            runId: WorkflowRunId.make("event:1"),
+            stepId: "reply",
+            iteration: 1
+          }
+          const pointer = {
+            enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+            workflowId: workflow.id,
+            version: 1,
+            workstreamId: workstream.id
+          }
+          const body = (target: string): WorkflowPointerInput => ({
+            run,
+            action: { type: "commented" },
+            link: { kind: "pull-request", target }
+          })
+          const key = newKey()
+          const comment = `${pull}#issuecomment-5`
+          const written = yield* store.writeWorkflowPointer(key, {
+            ...pointer,
+            body: body(comment)
+          })
+          assert.deepStrictEqual<unknown>(written.entry, {
+            id: written.entry.id,
+            workstreamId: workstream.id,
+            author: { type: "workflow", name: "Answer comments" },
+            createdAt: 0,
+            body: {
+              type: "workflow_pointer",
+              workflow: { id: workflow.id, name: "Answer comments", version: 1 },
+              run,
+              action: { type: "commented" },
+              link: makeLink({ target: comment })
+            }
+          })
+          // A retry is the same write, and nobody follows the item for it.
+          assert.deepStrictEqual(
+            yield* store.writeWorkflowPointer(key, { ...pointer, body: body(comment) }),
+            written
+          )
+          const { changes, headCursor } = yield* allChanges
+          assert.strictEqual(headCursor, written.cursor)
+          assert.deepStrictEqual(changeTypes(changes), ["workstream", "workflow_version", "entry"])
+          assert.deepStrictEqual(yield* store.listEntries(workstream.id), [written.entry])
+          assert.deepStrictEqual(yield* (yield* EventStore).followedForgeItems, [pull])
+
+          const refused = (over: Partial<Parameters<typeof store.writeWorkflowPointer>[1]>) =>
+            store
+              .writeWorkflowPointer(newKey(), { ...pointer, body: body(pull), ...over })
+              .pipe(Effect.flip)
+          assert.deepInclude(yield* refused({ version: 2 }), {
+            _tag: "WorkflowNotFound",
+            workflowId: workflow.id,
+            version: 2
+          })
+          const missing = "01a27717-87aa-71ce-9bc3-15f47b72d671"
+          assert.strictEqual(
+            (yield* refused({ workflowId: WorkflowId.make(missing) }))._tag,
+            "WorkflowNotFound"
+          )
+          assert.strictEqual(
+            (yield* refused({ workstreamId: WorkstreamId.make(missing) }))._tag,
+            "WorkstreamNotFound"
+          )
+          assert.deepInclude(yield* refused({ body: body("https://github.com/a/b") }), {
+            _tag: "ForgeItemNotRecognised",
+            url: "https://github.com/a/b"
+          })
+        })
+    )
+
+    it.effect("takes a run's pointer only from its enablement's Agent Manager and workflow", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const events = yield* EventStore
+        const library = yield* WorkflowStore
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+        const session = { id: newSessionId(), turn: 1 }
+        const definition = workflowDefinition("Answer")
+        const { workflow } = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition
+        })
+        const second = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition,
+          versionOf: { workflowId: workflow.id, basedOn: 1 }
+        })
+        const other = yield* library.writeVersion(newKey(), {
+          session,
+          agent: "Codex",
+          definition: workflowDefinition("Other")
+        })
+        const a = ManagerId.make("a")
+        const b = ManagerId.make("b")
+        const write = (
+          enablementId: EnablementId,
+          over: { managerId?: ManagerId; workflowId?: WorkflowId; version?: number } = {},
+          key = newKey()
+        ) =>
+          store.writeWorkflowPointer(key, {
+            enablementId,
+            workflowId: over.workflowId ?? workflow.id,
+            version: over.version ?? 1,
+            workstreamId: workstream.id,
+            body: {
+              run: {
+                managerId: over.managerId ?? a,
+                runId: WorkflowRunId.make("run"),
+                stepId: "write",
+                iteration: 0
+              },
+              action: { type: "commented" },
+              link: { kind: "issue", target: "https://github.com/a/b/issues/1" }
+            }
+          })
+        const followed = {
+          managerId: a,
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+          workflowId: workflow.id
+        }
+        // One that follows events, and one started by hand that the
+        // Coordinator first sees with a run's pointer.
+        yield* events.subscribeWorkflow(newKey(), {
+          ...followed,
+          expectedRevision: 0,
+          version: second.workflow.latestVersion,
+          workstreamId: workstream.id,
+          createdBy: engineer
+        })
+        const byHand = EnablementId.make("01a27717-87aa-7000-8001-000000000002")
+        yield* write(byHand)
+        for (const enablementId of [followed.enablementId, byHand]) {
+          const key = newKey()
+          const own = yield* write(enablementId, {}, key)
+          const count = (yield* store.listEntries(workstream.id)).length
+          // Nor does another get the answer to a key of the owner's.
+          assert.deepInclude(yield* Effect.flip(write(enablementId, { managerId: b }, key)), {
+            _tag: "EnablementMismatch",
+            enablementId,
+            problem: "other_manager"
+          })
+          assert.deepInclude(
+            yield* Effect.flip(write(enablementId, { workflowId: other.workflow.id })),
+            { _tag: "EnablementMismatch", problem: "other_workflow" }
+          )
+          assert.lengthOf(yield* store.listEntries(workstream.id), count)
+          assert.deepStrictEqual(yield* write(enablementId, {}, key), own)
+        }
+        const taken = yield* events
+          .subscribeWorkflow(newKey(), {
+            managerId: b,
+            enablementId: byHand,
+            workflowId: workflow.id,
+            expectedRevision: 0,
+            version: 1,
+            workstreamId: workstream.id,
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.strictEqual(taken._tag, "EnablementMismatch")
+        // Its owner may still have it follow, from its first revision.
+        const own = yield* events.subscribeWorkflow(newKey(), {
+          ...followed,
+          enablementId: byHand,
+          expectedRevision: 0,
+          version: 1,
+          workstreamId: workstream.id,
+          createdBy: engineer
+        })
+        assert.strictEqual(own.revision, 1)
+        // Disabled meanwhile, its last runs' writes are still recorded.
+        yield* events.endWorkflowSubscription(newKey(), {
+          ...followed,
+          expectedRevision: 1,
+          reason: "workflow_disabled"
+        })
+        yield* write(followed.enablementId)
+        assert.deepInclude(yield* Effect.flip(write(followed.enablementId, { managerId: b })), {
+          _tag: "EnablementMismatch"
+        })
+      })
+    )
+
+    it.effect("takes a run's pointer only for what is done to such an item", () =>
+      Effect.gen(function* () {
+        const store = yield* WorkstreamStore
+        const library = yield* WorkflowStore
+        const sites = yield* JiraSites
+        yield* sites.publish(["jira.acme.example"])
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "W" })
+        const { workflow } = yield* library.writeVersion(newKey(), {
+          session: { id: newSessionId(), turn: 1 },
+          agent: "Codex",
+          definition: workflowDefinition("Move it")
+        })
+        const write = (action: WorkflowPointerInput["action"], target: string) =>
+          store.writeWorkflowPointer(newKey(), {
+            enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000001"),
+            workflowId: workflow.id,
+            version: 1,
+            workstreamId: workstream.id,
+            body: {
+              run: {
+                managerId: ManagerId.make("manager"),
+                runId: WorkflowRunId.make("run"),
+                stepId: "write",
+                iteration: 0
+              },
+              action,
+              link: { kind: "issue", target }
+            }
+          })
+        const forge = "https://github.com/a/b/issues/1"
+        // Known as a Jira site only from the engineer's token.
+        const jira = "https://jira.acme.example/browse/OPS-4"
+        const commented = { type: "commented" } as const
+        const closed = { type: "closed" } as const
+        const reopened = { type: "reopened" } as const
+        const transitioned = { type: "transitioned", status: "Done" } as const
+        const labels = { type: "labels_changed", added: ["x"], removed: [] } as const
+        const fits = [
+          [commented, forge],
+          [commented, jira],
+          [transitioned, jira],
+          [labels, forge],
+          [closed, forge],
+          [reopened, forge]
+        ] as const
+        for (const [action, target] of fits) yield* write(action, target)
+        for (const [action, url] of [
+          [transitioned, forge],
+          [labels, jira],
+          [closed, jira],
+          [reopened, jira]
+        ] as const) {
+          assert.deepInclude(yield* Effect.flip(write(action, url)), {
+            _tag: "WorkflowActionNotOnItem",
+            action: action.type,
+            url
+          })
+        }
+        assert.lengthOf(yield* store.listEntries(workstream.id), fits.length)
       })
     )
   })

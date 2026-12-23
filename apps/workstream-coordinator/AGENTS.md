@@ -53,6 +53,39 @@ both groups. An authenticated client can ask the process to stop with
   the events still pending, as they are when read, but never a checker's. Both
   groups have calls of the same name (`Subscribe`, `Unsubscribe`): each server
   has its own handlers, and so do the tests.
+- **Workflows** (workflows 0002, 0004, 0008–0010; `src/WorkflowStore.ts`,
+  `src/WorkflowRows.ts`, `src/EventStore.ts`). The library is in no workstream:
+  `workflows`, unique by `name_key`, and `workflow_versions`, never changed, as
+  entries are not. `WriteWorkflowVersion` reads the definition with the Jira
+  sites known then, refuses a checker, a name that is taken and a version based
+  on one that is no longer the latest, and logs one `workflow_version` change.
+  An enabled workflow (`workflow:<enablement id>`) has one live subscription, to
+  a workstream, for the kinds of its version's trigger; a new version changes it
+  in place. `workflow_enablements` keeps its Agent Manager, workflow, revision
+  and since when it follows each kind, whether it follows anything or not; every
+  move and end checks the revision in its transaction, and one disabled follows
+  nothing again. `notify` records a decision's event for the sessions that
+  follow it, when they are to be told, and for each workflow that follows the
+  workstream. `refreshForgeItem` tells a workflow of an item in
+  `workstream_items`: one that a decision not superseded or the workstream
+  itself links now, or that a session's pointer says it opened (not one it
+  commented on, pushed or merged), by its source in `workstream_links`. Both
+  name it by `canonicalItemUrl`, built from the item's identity (provider host,
+  repository, kind, number or sha), whatever address links it: that address
+  alone is polled for workflows, and its readings alone are told to them. A
+  commit's takes the full sha of each reading first (`nameCommit`).
+  `workstream_items` keeps since when it has been linked with no break. Every
+  write that adds, removes or supersedes a link ends with `keepWorkstreamItems`.
+  A comment is told only when made since both the item was linked and the kind
+  followed: never work either out from the log. An item is polled for a workflow
+  only while one follows its workstream for a forge's events. A stored link is
+  read as its stored provider's (`itemUrlsOf`), whatever Jira sites are known
+  now. Their events are `workflow_event` changes, streamed only to their Agent
+  Manager when `Events` names it. `WriteWorkflowPointer` writes a run's
+  `workflow_pointer`, with the workflow's name from the library. The Agent
+  Manager makes a run's outside writes, with its own tokens: it asks here which
+  Jira sites are known (`ListJiraSites`) and whether the workstream links an
+  item now (`IsWorkflowItemLinked`).
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the
@@ -81,8 +114,8 @@ both groups. An authenticated client can ask the process to stop with
   checks name no one. Reasons and logs are Kunkodo's words only. Status, last
   poll and rate limit left are in memory, for `ListIntegrations`. Unit tests use
   `src/test/FakeForge.ts` over `HttpClient` and `TestClock` for the rounds. The
-  desktop end-to-end suite runs the built Coordinator against a loopback fake
-  for both providers.
+  Agent Manager's and the desktop's end-to-end suites run the built Coordinator
+  against a loopback fake for both providers.
 - **Evidence, stale and pointers** (evidence-pointers-jira 0002–0004).
   `WriteSessionEvidence` and `WriteSessionPointer` take what the Agent Manager
   records of an ordinary session's turn, never a checker's: its turn must be the
@@ -158,7 +191,11 @@ both groups. An authenticated client can ask the process to stop with
   `SetForgeToken`'s `email` and `cloudId` for a Jira token,
   `ForgeItemNotRecognised` from `WriteSessionPointer` and `Subscribe` for an
   address the Coordinator's sites read otherwise, and a `failing` status's
-  `catchingUp`, for items left to later rounds.
+  `catchingUp`, for items left to later rounds. 0.8.0 is raised once for epic 6
+  (workflows): the library of workflows and its calls, enabled workflows as
+  subscribers with their events and calls, a `subscriber` on every event record,
+  `managerId` on `Events`, `workflow_pointer` entries, and `ListJiraSites` and
+  `IsWorkflowItemLinked` for the Agent Manager's writes.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public

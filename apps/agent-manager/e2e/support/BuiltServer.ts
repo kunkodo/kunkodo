@@ -10,6 +10,7 @@ import {
   challengeUrl,
   ClientCoordinatorRpcs,
   makeNonce,
+  ManagerCoordinatorRpcs,
   proveClient,
   type SessionId,
   type SessionUpdateEnvelope,
@@ -235,8 +236,11 @@ export const connect = Effect.fn("connect")(function* (server: BuiltServer) {
 })
 export type Client = Effect.Success<ReturnType<typeof connect>>
 
-export const connectCoordinator = Effect.fn("connectCoordinator")(function* (server: BuiltServer) {
-  const url = `ws://127.0.0.1:${server.port}/rpc/client`
+const coordinatorProtocol = Effect.fnUntraced(function* (
+  server: BuiltServer,
+  group: "client" | "manager"
+) {
+  const url = `ws://127.0.0.1:${server.port}/rpc/${group}`
   const proof = proveAccess("workstream-coordinator", url, tokenOf(server)).pipe(
     Effect.mapError(
       (cause) =>
@@ -245,7 +249,7 @@ export const connectCoordinator = Effect.fn("connectCoordinator")(function* (ser
         })
     )
   )
-  const protocol = yield* Layer.build(
+  return yield* Layer.build(
     layerWebSocketProtocol(url, proof).pipe(
       Layer.provide([
         FetchHttpClient.layer,
@@ -253,7 +257,17 @@ export const connectCoordinator = Effect.fn("connectCoordinator")(function* (ser
       ])
     )
   )
+})
+
+export const connectCoordinator = Effect.fn("connectCoordinator")(function* (server: BuiltServer) {
+  const protocol = yield* coordinatorProtocol(server, "client")
   return yield* RpcClient.make(ClientCoordinatorRpcs).pipe(Effect.provide(protocol))
+})
+
+/** As an Agent Manager connects, to write what an agent would have. */
+export const connectAsManager = Effect.fn("connectAsManager")(function* (server: BuiltServer) {
+  const protocol = yield* coordinatorProtocol(server, "manager")
+  return yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(Effect.provide(protocol))
 })
 
 /**

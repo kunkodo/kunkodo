@@ -1,4 +1,4 @@
-import { EntryId, EventId, SubscriptionId, WorkstreamId } from "@kunkodo/protocol"
+import { EntryId, EventId, SubscriptionId, WorkflowId, WorkstreamId } from "@kunkodo/protocol"
 import { Context, Effect, Layer, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 
@@ -13,6 +13,7 @@ export class IdGenerator extends Context.Service<
     readonly entryId: Effect.Effect<EntryId>
     readonly subscriptionId: Effect.Effect<SubscriptionId>
     readonly eventId: Effect.Effect<EventId>
+    readonly workflowId: Effect.Effect<WorkflowId>
   }
 >()("kunkodo/workstream-coordinator/IdGenerator") {
   /** Needs a `SecureRandom`. */
@@ -27,7 +28,8 @@ export class IdGenerator extends Context.Service<
         workstreamId: mint(WorkstreamId),
         entryId: mint(EntryId),
         subscriptionId: mint(SubscriptionId),
-        eventId: mint(EventId)
+        eventId: mint(EventId),
+        workflowId: mint(WorkflowId)
       })
     })
   )

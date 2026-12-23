@@ -1,17 +1,22 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
+  type AgentKind,
   EntryId,
   NotSessionWorkstream,
   StoreError,
   ToolCallId,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Deferred, Effect, Layer, Option } from "effect"
+import { Deferred, Effect, Layer, Option, Queue } from "effect"
 import { TestClock } from "effect/testing"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import type { DriverUpdate } from "./AgentDriver.ts"
 import type { PointerAction } from "./PointerActions.ts"
+import { ClaudeMessages } from "./drivers/ClaudeMessages.ts"
+import { CodexMessages } from "./drivers/CodexMessages.ts"
+import { NativeIds } from "./drivers/NativeIds.ts"
 import { Git } from "./Git.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { Snapshots } from "./Snapshots.ts"
@@ -19,7 +24,15 @@ import { commitFile, seedRepository, tempFolder, testGit } from "./test/TestGit.
 import { PointersLive } from "./Pointers.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { workstreamOf } from "./test/StaleEntries.ts"
-import { ended, logged, managerAt, newSession, quiet, startTurn } from "./test/TestManager.ts"
+import {
+  ended,
+  logged,
+  managerAt,
+  newSession,
+  quiet,
+  startTurn,
+  text as said
+} from "./test/TestManager.ts"
 import { seedProject, seedSession, storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
 
 const workstreamId = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdc9")
@@ -106,6 +119,93 @@ it.effect("captures the turn's tool calls before idle and writes their session a
     )
   }).pipe(Effect.provide(NodeServices.layer))
 )
+
+// What each driver reports of one completed `createJiraIssue` call.
+const createdIssue = (kind: AgentKind, site: string, emit: (update: DriverUpdate) => void) => {
+  const input = { cloudId: site, projectKey: "OPS" }
+  const result = JSON.stringify({
+    id: "10012",
+    key: "OPS-12",
+    self: `https://${site}/rest/api/3/issue/10012`
+  })
+  if (kind === "claude") {
+    const claude = new ClaudeMessages("/repo", new NativeIds(), emit)
+    const name = "mcp__atlassian__createJiraIssue"
+    claude.assistant({
+      message: { id: "m", content: [{ type: "tool_use", id: "jira", name, input }] }
+    })
+    claude.user({
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "jira",
+            is_error: false,
+            content: [{ type: "text", text: result }]
+          }
+        ]
+      }
+    })
+    return
+  }
+  new CodexMessages("/repo", new NativeIds(), emit, () => false).receive("item/completed", {
+    item: {
+      type: "mcpToolCall",
+      id: "jira",
+      server: "atlassian",
+      tool: "createJiraIssue",
+      arguments: input,
+      status: "completed",
+      result: { isError: false, content: [{ type: "text", text: result }] }
+    }
+  })
+}
+
+for (const kind of ["claude", "codex"] as const)
+  it.effect(`writes ${kind}'s Jira issue at a site the engineer added`, () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const sent = yield* Queue.unbounded<Write>()
+      let asked = 0
+      const coordinator = fakeCoordinator(undefined, {
+        ListJiraSites: () => {
+          asked++
+          return Effect.succeed({ hosts: ["jira.example.test"] })
+        },
+        FindSessionWorkstream: () => Effect.succeed({ workstream }),
+        WriteSessionPointer: (write) => Queue.offer(sent, write).pipe(Effect.as(written(write)))
+      })
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const session = yield* newSession({ agent: kind })
+        const agent = yield* startTurn(session.id)
+        // A site nobody added says nothing.
+        createdIssue(kind, "other.example.test", (update) => agent.emit({ type: "update", update }))
+        createdIssue(kind, "jira.example.test", (update) => agent.emit({ type: "update", update }))
+        agent.emit(ended)
+        const write = yield* Queue.take(sent)
+        assert.deepStrictEqual(write.entry.link, {
+          kind: "issue",
+          target: "https://jira.example.test/browse/OPS-12"
+        })
+        assert.strictEqual(write.entry.action, "issue_opened")
+        assert.strictEqual(asked, 1)
+        // A turn with no call at Jira asks for no sites.
+        yield* manager.prompt(session.id, said("Nothing at Jira."))
+        yield* agent.nextTurn
+        agent.emit(ended)
+        yield* logged(session.id, "idle: end_turn", 2)
+        assert.strictEqual(asked, 1)
+      }).pipe(
+        Effect.provide(
+          PointersLive.pipe(
+            Layer.provideMerge(managerAt(dataDir, Effect.void, coordinator, kind)),
+            Layer.provide(coordinator)
+          )
+        )
+      )
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
 
 it.effect(
   "keeps an unconfirmed body and destination through restart and sends the rest in order",

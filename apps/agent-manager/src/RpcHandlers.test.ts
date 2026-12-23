@@ -1,3 +1,5 @@
+import { testForgeWrites } from "./test/TestForgeWrites.ts"
+import { WorkflowManager } from "./WorkflowManager.ts"
 import { assert, layer } from "@effect/vitest"
 import {
   InvalidConfigOption,
@@ -40,6 +42,8 @@ const TestHandlers = RpcHandlersLive.pipe(
   Layer.provideMerge(Shutdown.layer("Agent Manager")),
   Layer.provideMerge(Repositories.layerNoDeps),
   Layer.provideMerge(Git.layerWith(isolatedGit)),
+  Layer.provide(WorkflowManager.layer),
+  Layer.provide(testForgeWrites),
   Layer.provideMerge(testChecker())
 )
 
@@ -70,6 +74,39 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
         status: "ok",
         version: packageJson.version
       })
+    })
+  )
+
+  it.effect("pages active workflow enablements and includes retired ones only when requested", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`
+        WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 102)
+        INSERT INTO workflow_enablements (id, value, definition, request_key, request_version)
+        SELECT n, json_object(
+          'id', printf('01a29e15-8a35-7399-a92d-%012d', n),
+          'workflowId', '01a29e15-8a35-7399-a92d-bd877c493731',
+          'workstreamId', printf('01a29e15-8a35-7399-a92d-%012d', n),
+          'projectId', '01a29e15-8a35-7399-a92d-bd877c493733',
+          'workflowName', 'Example', 'version', 1, 'enabled', json(CASE n WHEN 102 THEN 'false' ELSE 'true' END),
+          'syncing', json('false'), 'declinedVersion', NULL
+        ), '{"name":"Example","trigger":{"type":"manual"},"steps":[{"type":"agent","id":"run","agent":"claude","mode":"default","prompt":"Hello","session":"new"}]}',
+        CAST(n AS TEXT), 1 FROM ids
+      `
+      const first = yield* client.ListWorkflowEnablements({})
+      assert.strictEqual(first.enablements.length, 100)
+      const rest = yield* client.ListWorkflowEnablements({ after: first.next! })
+      assert.strictEqual(rest.enablements.length, 1)
+      assert.isNull(rest.next)
+      const history = yield* client.ListWorkflowEnablements({
+        after: first.next!,
+        includeDisabled: true
+      })
+      assert.deepStrictEqual(
+        history.enablements.map(({ enabled }) => enabled),
+        [true, false]
+      )
     })
   )
 

@@ -1,0 +1,465 @@
+import { WorkflowSignals } from "./WorkflowSignals.ts"
+import {
+  ChooseWorkflowVersionInput,
+  EnableWorkflowInput,
+  EnablementId,
+  IdempotencyKey,
+  ManagerId,
+  readWorkflowDefinition,
+  savedDefinition,
+  WorkflowEnablement,
+  WorkflowId,
+  WorkflowRequestError,
+  WorkflowVersionNumber
+} from "@kunkodo/protocol"
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { SqlClient, SqlSchema } from "effect/sql"
+import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
+import { IdGenerator } from "./IdGenerator.ts"
+import { followsEvents, laterDefinition, PinnedDefinition } from "./PinnedDefinition.ts"
+import { ProjectStore } from "./ProjectStore.ts"
+import { SessionStore } from "./SessionStore.ts"
+import { storeFailures } from "./StoreFailure.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
+
+const EnablementJson = Schema.fromJsonString(WorkflowEnablement)
+const Row = Schema.Struct({
+  value: EnablementJson,
+  definition: PinnedDefinition,
+  revision: Schema.Natural,
+  operation: Schema.Natural,
+  followed: Schema.Literals([0, 1]),
+  request_key: IdempotencyKey,
+  request_version: WorkflowVersionNumber,
+  retiring: Schema.Literals([0, 1])
+})
+export type EnablementRow = typeof Row.Type
+
+const pageRows = 100
+
+const problem = (message: string) => new WorkflowRequestError({ message })
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const coordinator = yield* CoordinatorConnection
+  const sessions = yield* SessionStore
+  const projects = yield* ProjectStore
+  const ids = yield* IdGenerator
+  const managerId = ManagerId.make(yield* sessions.storeId)
+  const lock = yield* Semaphore.make(1)
+  const signals = yield* WorkflowSignals
+  const feed = yield* WorkflowStore
+
+  const find = SqlSchema.findOneOption({
+    Request: EnablementId,
+    Result: Row,
+    execute: (
+      id
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+      FROM workflow_enablements WHERE id = ${id}`
+  })
+  const findKey = SqlSchema.findOneOption({
+    Request: IdempotencyKey,
+    Result: Row,
+    execute: (
+      key
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+      FROM workflow_enablements WHERE request_key = ${key}`
+  })
+  const all = SqlSchema.findAll({
+    Request: Schema.Boolean,
+    Result: Row,
+    execute: (
+      onlySyncing
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+      FROM workflow_enablements WHERE
+      (${onlySyncing ? 1 : 0} = 0 OR json_extract(value, '$.syncing') = 1) ORDER BY id`
+  })
+  const readCursor = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: Schema.Struct({ cursor: Schema.Natural }),
+    execute: () => sql`SELECT cursor FROM workflow_event_cursor`
+  })
+  // Only from where the reader last left it: a subscription confirmed since
+  // may have moved it back.
+  const advance = Effect.fn("WorkflowEnablements.advance")(
+    function* (from: number, to: number) {
+      yield* sql`UPDATE workflow_event_cursor SET cursor = ${to} WHERE cursor = ${from}`
+    },
+    Effect.catchTag("SqlError", storeFailures("WorkflowEnablements.advance").SqlError)
+  )
+
+  const write = SqlSchema.void({
+    Request: Row,
+    execute: ({
+      value,
+      definition,
+      revision,
+      operation,
+      followed,
+      request_key,
+      request_version,
+      retiring
+    }) => sql`
+      INSERT INTO workflow_enablements (id, value, definition, revision, operation, followed, request_key, request_version, retiring)
+      VALUES (json_extract(${value}, '$.id'), ${value}, ${definition}, ${revision}, ${operation}, ${followed}, ${request_key}, ${request_version}, ${retiring})
+      ON CONFLICT (id) DO UPDATE SET value = excluded.value, definition = excluded.definition,
+        revision = excluded.revision, operation = excluded.operation, followed = excluded.followed, retiring = excluded.retiring
+    `
+  })
+  // Every change of an enablement is in the clients' feed, with the change.
+  const save = Effect.fn("WorkflowEnablements.save")(function* (row: EnablementRow) {
+    yield* write(row)
+    yield* feed.publishEnablement(row.value)
+    yield* feed.wake
+  }, sql.withTransaction)
+  const versionOf = Effect.fn("WorkflowEnablements.versionOf")(
+    function* (workflowId: WorkflowId, version: number) {
+      const result = yield* coordinator.manager((client) =>
+        client.GetWorkflow({ workflowId, version })
+      )
+      const saved = savedDefinition(result.version.body)
+      if (Option.isNone(saved)) return yield* problem(laterDefinition)
+      const { hosts } = yield* coordinator.manager((client) => client.ListJiraSites())
+      return {
+        // As the Coordinator sent it: what this build does not know is refused by
+        // name, never left out of what the engineer enables (0008).
+        definition: yield* readWorkflowDefinition(saved.value, new Set(hosts)),
+        version: result.version
+      }
+    },
+    Effect.mapError((error) =>
+      error._tag === "WorkflowRequestError"
+        ? error
+        : problem(
+            error._tag === "InvalidWorkflowDefinition"
+              ? error.problems.join(" ")
+              : "That workflow version could not be read from the Coordinator."
+          )
+    )
+  )
+
+  const enable = Effect.fn("WorkflowEnablements.enable")(
+    function* (input: typeof EnableWorkflowInput.Type) {
+      const prior = yield* findKey(input.idempotencyKey)
+      if (Option.isSome(prior)) {
+        const { value, request_version } = prior.value
+        if (
+          value.workflowId !== input.workflowId ||
+          value.projectId !== input.projectId ||
+          value.workstreamId !== input.workstreamId ||
+          request_version !== input.version
+        )
+          return yield* problem("This key was used to enable a different workflow.")
+        return value
+      }
+      yield* projects
+        .get(input.projectId)
+        .pipe(
+          Effect.catchTag("ProjectNotFound", () =>
+            Effect.fail(problem("That project is no longer registered on this Agent Manager."))
+          )
+        )
+      const { definition, version } = yield* versionOf(input.workflowId, input.version)
+      yield* coordinator
+        .manager((client) =>
+          client.GetWorkstream({
+            sessionId: version.session.id,
+            workstreamId: input.workstreamId
+          })
+        )
+        .pipe(
+          Effect.mapError(() => problem("That workstream could not be read from the Coordinator."))
+        )
+      const rows = yield* all(false)
+      if (
+        rows.some(
+          ({ value }) =>
+            value.enabled &&
+            value.workflowId === input.workflowId &&
+            value.workstreamId === input.workstreamId
+        )
+      )
+        return yield* problem("That workflow is already enabled for this workstream.")
+      const value: WorkflowEnablement = {
+        id: yield* ids.enablementId,
+        workflowId: input.workflowId,
+        workflowName: definition.name,
+        projectId: input.projectId,
+        workstreamId: input.workstreamId,
+        version: input.version,
+        enabled: true,
+        syncing: definition.trigger.type === "event",
+        declinedVersion: null
+      }
+      yield* save({
+        value,
+        definition,
+        revision: 0,
+        operation: 1,
+        followed: 0,
+        request_key: input.idempotencyKey,
+        request_version: input.version,
+        retiring: 0
+      })
+      return value
+    },
+    lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
+    Effect.catchTags(storeFailures("WorkflowEnablements.enable"))
+  )
+
+  const get = Effect.fn("WorkflowEnablements.get")(
+    function* (id: EnablementId) {
+      const found = yield* find(id)
+      if (Option.isNone(found))
+        return yield* problem("That workflow enablement could not be found.")
+      return found.value
+    },
+    Effect.catchTags(storeFailures("WorkflowEnablements.get"))
+  )
+
+  const disable = Effect.fn("WorkflowEnablements.disable")(
+    function* (id: EnablementId) {
+      const row = yield* get(id)
+      if (!row.value.enabled) return row.value
+      const { syncError: _, ...rest } = row.value
+      const value = { ...rest, enabled: false, syncing: true }
+      // Stop accepting triggers immediately. An ambiguous subscription write
+      // keeps its original key and payload until we know its outcome.
+      yield* save({
+        ...row,
+        value,
+        retiring: row.value.syncing ? 1 : 0,
+        operation: row.operation + (row.value.syncing ? 0 : 1)
+      })
+      return value
+    },
+    lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
+    Effect.catchTags(storeFailures("WorkflowEnablements.disable"))
+  )
+
+  const chooseVersion = Effect.fn("WorkflowEnablements.chooseVersion")(
+    function* (input: typeof ChooseWorkflowVersionInput.Type) {
+      const row = yield* get(input.enablementId)
+      const { value } = row
+      if (!value.enabled) return yield* problem("That workflow has been disabled.")
+      if (input.accept && value.version === input.version) return value
+      if (value.version !== input.expectedVersion || input.version <= value.version)
+        return yield* problem(
+          "The workflow's enabled version has changed. Review the new choice first."
+        )
+      if (value.syncing)
+        return yield* problem(
+          "Wait for the Coordinator to confirm the previous subscription change."
+        )
+      // One that cannot run here can still be declined.
+      const definition = input.accept
+        ? (yield* versionOf(value.workflowId, input.version)).definition
+        : undefined
+      const { syncError: _, ...rest } = value
+      const updated =
+        definition !== undefined
+          ? {
+              ...rest,
+              version: input.version,
+              workflowName: definition.name,
+              declinedVersion: null,
+              syncing: row.followed === 1 || definition.trigger.type === "event"
+            }
+          : { ...value, declinedVersion: Math.max(value.declinedVersion ?? 0, input.version) }
+      yield* save({
+        ...row,
+        value: updated,
+        definition: definition ?? row.definition,
+        operation: row.operation + 1
+      })
+      return updated
+    },
+    lock.withPermits(1),
+    Effect.tap(() => signals.changed.open),
+    Effect.catchTags(storeFailures("WorkflowEnablements.chooseVersion"))
+  )
+
+  const confirm = Effect.fn("WorkflowEnablements.confirm")(
+    function* (row: EnablementRow) {
+      const { value, revision, operation, definition } = row
+      const fields = {
+        managerId,
+        enablementId: value.id,
+        workflowId: value.workflowId,
+        expectedRevision: revision,
+        idempotencyKey: `subscription:${operation}:${revision}`
+      }
+      const wasEnabled = value.enabled || row.retiring === 1
+      const following = wasEnabled && followsEvents(definition)
+      const apply = (confirmedRevision: number, followed: 0 | 1) =>
+        save({
+          ...row,
+          value: { ...value, syncing: row.retiring === 1 },
+          operation: operation + row.retiring,
+          retiring: 0,
+          revision: confirmedRevision,
+          followed
+        })
+      const result = yield* (
+        following
+          ? coordinator.manager((client) =>
+              client.SubscribeWorkflow({
+                ...fields,
+                version: value.version,
+                workstreamId: value.workstreamId
+              })
+            )
+          : coordinator.manager((client) =>
+              client.EndWorkflowSubscription({
+                ...fields,
+                reason: wasEnabled ? "workflow_moved" : "workflow_disabled"
+              })
+            )
+      ).pipe(
+        Effect.asSome,
+        Effect.catchTags({
+          EnablementDisabled: () =>
+            save({
+              ...row,
+              value: { ...value, syncing: false, enabled: false },
+              followed: 0,
+              retiring: 0
+            }).pipe(Effect.as(Option.none())),
+          WorkstreamNotFound: () =>
+            (row.retiring
+              ? apply(revision, row.followed)
+              : save({
+                  ...row,
+                  value: {
+                    ...value,
+                    syncing: false,
+                    syncError: "The Coordinator could not find the workstream."
+                  }
+                })
+            ).pipe(Effect.as(Option.none()))
+        }),
+        Effect.catchTag("EnablementRevisionConflict", (conflict) =>
+          (row.retiring
+            ? apply(conflict.revision, row.followed)
+            : save({ ...row, revision: conflict.revision })
+          ).pipe(Effect.as(Option.none()))
+        )
+      )
+      if (Option.isNone(result)) return
+      const moved = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const { revision: confirmedRevision, cursor } = result.value
+          yield* apply(confirmedRevision, following ? 1 : 0)
+          if (!following || cursor === null) return false
+          // All enablements share the reader. A reply that was lost can give
+          // a subscription from before the cursor, with events already
+          // recorded for it: read on from there. What was delivered since is
+          // no longer pending, so it does not come again.
+          const at = yield* readCursor()
+          if (Option.isSome(at) && at.value.cursor <= cursor) return false
+          yield* sql`INSERT INTO workflow_event_cursor (singleton, cursor) VALUES (1, ${cursor})
+            ON CONFLICT (singleton) DO UPDATE SET cursor = excluded.cursor`
+          return true
+        })
+      )
+      if (moved) yield* signals.eventsReady.open
+    },
+    Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
+  )
+
+  const sync = Effect.fn("WorkflowEnablements.sync")(
+    function* () {
+      let retry = false
+      for (const row of yield* all(true)) {
+        yield* lock
+          .withPermit(
+            Effect.gen(function* () {
+              const current = yield* get(row.value.id)
+              if (current.value.syncing) {
+                yield* confirm(current)
+                retry ||= (yield* get(row.value.id)).value.syncing
+              }
+            })
+          )
+          .pipe(
+            Effect.catch((error) => {
+              retry = true
+              return Effect.logDebug(
+                "Workflow subscription confirmation is pending",
+                row.value.id,
+                error._tag
+              )
+            })
+          )
+      }
+      return retry
+    },
+    Effect.catchTags(storeFailures("WorkflowEnablements.sync"))
+  )
+
+  const listPage = SqlSchema.findAll({
+    Request: Schema.Struct({ after: Schema.Natural, includeDisabled: Schema.Boolean }),
+    Result: Schema.Struct({ cursor: Schema.Natural, value: EnablementJson }),
+    execute: ({ after, includeDisabled }) => sql`
+      SELECT rowid AS cursor, value FROM workflow_enablements
+      WHERE rowid > ${after} AND
+        (${includeDisabled ? 1 : 0} = 1 OR json_extract(value, '$.enabled') = 1)
+      ORDER BY rowid LIMIT ${pageRows}
+    `
+  })
+  const list = Effect.fn("WorkflowEnablements.list")(
+    function* ({
+      after = 0,
+      includeDisabled = false
+    }: {
+      after?: number
+      includeDisabled?: boolean
+    }) {
+      const rows = yield* listPage({ after, includeDisabled })
+      return {
+        enablements: rows.map(({ value }) => value),
+        position: { storeId: managerId, cursor: yield* feed.headCursor },
+        next: rows.length === pageRows ? rows.at(-1)!.cursor : null
+      }
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowEnablements.list"))
+  )
+
+  /** An enablement as a client is answered: with the feed's position when it was read. */
+  const answer = Effect.fn("WorkflowEnablements.answer")(
+    function* (id: EnablementId) {
+      const { value } = yield* get(id)
+      const position = { storeId: managerId, cursor: yield* feed.headCursor }
+      return { enablement: value, position }
+    },
+    sql.withTransaction,
+    Effect.catchTags(storeFailures("WorkflowEnablements.answer"))
+  )
+
+  return {
+    managerId,
+    enable,
+    disable,
+    chooseVersion,
+    get,
+    sync,
+    advance,
+    withLock: lock.withPermits(1),
+    find: (id: EnablementId) =>
+      find(id).pipe(Effect.catchTags(storeFailures("WorkflowEnablements.find"))),
+    cursor: readCursor().pipe(Effect.catchTags(storeFailures("WorkflowEnablements.cursor"))),
+    list,
+    answer
+  }
+})
+
+export class WorkflowEnablements extends Context.Service<
+  WorkflowEnablements,
+  Effect.Success<typeof make>
+>()("kunkodo/agent-manager/WorkflowEnablements") {
+  static readonly layer = Layer.effect(this, make)
+}

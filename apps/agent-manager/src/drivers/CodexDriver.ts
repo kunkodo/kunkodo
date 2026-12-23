@@ -162,7 +162,7 @@ const shown: Record<Mode, Pick<AgentMode, "name" | "description">> = {
   }
 }
 /** What a client shows of each mode. One loosens if the standard mode does not allow all of it. */
-const offeredModes = (Object.keys(modes) as Mode[]).map((id): AgentMode => ({
+export const offeredModes = (Object.keys(modes) as Mode[]).map((id): AgentMode => ({
   id,
   ...shown[id],
   loosens: !within[standardMode].includes(id)

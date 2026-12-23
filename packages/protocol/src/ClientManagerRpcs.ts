@@ -1,10 +1,18 @@
+import {
+  ForgeTokenInput,
+  ForgeTokenRejected,
+  ForgeWriteAccount,
+  IntegrationKey
+} from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { CheckerSettings, CheckerSettingsChange } from "./Checker.ts"
 import { Prompt } from "./Content.ts"
 import { HealthStatus } from "./Health.ts"
 import {
+  EnablementId,
   IdempotencyKey,
+  WorkflowRunId,
   PermissionRequestId,
   QuestionRequestId,
   ProjectId,
@@ -53,6 +61,20 @@ import {
 import { CreatedSession, FirstPrompt } from "./SessionCreation.ts"
 import { SessionListCursor, SessionListUpdate } from "./SessionList.ts"
 import { SessionUpdateEnvelope, SessionUpdatePage, SessionUpdateRange } from "./SessionUpdate.ts"
+
+import {
+  ChooseWorkflowVersionInput,
+  EnableWorkflowInput,
+  WorkflowEnablement,
+  WorkflowEnablementPage,
+  WorkflowFeedPosition,
+  WorkflowRequestError,
+  WorkflowRun,
+  WorkflowRunPage,
+  WorkflowRunPageCursor,
+  WorkflowRunUpdate,
+  WorkflowStepRun
+} from "./WorkflowRun.ts"
 
 // How a client knows that its feed has caught up with something it did
 // (repo-scaffolding 0022). A call that changes a session answers with the
@@ -301,5 +323,90 @@ const SessionRpcs = RpcGroup.make(
   })
 )
 
+const WorkflowError = Schema.Union([WorkflowRequestError, StoreError])
+// What the engineer does with a workflow answers with the row as it is and the
+// feed's position when it was read: once `WorkflowRunUpdates` has passed that,
+// in the same store, a client has the row at least as new (workflows 0019).
+const EnablementAnswer = Schema.Struct({
+  enablement: WorkflowEnablement,
+  position: WorkflowFeedPosition
+})
+const RunAnswer = Schema.Struct({ run: WorkflowRun, position: WorkflowFeedPosition })
+const WorkflowRpcs = RpcGroup.make(
+  Rpc.make("EnableWorkflow", {
+    payload: EnableWorkflowInput,
+    success: EnablementAnswer,
+    error: WorkflowError
+  }),
+  Rpc.make("DisableWorkflow", {
+    payload: { enablementId: EnablementId },
+    success: EnablementAnswer,
+    error: WorkflowError
+  }),
+  Rpc.make("ChooseWorkflowVersion", {
+    payload: ChooseWorkflowVersionInput,
+    success: EnablementAnswer,
+    error: WorkflowError
+  }),
+  // In pages: `after` is the `next` of the page before.
+  Rpc.make("ListWorkflowEnablements", {
+    payload: {
+      after: Schema.optionalKey(Schema.Natural),
+      includeDisabled: Schema.optionalKey(Schema.Boolean)
+    },
+    success: WorkflowEnablementPage,
+    error: StoreError
+  }),
+  Rpc.make("StartWorkflowRun", {
+    payload: { enablementId: EnablementId, idempotencyKey: IdempotencyKey },
+    success: RunAnswer,
+    error: WorkflowError
+  }),
+  Rpc.make("CancelWorkflowRun", {
+    payload: { runId: WorkflowRunId },
+    success: RunAnswer,
+    error: WorkflowError
+  }),
+  Rpc.make("SetForgeWriteToken", {
+    payload: ForgeTokenInput,
+    success: ForgeWriteAccount,
+    error: Schema.Union([ForgeTokenRejected, StoreError])
+  }),
+  Rpc.make("RemoveForgeWriteToken", {
+    payload: IntegrationKey,
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  Rpc.make("ListForgeWriteTokens", {
+    success: Schema.Struct({ accounts: Schema.Array(ForgeWriteAccount) })
+  }),
+  Rpc.make("GetWorkflowRun", {
+    payload: { runId: WorkflowRunId, afterStepCursor: Schema.optionalKey(Schema.Natural) },
+    success: Schema.Struct({
+      run: WorkflowRun,
+      steps: Schema.Array(WorkflowStepRun),
+      cursor: Schema.Natural
+    }),
+    error: WorkflowError
+  }),
+  // Every run with its steps, newest first, in bounded pages: `after` is the
+  // `next` of the page before. A client that follows the feed from the first
+  // page's position misses nothing that changed while it read the others.
+  Rpc.make("ListWorkflowRuns", {
+    payload: { after: Schema.optionalKey(WorkflowRunPageCursor) },
+    success: WorkflowRunPage,
+    error: StoreError
+  }),
+  // What changed after a position, `caught_up`, then each change as it is made.
+  // The Agent Manager keeps the latest changes only: from a position it cannot
+  // go on from it sends `reset`. Without one it starts at the first change.
+  Rpc.make("WorkflowRunUpdates", {
+    payload: { after: Schema.optionalKey(WorkflowFeedPosition) },
+    stream: true,
+    success: WorkflowRunUpdate,
+    error: StoreError
+  })
+)
+
 /** Client ↔ Agent Manager over WebSocket (decision 0021). */
-export const ClientManagerRpcs = HealthRpcs.merge(ProjectRpcs, SessionRpcs)
+export const ClientManagerRpcs = HealthRpcs.merge(ProjectRpcs, SessionRpcs, WorkflowRpcs)

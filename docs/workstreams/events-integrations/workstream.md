@@ -43,7 +43,8 @@ Settled at the start, and approved in 0006:
 - **Subscriptions.** A session follows a decision or a forge item in its
   workstream; agents register through three MCP tools, the engineer on a
   session's behalf, the Agent Manager for each decision written; no notices for
-  people; ended when the session closes: 0002.
+  people; ended when the session closes: 0002, superseded by workflows 0004,
+  which restates it with an enabled workflow as a subscriber.
 - **Events through the Coordinator.** Recorded with the write that causes them,
   pulled by the Agent Manager from its own cursor, delivered by the session's
   state; `SendEvent` leaves the client protocol. Supersedes decision-review
@@ -149,10 +150,11 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 - A close drops queued events even after the Coordinator records them as
   delivered. The notification records acceptance into the queue, and there is no
   record of whether the agent received it before close.
-- A passing store error while the Agent Manager accepts an event is treated as
+- ~~A passing store error while the Agent Manager accepts an event is treated as
   permanent: the event is passed over, left pending, and never read again once
   the cursor moves on. Pass over only a session that cannot be read, or re-read
-  pending events below the cursor (0009).
+  pending events below the cursor (0009).~~ Done in workflows 0011: only a
+  session that cannot be read is passed over.
 - The Agent Manager's reconnect delay starts over on every connection, not on
   progress, so a stream that fails on the same event each time reconnects every
   second, logging a warning and reconciling closures each time. Start the delay
@@ -186,9 +188,10 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
   [evidence-pointers-jira](../evidence-pointers-jira/workstream.md): evidence on
   a decision, the stale status, pointer entries and Jira. Its kickoff dropped
   handoff entries and the snapshot ref (evidence-pointers-jira 0001).
-- **Epic 6:** a workflow run as a subscriber; what a workflow does with an
-  event; writes to outside systems; gates satisfied by a vouched reply (0001,
-  0002).
+- **Epic 6,** in [workflows](../workflows/workstream.md): what a workflow does
+  with an event and writes to outside systems; an enabled workflow as a
+  subscriber, superseding 0002 (workflows 0004). A workflow run as a subscriber
+  and gates satisfied by a vouched reply moved to its backlog (workflows 0001).
 - **Epic 7:** webhooks, once a Coordinator can be reached from outside; routing
   events to an Agent Manager on another machine (0003, 0004).
 - **GitLab's merge requests,** recognised and read (0001).

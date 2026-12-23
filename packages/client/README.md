@@ -184,6 +184,36 @@ read under way while the client is started or a view is open. `listIntegrations`
 makes a standalone read. `setForgeToken` takes a redacted token for one call.
 `pendingIntegrations` exposes the active operation and host.
 
+## Workflows
+
+`client.coordinator.workflowVersions` holds every version of every workflow in
+the library, and `workflowLibrary(rows)` groups them by workflow.
+`workflowVersion(workflowId, version)` gives the steps of the version a run or
+an enablement is pinned to.
+
+`client.workflows` is this Agent Manager's side. `start()` keeps its two feeds
+live. `enablements` has the disabled ones too, since runs name them. `runs` has
+each run with its `steps`. `runsForWorkstream`, `runsForWorkflow` and
+`runForSession(session)` find runs, and `coordinator.pointersForRun(runId)` the
+outside writes one made. `isUnderWay` reads whether a run or a step has ended.
+`offeredVersion(enablement, versions, { library, enablements })` gives the newer
+version to offer, and nothing until both feeds are live. The Agent Manager
+refuses a choice while an enablement is `syncing`.
+
+`enable`, `disable`, `chooseVersion`, `startRun` and `cancelRun` resolve with
+how the action went: `confirmed` with its receipt, `sent-but-unconfirmed`, or
+`failed`. They reject only with `FeedUnavailable`, before anything is sent.
+`actions` has the latest action of each kind for its workflow, enablement or
+run, also while it is `sending`. An unconfirmed one turns `confirmed` once the
+feed shows it. A start's run has the action's `key` in its trigger. `retry(key)`
+sends exactly what was submitted, and `dismiss(key)` puts an outcome away. Pass
+an enablement through `withPendingEnablement` to show what was asked for while
+it awaits confirmation.
+
+`client.writeTokens` lists, sets and removes this Agent Manager's write tokens
+as the integration calls above do the Coordinator's: call `open()` while a view
+is open, and read `state` and `pending`.
+
 ## SQLite integration
 
 Pass a `WrapCollection` as the second argument of either client factory to wrap

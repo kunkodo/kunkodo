@@ -125,7 +125,8 @@ its client (client decision 0002). Settings come from `Config`
   one that has shipped. Ids are TEXT UUIDv7, timestamps are INTEGER Unix
   milliseconds, and JSON goes in TEXT columns decoded with Schema.
 - **Stores:** nine services over that database, merged as `StoresLive`
-  (`src/Stores.ts`). Nothing else queries it.
+  (`src/Stores.ts`). Beside them, only what runs workflows queries it, each
+  service its own tables (see **Workflows**).
   - `ProjectStore`: registered projects (decision 0010). Removing a project
     marks its row removed and keeps it, so its closed sessions still have a
     project. It is refused while the project has an open session.
@@ -217,7 +218,8 @@ its client (client decision 0002). Settings come from `Config`
     else in the workstream record: the Coordinator also refuses reviews, stage
     changes and attachments by agents. An ordinary session can `subscribe` to a
     decision or forge item in its workstream, `unsubscribe` by subscription id
-    and read `list_subscriptions`. A checker sees the workstream reads and
+    and read `list_subscriptions`. It can also save, read and list workflows
+    (see **Workflows by chat**). A checker sees the workstream reads and
     `write_check` alone. Other sessions do not see `write_check`
     (`KunkodoToolVisibility`, Effect's `McpServer.visibility`): a hidden tool
     fails as one that does not exist. Each is annotated. Writes name the
@@ -248,7 +250,8 @@ its client (client decision 0002). Settings come from `Config`
     with 3 seconds to prove access and 10 for the calls, and retries nothing.
     Failures reach the model as tool errors with our own text (`explain`).
     `get_session_workstream` returns the workstream with its id in one lookup.
-    `get_workstream` also loads the sessions and entry log.
+    `get_workstream` also loads the sessions and the whole entry log, for each
+    page it answers with (`src/WorkstreamTools.ts`, workflows 0024).
   - How each agent gets it is in `src/AgentMcp.ts`, in the options of the
     session's own process only: Claude's `mcpServers` (with `alwaysLoad`) and
     `allowedTools` for the reads, Codex's thread config
@@ -264,6 +267,24 @@ its client (client decision 0002). Settings come from `Config`
   - What a write sends is checked against the protocol's own schemas first
     (`checked`), so what the Coordinator would refuse reaches the agent in
     words, never as an internal error.
+  - **Workflows by chat** (`src/WorkflowTools.ts`, workflows 0014):
+    `write_workflow` is a write and goes by the session's mode; `get_workflow`
+    and `list_workflows` are approved reads. No tool enables a workflow: never
+    add one. The whole format of a definition is in the description of the
+    `definition` parameter (`definitionGuide`), short, in every session: change
+    it with the protocol's reader. The parameter itself is any JSON object, so
+    that what is wrong comes back in the reader's words and not as a protocol
+    error. The Coordinator reads the definition; only a step's mode is checked
+    here, against the driver's `modes`. `Tool.Strict` refuses a misspelled
+    parameter, which would otherwise be dropped. Each `write_workflow` call has
+    a key of its own, and an unconfirmed one answers with a `retry` that names
+    it. An outline never has a definition's shape: it would replace the whole.
+  - Keep a tool's description under 4,096 characters, where Claude Code cuts it.
+    Codex cuts the middle out of an answer over 12,000 bytes: the workflow tools
+    and `get_workstream` stay under `maxAnswerBytes` (`src/ToolAnswers.ts`),
+    with a page, an outline or a part of a text.
+  - `kunkodoApproval` runs before the MCP server has checked the call: show only
+    what it has decoded, and bound it.
 - **Turn evidence** (`src/Evidence.ts`, evidence-pointers-jira 0002, 0007,
   0009): each ordinary session has a local boundary snapshot with HEAD and a
   transcript cursor. The worker uses the preceding boundary for the evidence
@@ -272,11 +293,13 @@ its client (client decision 0002). Settings come from `Config`
   after capture are due at the next boundary.
 - **Pointer entries** (`src/PointerActions.ts`, `src/Pointers.ts`,
   evidence-pointers-jira 0004, 0012): read successful shell and known MCP calls
-  from the ordinary turn's transcript. Corroborate pushes with moved
-  remote-tracking refs since prompt dispatch and the pushing checkout's HEAD.
-  Replace the dispatch baseline with pending actions in the boundary
-  transaction. The worker binds the current workstream before the first write
-  and retries the same action and key in session order, including after restart.
+  from the ordinary turn's transcript. A turn that called Atlassian's server
+  asks the Coordinator for the Jira sites the engineer added. Corroborate pushes
+  with moved remote-tracking refs since prompt dispatch and the pushing
+  checkout's HEAD. Replace the dispatch baseline with pending actions in the
+  boundary transaction. The worker binds the current workstream before the first
+  write and retries the same action and key in session order, including after
+  restart.
 - **Stale** (`src/StaleOverlap.ts`, evidence-pointers-jira 0003, 0010, 0011):
   decided at the boundary, from the Agent Manager's own records, with no
   Coordinator call. The boundary's transaction keeps each workstream whose
@@ -347,14 +370,70 @@ its client (client decision 0002). Settings come from `Config`
   an event it leaves pending because it cannot handle it here. The prompt is
   accepted once per event id. A busy session queues it, an idle one resumes, and
   a closed one is reported undelivered. A newer event kind or an unknown session
-  stays pending in the Coordinator. Checkers receive no events. Closing a
-  session schedules subscription cleanup, and reconnecting retries unconfirmed
-  closures using the stream connection. Cleanup retries in the background.
-  Cancel preserves queued events, and close drops them.
+  stays pending in the Coordinator. This reader asks for sessions' events alone:
+  it gives `Events` no `managerId`. An enabled workflow's come on a stream of
+  their own (see **Workflows**). Checkers receive no events. Closing a session
+  schedules subscription cleanup, and reconnecting retries unconfirmed closures
+  using the stream connection. Cleanup retries in the background. Cancel
+  preserves queued events, and close drops them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
     full body and showing the forge item's URL, author and trust. The prompt's
     origin carries the event for the transcript. A decision written in a turn
-    prompted by an unvouched event gets the `unvouchedEvent` session stamp.
+    prompted by an unvouched event gets the `unvouchedEvent` session stamp. Read
+    a prompt's event with `promptEvent`, which finds one that started a
+    workflow's run too.
+- **Workflows** (`src/WorkflowManager.ts`, workflows 0011, 0012, 0015): runs on
+  the engine of `@kunkodo/workflow`, in this service's SQLite. SQLite has every
+  piece of pending work, and `WorkflowSignals` only wakes who does it.
+  - `WorkflowEnablements`: what the engineer enabled, with the definition
+    pinned, and its subscription at the Coordinator, one change at a time, each
+    retried under its own key. `save` puts every change in the clients' feed, in
+    the same transaction. A client works out itself whether a newer version is
+    on offer (workflows 0019).
+  - `WorkflowManager`: starts runs and cancels them. A run is reserved in
+    `workflow_runs` first and then handed to the engine under an id made from
+    its trigger, so a trigger starts one run. It reads the workflows' events
+    from its own cursor and reports one delivered once its run is started. A
+    turn that wrote decisions reserves its runs in the transaction that ends it
+    (`SessionLog.ts`).
+  - `WorkflowStore`: the runs and steps that clients see, written by the steps,
+    and their feed. A run keeps the whole of what started it; clients get
+    `shownRun`, with its texts cut. `list` pages the runs with their steps for a
+    client that cannot go on from its position in the feed. Never read the
+    engine's `kunkodo_workflow_*` tables, and never delete from them.
+  - `WorkflowAgentSteps`: an agent step's session and prompt, keyed by the step
+    and its iteration so that a replay sends nothing twice, and its result, from
+    the turn of that very prompt. The first prompt of a session that a run makes
+    begins with what started the run (`triggerPrompt`), which the prompt's
+    origin carries as `trigger`.
+  - `WorkflowEventOrigin`: which events a run's own writes caused: a comment by
+    its marker, a state or a Jira status by a receipt kept before the write,
+    which holds in every workstream until the item is seen in another state.
+    Neither they, nor the engineer's comments, nor a run's own sessions start a
+    run.
+- **Outside writes** (`src/WorkflowOutsideWrites.ts`, workflows 0016, 0021): a
+  write step's comment, labels, state or Jira transition at GitHub, a Gitea or a
+  Jira Cloud site, as the engineer.
+  - `ForgeWriteTokens` keeps a write token per host in `forge-write-tokens.json`
+    in the data directory (mode 0600), checked with the provider's account call.
+    They are apart from the Coordinator's, which only read. Never log one,
+    answer with one or hand one to an agent.
+  - `WorkflowWriteActions` reads the item before every write and leaves alone
+    what is already so. A comment begins with the run's marker
+    (`WorkflowComment.ts` in `@kunkodo/protocol`) and ends with the footer.
+  - `WorkflowWriteJournal` has a row for each write before it is sent. One whose
+    answer was lost is confirmed by reading, for at most an hour, and never sent
+    again. `WorkflowWritePointers` then writes its `workflow_pointer` entry,
+    also after a restart or a cancellation.
+  - `ForgeWriteHttp` sends one write at a time per host, a second apart at
+    GitHub, and waits out a rate limit for at most 15 minutes. SQLite keeps the
+    host's deadline and the step's count of refusals. A refusal is the step's
+    result, in Kunkodo's words and never the provider's.
+  - The item is the trigger's, or an address that the Coordinator says the
+    workstream links (`IsWorkflowItemLinked`). The Coordinator names the Jira
+    sites too (`ListJiraSites`).
+  - `KUNKODO_FORGE_LOOPBACK_ORIGINS` sends each host in it to a fake on this
+    machine, as for the Coordinator (events-integrations 0016).
 - **Drivers** implement `src/AgentDriver.ts`, and are listed in `DriversLive`
   (`src/Server.ts`). Anything asked of an agent that is not there fails with an
   `AgentError`. The session manager owns prompt ordering, persistence, request
@@ -697,7 +776,9 @@ its client (client decision 0002). Settings come from `Config`
   in the tools' output, the `decision_stale` event, turn evidence (outlined,
   with no patch or hunks, in `get_workstream`), stale verdicts in `write_check`,
   the stale notice, and pointer entries for what an agent opened, pushed,
-  commented on or merged.
+  commented on or merged. 0.10.0 is raised once for epic 6 (workflows): enabled
+  workflows and their runs, the agents' tools for the library, and outside
+  writes with write tokens of its own.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -724,11 +805,18 @@ its client (client decision 0002). Settings come from `Config`
   unless a test gives them other subprotocols. Effect builds a layer once per
   reference, so a test that replaces a service under another must build both
   itself.
-- **End-to-end tests** (`e2e/Server.test.ts`): `pnpm test:e2e` builds the server
-  and runs it as a process of its own, with the real client, git and database,
-  in an environment made from scratch. They are for what only shows between
-  processes: `kill -9`, signals, a second server, what an agent leaves running.
-  What one process can show belongs in `src/`. They run in CI.
+- **End-to-end tests** (`e2e/Server.test.ts`, `e2e/Workflows.test.ts`):
+  `pnpm test:e2e` builds the server and runs it as a process of its own, with
+  the real client, git and database, in an environment made from scratch
+  (`e2e/support/Place.ts`). They are for what only shows between processes:
+  `kill -9`, signals, a second server, what an agent leaves running, a
+  provider's event that comes back to it as a write. What one process can show
+  belongs in `src/`. They run in CI.
+  - The providers are `e2e/support/FakeForge.ts` (GitHub and a Gitea) and the
+    Coordinator's `e2e/support/FakeJiraServer.ts`, on loopback. Both keep what
+    is written to them. The services run `offline`
+    (`e2e/support/Environment.ts`), so that one that was not told of a fake
+    cannot reach the real provider: keep it so.
   - The agent is `e2e/support/FakeCodex.ts`, a program that speaks the
     app-server's protocol and does what the prompt says: `say <text>`, `count`,
     `ask`, `run <command>`, `run_then_mcp <json>` (a command and, once it
@@ -762,15 +850,17 @@ its client (client decision 0002). Settings come from `Config`
   runs the drivers, one short journey per agent through the built server, and
   one note per agent through the MCP server into a built Coordinator, one
   checked turn, events during busy and idle turns, subscription tools for each
-  agent, a canary in an MCP server's instructions per agent, and one journey per
-  agent through turn evidence, the stale notice, the checker's stale verdict and
-  a pointer for a push to a local bare repository, against the installed CLIs.
-  The drivers' own tests give the agent an MCP server with no tools
-  (`e2e/support/LiveMcp.ts`). Add a file's name (`CodexDriver`) or `-t "name"`
-  for a part. They spend model capacity and run the engineer's hooks, so they
-  take minutes: keep them out of CI and `pnpm test`. Run the part that fits
-  after changing a driver, the process code or how the server recovers, and when
-  an agent's CLI has a new version.
+  agent, a workflow written and then changed by chat with each agent, a
+  workflow's run through one real turn of each agent and another cancelled
+  during its turn, with a fake GitHub for the write, a canary in an MCP server's
+  instructions per agent, and one journey per agent through turn evidence, the
+  stale notice, the checker's stale verdict and a pointer for a push to a local
+  bare repository, against the installed CLIs. The drivers' own tests give the
+  agent an MCP server with no tools (`e2e/support/LiveMcp.ts`). Add a file's
+  name (`CodexDriver`) or `-t "name"` for a part. They spend model capacity and
+  run the engineer's hooks, so they take minutes: keep them out of CI and
+  `pnpm test`. Run the part that fits after changing a driver, the process code
+  or how the server recovers, and when an agent's CLI has a new version.
   - They run on the engineer's machine with their settings and login. A turn
     allows the calls that the test names, exactly and each once. Anything else
     is rejected and fails the test: keep it so. Compare the raw command, never a
@@ -800,7 +890,8 @@ its client (client decision 0002). Settings come from `Config`
   - Each test opens a session in a project of its own. Steps that depend on each
     other stay in one test.
   - Each test removes what the CLI keeps about its session. What the engineer's
-    own hooks record stays.
+    own hooks record stays. A workflow's run makes its session itself, so its
+    test covers its own temporary folder first (`coverIn`).
   - Projects are in `/var/tmp`: Codex's sandbox lets commands write in `/tmp`
     and `TMPDIR`. Commands name paths in them without quotes, so `assertPlain`
     checks that a shell cannot split the name.

@@ -3,6 +3,7 @@ import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 /**
@@ -10,7 +11,11 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
  * migrated `SqlClient`, and the Jira sites (`JiraSites`) it recognises
  * addresses at.
  */
-export const StoresLive = Layer.mergeAll(WorkstreamStore.layer, EventStore.layer).pipe(
+export const StoresLive = Layer.mergeAll(
+  WorkstreamStore.layer,
+  EventStore.layer,
+  WorkflowStore.layer
+).pipe(
   Layer.provideMerge(ChangeFeed.layer),
   Layer.provideMerge(ChangeLog.layer),
   Layer.provideMerge(IdGenerator.layer)

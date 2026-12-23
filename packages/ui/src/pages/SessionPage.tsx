@@ -27,6 +27,7 @@ import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { transcriptCursorOf } from "../components/workstream/Evidence.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { SessionFollowing } from "../components/workstream/SessionFollowing.tsx"
+import { RunLink } from "../components/workflow/WorkflowActions.tsx"
 import { type Membership, SessionWorkstream } from "../components/workstream/SessionWorkstream.tsx"
 import { agentOptionsQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
@@ -196,12 +197,15 @@ function SessionChat({
   const activity = activityOf(header)
   const { usage } = transcript
   const waitingIds = closed ? [] : (transcript.waitingPrompts ?? [])
-  // A cancel drops only the engineer's own prompts: events stay waiting.
+  // A cancel drops only the engineer's own prompts: events and the prompts of
+  // a workflow's steps stay waiting.
   const waitingEvents = useMemo(
     () =>
       new Set(
         [...(data ?? empty), ...position.inFlight].flatMap((entry) =>
-          entry.type === "event" ? [entry.messageId] : []
+          entry.type === "event" || (entry.type === "user_message" && entry.workflow !== undefined)
+            ? [entry.messageId]
+            : []
         )
       ),
     [data, position.inFlight]
@@ -306,6 +310,12 @@ function SessionChat({
             onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
           />
           {header.checker === undefined ? null : <CheckerBar checker={header.checker} />}
+          {header.workflow && (
+            <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">
+              Started by <RunLink runId={header.workflow.runId}>workflow run</RunLink>
+              {" · "}Step {header.workflow.stepId}
+            </p>
+          )}
           <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
           {header.checker === undefined ? (
             <SessionFollowingBar sessionId={session.id} canFollow={!closed} />

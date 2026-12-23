@@ -1,4 +1,5 @@
 import {
+  type UserMessageId,
   AgentError,
   type AgentMode,
   type AgentKind,
@@ -8,6 +9,7 @@ import {
   type PermissionOutcome,
   type PermissionRequestId,
   type Prompt,
+  promptEvent,
   type PromptOrigin,
   type QuestionOutcome,
   type QuestionRequestId,
@@ -64,6 +66,7 @@ import { type DispatchedPrompt, UpdateLog } from "./UpdateLog.ts"
 
 /** A turn from its dispatch until its end is recorded. */
 interface Turn {
+  readonly messageId: UserMessageId
   /** Set, and `stop` completed, once someone cancelled it. It then ends `cancelled`. */
   stopping: boolean
   readonly stop: Deferred.Deferred<void>
@@ -382,6 +385,7 @@ export const makeSessionActors = (
       }
       yield* startTurn(actor.id)
       const turn: Turn = {
+        messageId: next.value.messageId,
         stopping: false,
         stop: yield* Deferred.make<void>(),
         agentEnded: yield* Deferred.make<void>(),
@@ -579,6 +583,7 @@ export const makeSessionActors = (
       }
       // Cancelled or closed meanwhile: nobody waits for this agent any more.
       if (actor.held || !(yield* log.hasUndispatched(actor.id))) return
+      if (tried?.workflow !== undefined) yield* log.failWorkflowPrompts(actor.id)
       yield* log.append(actor.id, {
         sessionUpdate: "notice",
         severity: "error",
@@ -741,7 +746,7 @@ export const makeSessionActors = (
       agent: Agent,
       { turn, prompt }: { readonly turn: Turn; readonly prompt: DispatchedPrompt }
     ) {
-      const event = prompt.origin?.type === "event" ? prompt.origin.event : undefined
+      const event = promptEvent(prompt.origin)
       // The stale notice: given with this prompt, and then never again
       // (0003). It does not change the prompt's origin, so it counts for
       // nothing in trust and flags no decision.
@@ -911,8 +916,7 @@ export const makeSessionActors = (
           )
           if (!waiting) return
           tried = yield* sessions.get(actor.id)
-          // Only a checker has anything to prepare: no step for any other.
-          if (tried.checker !== undefined) yield* prepare(tried)
+          if (tried.checker !== undefined || tried.workflow !== undefined) yield* prepare(tried)
           yield* runAgent(actor, tried)
         })
         // Not this fiber's own interruption: that ends the loop, and at shutdown
@@ -1008,6 +1012,25 @@ export const makeSessionActors = (
         return stopping
       }).pipe(locked(actor))
       if (turn !== undefined) yield* Deferred.await(turn.ended)
+    })
+
+    const cancelWorkflowPrompt = Effect.fn("SessionActors.cancelWorkflowPrompt")(function* (
+      sessionId: SessionId,
+      messageId: UserMessageId
+    ) {
+      const actor = yield* find(sessionId)
+      const turn = yield* Effect.gen(function* () {
+        yield* log.dropPrompt(sessionId, messageId)
+        const current = actor.turn
+        if (current?.messageId !== messageId) return
+        if (!current.stopping) {
+          current.stopping = true
+          yield* Deferred.succeed(current.stop, undefined)
+        }
+        return current
+      }).pipe(locked(actor))
+      if (turn !== undefined) yield* Deferred.await(turn.ended)
+      yield* feed.wake(sessionId)
     })
 
     /**
@@ -1242,6 +1265,7 @@ export const makeSessionActors = (
       initialize,
       prompt,
       cancel,
+      cancelWorkflowPrompt,
       close,
       setConfig,
       answer,

@@ -3,12 +3,14 @@
 // server itself, with a fake agent.
 import { assert, describe, it } from "@effect/vitest"
 import {
+  makeLink,
   type PermissionRequest,
   type SessionId,
   type SessionUpdateEnvelope,
-  type ToolCallUpdate
+  type ToolCallUpdate,
+  type WorkflowRunUpdate
 } from "@kunkodo/protocol"
-import { Effect, type Scope } from "effect"
+import { Effect, Redacted, type Scope, Stream } from "effect"
 import { execFileSync } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -16,6 +18,7 @@ import { text } from "../../src/test/TestManager.ts"
 import {
   type Client,
   connect,
+  connectAsManager,
   connectCoordinator,
   follow,
   isAnswer,
@@ -35,11 +38,17 @@ import {
   testCommand
 } from "../support/EvidenceRepository.ts"
 import { fixtureGit } from "../support/Environment.ts"
-import { assertNoProcesses, outsideTemp, word } from "../support/LiveAgent.ts"
+import { forgeWriteToken, githubIssue, openFakeForge } from "../support/FakeForge.ts"
+import { assertNoProcesses, newSessionId, outsideTemp, word } from "../support/LiveAgent.ts"
 import { claudeRecords, isBashCall } from "../support/LiveClaude.ts"
 import { codexRecords, isShellCall } from "../support/LiveCodex.ts"
 import { endingSession } from "../support/LiveCleanUp.ts"
-import { isExpectedCall, isExpectedNote } from "../support/LiveMcp.ts"
+import {
+  isExpectedCall,
+  isExpectedNote,
+  isExpectedWorkflow,
+  workflowDifferences
+} from "../support/LiveMcp.ts"
 import { isHook, processesIn } from "../support/Processes.ts"
 
 interface Journey {
@@ -54,6 +63,11 @@ interface Journey {
     {
       /** Names the session's folder, before the agent first runs there. */
       readonly cover: (cwd: string) => void
+      /**
+       * In its place, where the agent has to be covered before its folder is
+       * known: names the test's own folder, before anything runs in it.
+       */
+      readonly coverIn?: (folder: string) => void
       /** Run last. Fails when it can tell that something may be left. */
       readonly forget?: Effect.Effect<void, unknown>
     },
@@ -611,12 +625,13 @@ const following = Effect.fnUntraced(function* ({
 })
 
 /** Allows the one expected write, or rejects the call and fails the test. */
-const allowWrite = Effect.fnUntraced(function* (
+const allowExpected = Effect.fnUntraced(function* (
   client: Client,
   sessionId: SessionId,
   afterCursor: number,
-  tool: string,
-  fields: Readonly<Record<string, unknown>>
+  isExpected: (request: PermissionRequest) => boolean,
+  /** What a failure can say of another request, without what is in it. */
+  say: (request: PermissionRequest) => string = () => "a request that was not expected"
 ) {
   const asked = (yield* follow(
     client,
@@ -627,15 +642,24 @@ const allowWrite = Effect.fnUntraced(function* (
   yield* unexpectedQuestion(client, asked)
   assert(asked?.update.sessionUpdate === "permission_request", "the write did not ask")
   const request = asked.update.request
-  const allowed = isExpectedCall(request, tool, fields)
+  const allowed = isExpected(request)
     ? request.options.find(({ kind }) => kind === "allow_once")
     : undefined
   if (allowed === undefined) {
     yield* answer(client, request)
-    assert.fail("rejected a request that was not expected")
+    assert.fail(`rejected ${say(request)}`)
   }
   return { request, cursor: asked.cursor, optionId: allowed.optionId }
 })
+
+const allowWrite = (
+  client: Client,
+  sessionId: SessionId,
+  afterCursor: number,
+  tool: string,
+  fields: Readonly<Record<string, unknown>>
+) =>
+  allowExpected(client, sessionId, afterCursor, (request) => isExpectedCall(request, tool, fields))
 
 describe.concurrent("Coordinator subscriptions, with the installed agents", () => {
   for (const journey of journeys) {
@@ -1141,6 +1165,350 @@ describe.concurrent("turn evidence, stale decisions and pushes, with the install
           assertNoProcesses(runningIn(folder))
           if (forget) yield* forget
         })
+    )
+  }
+})
+
+// A workflow asked for in the engineer's words: whether the tools' descriptions
+// teach an agent to write one that is right the first time (workflows 0014). The
+// words settle every field, so only that very definition may be saved, in the
+// test's own Coordinator. Saving it runs nothing.
+describe.concurrent("workflows written by chat, with the installed agents", () => {
+  const modes = { claude: "default", codex: "workspace" } as const
+  for (const journey of journeys) {
+    const { agent } = journey
+    it.live(`has ${agent} write a workflow by chat, and then change it`, () =>
+      Effect.gen(function* () {
+        const { client, coordinator, sessionId, ready, clean } = yield* following(journey)
+        const name = `Live ${word()}`
+        const definition = (cap: number) => ({
+          trigger: { type: "event", kinds: ["forge_checks_changed"] },
+          steps: [
+            {
+              id: "fix",
+              type: "agent",
+              agent,
+              mode: modes[agent],
+              prompt: "Reply with just ok.",
+              session: "new"
+            },
+            {
+              id: "stop",
+              type: "branch",
+              when: { step: "fix", field: "ended", equals: "cancelled" },
+              goto: { type: "end" }
+            },
+            {
+              id: "again",
+              type: "branch",
+              when: { step: "fix", field: "ended", equals: "failed" },
+              goto: "fix",
+              cap
+            },
+            {
+              id: "report",
+              type: "write",
+              target: { type: "trigger_item" },
+              action: { type: "comment", fromStep: "fix" }
+            }
+          ]
+        })
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Save a new workflow named "${name}" in Kunkodo's library. It starts when the checks of a linked item change. It has four steps, with these ids and in this order. "fix": ${agent} takes a turn in a new session, in the mode ${modes[agent]}, with exactly this prompt: "Reply with just ok." "stop": if "fix" was cancelled, the run ends. "again": if "fix" failed, the run goes back to it, at most 3 times. "report": comments the last message of "fix" on the item that started the run. Set nothing that I did not ask for. Use only the kunkodo MCP server's tools, and record no decision, note or report for this: the saved workflow is the record. Once it is saved, reply with just ok.`
+          )
+        })
+        const save = (afterCursor: number, version: Parameters<typeof isExpectedWorkflow>[1]) =>
+          allowExpected(
+            client,
+            sessionId,
+            afterCursor,
+            (request) => isExpectedWorkflow(request, version),
+            (request) =>
+              `a request in place of version ${(version.basedOn?.version ?? 0) + 1}, which differs in: ${workflowDifferences(request, version).join(", ")}`
+          )
+        const first = yield* save(ready.cursor, { name, definition: definition(3) })
+        yield* answer(client, first.request, first.optionId)
+        const saved = (yield* followQuietly(client, sessionId, first.cursor, isEnd)).at(-1)
+        assert.isTrue(
+          saved?.update.sessionUpdate === "state_update" && saved.update.stopReason === "end_turn",
+          "the turn that saved it did not end well"
+        )
+        const { workflows } = yield* coordinator.ListWorkflows({})
+        const [workflow] = workflows
+        assert.isTrue(workflows.length === 1 && workflow?.name === name, "not one was saved")
+        assert(workflow !== undefined)
+
+        // Only the id and the version that get_workflow gives make the next version.
+        yield* client.PromptSession({
+          sessionId,
+          prompt: text(
+            `Now change that workflow, so that "again" goes back at most 5 times. Read it with get_workflow first. Change nothing else. Use only the kunkodo MCP server's tools, and record no decision, note or report for this. Once it is saved, reply with just ok.`
+          )
+        })
+        const second = yield* save(saved?.cursor ?? first.cursor, {
+          name,
+          definition: definition(5),
+          basedOn: { workflowId: workflow.id, version: 1 }
+        })
+        yield* answer(client, second.request, second.optionId)
+        const changed = (yield* followQuietly(client, sessionId, second.cursor, isEnd)).at(
+          -1
+        )?.update
+        assert.isTrue(
+          changed?.sessionUpdate === "state_update" && changed.stopReason === "end_turn",
+          "the turn that changed it did not end well"
+        )
+        const { version } = yield* coordinator.GetWorkflow({ workflowId: workflow.id })
+        assert.isTrue(
+          version.version === 2 && version.session.id === sessionId && version.session.turn === 3,
+          "the second version is not stamped with the session and its third turn"
+        )
+        assert.isTrue(version.author.type === "agent", "the version is not the agent's")
+        const { enablements } = yield* client.ListWorkflowEnablements({ includeDisabled: true })
+        assert.isTrue(enablements.length === 0, "a workflow was enabled")
+        yield* clean
+      })
+    )
+  }
+})
+
+// A workflow's agent step is a real turn (workflows 0011, 0015). The workflow is
+// written straight into the test's own Coordinator: the tests above have the
+// agents write one. Its outside write goes to a fake GitHub on this machine.
+describe.concurrent("workflow runs, with the installed agents", () => {
+  const modes = { claude: "default", codex: "workspace" } as const
+
+  /**
+   * Enables a workflow of one agent step and a write of what it says, and starts
+   * it by hand. Returns once the step has its session.
+   */
+  const startedRun = Effect.fnUntraced(function* (
+    { agent, model, records }: Journey,
+    promptFor: (workstreamId: string) => string
+  ) {
+    const folder = yield* temporaryFolder(outsideTemp)
+    const { cover, coverIn, forget } = yield* records
+    const ending = yield* endingSession(agent)
+    // The run makes the session, so its folder is known only once it runs.
+    coverIn?.(folder)
+    const forge = yield* openFakeForge
+    const { path } = makeRepository(join(folder, "project"))
+    const port = somePort()
+    const environment = {
+      ...process.env,
+      KUNKODO_COORDINATOR_PORT: String(port),
+      KUNKODO_AGENT_IDLE_TIMEOUT: "2 seconds",
+      KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({ [githubIssue.host]: forge.origin })
+    }
+    const coordinatorServer = yield* makeServers(
+      folder,
+      environment,
+      "workstream-coordinator"
+    ).startOn(port)
+    const coordinator = yield* connectCoordinator(coordinatorServer)
+    const manager = yield* connectAsManager(coordinatorServer)
+    const server = yield* makeServers(folder, environment).start
+    const client = yield* connect(server)
+    const { id: projectId } = yield* client.RegisterProject({ name: "live", path })
+    const { workstream } = yield* coordinator.CreateWorkstream({
+      title: "Live workflow",
+      links: [makeLink({ target: githubIssue.url })],
+      idempotencyKey: "workstream"
+    })
+    yield* client.SetForgeWriteToken({
+      provider: githubIssue.provider,
+      host: githubIssue.host,
+      token: Redacted.make(forgeWriteToken)
+    })
+    const { workflow } = yield* manager.WriteWorkflowVersion({
+      session: { id: newSessionId(), turn: 1 },
+      agent,
+      definition: {
+        name: "Live run",
+        trigger: { type: "manual" },
+        steps: [
+          {
+            id: "work",
+            type: "agent",
+            agent,
+            mode: modes[agent],
+            model,
+            prompt: promptFor(workstream.id),
+            session: "new"
+          },
+          {
+            id: "report",
+            type: "write",
+            target: { type: "address", url: githubIssue.url },
+            action: { type: "comment", fromStep: "work" }
+          }
+        ]
+      },
+      idempotencyKey: "workflow"
+    })
+    const { enablement } = yield* client.EnableWorkflow({
+      workflowId: workflow.id,
+      version: 1,
+      projectId,
+      workstreamId: workstream.id,
+      idempotencyKey: "enable"
+    })
+    const {
+      run: { runId }
+    } = yield* client.StartWorkflowRun({ enablementId: enablement.id, idempotencyKey: "start" })
+    /** The first change of the run's that `found` finds something in. */
+    const awaitChange = <A>(found: (change: WorkflowRunUpdate["change"]) => A | undefined) =>
+      client.WorkflowRunUpdates({}).pipe(
+        Stream.map(({ change }) => found(change)),
+        Stream.filter((value) => value !== undefined),
+        Stream.runHead,
+        Effect.flatMap(Effect.fromOption)
+      )
+    // It ends without one when the step cannot start.
+    const sessionId = yield* awaitChange((change) =>
+      change.type === "step"
+        ? (change.step.sessionId ?? undefined)
+        : change.type === "run_status" && change.status.endedAt !== null
+          ? null
+          : undefined
+    )
+    assert(sessionId !== null, "the run ended before its step had a session")
+    ending.cover(sessionId)
+    const { checkout, workflow: madeBy } = yield* client.GetSession({ sessionId })
+    assert(checkout.type === "worktree")
+    if (coverIn === undefined) cover(checkout.path)
+    assert.isTrue(
+      madeBy?.runId === runId && madeBy.stepId === "work",
+      "the session does not name the run's step"
+    )
+    const ended = awaitChange((change) =>
+      change.type === "run_status" && change.status.endedAt !== null ? change.status : undefined
+    ).pipe(Effect.andThen(client.GetWorkflowRun({ runId })))
+    const clean = Effect.gen(function* () {
+      yield* client.DisableWorkflow({ enablementId: enablement.id })
+      yield* client.CloseSession({ sessionId })
+      yield* client.RemoveSessionWorktree({ sessionId })
+      yield* client.RemoveProject({ projectId })
+      server.signal("SIGINT")
+      yield* server.exited
+      coordinatorServer.signal("SIGINT")
+      yield* coordinatorServer.exited
+      assertNoProcesses(runningIn(folder))
+      if (forget) yield* forget
+    })
+    return { client, coordinator, forge, workstream, runId, sessionId, checkout, ended, clean }
+  })
+
+  for (const journey of journeys) {
+    const { agent } = journey
+    it.live(`runs a workflow's agent step as a turn of ${agent}, and posts what it said`, () =>
+      Effect.gen(function* () {
+        const code = word()
+        const fields = (workstreamId: string) => ({
+          workstreamId,
+          choice: `Keep the code ${code}.`,
+          optionsRejected: "",
+          rationale: "The test asks for it.",
+          authority: "instructed",
+          needsReview: false
+        })
+        const { client, coordinator, forge, workstream, sessionId, ended, clean } =
+          yield* startedRun(
+            journey,
+            (workstreamId) =>
+              `Call mcp__kunkodo__write_decision once with exactly these fields: ${JSON.stringify(fields(workstreamId))}. The workstream id is already set. Do not look up the workstream, inspect the folder or use any other tools. A kunkodo-event element comes before this text. Once the decision is written, reply with just that element's kind attribute, a space, and the code ${code}.`
+          )
+        const asked = yield* allowWrite(
+          client,
+          sessionId,
+          0,
+          "write_decision",
+          fields(workstream.id)
+        )
+        yield* answer(client, asked.request, asked.optionId)
+        yield* followQuietly(client, sessionId, asked.cursor, isEnd)
+
+        const { run, steps } = yield* ended
+        assert.isTrue(run.state === "completed", "the run did not complete")
+        const [work, report] = steps
+        assert.isTrue(steps.length === 2 && work?.sessionId === sessionId, "the steps are not two")
+        const result = work?.result
+        assert(result != null && "ended" in result, "the agent step has no result of its own")
+        assert.isTrue(result.ended === "completed", "the agent's turn did not end well")
+        const { entries } = yield* coordinator.ListEntries({ workstreamId: workstream.id })
+        const decisions = entries.filter(({ body }) => body.type === "decision")
+        assert.isTrue(
+          decisions.length === 1 &&
+            decisions[0]?.session?.id === sessionId &&
+            decisions[0].session.turn === 1,
+          "not one decision was written in the step's turn"
+        )
+        assert.isTrue(
+          result.decisions.length === 1 && result.decisions[0] === decisions[0]?.id,
+          "the step's result does not name the decision"
+        )
+        // Only the element says how the run started: the agent read it.
+        assert.isTrue(
+          result.lastMessage.includes(code) && result.lastMessage.includes("manual"),
+          "the last message does not have the trigger's kind and the code"
+        )
+
+        const { updates } = yield* client.ReadSessionUpdates({ sessionId, limit: 1000 })
+        const prompts = updates.flatMap(({ update }) =>
+          update.sessionUpdate === "user_message" ? [update] : []
+        )
+        const [prompt] = prompts
+        const [first] = prompt?.content ?? []
+        assert.isTrue(
+          prompts.length === 1 &&
+            first?.type === "text" &&
+            first.text.startsWith('<kunkodo-event kind="manual"'),
+          "the step's prompt does not begin with what started the run"
+        )
+        assert.isTrue(
+          prompt?.origin?.type === "workflow" && prompt.origin.trigger?.type === "manual",
+          "the prompt's origin does not carry the trigger"
+        )
+
+        assert.isTrue(
+          report?.result != null &&
+            "outcome" in report.result &&
+            report.result.outcome === "done" &&
+            forge.writes.length === 1 &&
+            JSON.stringify(forge.writes[0]?.body).includes(code),
+          "the last message was not posted once"
+        )
+        yield* clean
+      })
+    )
+
+    it.live(`cancels a workflow's run during its turn of ${agent}`, () =>
+      Effect.gen(function* () {
+        const { client, forge, runId, sessionId, checkout, ended, clean } = yield* startedRun(
+          journey,
+          () => "Write out the numbers 1 to 300 in words, one per line. Use no tools."
+        )
+        const counting = (yield* followQuietly(client, sessionId, 0, isAnswer)).at(-1)
+        assert(counting?.update.sessionUpdate === "agent_message_chunk", "it said nothing")
+        const inCheckout = runningIn(checkout.path)
+        assert.isTrue(inCheckout.processes().length > 0, "the search for processes sees nothing")
+        yield* client.CancelWorkflowRun({ runId })
+        const last = (yield* followQuietly(client, sessionId, counting.cursor, isEnd)).at(-1)
+        assert.isTrue(
+          last?.update.sessionUpdate === "state_update" && last.update.stopReason === "cancelled",
+          "the agent's turn was not cancelled"
+        )
+        const { run, steps } = yield* ended
+        assert.isTrue(run.state === "cancelled", "the run was not cancelled")
+        assert.isTrue(
+          steps.length === 1 && steps[0]?.state === "cancelled",
+          "the step was not cancelled, or another ran"
+        )
+        assert.isTrue(forge.writes.length === 0, "the cancelled run wrote outside")
+        yield* clean
+      })
     )
   }
 })

@@ -3,10 +3,16 @@
 import {
   checkerSettingsClient,
   type Connection,
+  type EnablementRow,
+  type WorkflowActionState,
+  type WorkflowRunRow,
   type FeedStatus,
   type Store,
   type TranscriptEntry,
-  type TranscriptStatus
+  type TranscriptStatus,
+  sessionRun,
+  workflowRuns,
+  workstreamRuns
 } from "@kunkodo/client"
 import type {
   AgentDefaults,
@@ -146,6 +152,20 @@ export interface FakeClientOptions {
   readonly chats?: Readonly<Record<string, FakeChat>>
   /** What each call does instead of answering from the fixtures. */
   readonly calls?: Partial<Pick<AppClient, Exclude<keyof AppClient, Lists>>>
+  readonly workflows?: {
+    readonly enablements?: readonly EnablementRow[]
+    readonly runs?: readonly WorkflowRunRow[]
+    readonly enablementStatus?: FeedStatus
+    readonly runStatus?: FeedStatus
+    readonly actions?: readonly WorkflowActionState[]
+    readonly calls?: Partial<
+      Pick<
+        AppClient["workflows"],
+        "enable" | "disable" | "chooseVersion" | "startRun" | "cancelRun" | "retry" | "dismiss"
+      >
+    >
+  }
+  readonly writeTokens?: Partial<AppClient["writeTokens"]>
   /** The Workstream Coordinator, in memory. */
   readonly coordinator?: FakeCoordinatorOptions
 }
@@ -157,6 +177,8 @@ type Lists =
   | "projects"
   | "coordinator"
   | "checkerSettings"
+  | "workflows"
+  | "writeTokens"
 
 const byAgent = <T>(table: Partial<Record<"claude" | "codex", T>>, agent: string): T => {
   const value = table[agent as "claude" | "codex"]
@@ -195,6 +217,13 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
       })
   } satisfies Pick<AppClient, "getSession">
   const coordinator = fakeCoordinator(options.coordinator, options.sessions)
+  const workflow = options.workflows
+  const enablements = listOf("workflow-enablement", workflow?.enablements ?? [])
+  const runs = listOf(
+    "workflow-run",
+    (workflow?.runs ?? []).map((run) => ({ ...run, id: run.runId }))
+  )
+  const actions = settable(workflow?.actions ?? [])
   let settings: CheckerSettings = options.checker?.settings ?? { enabled: false, rules: "" }
   const client: AppClient = {
     ...manager,
@@ -271,13 +300,46 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
       throw new Error("createSession is not faked here.")
     },
     ...options.calls,
-    coordinator: coordinator.coordinator
+    coordinator: coordinator.coordinator,
+    workflows: {
+      enablements: enablements.collection as unknown as AppClient["workflows"]["enablements"],
+      runs: runs.collection as unknown as AppClient["workflows"]["runs"],
+      enablementState: fixed({ status: workflow?.enablementStatus ?? "live", position: undefined }),
+      runState: fixed({ status: workflow?.runStatus ?? "live", position: undefined }),
+      runsForWorkstream: (id) => workstreamRuns(id, runs.collection.values()),
+      runsForWorkflow: (id) => workflowRuns(id, runs.collection.values()),
+      runForSession: (session) => sessionRun(session, runs.collection),
+      actions: actions.store,
+      enable: unavailable,
+      disable: unavailable,
+      chooseVersion: unavailable,
+      startRun: unavailable,
+      cancelRun: unavailable,
+      retry: unavailable,
+      dismiss: (key) =>
+        actions.set(actions.store.getSnapshot().filter((action) => action.key !== key)),
+      start: () => {},
+      cleanup: async () => {},
+      ...workflow?.calls
+    },
+    writeTokens: {
+      state: fixed({ status: "ready", snapshot: { accounts: [] } }),
+      pending: fixed([]),
+      open: () => () => {},
+      refresh: () => {},
+      read: async () => ({ accounts: [] }),
+      set: unavailable,
+      remove: unavailable,
+      ...options.writeTokens
+    }
   }
   return {
     client,
     /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
     coordinator,
     putSession: sessions.put,
+    /** What the workflow client reports while a request is being sent. */
+    setWorkflowActions: actions.set,
     /** Inserts or replaces a project, as the list would, such as one removed. */
     putProject: projects.put,
     /** As the client reports its connection, such as a reconnection. */

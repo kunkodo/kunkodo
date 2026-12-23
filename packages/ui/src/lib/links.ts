@@ -76,6 +76,8 @@ export const entryName = (entry: Entry): string | undefined => {
       return `The evidence of turn ${body.turn.turn}`
     case "pointer":
       return `An outside action in turn ${body.turn.turn}`
+    case "workflow_pointer":
+      return `An outside action by the workflow “${body.workflow.name}”`
     case "unknown":
       return undefined
   }

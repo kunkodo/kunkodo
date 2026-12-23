@@ -1,4 +1,5 @@
 import {
+  EnablementId,
   PermissionRequestId,
   QuestionRequestId,
   ProjectId,
@@ -19,11 +20,14 @@ import { SecureRandom } from "effect/crypto"
 export class IdGenerator extends Context.Service<
   IdGenerator,
   {
+    readonly enablementId: Effect.Effect<EnablementId>
     readonly projectId: Effect.Effect<ProjectId>
     readonly sessionId: Effect.Effect<SessionId>
     readonly permissionRequestId: Effect.Effect<PermissionRequestId>
     readonly questionRequestId: Effect.Effect<QuestionRequestId>
     readonly userMessageId: Effect.Effect<UserMessageId>
+    /** What one call of a tool is known by, where no two calls are the same. */
+    readonly callId: Effect.Effect<string>
   }
 >()("kunkodo/agent-manager/IdGenerator") {
   /** Needs a `SecureRandom`: give it a seeded one for fixed ids in tests. */
@@ -36,11 +40,13 @@ export class IdGenerator extends Context.Service<
       const mint = <S extends Schema.Codec<unknown, string>>(schema: S) =>
         random.uuidV7().pipe(Effect.flatMap(Schema.decodeEffect(schema)), Effect.orDie)
       return IdGenerator.of({
+        enablementId: mint(EnablementId),
         projectId: mint(ProjectId),
         sessionId: mint(SessionId),
         permissionRequestId: mint(PermissionRequestId),
         questionRequestId: mint(QuestionRequestId),
-        userMessageId: mint(UserMessageId)
+        userMessageId: mint(UserMessageId),
+        callId: mint(Schema.String)
       })
     })
   )

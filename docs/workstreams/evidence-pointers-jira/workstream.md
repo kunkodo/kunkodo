@@ -35,7 +35,9 @@ Settled at the start, and approved in 0006:
 - **Scope.** Evidence, then stale, pointer entries, Jira Cloud and the client;
   no ref in the engineer's repository; the transcript span kept as evidence;
   handoff entries dropped, as finding was; three leftovers from the backlogs.
-  Supersedes events-integrations 0001, restating 5a's part: 0001.
+  Supersedes events-integrations 0001, restating 5a's part: 0001, superseded by
+  workflows 0001, which restates it and moves gates to that workstream's
+  backlog.
 - **Evidence.** A snapshot at the end of every turn with HEAD's commit; an
   `evidence` entry per turn that wrote decisions, with its commits, capped diff,
   test runs and transcript span, written by the Agent Manager: 0002.
@@ -118,7 +120,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Evidence outlined for agents.** `get_workstream` gives evidence without its
   patch and its files' hunks, keeping the decisions, commits, files with their
   counts, test runs, `cut` and the span; no other agent-facing read carries
-  evidence; the checker's touched files named ten to a decision: 0017.
+  evidence; the checker's touched files named ten to a decision: 0017,
+  superseded by [workflows](../workflows/workstream.md) 0024, which restates it
+  with the answer in pages.
 
 Settled with the operator during the epic:
 
@@ -202,9 +206,10 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   until it is linked by its new address (0013).
 - **A cloudId given by the engineer** is not checked to be the site's; a wrong
   one reads another site's issues by the same keys (0013).
-- **Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer to
-  an issue at an added site waits until the Manager is given the sites (0013).
-  The client can read the sites from the integrations listing (0015).
+- ~~**Added Jira sites in the Agent Manager.** An agent's Atlassian MCP pointer
+  to an issue at an added site waits until the Manager is given the sites
+  (0013). The client can read the sites from the integrations listing (0015).~~
+  Done in workflows 0016: the Agent Manager asks the Coordinator for them.
 - **Pointers whose call is not in the transcript.** The chat shows them at its
   end, not at their turn: the transcript does not number turns (0016).
 - **The checker's findings not told, in the inbox.** "Agents not told yet" lists
@@ -235,14 +240,17 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
 - **Follow pushed commits' checks too?** A session follows only what it opened
   or commented on (0004, 0007): a push's commit is polled, but what happens to
   it, such as its checks, does not reach the session that pushed it.
-- **`get_workstream` reads the whole log.** Evidence is outlined (0017), but an
-  agent still gets every entry of a long workstream in one answer; a page or a
-  filter by kind would bound it.
+- ~~**`get_workstream` reads the whole log.** Evidence is outlined (0017), but
+  an agent still gets every entry of a long workstream in one answer; a page or
+  a filter by kind would bound it.~~ Done in workflows 0024: it answers in
+  pages, each as much as an agent is shown.
 
 ## Left to later epics
 
-- **Epic 6:** what a workflow does with an event; writes to outside systems,
-  Jira's included; gates an outside reply can satisfy (0001).
+- **Epic 6,** in [workflows](../workflows/workstream.md): what a workflow does
+  with an event; writes to outside systems, Jira's included. Its kickoff
+  superseded 0001 and moved gates an outside reply can satisfy to its backlog
+  (workflows 0001).
 - **Epic 7:** webhooks; routing events to another machine's Agent Manager; stale
   found by another machine's sessions; a transcript span opened from another
   machine (0001, 0002).

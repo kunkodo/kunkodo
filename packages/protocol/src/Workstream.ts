@@ -1,6 +1,7 @@
 import { Schema, SchemaGetter } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
 import {
+  anyJiraSite,
   forgeItemOf,
   isForgeLinkKind,
   isWebAddress,
@@ -8,9 +9,21 @@ import {
   knownLinkKinds,
   legacyLinkKind,
   maxForgeRepoLength,
+  noJiraSites,
   recogniseLink
 } from "./LinkRecognition.ts"
-import { EntryId, IdempotencyKey, ProjectId, SessionId, ToolCallId, WorkstreamId } from "./Ids.ts"
+import {
+  EntryId,
+  IdempotencyKey,
+  ManagerId,
+  ProjectId,
+  SessionId,
+  ToolCallId,
+  WorkflowId,
+  WorkflowRunId,
+  WorkflowStepId,
+  WorkstreamId
+} from "./Ids.ts"
 import { DisplayName, Timestamp, Turn } from "./Session.ts"
 
 // Workstreams, their entries and the sessions in them, as the Workstream
@@ -46,6 +59,22 @@ export const WorkstreamTitle = DisplayName.check(
 
 /** The name an agent writes under, as the Agent Manager gives it. */
 export const AgentName = DisplayName.check(wellFormed, Schema.isMaxLength(200))
+
+export const maxWorkflowNameLength = 100
+
+/** A workflow's name (workflows 0002): on one line, with no space around it. */
+export const WorkflowName = Schema.NonEmptyString.check(
+  wellFormed,
+  Schema.isMaxLength(maxWorkflowNameLength),
+  Schema.makeFilter(
+    (name: string) =>
+      (name === name.trim() && !/[\r\n]/.test(name)) ||
+      "Expected one line with no space before or after it"
+  )
+)
+
+/** Versions of a workflow count from one. */
+export const WorkflowVersionNumber = Schema.Int.check(Schema.isGreaterThan(0))
 
 /**
  * An idempotency key for the Coordinator: the shared key, without NUL, which
@@ -232,9 +261,12 @@ export const Workstream = Schema.Struct({
 })
 export type Workstream = typeof Workstream.Type
 
-/** Who wrote an entry. The engineer is a person; an agent is named by its kind. */
+/**
+ * Who wrote an entry. The engineer is a person; an agent is named by its kind;
+ * and what a workflow's run did is the workflow's, by its name (workflows 0010).
+ */
 export const Author = Schema.Struct({
-  type: openEnum(["person", "agent"]),
+  type: openEnum(["person", "agent", "workflow"]),
   name: DisplayName.check(wellFormed)
 })
 export type Author = typeof Author.Type
@@ -570,7 +602,7 @@ export type EvidenceEntryInput = typeof EvidenceEntryInput.Type
 /**
  * Evidence as an agent reads it through the Agent Manager's tools: without
  * the patch and the files' hunks, which can make one entry 200,000
- * characters long (evidence-pointers-jira 0017). The commits, the files with
+ * characters long (workflows 0024). The commits, the files with
  * their change and counts, the test runs, `cut` and the span stay.
  */
 export const EvidenceOutline = Schema.Struct(
@@ -628,9 +660,12 @@ export const PointerEntryInput = Schema.Struct({
   link: LinkInput
 }).check(
   // Read from the target, not from `forge`, which a writer may leave out:
-  // the Coordinator reads it again.
+  // the Coordinator reads it again, with the Jira sites the engineer added,
+  // and refuses an address that is no item's at any of them.
   Schema.makeFilter(({ action, link }) =>
-    forgeItemOf(link.kind, link.target) === undefined
+    [noJiraSites, anyJiraSite].every(
+      (sites) => forgeItemOf(link.kind, link.target, sites) === undefined
+    )
       ? { path: ["link"], issue: "Expected the address of a pull request, issue or commit" }
       : pointerKinds[action].includes(link.kind)
         ? undefined
@@ -639,7 +674,89 @@ export const PointerEntryInput = Schema.Struct({
 )
 export type PointerEntryInput = typeof PointerEntryInput.Type
 
-const KnownEntryBody = Schema.Union([Note, Report, Decision, Review, Check, Evidence, Pointer])
+// What a workflow's run wrote outside (workflows 0005, 0010): a pointer of the
+// run's rather than of a session's turn, and a kind of its own, since a client
+// from before workflows reads every `pointer` as a turn's.
+
+/**
+ * What the run did. A state set is said as what it did to the item, and a
+ * Jira transition by the name of the status it reached. No item was opened or
+ * merged: a workflow does neither.
+ */
+export const KnownWorkflowWrite = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("commented") }),
+  Schema.Struct({
+    type: Schema.Literal("labels_changed"),
+    added: Schema.Array(Schema.String.check(wellFormed, Schema.isMaxLength(255))).check(
+      Schema.isMaxLength(maxListLength)
+    ),
+    removed: Schema.Array(Schema.String.check(wellFormed, Schema.isMaxLength(255))).check(
+      Schema.isMaxLength(maxListLength)
+    )
+  }),
+  Schema.Struct({ type: Schema.Literal("closed") }),
+  Schema.Struct({ type: Schema.Literal("reopened") }),
+  Schema.Struct({
+    type: Schema.Literal("transitioned"),
+    status: Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(255))
+  })
+])
+export type KnownWorkflowWrite = typeof KnownWorkflowWrite.Type
+
+/** The run and the step of it, on the Agent Manager that ran it. */
+export const WorkflowRunStep = Schema.Struct({
+  managerId: ManagerId,
+  runId: WorkflowRunId,
+  stepId: WorkflowStepId,
+  /** How often the step had run before, in a loop: from 0. */
+  iteration: Schema.Natural
+})
+export type WorkflowRunStep = typeof WorkflowRunStep.Type
+
+/** A run's pointer as it is read: what it did is open. */
+const WorkflowPointer = Schema.Struct({
+  type: Schema.Literal("workflow_pointer"),
+  workflow: Schema.Struct({
+    id: WorkflowId,
+    name: DisplayName.check(wellFormed),
+    version: WorkflowVersionNumber
+  }),
+  run: WorkflowRunStep,
+  action: Schema.Union([
+    KnownWorkflowWrite,
+    unknownType(KnownWorkflowWrite.members.map((action) => action.fields.type.literal))
+  ]),
+  link: Link
+})
+
+/**
+ * What the Agent Manager writes of it, through its dedicated call: the
+ * Coordinator names the workflow from its library. The link is a pull
+ * request, an issue or a Jira issue. Closed.
+ */
+export const WorkflowPointerInput = Schema.Struct({
+  run: WorkflowRunStep,
+  action: KnownWorkflowWrite,
+  link: LinkInput
+}).check(
+  Schema.makeFilter(({ link }) =>
+    link.kind === "pull-request" || link.kind === "issue"
+      ? undefined
+      : { path: ["link", "kind"], issue: "Expected pull-request or issue" }
+  )
+)
+export type WorkflowPointerInput = typeof WorkflowPointerInput.Type
+
+const KnownEntryBody = Schema.Union([
+  Note,
+  Report,
+  Decision,
+  Review,
+  Check,
+  Evidence,
+  Pointer,
+  WorkflowPointer
+])
 
 /**
  * What an entry says, by kind. Open (agent-manager-core 0011): a kind that a
@@ -662,6 +779,8 @@ export type CheckBody = Extract<EntryBody, { readonly type: "check" }>
 export type EvidenceBody = Extract<EntryBody, { readonly type: "evidence" }>
 /** A pointer as it is read. */
 export type PointerBody = Extract<EntryBody, { readonly type: "pointer" }>
+/** A workflow run's pointer as it is read. */
+export type WorkflowPointerBody = Extract<EntryBody, { readonly type: "workflow_pointer" }>
 
 /** What the engineer writes: a note, a decision, or a review of decisions. */
 export const PersonEntryInput = Schema.Union([Note, NewDecision, NewReview])
@@ -694,7 +813,8 @@ const OutlinedKnownEntryBody = Schema.Union([
   Review,
   Check,
   EvidenceOutline,
-  Pointer
+  Pointer,
+  WorkflowPointer
 ])
 
 /** An entry as an agent reads it through the Agent Manager's tools: evidence outlined. */

@@ -26,6 +26,7 @@ export interface JiraCommentSpec {
   /** None: Jira hides who wrote it. */
   readonly author?: JiraUser
   readonly text: string
+  readonly adf?: unknown
   readonly createdAt: number
 }
 
@@ -99,7 +100,7 @@ const commentBody = (comment: JiraCommentSpec) => ({
   id: comment.id,
   self: `https://api.atlassian.com/comment/${comment.id}`,
   ...(comment.author === undefined ? {} : { author: userDetails(comment.author) }),
-  body: document(comment.text),
+  body: comment.adf ?? document(comment.text),
   created: time(comment.createdAt),
   updated: time(comment.createdAt)
 })
@@ -257,18 +258,63 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
     }
     if (method === "POST" && path === "/rest/api/3/search/jql") return search(body, now)
     if (method === "POST" && path === "/rest/api/3/changelog/bulkfetch") return changelogs(body)
-    const comments = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(path)
-    if (method === "GET" && comments !== null) {
-      const issue = issues.get(decodeURIComponent(comments[1]!))
+    const itemPath = /^\/rest\/api\/3\/issue\/([^/]+)(?:\/(comment|transitions))?$/.exec(path)
+    if (itemPath !== null) {
+      const issue = issues.get(decodeURIComponent(itemPath[1]!))
       if (issue === undefined) return refused(404, "Issue does not exist")
-      if (state.commentsRefused) return refused(401, "Client must be authenticated")
-      const startAt = state.commentsRepeat ? 0 : Number(url.searchParams.get("startAt") ?? "0")
-      return ok({
-        comments: issue.comments.slice(startAt, startAt + state.commentsPerPage).map(commentBody),
-        startAt,
-        maxResults: state.commentsPerPage,
-        total: issue.comments.length
-      })
+      if (itemPath[2] === undefined && method === "GET") return ok(issueBody(issue))
+      if (itemPath[2] === "transitions") {
+        const destination = { id: "3", name: "Done", category: "done" }
+        if (method === "GET")
+          return ok({
+            transitions: [
+              {
+                id: "21",
+                to: { ...destination, statusCategory: { key: destination.category } },
+                fields: {}
+              }
+            ]
+          })
+        if (
+          method === "POST" &&
+          (body as { transition?: { id?: string } })?.transition?.id === "21"
+        ) {
+          issues.set(issue.key, {
+            ...issue,
+            status: destination,
+            updatedAt: now,
+            history: [...issue.history, { at: now, to: destination.id, author: user }]
+          })
+          return { status: 204, headers: {}, body: undefined }
+        }
+      }
+      if (itemPath[2] === "comment" && method === "POST") {
+        const adf = (body as { body?: unknown })?.body
+        if (adf === undefined) return refused(400, "A comment needs a body")
+        const comment = {
+          id: String(issue.comments.length + 1000),
+          author: user,
+          text: "",
+          adf,
+          createdAt: now
+        }
+        issues.set(issue.key, { ...issue, updatedAt: now, comments: [...issue.comments, comment] })
+        return { status: 201, headers: {}, body: commentBody(comment) }
+      }
+      if (itemPath[2] === "comment" && method === "GET") {
+        if (state.commentsRefused) return refused(401, "Client must be authenticated")
+        const startAt = state.commentsRepeat ? 0 : Number(url.searchParams.get("startAt") ?? "0")
+        const ordered =
+          url.searchParams.get("orderBy") === "-created"
+            ? issue.comments.toReversed()
+            : issue.comments
+        return ok({
+          comments: ordered.slice(startAt, startAt + state.commentsPerPage).map(commentBody),
+          startAt,
+          maxResults: state.commentsPerPage,
+          total: issue.comments.length
+        })
+      }
     }
     if (method === "GET" && path === "/rest/api/3/user/assignable/search") {
       if (state.assignableRefused) return refused(403, "You do not have permission")
@@ -318,7 +364,7 @@ export const fakeJira = (cloudId: string = jiraCloudId) => {
         const said = handle(request.method, url, request.headers["authorization"], sent, now)
         return HttpClientResponse.fromWeb(
           request,
-          new Response(JSON.stringify(said.body), {
+          new Response(said.status === 204 ? null : JSON.stringify(said.body), {
             status: said.status,
             headers: { "content-type": "application/json", ...said.headers }
           })

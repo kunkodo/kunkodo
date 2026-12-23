@@ -4,6 +4,12 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   type Change,
   forgeItemRefOf,
+  hasOwnWorkflowComment,
+  jiraWorkflowCommentLink,
+  ManagerId,
+  WorkflowId,
+  WorkflowRunId,
+  workflowCommentMarker,
   type IntegrationKey,
   type KnownAgentEvent,
   makeLink,
@@ -1045,3 +1051,63 @@ describe("Jira", () => {
     assert.strictEqual(documentText("plain"), "plain")
   })
 })
+
+it.effect(
+  "polls a posted Jira comment with its workflow marker at the start of the truncated body",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const address = browse(site, "OPS-1")
+      h.jira.setIssue(issue("OPS-1"))
+      yield* following(h, address)
+      yield* setToken(h)
+      yield* roundEnded(h)
+      const before = yield* headOf(h)
+      const workflow = WorkflowId.make("01a29e15-8a35-7399-a92d-bd877c493730")
+      const marker = workflowCommentMarker(ManagerId.make("test-manager"), workflow, {
+        runId: WorkflowRunId.make("event:one"),
+        stepId: "comment",
+        iteration: 0
+      })
+      const now = yield* Clock.currentTimeMillis
+      const reply = h.jira.handle(
+        "POST",
+        new URL(`https://api.atlassian.com/ex/jira/${jiraCloudId}/rest/api/3/issue/OPS-1/comment`),
+        `Basic ${Buffer.from(credentials(email, secret)).toString("base64")}`,
+        {
+          body: {
+            type: "doc",
+            version: 1,
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "text",
+                    text: "\u200B",
+                    marks: [
+                      {
+                        type: "link",
+                        attrs: { href: jiraWorkflowCommentLink(address, marker) }
+                      }
+                    ]
+                  },
+                  { type: "text", text: "x".repeat(maxTextLength + 1) }
+                ]
+              }
+            ]
+          }
+        },
+        now + 1
+      )
+      assert.strictEqual(reply.status, 201)
+      yield* nextRound(h)
+      const comment = (yield* eventsAfter(h, before)).find(
+        (event) => event.type === "forge_comment_added"
+      )
+      assert.isDefined(comment)
+      assert.isTrue(comment!.body.startsWith(`${marker}\n\n`))
+      assert.isTrue(hasOwnWorkflowComment(comment!.body, workflow))
+      assert.isAtMost(comment!.body.length, maxTextLength)
+    })
+)

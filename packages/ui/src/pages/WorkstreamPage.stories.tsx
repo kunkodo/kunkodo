@@ -7,6 +7,7 @@ import {
   makeLink,
   sourceTrustRequired,
   StoreError,
+  subscriberSession,
   SubscriptionId,
   WorkstreamNotFound
 } from "@kunkodo/protocol"
@@ -2455,7 +2456,7 @@ DisputeToEveryFollower.test(
       expect(declared.getAllByText("Your dispute: The agent was told.")).toHaveLength(2)
     )
     const told = [...loadedApp(loaded).client.coordinator.events.values()].map(
-      ({ sessionId: id }) => id
+      ({ subscriber }) => subscriberSession(subscriber) ?? ""
     )
     await expect(told.toSorted()).toEqual([sessionId(1), sessionId(9)].toSorted())
   }
@@ -2509,7 +2510,7 @@ DeliveriesBySession.test(
     )
     const delivery = (n: number) =>
       [...loadedApp(loaded).client.coordinator.events.values()].find(
-        ({ sessionId: id }) => id === sessionId(n)
+        ({ subscriber }) => subscriberSession(subscriber) === sessionId(n)
       )!.delivery.type
     await expect(delivery(9)).toBe("dismissed")
     await expect(delivery(2)).toBe("undelivered")
@@ -2581,7 +2582,7 @@ export const StaleDecision = meta.story({
       events: [
         {
           id: eventId(30),
-          sessionId: sessionId(9),
+          subscriber: { type: "session", sessionId: sessionId(9) },
           subscriptionId: SubscriptionId.make("01a28005-0000-7000-8000-000000000030"),
           event: {
             type: "decision_stale",

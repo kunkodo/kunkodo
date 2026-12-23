@@ -1,5 +1,11 @@
 import type { IntegrationAction, IntegrationsState } from "@kunkodo/client"
-import { type Integration, type IntegrationKey, JiraCloudId, JiraEmail } from "@kunkodo/protocol"
+import {
+  type ForgeWriteAccount,
+  type Integration,
+  type IntegrationKey,
+  JiraCloudId,
+  JiraEmail
+} from "@kunkodo/protocol"
 import { Redacted, Schema } from "effect"
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useDraft } from "../../AppMemory.tsx"
@@ -19,7 +25,8 @@ import { Input } from "../ui/input.tsx"
 /**
  * A token as the section sends it: once, redacted, and never kept; for a Jira
  * site, with its account's email, and the site's cloudId only where the
- * engineer gave one (evidence-pointers-jira 0013).
+ * engineer gave one (evidence-pointers-jira 0013), which the form for write
+ * tokens does not ask for (workflows 0016).
  */
 export interface TokenInput extends IntegrationKey {
   readonly token: Redacted.Redacted<string>
@@ -27,13 +34,22 @@ export interface TokenInput extends IntegrationKey {
   readonly cloudId?: string
 }
 
+type TokenAccount = Integration | typeof ForgeWriteAccount.Type
+
 export interface IntegrationsSectionProps {
+  readonly writes?: boolean
+
   /** The integrations as the Coordinator last answered, and whether a read is under way. */
-  readonly state: IntegrationsState
+  readonly state: Pick<IntegrationsState, "status"> & {
+    readonly snapshot?: {
+      readonly integrations: readonly TokenAccount[]
+      readonly hostsWithoutToken: NonNullable<IntegrationsState["snapshot"]>["hostsWithoutToken"]
+    }
+  }
   /** The token changes under way, one per host at most, whatever its provider. */
   readonly pending: ReadonlyArray<IntegrationAction>
   /** Sends a token; resolves with the integration the Coordinator keeps. */
-  readonly onSetToken: (input: TokenInput) => Promise<{ readonly integration: Integration }>
+  readonly onSetToken: (input: TokenInput) => Promise<{ readonly integration: TokenAccount }>
   readonly onRemoveToken: (key: IntegrationKey) => Promise<unknown>
   /** Reads the integrations again, after a read failed. */
   readonly onReload: () => void
@@ -57,7 +73,7 @@ interface Outcome {
   readonly message: string
 }
 
-const problemText = (problem: unknown, key: IntegrationKey): string => {
+const problemText = (problem: unknown, key: IntegrationKey, service: string): string => {
   const name = key.provider === "github" ? "GitHub" : key.host
   switch (problem) {
     case "refused":
@@ -66,8 +82,10 @@ const problemText = (problem: unknown, key: IntegrationKey): string => {
         : `${name} did not accept the token. Check that it is current and has the access below.`
     case "cloud_id_needed":
       return `Kunkodo could not read the cloudId of ${key.host}, so the token was not checked or kept. Give the site's cloudId below, paste the token again, and save.`
+    case "cloud_id_unverified":
+      return `${key.host} did not confirm which Jira site it is, so the token could have written to another site. It was not kept. Check the host, then try again.`
     case "other_provider":
-      return `${key.host} already has a token as another kind of host. Remove that token first to read it as ${
+      return `${key.host} already has a token as another kind of host. Remove that token first to use it as ${
         key.provider === "jira" ? "a Jira site" : `a ${providerName(key.provider)}`
       }. Nothing was kept.`
     case "unreachable":
@@ -77,7 +95,7 @@ const problemText = (problem: unknown, key: IntegrationKey): string => {
     case "rate_limited":
       return `${name} asked Kunkodo to wait before asking again. The token was not kept; try later.`
     default:
-      return `The Workstream Coordinator refused the token for ${key.host}, and kept nothing.`
+      return `The ${service} refused the token for ${key.host}, and kept nothing.`
   }
 }
 
@@ -85,7 +103,8 @@ const problemText = (problem: unknown, key: IntegrationKey): string => {
 const failureOutcome = (
   cause: unknown,
   key: IntegrationKey,
-  removing: boolean
+  removing: boolean,
+  service: string
 ): Omit<Outcome, "host"> => {
   const outcome = isTagged(cause) ? cause["outcome"] : undefined
   switch (outcome) {
@@ -100,11 +119,14 @@ const failureOutcome = (
         message: `Not sent: the token for ${key.host} cannot be sent as it is.`
       }
     case "rejected":
-      return { kind: "failed", message: problemText(isTagged(cause) && cause["problem"], key) }
+      return {
+        kind: "failed",
+        message: problemText(isTagged(cause) && cause["problem"], key, service)
+      }
     default:
       return {
         kind: "unconfirmed",
-        message: `No reply came from the Workstream Coordinator, so it is not known whether the token for ${
+        message: `No reply came from the ${service}, so it is not known whether the token for ${
           key.host
         } was ${removing ? "removed" : "saved"}.`
       }
@@ -118,13 +140,14 @@ function IntegrationItem({
   unavailable,
   onRemove
 }: {
-  readonly integration: Integration
+  readonly integration: TokenAccount
   readonly pending: IntegrationAction | undefined
   readonly outcome: Outcome | undefined
   readonly unavailable: string | undefined
   readonly onRemove: () => void
 }) {
-  const status = integrationStatusText(integration.status, time)
+  const status =
+    "status" in integration ? integrationStatusText(integration.status, time) : undefined
   const name = providerName(integration.provider)
   return (
     <li className="flex flex-col gap-1 rounded-md border p-2 text-sm">
@@ -141,7 +164,7 @@ function IntegrationItem({
               disabled={unavailable !== undefined}
               focusableWhenDisabled
               title={unavailable}
-              aria-label={`Remove the token for ${integration.host}`}
+              aria-label={`Remove the ${"status" in integration ? "" : "write "}token for ${integration.host}`}
               onClick={onRemove}
             >
               Remove
@@ -153,17 +176,25 @@ function IntegrationItem({
           )}
         </span>
       </div>
-      <p className={status.problem ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-        {status.text}
-      </p>
-      <p className="text-xs text-muted-foreground">
-        {integration.lastPolledAt === null
-          ? "Not polled yet."
-          : `Last polled ${time(integration.lastPolledAt)}.`}
-        {integration.rateLimitRemaining === null
-          ? null
-          : ` ${integration.rateLimitRemaining.toLocaleString()} requests left in its rate limit.`}
-      </p>
+      {status && "status" in integration && (
+        <>
+          <p
+            className={
+              status.problem ? "text-xs text-destructive" : "text-xs text-muted-foreground"
+            }
+          >
+            {status.text}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {integration.lastPolledAt === null
+              ? "Not polled yet."
+              : `Last polled ${time(integration.lastPolledAt)}.`}
+            {integration.rateLimitRemaining === null
+              ? null
+              : ` ${integration.rateLimitRemaining.toLocaleString()} requests left in its rate limit.`}
+          </p>
+        </>
+      )}
       <OutcomeLine outcome={outcome} />
     </li>
   )
@@ -185,26 +216,55 @@ function OutcomeLine({ outcome }: { readonly outcome: Outcome | undefined }) {
 }
 
 /** What to make at each forge (events-integrations 0011) and at a Jira site (0014). */
-function TokenHelp({ id, provider }: { readonly id: string; readonly provider: string }) {
+function TokenHelp({
+  id,
+  provider,
+  writes
+}: {
+  readonly id: string
+  readonly provider: string
+  readonly writes: boolean
+}) {
+  if (writes)
+    return (
+      <p id={id} className="text-xs text-muted-foreground">
+        {provider === "jira" ? (
+          <>
+            Make a scoped API token with <code>write:jira-work</code>, <code>read:jira-work</code>{" "}
+            and <code>read:jira-user</code>.
+          </>
+        ) : provider === "github" ? (
+          <>
+            Make a fine-grained token with Issues and Pull requests read and write access for the
+            repositories the workflow can write to.
+          </>
+        ) : (
+          <>
+            Make an access token with <code>write:issue</code> and <code>read:user</code>.
+          </>
+        )}
+      </p>
+    )
+
   if (provider === "jira")
     return (
       <p id={id} className="text-xs text-muted-foreground">
         Make a scoped API token for your Atlassian account, at id.atlassian.com under Security, with
-        the scopes <code>read:jira-work</code> and <code>read:jira-user</code>, for this site.
-        Kunkodo never writes to Jira.
+        the scopes <code>read:jira-work</code> and <code>read:jira-user</code>, for this site. The
+        Coordinator’s token is read-only. Workflows write with this Agent Manager’s own write token.
       </p>
     )
   return provider === "github" ? (
     <p id={id} className="text-xs text-muted-foreground">
       Make a fine-grained personal access token with read-only access to Contents, Issues, Pull
-      requests, Commit statuses (Checks) and Metadata, for the repositories Kunkodo should read.
-      Kunkodo never writes to GitHub.
+      requests, Commit statuses (Checks) and Metadata, for the repositories Kunkodo should read. The
+      Coordinator’s token is read-only. Workflows write with this Agent Manager’s own write token.
     </p>
   ) : (
     <p id={id} className="text-xs text-muted-foreground">
       Make an access token in the Gitea's settings with the scopes <code>read:user</code>,{" "}
-      <code>read:repository</code> and <code>read:issue</code>, all read-only. Kunkodo never writes
-      to the Gitea.
+      <code>read:repository</code> and <code>read:issue</code>, all read-only. The Coordinator’s
+      token is read-only. Workflows write with this Agent Manager’s own write token.
     </p>
   )
 }
@@ -228,6 +288,7 @@ interface FieldProblem {
  * change at a time for a host, whatever its provider.
  */
 export function IntegrationsSection({
+  writes = false,
   state,
   pending,
   onSetToken,
@@ -236,15 +297,17 @@ export function IntegrationsSection({
   unavailable
 }: IntegrationsSectionProps) {
   const id = useId()
-  const [host, setHost] = useDraft("integrations:host", "github.com")
+  const service = writes ? "Agent Manager" : "Workstream Coordinator"
+  const draft = writes ? "write-tokens" : "integrations"
+  const [host, setHost] = useDraft(`${draft}:host`, "github.com")
   // What the engineer chose a host to be, for that host as Kunkodo spells it:
   // by a choice, or pinned once they started typing its credentials, so that
   // a list read again meanwhile never changes it.
   const [chosen, setChosen] = useDraft<
     { readonly host: string; readonly provider: ChosenProvider } | undefined
-  >("integrations:provider", undefined)
+  >(`${draft}:provider`, undefined)
   const [outcomes, setOutcomes] = useDraft<Readonly<Record<string, Outcome>>>(
-    "integrations:outcomes",
+    `${draft}:outcomes`,
     {}
   )
   // The credentials typed: this form's own, never the app's drafts, so that
@@ -327,7 +390,7 @@ export function IntegrationsSection({
   const settle = async (
     key: IntegrationKey,
     removing: boolean,
-    send: () => Promise<{ readonly integration?: Integration }>,
+    send: () => Promise<{ readonly integration?: TokenAccount }>,
     submitted?: { readonly key: string; readonly revision: number }
   ) => {
     // The form is changed by the answer only while it holds what was sent;
@@ -354,7 +417,7 @@ export function IntegrationsSection({
         kind: "done",
         message: removing
           ? `The token for ${key.host} was removed.`
-          : `Saved. Kunkodo reads ${key.host} as ${answer.integration?.login ?? "the token's account"}.`
+          : `Saved. Kunkodo ${writes ? "writes to" : "reads"} ${key.host} as ${answer.integration?.login ?? "the token's account"}.`
       })
       // Kept by the Coordinator, never shown again: the email goes, and the cloudId with it.
       if (!removing && key.provider === "jira" && unchanged()) {
@@ -364,7 +427,7 @@ export function IntegrationsSection({
         )
       }
     } catch (cause) {
-      record(failureOutcome(cause, key, removing))
+      record(failureOutcome(cause, key, removing, service))
       // A cloudId Jira's site would not give is asked for where it is typed.
       if (isTagged(cause) && cause["problem"] === "cloud_id_needed" && unchanged()) {
         setCredentials((before) => ({
@@ -451,19 +514,22 @@ export function IntegrationsSection({
     >
       <div className="flex flex-col gap-0.5">
         <h2 id={`${id}-heading`} className="text-sm font-medium">
-          Integrations
+          {writes ? "Workflow write tokens" : "Integrations"}
         </h2>
         <p className="text-xs text-muted-foreground">
-          The Workstream Coordinator reads the pull requests, issues and commits that sessions
-          follow or decisions link to, and Jira issues, with a read-only token for each host or Jira
-          site. It keeps the token, and a Jira site's email, and never shows them again.
+          {writes
+            ? "Workflows use this Agent Manager’s write tokens to act as you. Save a write token for each host where your workflows will write."
+            : "The Workstream Coordinator reads the pull requests, issues and commits that sessions follow or decisions link to, and Jira issues, with a read-only token for each host or Jira site. It keeps the token, and a Jira site’s email, and never shows them again."}
         </p>
       </div>
       {snapshot === undefined ? (
         status === "failed" ? (
           <Alert variant="destructive">
             <AlertDescription className="flex flex-col items-start gap-1.5">
-              <span>The integrations could not be read from the Workstream Coordinator.</span>
+              <span>
+                {writes ? "The write tokens" : "The integrations"} could not be read from the{" "}
+                {service}.
+              </span>
               <Button
                 type="button"
                 variant="outline"
@@ -479,19 +545,21 @@ export function IntegrationsSection({
           </Alert>
         ) : (
           <p role="status" className="text-xs text-muted-foreground">
-            {unavailable ?? "Loading the integrations…"}
+            {unavailable ?? (writes ? "Loading write tokens…" : "Loading the integrations…")}
           </p>
         )
       ) : (
         <>
           {status === "loading" ? (
             <p role="status" className="text-xs text-muted-foreground">
-              Reading the integrations again; this is the list as last read.
+              {writes ? "Reading write tokens again" : "Reading the integrations again"}; this is
+              the list as last read.
             </p>
           ) : null}
           {status === "failed" ? (
             <p role="status" className="text-xs text-destructive">
-              The integrations could not be read again: this is the list as last read.{" "}
+              {writes ? "The write tokens" : "The integrations"} could not be read again: this is
+              the list as last read.{" "}
               <Button
                 type="button"
                 variant="link"
@@ -510,7 +578,10 @@ export function IntegrationsSection({
                 : "No host had a token at the last read."}
             </p>
           ) : (
-            <ul aria-label="Hosts with a token" className="flex flex-col gap-1.5">
+            <ul
+              aria-label={writes ? "Hosts with a write token" : "Hosts with a token"}
+              className="flex flex-col gap-1.5"
+            >
               {integrations.map((integration) => (
                 <IntegrationItem
                   key={hostKey(integration)}
@@ -580,10 +651,10 @@ export function IntegrationsSection({
       <form
         onSubmit={submit}
         noValidate
-        aria-label="Add a token"
+        aria-label={writes ? "Add a write token" : "Add a token"}
         className="flex flex-col gap-2 border-t pt-3"
       >
-        <h3 className="text-xs font-medium">Add a token</h3>
+        <h3 className="text-xs font-medium">{writes ? "Add a write token" : "Add a token"}</h3>
         <div className="flex flex-col gap-1">
           <label htmlFor={`${id}-host`} className="text-xs font-medium">
             Host
@@ -611,8 +682,12 @@ export function IntegrationsSection({
               ? "GitHub: github.com is GitHub."
               : choosing
                 ? jira
-                  ? "A Jira Cloud site at its own address: its issues are read as Jira's."
-                  : "A Gitea: its pull requests, issues and commits are read as a Gitea's."
+                  ? writes
+                    ? "Workflows can write to issues on this Jira Cloud site."
+                    : "A Jira Cloud site at its own address: its issues are read as Jira's."
+                  : writes
+                    ? "Workflows can write to pull requests and issues on this Gitea."
+                    : "A Gitea: its pull requests, issues and commits are read as a Gitea's."
                 : jira
                   ? "A Jira Cloud site: a host under atlassian.net is Jira's."
                   : "Enter a host: github.com is GitHub, a host under atlassian.net a Jira site, and you choose for any other."}
@@ -676,35 +751,38 @@ export function IntegrationsSection({
                 </p>
               )}
             </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-cloud-id`} className="text-xs font-medium">
-                cloudId (optional)
-              </label>
-              <Input
-                id={`${id}-cloud-id`}
-                ref={cloudIdField}
-                value={cloudId}
-                onChange={(event) => {
-                  typing()
-                  const value = event.target.value
-                  setCredentials((before) => ({ ...before, key: draftKey, cloudId: value }))
-                }}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={cloudIdProblem !== undefined || undefined}
-                aria-describedby={`${id}-cloud-id-help${cloudIdProblem === undefined ? "" : ` ${id}-cloud-id-problem`}`}
-                className="max-w-sm font-mono"
-              />
-              <p id={`${id}-cloud-id-help`} className="text-xs text-muted-foreground">
-                Kunkodo reads it from the site. Give it only if the site does not say it: it is the
-                id in <code>https://{typedHost || "your-site"}/_edge/tenant_info</code>.
-              </p>
-              {cloudIdProblem === undefined ? null : (
-                <p id={`${id}-cloud-id-problem`} className="text-xs text-destructive">
-                  {cloudIdProblem.message}
+            {/* A write token's cloudId is only ever the one the site gives (workflows 0016). */}
+            {writes ? null : (
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-cloud-id`} className="text-xs font-medium">
+                  cloudId (optional)
+                </label>
+                <Input
+                  id={`${id}-cloud-id`}
+                  ref={cloudIdField}
+                  value={cloudId}
+                  onChange={(event) => {
+                    typing()
+                    const value = event.target.value
+                    setCredentials((before) => ({ ...before, key: draftKey, cloudId: value }))
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={cloudIdProblem !== undefined || undefined}
+                  aria-describedby={`${id}-cloud-id-help${cloudIdProblem === undefined ? "" : ` ${id}-cloud-id-problem`}`}
+                  className="max-w-sm font-mono"
+                />
+                <p id={`${id}-cloud-id-help`} className="text-xs text-muted-foreground">
+                  Kunkodo reads it from the site. Give it only if the site does not say it: it is
+                  the id in <code>https://{typedHost || "your-site"}/_edge/tenant_info</code>.
                 </p>
-              )}
-            </div>
+                {cloudIdProblem === undefined ? null : (
+                  <p id={`${id}-cloud-id-problem`} className="text-xs text-destructive">
+                    {cloudIdProblem.message}
+                  </p>
+                )}
+              </div>
+            )}
           </>
         ) : null}
         <div className="flex flex-col gap-1">
@@ -724,7 +802,7 @@ export function IntegrationsSection({
             aria-describedby={`${id}-token-help${tokenProblem === undefined ? "" : ` ${id}-token-problem`}`}
             className="max-w-sm"
           />
-          <TokenHelp id={`${id}-token-help`} provider={provider} />
+          <TokenHelp id={`${id}-token-help`} provider={provider} writes={writes} />
           {tokenProblem === undefined ? null : (
             <p id={`${id}-token-problem`} className="text-xs text-destructive">
               {tokenProblem.message}

@@ -9,9 +9,17 @@ import {
 } from "../../agent-manager/e2e/support/EvidenceRepository.ts"
 import { openFakeJira } from "../../workstream-coordinator/e2e/support/FakeJiraServer.ts"
 import { credentials, jiraCloudId } from "../../workstream-coordinator/src/test/FakeJira.ts"
+import { makeRepository } from "../../agent-manager/e2e/support/BuiltServer.ts"
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
 import { assert, it } from "@effect/vitest"
-import { Attachment, makeLink, SessionId, Workstream, WorkstreamId } from "@kunkodo/protocol"
+import {
+  Attachment,
+  makeLink,
+  SessionId,
+  subscriberSession,
+  Workstream,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Effect, Redacted, Schema, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
@@ -36,10 +44,11 @@ import {
   commentAuthors,
   commentBody,
   forgeToken,
+  forgeWriteToken,
   giteaPull,
   githubIssue,
   openFakeForge
-} from "./support/FakeForge.ts"
+} from "../../agent-manager/e2e/support/FakeForge.ts"
 
 /**
  * A test with a place of its own. Its apps close with its own scope; then the
@@ -688,7 +697,7 @@ e2e(
       const { changes } = yield* coordinator.ReadChanges({ limit: 1000 })
       const receipts = changes.flatMap(({ change }) =>
         change.type === "event" && change.record.delivery.type === "delivered"
-          ? [[change.record.sessionId, change.record.event.type]]
+          ? [[subscriberSession(change.record.subscriber), change.record.event.type]]
           : []
       )
       assert.deepStrictEqual(receipts, [
@@ -824,7 +833,8 @@ e2e("delivers changes to followed GitHub and Gitea items with their authors' tru
     )
     for (const { item, sessionId } of targets) {
       const ids = delivered.flatMap(({ change }) => {
-        if (change.type !== "event" || change.record.sessionId !== sessionId) return []
+        if (change.type !== "event" || subscriberSession(change.record.subscriber) !== sessionId)
+          return []
         const { event } = change.record
         assert(event.type === "forge_state_changed" || event.type === "forge_comment_added")
         assert.strictEqual(event.item.url, item.url)
@@ -1205,6 +1215,166 @@ e2e("shows a followed Jira comment with its author's trust", (place) =>
     })
     assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
   })
+)
+
+e2e(
+  "enables a saved workflow, runs it and shows what it wrote with a token from Settings",
+  (place) =>
+    Effect.gen(function* () {
+      const forge = yield* openFakeForge
+      const fake = installFakeCodex(place.folder)
+      const opened = yield* openApp(place, {
+        ...fake.environment,
+        // The Coordinator and the Agent Manager both reach the forge there.
+        KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({ [githubIssue.host]: forge.origin })
+      })
+      yield* live(opened)
+      yield* coordinatorLive(place)
+      const { page } = opened
+      const manager = yield* connect(place)
+      const coordinator = yield* connectCoordinator(place)
+      // With a commit, for the worktree of the run's session.
+      const { path: repository } = makeRepository(join(place.folder, "workflow-repository"))
+      const { workstream } = yield* coordinator.CreateWorkstream({
+        title: "Answer the sorting issue",
+        links: [makeLink({ target: githubIssue.url })],
+        idempotencyKey: "workflow-workstream"
+      })
+      const sidebar = page.getByRole("complementary", { name: "Projects and sessions" })
+      const main = page.getByRole("main")
+
+      yield* attempt("register the project", async () => {
+        await sidebar.getByRole("link", { name: "Projects", exact: true }).click()
+        await page.getByRole("textbox", { name: "Folder", exact: true }).fill(repository)
+        await page.getByRole("textbox", { name: "Name (optional)", exact: true }).fill("Sorting")
+        await page.getByRole("button", { name: "Register", exact: true }).click()
+        await sidebar.getByRole("link", { name: "New session in Sorting" }).waitFor()
+      })
+      const [project] = yield* manager.ListProjects({})
+      assert(project !== undefined)
+
+      const tokens = main.getByRole("region", { name: "Workflow write tokens" })
+      const hosts = tokens.getByRole("list", { name: "Hosts with a write token" })
+      yield* attempt("save a write token in Settings", async () => {
+        await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
+        const form = tokens.getByRole("form", { name: "Add a write token" })
+        assert.strictEqual(
+          await form.getByRole("textbox", { name: "Host" }).inputValue(),
+          "github.com"
+        )
+        await form.getByLabel("Token", { exact: true }).fill(forgeWriteToken)
+        await form.getByRole("button", { name: "Save token", exact: true }).click()
+        await tokens.getByText("Saved. Kunkodo writes to github.com as writer.").waitFor()
+        await hosts.getByText("github.com", { exact: true }).waitFor()
+      })
+      // The Agent Manager's, for writing. The Coordinator's token to read is apart.
+      assert.deepStrictEqual((yield* manager.ListForgeWriteTokens()).accounts, [
+        { provider: "github", host: "github.com", login: "writer" }
+      ])
+      assert.deepStrictEqual((yield* coordinator.ListIntegrations({})).integrations, [])
+
+      const name = "Answer by hand"
+      yield* attempt("open Workflows before there is one", async () => {
+        await sidebar.getByRole("link", { name: "Workflows", exact: true }).click()
+        await main.getByText(/^No workflows have been saved\./).waitFor()
+      })
+      // An agent saves it, and the open page has it from the Coordinator's feed.
+      const definition = {
+        trigger: { type: "manual" },
+        steps: [
+          {
+            id: "answer",
+            type: "agent",
+            agent: "codex",
+            mode: "workspace",
+            prompt: "say The sort is stable.",
+            session: "new"
+          },
+          {
+            id: "post",
+            type: "write",
+            target: { type: "address", url: githubIssue.url },
+            action: { type: "comment", fromStep: "answer" }
+          }
+        ]
+      }
+      yield* manager.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        mode: "full-access",
+        checkout: "shared",
+        firstPrompt: {
+          prompt: [
+            { type: "text", text: `mcp write_workflow ${JSON.stringify({ name, definition })}` }
+          ],
+          idempotencyKey: "workflow-author",
+          workstream: { type: "none" }
+        }
+      })
+      const enabled = main.getByRole("region", { name: "Enabled on this Agent Manager" })
+      yield* attempt("enable the workflow from its page", async () => {
+        const chosen = main.getByRole("combobox", { name: "Workflow", exact: true })
+        await chosen.getByRole("option", { name, exact: true }).waitFor({ state: "attached" })
+        await main.getByRole("combobox", { name: "Workstream", exact: true }).selectOption({
+          label: workstream.title
+        })
+        await main.getByRole("combobox", { name: "Project", exact: true }).selectOption({
+          label: project.name
+        })
+        await main.getByRole("button", { name: `Enable ${name} version 1`, exact: true }).click()
+        await enabled.getByText(`${workstream.title} · ${project.name}`, { exact: true }).waitFor()
+        await enabled.getByText("Version 1 · Enabled", { exact: true }).waitFor()
+      })
+      const { enablements } = yield* manager.ListWorkflowEnablements({})
+      assert.deepStrictEqual(
+        enablements.map(({ workflowName, version, workstreamId, projectId }) => ({
+          workflowName,
+          version,
+          workstreamId,
+          projectId
+        })),
+        [{ workflowName: name, version: 1, workstreamId: workstream.id, projectId: project.id }]
+      )
+
+      yield* attempt("start a run, and see it end in the run view", async () => {
+        await enabled.getByRole("button", { name: "Start run", exact: true }).click()
+        await main
+          .getByRole("region", { name: "Workflow runs" })
+          .getByRole("link", { name: `${name} · Version 1`, exact: true })
+          .click()
+        await main.getByRole("heading", { name, exact: true, level: 1 }).waitFor()
+        await main.getByRole("heading", { name: "Completed · Ended", exact: true }).waitFor()
+        const steps = main.getByRole("list", { name: "Steps" }).getByRole("listitem")
+        await steps
+          .filter({ hasText: "Agent · answer" })
+          .getByText("Turn ended · completed", { exact: true })
+          .waitFor()
+        const post = steps.filter({ hasText: "Write · post" })
+        await post.getByText("Write completed.", { exact: true }).waitFor()
+        await post.getByRole("link", { name: "Open write in workstream log", exact: true }).click()
+        await main.getByRole("heading", { name: workstream.title, level: 1 }).waitFor()
+      })
+      assert.strictEqual(forge.writes.length, 1)
+      assert.include(JSON.stringify(forge.writes[0]), "The sort is stable.")
+
+      // The page keeps what it follows in the app's own store.
+      const { runs } = yield* manager.ListWorkflowRuns({})
+      assert.strictEqual(runs.length, 1)
+      for (const [collection, key] of [
+        ["workflow-enablements", enablements[0]!.id],
+        ["workflow-runs", runs[0]!.run.runId]
+      ] as const)
+        yield* until(Effect.map(cachedRow(place, collection, key), (row) => row !== undefined))
+
+      yield* attempt("remove the write token in Settings", async () => {
+        await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
+        await hosts.getByRole("button", { name: "Remove the write token for github.com" }).click()
+        await tokens.getByText("The token for github.com was removed.", { exact: true }).waitFor()
+        await hosts.waitFor({ state: "detached" })
+      })
+      assert.deepStrictEqual((yield* manager.ListForgeWriteTokens()).accounts, [])
+      assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
+    })
 )
 
 e2e("shows turn evidence, stale review and a local push in the log and chat", (place) =>

@@ -1,5 +1,6 @@
 import {
   AgentKind,
+  promptEvent,
   PromptOrigin,
   SessionId,
   SessionWorkstreamStart,
@@ -166,7 +167,7 @@ export class McpTokens extends Context.Service<
       const decisionTurn = Effect.fn("McpTokens.decisionTurn")(
         function* (sessionId: SessionId) {
           const { turn, origin } = yield* decisionTurns(sessionId)
-          const event = origin?.type === "event" ? origin.event : undefined
+          const event = promptEvent(origin ?? undefined)
           return {
             turn,
             unvouchedEvent:

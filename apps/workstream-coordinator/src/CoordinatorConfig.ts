@@ -1,6 +1,6 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
-import { AgentName, integrationKeyOfHost } from "@kunkodo/protocol"
+import { AgentName, ForgeLoopbackOrigins } from "@kunkodo/protocol"
 import { Config, Context, Duration, Effect, Layer, Schema } from "effect"
 import { userInfo } from "node:os"
 
@@ -15,33 +15,6 @@ const osUserName = Effect.try(() => userInfo().username).pipe(
 /** How long the poller waits between rounds at a host, unless told otherwise. */
 export const defaultForgePollInterval = Duration.seconds(60)
 const minForgePollInterval = Duration.seconds(10)
-
-const LoopbackOrigin = Schema.String.check(
-  Schema.makeFilter((value: string) => {
-    if (URL.canParse(value)) {
-      const url = new URL(value)
-      if (
-        value === url.origin &&
-        url.protocol === "http:" &&
-        (url.hostname === "127.0.0.1" || url.hostname === "[::1]")
-      )
-        return true
-    }
-    return "expected a loopback HTTP origin such as http://127.0.0.1:8888"
-  })
-)
-
-// Every key is checked: a record of a key schema would drop a key that does
-// not match, and that host's requests would go to the real forge (0016).
-const LoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin).check(
-  Schema.makeFilter((origins: Readonly<Record<string, string>>) => {
-    const wrong = Object.keys(origins).find((host) => integrationKeyOfHost(host)?.host !== host)
-    return (
-      wrong === undefined ||
-      `expected a forge host as Kunkodo spells it, such as github.com or git.example:3000, not ${JSON.stringify(wrong)}`
-    )
-  })
-)
 
 /**
  * The Coordinator's settings, read from the environment:
@@ -93,7 +66,7 @@ export class CoordinatorConfig extends Context.Service<
         Config.map((interval) => Duration.max(interval, minForgePollInterval))
       )
       const forgeLoopbackOrigins = yield* Config.schema(
-        Schema.fromJsonString(LoopbackOrigins),
+        Schema.fromJsonString(ForgeLoopbackOrigins),
         "KUNKODO_FORGE_LOOPBACK_ORIGINS"
       ).pipe(Config.withDefault({}))
       return CoordinatorConfig.of({

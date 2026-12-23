@@ -4,6 +4,7 @@ import { ForgeItemMetadata } from "./Forge.ts"
 import { SessionId, WorkstreamId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
 import { EventRecord, Subscription } from "./Subscription.ts"
+import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import { Attachment, Entry, Workstream } from "./Workstream.ts"
 
 // The Coordinator's change log (workstream-coordinator-core 0010, 0012): every
@@ -29,6 +30,17 @@ const KnownChange = Schema.Union([
   Schema.Struct({ type: Schema.Literal("subscription"), subscription: Subscription }),
   // An event was recorded, or its delivery changed: it as it is now (0003).
   Schema.Struct({ type: Schema.Literal("event"), record: EventRecord }),
+  // The same of an event for an enabled workflow (workflows 0009). A type of
+  // its own: a client from before workflows would refuse an `event` that is
+  // no session's, and skips a type it does not know.
+  Schema.Struct({ type: Schema.Literal("workflow_event"), record: EventRecord }),
+  // A new version of a workflow, and the workflow as it is with that version
+  // (workflows 0008).
+  Schema.Struct({
+    type: Schema.Literal("workflow_version"),
+    workflow: Workflow,
+    version: WorkflowVersion
+  }),
   // A forge item was read anew: what the Coordinator now knows of it (0004).
   Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata })
 ])
@@ -36,8 +48,8 @@ const KnownChange = Schema.Union([
 /**
  * One change to what the Coordinator holds. The log of them is the whole
  * record: a client that reads it from the start needs no other call to have
- * every workstream, entry, attachment, subscription, event and forge item's
- * metadata. Open, as `SessionUpdate` is.
+ * every workstream, entry, attachment, subscription, event, forge item's
+ * metadata and workflow. Open, as `SessionUpdate` is.
  */
 export const Change = Schema.Union([
   KnownChange,

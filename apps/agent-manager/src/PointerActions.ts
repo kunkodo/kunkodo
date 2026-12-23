@@ -3,7 +3,9 @@ import {
   forgeItemRefOf,
   githubHost,
   integrationKeyOfHost,
+  type JiraSites,
   maxToolCallIdLength,
+  noJiraSites,
   PointerEntryInput,
   readJiraIssueKey,
   type ToolCallContent,
@@ -548,14 +550,14 @@ const jiraKey = (value: unknown) => {
 
 /**
  * The site a call names in its `cloudId`, which Atlassian's server also takes
- * as the site's host or address: only one under atlassian.net, the sites the
- * Agent Manager knows. A cloudId alone names none.
+ * as the site's host or address: one under atlassian.net, or one the engineer
+ * added. A cloudId alone names none.
  */
-const siteOf = (cloudId: unknown) => {
+const siteOf = (cloudId: unknown, sites: JiraSites) => {
   if (typeof cloudId !== "string") return undefined
   const text = cloudId.trim()
   const host = /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).host : text
-  const key = integrationKeyOfHost(host)
+  const key = integrationKeyOfHost(host, sites)
   return key?.provider === "jira" ? key.host : undefined
 }
 
@@ -585,9 +587,9 @@ interface IssueClaim {
  * names no site. Undefined when it names no Jira issue; null when it names
  * something else at a forge, which contradicts the call.
  */
-const claimOfAddress = (address: string): IssueClaim | null | undefined => {
+const claimOfAddress = (address: string, sites: JiraSites): IssueClaim | null | undefined => {
   if (!URL.canParse(address)) return undefined
-  const item = forgeItemRefOf(address)
+  const item = forgeItemRefOf(address, sites)
   if (item !== undefined) {
     if (item.forge.provider !== "jira") return null
     return { site: new URL(item.url).host, key: `${item.forge.repo}-${item.forge.number}` }
@@ -596,7 +598,7 @@ const claimOfAddress = (address: string): IssueClaim | null | undefined => {
   const rest = /^(?:\/ex\/jira\/[^/]+)?\/rest\/api\/[23]\/issue\/([^/]+)/.exec(url.pathname)
   if (rest === null) return undefined
   const host = url.host.toLowerCase()
-  const site = host === "api.atlassian.com" ? undefined : siteOf(host)
+  const site = host === "api.atlassian.com" ? undefined : siteOf(host, sites)
   if (host !== "api.atlassian.com" && site === undefined) return null
   const ref = decodeURIComponent(rest[1]!)
   const key = jiraKey(ref)
@@ -607,13 +609,13 @@ const claimOfAddress = (address: string): IssueClaim | null | undefined => {
 }
 
 /** The issue a request names in `issueIdOrKey`: a key, an id, or an address. */
-const claimOfRequest = (value: unknown): IssueClaim | null | undefined => {
+const claimOfRequest = (value: unknown, sites: JiraSites): IssueClaim | null | undefined => {
   if (typeof value !== "string" || value.trim() === "") return undefined
   const text = value.trim()
   const key = jiraKey(text)
   if (key !== undefined) return { key }
   if (/^\d+$/.test(text)) return { id: text }
-  return claimOfAddress(text) ?? null
+  return claimOfAddress(text, sites) ?? null
 }
 
 /**
@@ -625,10 +627,15 @@ const claimOfRequest = (value: unknown): IssueClaim | null | undefined => {
  * Any two that disagree on the site, the key or the id give nothing; so does
  * a result that reports a failure, a call that edits a comment it names, and
  * a result that shows nothing was made (no id, key, `commentId` or `self`)
- * and names no issue address. Only an atlassian.net site: the sites the
- * engineer added are the Coordinator's.
+ * and names no issue address. Only at an atlassian.net site or one of `sites`,
+ * which the engineer added.
  */
-function atlassianActions(tool: string, input: Schema.JsonObject, output: string) {
+function atlassianActions(
+  tool: string,
+  input: Schema.JsonObject,
+  output: string,
+  sites: JiraSites
+) {
   const action = atlassianTools.get(tool)
   if (action === undefined || output.trim() === "" || editsComment(input)) return []
   const json = jsonObject(output.trim())
@@ -640,10 +647,10 @@ function atlassianActions(tool: string, input: Schema.JsonObject, output: string
     (field) => typeof result[field] === "string" || typeof result[field] === "number"
   )
   const claims: Array<IssueClaim> = []
-  const asked = siteOf(input.cloudId)
+  const asked = siteOf(input.cloudId, sites)
   if (asked !== undefined) claims.push({ site: asked })
   if (action === "commented") {
-    const requested = claimOfRequest(input.issueIdOrKey)
+    const requested = claimOfRequest(input.issueIdOrKey, sites)
     if (requested === null) return []
     if (requested !== undefined) claims.push(requested)
   }
@@ -657,7 +664,7 @@ function atlassianActions(tool: string, input: Schema.JsonObject, output: string
     for (const field of ["url", "webUrl", "browseUrl", "htmlUrl", "html_url", "self"]) {
       const target = record[field]
       if (typeof target !== "string") continue
-      const claim = claimOfAddress(target)
+      const claim = claimOfAddress(target, sites)
       if (claim === null) return []
       if (claim === undefined) continue
       if (field !== "self" && claim.key !== undefined) addressed = true
@@ -674,13 +681,13 @@ function atlassianActions(tool: string, input: Schema.JsonObject, output: string
   const key = one("key")
   if (site === null || key === null || one("id") === null) return []
   if (site === undefined || key === undefined || (!made && !addressed)) return []
-  const item = forgeItemRefOf(`https://${site}/browse/${key}`)
+  const item = forgeItemRefOf(`https://${site}/browse/${key}`, sites)
   return item === undefined ? [] : [{ action, item }]
 }
 
-function mcpActions(name: string, input: Schema.JsonObject, output: string) {
+function mcpActions(name: string, input: Schema.JsonObject, output: string, sites: JiraSites) {
   const atlassian = isAtlassianMcp(name)
-  if (atlassian !== undefined) return atlassianActions(atlassian, input, output)
+  if (atlassian !== undefined) return atlassianActions(atlassian, input, output, sites)
   const tool = isMcp(name) ?? ""
   const action =
     tool === "issue_write" && input.method === "create" ? "issue_opened" : tools.get(tool)
@@ -748,6 +755,14 @@ const contentText = (block: ToolCallContent) =>
 /** Folds the two drivers' updates in transcript order, then recognizes completed calls. */
 export class PointerActions {
   private readonly calls = new Map<ToolCallId, { update: ToolCallUpdate; output: string }>()
+  /** The Jira sites the engineer added: only a call that `namesJira` needs them. */
+  sites: JiraSites = noJiraSites
+
+  get namesJira() {
+    return [...this.calls.values()].some(
+      ({ update: { name } }) => name != null && isAtlassianMcp(name) !== undefined
+    )
+  }
 
   add(update: ToolCallUpdate) {
     const prior = this.calls.get(update.toolCallId)
@@ -794,7 +809,7 @@ export class PointerActions {
             )
           : []
         : status === "completed" && name != null && typeof rawOutput === "string"
-          ? mcpActions(name, rawInput, rawOutput)
+          ? mcpActions(name, rawInput, rawOutput, this.sites)
           : []
       for (const result of actions) {
         if ("push" in result) found.push({ toolCallId, ...result.push })
