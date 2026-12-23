@@ -108,7 +108,7 @@ export function WorkflowDefinitionView({
         {writes.length === 0 ? (
           <p>There are no write steps in this version.</p>
         ) : (
-          <ul className="list-disc pl-5">
+          <ul className="list-disc pl-5 wrap-anywhere">
             {writes.map((step) => (
               <li key={step.id}>
                 {writeAction(step.action)} · {writeTarget(step.target)}
@@ -160,7 +160,10 @@ function StepDescription({ step }: { readonly step: Step }) {
             to the next step.
           </p>
           {step.cap !== undefined && (
-            <p>Loop cap · {step.cap}. The run fails when the cap is reached.</p>
+            <p>
+              The branch can be taken up to {step.cap} times. The run fails if it tries to take it
+              again.
+            </p>
           )}
         </>
       )

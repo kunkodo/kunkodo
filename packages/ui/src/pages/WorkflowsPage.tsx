@@ -11,7 +11,7 @@ import {
   type WorkflowVersionRow
 } from "@kunkodo/client"
 import { useLiveQuery } from "@tanstack/react-db"
-import { useId, useState, type FormEvent } from "react"
+import { useId, useRef, useState, type FormEvent } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
 import { Button } from "../components/ui/button.tsx"
 import {
@@ -21,6 +21,7 @@ import {
 } from "../components/workflow/WorkflowActions.tsx"
 import { WorkflowRunList } from "../components/workflow/WorkflowRunList.tsx"
 import { canEnable, WorkflowDefinitionView } from "../components/workflow/WorkflowSteps.tsx"
+import { useFocusFallback } from "../hooks/useFocusFallback.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects } from "../hooks/useLists.ts"
 import { useWorkflowRuns, useWorkflowVersions } from "../hooks/useWorkflows.ts"
@@ -101,10 +102,10 @@ function EnableForm({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col items-start gap-2">
+    <form onSubmit={submit} className="flex flex-col items-start gap-2 wrap-anywhere">
       <p className="text-sm">
-        Enabling version {version.version} on this Agent Manager allows all the outside writes
-        listed above.
+        Enabling {version.workflow.name} version {version.version} lets it act as you with this
+        Agent Manager’s write token and make the outside writes listed above.
       </p>
       <div className="grid w-full gap-2 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
@@ -141,9 +142,10 @@ function EnableForm({
       <Button
         size="sm"
         type="submit"
+        className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal"
         disabled={blocked !== undefined || reason !== undefined || !stream || !project || pending}
       >
-        Enable version {version.version}
+        Enable {version.workflow.name} version {version.version}
       </Button>
       {reason && <p className="text-sm text-muted-foreground">{reason}</p>}
       {problem && <p role="alert">{problem}</p>}
@@ -177,6 +179,8 @@ function EnabledWorkflow({
   const workstream = workstreams.find(({ id }) => id === row.workstreamId)
   const project = projects.find(({ id }) => id === row.projectId)
   const shown = withPendingEnablement(row, actions)
+  const syncingProblem =
+    row.syncError === undefined ? undefined : `This workflow isn’t running. ${row.syncError}`
   const busy = actions.some((action) => action.type !== "start" && awaitingAction(action))
   const starting = actions.some((action) => action.type === "start" && awaitingAction(action))
   const version = versions.find((candidate) => candidate.version === row.version)
@@ -184,18 +188,21 @@ function EnabledWorkflow({
   const available =
     offer !== undefined && offer.body.type === "data" && canEnable(offer.body.definition)
   return (
-    <li className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+    <li className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
       <p className="font-medium">
         {workstream?.title ?? `Workstream ${shortId(row.workstreamId)}`} ·{" "}
         {project?.name ?? `Project ${shortId(row.projectId)}`}
       </p>
       <p>
-        Version {shown.version} · {shown.enabled ? "Enabled" : "Disabled"}
+        Version {shown.version} ·{" "}
+        {shown.enabled ? (syncingProblem ? "Subscription refused" : "Enabled") : "Disabled"}
       </p>
-      {row.syncing && (
-        <p role="status">
-          {row.syncError ?? "Waiting for the Workstream Coordinator to confirm the subscription…"}
-        </p>
+      {syncingProblem !== undefined ? (
+        <p role="status">{syncingProblem}</p>
+      ) : (
+        row.syncing && (
+          <p role="status">Waiting for the Workstream Coordinator to confirm the subscription…</p>
+        )
       )}
       {row.enabled && (
         <div className="flex flex-wrap gap-2">
@@ -203,7 +210,12 @@ function EnabledWorkflow({
             <Button
               size="xs"
               disabled={
-                busy || starting || row.syncing || runProblem !== undefined || blocked !== undefined
+                busy ||
+                starting ||
+                row.syncing ||
+                syncingProblem !== undefined ||
+                runProblem !== undefined ||
+                blocked !== undefined
               }
               onClick={() => send(() => workflows.startRun(row.id))}
             >
@@ -225,7 +237,10 @@ function EnabledWorkflow({
           <summary className="cursor-pointer font-medium">Review version {offer.version}</summary>
           <div className="flex flex-col gap-2 pt-2">
             <VersionDefinition version={offer} />
-            <p>Accepting version {offer.version} allows all the outside writes listed above.</p>
+            <p>
+              Accepting {offer.workflow.name} version {offer.version} lets it act as you with this
+              Agent Manager’s write token and make the outside writes listed above.
+            </p>
             {!available && <p>Update Kunkodo to accept this version.</p>}
             <div className="flex flex-wrap gap-2">
               {[true, false].map((accept) => (
@@ -233,10 +248,13 @@ function EnabledWorkflow({
                   key={String(accept)}
                   size="xs"
                   variant={accept ? "default" : "outline"}
+                  className="h-auto min-h-6 max-w-full py-1 text-left whitespace-normal"
+                  focusableWhenDisabled={busy && syncingProblem === undefined}
                   disabled={
                     busy ||
                     starting ||
                     row.syncing ||
+                    syncingProblem !== undefined ||
                     blocked !== undefined ||
                     (accept && !available)
                   }
@@ -251,7 +269,7 @@ function EnabledWorkflow({
                     )
                   }
                 >
-                  {accept ? "Accept" : "Decline"} version {offer.version}
+                  {accept ? `Accept ${offer.workflow.name}` : "Decline"} version {offer.version}
                 </Button>
               ))}
             </div>
@@ -264,9 +282,9 @@ function EnabledWorkflow({
           action={action}
           unavailable={
             action.type === "start"
-              ? runProblem
+              ? (runProblem ?? syncingProblem)
               : action.type === "choose-version"
-                ? (blocked ?? libraryProblem)
+                ? (blocked ?? libraryProblem ?? syncingProblem)
                 : blocked
           }
           runs={runs}
@@ -301,6 +319,8 @@ function WorkflowDetails({
   const [choice, setChoice] = useState(versions[0]!.version)
   const version = versions.find((row) => row.version === choice) ?? versions[0]!
   const id = useId()
+  const enablementsSection = useRef<HTMLElement>(null)
+  const focus = useFocusFallback(enablementsSection)
   const visibleRows = rows.filter(
     (row) =>
       row.enabled ||
@@ -310,7 +330,14 @@ function WorkflowDetails({
   )
   return (
     <>
-      <section aria-labelledby={`${id}-enabled`} className="flex flex-col gap-2">
+      <section
+        ref={enablementsSection}
+        tabIndex={-1}
+        aria-labelledby={`${id}-enabled`}
+        className="flex flex-col gap-2"
+        onFocus={focus.onFocus}
+        onBlur={focus.onBlur}
+      >
         <h2 id={`${id}-enabled`} className="text-sm font-semibold">
           Enabled on this Agent Manager
         </h2>
@@ -321,7 +348,7 @@ function WorkflowDetails({
         )}
         {visibleRows.length === 0 && blocked === undefined && (
           <p className="text-sm text-muted-foreground">
-            This workflow is disabled in every workstream.
+            No workstreams currently have this workflow enabled.
           </p>
         )}
         {visibleRows.length > 0 && (
@@ -380,7 +407,11 @@ function WorkflowDetails({
           blocked={blocked ?? libraryProblem}
         />
       </section>
-      <WorkflowRunList runs={runs} problem={runProblem} />
+      <WorkflowRunList
+        runs={runs}
+        problem={runProblem}
+        emptyMessage="No runs for this workflow on this Agent Manager yet."
+      />
     </>
   )
 }
@@ -418,6 +449,8 @@ export function WorkflowsPage() {
   const [choice, setChoice] = useState("")
   const selected = list.find(({ workflow }) => workflow.id === choice) ?? list[0]
   const workflowId = selected?.workflow.id
+  // Keep the workflow under review when the library adds or renames another.
+  if (workflowId !== undefined && workflowId !== choice) setChoice(workflowId)
   const enablementProblem =
     unavailable ??
     (status === "live"

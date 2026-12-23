@@ -1,9 +1,10 @@
 import type { WorkflowRunRow } from "@kunkodo/client"
+import { WorkflowRequestError, type WorkflowPointerBody } from "@kunkodo/protocol"
 import { expect, fn } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
 import { appStory, loadedApp } from "../test/appStory.tsx"
-import { entryId } from "../test/fakeCoordinator.ts"
+import { entryId, workstream, workstreamId } from "../test/fakeCoordinator.ts"
 import { now, session, sessionId } from "../test/fixtures.ts"
 import { unvouchedComment } from "../test/forgeFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
@@ -439,5 +440,291 @@ export const RunDefinitionUnavailable = meta.story({
   play: async ({ canvas }) => {
     await canvas.findByText("The saved definition for this version is unavailable.")
     await expect(canvas.getByRole("link", { name: "Open session" })).toBeVisible()
+  }
+})
+
+export const WorkstreamRunsEmpty = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/workstreams/${workflowWorkstream.id}`,
+      client: () => {
+        const options = reading(workflowRun({ workstreamId: workstreamId(8) }))
+        return {
+          ...options,
+          coordinator: { ...options.coordinator, workstreams: [workflowWorkstream, workstream(8)] }
+        }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByRole("heading", { name: "Workflow runs" })
+  }
+})
+
+WorkstreamRunsEmpty.test(
+  "Describes the empty workstream, even with runs elsewhere",
+  noSnapshot,
+  async ({ canvas }) => {
+    await canvas.findByText("No runs for this workstream on this Agent Manager yet.")
+  }
+)
+
+export const LoopedStep = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        reading(
+          withStep("running", {
+            currentStep: { ...started, iteration: 1 },
+            steps: [
+              {
+                ...started,
+                type: "agent",
+                state: "completed",
+                sessionId: sessionId(1),
+                endedAt: now + 1,
+                result: { ended: "failed", lastMessage: "", decisions: [] }
+              },
+              {
+                ...started,
+                type: "agent",
+                state: "running",
+                iteration: 1,
+                startedAt: now + 2,
+                sessionId: sessionId(1),
+                endedAt: null,
+                result: null
+              }
+            ]
+          })
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Running · Open · Attempt 2")
+  }
+})
+
+const completedWrite = {
+  ...started,
+  type: "write",
+  stepId: "report",
+  state: "completed",
+  sessionId: null,
+  endedAt: now + 1,
+  result: { outcome: "done" }
+} as const
+
+export const MultipleWriteLinks = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => {
+        const options = reading(
+          workflowRun({ state: "completed", endedAt: now + 1, steps: [completedWrite] }),
+          true
+        )
+        return {
+          ...options,
+          coordinator: {
+            ...options.coordinator,
+            workflowVersions: workflowVersions([
+              {
+                name: "Check release",
+                trigger: { type: "manual" },
+                steps: [
+                  {
+                    ...writeStep,
+                    action: { type: "labels", add: ["checked"], remove: ["needs-check"] }
+                  }
+                ]
+              }
+            ]),
+            entries: [
+              {
+                ...workflowPointer,
+                body: {
+                  ...workflowPointer.body,
+                  action: { type: "labels_changed", added: ["checked"], removed: [] }
+                }
+              },
+              {
+                ...workflowPointer,
+                id: entryId(91),
+                body: {
+                  ...workflowPointer.body,
+                  action: { type: "labels_changed", added: [], removed: ["needs-check"] }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByRole("link", { name: "Open write 2 in workstream log" })
+  }
+})
+
+export const BranchCapReached = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        reading(
+          workflowRun({
+            state: "failed",
+            endedAt: now + 1,
+            reason: 'Branch "repeat" reached its cap of 3.'
+          })
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText('Branch "repeat" reached its cap of 3.')
+  }
+})
+
+export const WriteLogUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => {
+        const options = reading(workflowRun({ steps: [completedWrite] }), true)
+        return {
+          ...options,
+          coordinator: { ...options.coordinator, connection: { status: "retrying" } }
+        }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Write entries may be missing/)
+  }
+})
+
+export const LaterTriggerAndResult = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        reading(
+          workflowRun({
+            trigger: { type: "unknown", raw: { type: "scheduled" } },
+            steps: [{ ...completedWrite, result: { type: "unknown", raw: { type: "batch" } } }]
+          }),
+          true
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Trigger unavailable (scheduled).")
+    await canvas.findByText("Result unavailable in this version of Kunkodo.")
+  }
+})
+
+const cancel = { type: "cancel", input: { runId }, key: "cancel-release" } as const
+
+export const CancelSending = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => {
+        const options = reading(withStep())
+        return {
+          ...options,
+          workflows: { ...options.workflows, actions: [{ ...cancel, status: "sending" }] }
+        }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Waiting for confirmation/)
+  }
+})
+
+export const CancelFailed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => {
+        const options = reading(withStep())
+        return {
+          ...options,
+          workflows: {
+            ...options.workflows,
+            actions: [
+              {
+                ...cancel,
+                status: "failed",
+                cause: new WorkflowRequestError({ message: "The run could not be found." })
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/The run could not be found/)
+  }
+})
+
+export const WorkstreamRunsUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/workstreams/${workflowWorkstream.id}`,
+      client: () => ({
+        workflows: { runStatus: "missing" },
+        coordinator: { workstreams: [workflowWorkstream] }
+      })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Workflow runs are unavailable/)
+  }
+})
+
+export const WorkflowWritesInLog = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path: `/workstreams/${workflowWorkstream.id}`,
+      client: () => ({
+        coordinator: {
+          workstreams: [workflowWorkstream],
+          entries: (
+            [
+              { type: "commented" },
+              { type: "labels_changed", added: ["ready"], removed: ["blocked"] },
+              { type: "closed" },
+              { type: "reopened" },
+              { type: "transitioned", status: "Done" }
+            ] satisfies readonly WorkflowPointerBody["action"][]
+          ).map((action, index) => ({
+            ...workflowPointer,
+            id: entryId(90 + index),
+            body: { ...workflowPointer.body, action }
+          }))
+        }
+      })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Moved the issue to Done.")
+    canvas
+      .getAllByRole("article", { name: "Outside action" })[0]
+      ?.scrollIntoView({ block: "start" })
   }
 })

@@ -1,6 +1,7 @@
 import { isUnderWay, runPointers, type WorkflowRunRow } from "@kunkodo/client"
 import { Link, useParams } from "@tanstack/react-router"
 import { useLiveQuery } from "@tanstack/react-db"
+import { useRef } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
 import { Button } from "../components/ui/button.tsx"
 import {
@@ -10,6 +11,7 @@ import {
 } from "../components/workflow/WorkflowActions.tsx"
 import { RunTrigger, workflowState, WorkflowSteps } from "../components/workflow/WorkflowSteps.tsx"
 import { linkClass } from "../components/workstream/WebLink.tsx"
+import { useFocusFallback } from "../hooks/useFocusFallback.ts"
 import { useWorkflowRuns, useWorkflowVersions } from "../hooks/useWorkflows.ts"
 import { useEntryFeedStatus } from "../hooks/useWorkstreams.ts"
 import { Page } from "./Page.tsx"
@@ -34,6 +36,8 @@ function RunDetail({
     (candidate) => candidate.type === "cancel" && candidate.input.runId === run.runId
   )
   const { send, problem: submitProblem } = useSendWorkflowAction()
+  const stateSection = useRef<HTMLElement>(null)
+  const focus = useFocusFallback(stateSection)
   return (
     <Page title={run.workflowName} description={`Run of version ${run.version}`}>
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm">
@@ -48,7 +52,14 @@ function RunDetail({
           Open workstream
         </Link>
       </div>
-      <section aria-labelledby="run-state" className="flex flex-col items-start gap-2 text-sm">
+      <section
+        ref={stateSection}
+        tabIndex={-1}
+        aria-labelledby="run-state"
+        className="flex flex-col items-start gap-2 text-sm wrap-anywhere"
+        onFocus={focus.onFocus}
+        onBlur={focus.onBlur}
+      >
         <h2 id="run-state" className="font-semibold">
           {workflowState(run)}
         </h2>

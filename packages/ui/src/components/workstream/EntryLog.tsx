@@ -374,7 +374,7 @@ function EntryBody({
       )
     case "workflow_pointer":
       return (
-        <div className="flex flex-col gap-1 text-sm">
+        <div className="flex flex-col gap-1 text-sm wrap-anywhere">
           <p>
             {body.action.type === "commented"
               ? "Posted a comment."

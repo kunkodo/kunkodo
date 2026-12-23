@@ -679,8 +679,12 @@ export function IntegrationsSection({
               ? "GitHub: github.com is GitHub."
               : choosing
                 ? jira
-                  ? "A Jira Cloud site at its own address: its issues are read as Jira's."
-                  : "A Gitea: its pull requests, issues and commits are read as a Gitea's."
+                  ? writes
+                    ? "Workflows can write to issues on this Jira Cloud site."
+                    : "A Jira Cloud site at its own address: its issues are read as Jira's."
+                  : writes
+                    ? "Workflows can write to pull requests and issues on this Gitea."
+                    : "A Gitea: its pull requests, issues and commits are read as a Gitea's."
                 : jira
                   ? "A Jira Cloud site: a host under atlassian.net is Jira's."
                   : "Enter a host: github.com is GitHub, a host under atlassian.net a Jira site, and you choose for any other."}

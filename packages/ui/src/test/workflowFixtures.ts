@@ -93,7 +93,7 @@ export const workflowRun = (fields: Partial<WorkflowRunRow> = {}): WorkflowRunRo
   ...fields
 })
 
-export const workflowPointer: Entry = {
+export const workflowPointer = {
   id: entryId(90),
   workstreamId: workflowWorkstream.id,
   author: { type: "workflow", name: "Check release" },
@@ -110,4 +110,4 @@ export const workflowPointer: Entry = {
     action: { type: "commented" },
     link: makeLink({ target: itemUrl })
   }
-}
+} satisfies Entry

@@ -139,3 +139,13 @@ export const WriteTokenRefused = meta.story({
     await canvas.findByText(/GitHub did not accept the token/)
   }
 })
+
+GiteaWriteToken.test(
+  "Explains what workflows can write on the host",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(
+      canvas.getByText(/Workflows can write to pull requests and issues on this Gitea/)
+    ).toBeVisible()
+  }
+)

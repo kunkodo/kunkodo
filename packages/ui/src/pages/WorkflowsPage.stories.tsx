@@ -1,5 +1,5 @@
 import type { ChooseWorkflowVersion, EnableWorkflow, WorkflowActionState } from "@kunkodo/client"
-import { WorkflowRequestError } from "@kunkodo/protocol"
+import { WorkflowId, WorkflowRequestError } from "@kunkodo/protocol"
 import { expect, fn } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
@@ -127,9 +127,7 @@ export const VersionDetails = meta.story({
   play: async ({ canvas }) => {
     await canvas.findByText("Outside writes")
     await expect(canvas.getByLabelText("Version", { exact: true })).toHaveValue("2")
-    await expect(
-      canvas.getByText("Loop cap · 2. The run fails when the cap is reached.")
-    ).toBeVisible()
+    await expect(canvas.getByText(/The branch can be taken up to 2 times/)).toBeVisible()
   }
 })
 
@@ -180,7 +178,7 @@ Enable.test(
   "Submits the version, workstream and project",
   noSnapshot,
   async ({ canvas, userEvent, loaded }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Enable version 1" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Enable Check release version 1" }))
     await expect(loadedApp(loaded).client.workflows.enable).toHaveBeenCalledWith(enableInput)
   }
 )
@@ -402,7 +400,7 @@ VersionOffer.test(
   noSnapshot,
   async ({ canvas, userEvent, loaded }) => {
     const { workflows } = loadedApp(loaded).client
-    await userEvent.click(canvas.getByRole("button", { name: "Accept version 2" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Accept Check release version 2" }))
     await userEvent.click(canvas.getByRole("button", { name: "Decline version 2" }))
     await expect(workflows.chooseVersion).toHaveBeenNthCalledWith(1, {
       enablementId,
@@ -426,7 +424,9 @@ export const Syncing = meta.story({
     await canvas.findByText("Review version 2")
     await userEvent.selectOptions(canvas.getByLabelText("Version"), "1")
     await userEvent.click(canvas.getByText("Review version 2"))
-    await expect(canvas.getByRole("button", { name: "Accept version 2" })).toBeDisabled()
+    await expect(
+      canvas.getByRole("button", { name: "Accept Check release version 2" })
+    ).toBeDisabled()
     await expect(canvas.getByRole("button", { name: "Decline version 2" })).toBeDisabled()
   }
 })
@@ -526,7 +526,9 @@ export const DefinitionUnavailable = meta.story({
   },
   play: async ({ canvas }) => {
     await canvas.findByText("Definition unavailable (code).")
-    await expect(canvas.getByRole("button", { name: "Enable version 1" })).toBeDisabled()
+    await expect(
+      canvas.getByRole("button", { name: "Enable Check release version 1" })
+    ).toBeDisabled()
   }
 })
 
@@ -539,7 +541,7 @@ Enable.test(
     app.coordinator.append({ type: "workflow_version", ...latest })
     await canvas.findByRole("option", { name: "Version 2" })
     await expect(canvas.getByLabelText("Version", { exact: true })).toHaveValue("1")
-    await userEvent.click(canvas.getByRole("button", { name: "Enable version 1" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Enable Check release version 1" }))
     await expect(app.client.workflows.enable).toHaveBeenCalledWith(enableInput)
   }
 )
@@ -556,6 +558,409 @@ VersionOffer.test(
     })
     const summary = await canvas.findByText("Review version 3")
     await expect(summary.parentElement).not.toHaveAttribute("open")
-    await expect(canvas.getByText("Accept version 3", { exact: true })).not.toBeVisible()
+    await expect(
+      canvas.getByText("Accept Check release version 3", { exact: true })
+    ).not.toBeVisible()
+  }
+)
+
+export const SubscriptionRefused = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {
+            enablements: [
+              enablement({ syncError: "The Coordinator could not find the workstream." })
+            ]
+          },
+          updated
+        )
+    }
+  },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText("Review version 2"))
+  }
+})
+
+SubscriptionRefused.test(
+  "Explains the refusal and leaves only Disable available",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByRole("button", { name: "Start run" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: /^Accept/ })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: /^Decline/ })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Disable" })).toBeEnabled()
+    await expect(canvas.getByText(/could not find the workstream/)).toHaveTextContent(
+      /isn’t running/
+    )
+  }
+)
+
+Enable.test(
+  "Keeps the workflow under review when a workflow is saved",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const app = loadedApp(loaded)
+    const other = WorkflowId.make("01a28007-0000-7000-8000-000000000002")
+    app.coordinator.append({
+      type: "workflow_version",
+      workflow: { ...original.workflow, id: other, name: "Audit release" },
+      version: { ...original.version, workflowId: other }
+    })
+    await canvas.findByRole("option", { name: "Audit release" })
+    await expect(canvas.getByLabelText("Workflow", { exact: true })).toHaveValue(workflowId)
+    await expect(canvas.getByLabelText("Workstream", { exact: true })).toHaveValue(
+      workflowWorkstream.id
+    )
+    await userEvent.click(canvas.getByRole("button", { name: "Enable Check release version 1" }))
+    await expect(app.client.workflows.enable).toHaveBeenCalledWith(enableInput)
+  }
+)
+
+EnableUnconfirmed.test(
+  "Keeps keyboard focus in the enablements when dismissing a request",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    canvas.getByRole("button", { name: "Dismiss" }).focus()
+    await userEvent.keyboard("{Enter}")
+    await expect(canvas.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument()
+    await expect(
+      canvas.getByRole("region", { name: "Enabled on this Agent Manager" })
+    ).toHaveFocus()
+  }
+)
+
+VersionOffer.test(
+  "Keeps keyboard focus in the enablements when a reviewed offer is replaced",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    canvas.getByRole("button", { name: /^Accept/ }).focus()
+    const latest = updated[1]!
+    loadedApp(loaded).coordinator.append({
+      type: "workflow_version",
+      workflow: { ...latest.workflow, latestVersion: 3 },
+      version: { ...latest.version, version: 3 }
+    })
+    await canvas.findByText("Review version 3")
+    await expect(
+      canvas.getByRole("region", { name: "Enabled on this Agent Manager" })
+    ).toHaveFocus()
+  }
+)
+
+VersionDetails.test(
+  "Shows that no workstream has enabled the selected workflow",
+  noSnapshot,
+  async ({ canvas }) => {
+    await canvas.findByText("No workstreams currently have this workflow enabled.")
+  }
+)
+
+VersionOffer.test(
+  "Names the workflow and whose token the offered writes use",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(
+      canvas.getByRole("button", { name: "Accept Check release version 2" })
+    ).toBeVisible()
+    await expect(canvas.getByText(/Accepting Check release.*act as you.*write token/)).toBeVisible()
+  }
+)
+
+export const UnvouchedVersion = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions({}, [
+          {
+            ...original,
+            version: {
+              ...original.version,
+              session: { ...original.version.session, unvouchedEvent: true }
+            }
+          }
+        ])
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/doesn’t vouch for/)
+  }
+})
+
+export const StepUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {},
+          workflowVersions([
+            {
+              name: "Check release",
+              trigger: { type: "manual" },
+              steps: [{ type: "unknown", raw: { type: "wait", id: "pause" } }]
+            }
+          ])
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Step unavailable (wait).")
+  }
+})
+
+export const NoWorkstreamToEnable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => ({
+        ...clientOptions(),
+        coordinator: { workflowVersions: library }
+      })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("There are no workstreams available for this workflow.")
+  }
+})
+
+export const NoRegisteredProject = meta.story({
+  ...appStory,
+  parameters: { app: { path, client: () => ({ ...clientOptions(), projects: [] }) } },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Register a project on this Agent Manager before enabling a workflow.")
+  }
+})
+
+export const RequestNotSent = meta.story({
+  ...appStory,
+  parameters: { app: { path, client: () => clientOptions({ enablements: [enablement()] }) } },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Start run" }))
+    await canvas.findByText(/The request could not be sent/)
+  }
+})
+
+export const RunsWithoutLibrary = meta.story({
+  ...appStory,
+  parameters: { app: { path, client: () => clientOptions({ runs: [workflowRun()] }, []) } },
+  play: async ({ canvas }) => {
+    await canvas.findByRole("link", { name: "Check release · Version 1" })
+  }
+})
+
+export const StartUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions({
+          enablements: [enablement()],
+          actions: [{ ...startAction, status: "sent-but-unconfirmed" }]
+        })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/hasn’t confirmed what happened/)
+  }
+})
+
+export const StartFailed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions({
+          enablements: [enablement()],
+          actions: [
+            {
+              ...startAction,
+              status: "failed",
+              cause: new WorkflowRequestError({
+                message: "The workflow version could not be loaded."
+              })
+            }
+          ]
+        })
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/workflow version could not be loaded/)
+  }
+})
+
+const decline = {
+  type: "choose-version",
+  input: { enablementId, expectedVersion: 1, version: 2, accept: false },
+  key: "decline-release"
+} as const
+
+export const DecliningVersion = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {
+            enablements: [enablement()],
+            actions: [{ ...decline, status: "sending" }]
+          },
+          updated
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Waiting for confirmation/)
+  }
+})
+
+export const VersionChoiceUnconfirmed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {
+            enablements: [enablement()],
+            actions: [{ ...decline, status: "sent-but-unconfirmed" }]
+          },
+          updated
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/hasn’t confirmed what happened/)
+  }
+})
+
+export const VersionChoiceFailed = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {
+            enablements: [enablement()],
+            actions: [
+              {
+                ...decline,
+                status: "failed",
+                cause: new WorkflowRequestError({
+                  message: "The workflow’s enabled version has changed."
+                })
+              }
+            ]
+          },
+          updated
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/enabled version has changed/)
+  }
+})
+
+export const EveryWriteAction = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {},
+          workflowVersions([
+            {
+              name: "Check release",
+              trigger: { type: "decisions_written" },
+              steps: [
+                { ...agentStep, model: "gpt-5.5-codex" },
+                { ...agentStep, id: "continue", session: "continue", prompt: "Record the result." },
+                {
+                  id: "say",
+                  type: "write",
+                  target: { type: "address", url: "https://github.com/kunkodo/kunkodo/issues/33" },
+                  action: { type: "comment", text: "The release notes were checked." }
+                },
+                {
+                  id: "label",
+                  type: "write",
+                  target: { type: "address", url: "https://github.com/kunkodo/kunkodo/issues/33" },
+                  action: { type: "labels", add: ["checked"], remove: ["needs-check"] }
+                },
+                {
+                  id: "close",
+                  type: "write",
+                  target: { type: "address", url: "https://github.com/kunkodo/kunkodo/issues/33" },
+                  action: { type: "state", state: "closed" }
+                },
+                {
+                  id: "reopen",
+                  type: "write",
+                  target: { type: "address", url: "https://github.com/kunkodo/kunkodo/issues/33" },
+                  action: { type: "state", state: "open" }
+                },
+                {
+                  id: "move",
+                  type: "write",
+                  target: { type: "address", url: "https://release.atlassian.net/browse/REL-7" },
+                  action: { type: "jira_transition", status: "Done" }
+                }
+              ]
+            }
+          ])
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("Outside writes")
+  }
+})
+
+export const TriggerItemWrite = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {},
+          workflowVersions([
+            {
+              name: "Check release",
+              trigger: { type: "event", kinds: ["forge_comment_added"] },
+              steps: [
+                {
+                  ...writeStep,
+                  target: { type: "trigger_item" },
+                  action: { type: "comment", text: "The release notes were checked." }
+                }
+              ]
+            }
+          ])
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText("The release notes were checked.")
+  }
+})
+
+VersionDetails.test(
+  "Describes the limit as a cap on taking the branch",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByText(/The branch can be taken up to 2 times/)).toBeVisible()
   }
 )

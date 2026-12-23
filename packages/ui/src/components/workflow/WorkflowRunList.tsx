@@ -7,10 +7,12 @@ import { workflowState } from "./WorkflowSteps.tsx"
 
 export function WorkflowRunList({
   runs,
-  problem
+  problem,
+  emptyMessage = "No runs on this Agent Manager yet."
 }: {
   readonly runs: readonly WorkflowRunRow[]
   readonly problem: string | undefined
+  readonly emptyMessage?: string
 }) {
   const id = useId()
   return (
@@ -25,9 +27,7 @@ export function WorkflowRunList({
         </p>
       )}
       {runs.length === 0 ? (
-        problem === undefined && (
-          <p className="text-sm text-muted-foreground">No runs on this Agent Manager yet.</p>
-        )
+        problem === undefined && <p className="text-sm text-muted-foreground">{emptyMessage}</p>
       ) : (
         <ul className="flex flex-col divide-y rounded-md border">
           {runs.map((run) => (
@@ -58,5 +58,11 @@ export function WorkflowRunList({
 
 export function WorkstreamWorkflowRuns({ workstreamId }: { readonly workstreamId: WorkstreamId }) {
   const { rows, problem } = useWorkflowRuns()
-  return <WorkflowRunList runs={workstreamRuns(workstreamId, rows)} problem={problem} />
+  return (
+    <WorkflowRunList
+      runs={workstreamRuns(workstreamId, rows)}
+      problem={problem}
+      emptyMessage="No runs for this workstream on this Agent Manager yet."
+    />
+  )
 }

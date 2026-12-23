@@ -14,7 +14,7 @@ export function RunLink({
   readonly children: React.ReactNode
 }) {
   return (
-    <Link className={linkClass} to="/workflows/runs/$runId" params={{ runId }}>
+    <Link className={`${linkClass} wrap-anywhere`} to="/workflows/runs/$runId" params={{ runId }}>
       {children}
     </Link>
   )
@@ -76,7 +76,7 @@ export function WorkflowActionLine({
       : "The Agent Manager could not complete the request."
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-      <p role={status === "failed" ? "alert" : "status"}>
+      <p className="wrap-anywhere" role={status === "failed" ? "alert" : "status"}>
         <span className="font-medium">{name}</span>
         {" · "}
         {status === "sending"
