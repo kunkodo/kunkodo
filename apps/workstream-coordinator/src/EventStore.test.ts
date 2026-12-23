@@ -24,7 +24,13 @@ import type { ForgeActor, ForgeComment, ForgeReading } from "./ForgeReading.ts"
 import { EventStore } from "./EventStore.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { dialects } from "./test/Dialects.ts"
-import { managed, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import {
+  enrolledMachine,
+  managed,
+  newSessionId,
+  storesOn,
+  workflowDefinition
+} from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -1741,26 +1747,24 @@ for (const [name, client] of dialects) {
       })
     )
 
-    it.effect("keeps an enablement its Agent Manager's and its workflow's, following or not", () =>
+    it.effect("keeps an enablement its machine's and its workflow's, following or not", () =>
       Effect.gen(function* () {
         const { workstreamId } = yield* setup
         const events = yield* EventStore
         const enabled = yield* enableOn(workstreamId, "decision_disputed")
-        const another = {
-          managerId: ManagerId.make("another"),
-          workflowId: yield* libraryWorkflow(onEvents("decision_disputed"))
-        }
+        const machine = yield* enrolledMachine("Laptop", managerId)
+        const workflowId = yield* libraryWorkflow(onEvents("decision_disputed"))
         const others = [
-          [{ managerId: another.managerId }, "other_manager"],
-          [{ workflowId: another.workflowId }, "other_workflow"]
+          [machine, {}, "other_manager"],
+          [null, { workflowId }, "other_workflow"]
         ] as const
         const refused = Effect.fnUntraced(function* (expectedRevision: number) {
           const head = yield* headOfLog
-          for (const [over, problem] of others) {
+          for (const [from, over, problem] of others) {
             const change = { ...enabled, ...over, expectedRevision }
             for (const call of [
-              events.subscribeWorkflow(managed(key()), change),
-              events.endWorkflowSubscription(managed(key()), {
+              events.subscribeWorkflow(managed(key(), from), change),
+              events.endWorkflowSubscription(managed(key(), from), {
                 ...change,
                 reason: "workflow_disabled"
               })
@@ -1776,6 +1780,13 @@ for (const [name, client] of dialects) {
           reason: "workflow_moved"
         })
         yield* refused(2)
+        // The machine's Agent Manager under another name, as with a new database.
+        const renamed = yield* events.subscribeWorkflow(managed(key()), {
+          ...enabled,
+          managerId: ManagerId.make("another"),
+          expectedRevision: 2
+        })
+        assert.strictEqual(renamed.revision, 3)
       })
     )
 
@@ -2594,12 +2605,8 @@ for (const [name, client] of dialects) {
               outcome: { type: "delivered" },
               ...over
             })
-          for (const over of [
-            { managerId: ManagerId.make("another") },
-            { enablementId: newEnablement() }
-          ]) {
-            assert.strictEqual((yield* Effect.flip(report(over)))._tag, "EventNotFound")
-          }
+          const unknown = yield* Effect.flip(report({ enablementId: newEnablement() }))
+          assert.strictEqual(unknown._tag, "EventNotFound")
           const asSession = yield* events
             .reportDelivery(managed(key()), {
               sessionId,
@@ -2619,7 +2626,12 @@ for (const [name, client] of dialects) {
             (yield* Effect.flip(report({ outcome: ownWrite })))._tag,
             "EventDeliveryConflict"
           )
-          const skipped = yield* report({ eventId: second!.id, outcome: ownWrite })
+          // Whatever name its Agent Manager goes by now.
+          const skipped = yield* report({
+            managerId: ManagerId.make("another"),
+            eventId: second!.id,
+            outcome: ownWrite
+          })
           assert.deepInclude(skipped.record.delivery, ownWrite)
           assert.deepStrictEqual(
             yield* events.pendingEvents({ machine: null, workflows: true }).pipe(

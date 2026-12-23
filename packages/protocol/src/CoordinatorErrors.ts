@@ -224,8 +224,8 @@ export class EnablementDisabled extends Schema.TaggedError<
 >()("EnablementDisabled", { enablementId: EnablementId }) {}
 
 /**
- * The enablement is another machine's, or another Agent Manager's
- * (`other_manager`), or of another workflow: it keeps them for good. Nothing
+ * The enablement is another machine's (`other_manager`), whose Agent Manager
+ * alone writes for it, or of another workflow: it keeps both for good. Nothing
  * was written.
  */
 export class EnablementMismatch extends Schema.TaggedError<

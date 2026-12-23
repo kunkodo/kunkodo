@@ -8,6 +8,7 @@ import {
   EntryId,
   type EvidenceEntryInput,
   type InvalidDecisionReference,
+  type MachineId,
   makeLink,
   ManagerId,
   type PersonEntryInput,
@@ -29,7 +30,13 @@ import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { runMigrations } from "./migrations.ts"
 import { dialects } from "./test/Dialects.ts"
-import { managed, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import {
+  enrolledMachine,
+  managed,
+  newSessionId,
+  storesOn,
+  workflowDefinition
+} from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -1205,20 +1212,20 @@ for (const [name, client] of dialects) {
           definition: workflowDefinition("Other")
         })
         const a = ManagerId.make("a")
-        const b = ManagerId.make("b")
+        const laptop = yield* enrolledMachine("Laptop", a)
         const write = (
           enablementId: EnablementId,
-          over: { managerId?: ManagerId; workflowId?: WorkflowId; version?: number } = {},
+          over: { machine?: MachineId; workflowId?: WorkflowId; version?: number } = {},
           key = newKey()
         ) =>
-          store.writeWorkflowPointer(managed(key), {
+          store.writeWorkflowPointer(managed(key, over.machine), {
             enablementId,
             workflowId: over.workflowId ?? workflow.id,
             version: over.version ?? 1,
             workstreamId: workstream.id,
             body: {
               run: {
-                managerId: over.managerId ?? a,
+                managerId: a,
                 runId: WorkflowRunId.make("run"),
                 stepId: "write",
                 iteration: 0
@@ -1248,7 +1255,7 @@ for (const [name, client] of dialects) {
           const own = yield* write(enablementId, {}, key)
           const count = (yield* store.listEntries(workstream.id)).length
           // Nor does another get the answer to a key of the owner's.
-          assert.deepInclude(yield* Effect.flip(write(enablementId, { managerId: b }, key)), {
+          assert.deepInclude(yield* Effect.flip(write(enablementId, { machine: laptop }, key)), {
             _tag: "EnablementMismatch",
             enablementId,
             problem: "other_manager"
@@ -1261,8 +1268,8 @@ for (const [name, client] of dialects) {
           assert.deepStrictEqual(yield* write(enablementId, {}, key), own)
         }
         const taken = yield* events
-          .subscribeWorkflow(managed(newKey()), {
-            managerId: b,
+          .subscribeWorkflow(managed(newKey(), laptop), {
+            managerId: a,
             enablementId: byHand,
             workflowId: workflow.id,
             expectedRevision: 0,
@@ -1289,7 +1296,7 @@ for (const [name, client] of dialects) {
           reason: "workflow_disabled"
         })
         yield* write(followed.enablementId)
-        assert.deepInclude(yield* Effect.flip(write(followed.enablementId, { managerId: b })), {
+        assert.deepInclude(yield* Effect.flip(write(followed.enablementId, { machine: laptop })), {
           _tag: "EnablementMismatch"
         })
       })

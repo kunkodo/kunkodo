@@ -53,7 +53,18 @@ workflow is on (0004), where that leaves it open:
   token's connection has none, and neither has a machine enrolled without one:
   there the call's own is written down, since an older Agent Manager looks for
   its name on the events it is sent. Two machines can be enrolled under one
-  name, so nothing is allowed or streamed by it.
+  name, and one machine's Agent Manager can come back under another, as when its
+  database is made anew. So nothing is allowed, refused or streamed by it: where
+  workflows 0009 has an enablement be its Agent Manager's for good, it is its
+  machine's. The name is only in the scope of the enablement's keys, where a
+  retry carries the same one.
+- **A closed session is told of all the same.** The Agent Manager reports each
+  closed session to every change log it comes to (0021), also one that was in no
+  workstream, and the report makes it the machine's. It is the one call that
+  names such a session. The Coordinator cannot say which of them it follows
+  something for, since what it follows can have been made by the app, or by a
+  call whose answer was lost, and one left out would keep its subscriptions and
+  be told events for good. All that is told is an id and that it is closed.
 
 ## Options rejected
 
@@ -64,8 +75,10 @@ workflow is on (0004), where that leaves it open:
 - **The app attaching a session and leaving it to no machine.** Its events would
   reach nobody until its agent wrote something, and those recorded before that
   would be behind the reader's cursor by then.
-- **The Agent Manager telling of every session as it connects.** It would name
-  sessions the engineer has kept out of every workstream.
+- **The Agent Manager telling of every open session as it connects.** It would
+  name sessions the engineer has kept out of every workstream, and nothing is
+  lost by waiting for the first write. A closed one is the exception above: it
+  makes no later write that would tell.
 - **Treating a session that no machine has as the Coordinator's own.** On a team
   Coordinator it could be any machine's.
 - **Dropping `managerId` from the calls.** The records of workflows 0009 and

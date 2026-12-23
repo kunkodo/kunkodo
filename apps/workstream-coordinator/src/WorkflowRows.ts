@@ -91,9 +91,10 @@ export const makeWorkflowRows = (sql: SqlClient.SqlClient) => {
       }
     }),
     /**
-     * The enablement as it is, which keeps its Agent Manager and its workflow;
-     * a new one of theirs if the Coordinator has not seen it, which the caller
-     * saves.
+     * The enablement as it is, which keeps its workflow; a new one if the
+     * Coordinator has not seen it, which the caller saves. That it is the
+     * machine's is checked with the write's key (`keyedForEnablement`), and
+     * how the Agent Manager is named is no reason to refuse.
      */
     requireEnablement: Effect.fnUntraced(function* (
       machine: OwningMachine,
@@ -115,9 +116,6 @@ export const makeWorkflowRows = (sql: SqlClient.SqlClient) => {
           disabledAt: null
         }
         return enablement
-      }
-      if (found.managerId !== managerId) {
-        return yield* new EnablementMismatch({ enablementId, problem: "other_manager" })
       }
       if (found.workflowId !== workflowId) {
         return yield* new EnablementMismatch({ enablementId, problem: "other_workflow" })

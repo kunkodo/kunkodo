@@ -650,9 +650,7 @@ export class EventStore extends Context.Service<
             const row = yield* requireEvent(
               input.eventId,
               (subscriber) =>
-                subscriber.type === "workflow" &&
-                subscriber.enablementId === input.enablementId &&
-                subscriber.managerId === input.managerId
+                subscriber.type === "workflow" && subscriber.enablementId === input.enablementId
             )
             return yield* setOutcome(row, input.outcome)
           })
