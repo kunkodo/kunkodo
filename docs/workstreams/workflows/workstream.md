@@ -93,6 +93,10 @@ Recorded as the epic goes, for the operator's review at the end:
   request again is the same action; write tokens by the rules of the
   Coordinator's.
 
+- **Workflow screen details** (0023): version and enablement choices, write
+  consent alongside the offer, run attempts and links, and separate write
+  credentials in Settings.
+
 Settled with the operator during the epic:
 
 - **Runs and steps, restated.** 0003 as it was, with a branch able to go to the
@@ -145,6 +149,9 @@ Each service's version is raised once for the epic: the Agent Manager from 0.9.0
 to 0.10.0, the Coordinator from 0.7.0 to 0.8.0.
 
 ## Backlog
+
+- **Persistent links to a selected library version.** The run has a route of its
+  own. The Workflows page's library selection is local to the page.
 
 - **A retention policy for engine history,** if one is ever wanted: a run's
   engine rows are kept after it ends (0012), so the Agent Manager's database

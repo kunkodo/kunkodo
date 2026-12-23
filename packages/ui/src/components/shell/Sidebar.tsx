@@ -16,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Workflow,
   TriangleAlert
 } from "lucide-react"
 import { type ReactNode, useId, useState } from "react"
@@ -422,6 +423,10 @@ export function Sidebar({
           Kunkodo
         </Link>
         <InboxLink inbox={inbox} />
+        <Link to="/workflows" className={rowClass}>
+          <Workflow aria-hidden className="size-3.5 text-muted-foreground" />
+          Workflows
+        </Link>
         <Link to="/projects" activeOptions={{ exact: true }} className={rowClass}>
           <FolderGit2 aria-hidden className="size-3.5 text-muted-foreground" />
           Projects

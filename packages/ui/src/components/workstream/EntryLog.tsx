@@ -32,6 +32,7 @@ import {
   type SessionRefRender,
   StatusBadge
 } from "./DecisionParts.tsx"
+import { RunLink } from "../workflow/WorkflowActions.tsx"
 import { EvidenceDetails, type EvidenceTurnTarget } from "./Evidence.tsx"
 import { LinkList } from "./LinkList.tsx"
 import { PointerAction } from "./Pointer.tsx"
@@ -368,6 +369,37 @@ function EntryBody({
           <PointerAction body={body} author={entry.author.name} />
           <p className="text-xs text-muted-foreground">
             In turn {body.turn.turn} of {sessionRef(body.turn.id)}.
+          </p>
+        </div>
+      )
+    case "workflow_pointer":
+      return (
+        <div className="flex flex-col gap-1 text-sm">
+          <p>
+            {body.action.type === "commented"
+              ? "Posted a comment."
+              : body.action.type === "closed"
+                ? "Closed the item."
+                : body.action.type === "reopened"
+                  ? "Reopened the item."
+                  : body.action.type === "transitioned"
+                    ? `Moved the issue to ${body.action.status}.`
+                    : body.action.type === "labels_changed"
+                      ? [
+                          body.action.added.length && `Added ${body.action.added.join(", ")}.`,
+                          body.action.removed.length && `Removed ${body.action.removed.join(", ")}.`
+                        ]
+                          .filter(Boolean)
+                          .join(" ")
+                      : `Outside action unavailable (${body.action.raw.type}).`}
+          </p>
+          <LinkList links={[body.link]} label="Item written" />
+          <p>
+            From{" "}
+            <RunLink runId={body.run.runId}>
+              {body.workflow.name} · Version {body.workflow.version}
+            </RunLink>
+            , step {body.run.stepId}.
           </p>
         </div>
       )

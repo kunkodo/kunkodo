@@ -11,6 +11,7 @@ import {
 import { EntryLog } from "../components/workstream/EntryLog.tsx"
 import { NoteComposer } from "../components/workstream/NoteComposer.tsx"
 import { WorkstreamDetails } from "../components/workstream/WorkstreamDetails.tsx"
+import { WorkstreamWorkflowRuns } from "../components/workflow/WorkflowRunList.tsx"
 import { WorkstreamProjects } from "../components/workstream/WorkstreamProjects.tsx"
 import { WorkstreamSessions } from "../components/workstream/WorkstreamSessions.tsx"
 import { useSessionSummaries } from "../hooks/useLists.ts"
@@ -73,6 +74,7 @@ function WorkstreamContent({
         </h2>
         <WorkstreamSessions lines={attached.sessions} sessions={sessions} ready={attached.ready} />
       </section>
+      <WorkstreamWorkflowRuns workstreamId={workstreamId} />
       <section aria-labelledby="workstream-log" className="flex flex-col gap-2">
         <h2 id="workstream-log" className="text-sm font-semibold">
           Log

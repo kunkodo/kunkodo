@@ -27,6 +27,7 @@ import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import { transcriptCursorOf } from "../components/workstream/Evidence.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { SessionFollowing } from "../components/workstream/SessionFollowing.tsx"
+import { RunLink } from "../components/workflow/WorkflowActions.tsx"
 import { type Membership, SessionWorkstream } from "../components/workstream/SessionWorkstream.tsx"
 import { agentOptionsQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
@@ -309,6 +310,12 @@ function SessionChat({
             onRemove={() => client.removeSessionWorktree({ sessionId: session.id })}
           />
           {header.checker === undefined ? null : <CheckerBar checker={header.checker} />}
+          {header.workflow && (
+            <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">
+              Started by <RunLink runId={header.workflow.runId}>workflow run</RunLink>
+              {" · "}Step {header.workflow.stepId}
+            </p>
+          )}
           <SessionWorkstreamBar sessionId={session.id} coordinator={client.coordinator} />
           {header.checker === undefined ? (
             <SessionFollowingBar sessionId={session.id} canFollow={!closed} />

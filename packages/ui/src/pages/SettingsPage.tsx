@@ -55,6 +55,7 @@ export interface SettingsViewProps {
   readonly checker?: Omit<CheckerSettingsProps, "agents" | "unavailable"> | undefined
   /** The Workstream Coordinator's integrations, and their tokens. */
   readonly integrations?: IntegrationsSectionProps | undefined
+  readonly writeTokens?: IntegrationsSectionProps | undefined
 }
 
 const statusText = (status: AgentStatus): string =>
@@ -230,12 +231,13 @@ export function SettingsView({
   onRetry,
   unavailable,
   checker,
-  integrations
+  integrations,
+  writeTokens
 }: SettingsViewProps) {
   return (
     <Page
       title="Settings"
-      description="Each agent's CLI, the mode its new sessions start in, the checker, and the integrations with GitHub and Gitea."
+      description="Each agent's CLI, the mode its new sessions start in, the checker, and integration tokens."
     >
       {agents.map((agent) => (
         <AgentSection
@@ -251,6 +253,7 @@ export function SettingsView({
         <CheckerSettingsSection {...checker} agents={settings} unavailable={unavailable} />
       )}
       {integrations === undefined ? null : <IntegrationsSection {...integrations} />}
+      {writeTokens === undefined ? null : <IntegrationsSection {...writeTokens} writes />}
     </Page>
   )
 }
@@ -283,7 +286,10 @@ export function SettingsPage() {
     })
   ) as Record<KnownAgent, AgentSettings>
   const checker = useStore(client.checkerSettings)
-  const { coordinator } = client
+  const { coordinator, writeTokens } = client
+  const writeState = useStore(writeTokens.state)
+  const pendingWrites = useStore(writeTokens.pending)
+  useEffect(() => writeTokens.open(), [writeTokens])
   const integrations = useIntegrations()
   const pendingIntegrations = useStore(coordinator.pendingIntegrations)
   const coordinatorProblem = useCoordinatorProblem()
@@ -313,6 +319,21 @@ export function SettingsPage() {
         onSetToken: coordinator.setForgeToken,
         onRemoveToken: coordinator.removeForgeToken,
         onReload: coordinator.refreshIntegrations
+      }}
+      writeTokens={{
+        state: {
+          status: writeState.status,
+          ...(writeState.snapshot === undefined
+            ? {}
+            : {
+                snapshot: { integrations: writeState.snapshot.accounts, hostsWithoutToken: [] }
+              })
+        },
+        pending: pendingWrites,
+        unavailable,
+        onSetToken: async (input) => ({ integration: await writeTokens.set(input) }),
+        onRemoveToken: writeTokens.remove,
+        onReload: writeTokens.refresh
       }}
       onRetry={(agent) =>
         void queryClient.refetchQueries(

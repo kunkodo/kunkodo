@@ -7,6 +7,8 @@ type Client = ReturnType<typeof createClient<never>>
 /** What the application uses of its client of the Agent Manager. */
 export type AppClient = Pick<
   Client,
+  | "workflows"
+  | "writeTokens"
   | "connection"
   | "reconnect"
   | "listState"

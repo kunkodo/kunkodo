@@ -35,6 +35,8 @@ import {
   ReviewConflict,
   SessionNotAttached,
   StoreError,
+  type Workflow,
+  type WorkflowVersion,
   type Workstream,
   WorkstreamId,
   WorkstreamNotFound
@@ -70,6 +72,10 @@ export const workstream = (n: number, fields: Partial<Workstream> = {}): Workstr
 })
 
 export interface FakeCoordinatorOptions {
+  readonly workflowVersions?: ReadonlyArray<{
+    readonly workflow: Workflow
+    readonly version: WorkflowVersion
+  }>
   readonly workstreams?: ReadonlyArray<Workstream>
   /** In log order. */
   readonly entries?: ReadonlyArray<Entry>
@@ -142,6 +148,8 @@ export const coordinatorStore = (
     for (const listener of listeners) Queue.offerUnsafe(listener, envelope)
     return cursor
   }
+  for (const { workflow, version } of options.workflowVersions ?? [])
+    append({ type: "workflow_version", workflow, version })
   for (const row of options.workstreams ?? []) append({ type: "workstream", workstream: row })
   for (const entry of options.entries ?? []) append({ type: "entry", entry })
   for (const attachment of options.attachments ?? [])

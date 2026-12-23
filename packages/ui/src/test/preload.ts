@@ -26,6 +26,8 @@ export const loadLazyRoutes = async (): Promise<void> => {
   await Promise.all([
     import("../pages/SessionPage.tsx"),
     import("../pages/WorkstreamPage.tsx"),
-    import("../pages/InboxPage.tsx")
+    import("../pages/InboxPage.tsx"),
+    import("../pages/WorkflowsPage.tsx"),
+    import("../pages/WorkflowRunPage.tsx")
   ])
 }
