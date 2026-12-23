@@ -191,7 +191,8 @@ of this epic touches it.
   has, with the steps, which a long history makes slow to read again.
 - **A Coordinator on another machine** (0011, epic 7): a workflow's receipt for
   a state it set compares the Agent Manager's clock with the Coordinator's, and
-  allows for no difference between them.
+  allows for no difference between them. Taken by team-coordinator 0004: only
+  the Coordinator's times are compared.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **Outside writes that land after cancellation's read-back** (0016): record a
@@ -226,8 +227,11 @@ of this epic touches it.
 
 ## Left to later epics
 
-- **Epic 7:** runs caused by a teammate's event; writes attributed on a shared
-  team Agent Manager; the library shared by a team; webhooks; routing events to
-  another machine's Agent Manager.
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): runs
+  caused by a teammate's event, which belong to the member who enabled the
+  workflow; one enablement per workflow per workstream; the library shared by a
+  team (team-coordinator 0007); routing events to another machine's Agent
+  Manager (team-coordinator 0004). Writes attributed on a shared team Agent
+  Manager and webhooks moved to its backlog (team-coordinator 0001).
 - **Epic 8:** reading workflows and their runs on the phone; building them there
   is ruled out.

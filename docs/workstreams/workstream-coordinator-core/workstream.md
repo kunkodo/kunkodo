@@ -167,12 +167,13 @@ Recorded as the epic goes, for the operator's review at the end:
   the only copy of the record.
 - **A stored association between workstreams and projects,** once projects have
   an identity shared across machines (such as the repository's remote URL, which
-  agent-manager-core 0010 left to a later epic); likely with the team
-  Coordinator in epic 7. Until then it is derived in the page (0024).
+  agent-manager-core 0010 left to a later epic). Epic 7 left it to its backlog
+  (team-coordinator 0001). Until then it is derived in the page (0024).
 - **A done workstream made active again by a new prompt** to a session in it, if
   the engineer wants it: the Coordinator needs to hear of the prompt (0013).
 - **A stable change-log identity across restores**, with a projection resume
-  protocol for long or divergent histories (0021).
+  protocol for long or divergent histories (0021). The identity is taken by
+  team-coordinator 0004; the resume protocol stays here.
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
   returns them all. ~~Add paging to MCP's `get_workstream` alongside it.~~ Done
   in workflows 0024, over the whole list. The client's cache and the workstream
@@ -199,7 +200,8 @@ Recorded as the epic goes, for the operator's review at the end:
   field the engineer has not touched as it was when it opened; a change made
   elsewhere meanwhile is kept on Save, but not shown (0023).
 - **The engineer's name as a setting in the app,** stored by the Coordinator,
-  with a rule for entries written under an old name (0014).
+  with a rule for entries written under an old name (0014). Taken by
+  team-coordinator 0003: an entry keeps the name it was written under.
 - **Session titles written by a model,** as a setting, for Claude and Codex both
   (0005).
 - **Telling the agent's model why Kunkodo's tools are missing,** for both
@@ -218,8 +220,11 @@ Recorded as the epic goes, for the operator's review at the end:
   item's title and state fetched from its provider, and subscriptions to its
   changes, by the provider, repository and number or sha that 0026 reads from
   its address; more forges (GitLab's merge requests) recognised.
-- **Epic 7:** the team Coordinator on Postgres, transcripts saved to the
-  Coordinator, a Coordinator on another machine and how a remote Agent Manager
-  authenticates to it (0001, 0004). On `@effect/sql-pg`, `pg` must parse `int8`
-  as a number, and the change log's lock serializes every write (0012); the
-  engineer becomes a real identity (0014).
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): the team
+  Coordinator on Postgres, reachable from other machines and deployed in Docker
+  (team-coordinator 0002, superseding 0004); members and enrolled machines
+  (team-coordinator 0003, superseding 0014); transcripts saved to the
+  Coordinator (team-coordinator 0005). `@effect/sql-pg` 4.2.1 no longer uses
+  `pg` and reads `int8` as a `bigint`; the Coordinator gives it a registry that
+  reads a number (team-coordinator 0002). The change log's lock still serializes
+  every write (0012).

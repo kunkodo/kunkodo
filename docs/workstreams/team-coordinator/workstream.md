@@ -1,0 +1,147 @@
+---
+id: 01a2a399-c3c7-7787-936f-2593fcbeb267
+title: The team Workstream Coordinator
+stage: active
+epic: 7 # temporary convention; epics are not part of the Kunkodo model
+links:
+  - ../workflows/workstream.md
+  - ../evidence-pointers-jira/workstream.md
+  - ../events-integrations/workstream.md
+  - ../decision-review/workstream.md
+  - ../workstream-coordinator-core/workstream.md
+  - ../repo-scaffolding/workstream.md
+  - ../agent-manager-core/workstream.md
+  - ../client/workstream.md
+sessions:
+  - id: d0605975-92de-4141-8e86-f0aa077b3162
+    thread: "mcp:d9e9cf65-87d6-433d-91fa-817cc988310b"
+---
+
+Epic 7: a Workstream Coordinator a team shares (design doc, "Workstream
+Coordinator and topology"), on epic 6's workflows. Today each engineer's
+Coordinator listens on `127.0.0.1`, knows one person by a name in its settings,
+and streams every session's events to whichever Agent Manager asks; after this
+epic one Coordinator, on Postgres and in a container, serves a team's machines
+over Tailscale or any TLS proxy, knows each member and each enrolled machine,
+keeps each machine's events to itself, holds every session's transcript for
+teammates to read, and takes in the workstreams its members bring.
+
+The epic runs as 5a, 5b and 6 did: the agent works through it without stopping
+for sign-off, records each decision as it makes it, and the operator reviews the
+decisions and the implementation together at the end. The work is pushed as it
+goes, in a draft pull request on top of epic 6's, and the epic ends with the
+pull request ready for review, CI passing and the Chromatic build for the final
+commit finished with nothing broken. The records stay markdown in this folder.
+
+Settled at the start, and approved in 0009 and 0010:
+
+- **Scope.** The team Coordinator, members and machines, Agent Managers on a
+  remote Coordinator, transcripts, import, forge trust on a team and the client;
+  four leftovers; webhooks, the shared team agent, a reviewer's own agent,
+  delegation, stale across machines and several processes wait: 0001.
+- **The team Coordinator's store, reach and deployment.** Postgres by a database
+  URL, `int8` read as a number, tests on a real Postgres too; one process per
+  database by an advisory lock, with what only one process may do named; plain
+  HTTP behind a TLS proxy, a listen address and public addresses as settings,
+  `tailscale serve` the documented way and a public domain the same; a Docker
+  image and a Compose example. Supersedes workstream-coordinator-core 0004 and
+  client 0012, restating them; approved in 0010: 0002.
+- **Members and machines.** Members with a role, admin or member, each write
+  theirs; a machine enrolled by a one-time code for one member, its desktop and
+  Agent Manager together, with a secret of its own and revocation; the
+  engineer's name kept by the Coordinator. Supersedes
+  workstream-coordinator-core 0014: 0003.
+- **Agent Managers on a remote Coordinator.** Sessions bound to the machine that
+  told the Coordinator of them; events streamed only to that machine; the
+  Coordinator's clock; an event cursor per change-log identity: 0004.
+- **Transcripts on the Coordinator.** The whole update log of every attached
+  session, pushed in order by a durable worker, each update capped, read by any
+  member; on every Coordinator: 0005.
+- **Import and moving a machine.** Whole workstreams with their ids, entries,
+  attachments, transcripts and the library versions they name; duplicates
+  refused, follows and enablements left; desktop and Agent Manager switched
+  together, the local Coordinator kept: 0006.
+- **Forge trust and teammates' events.** `engineer` trust as any member, from
+  the accounts members' write tokens name; the Coordinator's read tokens the
+  team's; a run on a teammate's event belongs to the enabler; one enablement per
+  workflow per workstream. Supersedes events-integrations 0005 and 0011,
+  restating them: 0007.
+- **Screens.** Joining a team, members and machines, import, authors by member,
+  teammates' sessions read-only, the inbox of one's own machines: 0008.
+
+## Steps
+
+1. **Records and housekeeping:** these records; the other workstreams' lines on
+   epic 7 pointed here, and evidence-pointers-jira's "stale found by another
+   machine's sessions" kept in this backlog; the shared brief for the subagents;
+   the draft pull request.
+2. **The store on Postgres:** `@effect/sql-pg` and the database URL; the `int8`
+   registry; the advisory lock; the migrations run on PGlite and a real
+   Postgres; a Postgres service in CI; the change-log identity (0004).
+3. **Members, machines and the guard:** members, invitations, machines and
+   enrolment in the protocol and the store; proofs under a machine's secret;
+   revocation closing connections; the listen and public addresses; `Shutdown`
+   by the local token only; authors with a member id; idempotency per member; a
+   solo Coordinator's engineer as its first member; the first admin's code; the
+   Coordinator migration 0007.
+4. **The Agent Manager on a remote Coordinator,** for Claude and Codex alike:
+   its URL and the machine's secret; sessions bound to their machine and writes
+   refused for others'; the event stream per machine; the Coordinator's clock in
+   workflow receipts; the cursor and closures per change-log identity; the Agent
+   Manager migration 0018.
+5. **Transcripts:** the upload worker, its cap measured on real transcripts, the
+   Coordinator's storage and reads, the client reading a session on another
+   machine.
+6. **Forge trust and teammates:** members' forge accounts reported from write
+   tokens; `engineer` trust and own-comment suppression by member; one
+   enablement per workflow per workstream; a version's author.
+7. **Import and moving a machine:** export and import through both APIs, ids
+   kept, the refusals; the desktop joining a team, switching its Agent Manager
+   and stopping its local Coordinator; leaving.
+8. **Deployment:** the Docker image, the Compose example with Postgres and a
+   Tailscale container, the image built in CI, and the instructions.
+9. **Client layer:** members, machines and invitations; joining, leaving and
+   import; teammates' sessions and their transcripts; authors by member; the
+   inbox of this machine's sessions.
+10. **The UI:** the Coordinator and Members settings, import, teammates'
+    sessions read-only, authors, the inbox and the Coordinator's states; a story
+    for every state.
+11. **Finish:** live runs of a transcript upload and of an event routed to its
+    machine, for both agents; end-to-end tests of two machines (two data
+    directories and Agent Managers) on one Coordinator, enrolment and
+    revocation, and an import; a review of the whole branch; the pull request
+    ready, CI passing and the Chromatic build finished with nothing broken.
+
+Each service's version is raised once for the epic: the Agent Manager from
+0.10.0 to 0.11.0, the Coordinator from 0.8.0 to 0.9.0.
+
+## Backlog
+
+- **Webhooks** (0001, 0007): an optional nudge to poll an item now, through a
+  per-host queue in the poller, from a receiver of its own on a public address
+  (Tailscale Funnel or a proxy) that checks each provider's signature. Every
+  provider needs an administrator to register one; polling stays the way changes
+  arrive.
+- **A shared team agent** (0001, 0003): an Agent Manager enrolled with no
+  person; who enables its workflows, whose write tokens it holds, and how its
+  writes are attributed (the design's open question).
+- **A reviewer's own agent** checking a teammate's turn on the reviewer's login
+  (0001; decision-review 0003).
+- **Delegating requests** to teammates, through the Coordinator or an outside
+  tool (0001; design doc, "Inbox and requests").
+- **Stale found by another machine's sessions,** and a stored association of
+  workstreams and projects, once projects have an identity shared across
+  machines (0001; evidence-pointers-jira 0007 and 0010; agent-manager-core 0010;
+  workstream-coordinator-core 0024).
+- **Several Coordinator processes on one database** (0002): the feed's wake by
+  `LISTEN`/`NOTIFY`, challenge nonces and revocations in the database, the
+  pollers and workers held by one of them.
+- **Sign-in with an identity provider** beside enrolment (0003).
+- **A transcript span opened from another machine** at its turn, from the
+  uploaded transcript (evidence-pointers-jira's backlog; 0005).
+
+## Left to later epics
+
+- **Epic 8:** the phone, enrolled as a machine with no Agent Manager (0003);
+  approving permission prompts from it needs remote access to an Agent Manager,
+  which epic 8 decides.

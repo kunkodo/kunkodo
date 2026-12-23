@@ -251,9 +251,11 @@ to 0.9.0, the Coordinator from 0.6.0 to 0.7.0.
   with an event; writes to outside systems, Jira's included. Its kickoff
   superseded 0001 and moved gates an outside reply can satisfy to its backlog
   (workflows 0001).
-- **Epic 7:** webhooks; routing events to another machine's Agent Manager; stale
-  found by another machine's sessions; a transcript span opened from another
-  machine (0001, 0002).
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): routing
+  events to another machine's Agent Manager (team-coordinator 0004) and the
+  transcripts a span points into, on the Coordinator (team-coordinator 0005).
+  Webhooks, stale found by another machine's sessions and opening a span from
+  another machine moved to its backlog (team-coordinator 0001).
 - **Jira Data Center:** personal access tokens, `/rest/api/2`, sites under a
   path (0005).
 - **An inline diff viewer** for a decision's evidence (0001).
