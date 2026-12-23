@@ -227,4 +227,4 @@ Recorded as the epic goes, for the operator's review at the end:
   Coordinator (team-coordinator 0005). `@effect/sql-pg` 4.2.1 no longer uses
   `pg` and reads `int8` as a `bigint`; the Coordinator gives it a registry that
   reads a number (team-coordinator 0002). The change log's lock still serializes
-  every write (0012).
+  every write (team-coordinator 0011, superseding 0012).

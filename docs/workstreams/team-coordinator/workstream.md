@@ -69,6 +69,14 @@ Settled at the start, and approved in 0009 and 0010:
 - **Screens.** Joining a team, members and machines, import, authors by member,
   teammates' sessions read-only, the inbox of one's own machines: 0008.
 
+Recorded as the epic goes, for the operator's review at the end:
+
+- **The Coordinator's store, restated** (0011): cursors of 64 bits on Postgres,
+  `int8` as a number, and the change log's identity on `Health` and
+  `ReadChanges`. Supersedes workstream-coordinator-core 0012, restating it.
+- **The database's lock** (0012): taken before the port, on a connection of its
+  own; a process that loses it stops.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the other workstreams' lines on
@@ -136,6 +144,10 @@ Each service's version is raised once for the epic: the Agent Manager from
 - **Several Coordinator processes on one database** (0002): the feed's wake by
   `LISTEN`/`NOTIFY`, challenge nonces and revocations in the database, the
   pollers and workers held by one of them.
+- **A Coordinator restored from a backup** (0011): it keeps its change log's
+  identity while the log goes back, so a cursor kept from before can skip what
+  was written since. Whoever restores one gives it a new identity; the
+  deployment's instructions do not say how yet (step 8).
 - **Sign-in with an identity provider** beside enrolment (0003).
 - **A transcript span opened from another machine** at its turn, from the
   uploaded transcript (evidence-pointers-jira's backlog; 0005).
