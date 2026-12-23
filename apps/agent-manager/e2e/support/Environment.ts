@@ -23,3 +23,11 @@ export const repositoryVariables = () => [
     .split("\n"),
   "GIT_NAMESPACE"
 ]
+
+/**
+ * For the services of a test with fake providers. A request that leaves this
+ * machine goes to a proxy that is not there and fails, so that a service that
+ * was not told of a fake can never reach the provider itself. Agents take it
+ * too, so it is not for the live tests.
+ */
+export const offline = { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://127.0.0.1:9" }

@@ -14,13 +14,11 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Fiber, Layer, Option, Redacted, type Scope, Stream } from "effect"
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { kunkodoInstructions } from "../src/AgentMcp.ts"
 import { requiredVersion as claudeVersion } from "../src/drivers/ClaudeCli.ts"
 import { requiredVersion as codexVersion } from "../src/drivers/CodexCli.ts"
-import { isolatedGit } from "../src/test/TestGit.ts"
 import { statelessRequest } from "../src/test/McpHttp.ts"
 import { brief, text } from "../src/test/TestManager.ts"
 import { exampleDefinition } from "../src/WorkflowTools.ts"
@@ -28,96 +26,25 @@ import {
   type Client,
   connect,
   connectCoordinator,
-  endingAllIn,
   follow,
   isAnswer,
   isEnd,
   isRequest,
-  makeRepository,
-  makeServers,
   opensFor,
   proofFor,
-  somePort,
-  temporaryFolder,
   textOf,
   tokenOf,
   until,
   urlOf
 } from "./support/BuiltServer.ts"
-import { installFakeCodex } from "./support/FakeCodexHome.ts"
+import { inPlace, isRequestOrEnd, type Place } from "./support/Place.ts"
 import { processesIn } from "./support/Processes.ts"
-
-/** What a test has to itself. */
-interface Place {
-  readonly folder: string
-  readonly repository: ReturnType<typeof makeRepository>
-  readonly codex: ReturnType<typeof installFakeCodex>
-  readonly start: ReturnType<typeof makeServers>["start"]
-  /** On a port that the test names: the one that a client still tries. */
-  readonly startOn: ReturnType<typeof makeServers>["startOn"]
-  readonly startCoordinator: ReturnType<typeof makeServers>["start"]
-  /** What its servers have logged. */
-  readonly log: () => string
-}
 
 const e2e = <E>(
   name: string,
   test: (place: Place) => Effect.Effect<void, E, Scope.Scope>,
   coordinatorEnvironment: NodeJS.ProcessEnv = {}
-) =>
-  it.live(name, () =>
-    Effect.gen(function* () {
-      const folder = yield* temporaryFolder(tmpdir())
-      // All of it is the test's own.
-      yield* endingAllIn(folder)
-      const [home, temp] = [join(folder, "home"), join(folder, "tmp")]
-      mkdirSync(home)
-      mkdirSync(temp)
-      const codex = installFakeCodex(folder)
-      // Nothing of the engineer's but PATH, which has git.
-      const coordinatorPort = somePort()
-      const environment = {
-        PATH: process.env.PATH,
-        HOME: home,
-        TMPDIR: temp,
-        KUNKODO_CLAUDE_PATH: join(folder, "no claude"),
-        ...codex.environment,
-        ...isolatedGit,
-        KUNKODO_COORDINATOR_PORT: String(coordinatorPort)
-      }
-      const { start, startOn, log } = makeServers(folder, environment)
-      const coordinator = makeServers(
-        folder,
-        { ...environment, ...coordinatorEnvironment },
-        "workstream-coordinator"
-      )
-      const startCoordinator = coordinator.startOn(coordinatorPort)
-      const repository = makeRepository(join(folder, "my project"))
-      const forbidden = () =>
-        codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
-      // At once: the driver copes with a refusal, or tries again for long.
-      const refused = until(() => forbidden().length > 0).pipe(
-        Effect.andThen(
-          Effect.suspend(() =>
-            Effect.die(new Error(`Forbidden by the fake Codex: ${forbidden().join(", ")}`))
-          )
-        )
-      )
-      yield* Effect.raceFirst(
-        test({ folder, repository, codex, start, startOn, startCoordinator, log }),
-        refused
-      ).pipe(
-        Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),
-        Effect.onError(() =>
-          Effect.sync(() => {
-            console.error(`The log of the servers in "${name}":\n${log()}`)
-            const coordinatorLog = coordinator.log()
-            if (coordinatorLog !== "") console.error(coordinatorLog)
-          })
-        )
-      )
-    })
-  )
+) => it.live(name, () => inPlace(name, test, { coordinatorEnvironment }))
 
 /** A project and a session in it, with a worktree of its own. */
 const newSession = Effect.fnUntraced(function* (client: Client, { repository }: Place) {
@@ -920,8 +847,6 @@ e2e(
       assert.deepStrictEqual(notices(reported.updates), [])
     })
 )
-
-const isRequestOrEnd = (entry: SessionUpdateEnvelope) => isRequest(entry) || isEnd(entry)
 
 /** The titles of the notices in a log. */
 const notices = (log: ReadonlyArray<SessionUpdateEnvelope>) =>

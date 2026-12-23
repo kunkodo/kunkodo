@@ -1,6 +1,9 @@
+// GitHub and a Gitea on one loopback listener, for the built services to reach
+// through `KUNKODO_FORGE_LOOPBACK_ORIGINS`. The desktop's end-to-end tests use
+// it too. It takes writes with the write token alone, keeps them, and answers
+// the next reading with them.
 import { Effect } from "effect"
 import { createServer } from "node:http"
-import { attempt } from "./BuiltApp.ts"
 
 export const forgeToken = "e2e-forge-token"
 export const forgeWriteToken = "e2e-forge-write-token"
@@ -28,34 +31,56 @@ export const commentAuthors = [
   { id: 3, login: "visitor", association: "NONE", badge: "Not vouched for" }
 ] as const
 
-const engineer = { id: 1, login: "operator" }
+export const engineer = { id: 1, login: "operator" }
 const sha = "a".repeat(40)
 const githubRepo = "/repos/acme/tools"
 const giteaRepo = "/api/v1/repos/acme/tools"
-const githubItem = `${githubRepo}/issues/31`
+/** The issue's path at GitHub's API, as `writes` has it. */
+export const githubItem = `${githubRepo}/issues/31`
 const giteaItem = `${giteaRepo}/issues/32`
 const giteaPullPath = `${giteaRepo}/pulls/32`
 
 export const commentBody = (title: string, login: string) => `${login} comments on ${title}.`
 
+interface Comment {
+  readonly id: number
+  readonly user: { readonly id: number; readonly login: string }
+  readonly author_association?: string
+  readonly body: string
+  readonly created_at: string
+}
+
+export interface FakeForge {
+  readonly origin: string
+  /** Closes the issue, merges the pull request, and has both authors comment on each. */
+  readonly change: () => void
+  /** Has someone comment on the GitHub issue now. */
+  readonly comment: (
+    author: { readonly id: number; readonly login: string; readonly association?: string },
+    body: string
+  ) => void
+  /** Whether GitHub refuses every write from now on, as for a token without permission. */
+  readonly refuseWrites: (refuse: boolean) => void
+  /** The writes it took, in order, without what it refused. */
+  readonly writes: ReadonlyArray<{ method: string; path: string; body: unknown }>
+  readonly close: () => Promise<void>
+}
+
 /** Both providers' real API paths on one loopback listener. */
 export const openFakeForge = Effect.acquireRelease(
-  attempt(
-    "listen for forge API requests on loopback",
+  Effect.tryPromise(
     () =>
-      new Promise<{
-        origin: string
-        change: () => void
-        writes: ReadonlyArray<{ method: string; path: string; body: unknown }>
-        close: () => Promise<void>
-      }>((resolve, reject) => {
+      new Promise<FakeForge>((resolve, reject) => {
         let changedAt: string | undefined
         const writer = { id: 4, login: "writer" }
         const writes: Array<{ method: string; path: string; body: unknown }> = []
-        const posted = new Map<
-          string,
-          Array<{ id: number; user: typeof writer; body: string; created_at: string }>
-        >()
+        let refusing = false
+        const posted = new Map<string, Array<Comment>>()
+        const post = (item: string, comment: Omit<Comment, "id" | "created_at">) => {
+          const list = posted.get(item) ?? []
+          list.push({ id: list.length + 100, created_at: new Date().toISOString(), ...comment })
+          posted.set(item, list)
+        }
         const states = new Map<string, string>()
         const labels = new Map<string, Map<string, number>>()
         const catalog = ["workflow", "reviewed", "old"].map((name, i) => ({ name, id: i + 1 }))
@@ -96,19 +121,19 @@ export const openFakeForge = Effect.acquireRelease(
                 response.writeHead(404).end()
                 return
               }
+              if (refusing && item === githubItem) {
+                response.writeHead(403, { "content-type": "application/json" })
+                response.end(
+                  JSON.stringify({ message: "Resource not accessible by personal access token" })
+                )
+                return
+              }
               const kind = match?.[2]
               const id = match?.[3]
               const method = request.method ?? ""
               let status: number
               if (method === "POST" && kind === "comments" && typeof body.body === "string") {
-                const list = posted.get(item) ?? []
-                list.push({
-                  id: list.length + 100,
-                  user: writer,
-                  body: body.body,
-                  created_at: new Date().toISOString()
-                })
-                posted.set(item, list)
+                post(item, { user: writer, body: body.body })
                 status = 201
               } else if (
                 method === "PATCH" &&
@@ -195,6 +220,15 @@ export const openFakeForge = Effect.acquireRelease(
           resolve({
             origin: `http://127.0.0.1:${address.port}`,
             writes,
+            comment: ({ id, login, association }, body) =>
+              post(githubItem, {
+                user: { id, login },
+                ...(association === undefined ? {} : { author_association: association }),
+                body
+              }),
+            refuseWrites: (refuse) => {
+              refusing = refuse
+            },
             change: () => {
               changedAt = new Date().toISOString()
             },
