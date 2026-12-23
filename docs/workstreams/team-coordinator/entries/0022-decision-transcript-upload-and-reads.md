@@ -1,0 +1,100 @@
+---
+id: 01a2a4e3-a85d-73bd-b308-c5e35d62fbcc
+kind: decision
+workstream: 01a2a399-c3c7-7787-936f-2593fcbeb267
+created: 2026-12-23T21:51:13Z
+author: { type: agent, name: mAAdclanKKer }
+session:
+  {
+    id: d0605975-92de-4141-8e86-f0aa077b3162,
+    thread: "mcp:d9e9cf65-87d6-433d-91fa-817cc988310b",
+    turn: 4
+  }
+authority: own-call
+needs_review: true
+supersedes: []
+links:
+  - 0005-decision-transcripts-on-the-coordinator.md
+  - 0017-decision-whose-a-session-is.md
+  - 0021-decision-the-way-to-the-coordinator.md
+  - packages/protocol/src/Transcript.ts
+  - apps/agent-manager/src/TranscriptUpload.ts
+  - apps/workstream-coordinator/src/TranscriptStore.ts
+---
+
+## Choice
+
+- **64 KiB per update** in UTF-8 JSON, before the RPC envelope. For long
+  streamed text, tool output and diff patches, keep the update's kind and
+  identifiers where the text can be shortened in place. Otherwise keep a JSON
+  preview as a warning at that cursor. Both retain a prefix on a Unicode
+  character boundary and end with a marker giving the count of omitted JSON
+  bytes. The Coordinator also keeps that count as `cut`. The Agent Manager's
+  copy is complete.
+- **Up to 16 updates in one upload.** The JSON text of each update is escaped
+  once more in the request. Even then the maximum is about 2 MiB plus framing,
+  within the Coordinator socket's 16 MiB bound. Reads and each follow page hold
+  up to 16 updates. A page reports the session's head as sampled for that read.
+  A follow replays after its cursor, then waits for committed writes to that
+  session. Transcript traffic has its own cursors and wakeups.
+- **One uploader per Agent Manager.** The local update log is the durable queue.
+  The worker pages through the connection's attached session ids and transcript
+  heads, 64 at a time. This picks up an attachment made by a client and a
+  session whose log predates this build. Each pass sends at most one batch per
+  session, to let newly opened sessions progress during a backfill. An idle or
+  failed pass waits two seconds. The manager stores confirmed cursors by session
+  and change-log identity. A lower remote head makes it replay from there,
+  including after a restore that kept the change-log identity.
+- **Each cursor is written once.** The Coordinator checks active membership,
+  already recorded ownership and current attachment in the upload transaction. A
+  batch is contiguous and cannot skip past the head. A retry can overlap records
+  that already committed and append more. The first committed value at a cursor
+  stays. After a detach the retained transcript is readable by members and no
+  further upload commits until a new attachment. A move has the same transcript
+  and cursor. Import writes the session's ownership and its retained transcript
+  together (step 7).
+- **Source selection.** The client uses its Agent Manager's complete transcript
+  when the session is there. A definite `SessionNotFound` switches the view to a
+  read-only fold of the Coordinator's transcript, with its own identity. A
+  failed Agent Manager call leaves source selection pending. The teammate
+  identity and screen are steps 9 and 10.
+
+## Options rejected
+
+- **Cap at 32 KiB.** This cuts nearly four percent of this machine's Codex tool
+  results and more than one percent of Claude's.
+- **Cap at 128 KiB.** This doubles the largest update and page while saving
+  about 0.3 percentage points of Claude tool results and 0.2 of Codex's.
+- **Put transcript rows in the Coordinator change log.** Subscribers to
+  workstreams would replay every tool and message chunk of every session they
+  could read, even when no transcript is open.
+- **Keep attachment state only from session creation.** An engineer can attach a
+  session later, move it, or detach it on a client. Asking for current ownership
+  and membership covers all those paths and lets a restore be reconciled.
+- **Keep a second local queue with a copy of each payload.** The Agent Manager
+  log already provides the order and contents for a retry. Only acknowledged
+  cursors need additional storage.
+
+## Rationale
+
+The sample was taken on this machine before implementation. The configured or
+default data root had no Agent Manager database. Four temporary Agent Manager
+databases were available, containing 47 rows in total. Those rows give a check
+on the encoded form and are too few to set its tail. The native samples include
+each JSONL record from 5,974 Claude files under `~/.claude/projects` and 236
+Codex files under `~/.codex/sessions`. Tool results count each Claude
+`tool_result` block and each Codex call-output payload, independently of the
+JSONL envelope. Byte counts are UTF-8, with nearest-rank percentiles.
+
+| Sample                      |   Count | Median |    p95 |     p99 |   p99.9 |       Max | Over 64 KiB |
+| --------------------------- | ------: | -----: | -----: | ------: | ------: | --------: | ----------: |
+| Agent Manager `update_json` |      47 |    131 |    529 |   2,231 |   2,231 |     2,231 |           0 |
+| Claude JSONL records        | 487,498 |  1,631 | 24,773 | 112,301 | 191,013 | 1,592,496 |       9,923 |
+| Claude tool results         |  71,983 |    214 | 10,680 |  35,636 | 402,401 |   681,536 |         497 |
+| Codex JSONL records         |  40,765 |    903 | 11,079 |  31,468 |  68,406 |   282,298 |          46 |
+| Codex tool results          |   2,338 |  1,294 | 27,563 |  42,925 | 110,499 |   282,135 |           7 |
+
+The native records are proxies for individual updates. Codex streams some tool
+results as several smaller chunks, and Claude can emit the same result as a tool
+update and a content chunk. A 64 KiB cap keeps over 99% of the sampled tool
+results for either agent while bounding a page that contains only large rows.

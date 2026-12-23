@@ -3,6 +3,7 @@
 // whose sessions, events and cursors are whose only shows between the
 // processes (team-coordinator 0004).
 import { assert, it } from "@effect/vitest"
+import { createClient } from "@kunkodo/client"
 import type { EntryId, SessionId, WorkstreamId } from "@kunkodo/protocol"
 import { Effect, type Scope, Stream } from "effect"
 import { readdirSync, rmSync } from "node:fs"
@@ -17,7 +18,10 @@ import {
   enrolMachine,
   follow,
   isEnd,
-  textOf
+  textOf,
+  tokenOf,
+  until,
+  urlOf
 } from "./support/BuiltServer.ts"
 import { inPlace, type Place } from "./support/Place.ts"
 
@@ -256,5 +260,115 @@ e2e("starts again from the log of a Coordinator whose database was made anew", (
       })
       .pipe(Effect.flip)
     assert.strictEqual(refused._tag, "SessionClosed")
+  })
+)
+
+e2e("replays and follows a teammate's transcript through their Coordinator", (place) =>
+  Effect.gen(function* () {
+    const running = yield* place.startCoordinator
+    const coordinator = yield* connectCoordinator(running)
+    const credential = yield* enrolMachine(running, coordinator, "Laptop", "Grace")
+    const asLaptop = yield* connectCoordinator(running, credential)
+    const [first, second] = [
+      yield* createWorkstream(coordinator, "First"),
+      yield* createWorkstream(coordinator, "Second")
+    ]
+    const own = yield* place.start
+    const laptop = yield* place.startOnMachine("laptop", credential)
+    const editor = yield* connect(laptop)
+    const project = yield* editor.RegisterProject({ name: "project", path: place.repository.path })
+    const session = yield* editor.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: { prompt: text("say Before attachment"), idempotencyKey: "first" }
+    })
+    const original = yield* follow(editor, session.id, 0, isEnd)
+    const cursor = original.at(-1)!.cursor
+    const input = { sessionId: session.id, limit: 100 }
+    assert.strictEqual(
+      (yield* coordinator.ReadTranscript(input).pipe(Effect.flip))._tag,
+      "SessionNotFound"
+    )
+    yield* asLaptop.AttachSession({
+      sessionId: session.id,
+      workstreamId: first,
+      idempotencyKey: "attach"
+    })
+
+    const browser = createClient({
+      url: urlOf(own),
+      token: yield* tokenOf(own),
+      coordinator: {
+        url: `ws://127.0.0.1:${running.port}/rpc/client`,
+        token: yield* tokenOf(running)
+      }
+    })
+    yield* Effect.addFinalizer(() => Effect.tryPromise(browser.dispose).pipe(Effect.orDie))
+    const view = browser.session(session.id)
+    view.entries.startSyncImmediate()
+    const position = () => view.progress.getSnapshot().position
+    yield* until(() => position().cursor >= cursor)
+    assert.isTrue(position().remote)
+    const firstPage = yield* coordinator.ReadTranscript(input)
+    assert.deepStrictEqual(
+      firstPage.updates.map(({ cut, ...update }) => {
+        assert.isNull(cut)
+        return update
+      }),
+      original
+    )
+
+    const other = yield* connectAsManager(running)
+    const denied = yield* other
+      .UploadTranscript({
+        sessionId: session.id,
+        updates: [
+          {
+            cursor: cursor + 1,
+            timestamp: 1,
+            updateJson: '{"sessionUpdate":"notice","severity":"info","title":"Wrong machine"}',
+            cut: null
+          }
+        ]
+      })
+      .pipe(Effect.flip)
+    assert.strictEqual(denied._tag, "SessionNotOnMachine")
+
+    yield* asLaptop.AttachSession({
+      sessionId: session.id,
+      workstreamId: second,
+      idempotencyKey: "move"
+    })
+    yield* editor.PromptSession({
+      sessionId: session.id,
+      prompt: text("say After the move"),
+      idempotencyKey: "second"
+    })
+    const live = yield* follow(editor, session.id, cursor, isEnd)
+    const liveCursor = live.at(-1)!.cursor
+    yield* until(() => position().cursor >= liveCursor)
+    const moved = yield* coordinator.ReadTranscript({ ...input, afterCursor: cursor })
+    assert.deepStrictEqual(
+      moved.updates.map(({ cut: _cut, ...update }) => update),
+      live
+    )
+
+    yield* stop(running)
+    yield* editor.PromptSession({
+      sessionId: session.id,
+      prompt: text("say While offline"),
+      idempotencyKey: "third"
+    })
+    const offline = yield* follow(editor, session.id, liveCursor, isEnd)
+    yield* stop(laptop)
+    const back = yield* connectCoordinator(yield* place.startCoordinator)
+    yield* place.startOnMachine("laptop", credential)
+    yield* until(() => position().cursor >= offline.at(-1)!.cursor)
+    const retained = yield* back.ReadTranscript({ ...input, afterCursor: liveCursor })
+    assert.deepStrictEqual(
+      retained.updates.map(({ cut: _cut, ...update }) => update),
+      offline
+    )
   })
 )

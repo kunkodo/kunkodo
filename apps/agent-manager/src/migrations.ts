@@ -532,6 +532,14 @@ export const migrations = Migrator.fromRecord({
       INSERT INTO coordinator_closures (log_id, session_id)
       SELECT '', id FROM sessions WHERE closure_reported = 1
     `
+    yield* sql`
+      CREATE TABLE coordinator_transcripts (
+        log_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        cursor INTEGER NOT NULL CHECK (cursor >= 0),
+        PRIMARY KEY (log_id, session_id)
+      ) STRICT, WITHOUT ROWID
+    `
     yield* sql`DROP INDEX sessions_pending_closure`
     yield* sql`ALTER TABLE sessions DROP COLUMN closure_reported`
   })

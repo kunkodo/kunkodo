@@ -99,6 +99,8 @@ Recorded as the epic goes, for the operator's review at the end:
   were read from, by its identity. Supersedes workstream-coordinator-core 0021.
 - **The way to the Coordinator** (0021): its URL, the machine's credential file,
   which of the two secrets is proven, and what is kept for each change log.
+- **Transcript upload and reads** (0022): 64 KiB per update, 16 per batch,
+  cursors per session and log, and bounded replay and follow for members.
 
 ## Steps
 

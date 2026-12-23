@@ -14,6 +14,7 @@ import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { TeamStore } from "./TeamStore.ts"
+import { TranscriptStore } from "./TranscriptStore.ts"
 import { EventStore } from "./EventStore.ts"
 import { Integrations } from "./Integrations.ts"
 import { machineOf } from "./SessionMachines.ts"
@@ -77,6 +78,7 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const integrations = yield* Integrations
     const workflows = yield* WorkflowStore
     const team = yield* TeamStore
+    const transcripts = yield* TranscriptStore
     const asMember = <A, E>(
       key: string,
       call: (
@@ -169,6 +171,20 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
       ListIntegrations: () => integrations.list,
       ListWorkflows: () => Effect.map(workflows.listWorkflows, (found) => ({ workflows: found })),
       GetWorkflow: ({ workflowId, version }) => workflows.getWorkflow(workflowId, version),
+      ReadTranscript: (range) =>
+        Effect.gen(function* () {
+          const who = yield* principal.pipe(Effect.mapError(memberRefused))
+          yield* memberOf(team, who)
+          return { ...(yield* transcripts.read(range)), changeLogId: log.id }
+        }),
+      TranscriptUpdates: ({ sessionId, afterCursor }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const who = yield* principal.pipe(Effect.mapError(memberRefused))
+            yield* memberOf(team, who)
+            return transcripts.follow(sessionId, afterCursor)
+          })
+        ),
       ReadChanges: ({ limit, ...range }) =>
         log.readPage({ ...range, limit: Math.min(limit, maxChangesPerRead) }),
       Changes: ({ afterCursor }) => feed.subscribe(afterCursor)
@@ -192,6 +208,7 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const events = yield* EventStore
     const workflows = yield* WorkflowStore
     const team = yield* TeamStore
+    const transcripts = yield* TranscriptStore
     const log = yield* ChangeLog
     const jiraSites = yield* JiraSites
     const health = yield* healthOf
@@ -206,6 +223,17 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       )
 
     return ManagerServerRpcs.of({
+      ListTranscriptSessions: ({ afterSessionId }) =>
+        Effect.gen(function* () {
+          const who = yield* connection
+          yield* memberOf(team, who)
+          const sessions = yield* transcripts.list(machineOf(who), afterSessionId)
+          return { sessions, changeLogId: log.id }
+        }),
+      UploadTranscript: (input) =>
+        Effect.flatMap(connection, (who) =>
+          transcripts.upload(machineOf(who), Effect.asVoid(memberOf(team, who)), input)
+        ),
       IsWorkflowItemLinked: ({ workstreamId, address }) =>
         events.isWorkflowItemLinked(workstreamId, address),
       ListJiraSites: () =>

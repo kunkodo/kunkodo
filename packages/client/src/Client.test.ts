@@ -20,7 +20,7 @@ import type { Connection } from "./AgentManagerClient.ts"
 import { FeedUnavailable, type WrapCollection } from "./Feed.ts"
 import { RetryNow } from "./RetryNow.ts"
 import { createClient, withPendingAnswer, PromptFailed } from "./Client.ts"
-import { idleCoordinatorLayer } from "./test/FakeCoordinator.ts"
+import { coordinatorLayerWith, idleCoordinatorLayer } from "./test/FakeCoordinator.ts"
 import { fakeLayer, fakeManager, offline, projectId, summary, until } from "./test/FakeManager.ts"
 import {
   event,
@@ -81,6 +81,57 @@ it.effect("times out a hung checker settings save so the queued save can proceed
 )
 
 describe("session feeds", () => {
+  it.effect("follows the Coordinator only for a session missing from this Agent Manager", () =>
+    Effect.gen(function* () {
+      const remote = SessionId.make("01960000-1111-7111-8111-111111111166")
+      const manager = yield* fakeLayer({
+        GetSession: ({ sessionId: id }) =>
+          id === remote
+            ? Effect.fail(new SessionNotFound({ sessionId: id }))
+            : Effect.succeed({ ...summary, headCursor: 1 }),
+        SessionUpdates: () => Stream.concat(Stream.succeed(event(1, piece("local"))), Stream.never)
+      })
+      const reads: SessionId[] = []
+      const client = createClient(
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+        undefined,
+        () => manager,
+        () =>
+          coordinatorLayerWith({
+            ReadTranscript: ({ sessionId: id }) =>
+              Effect.sync(() => {
+                reads.push(id)
+                return { updates: [], headCursor: 1 }
+              }),
+            TranscriptUpdates: ({ afterCursor }) =>
+              Stream.concat(
+                Stream.succeed({ ...event((afterCursor ?? 0) + 1, piece("remote")), cut: null }),
+                Stream.never
+              )
+          })
+      )
+      yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
+      const local = client.session(sessionId)
+      const teammate = client.session(remote)
+      local.entries.startSyncImmediate()
+      teammate.entries.startSyncImmediate()
+      yield* until(() =>
+        [local, teammate].every((view) => view.progress.getSnapshot().status === "live")
+      )
+      assert.deepStrictEqual(reads, [remote])
+      assert.deepInclude(local.progress.getSnapshot().position.inFlight[0], {
+        content: [text("local")]
+      })
+      assert.deepInclude(teammate.progress.getSnapshot().position.inFlight[0], {
+        content: [text("remote")]
+      })
+      yield* Effect.tryPromise({
+        try: () => teammate.prompt({ prompt: [text("Cannot send to a teammate's session")] }),
+        catch: (error) => assert.instanceOf(error, FeedUnavailable)
+      }).pipe(Effect.flip)
+    })
+  )
+
   it.effect("shares a live session until cleanup and replays a fresh view on the next visit", () =>
     Effect.gen(function* () {
       const { client, session } = yield* fakeManager({

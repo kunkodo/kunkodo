@@ -203,6 +203,10 @@ stop with `Shutdown`.
   as `changeLogId`: a cursor means something only in the log it was read from.
   The manager group's `Health` also answers the log's last cursor and the
   Coordinator's time.
+- **Transcripts** (team-coordinator 0022). `TranscriptStore` records updates by
+  session and cursor, checking ownership and attachment in the upload's
+  transaction. Each session has a paged read and a follow stream that wakes on
+  committed uploads. Moving or detaching a session keeps its recorded updates.
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
@@ -223,7 +227,8 @@ stop with `Shutdown`.
   for epic 7 (team-coordinator): `changeLogId` on `Health` and `ReadChanges`,
   team members and machines with their changes and RPCs, machine proofs, and the
   manager group for enrolled machines, each for its own sessions
-  (`SessionNotOnMachine`, and `headCursor` and `time` on its `Health`).
+  (`SessionNotOnMachine`, and `headCursor` and `time` on its `Health`), with
+  transcript uploads and member reads.
 
 - **Access:** `@kunkodo/local-server` uses proofs specific to the Coordinator.
   `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.

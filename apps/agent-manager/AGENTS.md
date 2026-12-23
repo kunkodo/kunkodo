@@ -801,7 +801,8 @@ its client (client decision 0002). Settings come from `Config`
   (team-coordinator): agents and git no longer get the team database's URL, and
   the Agent Manager can use a Coordinator on another machine
   (`KUNKODO_COORDINATOR_URL`), as an enrolled machine, with its cursors kept for
-  each change log.
+  each change log. It also uploads attached sessions' transcripts to the
+  Coordinator, with confirmed cursors per session and change log (0022).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

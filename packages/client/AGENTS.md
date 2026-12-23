@@ -90,7 +90,10 @@ backoff), so the package runs in browsers, Electron and Node alike.
 - **Transcript.ts** is deterministic and independent of Effect and TanStack.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep
-  the checkpoint with the finished entries it describes.
+  the checkpoint with the finished entries it describes. A definite missing
+  session from the local Agent Manager lets `Client.ts` read the Coordinator's
+  read-only transcript. The remote fold resumes in memory by the Coordinator's
+  change-log identity and never seeds from the local transcript checkpoint.
 - **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
   event, forge item and workflow version collections over the Coordinator's
   change feed. Pending writes stay separate from the collections and confirm

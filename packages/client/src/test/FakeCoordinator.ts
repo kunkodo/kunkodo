@@ -3,6 +3,7 @@ import {
   type ChangeEnvelope,
   type ChangeLogId,
   ClientCoordinatorRpcs,
+  SessionNotFound,
   StoreError
 } from "@kunkodo/protocol"
 import { Clock, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect"
@@ -16,6 +17,8 @@ type Handlers = {
   [R in RpcGroup.Rpcs<typeof ClientCoordinatorRpcs> as R["_tag"]]: Rpc.ToHandlerFn<R, never>
 }
 const unused = () => Effect.die("Unexpected Coordinator RPC")
+const missingTranscript: Handlers["ReadTranscript"] = ({ sessionId }) =>
+  Effect.fail(new SessionNotFound({ sessionId }))
 
 /** The Coordinator's change log: one from before logs had an identity, unless it is given one. */
 export const coordinatorLog = (identity?: ChangeLogId) => {
@@ -68,7 +71,7 @@ export const coordinatorLog = (identity?: ChangeLogId) => {
  * never answer: for a test of something beside it, such as `createClient`'s
  * connection to the Agent Manager.
  */
-export const idleCoordinatorLayer = () =>
+export const coordinatorLayerWith = (handlers: Partial<Handlers> = {}) =>
   Layer.effect(CoordinatorClient, RpcTest.makeClient(ClientCoordinatorRpcs)).pipe(
     Layer.provide(
       ClientCoordinatorRpcs.toLayer({
@@ -99,10 +102,15 @@ export const idleCoordinatorLayer = () =>
         ListWorkflows: unused,
         GetWorkflow: unused,
         ReadChanges: () => Effect.never,
-        Changes: () => Stream.never
+        Changes: () => Stream.never,
+        ReadTranscript: missingTranscript,
+        TranscriptUpdates: () => Stream.never,
+        ...handlers
       })
     )
   )
+
+export const idleCoordinatorLayer = () => coordinatorLayerWith()
 
 export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   log: ReturnType<typeof coordinatorLog>,
@@ -152,6 +160,8 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           ListIntegrations: () => Effect.succeed({ integrations: [], hostsWithoutToken: [] }),
           ReadChanges: log.read,
           Changes: log.changes,
+          ReadTranscript: missingTranscript,
+          TranscriptUpdates: () => Stream.never,
           ...handlers
         })
       ),

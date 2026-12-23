@@ -14,7 +14,7 @@ import {
   type SessionUpdateEnvelope,
   UserMessageId
 } from "@kunkodo/protocol"
-import { Effect, Layer, ManagedRuntime, Queue, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Option, Queue, Schema, Stream } from "effect"
 import {
   AgentManagerClient,
   type AgentManagerOptions,
@@ -99,6 +99,7 @@ interface Position {
   readonly cursor: number
   readonly status: TranscriptStatus
   readonly inFlight: readonly TranscriptEntry[]
+  readonly remote?: true
 }
 
 /** The transcript confirmation wait and the checker settings save limit. */
@@ -147,6 +148,7 @@ function transcript(
 ) {
   let log: Transcript | undefined
   let storeId: string | undefined
+  let remoteSource = false
   return (rpc: Manager) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -177,12 +179,42 @@ function transcript(
         // The session stream has no caught_up. Sample its target once, before
         // subscribing, so new output can't keep moving the finish line.
         const getHead = rpc.GetSession({ sessionId })
-        const { headCursor } = yield* listLost ? Effect.raceFirst(getHead, listLost) : getHead
+        const source = yield* (listLost ? Effect.raceFirst(getHead, listLost) : getHead).pipe(
+          Effect.map(({ headCursor }) => ({
+            headCursor,
+            id: currentStore,
+            remote: false,
+            updates: (afterCursor: number) => rpc.SessionUpdates({ sessionId, afterCursor })
+          })),
+          Effect.catchTag(
+            "SessionNotFound",
+            Effect.fnUntraced(function* (missing) {
+              // A failed connection cannot establish which machine owns a session.
+              const found = yield* Effect.serviceOption(CoordinatorClient)
+              if (Option.isNone(found)) return yield* missing
+              const coordinator = found.value
+              const { headCursor, changeLogId } = yield* coordinator.ReadTranscript({
+                sessionId,
+                limit: 1
+              })
+              return {
+                headCursor,
+                id: changeLogId,
+                remote: true,
+                updates: (afterCursor: number) =>
+                  coordinator.TranscriptUpdates({ sessionId, afterCursor })
+              }
+            })
+          )
+        )
+        const { headCursor, remote } = source
         let snapshot = false
-        if (!log || currentStore !== storeId || log.cursor > headCursor) {
-          storeId = currentStore
+        if (!log || remote !== remoteSource || source.id !== storeId || log.cursor > headCursor) {
+          storeId = source.id
+          remoteSource = remote
           const resume =
             !log &&
+            !remote &&
             isCheckpoint(seed) &&
             seed.storeId === storeId &&
             seed.cursor <= seed.head &&
@@ -193,13 +225,14 @@ function transcript(
         const active = log
         const checkpoint = () => ({
           ...active.checkpoint(),
-          storeId,
+          storeId: remote ? undefined : storeId,
           projection: transcriptProjection
         })
         const position = () => ({
           cursor: active.cursor,
           status: active.status,
-          inFlight: active.inFlight
+          inFlight: active.inFlight,
+          ...(remote ? { remote: true as const } : {})
         })
         const start: Batch<TranscriptEntry, Position> = {
           rows: [],
@@ -211,10 +244,10 @@ function transcript(
         }
         // Stop the RPC before folding events, so a discarded batch cannot
         // move the fold ahead of the last applied cursor.
-        const updates = rpc.SessionUpdates({ sessionId, afterCursor: active.cursor })
+        const updates = source.updates(active.cursor)
         return Stream.concat(
           Stream.succeed(start),
-          (listLost ? updates.pipe(Stream.interruptWhen(listLost)) : updates).pipe(
+          (!remote && listLost ? updates.pipe(Stream.interruptWhen(listLost)) : updates).pipe(
             Stream.mapArrayEffect(
               Effect.fnUntraced(function* (events: readonly SessionUpdateEnvelope[]) {
                 const writes = new Map<string, TranscriptEntry>()
@@ -373,7 +406,8 @@ function sessionView(
     entries.status === "error" ||
     entries.status === "crashed" ||
     progress.getSnapshot().status === "failed" ||
-    progress.getSnapshot().status === "missing"
+    progress.getSnapshot().status === "missing" ||
+    progress.getSnapshot().position.remote === true
   async function optimistic<A, E>(
     action: PendingAction,
     send: (rpc: Manager) => Effect.Effect<A, E>,

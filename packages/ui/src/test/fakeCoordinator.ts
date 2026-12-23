@@ -34,6 +34,7 @@ import {
   type HostWithoutToken,
   ReviewConflict,
   SessionNotAttached,
+  SessionNotFound,
   StoreError,
   type Workflow,
   type WorkflowVersion,
@@ -262,6 +263,8 @@ export const coordinatorStore = (
     RevokeMachine: () => Effect.die("Not faked"),
     RevokeMember: () => Effect.die("Not faked"),
     RenameSelf: () => Effect.die("Not faked"),
+    ReadTranscript: ({ sessionId }) => Effect.fail(new SessionNotFound({ sessionId })),
+    TranscriptUpdates: ({ sessionId }) => Stream.fail(new SessionNotFound({ sessionId })),
     Subscribe: ({ sessionId, target, idempotencyKey }) =>
       once("Subscribe", idempotencyKey, () =>
         Effect.gen(function* () {

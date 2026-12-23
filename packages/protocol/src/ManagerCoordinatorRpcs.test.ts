@@ -19,6 +19,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "ListEntries",
       "ListJiraSites",
       "ListSubscriptions",
+      "ListTranscriptSessions",
       "ListWorkflows",
       "ListWorkstreams",
       "ReportEventDelivery",
@@ -26,6 +27,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "Subscribe",
       "SubscribeWorkflow",
       "Unsubscribe",
+      "UploadTranscript",
       "WriteSessionCheck",
       "WriteSessionEntry",
       "WriteSessionEvidence",
@@ -33,7 +35,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "WriteWorkflowPointer",
       "WriteWorkflowVersion"
     ])
-    // The Agent Manager reads every session's events, and delivers its own.
+    // The Agent Manager reads and delivers its machine's events.
     assert.deepStrictEqual(
       [...ManagerCoordinatorRpcs.requests.values()]
         .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
@@ -48,6 +50,7 @@ describe("ManagerCoordinatorRpcs", () => {
           "ListWorkflows",
           "GetWorkflow",
           "ListJiraSites",
+          "ListTranscriptSessions",
           "IsWorkflowItemLinked"
         ].includes(rpc._tag)
       )

@@ -272,8 +272,11 @@ const coordinatorProtocol = Effect.fnUntraced(function* (
   )
 })
 
-export const connectCoordinator = Effect.fn("connectCoordinator")(function* (server: BuiltServer) {
-  const protocol = yield* coordinatorProtocol(server, "client")
+export const connectCoordinator = Effect.fn("connectCoordinator")(function* (
+  server: BuiltServer,
+  machine?: MachineCredential
+) {
+  const protocol = yield* coordinatorProtocol(server, "client", machine)
   return yield* RpcClient.make(ClientCoordinatorRpcs).pipe(Effect.provide(protocol))
 })
 
@@ -293,9 +296,13 @@ export const connectAsManager = Effect.fn("connectAsManager")(function* (
 export const enrolMachine = Effect.fn("enrolMachine")(function* (
   server: BuiltServer,
   coordinator: Effect.Success<ReturnType<typeof connectCoordinator>>,
-  label: string
+  label: string,
+  name?: string
 ) {
-  const { code } = yield* coordinator.Invite({ idempotencyKey: `invite ${label}` })
+  const { code } = yield* coordinator.Invite({
+    idempotencyKey: `invite ${label}`,
+    ...(name === undefined ? {} : { name })
+  })
   const text = yield* Effect.tryPromise(() =>
     fetch(`http://127.0.0.1:${server.port}${enrollmentPath}`, {
       method: "POST",

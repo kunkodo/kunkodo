@@ -34,7 +34,7 @@ import {
   Integration,
   IntegrationKey
 } from "./Integration.ts"
-import { SessionClosed, StoreError } from "./ManagerErrors.ts"
+import { SessionClosed, SessionNotFound, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
 import {
   Invitation,
@@ -45,6 +45,7 @@ import {
   TeamAccessDenied,
   TeamRecordNotFound
 } from "./Team.ts"
+import { TranscriptPage, TranscriptRange, TranscriptUpdate } from "./Transcript.ts"
 import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import {
   AgentName,
@@ -169,6 +170,21 @@ const WorkstreamRpcs = RpcGroup.make(
 )
 
 const SessionRpcs = RpcGroup.make(
+  Rpc.make("ReadTranscript", {
+    payload: TranscriptRange,
+    success: Schema.Struct({
+      ...TranscriptPage.fields,
+      changeLogId: Schema.optionalKey(Schema.String)
+    }),
+    error: Schema.Union([SessionNotFound, StoreError])
+  }),
+  // Replays strictly after afterCursor, then waits for new committed updates.
+  Rpc.make("TranscriptUpdates", {
+    payload: { sessionId: SessionId, afterCursor: TranscriptRange.fields.afterCursor },
+    stream: true,
+    success: TranscriptUpdate,
+    error: Schema.Union([SessionNotFound, StoreError])
+  }),
   // Attaches a session, or moves it from the workstream it is in. It leaves
   // the stage as it is: only a session's start makes a workstream active
   // (`ManagerCoordinatorRpcs`). In the workstream already, it changes nothing

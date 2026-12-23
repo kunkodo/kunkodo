@@ -520,6 +520,19 @@ export const migrationSteps = {
       UNION SELECT SUBSTR(subscriber_key, 9) FROM events WHERE subscriber_key LIKE 'session:%'
       UNION SELECT SUBSTR(scope, 9) FROM idempotency_keys WHERE scope LIKE 'session:%'
     `
+    yield* sql`
+      CREATE INDEX session_machines_by_machine ON session_machines (machine_id, session_id)
+    `
+    yield* sql`
+      CREATE TABLE transcript_updates (
+        session_id TEXT NOT NULL REFERENCES session_machines(session_id),
+        cursor BIGINT NOT NULL CHECK (cursor > 0),
+        timestamp BIGINT NOT NULL,
+        update_json TEXT NOT NULL,
+        cut BIGINT CHECK (cut > 0),
+        PRIMARY KEY (session_id, cursor)
+      )
+    `
     yield* sql`ALTER TABLE workflow_enablements ADD COLUMN machine_id TEXT REFERENCES machines(id)`
     yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
     yield* sql`CREATE INDEX invitations_by_machine ON invitations (invited_by_machine)`

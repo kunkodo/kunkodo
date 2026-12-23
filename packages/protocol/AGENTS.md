@@ -122,6 +122,12 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   log's last cursor and the Coordinator's time. `CoordinatorUrl` reads the
   address of a Coordinator for every client: `https`, or `http` at a loopback
   address.
+- **Shared transcripts** (team-coordinator 0022, `Transcript.ts`).
+  `ListTranscriptSessions` discovers a machine's attached sessions and their
+  confirmed cursors. `UploadTranscript` sends a contiguous batch of up to 16
+  updates, at most 64 KiB of UTF-8 JSON each. `ReadTranscript` and
+  `TranscriptUpdates` carry the original session cursors and a cut count where
+  data was omitted.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as
