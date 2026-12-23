@@ -13,11 +13,12 @@ import {
   ToolCallId,
   type UploadTranscriptInput
 } from "@kunkodo/protocol"
-import { Effect, Layer, Queue, Schema, Stream } from "effect"
-import { SqlClient, SqlSchema } from "effect/sql"
+import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { StoredUpdate } from "./SessionLog.ts"
 import { prepareTranscriptUpdate, TranscriptUploadLive } from "./TranscriptUpload.ts"
+import { TranscriptSignals } from "./TranscriptSignals.ts"
+import { UpdateLog } from "./UpdateLog.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { seedProject, seedPrompt, seedSession, storesAt, tempDataDir } from "./test/TestStores.ts"
 
@@ -144,21 +145,6 @@ it.effect("reconciles after an outage mid-upload, a new log, and a restore of th
       yield* Queue.fail(broken, new StoreError({ message: "Coordinator stopped" }))
     })
     const inWorker = Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      const checkpoints = SqlSchema.findAll({
-        Request: Schema.Void,
-        Result: Schema.Struct({ logId: ChangeLogId, cursor: Schema.Natural }),
-        execute: () =>
-          sql`SELECT log_id AS logId, cursor FROM coordinator_transcripts ORDER BY log_id`
-      })
-      const acknowledged = Effect.fnUntraced(function* (logId: ChangeLogId, cursor: number) {
-        while (
-          !(yield* checkpoints(undefined)).some(
-            (row) => row.logId === logId && row.cursor === cursor
-          )
-        )
-          yield* Effect.yieldNow
-      })
       const first = yield* Queue.take(uploads)
       assert.strictEqual(first.sessionId, attached)
       assert.notStrictEqual(first.sessionId, privateId)
@@ -174,12 +160,11 @@ it.effect("reconciles after an outage mid-upload, a new log, and a restore of th
       yield* TestClock.adjust("1 second")
       yield* Queue.take(discovered)
       yield* seedPrompt(attached, "After reconnecting")
+      yield* TestClock.adjust("250 millis")
       assert.deepStrictEqual(
         (yield* Queue.take(uploads)).updates.map(({ cursor }) => cursor),
         [2]
       )
-
-      yield* acknowledged(one, 2)
 
       // On a new log, resume from the imported row even with no local receipt.
       changeLogId = two
@@ -192,8 +177,6 @@ it.effect("reconciles after an outage mid-upload, a new log, and a restore of th
         [2]
       )
 
-      yield* acknowledged(two, 2)
-
       // A restore retains the identity but can lose both transcript rows.
       headCursor = 0
       yield* failConnection
@@ -203,11 +186,6 @@ it.effect("reconciles after an outage mid-upload, a new log, and a restore of th
         (yield* Queue.take(uploads)).updates.map(({ cursor }) => cursor),
         [1, 2]
       )
-      yield* acknowledged(two, 2)
-      assert.deepStrictEqual(yield* checkpoints(undefined), [
-        { logId: one, cursor: 2 },
-        { logId: two, cursor: 2 }
-      ])
     })
     yield* inWorker.pipe(Effect.provide(worker))
   }).pipe(Effect.provide(NodeServices.layer))
@@ -358,5 +336,225 @@ it.effect("does no more remote discovery while an acknowledged transcript is idl
         TranscriptUploadLive.pipe(Layer.provide(manager), Layer.provideMerge(storesAt(dataDir)))
       )
     )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("previews a known update whose cut forms cannot decode", () =>
+  Effect.gen(function* () {
+    const droppedMessageIds = Array.from({ length: 2_000 }, (_, i) =>
+      UserMessageId.make(`01960000-1111-7111-8111-${String(i).padStart(12, "0")}`)
+    )
+    const row = yield* prepareTranscriptUpdate({
+      cursor: 1,
+      timestamp: 2,
+      update: { sessionUpdate: "notice", severity: "warning", title: "Dropped", droppedMessageIds }
+    })
+    assert.isAtMost(length(row.updateJson), maxTranscriptUpdateBytes)
+    const preview = yield* Schema.decodeEffect(StoredUpdate)(row.updateJson)
+    assert.deepInclude(preview, { sessionUpdate: "notice", title: "Transcript update cut" })
+    assert(preview.sessionUpdate === "notice")
+    assert.include(
+      preview.description ?? "",
+      `[Transcript update cut: ${row.cut} JSON bytes omitted]`
+    )
+  })
+)
+
+const diffMove = (i: number) => ({
+  operation: "move" as const,
+  path: `/repo/${"new".repeat(12)}/${i}.ts`,
+  oldPath: `/repo/${"old".repeat(12)}/${i}.ts`
+})
+
+it.effect("marks shortened paths in a structure-heavy diff", () =>
+  Effect.gen(function* () {
+    const changes = [
+      diffMove(0),
+      ...Array.from({ length: 899 }, (_, index) => diffMove(index + 1))
+    ] as const
+    const row = yield* prepareTranscriptUpdate({
+      cursor: 1,
+      timestamp: 2,
+      update: {
+        sessionUpdate: "tool_call_content_chunk",
+        toolCallId,
+        content: { type: "diff", changes }
+      }
+    })
+    assert.isAtMost(length(row.updateJson), maxTranscriptUpdateBytes)
+    const update = yield* Schema.decodeEffect(StoredUpdate)(row.updateJson)
+    assert(update.sessionUpdate === "tool_call_content_chunk" && update.content.type === "diff")
+    assert.isNotNull(row.cut)
+    let marked = 0
+    for (const [index, change] of update.content.changes.entries()) {
+      const original = changes[index]
+      assert(change.operation === "move" && original !== undefined)
+      for (const key of ["path", "oldPath"] as const) {
+        if (change[key] === original[key]) continue
+        assert.isTrue(String(change[key]).endsWith(" [path cut]"), String(change[key]))
+        marked++
+      }
+    }
+    assert.isAbove(marked, 0)
+  })
+)
+
+const uploadFixture = Effect.fn("uploadFixture")(function* (
+  alreadyAttached: boolean,
+  holdFirst = false,
+  pauseEmpty?: { readonly read: Deferred.Deferred<void>; readonly resume: Deferred.Deferred<void> }
+) {
+  const dataDir = yield* tempDataDir
+  const changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111112")
+  const { id: sessionId } = yield* Effect.gen(function* () {
+    const project = yield* seedProject()
+    return yield* seedSession(project.id)
+  }).pipe(Effect.provide(storesAt(dataDir)))
+  const uploads = yield* Queue.unbounded<UploadTranscriptInput>()
+  const attachmentEvents = yield* Queue.unbounded<TranscriptAttachment>()
+  const reply = yield* Deferred.make<void>()
+  const discovered = yield* Deferred.make<void>()
+  let first = true
+  const manager = fakeCoordinator(undefined, {
+    Health: () => Effect.succeed({ status: "ok", version: "fake", changeLogId, headCursor: 0 }),
+    ListTranscriptSessions: () =>
+      Effect.as(Deferred.succeed(discovered, undefined), {
+        sessions: alreadyAttached ? [{ sessionId, headCursor: 0 }] : [],
+        changeLogId
+      }),
+    TranscriptAttachments: () => Stream.fromQueue(attachmentEvents),
+    UploadTranscript: (input) =>
+      Effect.gen(function* () {
+        const wait = first && holdFirst
+        first = false
+        yield* Queue.offer(uploads, input)
+        if (wait) yield* Deferred.await(reply)
+        return { cursor: input.updates.at(-1)!.cursor }
+      })
+  })
+  const upload = pauseEmpty
+    ? TranscriptUploadLive.pipe(
+        Layer.provide(
+          Layer.effect(
+            UpdateLog,
+            Effect.map(UpdateLog, (log) =>
+              UpdateLog.of({
+                ...log,
+                read: (id, range) =>
+                  log
+                    .read(id, range)
+                    .pipe(
+                      Effect.tap((rows) =>
+                        rows.length === 0
+                          ? Deferred.succeed(pauseEmpty.read, undefined).pipe(
+                              Effect.andThen(Deferred.await(pauseEmpty.resume))
+                            )
+                          : Effect.void
+                      )
+                    )
+              })
+            )
+          )
+        )
+      )
+    : TranscriptUploadLive
+  return {
+    sessionId,
+    uploads,
+    attachmentEvents,
+    reply,
+    discovered,
+    worker: upload.pipe(Layer.provide(manager), Layer.provideMerge(storesAt(dataDir)))
+  }
+})
+
+it.effect("sends an append that lands during an in-flight upload", () =>
+  Effect.gen(function* () {
+    const { sessionId, uploads, reply, discovered, worker } = yield* uploadFixture(true, true)
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(discovered)
+      yield* seedPrompt(sessionId, "First")
+      yield* TestClock.adjust("1 second")
+      const first = yield* Queue.take(uploads)
+      assert.deepStrictEqual(
+        first.updates.map(({ cursor }) => cursor),
+        [1]
+      )
+      yield* seedPrompt(sessionId, "Second while the first is in flight")
+      yield* Deferred.succeed(reply, undefined)
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual(yield* Queue.size(uploads), 1)
+      const second = yield* Queue.take(uploads)
+      assert.deepStrictEqual(
+        second.updates.map(({ cursor }) => cursor),
+        [2]
+      )
+    }).pipe(Effect.provide(worker))
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("sends an append that lands just after an empty page read", () =>
+  Effect.gen(function* () {
+    const empty = {
+      read: yield* Deferred.make<void>(),
+      resume: yield* Deferred.make<void>()
+    }
+    const { sessionId, uploads, discovered, worker } = yield* uploadFixture(true, false, empty)
+    yield* Effect.gen(function* () {
+      const signals = yield* TranscriptSignals
+      yield* Deferred.await(discovered)
+      yield* TestClock.adjust("1 second")
+      // Simulate a wake for an update the worker has already sent.
+      yield* signals.appended(sessionId)
+      yield* TestClock.adjust("250 millis")
+      yield* Deferred.await(empty.read)
+      yield* seedPrompt(sessionId, "After reading the empty page")
+      yield* Deferred.succeed(empty.resume, undefined)
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual(yield* Queue.size(uploads), 1)
+      assert.deepStrictEqual(
+        (yield* Queue.take(uploads)).updates.map(({ cursor }) => cursor),
+        [1]
+      )
+    }).pipe(Effect.provide(worker))
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("uploads earlier rows when an attachment arrives over the stream", () =>
+  Effect.gen(function* () {
+    const { sessionId, uploads, attachmentEvents, discovered, worker } = yield* uploadFixture(false)
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(discovered)
+      yield* seedPrompt(sessionId, "Not attached yet")
+      assert.strictEqual(yield* Queue.size(uploads), 0)
+      yield* Queue.offer(attachmentEvents, { sessionId, headCursor: 0 })
+      const uploaded = yield* Queue.take(uploads).pipe(Effect.timeout("2 seconds"))
+      assert.deepStrictEqual(
+        uploaded.updates.map(({ cursor }) => cursor),
+        [1]
+      )
+    }).pipe(Effect.provide(worker))
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("coalesces consecutive local wakes into one upload", () =>
+  Effect.gen(function* () {
+    const { sessionId, uploads, discovered, worker } = yield* uploadFixture(true)
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(discovered)
+      // Finish the initial head reconciliation before simulating streamed rows.
+      yield* TestClock.adjust("1 second")
+      for (let i = 0; i < 4; i++) {
+        yield* seedPrompt(sessionId, `Piece ${i}`)
+        yield* TestClock.adjust("50 millis")
+      }
+      assert.strictEqual(yield* Queue.size(uploads), 0)
+      yield* TestClock.adjust("100 millis")
+      assert.strictEqual(yield* Queue.size(uploads), 1)
+      assert.deepStrictEqual(
+        (yield* Queue.take(uploads)).updates.map(({ cursor }) => cursor),
+        [1, 2, 3, 4]
+      )
+    }).pipe(Effect.provide(worker))
   }).pipe(Effect.provide(NodeServices.layer))
 )

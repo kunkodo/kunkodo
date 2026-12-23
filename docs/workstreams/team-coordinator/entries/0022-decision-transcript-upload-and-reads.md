@@ -28,10 +28,11 @@ links:
   leaves in place, including nested tool input, output, prompts and permission
   requests. Preserve the kind, identifiers and tool status. If a known update's
   structure alone is too large, reduce its collections and omit bulky structured
-  tool data. For an unknown update kind, keep a JSON preview at its cursor. The
-  shortened text marks the omitted JSON bytes, and `cut` carries that count on
-  the wire even when whole fields were omitted. The Agent Manager's copy is
-  complete.
+  tool data. Every shortened file path gets its own marker. For an unknown
+  update kind or a known kind whose cut forms are invalid, keep a JSON preview
+  as a notice at the original cursor. The shortened text marks the omitted JSON
+  bytes, and `cut` carries that count on the wire even when whole fields were
+  omitted. The Agent Manager's copy is complete.
 - **Up to 16 updates and 256 KiB per upload.** Count the escaped JSON array on
   the wire. This leaves room for the RPC envelope within the Coordinator's 16
   MiB socket bound. A batch has its own 60-second timeout, separate from
@@ -42,20 +43,22 @@ links:
   A new connection reconciles attached heads in bounded pages once, then follows
   attachments on the same connection it uploads on. It starts from the
   Coordinator's head, including a head already imported or a lower one after a
-  restore with the same identity. Confirmed cursors are kept by log and session.
-  Attaching a session and appending a local update wake the uploader. Completed
-  sessions drop out of the upload queue. An idle uploader waits on the feed and
-  the local signal without querying the Coordinator. A session with more rows
-  goes behind other due sessions. Failed batches and broken connections back off
-  exponentially.
+  restore with the same identity. Its confirmed head is the restart checkpoint.
+  Attaching a session and appending a local update wake the uploader. The first
+  append to an idle session opens a 250 ms window to collect a batch before the
+  worker reads. A session with more rows goes behind other due sessions and
+  continues without another wait. Completed sessions drop out of the queue, and
+  an idle uploader waits on the feed and local signal. Failed batches and broken
+  connections back off exponentially.
 - **Each cursor is written once.** The Coordinator checks active membership,
-  already recorded ownership and current attachment in the upload transaction. A
-  batch is contiguous and cannot skip past the head. A retry can overlap records
-  that already committed and append more. The first committed value at a cursor
-  stays. After a detach the retained transcript is readable by members and no
-  further upload commits until a new attachment. A move has the same transcript
-  and cursor. Import writes the session's ownership and its retained transcript
-  together (step 7).
+  already recorded ownership and current attachment in the upload transaction.
+  Uploads use the Coordinator's existing write lock so attachment changes and
+  revocation remain serialized with those checks. A batch is contiguous and
+  cannot skip past the head. A retry can overlap records that already committed
+  and append more. The first committed value at a cursor stays. After a detach
+  the retained transcript is readable by members and no further upload commits
+  until a new attachment. A move has the same transcript and cursor. Import
+  writes the session's ownership and its retained transcript together (step 7).
 - **Source selection.** The client uses its Agent Manager's complete transcript
   when the session is there. A definite `SessionNotFound` switches the view to a
   read-only fold of the Coordinator's transcript. Its persisted checkpoint
@@ -76,8 +79,8 @@ links:
   session later, move it, or detach it on a client. Asking for current ownership
   and membership covers all those paths and lets a restore be reconciled.
 - **Keep a second local queue with a copy of each payload.** The Agent Manager
-  log already provides the order and contents for a retry. Only acknowledged
-  cursors need additional storage.
+  log already provides the order and contents for a retry. The Coordinator's
+  confirmed heads provide the cursors, including after an import or restore.
 
 ## Rationale
 

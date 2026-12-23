@@ -3,7 +3,7 @@ import {
   maxTranscriptBatchBytes,
   transcriptBatchBytes,
   maxTranscriptUpdateBytes,
-  SessionId,
+  type SessionId,
   type SessionUpdate,
   type SessionUpdateEnvelope,
   type TranscriptAttachment,
@@ -12,7 +12,6 @@ import {
   type UploadTranscriptUpdate
 } from "@kunkodo/protocol"
 import { Clock, type Duration, Effect, Latch, Layer, Option, Schema, Stream } from "effect"
-import { SqlClient, SqlSchema } from "effect/sql"
 import {
   CoordinatorConnection,
   CoordinatorConnectionError,
@@ -61,6 +60,7 @@ function clipText(
 const JsonText = Schema.fromJsonString(Schema.Json)
 const marker = (cut: number) => `\n[Transcript update cut: ${cut} JSON bytes omitted]`
 const markerRoom = 96
+const pathCutMarker = " [path cut]"
 const identityFields = new Set([
   "id",
   "name",
@@ -147,7 +147,8 @@ function shortenJson(
   limit: number,
   compact: boolean,
   suffix = "",
-  identityLimit = Infinity
+  identityLimit = Infinity,
+  markPaths = true
 ) {
   let marked = false
   const visit = (value: Schema.Json, key: string, data: boolean): Schema.Json => {
@@ -158,6 +159,8 @@ function shortenJson(
       const split = value.codePointAt(maximum - 1)
       const boundary = split !== undefined && split > 0xffff ? Math.max(2, maximum - 1) : maximum
       const prefix = value.slice(0, boundary)
+      if (!data && (key === "path" || key === "oldPath"))
+        return markPaths ? prefix + pathCutMarker : prefix
       if (!data && key === "other" && prefix.trim().length === 0) return suffix || "…"
       if (marked || (!data && !displayFields.has(key))) return prefix
       marked = true
@@ -179,6 +182,14 @@ function shortenJson(
   return JSON.stringify(visit(root, "", false))
 }
 
+const cutNotice = (description: string) =>
+  ({
+    sessionUpdate: "notice",
+    severity: "warning",
+    title: "Transcript update cut",
+    description
+  }) as const
+
 export const prepareTranscriptUpdate = Effect.fn("TranscriptUpload.prepare")(function* ({
   update,
   ...stamp
@@ -186,16 +197,16 @@ export const prepareTranscriptUpdate = Effect.fn("TranscriptUpload.prepare")(fun
   const updateJson = yield* Schema.encodeEffect(StoredUpdate)(update)
   const size = bytes(updateJson)
   if (size <= maxTranscriptUpdateBytes) return { ...stamp, updateJson, cut: null }
-  if (update.sessionUpdate === "unknown") {
-    const preview = yield* clipText(updateJson, bytes, (description) => ({
-      sessionUpdate: "notice",
-      severity: "warning",
-      title: "Transcript update cut",
-      description
-    }))
-    if (preview === undefined) return yield* Effect.die("Transcript preview does not fit")
-    return { ...stamp, ...preview }
-  }
+  const preview = Effect.gen(function* () {
+    const clipped = yield* clipText(updateJson, bytes, cutNotice)
+    if (clipped) return { ...stamp, ...clipped }
+    return {
+      ...stamp,
+      updateJson: yield* Schema.encodeEffect(StoredUpdate)(cutNotice(marker(size).trimStart())),
+      cut: size
+    }
+  })
+  if (update.sessionUpdate === "unknown") return yield* preview
 
   const budget = maxTranscriptUpdateBytes - markerRoom
   const encodeCut = (value: Schema.Json, identityLimit = Infinity) => {
@@ -208,7 +219,7 @@ export const prepareTranscriptUpdate = Effect.fn("TranscriptUpload.prepare")(fun
       if (bytes(shortenJson(value, middle, compact, "", identityLimit)) <= budget) low = middle
       else high = middle - 1
     }
-    const cut = size - bytes(shortenJson(value, low, compact, "", identityLimit))
+    const cut = size - bytes(shortenJson(value, low, compact, "", identityLimit, false))
     return {
       ...stamp,
       updateJson: shortenJson(value, low, compact, marker(cut), identityLimit),
@@ -224,18 +235,20 @@ export const prepareTranscriptUpdate = Effect.fn("TranscriptUpload.prepare")(fun
   }
 
   const reduced = yield* Schema.encodeEffect(StoredUpdate)(withoutBulkyFields(update)).pipe(
-    Effect.flatMap(Schema.decodeEffect(JsonText))
+    Effect.flatMap(Schema.decodeEffect(JsonText)),
+    Effect.option
   )
   // An unbounded identifier can itself exceed an entire update. Only in this
   // last fallback, keep a bounded prefix of an unusually long identity field.
-  const fallback = encodeCut(reduced, 1024)
-  if (!fallback) return yield* Effect.die("Minimal transcript update does not fit")
-  yield* Schema.decodeEffect(StoredUpdate)(fallback.updateJson)
-  return fallback
+  const fallback = Option.isSome(reduced) ? encodeCut(reduced.value, 1024) : undefined
+  if (fallback) {
+    const valid = yield* Schema.decodeEffect(StoredUpdate)(fallback.updateJson).pipe(Effect.option)
+    if (Option.isSome(valid)) return fallback
+  }
+  return yield* preview
 })
 
-const Key = Schema.Struct({ logId: Schema.String, sessionId: SessionId })
-const Cursor = Schema.Struct({ cursor: Schema.Natural })
+const uploadBatchWindow = "250 millis"
 
 const unconfirmed = () => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
 
@@ -262,37 +275,19 @@ export const TranscriptUploadLive = Layer.effectDiscard(
     const coordinator = yield* CoordinatorConnection
     const updates = yield* UpdateLog
     const signals = yield* TranscriptSignals
-    const sql = yield* SqlClient.SqlClient
-
-    const find = SqlSchema.findOneOption({
-      Request: Key,
-      Result: Cursor,
-      execute: ({ logId, sessionId }) => sql`
-        SELECT cursor FROM coordinator_transcripts WHERE log_id = ${logId} AND session_id = ${sessionId}
-      `
-    })
-    const remember = SqlSchema.void({
-      Request: Schema.Struct({ ...Key.fields, ...Cursor.fields }),
-      execute: ({ logId, sessionId, cursor }) => sql`
-        INSERT INTO coordinator_transcripts (log_id, session_id, cursor)
-        VALUES (${logId}, ${sessionId}, ${cursor})
-        ON CONFLICT (log_id, session_id) DO UPDATE SET cursor = excluded.cursor
-      `
-    })
-
     const connected = Effect.fn("TranscriptUpload.connected")(function* (client: ManagerClient) {
       const log = yield* coordinatorLogOf(client).pipe(Effect.catchDefect(rpcFailure))
       const changed = yield* Latch.make()
       const attached = new Map<SessionId, number>()
-      const pending = new Set<SessionId>()
+      const pending = new Map<SessionId, "buffering" | "ready">()
       const attachments = new Map<SessionId, TranscriptAttachment>()
-      const enqueue = (sessionId: SessionId) =>
+      const enqueue = (sessionId: SessionId, state: "buffering" | "ready" = "ready") =>
         Effect.gen(function* () {
-          if (!attached.has(sessionId)) return
-          pending.add(sessionId)
+          if (!attached.has(sessionId) || pending.has(sessionId)) return
+          pending.set(sessionId, state)
           yield* changed.open
         })
-      yield* signals.listen(enqueue)
+      yield* signals.listen((id) => enqueue(id, "buffering"))
 
       const consider = Effect.fnUntraced(function* ({
         sessionId,
@@ -308,12 +303,7 @@ export const TranscriptUploadLive = Layer.effectDiscard(
         const cursor = Math.max(attached.get(sessionId) ?? 0, headCursor)
         attached.set(sessionId, cursor)
         const localHead = yield* updates.latestCursor(sessionId)
-        if (localHead > cursor) pending.add(sessionId)
-        if (localHead > 0) {
-          const key = { logId: log.id, sessionId }
-          const saved = yield* find(key)
-          if (Option.getOrUndefined(saved)?.cursor !== cursor) yield* remember({ ...key, cursor })
-        }
+        if (localHead > cursor) yield* enqueue(sessionId)
       })
 
       const send = Effect.fn("TranscriptUpload.send")(
@@ -322,6 +312,10 @@ export const TranscriptUploadLive = Layer.effectDiscard(
           if (afterCursor === undefined) {
             pending.delete(sessionId)
             return
+          }
+          if (pending.get(sessionId) === "buffering") {
+            pending.set(sessionId, "ready")
+            yield* Effect.sleep(uploadBatchWindow)
           }
           const page = yield* updates.read(sessionId, { afterCursor, limit: maxTranscriptBatch })
           const [first, ...rest] = page
@@ -344,14 +338,13 @@ export const TranscriptUploadLive = Layer.effectDiscard(
             "60 seconds"
           )
           if (cursor !== batch.at(-1)!.cursor) return yield* unconfirmed()
-          yield* remember({ logId: log.id, sessionId, cursor })
           attached.set(sessionId, cursor)
           pending.delete(sessionId)
           // Reinsert behind other due logs if this one still has a page.
           if ((yield* updates.latestCursor(sessionId)) > cursor) yield* enqueue(sessionId)
         },
         Effect.catchTags({
-          ...storeFailures("TranscriptUpload.send"),
+          SchemaError: storeFailures("TranscriptUpload.send").SchemaError,
           SessionNotAttached: ({ sessionId }) =>
             Effect.sync(() => {
               attached.delete(sessionId)
@@ -385,13 +378,13 @@ export const TranscriptUploadLive = Layer.effectDiscard(
               yield* consider(state)
               if (attachments.get(id) === state) attachments.delete(id)
             }
-            return [...pending]
+            return [...pending.keys()]
           }),
           keyOf: (sessionId) => sessionId,
           run: send,
           changed
         })
-      }).pipe(Effect.catchTags(storeFailures("TranscriptUpload.reconcile")))
+      })
 
       // Sample the change cursor before the snapshot. Replaying from there
       // also covers attachments made while the paged snapshot is loading.

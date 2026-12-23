@@ -9,7 +9,7 @@ import {
   StoreError,
   TeamAccessDenied
 } from "@kunkodo/protocol"
-import { Clock, Effect, Filter, Option, Stream } from "effect"
+import { Clock, Effect, Option, Stream } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
@@ -238,20 +238,20 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
             yield* memberOf(team, who)
             const machine = machineOf(who)
             return feed.subscribe(afterCursor).pipe(
-              Stream.filterMap(
-                Filter.fromPredicateOption(({ change }) => {
-                  switch (change.type) {
-                    case "session_attached":
-                      return Option.some(change.attachment.sessionId)
-                    case "session_detached":
-                      return Option.some(change.sessionId)
-                    default:
-                      return Option.none()
-                  }
-                })
+              Stream.map(({ change }) => change),
+              Stream.filter(
+                (change) => change.type === "session_attached" || change.type === "session_detached"
               ),
-              Stream.mapEffect((id) => transcripts.attachment(machine, id)),
-              Stream.filterMap(Filter.fromPredicateOption((entry) => entry))
+              Stream.mapEffect((change) =>
+                transcripts.attachment(
+                  machine,
+                  change.type === "session_attached"
+                    ? change.attachment.sessionId
+                    : change.sessionId
+                )
+              ),
+              Stream.filter(Option.isSome),
+              Stream.map(({ value }) => value)
             )
           })
         ),

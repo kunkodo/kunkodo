@@ -102,6 +102,41 @@ describe("Coordinator RPC handlers", () => {
     }).pipe(Effect.provide(handlers))
   )
 
+  it.effect("replays transcript attachments only for the connection's machine", () =>
+    Effect.gen(function* () {
+      const { manager } = yield* clients
+      const team = yield* TeamStore
+      const machineId = yield* enrolledMachine("Laptop")
+      const credential = yield* team.credential(machineId)
+      assert(credential !== undefined)
+      const laptop = ConnectionPrincipal.of({
+        type: "machine",
+        machineId,
+        memberId: credential.memberId
+      })
+      const afterCursor = yield* (yield* ChangeLog).readHead
+      const otherSession = newSessionId()
+      const ownSession = newSessionId()
+      yield* manager.CreateSessionWorkstream({
+        sessionId: otherSession,
+        title: "Other machine",
+        idempotencyKey: "other"
+      })
+      yield* manager
+        .CreateSessionWorkstream({
+          sessionId: ownSession,
+          title: "Own machine",
+          idempotencyKey: "own"
+        })
+        .pipe(Effect.provideService(ConnectionPrincipal, laptop))
+
+      const attachments = yield* manager
+        .TranscriptAttachments({ afterCursor })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.provideService(ConnectionPrincipal, laptop))
+      assert.deepStrictEqual(attachments, [{ sessionId: ownSession, headCursor: 0 }])
+    }).pipe(Effect.provide(handlers))
+  )
+
   it.effect("binds the manager group to the machine that the connection proved", () =>
     Effect.gen(function* () {
       const { client, manager } = yield* clients

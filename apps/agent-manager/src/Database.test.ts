@@ -91,7 +91,6 @@ describe("Agent Manager database", () => {
         "checker_snapshots",
         "coordinator_closures",
         "coordinator_cursors",
-        "coordinator_transcripts",
         "decision_boundaries",
         "decision_boundary_files",
         "decision_turns",
