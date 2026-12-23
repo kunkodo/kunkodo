@@ -36,12 +36,15 @@ export type Spawn = (
   options: SpawnOptions
 ) => ChildProcess
 
-/** The Coordinator's own settings: the Agent Manager, and so its agents, never get them. */
+/**
+ * The Coordinator's own settings, which the Agent Manager never gets. Where the
+ * forges are for tests (`KUNKODO_FORGE_LOOPBACK_ORIGINS`) is for both, since a
+ * workflow writes from the Agent Manager (workflows 0021).
+ */
 const coordinatorSettings = new Set([
   "KUNKODO_COORDINATOR_ALLOWED_ORIGINS",
   "KUNKODO_ENGINEER_NAME",
-  "KUNKODO_FORGE_POLL_INTERVAL",
-  "KUNKODO_FORGE_LOOPBACK_ORIGINS"
+  "KUNKODO_FORGE_POLL_INTERVAL"
 ])
 
 /**
