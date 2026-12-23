@@ -130,7 +130,22 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
       const teammate = yield* decodeCredential(enrolled.text)
       const secret = Redacted.make(teammate.secret)
       const offer = () => proofFor(server, secret, "workstream-coordinator", teammate.machineId)
-      assert.strictEqual((yield* requestTo(server, yield* offer(), {}, "/rpc/manager")).status, 403)
+      // The router takes many spellings of a path; each reaches the manager
+      // route, which refuses a machine whatever the spelling.
+      for (const path of [
+        "/rpc/manager",
+        "/rpc/manager/",
+        "//rpc/manager",
+        "/rpc//manager",
+        "/RPC/MANAGER",
+        "/rpc/manager;x=1",
+        "/rpc/%6danager",
+        "/rpc/manager?x=1"
+      ]) {
+        const answer = yield* requestTo(server, yield* offer(), {}, path)
+        assert.notStrictEqual(answer.status, 101, path)
+        assert.include([403, 404], answer.status, path)
+      }
       const { workstream } = yield* client.CreateWorkstream({
         title: "Ada's",
         idempotencyKey: "same"
