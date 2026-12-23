@@ -69,6 +69,12 @@ links:
   more than 15 minutes away gives a refusal that names when the limit resets.
   GitHub mutations are spaced from the previous answer. Token settings use their
   own file permit.
+- What a host asked for holds through a restart. SQLite keeps each host's
+  deadline and when GitHub takes the next mutation, written as the answer comes,
+  and how often each step was refused, so that a restart neither sends early nor
+  starts the count again. A deadline is held for a day at most, since one years
+  away, which a single wrong header can set, would now stop that host's writes
+  for good.
 - After an ambiguous reply, the run and step show `confirming`. The step reads
   for positive confirmation on capped backoff for up to one hour from sending,
   including across restart. This limit belongs to the mutation whose reply was

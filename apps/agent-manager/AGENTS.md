@@ -424,8 +424,9 @@ its client (client decision 0002). Settings come from `Config`
     again. `WorkflowWritePointers` then writes its `workflow_pointer` entry,
     also after a restart or a cancellation.
   - `ForgeWriteHttp` sends one write at a time per host, a second apart at
-    GitHub, and waits out a rate limit for at most 15 minutes. A refusal is the
-    step's result, in Kunkodo's words and never the provider's.
+    GitHub, and waits out a rate limit for at most 15 minutes. SQLite keeps the
+    host's deadline and the step's count of refusals. A refusal is the step's
+    result, in Kunkodo's words and never the provider's.
   - The item is the trigger's, or an address that the Coordinator says the
     workstream links (`IsWorkflowItemLinked`). The Coordinator names the Jira
     sites too (`ListJiraSites`).

@@ -110,6 +110,7 @@ describe("Agent Manager database", () => {
         "workflow_runs",
         "workflow_state_writes",
         "workflow_steps",
+        "workflow_write_hosts",
         "workflow_write_targets"
       ])
     }).pipe(Effect.provide(TestLive))

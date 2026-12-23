@@ -1,5 +1,6 @@
 import { ForgeLoopbackOrigins, type IntegrationKey } from "@kunkodo/protocol"
 import { Clock, Config, Context, Effect, Layer, Schema, Semaphore } from "effect"
+import { SqlClient, SqlSchema } from "effect/sql"
 
 export class ForgeWriteRefused extends Schema.TaggedError<
   ForgeWriteRefused,
@@ -29,6 +30,9 @@ const requestTimeout = "15 seconds"
 const maxReadBytes = 8 * 1024 * 1024
 const maxAttempts = 3
 const maxWait = 15 * 60_000
+// A limit is kept through restarts, so a deadline years away, which no
+// provider means, would stop a host's writes for good.
+const maxDeadline = 24 * 60 * 60_000
 
 // Node fetch wraps the underlying DNS or connect error in TypeError.cause.
 // Socket closures and response timeouts can happen after transmission.
@@ -79,23 +83,51 @@ export interface ForgeWriteRequest {
   readonly meter?: boolean
 }
 
+const Meter = Schema.Struct({
+  host: Schema.String,
+  /** When the host takes requests again. */
+  retryAt: Schema.Finite,
+  /** When GitHub takes the next write. */
+  writeAt: Schema.Finite
+})
+
 const make = Effect.gen(function* () {
   const fetchResponse = yield* ForgeWriteFetch
+  const sql = yield* SqlClient.SqlClient
   const origins: Readonly<Record<string, string>> = yield* Config.schema(
     Schema.fromJsonString(ForgeLoopbackOrigins),
     "KUNKODO_FORGE_LOOPBACK_ORIGINS"
   ).pipe(Config.withDefault({}))
   const origin = (host: string, defaultHost = host) =>
     Object.hasOwn(origins, host) ? origins[host]! : `https://${defaultHost}`
-  const meters = new Map<string, ReturnType<typeof makeMeter>>()
+  const kept = yield* SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Meter,
+    execute: () =>
+      sql`SELECT host, retry_at AS "retryAt", write_at AS "writeAt" FROM workflow_write_hosts`
+  })(undefined)
+  const meters = new Map(kept.map((meter) => [meter.host, makeMeter(meter)]))
   // Creation happens in one synchronous turn, before any permit is awaited.
   const meterFor = (host: string) => {
     const prior = meters.get(host)
     if (prior !== undefined) return prior
-    const meter = makeMeter()
+    const meter = makeMeter({ host, retryAt: 0, writeAt: 0 })
     meters.set(host, meter)
     return meter
   }
+  // For the next Agent Manager: this one goes by `meters`, so a failure to
+  // keep it is only logged.
+  const hold = (
+    meter: ReturnType<typeof makeMeter>,
+    until: { readonly retryAt?: number; readonly writeAt?: number }
+  ) =>
+    Effect.suspend(() => {
+      Object.assign(meter, until)
+      const { host, retryAt, writeAt } = meter
+      return sql`INSERT INTO workflow_write_hosts (host, retry_at, write_at)
+        VALUES (${host}, ${retryAt}, ${writeAt})
+        ON CONFLICT (host) DO UPDATE SET retry_at = excluded.retry_at, write_at = excluded.write_at`
+    }).pipe(Effect.ignore({ log: true }))
 
   const connect = (
     key: IntegrationKey,
@@ -168,11 +200,7 @@ const make = Effect.gen(function* () {
             Effect.ensuring(
               metered && writing && key.provider === "github"
                 ? Clock.currentTimeMillis.pipe(
-                    Effect.tap((at) =>
-                      Effect.sync(() => {
-                        meter.writeAt = at + 1000
-                      })
-                    )
+                    Effect.flatMap((at) => hold(meter, { writeAt: at + 1000 }))
                   )
                 : Effect.void
             )
@@ -205,7 +233,7 @@ const make = Effect.gen(function* () {
               resetAt > at
                 ? resetAt
                 : at + 60_000)
-            if (metered) meter.retryAt = deadline
+            if (metered) yield* hold(meter, { retryAt: Math.min(deadline, at + maxDeadline) })
             if (status !== 503 || !writing)
               return yield* rateRefusal(key.host, deadline, at, status)
           }
@@ -254,18 +282,31 @@ const make = Effect.gen(function* () {
   return {
     origin,
     connect,
-    serialized: <A, E, R>(host: string, work: Effect.Effect<A, E, R>, wait = true) =>
+    /**
+     * One at a time per host. Work that the host limits runs again once it may,
+     * up to the third time that the host itself refused. `refused` counts those,
+     * past a restart. Without it nothing waits.
+     */
+    serialized: <A, E, R, E2 = never, R2 = never>(
+      host: string,
+      work: Effect.Effect<A, E, R>,
+      refused?: Effect.Effect<number, E2, R2>
+    ) =>
       Effect.gen(function* () {
-        let refusals = 0
         const locked = meterFor(host).lock.withPermits(1)(work)
         while (true) {
           const result = yield* Effect.result(locked)
           if (result._tag === "Success") return result.success
           const failure = result.failure
-          if (!wait || !(failure instanceof ForgeWriteRefused) || failure.waitUntil === undefined)
+          if (
+            refused === undefined ||
+            !(failure instanceof ForgeWriteRefused) ||
+            failure.waitUntil === undefined
+          )
             return yield* Effect.fail(failure)
-          if (failure.status === 429 || failure.status === 403 || failure.status === 503) refusals++
-          if (refusals >= maxAttempts) return yield* Effect.fail(failure)
+          // One with no status is Kunkodo's own, before anything was sent.
+          if (failure.status !== undefined && (yield* refused) >= maxAttempts)
+            return yield* Effect.fail(failure)
           const now = yield* Clock.currentTimeMillis
           if (failure.waitUntil > now) yield* Effect.sleep(failure.waitUntil - now)
         }
@@ -280,7 +321,7 @@ const rateRefusal = (host: string, until: number, now: number, status?: number) 
     ...(until - now <= maxWait ? { waitUntil: until } : {})
   })
 
-const makeMeter = () => ({ lock: Semaphore.makeUnsafe(1), retryAt: 0, writeAt: 0 })
+const makeMeter = (kept: typeof Meter.Type) => ({ ...kept, lock: Semaphore.makeUnsafe(1) })
 
 export class ForgeWriteHttp extends Context.Service<ForgeWriteHttp, Effect.Success<typeof make>>()(
   "kunkodo/agent-manager/ForgeWriteHttp"

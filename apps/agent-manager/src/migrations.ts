@@ -475,7 +475,15 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE TABLE workflow_write_targets (
         key TEXT PRIMARY KEY NOT NULL,
-        item TEXT NOT NULL
+        item TEXT NOT NULL,
+        refusals INTEGER NOT NULL DEFAULT 0
+      ) STRICT
+    `
+    yield* sql`
+      CREATE TABLE workflow_write_hosts (
+        host TEXT PRIMARY KEY NOT NULL,
+        retry_at INTEGER NOT NULL,
+        write_at INTEGER NOT NULL
       ) STRICT
     `
     yield* sql`

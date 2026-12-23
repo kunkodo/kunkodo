@@ -1,3 +1,4 @@
+import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
   EnablementId,
@@ -14,7 +15,7 @@ import {
   hasOwnWorkflowComment
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep } from "@kunkodo/workflow"
-import { Effect, Fiber, FileSystem, Layer, Redacted } from "effect"
+import { Clock, Effect, Fiber, FileSystem, Layer, Redacted, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
@@ -22,7 +23,7 @@ import { ForgeWriteFetch, ForgeWriteHttp } from "./ForgeWriteHttp.ts"
 import { ForgeWriteTokens, forgeWriteTokensFile } from "./ForgeWriteTokens.ts"
 import { fakeCoordinator } from "./test/FakeCoordinator.ts"
 import { fakeForgeWriteProvider, jiraEmail, writeSecret } from "./test/FakeForgeWriteProvider.ts"
-import { TestStores } from "./test/TestStores.ts"
+import { storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
 import { WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { WorkflowOutsideWrites } from "./WorkflowOutsideWrites.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
@@ -77,7 +78,10 @@ const writeStep = Effect.fn("writeStep")(function* (
   )
 })
 
-const fixture = (wrap?: (fetcher: typeof fetch) => typeof fetch) => {
+const fixture = (
+  wrap?: (fetcher: typeof fetch) => typeof fetch,
+  stores: Layer.Layer<Layer.Success<typeof TestStores>, unknown> = TestStores
+) => {
   const forge = fakeForgeWriteProvider()
   const pointers = new Map<string, WorkflowPointerInput>()
   const controls = { losePointer: false, linked: true }
@@ -117,7 +121,7 @@ const fixture = (wrap?: (fetcher: typeof fetch) => typeof fetch) => {
           })
       })
     ),
-    Layer.provideMerge(TestStores)
+    Layer.provideMerge(stores)
   )
   const reserve = Effect.gen(function* () {
     const store = yield* WorkflowStore
@@ -445,6 +449,122 @@ it.effect("replays a rate-refused write after interruption", () => {
     assert.deepStrictEqual(yield* Fiber.join(replay), { outcome: "done" })
   }).pipe(Effect.provide(at))
 })
+
+/** Runs `work` on an Agent Manager of its own, on the same data, and kills it. */
+const restartable = Effect.gen(function* () {
+  const dataDir = yield* tempDataDir
+  const clock = yield* Clock.clockWith(Effect.succeed)
+  const sentAt: number[] = []
+  const { forge, pointers, reserve } = fixture()
+  const start = <A, E>(
+    work: Effect.Effect<A, E, Layer.Success<ReturnType<typeof fixture>["at"]> | Scope.Scope>
+  ) => {
+    // Its provider is the first one's: only the Agent Manager is made again.
+    const { at } = fixture(
+      () => async (input, init) => {
+        if (init?.method === "POST") sentAt.push(clock.currentTimeMillisUnsafe())
+        return forge.fetcher(input, init)
+      },
+      storesAt(dataDir)
+    )
+    return work.pipe(Effect.scoped, Effect.provide(at))
+  }
+  yield* start(Effect.andThen(reserve, setToken("github")))
+  return { forge, pointers, sentAt, start }
+})
+const limitedFor = (seconds: number) =>
+  new Response(null, { status: 429, headers: { "retry-after": String(seconds) } })
+
+it.effect("waits out a host's rate limit across a restart", () =>
+  Effect.gen(function* () {
+    const { forge, sentAt, start } = yield* restartable
+    forge.state.refusals.push(limitedFor(600))
+    const comment = step("github", { type: "comment", text: "Only once." })
+    yield* start(
+      Effect.gen(function* () {
+        yield* Effect.forkChild(writeStep(comment))
+        yield* TestClock.adjust("2 seconds")
+      })
+    )
+    assert.deepStrictEqual(sentAt, [0])
+    yield* start(
+      Effect.gen(function* () {
+        const writing = yield* Effect.forkChild(writeStep(comment))
+        yield* TestClock.adjust("15 minutes")
+        assert.deepStrictEqual(yield* Fiber.join(writing), { outcome: "done" })
+      })
+    )
+    assert.deepStrictEqual(sentAt, [0, 600_000])
+    assert.lengthOf(forge.comments.github, 1)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("counts a write's refusals across restarts, and gives up at the third", () =>
+  Effect.gen(function* () {
+    const { forge, sentAt, start } = yield* restartable
+    forge.state.refusals.push(limitedFor(60), limitedFor(60), limitedFor(60))
+    const comment = step("github", { type: "comment", text: "Never." })
+    for (const sent of [1, 2]) {
+      yield* start(
+        Effect.gen(function* () {
+          yield* Effect.forkChild(writeStep(comment))
+          yield* TestClock.adjust("30 seconds")
+        })
+      )
+      assert.lengthOf(sentAt, sent)
+    }
+    yield* start(
+      Effect.gen(function* () {
+        const writing = yield* Effect.forkChild(writeStep(comment))
+        yield* TestClock.adjust("10 minutes")
+        const result = yield* Fiber.join(writing)
+        assert.strictEqual(result.outcome, "failed")
+        assert.include(result.outcome === "failed" ? result.reason : "", "is limiting requests")
+      })
+    )
+    assert.lengthOf(sentAt, 3)
+    assert.deepStrictEqual(forge.comments.github, [])
+    // Another write starts its own count.
+    yield* start(
+      Effect.gen(function* () {
+        const writing = yield* Effect.forkChild(writeStep(comment, 1))
+        yield* TestClock.adjust("2 minutes")
+        assert.deepStrictEqual(yield* Fiber.join(writing), { outcome: "done" })
+      })
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("keeps GitHub's writes a second apart across a restart", () =>
+  Effect.gen(function* () {
+    const { sentAt, start } = yield* restartable
+    const comment = step("github", { type: "comment", text: "Once each." })
+    yield* start(writeStep(comment))
+    yield* start(
+      Effect.gen(function* () {
+        const writing = yield* Effect.forkChild(writeStep(comment, 1))
+        yield* TestClock.adjust("5 seconds")
+        assert.deepStrictEqual(yield* Fiber.join(writing), { outcome: "done" })
+      })
+    )
+    assert.deepStrictEqual(sentAt, [0, 1000])
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("asks again after a day at most, whatever the limit said", () =>
+  Effect.gen(function* () {
+    const { forge, sentAt, start } = yield* restartable
+    forge.state.refusals.push(limitedFor(999_999_999))
+    const comment = step("github", { type: "comment", text: "Later." })
+    const first = yield* start(writeStep(comment))
+    assert.strictEqual(first.outcome, "failed")
+    yield* TestClock.adjust("23 hours")
+    assert.strictEqual((yield* start(writeStep(comment, 1))).outcome, "failed")
+    yield* TestClock.adjust("1 hour")
+    assert.deepStrictEqual(yield* start(writeStep(comment, 2)), { outcome: "done" })
+    assert.lengthOf(sentAt, 2)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 it.effect("returns an explicit refusal for a rate limit more than fifteen minutes away", () => {
   const { forge, at, reserve } = fixture()

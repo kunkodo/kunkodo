@@ -208,7 +208,8 @@ const make = Effect.gen(function* () {
               createdAt,
               apply
             )
-        })
+        }),
+        journal.countRefusal(key)
       )
 
       // Waiting for confirmation is cancellable. Release the host between
@@ -303,8 +304,7 @@ const make = Effect.gen(function* () {
             value.createdAt,
             verifyOnly
           )
-      }),
-      false
+      })
     )
     yield* read.pipe(
       Effect.catchTags({

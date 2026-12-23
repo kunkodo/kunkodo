@@ -43,6 +43,20 @@ const make = Effect.gen(function* () {
     },
     Effect.catchTags(storeFailures("WorkflowWriteJournal.pinTarget"))
   )
+  const addRefusal = SqlSchema.findOne({
+    Request: Schema.String,
+    Result: Schema.Struct({ refusals: Schema.Natural }),
+    execute: (key) => sql`UPDATE workflow_write_targets SET refusals = refusals + 1
+      WHERE key = ${key} RETURNING refusals`
+  })
+  /** Counts a step's rate limits, whose target is pinned: how many it has had. */
+  const countRefusal = Effect.fn("WorkflowWriteJournal.countRefusal")(
+    function* (key: string) {
+      return (yield* addRefusal(key)).refusals
+    },
+    Effect.catchTag("NoSuchElementError", Effect.die),
+    Effect.catchTags(storeFailures("WorkflowWriteJournal.countRefusal"))
+  )
   const lookupPending = SqlSchema.findOneOption({
     Request: Schema.String,
     Result: Row,
@@ -104,6 +118,7 @@ const make = Effect.gen(function* () {
   return {
     getTarget,
     pinTarget,
+    countRefusal,
     pendingWrite,
     get,
     begin,
