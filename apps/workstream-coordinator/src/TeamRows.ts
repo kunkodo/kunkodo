@@ -22,6 +22,7 @@ const MachineRow = Schema.Struct({
 const InvitationRow = Schema.Struct({
   ...Invitation.fields,
   invitedBy: Schema.NullOr(MemberId),
+  invitedByMachine: Schema.NullOr(MachineId),
   name: Schema.NullOr(AgentName),
   memberId: Schema.NullOr(MemberId),
   used: Schema.NullOr(Timestamp)
@@ -38,6 +39,7 @@ const machineOf = ({ revoked, managerId, ...row }: typeof MachineRow.Type): Mach
 
 const invitationOf = ({
   invitedBy,
+  invitedByMachine,
   name,
   memberId,
   used,
@@ -45,6 +47,7 @@ const invitationOf = ({
 }: typeof InvitationRow.Type): Invitation => ({
   ...row,
   ...(invitedBy === null ? {} : { invitedBy }),
+  ...(invitedByMachine === null ? {} : { invitedByMachine }),
   ...(name === null ? {} : { name }),
   ...(memberId === null ? {} : { memberId }),
   ...(used === null ? {} : { used })
@@ -55,7 +58,7 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     'id, member_id AS "memberId", manager_id AS "managerId", label, created, revoked'
   )
   const invitationColumns = sql.literal(
-    'id, invited_by AS "invitedBy", name, member_id AS "memberId", role, created, expires, used'
+    'id, invited_by AS "invitedBy", invited_by_machine AS "invitedByMachine", name, member_id AS "memberId", role, created, expires, used'
   )
   // A bootstrap invitation itself writes to the log. Its presence identifies
   // a team that is still awaiting its original member on restart.
@@ -173,24 +176,35 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     Request: Schema.Struct({
       invitationId: Schema.optionalKey(InvitationId),
       invitedBy: Schema.optionalKey(MemberId),
+      invitedByMachine: Schema.optionalKey(MachineId),
       onlyNewMembers: Schema.optionalKey(Schema.Boolean),
       now: Timestamp
     }),
     Result: InvitationRow,
-    execute: ({ invitationId, invitedBy, onlyNewMembers, now }) => sql`
-      UPDATE invitations SET expires = ${now}
-      WHERE used IS NULL AND expires > ${now}
-        AND ${invitationId === undefined ? sql`invited_by = ${invitedBy ?? null}` : sql`id = ${invitationId}`}
-        ${onlyNewMembers ? sql`AND member_id IS NULL` : sql.literal("")}
-      RETURNING ${invitationColumns}
-    `
+    execute: ({ invitationId, invitedBy, invitedByMachine, onlyNewMembers, now }) => {
+      const match =
+        invitationId !== undefined
+          ? sql`id = ${invitationId}`
+          : invitedByMachine !== undefined
+            ? sql`invited_by_machine = ${invitedByMachine}`
+            : sql`invited_by = ${invitedBy ?? null}`
+      return sql`
+        UPDATE invitations SET expires = ${now}
+        WHERE used IS NULL AND expires > ${now}
+          AND ${match}
+          ${onlyNewMembers ? sql`AND member_id IS NULL` : sql.literal("")}
+        RETURNING ${invitationColumns}
+      `
+    }
   })
 
   const createInvitation = SqlSchema.void({
     Request: Schema.Struct({ invitation: Invitation, hash: Schema.String }),
     execute: ({ invitation: i, hash }) => sql`
-      INSERT INTO invitations (id, code_hash, invited_by, name, member_id, role, created, expires)
-      VALUES (${i.id}, ${hash}, ${i.invitedBy ?? null}, ${i.name ?? null}, ${i.memberId ?? null}, ${i.role}, ${i.created}, ${i.expires})
+      INSERT INTO invitations
+        (id, code_hash, invited_by, invited_by_machine, name, member_id, role, created, expires)
+      VALUES (${i.id}, ${hash}, ${i.invitedBy ?? null}, ${i.invitedByMachine ?? null},
+              ${i.name ?? null}, ${i.memberId ?? null}, ${i.role}, ${i.created}, ${i.expires})
     `
   })
 

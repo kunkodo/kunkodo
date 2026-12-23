@@ -41,7 +41,12 @@ const ManagerRoute = Layer.unwrap(
       Effect.gen(function* () {
         // Apply this after route selection, before upgrading the connection.
         const principal = Option.getOrUndefined(yield* Effect.serviceOption(ConnectionPrincipal))
-        if (principal?.type !== "local") return HttpServerResponse.empty({ status: 403 })
+        if (principal?.type !== "local") {
+          yield* Effect.logWarning(
+            "Refused a connection: the manager route requires a local principal"
+          )
+          return HttpServerResponse.empty({ status: 403 })
+        }
         return yield* serve
       })
     )

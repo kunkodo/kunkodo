@@ -43,12 +43,13 @@ Members can list the roster and enrol more of their own machines with `Invite`
 without a name. An invitation with a name requires an admin and creates an
 ordinary member when used. Active admins can change roles, revoke members or
 machines, and withdraw any unused, unexpired invitation. The store refuses any
-change that removes the last active admin. Each invitation names its inviter
-except for bootstrap. Demoting an inviter expires their unused invitations for
-new members. Revoking an inviter expires all their unused invitations. These
-expirations are logged in the same transaction as the role change, revocation or
-withdrawal. Team changes carry the member id acting on them where the change has
-a human actor.
+change that removes the last active admin. Invitations record the issuing member
+and, for an enrolled connection, the issuing machine. Bootstrap invitations have
+neither. Demoting an inviter expires their unused invitations for new members.
+Revoking a member expires all their unused invitations. Revoking a machine
+expires the unused invitations issued by that machine. The same transaction logs
+the expirations and the role change, revocation or withdrawal. Team changes
+carry the member id acting on them where the change has a human actor.
 
 The code's SHA-256 hash is its lookup key. The route checks for a live
 invitation before taking the change-log write lock, then checks it again within

@@ -149,7 +149,7 @@ const makeTeamStore = Effect.gen(function* () {
   const keepInvitation = Effect.fnUntraced(function* (
     code: string,
     now: number,
-    forWhom: Pick<Invitation, "name" | "memberId" | "role" | "invitedBy">
+    forWhom: Pick<Invitation, "name" | "memberId" | "role" | "invitedBy" | "invitedByMachine">
   ) {
     const invitation: Invitation = {
       ...forWhom,
@@ -290,13 +290,17 @@ const makeTeamStore = Effect.gen(function* () {
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const member = yield* findActor(principal)
+          const issuer = {
+            invitedBy: memberId,
+            ...(principal.type === "machine" ? { invitedByMachine: principal.machineId } : {})
+          }
           code = Base64Url.encode(yield* random.randomBytes(16))
           return yield* keepInvitation(
             code,
             now,
             name === undefined
-              ? { memberId, invitedBy: memberId, name: member.name, role: member.role }
-              : { name, invitedBy: memberId, role: "member" }
+              ? { ...issuer, memberId, name: member.name, role: member.role }
+              : { ...issuer, name, role: "member" }
           )
         })
     )
@@ -384,10 +388,10 @@ const makeTeamStore = Effect.gen(function* () {
   const revokeMachine = (principal: Principal, key: IdempotencyKey, machineId: MachineId) =>
     changeTeam("RevokeMachine", MachineReceipt, principal, key, true, (actor) =>
       Effect.gen(function* () {
-        const [receipt] = yield* revokeMachines(
-          { machineId, now: yield* Clock.currentTimeMillis },
-          actor
-        )
+        const now = yield* Clock.currentTimeMillis
+        // Append expiry changes first so the machine receipt covers the whole batch.
+        yield* expireInvitations({ invitedByMachine: machineId, now }, actor)
+        const [receipt] = yield* revokeMachines({ machineId, now }, actor)
         if (receipt === undefined) return yield* new TeamRecordNotFound({ record: "machine" })
         return receipt
       })

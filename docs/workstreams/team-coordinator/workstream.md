@@ -85,8 +85,9 @@ Recorded as the epic goes, for the operator's review at the end:
   workstream-coordinator-core 0009.
 - **The store and member idempotency scopes** (0015): supersedes 0011, restating
   the store with per-member keys and transactional permission checks.
-- **Enrolment and membership** (0016): bootstrap, one-time invite receipts,
-  transactional roles and the last active admin.
+- **Enrolment and membership** (0016) covers bootstrap, one-time invitation
+  codes and their issuers. Demotion, member or machine revocation, and
+  withdrawal expire affected invitations in the same transaction.
 
 ## Steps
 
@@ -135,6 +136,9 @@ Each service's version is raised once for the epic: the Agent Manager from
 0.10.0 to 0.11.0, the Coordinator from 0.8.0 to 0.9.0.
 
 ## Backlog
+
+- **A sole admin can revoke their only machine** (0016). Define how to recover
+  remote admin access after this happens.
 
 - **Webhooks** (0001, 0007): an optional nudge to poll an item now, through a
   per-host queue in the poller, from a receiver of its own on a public address

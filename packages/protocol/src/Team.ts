@@ -30,6 +30,7 @@ export type Machine = typeof Machine.Type
 export const Invitation = Schema.Struct({
   id: InvitationId,
   invitedBy: Schema.optionalKey(MemberId),
+  invitedByMachine: Schema.optionalKey(MachineId),
   name: Schema.optionalKey(AgentName),
   memberId: Schema.optionalKey(MemberId),
   role: MemberRole,

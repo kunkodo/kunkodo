@@ -47,6 +47,44 @@ for (const [dialect, db] of dialects) {
         }).pipe(Effect.provide(storesOn(db)))
     )
 
+    it.effect("rotates the bootstrap code when an unenrolled team restarts", () =>
+      Effect.gen(function* () {
+        const team = yield* TeamStore
+        const log = yield* ChangeLog
+        const codes: string[] = []
+        const writeAdminCode = (code: string) =>
+          Effect.sync(() => {
+            codes.push(code)
+          })
+        yield* team.initialize("Host user", writeAdminCode)
+        const before = yield* log.readPage({ limit: 10 })
+        const first = before.changes[0]?.change
+        if (first?.type !== "invitation")
+          return yield* Effect.die("Expected a bootstrap invitation")
+        yield* TestClock.adjust(1)
+        yield* team.initialize("Host user", writeAdminCode)
+
+        const [original, replacement] = codes
+        if (original === undefined || replacement === undefined) {
+          return yield* Effect.die("Both starts should write a bootstrap code")
+        }
+        assert.lengthOf(codes, 2)
+        assert.isTrue(original !== replacement)
+        const after = yield* log.readPage({ afterCursor: before.headCursor, limit: 10 })
+        const [expired, issued] = after.changes.map(({ change }) => change)
+        assert.lengthOf(after.changes, 2)
+        assert.deepStrictEqual(expired, {
+          type: "invitation",
+          invitation: { ...first.invitation, expires: 1 }
+        })
+        assert.strictEqual(issued?.type, "invitation")
+        const refused = yield* team.enroll({ code: original, label: "Laptop" }).pipe(Effect.flip)
+        assert.strictEqual(refused._tag, "EnrollmentRefused")
+        yield* team.enroll({ code: replacement, label: "Laptop", name: "Admin" })
+        assert.include(yield* team.actor(local), { name: "Admin", role: "admin" })
+      }).pipe(Effect.provide(storesOn(db)))
+    )
+
     it.effect("consumes codes once, omits secrets from changes, and refuses an expired code", () =>
       Effect.gen(function* () {
         const team = yield* TeamStore
@@ -163,6 +201,64 @@ for (const [dialect, db] of dialects) {
             .pipe(Effect.flip)
           assert.strictEqual(refused._tag, "EnrollmentRefused")
         }
+      }).pipe(Effect.provide(storesOn(db)))
+    )
+
+    it.effect("expires invitations issued by a revoked machine in the same change batch", () =>
+      Effect.gen(function* () {
+        const team = yield* TeamStore
+        const log = yield* ChangeLog
+        yield* team.initialize("Ada")
+        const ada = yield* team.actor(local)
+        const joining = yield* team.invite(local, "grace", "Grace")
+        const { machineId } = yield* team.enroll({ code: joining.code ?? "", label: "Laptop" })
+        const credential = yield* team.credential(machineId)
+        if (credential === undefined) return yield* Effect.die("Grace's machine was enrolled")
+        const grace: MachinePrincipal = {
+          type: "machine",
+          machineId,
+          memberId: credential.memberId
+        }
+        yield* team.changeRole(local, "promote", grace.memberId, "admin")
+        const sibling = yield* team.invite(grace, "sibling")
+        const second = yield* team.enroll({ code: sibling.code ?? "", label: "Second laptop" })
+        const other = { ...grace, machineId: second.machineId }
+        const own = yield* team.invite(grace, "own")
+        const named = yield* team.invite(grace, "named", "New member")
+        const otherInvite = yield* team.invite(other, "other")
+        const localInvite = yield* team.invite(local, "local")
+        assert.strictEqual(own.invitation.invitedByMachine, machineId)
+        assert.strictEqual(named.invitation.invitedByMachine, machineId)
+        assert.isUndefined(localInvite.invitation.invitedByMachine)
+
+        yield* TestClock.adjust(1)
+        const receipt = yield* team.revokeMachine(local, "revoke", machineId)
+        const page = yield* log.readPage({ afterCursor: localInvite.cursor, limit: 10 })
+        const invalidated = page.changes
+          .map(({ change }) => change)
+          .filter(({ type }) => type === "invitation")
+        assert.sameDeepMembers(
+          invalidated,
+          [own, named].map(({ invitation }) => ({
+            type: "invitation" as const,
+            invitation: { ...invitation, expires: 1 },
+            actor: ada.id
+          }))
+        )
+        assert.deepStrictEqual(page.changes.at(-1)?.change, {
+          type: "machine",
+          machine: receipt.machine,
+          actor: ada.id
+        })
+        assert.strictEqual(page.changes.at(-1)?.cursor, receipt.cursor)
+        for (const invitation of [own, named]) {
+          const refused = yield* team
+            .enroll({ code: invitation.code ?? "", label: "Laptop" })
+            .pipe(Effect.flip)
+          assert.strictEqual(refused._tag, "EnrollmentRefused")
+        }
+        yield* team.enroll({ code: otherInvite.code ?? "", label: "Another laptop" })
+        yield* team.enroll({ code: localInvite.code ?? "", label: "Admin's laptop" })
       }).pipe(Effect.provide(storesOn(db)))
     )
 
