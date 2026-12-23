@@ -71,6 +71,14 @@ links:
   reservation, a cancellation request or a subscription change wakes the worker.
   The event reader waits for a subscription's first cursor. Pending work and
   disconnected event streams use capped exponential backoff.
+- **The event cursor goes back for a subscription confirmed late.** All
+  enablements share one reader and its cursor. When a subscription's reply is
+  lost, another one made after it can be confirmed first and set the cursor past
+  events already recorded for the first. So each confirmation moves the cursor
+  back to its own position when that is lower, and the reader starts again from
+  there. The Coordinator streams only events still pending, so nothing delivered
+  comes twice. The reader moves the cursor on only from where it left it itself,
+  so an event it was busy with cannot undo the move back.
 - **Page the client views.** The enablement list shows active rows by default
   and returns up to 100 per page. A client derives a version offer itself
   (0019). A run's stored inputs, and the engine's, are the whole event as the
@@ -112,6 +120,8 @@ links:
 
 ## Options rejected
 
+- **Hold the shared cursor until every earlier subscription is confirmed.** One
+  that stays unconfirmed would stop every other workflow's events.
 - **Start a run with every version whose trigger recorded an event.** That would
   run code that the engineer replaced while an event was pending.
 - **Use the session's latest turn or cancel the whole session.** A prompt can

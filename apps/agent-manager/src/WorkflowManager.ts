@@ -169,10 +169,13 @@ const make = Effect.gen(function* () {
     return { type: "delivered" }
   })
 
-  const deliver = Effect.fn("WorkflowManager.deliver")(function* (envelope: EventEnvelope) {
+  const deliver = Effect.fn("WorkflowManager.deliver")(function* (
+    envelope: EventEnvelope,
+    from: number
+  ) {
     const { subscriber, id } = envelope.record
     if (subscriber.type !== "workflow" || subscriber.managerId !== enablements.managerId)
-      return yield* enablements.advance(envelope.cursor)
+      return yield* enablements.advance(from, envelope.cursor)
     const outcome = yield* enablements.withLock(outcomeOf(envelope))
     yield* coordinator
       .manager((client) =>
@@ -185,7 +188,7 @@ const make = Effect.gen(function* () {
         })
       )
       .pipe(Effect.catchTag("EventDeliveryConflict", () => Effect.void))
-    yield* enablements.advance(envelope.cursor)
+    yield* enablements.advance(from, envelope.cursor)
   })
 
   let eventDelay = retryDelay
@@ -194,11 +197,13 @@ const make = Effect.gen(function* () {
   })
   const consumeEvents = Effect.gen(function* () {
     const after = yield* enablements.cursor
-    if (Option.isNone(after)) return
+    // Nothing to read until the first subscription is confirmed.
+    if (Option.isNone(after)) return yield* Effect.never
+    let position = after.value.cursor
     let connectedAt: number | undefined
     yield* coordinator
       .events(
-        after.value.cursor,
+        position,
         () =>
           Effect.gen(function* () {
             connectedAt = yield* Clock.currentTimeMillis
@@ -206,7 +211,13 @@ const make = Effect.gen(function* () {
         enablements.managerId
       )
       .pipe(
-        Stream.runForEach((envelope) => deliver(envelope).pipe(Effect.tap(() => resetEventDelay))),
+        Stream.runForEach((envelope) =>
+          Effect.gen(function* () {
+            yield* deliver(envelope, position)
+            position = envelope.cursor
+            yield* resetEventDelay
+          })
+        ),
         Effect.ensuring(
           Effect.gen(function* () {
             // A quiet stream can refuse or close immediately after Health.
@@ -267,11 +278,15 @@ const make = Effect.gen(function* () {
     }
   }).pipe(Effect.forkScoped)
   yield* Effect.gen(function* () {
-    // Read the cursor once at startup. The subscription transaction wakes an
-    // idle reader only after committing its first cursor.
-    if (Option.isNone(yield* enablements.cursor)) yield* signals.eventsReady.await
+    // A confirmed subscription opens the latch once it has set the cursor, or
+    // moved it back: the reader starts again from there.
     while (true) {
-      yield* consumeEvents
+      yield* signals.eventsReady.close
+      const moved = yield* Effect.raceFirst(
+        Effect.as(consumeEvents, false),
+        Effect.as(signals.eventsReady.await, true)
+      )
+      if (moved) continue
       yield* Effect.sleep(eventDelay)
       eventDelay = nextDelay(eventDelay)
     }

@@ -80,9 +80,11 @@ const make = Effect.gen(function* () {
     Result: Schema.Struct({ cursor: Schema.Natural }),
     execute: () => sql`SELECT cursor FROM workflow_event_cursor`
   })
+  // Only from where the reader last left it: a subscription confirmed since
+  // may have moved it back.
   const advance = Effect.fn("WorkflowEnablements.advance")(
-    function* (cursor: number) {
-      yield* sql`UPDATE workflow_event_cursor SET cursor = MAX(cursor, ${cursor})`
+    function* (from: number, to: number) {
+      yield* sql`UPDATE workflow_event_cursor SET cursor = ${to} WHERE cursor = ${from}`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEnablements.advance").SqlError)
   )
@@ -340,16 +342,23 @@ const make = Effect.gen(function* () {
         )
       )
       if (Option.isNone(result)) return
-      yield* sql.withTransaction(
+      const moved = yield* sql.withTransaction(
         Effect.gen(function* () {
           const { revision: confirmedRevision, cursor } = result.value
-          if (following && cursor !== null)
-            yield* sql`INSERT INTO workflow_event_cursor (singleton, cursor) VALUES (1, ${cursor})
-          ON CONFLICT DO NOTHING`
           yield* apply(confirmedRevision, following ? 1 : 0)
+          if (!following || cursor === null) return false
+          // All enablements share the reader. A reply that was lost can give
+          // a subscription from before the cursor, with events already
+          // recorded for it: read on from there. What was delivered since is
+          // no longer pending, so it does not come again.
+          const at = yield* readCursor()
+          if (Option.isSome(at) && at.value.cursor <= cursor) return false
+          yield* sql`INSERT INTO workflow_event_cursor (singleton, cursor) VALUES (1, ${cursor})
+            ON CONFLICT (singleton) DO UPDATE SET cursor = excluded.cursor`
+          return true
         })
       )
-      if (following) yield* signals.eventsReady.open
+      if (moved) yield* signals.eventsReady.open
     },
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )

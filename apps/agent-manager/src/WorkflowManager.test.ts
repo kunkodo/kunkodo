@@ -25,13 +25,14 @@ import {
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
-import { Clock, Effect, Layer, Option, Queue, Redacted, Stream } from "effect"
+import { Clock, Deferred, Effect, Layer, Option, Queue, Redacted, Stream } from "effect"
 import { eventTrustRule } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
+import { realCoordinator } from "./test/RealCoordinator.ts"
 import { ended, logged, managerAt, says, startTurn } from "./test/TestManager.ts"
 import { seedProject, tempDataDir } from "./test/TestStores.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
@@ -559,6 +560,121 @@ it.live(
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
+)
+
+it.live(
+  "starts a run for an event from before another workflow's subscription was confirmed first",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const { client, handlers, store } = yield* realCoordinator
+      const session = { id: authorId, turn: 1 }
+      const { workstream: first } = yield* client.CreateSessionWorkstream({
+        sessionId: authorId,
+        title: "First",
+        idempotencyKey: "first"
+      })
+      const { workstream: second } = yield* client.CreateSessionWorkstream({
+        sessionId: SessionId.make("01a29e15-8a35-7399-a92d-bd877c493738"),
+        title: "Second",
+        idempotencyKey: "second"
+      })
+      const { workflow } = yield* client.WriteWorkflowVersion({
+        session,
+        agent: "Claude",
+        definition: {
+          name: "Answer a dispute",
+          trigger: { type: "event", kinds: ["decision_disputed"] },
+          steps: [write]
+        },
+        idempotencyKey: "workflow"
+      })
+      const engineer = { type: "person", name: "Ada" } as const
+      const dispute = Effect.fn("dispute")(function* (in_: WorkstreamId) {
+        const write = (body: Parameters<typeof store.writeEntry>[1]["body"], key: string) =>
+          store.writeEntry(
+            { scope: { client: true }, key: `${in_}:${key}` },
+            { workstreamId: in_, author: engineer, body }
+          )
+        const { entry } = yield* write(
+          {
+            type: "decision",
+            choice: "Keep it.",
+            optionsRejected: "",
+            rationale: "It works.",
+            authority: "own-call",
+            needsReview: false,
+            supersedes: [],
+            links: []
+          },
+          "decision"
+        )
+        yield* write(
+          { type: "review", verdict: "dispute", targets: [entry.id], text: "" },
+          "review"
+        )
+      })
+
+      // The first subscription is made, and then the link goes: its reply is
+      // lost, and no try again gets through until the test says so.
+      const lost = yield* Deferred.make<void>()
+      let away = false
+      const coordinator = fakeCoordinator(undefined, {
+        ...handlers,
+        SubscribeWorkflow: (input) =>
+          Effect.gen(function* () {
+            const mine = input.workstreamId === first.id
+            const gone = new StoreError({ message: "The reply was lost." })
+            if (mine && away) return yield* gone
+            const followed = yield* client.SubscribeWorkflow(input)
+            if (!mine || (yield* Deferred.isDone(lost))) return followed
+            away = true
+            yield* Deferred.succeed(lost, undefined)
+            return yield* gone
+          })
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const enable = (workstreamId: WorkstreamId) =>
+          workflows.enable({
+            projectId,
+            workstreamId,
+            workflowId: workflow.id,
+            version: 1,
+            idempotencyKey: `enable:${workstreamId}`
+          })
+        const startedIn = (workstreamId: WorkstreamId) =>
+          workflows.updates().pipe(
+            Stream.filter(
+              ({ change }) => change.type === "run" && change.run.workstreamId === workstreamId
+            ),
+            Stream.runHead,
+            Effect.timeoutOption("8 seconds"),
+            Effect.map(Option.isSome)
+          )
+        yield* enable(first.id)
+        yield* Deferred.await(lost)
+        yield* dispute(first.id)
+        const { id } = yield* enable(second.id)
+        yield* workflows.updates().pipe(
+          Stream.filter(
+            ({ change }) =>
+              change.type === "enablement" &&
+              change.enablement.id === id &&
+              !change.enablement.syncing
+          ),
+          Stream.runHead
+        )
+        yield* dispute(second.id)
+        // The reader is past the first event by now.
+        assert.isTrue(yield* startedIn(second.id))
+        away = false
+        assert.isTrue(yield* startedIn(first.id))
+        assert.lengthOf((yield* workflows.list()).runs, 2)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  { timeout: 30_000 }
 )
 
 it.live(
