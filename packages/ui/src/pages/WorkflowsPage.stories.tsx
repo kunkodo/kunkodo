@@ -1062,14 +1062,15 @@ export const UnavailableWorkflowForms = meta.story({
 })
 
 // As the app reads what a later version of Kunkodo saved.
-const laterVersion = () => ({
+const laterVersion = (fields: object = {}) => ({
   ...original.version,
   body: Schema.decodeUnknownSync(WorkflowBody)({
     type: "data",
     definition: {
       name: "Check release",
       trigger: { type: "event", kinds: ["forge_comment_added"], onlyVouched: true },
-      steps: [agentStep, { ...agentStep, id: "pause", type: "wait" }]
+      steps: [agentStep, { ...agentStep, id: "pause", type: "wait" }],
+      ...fields
     }
   })
 })
@@ -1103,6 +1104,25 @@ const withAudit = [
   },
   ...library
 ]
+
+export const DefinitionSettingsUnavailable = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions({}, [
+          { ...original, version: laterVersion({ concurrency: 1, trigger: { type: "manual" } }) }
+        ])
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Definition unavailable \(it has settings this version of Kunkodo/)
+    await expect(
+      canvas.getByRole("button", { name: "Enable Check release version 1" })
+    ).toBeDisabled()
+  }
+})
 
 export const SelectedWorkflowMissing = meta.story({
   ...appStory,

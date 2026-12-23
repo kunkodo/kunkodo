@@ -198,8 +198,14 @@ const outlinePart = (part: Json): Json => {
   }
 }
 
-/** A definition as the Coordinator sends it, without its name. */
-export interface WrittenDefinition {
+/** The fields beside the trigger and the steps, small enough to stand with one of each. */
+const outlineOthers = (others: Schema.JsonObject): Json => {
+  const outlined = outline(others)
+  return bytesOf(outlined) <= 1000 ? outlined : cutText(JSON.stringify(others))
+}
+
+/** A definition as it was saved, without its name: a later version can have more fields. */
+export interface WrittenDefinition extends Schema.JsonObject {
   readonly trigger: Json
   readonly steps: ReadonlyArray<Json>
 }
@@ -214,10 +220,10 @@ export interface WrittenDefinition {
  */
 export const showDefinition = (
   head: Schema.JsonObject,
-  { trigger, steps }: WrittenDefinition,
+  { trigger, steps, ...others }: WrittenDefinition,
   fromStep = 0
 ) => {
-  const whole = { whole: true, definition: { trigger, steps } }
+  const whole = { whole: true, definition: { ...others, trigger, steps } }
   if (fromStep === 0 && fits({ ...head, ...whole })) return whole
   const rest = steps
     .slice(fromStep)
@@ -226,6 +232,7 @@ export const showDefinition = (
     whole: false,
     outline: {
       trigger: outlinePart(trigger),
+      ...(Object.keys(others).length === 0 ? {} : { otherFields: outlineOthers(others) }),
       stepCount: steps.length,
       shownSteps: rest.slice(0, count)
     },

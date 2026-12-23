@@ -20,7 +20,7 @@ import {
   SessionId,
   StoreError,
   SubscriptionId,
-  WorkflowDefinition,
+  WorkflowBody,
   WorkflowId,
   WorkstreamId,
   type WorkflowDefinitionInput,
@@ -563,6 +563,10 @@ it.live(
   { timeout: 20_000 }
 )
 
+/** As this build reads a version from the Coordinator, one that a later Kunkodo saved too. */
+const savedBody = (definition: object) =>
+  Schema.decodeUnknownEffect(WorkflowBody)({ type: "data", definition })
+
 it.live("runs no version that says more than this Agent Manager knows", () =>
   Effect.gen(function* () {
     const dir = yield* tempDataDir
@@ -571,12 +575,14 @@ it.live("runs no version that says more than this Agent Manager knows", () =>
       trigger: { type: "manual" },
       steps: [write]
     } as const satisfies WorkflowDefinitionInput
-    // As this build reads what a later version of Kunkodo saved.
-    const later = yield* Schema.decodeUnknownEffect(WorkflowDefinition)({
-      ...definition,
-      trigger: { type: "event", kinds: ["forge_comment_added"], onlyVouched: true }
-    })
-    const versions = [definition, later, definition] as ReadonlyArray<WorkflowDefinition>
+    const versions = [
+      yield* savedBody(definition),
+      yield* savedBody({
+        ...definition,
+        trigger: { type: "event", kinds: ["forge_comment_added"], onlyVouched: true }
+      }),
+      yield* savedBody({ ...definition, concurrency: 1 })
+    ]
     const coordinator = fakeCoordinator(undefined, {
       GetWorkflow: ({ version = 1 }) =>
         Effect.succeed({
@@ -590,7 +596,7 @@ it.live("runs no version that says more than this Agent Manager knows", () =>
           version: {
             workflowId,
             version,
-            body: { type: "data", definition: versions[version - 1]! },
+            body: versions[version - 1]!,
             createdAt: 1,
             author: { type: "agent", name: "Claude" },
             session: { id: authorId, turn: 1 }
@@ -620,6 +626,10 @@ it.live("runs no version that says more than this Agent Manager knows", () =>
         workflows.enable({ ...fields, version: 2, idempotencyKey: "later" })
       )
       assert.include(refused.message, unknownField)
+      const wider = yield* Effect.flip(
+        workflows.enable({ ...fields, version: 3, idempotencyKey: "wider" })
+      )
+      assert.include(wider.message, "concurrency is not a field Kunkodo knows here")
       const { id } = yield* workflows.enable({ ...fields, version: 1, idempotencyKey: "enable" })
       const choice = { enablementId: id, version: 2, expectedVersion: 1 }
       const unread = yield* Effect.flip(workflows.chooseVersion({ ...choice, accept: true }))

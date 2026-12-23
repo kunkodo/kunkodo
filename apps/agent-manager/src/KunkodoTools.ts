@@ -36,6 +36,7 @@ import {
   maxListLength,
   NonEmptyMarkdown,
   readWorkflowDefinition,
+  savedDefinition,
   SessionId,
   Subscription,
   SubscriptionId,
@@ -43,7 +44,6 @@ import {
   type SessionWorkstreamStart,
   sourceTrustRequired,
   Timestamp,
-  WorkflowDefinition,
   WorkflowId,
   workflowNameKey,
   WorkflowVersionNumber,
@@ -61,7 +61,7 @@ import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorConnection, type CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { McpTokens } from "./McpTokens.ts"
-import { TextPart } from "./ToolAnswers.ts"
+import { isObject, TextPart } from "./ToolAnswers.ts"
 import {
   definitionGuide,
   libraryPage,
@@ -1044,15 +1044,13 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
                 })
               })
             )
-            const { body } = version
-            if (body.type !== "data")
+            const saved = savedDefinition(version.body)
+            if (Option.isNone(saved))
               return yield* fail(
                 `Version ${version.version} of ${shownName(workflow.name)} uses features this Agent Manager does not know, and cannot be read here.`
               )
             // As the Coordinator sent it, with any part this build does not know.
-            const { name, ...definition } = yield* Schema.encodeEffect(WorkflowDefinition)(
-              body.definition
-            ).pipe(Effect.orDie)
+            const { name, ...definition } = saved.value
             const { author } = version
             const head = {
               workflow: shownWorkflow(workflow),
@@ -1066,7 +1064,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             }
             if (stepId === undefined)
               return { ...head, ...showDefinition(head, definition, fromStep) }
-            const found = definition.steps.find((step) => "id" in step && step.id === stepId)
+            const found = definition.steps.find((step) => isObject(step) && step.id === stepId)
             if (found === undefined)
               return yield* fail(
                 `Version ${version.version} of ${shownName(workflow.name)} has no step ${JSON.stringify(stepId.slice(0, 200))}. Read it without \`step\` to see its steps.`

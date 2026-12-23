@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   maxWorkflowCommentLength,
@@ -9,7 +9,7 @@ import {
   readWorkflowDefinition,
   WorkflowDefinition
 } from "./WorkflowDefinition.ts"
-import { WorkflowBody } from "./Workflow.ts"
+import { savedDefinition, WorkflowBody } from "./Workflow.ts"
 
 const pull = "https://github.com/kunkodo/kunkodo/pull/8"
 const issue = "https://acme.atlassian.net/browse/OPS-4"
@@ -499,11 +499,20 @@ describe("A workflow's definition", () => {
         assert.include(JSON.stringify(read), '"type":"unknown"', field)
         // And all of it is there still, for a reader to pass on or to refuse.
         assert.deepStrictEqual(JSON.parse(yield* Schema.encodeEffect(body)(read)), JSON.parse(sent))
+        assert.deepStrictEqual<unknown>(Option.getOrThrow(savedDefinition(read)), definition)
         assert.isTrue((yield* problemsOf(definition)).some((problem) => problem.startsWith(field)))
       }
       const known = { type: "data", definition: flow }
       const read = yield* Schema.decodeEffect(body)(JSON.stringify(known))
       assert.deepStrictEqual<unknown>(read, known)
+      // What is beside the definition is not to be lost either.
+      for (const other of [
+        { ...known, language: "ts" },
+        { type: "code", source: "" }
+      ]) {
+        const kind = yield* Schema.decodeEffect(body)(JSON.stringify(other))
+        assert.isTrue(Option.isNone(savedDefinition(kind)))
+      }
     })
   )
 

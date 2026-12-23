@@ -6,7 +6,7 @@ import {
   IdempotencyKey,
   ManagerId,
   readWorkflowDefinition,
-  WorkflowDefinition,
+  savedDefinition,
   WorkflowEnablement,
   WorkflowId,
   WorkflowRequestError,
@@ -118,14 +118,13 @@ const make = Effect.gen(function* () {
       const result = yield* coordinator.manager((client) =>
         client.GetWorkflow({ workflowId, version })
       )
-      const { body } = result.version
-      if (body.type !== "data") return yield* problem(laterDefinition)
+      const saved = savedDefinition(result.version.body)
+      if (Option.isNone(saved)) return yield* problem(laterDefinition)
       const { hosts } = yield* coordinator.manager((client) => client.ListJiraSites())
-      // As the Coordinator sent it: what this build does not know is refused by
-      // name, never left out of what the engineer enables (0008).
-      const sent = yield* Schema.encodeEffect(WorkflowDefinition)(body.definition)
       return {
-        definition: yield* readWorkflowDefinition(sent, new Set(hosts)),
+        // As the Coordinator sent it: what this build does not know is refused by
+        // name, never left out of what the engineer enables (0008).
+        definition: yield* readWorkflowDefinition(saved.value, new Set(hosts)),
         version: result.version
       }
     },

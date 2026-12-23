@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { unknownTypeOrField } from "./Extensible.ts"
 import { WorkflowId } from "./Ids.ts"
 import { DisplayName, Timestamp } from "./Session.ts"
@@ -39,6 +39,24 @@ const DataWorkflowBody = Schema.Struct({
  */
 export const WorkflowBody = Schema.Union([unknownTypeOrField([DataWorkflowBody]), DataWorkflowBody])
 export type WorkflowBody = typeof WorkflowBody.Type
+
+const SavedDefinition = Schema.StructWithRest(
+  Schema.Struct({ name: Schema.String, trigger: Schema.Json, steps: Schema.Array(Schema.Json) }),
+  [Schema.JsonObject]
+)
+const encodeBody = Schema.encodeOption(WorkflowBody)
+const readSaved = Schema.decodeUnknownOption(
+  Schema.Struct({ type: Schema.Literal("data"), definition: SavedDefinition }),
+  { onExcessProperty: "error" }
+)
+
+/**
+ * A version's definition just as it was saved, with whatever this build does
+ * not know in it: for a reader that passes it on, or refuses it by name. None
+ * for a version of another kind, or with more to it than a definition.
+ */
+export const savedDefinition = (body: WorkflowBody) =>
+  Option.map(Option.flatMap(encodeBody(body), readSaved), ({ definition }) => definition)
 
 /**
  * One version of a workflow, which never changes. `author` is the agent that

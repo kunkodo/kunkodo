@@ -39,7 +39,7 @@ import {
   StoreError,
   ToolCallId
 } from "@kunkodo/protocol"
-import { Effect, Latch, Layer, Option } from "effect"
+import { Effect, Latch, Layer, Option, type Schema } from "effect"
 import { McpProtocol, McpServer, McpTest } from "effect/ai"
 import type { AgentDriver } from "./AgentDriver.ts"
 import { AgentDrivers } from "./AgentDrivers.ts"
@@ -647,7 +647,7 @@ describe("Kunkodo's MCP tools", () => {
     })
   )
 
-  // evidence-pointers-jira 0017: a patch of 200,000 characters is the checker's, not the agent's.
+  // workflows 0024: a patch of 200,000 characters is the checker's, not the agent's.
   it.effect("reads evidence without its patch and hunks, so a full-size entry stays small", () =>
     Effect.gen(function* () {
       const declared = entryOf(
@@ -1815,6 +1815,36 @@ describe("Kunkodo's workflow tools", () => {
       const read = { name: "get_workflow", arguments: { name: "Later" } }
       assert.deepNestedInclude((yield* mcp.callTool(read)).structuredContent, {
         "definition.steps": [wait]
+      })
+      // One with a field of its own comes as it was saved too, whole and outlined.
+      const { name, trigger, steps } = definition
+      const later = { name, trigger, steps, concurrency: 1 } as Schema.JsonObject
+      const known = { ...later, steps: exampleDefinition.steps }
+      versions[0] = {
+        ...version,
+        body: { type: "unknown", raw: { type: "data", definition: known } }
+      }
+      const { name: _, ...shown } = known as Schema.JsonObject
+      assert.deepInclude((yield* mcp.callTool(read)).structuredContent, {
+        whole: true,
+        definition: shown
+      })
+      const prompt = "p".repeat(12_000)
+      versions[0] = {
+        ...version,
+        body: {
+          type: "unknown",
+          raw: {
+            type: "data",
+            definition: { ...later, steps: [{ id: "a", type: "agent", prompt }] }
+          }
+        }
+      }
+      const outlined = yield* mcp.callTool(read)
+      assert.isAtMost(Buffer.byteLength(textOf(outlined)), maxAnswerBytes)
+      assert.deepNestedInclude(outlined.structuredContent, {
+        whole: false,
+        "outline.otherFields": { concurrency: 1 }
       })
       versions[0] = { ...version, body: { type: "unknown", raw: { type: "code" } } }
       const refused = yield* mcp.callTool(read)
