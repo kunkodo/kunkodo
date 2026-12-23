@@ -168,6 +168,12 @@ fake GitHub for the writes:
   prompt now asks for no decision, note or report on these turns; it then passed
   with Codex and with Claude.
 
+The full live suite once on the final code (`a6caa62`), on the same machine: 66
+of 67 passed. The one failure was Codex's "a command left running ends with its
+turn, and one that detached itself with the agent", which fails on every run on
+this Linux machine on earlier bases too (events-integrations' backlog); nothing
+of this epic touches it.
+
 ## Backlog
 
 - **A Jira pointer at an added site when the Coordinator does not answer**
