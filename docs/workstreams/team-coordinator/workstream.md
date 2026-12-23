@@ -88,6 +88,17 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Enrolment and membership** (0016) covers bootstrap, one-time invitation
   codes and their issuers. Demotion, member or machine revocation, and
   withdrawal expire affected invitations in the same transaction.
+- **Whose a session is** (0017): the connection's machine, from the first write
+  that names it, kept for good and checked in every manager write; `managerId`
+  only a name.
+- **Events on the wire, restated** (0018): each machine's stream and reports are
+  of its own sessions and enablements. Supersedes events-integrations 0007.
+- **The Agent Manager's runs, restated** (0019): a receipt goes by the
+  Coordinator's times alone. Supersedes workflows 0011.
+- **The cache's projections, restated** (0020): resumed only on the log they
+  were read from, by its identity. Supersedes workstream-coordinator-core 0021.
+- **The way to the Coordinator** (0021): its URL, the machine's credential file,
+  which of the two secrets is proven, and what is kept for each change log.
 
 ## Steps
 
@@ -139,6 +150,12 @@ Each service's version is raised once for the epic: the Agent Manager from
 
 - **A sole admin can revoke their only machine** (0016). Define how to recover
   remote admin access after this happens.
+
+- **A machine's sessions handed on** (0017): a machine enrolled again, after a
+  lost secret or a revocation, has a new id, and the sessions of its old one
+  stay with that: its Agent Manager can neither write for them nor hear their
+  events. So it is when the machine that runs the Coordinator joins it as an
+  enrolled one.
 
 - **Webhooks** (0001, 0007): an optional nudge to poll an item now, through a
   per-host queue in the poller, from a receiver of its own on a public address
