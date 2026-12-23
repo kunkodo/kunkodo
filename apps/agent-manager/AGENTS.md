@@ -778,7 +778,8 @@ its client (client decision 0002). Settings come from `Config`
   the stale notice, and pointer entries for what an agent opened, pushed,
   commented on or merged. 0.10.0 is raised once for epic 6 (workflows): enabled
   workflows and their runs, the agents' tools for the library, and outside
-  writes with write tokens of its own.
+  writes with write tokens of its own. 0.11.0 is raised once for epic 7
+  (team-coordinator): agents and git no longer get the team database's URL.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
